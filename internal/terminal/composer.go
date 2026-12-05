@@ -29,6 +29,7 @@ type boundSkill struct {
 type composer struct {
 	bound            []boundSkill
 	inline           *inlineSkills
+	files            *filePicker
 	workspaceActions []string
 	workspaceAction  int
 	text             []rune
@@ -41,6 +42,7 @@ type composer struct {
 func (c *composer) set(text string) {
 	c.bound = nil
 	c.inline = nil
+	c.files = nil
 	c.workspaceActions = nil
 	c.workspaceAction = 0
 	c.text = []rune(strings.Map(func(r rune) rune {

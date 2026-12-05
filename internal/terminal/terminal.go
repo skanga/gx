@@ -151,9 +151,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		fmt.Fprint(t.Out, prefix)
 		return
 	}
-	width, _, err := term.GetSize(t.fd)
+	width, height, err := term.GetSize(t.fd)
 	if err != nil || width < 1 {
-		width = 80
+		width, height = 80, 24
 	}
 	if prefix == "gx> " && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
 		label := strings.Map(func(r rune) rune {
@@ -191,7 +191,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		frame += "\x1b[2m" + hint + "\x1b[0m"
 		back += hintWidth
 	}
-	if back > 0 {
+	if rows := c.files.rows(width-1, height-1); len(rows) > 0 {
+		frame += "\r\n" + strings.Join(rows, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(rows))
+		if col := uniseg.StringWidth(prefix+draft) + hintWidth - back; col > 0 {
+			frame += fmt.Sprintf("\x1b[%dC", col)
+		}
+	} else if back > 0 {
 		frame += fmt.Sprintf("\x1b[%dD", back)
 	}
 	t.mu.Lock()
@@ -201,7 +206,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		t.lineOpen = false
 	}
 	t.frame = frame
-	fmt.Fprint(t.Out, "\r\x1b[2K", frame)
+	fmt.Fprint(t.Out, "\r\x1b[J", frame)
 }
 
 func (t *Terminal) hide() {
@@ -610,6 +615,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.transcript()
 	}
 	var input composer
+	fileJobs := make(chan fileJob)
+	fileReplies := make(chan fileResult)
+	if t.raw {
+		go fileWorker(stopInput, fileJobs, fileReplies)
+	}
+	var sendFileJob chan fileJob
+	var pendingFile fileJob
+	var cancelFiles context.CancelFunc
+	defer func() {
+		if cancelFiles != nil {
+			cancelFiles()
+		}
+	}()
+	refreshFiles := func() {
+		if cancelFiles != nil {
+			cancelFiles()
+			cancelFiles = nil
+		}
+		sendFileJob = nil
+		q, ok := explicitFileQuery(input.text, input.cursor, t.Agent.Workspace.Root)
+		if ok && input.files != nil && input.files.dismissed && q.start == input.files.query.start {
+			return
+		}
+		input.files = nil
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelFiles = cancel
+		input.files = &filePicker{query: q}
+		pendingFile = fileJob{ctx, input.files}
+		sendFileJob = fileJobs
+	}
 	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
@@ -769,6 +807,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
+		case sendFileJob <- pendingFile:
+			sendFileJob = nil
+		case result := <-fileReplies:
+			if input.files == result.picker {
+				input.files.matches = result.matches
+				input.files.status = result.status
+				if waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+					t.draw(prefix, &input)
+				}
+			}
 		case s := <-signals:
 			if resized(s) {
 				if workspacePicker != nil {
@@ -1013,6 +1061,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				line = string(input.text)
 			}
 			if !ev.submit {
+				if waiting == nil && !ev.pasted {
+					if handled, refresh := input.fileKey(ev.key); handled {
+						if refresh {
+							refreshFiles()
+						}
+						t.draw(prefix, &input)
+						continue
+					}
+				}
 				if waiting == nil && !ev.pasted && (input.workspaceActionKey(ev.key) || input.inlineKey(ev.key)) {
 					t.draw(prefix, &input)
 					continue
@@ -1032,6 +1089,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if !ev.submit {
 					input.edit(ev.key)
 					if t.raw && waiting == nil {
+						refreshFiles()
 						input.updateWorkspaceActions()
 						input.updateInline(t.Agent.Workspace)
 					}

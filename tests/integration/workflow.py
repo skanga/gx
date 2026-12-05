@@ -626,6 +626,27 @@ for flags, expected in [
         assert json.loads(listed) == list(map(str, expected)), system
     else:
         assert "Additional workspace directories" not in system, system
+# A quoted explicit path can browse a folder with spaces. Selecting the file
+# sends the mention literally and never attaches the fixture contents.
+mention_dir = repo / "notes folder"
+mention_dir.mkdir()
+(mention_dir / "todo list.txt").write_text("PRIVATE_FIXTURE_CONTENT")
+t = Terminal()
+os.write(t.fd, b'Review @"./nts')
+t.expect("❯ ./notes folder/".encode())
+os.write(t.fd, b"\t")
+t.expect(b'gx> Review @"./notes folder/')
+t.expect(b"  ./notes folder/todo list.txt")
+os.write(t.fd, b"\x1b[B")
+t.expect("❯ ./notes folder/todo list.txt".encode())
+os.write(t.fd, b"\r")
+t.expect(b'gx> Review @"./notes folder/todo list.txt" ')
+t.send(b"please")
+t.expect(b"Session continued.")
+t.close()
+request = requests.pop()
+assert request["messages"][-1]["content"] == 'Review @"./notes folder/todo list.txt" please'
+assert "PRIVATE_FIXTURE_CONTENT" not in json.dumps(request)
 # Launch-only directories work in a terminal and are discarded on resume.
 t = Terminal(flags=("--no-additional-dirs", "--add-dir", "launch-alias"))
 t.send(b"Identify this interactive workspace.")
