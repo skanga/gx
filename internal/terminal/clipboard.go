@@ -1,0 +1,161 @@
+package terminal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"gx/internal/attachment"
+	"gx/internal/model"
+)
+
+type clipboardResult struct {
+	text   string
+	image  *model.Image
+	notice string
+}
+
+type clipboardRead struct {
+	result   <-chan clipboardResult
+	cancel   context.CancelFunc
+	finished <-chan struct{}
+}
+
+func (r *clipboardRead) start(platform string, imageOnly bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	result := make(chan clipboardResult, 1)
+	finished := make(chan struct{})
+	r.cancel, r.result, r.finished = cancel, result, finished
+	go func() {
+		defer close(finished)
+		defer cancel()
+		value := readLocalClipboard(ctx, platform, imageOnly)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			value = clipboardResult{notice: "clipboard read timed out"}
+		}
+		result <- value
+	}()
+}
+
+func (r *clipboardRead) stop() {
+	if r.cancel != nil {
+		r.cancel()
+		<-r.finished
+	}
+	*r = clipboardRead{}
+}
+
+func remoteClipboard() bool {
+	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != ""
+}
+
+// Bound both output streams even if a helper keeps writing until its deadline.
+type clipboardBuffer struct {
+	data     bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *clipboardBuffer) Write(p []byte) (int, error) {
+	n := min(len(p), b.limit-b.data.Len())
+	b.data.Write(p[:n])
+	if n < len(p) {
+		b.overflow = true
+	}
+	return len(p), nil
+}
+
+func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) clipboardResult {
+	if remoteClipboard() {
+		return clipboardResult{notice: "Use your terminal's paste shortcut to paste over SSH."}
+	}
+	if platform == "darwin" {
+		img, err := macClipboardImage(ctx)
+		if err != nil {
+			return clipboardResult{notice: "couldn't read the clipboard image"}
+		}
+		if img != nil {
+			return clipboardResult{image: img}
+		}
+	}
+	if imageOnly {
+		return clipboardResult{notice: "no image found on clipboard"}
+	}
+	var cmd *exec.Cmd
+	switch platform {
+	case "linux":
+		cmd = exec.CommandContext(ctx, "xclip", "-selection", "clipboard", "-o")
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "pbpaste")
+	default:
+		return clipboardResult{notice: "Use your terminal's paste shortcut on this platform."}
+	}
+	out := clipboardBuffer{limit: pasteLimit}
+	diagnostic := clipboardBuffer{limit: 1024}
+	cmd.Stdout, cmd.Stderr = &out, &diagnostic
+	cmd.WaitDelay = 250 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(diagnostic.data.String())
+		var exit *exec.ExitError
+		if platform == "linux" && errors.As(err, &exit) && exit.ExitCode() == 1 && strings.HasPrefix(msg, "Error: target ") && strings.HasSuffix(msg, " not available") {
+			return clipboardResult{notice: "no image or text found on clipboard"}
+		}
+		return clipboardResult{notice: "couldn't read the clipboard text"}
+	}
+	if out.overflow {
+		return clipboardResult{notice: pasteLimitNotice}
+	}
+	if out.data.Len() == 0 {
+		return clipboardResult{notice: "no image or text found on clipboard"}
+	}
+	if !utf8.Valid(out.data.Bytes()) {
+		return clipboardResult{notice: unsupportedPasteNotice}
+	}
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, out.data.String())
+	if text == "" {
+		return clipboardResult{notice: unsupportedPasteNotice}
+	}
+	return clipboardResult{text: strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")}
+}
+
+func macClipboardImage(ctx context.Context) (*model.Image, error) {
+	dir, err := os.MkdirTemp("", "gx-clipboard-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "clipboard.png")
+	const script = `on run argv
+set pngData to the clipboard as «class PNGf»
+set targetFile to open for access (POSIX file (item 1 of argv)) with write permission
+try
+write pngData to targetFile
+on error errMsg
+close access targetFile
+error errMsg
+end try
+close access targetFile
+end run`
+	cmd := exec.CommandContext(ctx, "osascript", "-e", script, path)
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && ctx.Err() == nil {
+			return nil, nil
+		}
+		return nil, err
+	}
+	img, err := attachment.LoadImage(dir, "clipboard.png")
+	return &img, err
+}

@@ -37,6 +37,7 @@ func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 const help = `/help                 Show commands and keys
 /status               Show current session and connection details
 /compact              Compact earlier conversation turns
+/paste                Attach an image from the local macOS clipboard
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
@@ -914,6 +915,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var checkedSession *session.Session
+	var clipboard clipboardRead
+	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
+	clipboardKeys := make(chan inputEvent, 64)
+	defer clipboard.stop()
+	startClipboard := func(imageOnly bool) {
+		if imageOnly && runtime.GOOS != "darwin" && !remoteClipboard() {
+			t.print("Local clipboard image capture requires macOS. Use /image to attach a file.\n")
+			return
+		}
+		if imageOnly {
+			t.print("reading clipboard\n")
+		}
+		clipboard.start(runtime.GOOS, imageOnly)
+	}
+
 	for {
 		if input.limitRejected {
 			input.limitRejected = false
@@ -948,10 +964,33 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			launchPrompt = ""
 		}
 		source := events
+		if clipboard.result == nil && len(clipboardKeys) > 0 {
+			source = clipboardKeys
+		} else if len(clipboardKeys) == cap(clipboardKeys) {
+			source = nil
+		}
 		if len(initialEvent) > 0 {
 			source = initialEvent
 		}
 		select {
+		case result := <-clipboard.result:
+			clipboard.stop()
+			if result.notice != "" {
+				t.print(result.notice + "\n")
+			}
+			if result.image != nil {
+				t.images = append(t.images, *result.image)
+				t.print("attached image: " + result.image.Name + "\n")
+			}
+			if result.text != "" {
+				input.autoSpaceCursor = 0
+				input.insertPaste(result.text, true)
+				refreshFiles()
+				input.slash.update(&input)
+				input.updateWorkspaceActions()
+				input.updateInline(t.Agent.Workspace)
+			}
+			t.draw(prefix, &input)
 		case <-exitExpired:
 			disarmExit()
 			if t.raw && picker == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 {
@@ -1006,6 +1045,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case q := <-t.questions:
 			if q.ctx.Err() != nil {
 				continue
+			}
+			clipboard.stop()
+			if len(clipboardKeys) > 0 {
+				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
 			}
 			t.hide()
 			statusOffset = -1
@@ -1065,6 +1108,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if clipboard.result != nil {
+				if ev.eof || ev.key == 3 {
+					clipboard.stop()
+					clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
+				} else {
+					clipboardKeys <- ev
+					continue
+				}
+			}
+			if ev.emptyPaste {
+				if runtime.GOOS == "darwin" && !remoteClipboard() && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+					startClipboard(true)
+				}
+				continue
+			}
+			if ev.key == 22 && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+				disarmExit()
+				startClipboard(false)
+				continue
+			}
 			if ev.notice != "" {
 				t.print(ev.notice + "\n")
 			}
@@ -1334,6 +1397,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+			}
+			if waiting == nil && strings.TrimSpace(line) == "/paste" {
+				input.clear()
+				startClipboard(true)
+				t.draw(prefix, &input)
+				continue
 			}
 			if waiting == nil && strings.TrimSpace(line) == "/status" {
 				t.hide()

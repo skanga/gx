@@ -1157,6 +1157,48 @@ t.buf = chunk.split(marker, 1)[1]
 assert requests.pop()["messages"][-1]["content"] == "HEAD-" + large.decode() + "-TAIL"
 t.close()
 
+# Stub the platform clipboard tools, leaving the host clipboard untouched.
+clip_bin = tmp / "clipboard-bin"
+clip_bin.mkdir()
+clip_text = tmp / "clipboard-text"
+clip_env = dict(paste_home, PATH=str(clip_bin) + os.pathsep + os.environ["PATH"],
+                GX_TEST_CLIPBOARD=str(clip_text), SSH_CONNECTION="", SSH_TTY="", SSH_CLIENT="")
+for helper in ("xclip", "pbpaste", "osascript"):
+    file = clip_bin / helper
+    file.write_text("#!/bin/sh\n" + ("exit 1\n" if helper == "osascript" else
+                    'if [ ! -f "$GX_TEST_CLIPBOARD" ]; then exit 2; fi\ncat "$GX_TEST_CLIPBOARD"\n'))
+    file.chmod(0o700)
+t = Terminal(extra_env=clip_env)
+os.write(t.fd, b"draft \x16")
+t.expect(b"couldn't read the clipboard text")
+clip_text.write_bytes(b"")
+os.write(t.fd, b"\x16")
+t.expect(b"no image or text found on clipboard")
+clip_text.write_bytes(b"a\x1b[31mb\r\n  second\n")
+os.write(t.fd, b"\x16tail\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "draft a[31mb\n  second\ntail"
+t.expect(b"gx> ")
+clip_text.write_text("v" * 1001)
+os.write(t.fd, b"\x16")
+t.expect(b"gx> [Pasted text #1, 1 line]")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "v" * 1001
+if sys.platform == "darwin":
+    # The image helper writes the PNG to the private file gx supplied.
+    (clip_bin / "osascript").write_text('#!/bin/sh\ncp "$GX_TEST_CLIPBOARD" "$3"\n')
+    clip_text.write_bytes(base64.b64decode(pixel))
+    for trigger in (b"\x16", b"/paste\r", b"\x1b[200~\x1b[201~"):
+        t.expect(b"gx> ")
+        os.write(t.fd, trigger)
+        t.expect(b"attached image: clipboard.png")
+        t.send(b"Describe the clipboard image.")
+        t.expect(b"Session continued.")
+        parts = requests.pop()["messages"][-1]["content"]
+        assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+t.close()
+
 # A missing terminator drops only the incomplete paste, including a partial
 # end marker. New keys and a subsequent paste go into the existing draft.
 t = Terminal(extra_env=paste_home)

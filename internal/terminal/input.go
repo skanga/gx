@@ -14,6 +14,7 @@ type inputEvent struct {
 	line                string
 	submit, eof, pasted bool
 	pasteSuffixDropped  bool
+	emptyPaste          bool
 	notice              string
 	err                 error
 }
@@ -102,7 +103,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					send(inputEvent{eof: true, err: err})
 					return
 				}
-				if (event.line != "" || event.notice != "" || event.pasteSuffixDropped) && !send(event) {
+				if !send(event) {
 					return
 				}
 			default:
@@ -180,7 +181,7 @@ func readPaste(reader *bufio.Reader) (inputEvent, error) {
 	// The rest of this delivery could still belong to the clipboard.
 	suffix := reader.Buffered()
 	_, _ = reader.Discard(suffix)
-	event := inputEvent{pasted: true, pasteSuffixDropped: suffix > 0}
+	event := inputEvent{pasted: true, pasteSuffixDropped: suffix > 0, emptyPaste: !carried && suffix == 0}
 	switch {
 	case accepted > pasteLimit:
 		event.notice = pasteLimitNotice
