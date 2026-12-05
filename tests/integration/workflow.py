@@ -167,11 +167,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/mcp/"):
             self.handle_mcp(request)
             return
-        if request.get("messages", [{}])[-1].get("content") == "Render a streamed Markdown fixture.":
+        prompt = request.get("messages", [{}])[-1].get("content")
+        if prompt in ("Render a streamed Markdown fixture.", "Resize the active reply."):
             def event(text, finish=None):
                 return ("data: " + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": finish}]}) + "\n\n").encode()
             first = event("# Findings\nStreaming **bo") + event("ld words** and then more")
             final = event(".\n\n| Name | Value |\n|---|---|\n| one | two |\n\n```go\nvar x = 42\n```\n1. [x] verified\n> > quoted\nlazy continuation\n\nDone.", "stop") + b"data: [DONE]\n\n"
+            if prompt == "Resize the active reply.":
+                first = event("> alpha beta gamma delta epsilon\n\nPartial **un")
+                final = event("broken** reply.\n", "stop") + b"data: [DONE]\n\n"
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(first) + len(final)))
@@ -181,7 +185,6 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             release_markdown.wait(15)
             self.wfile.write(final)
             return
-        prompt = request.get("messages", [{}])[-1].get("content")
         if isinstance(prompt, str) and prompt in suspended_requests:
             held, release = suspended_requests[prompt]
             if not held.is_set():
@@ -2108,6 +2111,43 @@ t.expect(b"Tool result body.")
 t.expect(b"Session continued.")
 t.expect(b"gx> draft")
 assert len(requests) == 2
+t.close(terminate=True)
+release_markdown.clear()
+
+# Reflow twice before the provider sends the closing Markdown delimiter.
+t = Terminal(extra_env=md_home)
+t.send(b"Resize the active reply.")
+try:
+    t.expect("│ alpha beta gamma delta epsilon".encode())
+    t.expect(b"Partial ")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
+    t.expect("│ alpha beta gamma\r\n│ delta epsilon".encode())
+    t.expect(b"Partial ")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 80, 0, 0))
+    t.expect("│ alpha beta gamma delta epsilon".encode())
+    t.expect(b"Partial ")
+finally:
+    release_markdown.set()
+t.expect(b"unbroken reply.\r\n")
+t.expect(b"gx> ")
+assert t.output.count(b"Partial unbroken reply.") == 1 and b"**un" not in t.output
+t.close(terminate=True)
+release_markdown.clear()
+
+# A draft entered during the stream stays editable through the redraw.
+t = Terminal(extra_env=md_home)
+t.send(b"Resize the active reply.")
+try:
+    t.expect(b"Partial ")
+    os.write(t.fd, b"draft")
+    t.expect(b"gx> draft")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
+    t.expect("│ alpha beta gamma\r\n│ delta epsilon".encode())
+    t.expect(b"gx> draft")
+finally:
+    release_markdown.set()
+t.expect(b"unbroken reply.")
+t.expect(b"gx> draft")
 t.close(terminate=True)
 release_markdown.clear()
 

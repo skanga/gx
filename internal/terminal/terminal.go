@@ -106,7 +106,8 @@ type Terminal struct {
 	lineOpen       bool
 	markdownOutput *os.File
 
-	display transcriptDisplay
+	display     transcriptDisplay
+	activeReply *replyStream
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -1125,10 +1126,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	for {
-		if resizePending && done == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
+		if resizePending && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
 			resizePending = false
 			t.resizeTranscript()
-			t.draw(prefix, &input)
+			if done == nil || len(input.text) > 0 {
+				t.draw(prefix, &input)
+			}
 		}
 		if t.raw && observed != t.Agent.Session {
 			settledStatus = programIdle
@@ -1286,7 +1289,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case s := <-signals:
 			if resized(s) {
 				resizePending = t.raw
-				if resizePending && done == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
+				if resizePending && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
 					continue
 				}
 				if waiting != nil && waiting.batch != nil {

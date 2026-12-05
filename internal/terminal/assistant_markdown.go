@@ -11,6 +11,7 @@ import (
 // The agent retains the source Markdown for storage and future model requests.
 type replyStream struct {
 	first, chunks int
+	interleaved   bool
 	terminal      *Terminal
 	renderer      *MarkdownStream
 	output        strings.Builder
@@ -31,22 +32,25 @@ func (t *Terminal) newReplyStream() *replyStream {
 func (s *replyStream) flush() {
 	if s.output.Len() > 0 {
 		t := s.terminal
-		t.mu.Lock()
 		if t.raw {
 			if s.chunks == 0 {
 				s.first = len(t.display.entries)
+			} else if len(t.display.entries) != s.first+s.chunks {
+				s.interleaved = true
 			}
 			t.display.append(s.output.String(), nil)
 			s.chunks++
 		}
 		t.printLocked(s.output.String())
-		t.mu.Unlock()
 		s.output.Reset()
 	}
 }
 
 func (s *replyStream) push(text string) {
+	s.terminal.mu.Lock()
+	defer s.terminal.mu.Unlock()
 	if s.terminal.raw {
+		s.terminal.activeReply = s
 		s.source.WriteString(text)
 	}
 	s.renderer.Push(text)
@@ -54,10 +58,12 @@ func (s *replyStream) push(text string) {
 }
 
 func (s *replyStream) finish() {
-	s.renderer.Finish()
-	s.flush()
 	t := s.terminal
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	s.renderer.Finish()
+	s.flush()
+	t.activeReply = nil
 	if s.chunks > 0 && len(t.display.entries) == s.first+s.chunks {
 		// Interleaved notices stay in their original positions as literal output.
 		var shown strings.Builder
@@ -66,6 +72,15 @@ func (s *replyStream) finish() {
 		}
 		source := s.source.String()
 		color, light := s.renderer.color, s.renderer.light
+		if t.display.next > s.first {
+			var painted strings.Builder
+			painted.WriteString(t.display.painted)
+			for _, e := range t.display.entries[t.display.next:] {
+				painted.WriteString(e.shown)
+			}
+			t.display.painted = painted.String()
+			t.display.next = s.first + 1
+		}
 		clear(t.display.entries[s.first:])
 		t.display.entries = t.display.entries[:s.first]
 		t.display.append(shown.String(), func(width int) string {
@@ -76,9 +91,9 @@ func (s *replyStream) finish() {
 			return out.String()
 		})
 	}
-	t.mu.Unlock()
 	s.source.Reset()
 	s.chunks = 0
+	s.interleaved = false
 }
 
 func (t *Terminal) replayAssistant(text string) {
@@ -90,4 +105,18 @@ func (t *Terminal) replayAssistant(text string) {
 	s := t.newReplyStream()
 	s.push(text)
 	s.finish()
+}
+
+// Called with the terminal lock held. Restore the live parser at the new
+// width as well as its output so subsequent deltas continue the same span.
+func (s *replyStream) reflow() {
+	entries := s.terminal.display.entries
+	if s.chunks == 0 || s.interleaved {
+		return
+	}
+	s.renderer = NewMarkdownStream(&s.output, s.renderer.color, s.renderer.light, s.renderer.width)
+	s.renderer.Push(s.source.String())
+	entries[s.first] = displayEntry{shown: s.output.String()}
+	clear(entries[s.first+1 : s.first+s.chunks])
+	s.output.Reset()
 }

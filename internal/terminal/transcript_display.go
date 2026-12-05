@@ -36,7 +36,7 @@ func (d *transcriptDisplay) reset() {
 
 // Render backwards only far enough to cover the viewport. Entries can split
 // a single line, for example the role label preceding a restored reply.
-func viewportRows(prefix string, entries []displayEntry, layout bool, width, limit int) []string {
+func viewportText(prefix string, entries []displayEntry, layout bool, width, limit int) string {
 	var parts []string
 	lines := 0
 	for i := len(entries) - 1; i >= -1 && lines <= limit; i-- {
@@ -55,9 +55,28 @@ func viewportRows(prefix string, entries []displayEntry, layout bool, width, lim
 		lines += strings.Count(text, "\n")
 	}
 	slices.Reverse(parts)
-	body := strings.Join(parts, "")
+	return strings.Join(parts, "")
+}
+
+type viewport struct {
+	rows    []string
+	pending string
+	open    bool
+}
+
+func projectViewport(body string, hasFrame bool, width, height int) viewport {
+	var v viewport
+	if hasFrame {
+		cut := strings.LastIndexByte(body, '\n') + 1
+		v.pending, body = body[cut:], body[:cut]
+	}
 	if body == "" {
-		return nil
+		return v
+	}
+	v.open = !strings.HasSuffix(body, "\n")
+	limit := height - 1
+	if v.open {
+		limit = height
 	}
 	logical := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
 	var rows []string
@@ -66,7 +85,8 @@ func viewportRows(prefix string, entries []displayEntry, layout bool, width, lim
 		b.writeCells(line)
 		rows = append(rows, strings.Split(b.out.String(), "\n")...)
 	}
-	return rows[max(0, len(rows)-limit):]
+	v.rows = rows[max(0, len(rows)-limit):]
+	return v
 }
 
 func (t *Terminal) resizeTranscript() {
@@ -81,22 +101,35 @@ func (t *Terminal) resizeTranscript() {
 		return
 	}
 	d.width, d.height = width, height
-	before := viewportRows(d.painted, d.entries[d.next:], false, width, height-1)
-	after := viewportRows("", d.entries, true, width, height-1)
-	if slices.Equal(before, after) {
+	hadFrame := t.frame != ""
+	original := viewportText(d.painted, d.entries[d.next:], false, width, height)
+	before := projectViewport(original, hadFrame, width, height)
+	if t.activeReply != nil {
+		t.activeReply.reflow()
+	}
+	body := viewportText("", d.entries, true, width, height)
+	after := projectViewport(body, hadFrame, width, height)
+	d.next = len(d.entries)
+	t.tail.Reset()
+	t.tail.WriteString(after.pending)
+	if slices.Equal(before.rows, after.rows) && before.open == after.open {
+		d.painted = strings.TrimSuffix(original, before.pending) + after.pending
 		return
 	}
 	t.eraseFrame()
-	t.frameAbove = 0
-	t.frame = ""
-	if len(before) > 0 {
-		fmt.Fprintf(t.Out, "\x1b[%dA", len(before))
+	up := len(before.rows)
+	if before.open {
+		up--
+	}
+	if up > 0 {
+		fmt.Fprintf(t.Out, "\x1b[%dA", up)
 	}
 	fmt.Fprint(t.Out, "\r\x1b[J")
-	d.painted = ""
-	if len(after) > 0 {
-		d.painted = strings.Join(after, "\n") + "\n"
-		fmt.Fprint(t.Out, strings.ReplaceAll(d.painted, "\n", "\r\n"))
+	visible := strings.Join(after.rows, "\n")
+	if len(after.rows) > 0 && !after.open {
+		visible += "\n"
 	}
-	d.next = len(d.entries)
+	fmt.Fprint(t.Out, strings.ReplaceAll(visible, "\n", "\r\n"), t.frame)
+	t.lineOpen = after.open
+	d.painted = visible + after.pending
 }
