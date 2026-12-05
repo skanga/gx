@@ -120,7 +120,8 @@ func configCommand(root string, args []string, out io.Writer) error {
 	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			msg += " " + words[1]
+			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "skill_symlink_authorities", "tool_placement"}
+			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
 	}
@@ -286,8 +287,19 @@ func configCommand(root string, args []string, out io.Writer) error {
 				entries = entries[len(entries)-1:]
 			}
 		}
+		unknown := []unknownSetting{}
+		if op == "list" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			unknown = settingDiagnostics(root, cwd, global, workspace, false)
+		}
 		if asJSON {
-			return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "entries": entries, "unknown": []string{}})
+			return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "entries": entries, "unknown": unknown})
+		}
+		for _, issue := range unknown {
+			fmt.Fprintln(os.Stderr, "gx config:", issue)
 		}
 		for _, e := range entries {
 			var line strings.Builder

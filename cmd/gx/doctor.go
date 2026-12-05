@@ -101,6 +101,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
 	}
+	for _, issue := range settingDiagnostics(storage, cwd, false, false, true) {
+		d.add("Config", "config", "warn", issue.String(), "check the setting name")
+	}
 	if d.Model == "" {
 		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
 	} else {

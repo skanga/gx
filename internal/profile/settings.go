@@ -123,6 +123,18 @@ func setBoolSetting(root, name string, enabled *bool, binding string) (bool, err
 
 // ProjectSettings reads the defaults in the launch directory.
 func ProjectSettings(dir string) (map[string]json.RawMessage, string, error) {
+	data, name, err := ProjectSettingsJSON(dir)
+	if err != nil || data == nil {
+		return nil, name, err
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(data, &obj) != nil {
+		return nil, "", nil
+	}
+	return obj, name, nil
+}
+
+func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 	for _, name := range []string{".gx.json", ".fx.json"} {
 		path := filepath.Join(dir, name)
 		info, err := os.Lstat(path)
@@ -139,14 +151,10 @@ func ProjectSettings(dir string) (map[string]json.RawMessage, string, error) {
 		if err != nil {
 			return nil, name, err
 		}
-		var obj map[string]json.RawMessage
 		if !json.Valid(b) {
 			return nil, name, fmt.Errorf("%s isn't valid JSON", name)
 		}
-		if json.Unmarshal(b, &obj) == nil {
-			return obj, name, nil
-		}
-		break
+		return b, name, nil
 	}
 	return nil, "", nil
 }
@@ -174,7 +182,7 @@ type settingsLayer struct {
 	Authorities json.RawMessage `json:"skill_symlink_authorities"`
 }
 
-func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
+func SettingsJSON(storage string) (json.RawMessage, error) {
 	path := filepath.Join(storage, SettingsFile)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -186,10 +194,15 @@ func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
 	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
 		return nil, fmt.Errorf("invalid settings file %s", path)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	return os.ReadFile(path)
+}
+
+func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
+	data, err := SettingsJSON(storage)
+	if err != nil || data == nil {
 		return nil, err
 	}
+	path := filepath.Join(storage, SettingsFile)
 	var settings struct {
 		settingsLayer
 		Workspaces map[string]json.RawMessage `json:"workspaces"`

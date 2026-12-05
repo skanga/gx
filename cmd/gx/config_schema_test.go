@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,86 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	}
 	if content, err := os.ReadFile(path); err != nil || !strings.Contains(string(content), "unrelated") {
 		t.Fatal(err, string(content))
+	}
+}
+
+func TestUnknownSettingsCLI(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	workspaceKey, _ := json.Marshal(repo)
+	data := `{"efort":false,"unrecognized":{"child":1},"workspaces":{` + string(workspaceKey) + `:{"effrot":true},"other":{"efort":true}}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"max_agent_step":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=https://configured.invalid", "GX_API_KEY=fixture")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v %s %s", args, err, raw, stderr.String())
+		}
+		return string(raw), stderr.String()
+	}
+	raw, stderr := run("doctor", "--json")
+	var report diagnosis
+	if err := json.Unmarshal([]byte(raw), &report); err != nil || stderr != "" {
+		t.Fatal(raw, stderr, err)
+	}
+	var warnings []string
+	for _, c := range report.Checks {
+		if c.Name == "config" && c.Status == "warn" {
+			warnings = append(warnings, c.Detail)
+		}
+	}
+	want := []string{
+		"unknown setting efort in $GX_HOME/settings.json (did you mean effort?)",
+		"unknown setting unrecognized in $GX_HOME/settings.json",
+		"unknown setting effrot in $GX_HOME/settings.json for workspace " + repo + " (did you mean effort?)",
+		"unknown setting efort in $GX_HOME/settings.json for workspace other (did you mean effort?)",
+		"unknown setting max_agent_step in .gx.json (did you mean max_agent_steps?)",
+	}
+	if !slices.Equal(warnings, want) {
+		t.Fatal(warnings)
+	}
+	for _, tc := range []struct {
+		flag    string
+		indexes []int
+	}{{"", []int{0, 1, 2, 4}}, {"--global", []int{0, 1}}, {"--workspace", []int{2}}} {
+		args := []string{"config", "list"}
+		if tc.flag != "" {
+			args = append(args, tc.flag)
+		}
+		raw, stderr = run(append(args, "--json")...)
+		var list struct{ Unknown []unknownSetting }
+		if err := json.Unmarshal([]byte(raw), &list); err != nil || stderr != "" || len(list.Unknown) != len(tc.indexes) {
+			t.Fatal(raw, stderr, err)
+		}
+		_, stderr = run(args...)
+		var lines []string
+		for i, idx := range tc.indexes {
+			if list.Unknown[i].String() != want[idx] {
+				t.Fatal(list.Unknown)
+			}
+			lines = append(lines, "gx config: "+want[idx])
+		}
+		if stderr != strings.Join(lines, "\n")+"\n" {
+			t.Fatal(stderr)
+		}
+	}
+	if _, stderr = run("status", "--json"); stderr != "" {
+		t.Fatal(stderr)
 	}
 }

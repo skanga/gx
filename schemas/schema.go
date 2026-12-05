@@ -3,7 +3,10 @@ package schemas
 
 import (
 	_ "embed"
+	"encoding/json"
 	"io"
+	"maps"
+	"slices"
 )
 
 //go:embed settings.json
@@ -19,4 +22,26 @@ func Write(out io.Writer, projectFile bool) error {
 	}
 	_, err := io.WriteString(out, doc)
 	return err
+}
+
+// PropertyNames returns the keys in the selected schema object. An empty
+// definition selects the document root.
+func PropertyNames(projectFile bool, definition string) []string {
+	doc := settings
+	if projectFile {
+		doc = project
+	}
+	type object struct{ Properties map[string]json.RawMessage }
+	var schema struct {
+		object
+		Defs map[string]object `json:"$defs"`
+	}
+	if err := json.Unmarshal([]byte(doc), &schema); err != nil {
+		panic(err)
+	}
+	props := schema.Properties
+	if definition != "" {
+		props = schema.Defs[definition].Properties
+	}
+	return slices.Sorted(maps.Keys(props))
 }
