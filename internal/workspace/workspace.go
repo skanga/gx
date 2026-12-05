@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
@@ -328,6 +329,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	shellTimeout time.Duration
 	mcpRun       bool
 	mcpOpen      string
 	definition   string
@@ -381,9 +383,21 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if call.Name == "skill" {
 		return w.prepareSkill(call, catalog)
 	}
-	args, err := arguments(call)
-	if err != nil {
-		return nil, err
+	var args map[string]string
+	var run ShellRun
+	if call.Name == "shell" {
+		var err error
+		run, err = ParseShellRun(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		args = map[string]string{"command": run.Command, "cwd": run.Cwd}
+	} else {
+		var err error
+		args, err = arguments(call)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if call.Name == "install_skill" {
 		raw := args["source"]
@@ -410,7 +424,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if err != nil {
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins, shellTimeout: run.Timeout}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
@@ -525,6 +539,11 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":
+		if a.shellTimeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, a.shellTimeout)
+			defer cancel()
+		}
 		if a.install != nil {
 			return a.install.install(ctx, a.workspace)
 		}

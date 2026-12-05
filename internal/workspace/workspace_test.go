@@ -431,3 +431,52 @@ func TestProjectInstructionLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestShellRunDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sleep")
+	}
+	w := testWorkspace(t)
+	put(t, w, "subdir/input", "")
+	ctx := context.Background()
+	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"request":{"action":"run","cwd":"subdir","command":"sleep 3 && touch finished","timeout_ms":50}}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Target != filepath.Join(w.Root, "subdir") {
+		t.Fatal(a.Target)
+	}
+	if _, err := a.Execute(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("deadline: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Target, "finished")); !os.IsNotExist(err) {
+		t.Fatalf("command completed: %v", err)
+	}
+}
+
+func TestShellRunRepair(t *testing.T) {
+	w := testWorkspace(t)
+	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"pwd","timeout_ms":"100"}`})
+	if a != nil || err == nil {
+		t.Fatal("accepted malformed request")
+	}
+	var report struct {
+		Error struct {
+			Code     string
+			Executed *bool
+			Retry    json.RawMessage `json:"retry_with"`
+		}
+	}
+	if json.Unmarshal([]byte(err.Error()), &report) != nil || report.Error.Code != "invalid_shell_request" || report.Error.Executed == nil || *report.Error.Executed {
+		t.Fatal(err)
+	}
+	run, err := ParseShellRun(string(report.Error.Retry))
+	if err != nil || run.Command != "pwd" || run.Timeout != 100*time.Millisecond {
+		t.Fatal(run, err)
+	}
+	for _, args := range []string{`{"request":{"command":"pwd"},"command":"ls"}`, `{"command":"pwd","timeout_ms":0}`, `{"command":"pwd","timeout_ms":99999999999999999999}`} {
+		if _, err := ParseShellRun(args); err == nil {
+			t.Fatalf("accepted %s", args)
+		}
+	}
+}

@@ -29,7 +29,7 @@ if sys.platform == "darwin":
 root, tmp = (Path(arg).resolve() for arg in sys.argv[1:])
 binary = tmp / "gx"
 steps = [
-    ("shell", {"command": "go test ./..."}),
+    ("shell", {"action": "run", "command": "go test ./...", "timeout_ms": 60000}),
     ("read_file", {"path": "add.go"}),
     ("edit_file", {"path": "add.go", "old_string": "return a - b", "new_string": "return a + b"}),
     ("shell", {"command": "go test ./..."}),

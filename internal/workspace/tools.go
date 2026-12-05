@@ -4,7 +4,6 @@ package workspace
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"gx/internal/model"
 )
@@ -28,6 +27,10 @@ func Tools() []model.Tool {
 	var result []model.Tool
 	for _, s := range specs {
 		props := map[string]any{}
+		if s.name == "shell" {
+			props["action"] = map[string]any{"type": "string", "enum": []string{"run"}}
+			props["timeout_ms"] = map[string]any{"type": "integer", "minimum": 1, "description": "Kill the command after this many milliseconds. Only set when a deadline is needed."}
+		}
 		for _, fields := range [][]string{s.required, s.optional} {
 			for _, key := range fields {
 				props[key] = map[string]any{"type": "string"}
@@ -89,9 +92,7 @@ func arguments(call model.Call) (map[string]string, error) {
 				return nil, fmt.Errorf("%s must have a value", key)
 			}
 		}
-		if call.Name == "shell" && strings.TrimSpace(args["command"]) == "" {
-			return nil, fmt.Errorf("empty command")
-		}
+
 		return args, nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", call.Name)

@@ -29,8 +29,14 @@ func (a *Agent) repeatOf(action *workspace.Action) string {
 	return ""
 }
 func repeatedAction(root string, op session.Operation, action *workspace.Action) bool {
-	var old, requested struct{ Path, Cwd, Command string }
-	if json.Unmarshal([]byte(op.Call.Arguments), &old) != nil || json.Unmarshal([]byte(action.Call.Arguments), &requested) != nil {
+	var old struct{ Path, Cwd, Command string }
+	if op.Call.Name == "shell" {
+		run, err := workspace.ParseShellRun(op.Call.Arguments)
+		if err != nil {
+			return false
+		}
+		old.Command, old.Cwd = run.Command, run.Cwd
+	} else if json.Unmarshal([]byte(op.Call.Arguments), &old) != nil {
 		return false
 	}
 	target := op.Target
@@ -55,7 +61,7 @@ func repeatedAction(root string, op session.Operation, action *workspace.Action)
 	case "edit_file", "write_file":
 		return action.Edit != nil
 	case "shell":
-		return action.Call.Name == "shell" && strings.TrimSpace(old.Command) == strings.TrimSpace(requested.Command)
+		return action.Call.Name == "shell" && strings.TrimSpace(old.Command) == strings.TrimSpace(action.ShellCommand())
 	default:
 		return op.Call.Name == action.Call.Name && op.Call.Arguments == action.Call.Arguments
 	}
