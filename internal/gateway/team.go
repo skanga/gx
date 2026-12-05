@@ -13,9 +13,9 @@ import (
 
 // TeamLookup pins the credential and endpoint used to name and query a team.
 type TeamLookup struct {
-	ID          string
-	origin, key string
-	loginID     string
+	ID            string
+	origin, key   string
+	loginID, team string
 }
 
 func CurrentTeam() TeamLookup {
@@ -27,21 +27,19 @@ func CurrentTeam() TeamLookup {
 	t := TeamLookup{origin: origin, key: oidc}
 	kind, subject := "oidc", ""
 	if oidc == "" {
-		var source string
-		t.key, source, _ = LocalCredential()
-		kind, subject = "api_key", t.key
-		if source == "Vercel login" {
-			path, err := loginPath()
-			if err != nil {
-				return TeamLookup{}
-			}
-			session, err := readLogin(path)
-			if err != nil || session.Access != t.key {
-				return TeamLookup{}
-			}
-			t.loginID = session.ID
-			kind, subject = "vercel_login", session.ID
+		auth, err := resolveCredential(context.Background(), false)
+		if err != nil {
+			return TeamLookup{}
 		}
+		t.key, t.loginID, t.team = auth.Key, auth.loginID, auth.Team
+		kind, subject = "api_key", auth.Key
+		if auth.loginID != "" {
+			kind, subject = "vercel_login", auth.loginID
+			if auth.Team != "" {
+				kind, subject = "vercel_team", auth.Team
+			}
+		}
+
 	} else if len(oidc) <= 16<<10 {
 		parts := strings.Split(oidc, ".")
 		if len(parts) == 3 {
@@ -68,15 +66,14 @@ func CurrentTeam() TeamLookup {
 
 func (t TeamLookup) Credits(ctx context.Context) (Credits, error) {
 	if t.loginID == "" {
-		return fetchCredits(ctx, t.origin, t.key)
+		return fetchCredits(ctx, t.origin, t.key, t.team)
 	}
-	key, _, err := ResolveCredential(ctx)
+	auth, err := RequestCredential(ctx)
 	if err != nil {
 		return Credits{}, err
 	}
-	current := CurrentTeam()
-	if current.loginID != t.loginID || current.key != key {
+	if auth.loginID != t.loginID || auth.Team != t.team {
 		return Credits{}, errors.New("Gateway credential changed during team lookup")
 	}
-	return fetchCredits(ctx, t.origin, key)
+	return fetchCredits(ctx, t.origin, auth.Key, auth.Team)
 }

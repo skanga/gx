@@ -99,14 +99,30 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(dict(issuer=origin, device_authorization_endpoint=origin+"/device",
                                                 token_endpoint=origin+"/token")).encode())
             return
-        if self.path == "/coding-agent/v1/models":
+        if self.path in ("/v2/teams", "/v2/teams?until=99"):
+            assert self.headers["Authorization"] == "Bearer device-native"
+            result = (dict(teams=[dict(id="team_one", slug="first")], pagination=dict(next=99))
+                      if self.path == "/v2/teams" else dict(teams=[dict(id="team_two", slug="second")]))
+            self.mcp_reply(200, json.dumps(result).encode())
+            return
+        if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer device-native":
+                assert self.path.endswith("?teamId=team_two")
+                assert self.headers.get("x-vercel-ai-gateway-team") is None
+                self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
+                return
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"deepseek/deepseek-v4.1-flash","tags":["tool-use"]}]}')
                 return
             assert self.headers.get("Authorization") == "Bearer native-fixture"
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
+        if self.path == "/coding-agent/v1/credits?teamId=team_two":
+            assert self.headers["Authorization"] == "Bearer device-native"
+            self.mcp_reply(200, b'{"token_pass":{}}')
+            return
         if self.path == "/coding-agent/v1/credits":
+            assert self.headers.get("Authorization") != "Bearer device-native"
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"token_pass":{}}')
                 return
@@ -212,7 +228,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 else:
                     assert form["device_code"] == ["device-fixture"]
                     assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
-                body = dict(access_token="native-fixture", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
+                body = dict(access_token="device-native", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
             self.mcp_reply(200,json.dumps(body).encode())
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -223,7 +239,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Startup fixture answered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
                 return
             assert self.headers.get("ai-language-model-id") == "native-model"
-            assert self.headers.get("Authorization") == "Bearer native-fixture"
+            assert self.headers.get("Authorization") in ("Bearer native-fixture", "Bearer device-native")
+            assert self.headers.get("x-vercel-ai-gateway-team") == ("team_two" if self.headers["Authorization"] == "Bearer device-native" else None)
             assert request["providerOptions"]["gateway"]["speed"] == "fast"
             last = request["prompt"][-1]
             if last["role"] == "user":
@@ -3061,13 +3078,18 @@ if sys.platform.startswith("linux"):
     assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
     gateway_env.update(GX_OAUTH_CLIENT_ID="gx-fixture", GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
     device = Terminal(extra_env=gateway_env, flags=("login", "vercel"), first_output=b"verify code ABCD-EFGH.")
+    device.expect(b"Team [1]: first")
+    os.write(device.fd, b"\x1b[B")
+    device.expect(b"Team [2]: second")
+    os.write(device.fd,b"\r")
     device.expect(b"Signed in to Vercel.")
     device.close(finished=True)
-    assert all(secret not in device.output for secret in (b"device-fixture", b"refresh-fixture", b"native-fixture"))
+    assert all(secret not in device.output for secret in (b"device-fixture", b"refresh-fixture", b"device-native"))
     state = Path(gateway_env["GX_HOME"]) / "vercel-auth.json"
     assert state.stat().st_mode & 0o777 == 0o600
     assert b"Provider set to gateway" in device.output
     old = json.loads(state.read_text())
+    assert (old["team_id"], old["team_slug"]) == ("team_two", "second")
     state.write_text(json.dumps(dict(old, expires_at=1)))
     (state.parent / "api-key").write_text("lower-priority-key")
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))

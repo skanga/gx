@@ -41,7 +41,7 @@ type capabilityCatalog struct {
 
 func (c *Client) catalogCredential() [sha256.Size]byte {
 	if c.Protocol == "gateway" {
-		return sha256.Sum256([]byte(gateway.Credential()))
+		return gateway.LocalRequestAuth().Fingerprint()
 	}
 	return [sha256.Size]byte{}
 }

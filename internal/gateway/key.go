@@ -37,26 +37,42 @@ func storedDisabled() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
-func ResolveCredential(ctx context.Context) (key, source string, err error) {
-	return resolveCredential(ctx, true)
+type RequestAuth struct {
+	Key, Source, Team string
+	loginID           string
 }
 
-// LocalCredential inspects the saved login without contacting its issuer.
-func LocalCredential() (key, source string, err error) {
-	return resolveCredential(context.Background(), false)
+func (a RequestAuth) Fingerprint() [sha256.Size]byte {
+	if a.Team == "" {
+		return sha256.Sum256([]byte(a.Key))
+	}
+	return sha256.Sum256([]byte(a.Key + "\x00" + a.Team))
 }
-func resolveCredential(ctx context.Context, refresh bool) (key, source string, err error) {
-	if key = os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
-		return key, "Vercel OIDC", nil
+func LocalRequestAuth() RequestAuth {
+	auth, _ := resolveCredential(context.Background(), false)
+	return auth
+}
+func RequestCredential(ctx context.Context) (RequestAuth, error) { return resolveCredential(ctx, true) }
+func LocalCredential() (key, source string, err error) {
+	auth, err := resolveCredential(context.Background(), false)
+	return auth.Key, auth.Source, err
+}
+func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
+	if key := os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
+		return RequestAuth{Key: key, Source: "Vercel OIDC"}, nil
 	}
-	if key = os.Getenv("AI_GATEWAY_API_KEY"); key != "" {
-		return key, "API key", nil
+	if key := os.Getenv("AI_GATEWAY_API_KEY"); key != "" {
+		return RequestAuth{Key: key, Source: "API key"}, nil
 	}
-	if key, ok, err := savedLoginCredential(ctx, refresh); err != nil {
-		return "", "unavailable", err
+	if s, ok, err := savedLoginCredential(ctx, refresh); err != nil {
+		return RequestAuth{Source: "unavailable"}, err
 	} else if ok {
-		return key, "Vercel login", nil
+		return RequestAuth{Key: s.Access, Source: "Vercel login", Team: s.TeamID, loginID: s.ID}, nil
 	}
+	key, source, err := storedKey(ctx)
+	return RequestAuth{Key: key, Source: source}, err
+}
+func storedKey(ctx context.Context) (key, source string, err error) {
 	if storedDisabled() {
 		return "", "missing", nil
 	}
@@ -66,7 +82,7 @@ func resolveCredential(ctx context.Context, refresh bool) (key, source string, e
 	}
 	var raw []byte
 	if runtime.GOOS == "darwin" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		raw, err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keyService(path), "-a", "gx", "-w").Output()
 		var exit *exec.ExitError

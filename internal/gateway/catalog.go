@@ -62,7 +62,8 @@ func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	if err != nil {
 		return Catalog{}, err
 	}
-	key, _, err := ResolveCredential(ctx)
+	auth, err := RequestCredential(ctx)
+	key := auth.Key
 	if err != nil {
 		return Catalog{}, err
 	}
@@ -82,6 +83,9 @@ func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 		req.Header.Set("Accept", "application/json")
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
+			if auth.Team != "" {
+				req.URL.RawQuery = "teamId=" + auth.Team
+			}
 		}
 		resp, err := client.Do(req)
 		if ctx.Err() != nil {

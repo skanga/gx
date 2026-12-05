@@ -584,17 +584,19 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	}
 	base := c.baseURL()
 	var requestTeam gatewayTeam
+	var gatewayAuth gateway.RequestAuth
 	if c.Protocol == "gateway" {
 		var err error
 		base, err = gateway.Origin()
 		if err != nil {
 			return nil, err
 		}
-		cred.AccessToken, _, err = gateway.ResolveCredential(ctx)
+		gatewayAuth, err = gateway.RequestCredential(ctx)
+		cred.AccessToken = gatewayAuth.Key
 		if err != nil {
 			return nil, err
 		}
-		requestTeam = gatewayTeam{c.ConnectionID(), sha256.Sum256([]byte(cred.AccessToken))}
+		requestTeam = gatewayTeam{c.ConnectionID(), gatewayAuth.Fingerprint()}
 		if cred.AccessToken == "" {
 			return nil, errors.New("set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN to use gateway chat")
 		}
@@ -612,6 +614,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		}
 		if c.Protocol == "gateway" {
+			if gatewayAuth.Team != "" {
+				req.Header.Set("x-vercel-ai-gateway-team", gatewayAuth.Team)
+			}
 			req.Header.Set("ai-gateway-protocol-version", "0.0.1")
 			req.Header.Set("ai-language-model-specification-version", "4")
 			req.Header.Set("ai-language-model-id", name)

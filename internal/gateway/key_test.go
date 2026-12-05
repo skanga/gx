@@ -19,8 +19,8 @@ func TestStoredKeyResolution(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		got, _, err := ResolveCredential(context.Background())
-		if err != nil || got != want {
+		got, err := RequestCredential(context.Background())
+		if err != nil || got.Key != want {
 			t.Fatal("unexpected Gateway credential resolution", err)
 		}
 	}
@@ -43,7 +43,7 @@ func TestStoredKeyResolution(t *testing.T) {
 		if err := os.Chmod(path, 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ResolveCredential(context.Background()); err == nil {
+		if _, err := RequestCredential(context.Background()); err == nil {
 			t.Fatal("accepted readable profile key")
 		}
 		if err := os.Rename(path, path+".target"); err != nil {
@@ -55,7 +55,7 @@ func TestStoredKeyResolution(t *testing.T) {
 		if err := os.Symlink(path+".target", path); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ResolveCredential(context.Background()); err == nil {
+		if _, err := RequestCredential(context.Background()); err == nil {
 			t.Fatal("followed credential symlink")
 		}
 	}

@@ -108,7 +108,7 @@ func discoverIssuer(ctx context.Context, issuer string) (metadata, error) {
 	return m, nil
 }
 
-func DeviceLogin(ctx context.Context, notify func(page, code string)) error {
+func DeviceLogin(ctx context.Context, notify func(page, code string), choose func(context.Context, []LoginTeam, int) (int, error)) error {
 	issuer, err := issuerURL()
 	if err != nil {
 		return err
@@ -139,7 +139,7 @@ func DeviceLogin(ctx context.Context, notify func(page, code string)) error {
 	if page == "" {
 		page = d.URI
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(d.Expires)*time.Second)
+	pollCtx, cancel := context.WithTimeout(ctx, time.Duration(d.Expires)*time.Second)
 	defer cancel()
 	notify(page, d.Code)
 	if d.Interval == 0 {
@@ -147,12 +147,12 @@ func DeviceLogin(ctx context.Context, notify func(page, code string)) error {
 	}
 	for {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-pollCtx.Done():
+			return pollCtx.Err()
 		case <-time.After(time.Duration(d.Interval) * time.Second):
 		}
 		var grant tokenGrant
-		err := oauthJSON(ctx, m.Token, url.Values{"client_id": {id}, "grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {d.Device}}, &grant)
+		err := oauthJSON(pollCtx, m.Token, url.Values{"client_id": {id}, "grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {d.Device}}, &grant)
 		switch err {
 		case oauthFailure("authorization_pending"):
 			continue
@@ -165,6 +165,9 @@ func DeviceLogin(ctx context.Context, notify func(page, code string)) error {
 		}
 		session := deviceSession{Issuer: issuer, Client: id}
 		if err := session.apply(grant); err != nil {
+			return err
+		}
+		if err := session.selectTeam(ctx, choose); err != nil {
 			return err
 		}
 		return saveDeviceLogin(ctx, session)

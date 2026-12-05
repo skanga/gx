@@ -41,9 +41,9 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 		}
 	}
 	if !apiKey {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
 		defer stop()
-		err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) })
+		err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
 		if err == nil {
 			err = activate(ctx)
 		}

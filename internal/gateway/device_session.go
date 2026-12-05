@@ -18,12 +18,14 @@ import (
 const LoginFile = "vercel-auth.json"
 
 type deviceSession struct {
-	ID      string `json:"login_id"`
-	Issuer  string `json:"issuer"`
-	Client  string `json:"client_id"`
-	Access  string `json:"access_token"`
-	Refresh string `json:"refresh_token,omitempty"`
-	Expires int64  `json:"expires_at"`
+	TeamID   string `json:"team_id,omitempty"`
+	TeamSlug string `json:"team_slug,omitempty"`
+	ID       string `json:"login_id"`
+	Issuer   string `json:"issuer"`
+	Client   string `json:"client_id"`
+	Access   string `json:"access_token"`
+	Refresh  string `json:"refresh_token,omitempty"`
+	Expires  int64  `json:"expires_at"`
 }
 
 func (s *deviceSession) apply(g tokenGrant) error {
@@ -76,63 +78,63 @@ func readLogin(path string) (s deviceSession, err error) {
 		return s, err
 	}
 	defer clear(data)
-	if json.Unmarshal(data, &s) != nil || !validKey([]byte(s.Access)) || s.Refresh != "" && !validKey([]byte(s.Refresh)) || len(s.ID) != 32 || s.Client == "" || s.Expires <= 0 {
+	if json.Unmarshal(data, &s) != nil || !validKey([]byte(s.Access)) || s.Refresh != "" && !validKey([]byte(s.Refresh)) || len(s.ID) != 32 || s.Client == "" || s.Expires <= 0 || s.TeamID != "" && !teamIdentifier.MatchString(s.TeamID) || s.TeamSlug != "" && !teamIdentifier.MatchString(s.TeamSlug) {
 		return s, errors.New("invalid Vercel session")
 	}
 	return
 }
-func savedLoginCredential(ctx context.Context, refresh bool) (string, bool, error) {
+func savedLoginCredential(ctx context.Context, refresh bool) (deviceSession, bool, error) {
 	path, err := loginPath()
 	if err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
 	s, err := readLogin(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+		return deviceSession{}, false, nil
 	}
 	if err != nil {
-		return "", false, errors.New("could not read saved Vercel login")
+		return deviceSession{}, false, errors.New("could not read saved Vercel login")
 	}
 	issuer, err := issuerURL()
 	if err != nil || issuer != s.Issuer {
-		return "", false, errors.New("saved Vercel login belongs to a different issuer")
+		return deviceSession{}, false, errors.New("saved Vercel login belongs to a different issuer")
 	}
 	if !refresh || time.Now().Unix() < s.Expires {
-		return s.Access, true, nil
+		return s, true, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	lock, err := filelock.ForPath(ctx, path)
 	if err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
 	defer lock.Close()
 	s, err = readLogin(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+		return deviceSession{}, false, nil
 	}
 	if err != nil || issuer != s.Issuer {
-		return "", false, errors.New("could not reload saved Vercel login")
+		return deviceSession{}, false, errors.New("could not reload saved Vercel login")
 	}
 	if time.Now().Unix() < s.Expires {
-		return s.Access, true, nil
+		return s, true, nil
 	}
 	if s.Refresh == "" {
-		return "", false, errors.New("Vercel session expired; run gx login vercel")
+		return deviceSession{}, false, errors.New("Vercel session expired; run gx login vercel")
 	}
 	m, err := discoverIssuer(ctx, issuer)
 	if err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
 	var grant tokenGrant
 	if err := oauthJSON(ctx, m.Token, url.Values{"client_id": {s.Client}, "grant_type": {"refresh_token"}, "refresh_token": {s.Refresh}}, &grant); err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
 	if err := s.apply(grant); err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
 	if err := writeLogin(path, s); err != nil {
-		return "", false, err
+		return deviceSession{}, false, err
 	}
-	return s.Access, true, nil
+	return s, true, nil
 }

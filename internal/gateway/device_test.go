@@ -51,7 +51,7 @@ func TestDeviceLoginPolling(t *testing.T) {
 			t.Fatal("unexpected verification instruction")
 		}
 	}
-	if err := DeviceLogin(context.Background(), notify); err != oauthFailure("access_denied") {
+	if err := DeviceLogin(context.Background(), notify, nil); err != oauthFailure("access_denied") {
 		t.Fatalf("denial: %v", err)
 	}
 	if polls != 3 || timestamps[2].Sub(timestamps[1]) < 6*time.Second {
@@ -59,7 +59,7 @@ func TestDeviceLoginPolling(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := DeviceLogin(ctx, func(page, code string) { notify(page, code); cancel() }); !errors.Is(err, context.Canceled) || polls != 3 {
+	if err := DeviceLogin(ctx, func(page, code string) { notify(page, code); cancel() }, nil); !errors.Is(err, context.Canceled) || polls != 3 {
 		t.Fatal("cancelled login polled the issuer", err)
 	}
 	path, _ := loginPath()

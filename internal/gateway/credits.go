@@ -106,14 +106,14 @@ func FetchCredits(ctx context.Context) (Credits, error) {
 	if err != nil {
 		return Credits{}, err
 	}
-	key, _, err := ResolveCredential(ctx)
+	auth, err := RequestCredential(ctx)
 	if err != nil {
 		return Credits{}, err
 	}
-	return fetchCredits(ctx, origin, key)
+	return fetchCredits(ctx, origin, auth.Key, auth.Team)
 }
 
-func fetchCredits(ctx context.Context, origin, key string) (Credits, error) {
+func fetchCredits(ctx context.Context, origin, key, team string) (Credits, error) {
 	var zero Credits
 	client := gatewayHTTPClient()
 	for attempt := 0; ; attempt++ {
@@ -123,6 +123,9 @@ func fetchCredits(ctx context.Context, origin, key string) (Credits, error) {
 		}
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
+			if team != "" {
+				req.URL.RawQuery = "teamId=" + team
+			}
 		}
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)
