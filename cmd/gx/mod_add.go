@@ -33,16 +33,7 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	confirm := func(s profile.ModShow) error {
-		var b strings.Builder
-		fmt.Fprintf(&b, "Mod: %s (%s)\n  source       %s\n", s.Name, *s.Version, modCell(*s.Source, 1024))
-		if s.Commit != nil {
-			fmt.Fprintf(&b, "  commit       %s\n", *s.Commit)
-		}
-		if strings.TrimSpace(s.Description) != "" {
-			fmt.Fprintf(&b, "  description  %s\n", modCell(s.Description, 512))
-		}
-		writeModAssets(&b, s)
-		if _, err := io.WriteString(notes, b.String()); err != nil {
+		if _, err := io.WriteString(notes, modPreview(s)); err != nil {
 			return err
 		}
 		if yes {
@@ -52,25 +43,9 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 			fmt.Fprintln(notes, "\nCannot confirm installation without a terminal. Re-run with --yes to install.")
 			return errReported
 		}
-		if _, err := fmt.Fprintf(notes, "\nInstall %s? [y/N] ", s.Name); err != nil {
-			return err
-		}
-		decision := make(chan bool, 1)
-		go func() {
-			answer, err := bufio.NewReader(io.LimitReader(in, 256)).ReadString('\n')
-			decision <- err == nil && strings.EqualFold(strings.TrimSpace(answer), "y")
-		}()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case yes := <-decision:
-			if yes {
-				return nil
-			}
-		}
-		fmt.Fprintln(notes, "Cancelled.")
-		return errReported
+		return confirmModChange(ctx, in, notes, "Install", s.Name)
 	}
+
 	s, err := profile.InstallMod(ctx, storage, sources[0], confirm)
 	if errors.Is(err, errReported) {
 		return err
@@ -80,4 +55,38 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 	}
 	_, err = fmt.Fprintf(out, "Installed %s (%s).\n", s.Name, *s.Version)
 	return err
+}
+
+func modPreview(s profile.ModShow) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Mod: %s (%s)\n  source       %s\n", s.Name, *s.Version, modCell(*s.Source, 1024))
+	if s.Commit != nil {
+		fmt.Fprintf(&b, "  commit       %s\n", *s.Commit)
+	}
+	if strings.TrimSpace(s.Description) != "" {
+		fmt.Fprintf(&b, "  description  %s\n", modCell(s.Description, 512))
+	}
+	writeModAssets(&b, s)
+	return b.String()
+}
+
+func confirmModChange(ctx context.Context, in *os.File, notes io.Writer, action, name string) error {
+	if _, err := fmt.Fprintf(notes, "\n%s %s? [y/N] ", action, name); err != nil {
+		return err
+	}
+	decision := make(chan bool, 1)
+	go func() {
+		answer, err := bufio.NewReader(io.LimitReader(in, 256)).ReadString('\n')
+		decision <- err == nil && strings.EqualFold(strings.TrimSpace(answer), "y")
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case yes := <-decision:
+		if yes {
+			return nil
+		}
+	}
+	fmt.Fprintln(notes, "Cancelled.")
+	return errReported
 }

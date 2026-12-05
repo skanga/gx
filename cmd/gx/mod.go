@@ -15,7 +15,7 @@ import (
 	"gx/internal/profile"
 )
 
-const modUsage = "gx mod [list [--json]] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable> NAME (aliases: on, off)"
+const modUsage = "gx mod [list [--json]] | gx mod update [NAME] [--yes] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable> NAME (aliases: on, off)"
 
 func modCommand(storage string, args []string, out io.Writer) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -24,6 +24,9 @@ func modCommand(storage string, args []string, out io.Writer) error {
 	}
 	if len(args) == 0 {
 		return listModCommand(storage, nil, out)
+	}
+	if args[0] == "update" {
+		return updateModCommand(storage, args[1:], os.Stdin, out, os.Stderr)
 	}
 	if args[0] == "add" {
 		return addModCommand(storage, args[1:], os.Stdin, out, os.Stderr)

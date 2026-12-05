@@ -22,6 +22,10 @@ var errModTooLarge = errors.New("mod exceeds the 4096-file or 64 MiB limit")
 // InstallMod previews the private copy that will become the live version.
 // Changes to the source while the confirmation prompt is open cannot change it.
 func InstallMod(ctx context.Context, storage, source string, confirm func(ModShow) error) (ModShow, error) {
+	return publishMod(ctx, storage, source, nil, func(s ModShow, _ ModChanges) error { return confirm(s) })
+}
+
+func publishMod(ctx context.Context, storage, source string, old *installedVersion, confirm func(ModShow, ModChanges) error) (ModShow, error) {
 	var preview ModShow
 	if !modsEnabled(storage) {
 		return preview, errors.New("enable experimental.mods in settings.json to manage mods")
@@ -39,6 +43,9 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 		source = filepath.Join(temp, "mod")
 		if err = fetchMod(ctx, source, &origin); err != nil {
 			return preview, err
+		}
+		if old != nil && old.record.Commit != nil && *old.record.Commit == *origin.Commit {
+			return preview, errModCurrent
 		}
 	}
 	src, err := filepath.Abs(source)
@@ -102,6 +109,9 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 	if err != nil {
 		return preview, err
 	}
+	if old != nil && m.Name != old.name {
+		return preview, errors.New("mod.json names a different mod")
+	}
 	live := filepath.Join(root, m.Name)
 	preview.ListedMod = ListedMod{Name: m.Name, Version: &m.Version, ModSource: origin}
 	preview.Description = m.Description
@@ -122,8 +132,14 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 	if err = os.WriteFile(filepath.Join(stage, ".fx-mod-source.json"), record, 0600); err != nil {
 		return preview, err
 	}
-	if err = confirm(preview); err != nil {
-		return preview, err
+	var changes ModChanges
+	if old != nil {
+		changes = old.changes(stage, m, preview, live)
+	}
+	if old == nil || changes != (ModChanges{}) {
+		if err = confirm(preview, changes); err != nil {
+			return preview, err
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return preview, err
@@ -133,11 +149,18 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 		return preview, err
 	}
 	defer lock.Close()
-	for _, link := range []string{live, live + ".off"} {
-		if _, err = os.Lstat(link); err == nil {
-			return preview, fmt.Errorf("mod '%s' is already installed", m.Name)
-		} else if !errors.Is(err, os.ErrNotExist) {
+	if old != nil {
+		live, err = old.currentLink(root)
+		if err != nil {
 			return preview, err
+		}
+	} else {
+		for _, link := range []string{live, live + ".off"} {
+			if _, err = os.Lstat(link); err == nil {
+				return preview, fmt.Errorf("mod '%s' is already installed", m.Name)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return preview, err
+			}
 		}
 	}
 	var token [8]byte
@@ -152,7 +175,18 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 	if err = os.Rename(stage, version); err != nil {
 		return preview, err
 	}
-	if err = os.Symlink(filepath.Join(".store", folder), live); err != nil {
+	link := live
+	if old != nil {
+		link = filepath.Join(root, ".link-"+folder)
+	}
+	err = os.Symlink(filepath.Join(".store", folder), link)
+	if err == nil && old != nil {
+		err = os.Rename(link, live)
+		if err != nil {
+			os.Remove(link)
+		}
+	}
+	if err != nil {
 		os.RemoveAll(version)
 		return preview, err
 	}
