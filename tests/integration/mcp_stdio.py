@@ -41,7 +41,7 @@ for line in sys.stdin:
     mode = os.environ["MODE"]
     if method == "server/discover":
         assert "GX_FIXTURE_PRIVATE" not in os.environ
-        assert os.getcwd() == os.environ["EXPECTED_DIR"]
+        assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
         if mode == "stall":
             time.sleep(60)

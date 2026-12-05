@@ -1,4 +1,5 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
+import errno
 import faulthandler
 import fcntl
 import hashlib
@@ -292,11 +293,22 @@ class Terminal:
             if pid:
                 break
             if time.monotonic() >= deadline:
-                os.kill(self.pid, signal.SIGKILL)
-                os.waitpid(self.pid, 0)
                 os.close(self.fd)
+                os.kill(self.pid, signal.SIGKILL)
                 raise AssertionError(("gx did not exit", self.output[-2000:]))
-            time.sleep(.01)
+            # Darwin can wait for the PTY output queue to drain while closing
+            # the slave. Consume the final redraws while polling for exit.
+            if select.select([self.fd], [], [], .05)[0]:
+                try:
+                    chunk = os.read(self.fd, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    chunk = b""
+                if chunk:
+                    self.output += chunk
+                else:
+                    time.sleep(.01)
         if not kill:
             assert termios.tcgetattr(self.fd) == self.original_mode, "terminal modes were not restored"
         os.close(self.fd)
