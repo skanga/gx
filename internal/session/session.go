@@ -702,6 +702,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		s.pending[call.ID] = true
 	}
 	m = m.Clone()
+	if m.RequestEstimate != nil {
+		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
+	}
 	next := s.state
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 {
 		next.Messages = append(slices.Clip(next.Messages), next.PendingSteering...)

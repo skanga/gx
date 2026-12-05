@@ -56,6 +56,11 @@ func (s *Session) ContextMessages() []model.Message {
 		start = s.state.Checkpoints[n-1].End
 	}
 	history = appendContext(history, s.state.Messages[start:])
+	for i, m := range history {
+		if m.RequestEstimate != nil && m.RequestEstimate.Checkpoints != len(s.state.Checkpoints) {
+			history[i].RequestEstimate = nil
+		}
+	}
 	s.mu.Unlock()
 	s.materializeToolImages(history)
 	attachSkillContext(history)

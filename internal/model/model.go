@@ -24,7 +24,15 @@ type Image struct {
 	ID                      int    `json:",omitempty"`
 }
 
+// RequestEstimate measures the input of the provider call that produced a reply.
+type RequestEstimate struct {
+	Checkpoints                    int `json:",omitempty"`
+	Connection, Model, ImageDigest string
+	Bytes, TextTokens              uint64
+}
+
 type Message struct {
+	RequestEstimate *RequestEstimate `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string  `json:",omitempty"`
 	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
@@ -55,6 +63,10 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.RequestEstimate != nil {
+		v := *m.RequestEstimate
+		m.RequestEstimate = &v
+	}
 	m.Images = slices.Clone(m.Images)
 	m.Calls = slices.Clone(m.Calls)
 	if m.Usage != nil {

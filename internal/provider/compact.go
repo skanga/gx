@@ -2,7 +2,13 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"math"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -21,33 +27,38 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	if reserve >= window {
 		reserve = min(uint64(32768), window/8)
 	}
-	estimate := func(messages []model.Message, definitions []model.Tool) (uint64, error) {
+	connection := c.ConnectionID()
+	var baseline model.RequestEstimate
+	var exact uint64
+	for i := len(history) - 1; i >= 0; i-- {
+		m := history[i]
+		last := m.RequestEstimate
+		if m.Role != "assistant" || last == nil || last.Connection != connection || last.Model != c.Model {
+			continue
+		}
+		if m.Usage != nil && m.Usage.Input != nil && *m.Usage.Input > 0 {
+			baseline, exact = *last, uint64(*m.Usage.Input)
+			break
+		}
+	}
+	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = projectToolImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {
 			return json.Marshal(requestBody(c.Protocol == "codex", c.Model, c.endpointHash(), view, definitions))
 		}
-		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{c.ConnectionID(), c.Model}), build)
-		if err == nil && imageCount(view) > 0 {
-			// Encoded pixels consume transport bytes. Counting their base64 as
-			// prompt text would trigger compaction even for a single screenshot.
-			textView := slices.Clone(view)
-			for i, m := range textView {
-				if len(m.Images) == 0 {
-					continue
-				}
-				images := slices.Clone(m.Images)
-				for j := range images {
-					images[j].Base64 = ""
-				}
-				textView[i].Images = images
-			}
-			body, err = build(textView)
+		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{connection, c.Model}), build)
+		if err != nil {
+			return 0, err
 		}
-		return estimateTokens(body), err
+		cost, err := measureRequest(body, view, build)
+		if calibrate && err == nil {
+			return calibratedTokens(cost, baseline, exact), nil
+		}
+		return cost.TextTokens, err
 	}
 	usable := window - reserve
 	threshold := usable * percent / 100
-	total, err := estimate(history, tools)
+	total, err := estimate(history, tools, true)
 	if err != nil || total < threshold {
 		return 0, err
 	}
@@ -55,7 +66,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	for first < len(history) && history[first].Role != "user" {
 		first++
 	}
-	fixed, err := estimate(history[:first], tools)
+	fixed, err := estimate(history[:first], tools, true)
 	if err != nil {
 		return 0, err
 	}
@@ -66,7 +77,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		if history[i].Role != "user" {
 			continue
 		}
-		cost, err := estimate(history[i:], nil)
+		cost, err := estimate(history[i:], nil, false)
 		if err != nil {
 			return 0, err
 		}
@@ -76,6 +87,63 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		kept++
 	}
 	return kept, nil
+}
+
+// Measure the fitted request. Pixel data contributes to transport size and
+// identity, while only the surrounding envelope contributes to text cost.
+func measureRequest(body []byte, view []model.Message, build func([]model.Message) ([]byte, error)) (model.RequestEstimate, error) {
+	cost := model.RequestEstimate{Bytes: uint64(len(body))}
+	if imageCount(view) > 0 {
+		h := sha256.New()
+		writePart := func(s string) {
+			var size [8]byte
+			binary.BigEndian.PutUint64(size[:], uint64(len(s)))
+			h.Write(size[:])
+			io.WriteString(h, s)
+		}
+		textView := slices.Clone(view)
+		for i, m := range view {
+			if len(m.Images) == 0 {
+				continue
+			}
+			images := slices.Clone(m.Images)
+			for j, im := range images {
+				writePart(m.Role)
+				writePart(im.MediaType)
+				writePart(im.Base64)
+				images[j].Base64 = ""
+			}
+			textView[i].Images = images
+		}
+		cost.ImageDigest = hex.EncodeToString(h.Sum(nil))
+		var err error
+		body, err = build(textView)
+		if err != nil {
+			return cost, err
+		}
+	}
+	cost.TextTokens = estimateTokens(body)
+	return cost, nil
+}
+
+func calibratedTokens(cost, last model.RequestEstimate, exact uint64) uint64 {
+	if last.Bytes == 0 || exact == 0 || cost.ImageDigest != last.ImageDigest {
+		return cost.TextTokens
+	}
+	if cost.ImageDigest != "" {
+		// Carry forward only the observed cost above the prior text estimate.
+		extra := exact - min(exact, last.TextTokens)
+		return cost.TextTokens + min(extra, math.MaxUint64-cost.TextTokens)
+	}
+	hi, lo := bits.Mul64(cost.Bytes, exact)
+	if hi >= last.Bytes {
+		return math.MaxUint64
+	}
+	q, r := bits.Div64(hi, lo, last.Bytes)
+	if r != 0 && q < math.MaxUint64 {
+		q++
+	}
+	return max(1, q)
 }
 
 func estimateTokens(body []byte) uint64 {

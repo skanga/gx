@@ -136,3 +136,60 @@ func TestDefaultByteCapBeforeSerialization(t *testing.T) {
 		}
 	}
 }
+
+func TestReportedUsageCalibratesSameImagesAfterResume(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/models" {
+					if protocol == "chat" {
+						io.WriteString(w, `{"data":[{"id":"fixture","context_window":10000}]}`)
+					} else {
+						io.WriteString(w, `{"models":[{"slug":"fixture","supported_in_api":true,"visibility":"list","context_window":10000},{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`)
+					}
+					return
+				}
+				if protocol == "chat" {
+					io.WriteString(w, events(chatStop, `{"choices":[],"usage":{"prompt_tokens":9000}}`, "[DONE]"))
+				} else {
+					io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":9000}}}`))
+				}
+			}))
+			client := func() *Client {
+				return &Client{Protocol: protocol, Model: "fixture", BaseURL: "http://fixture", APIKey: "fixture", HTTP: httpClient}
+			}
+			h := []model.Message{{Role: "user", Content: "inspect", Images: []model.Image{{MediaType: "image/png", Base64: "AAAA"}}}}
+			reply, err := client().Turn(context.Background(), h, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h = append(h, reply, model.Message{Role: "user", Content: "continue"})
+			saved, err := json.Marshal(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var resumed []model.Message
+			if err := json.Unmarshal(saved, &resumed); err != nil {
+				t.Fatal(err)
+			}
+			c := client()
+			if keep, err := c.CompactionRetention(context.Background(), resumed, nil, 80); err != nil || keep == 0 {
+				t.Fatalf("matching image: keep=%d err=%v", keep, err)
+			}
+			resumed[0].Images[0].Base64 = "BBBB"
+			if keep, err := c.CompactionRetention(context.Background(), resumed, nil, 80); err != nil || keep != 0 {
+				t.Fatalf("changed image: keep=%d err=%v", keep, err)
+			}
+		})
+	}
+}
+
+func TestTextCalibrationUsesRoundedByteRatio(t *testing.T) {
+	last := model.RequestEstimate{Bytes: 100, TextTokens: 42}
+	cost := model.RequestEstimate{Bytes: 151, TextTokens: 66}
+	for exact, want := range map[uint64]uint64{10: 16, 100: 151, 0: 66} {
+		if got := calibratedTokens(cost, last, exact); got != want {
+			t.Errorf("exact %d: got %d, want %d", exact, got, want)
+		}
+	}
+}

@@ -216,9 +216,12 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	key := imageLimitKey{c.ConnectionID(), name}
 	limit := c.imageLimit(key)
 	var resp *http.Response
+	var body []byte
+	var view []model.Message
+	var err error
 	lastRefused := -1
 	for {
-		body, view, err := fitImageRequest(ctx, history, limit, build)
+		body, view, err = fitImageRequest(ctx, history, limit, build)
 		if err != nil {
 			return zero, err
 		}
@@ -244,6 +247,14 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
+	}
+	if err == nil && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
+		cost, measureErr := measureRequest(body, view, build)
+		if measureErr != nil {
+			return zero, measureErr
+		}
+		cost.Connection, cost.Model = key.connection, name
+		msg.RequestEstimate = &cost
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash
