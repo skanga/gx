@@ -6,17 +6,22 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/rivo/uniseg"
+
 	"gx/internal/workspace"
 )
 
 // An episode starts at a dollar sign and lasts until the cursor leaves that
 // token. Hold its catalog so filtering does not read the disk per keystroke.
 type inlineSkills struct {
-	start     int
-	catalog   []workspace.Skill
-	matches   []workspace.Skill
-	selected  int
-	dismissed bool
+	start         int
+	catalog       []workspace.Skill
+	matches       []workspace.Skill
+	selected      int
+	dismissed     bool
+	completion    *workspace.Skill
+	suffix        string
+	suffixVisible bool
 }
 
 func (c *composer) selectedSkills() []workspace.Skill {
@@ -63,11 +68,17 @@ func (c *composer) updateInline(w *workspace.Workspace) {
 	if p.dismissed {
 		return
 	}
-	query := strings.ToLower(string(c.text[start+1:]))
+	typed := string(c.text[start+1:])
+	query := strings.ToLower(typed)
+	p.completion, p.suffix, p.suffixVisible = nil, "", false
 	p.matches = p.matches[:0]
 	p.selected = 0
 	var buckets [12][]workspace.Skill
-	for _, s := range p.catalog {
+	for i, s := range p.catalog {
+		if p.completion == nil && typed != "" && len(s.Name) > len(typed) && strings.EqualFold(s.Name[:len(typed)], typed) {
+			p.completion = &p.catalog[i]
+			p.suffix = s.Name[len(typed):]
+		}
 		score := skillScore(s, query)
 		if score > 0 {
 			buckets[score] = append(buckets[score], s)
@@ -120,6 +131,26 @@ func (p *inlineSkills) hint(width int) string {
 	return text
 }
 
+// A partially visible ending can still be accepted in full. Clip at a
+// grapheme boundary so a narrow terminal cannot split a displayed character.
+func (p *inlineSkills) visibleSuffix(width int) string {
+	p.suffixVisible = false
+	if p.dismissed || p.suffix == "" || width <= 0 {
+		return ""
+	}
+	clusters := uniseg.NewGraphemes(p.suffix)
+	end := 0
+	for clusters.Next() {
+		width -= clusters.Width()
+		if width < 0 {
+			break
+		}
+		_, end = clusters.Positions()
+	}
+	p.suffixVisible = end > 0
+	return p.suffix[:end]
+}
+
 func (c *composer) inlineKey(k key) bool {
 	p := c.inline
 	if p == nil || p.dismissed || len(p.matches) == 0 {
@@ -132,11 +163,18 @@ func (c *composer) inlineKey(k key) bool {
 		p.selected = min(len(p.matches)-1, p.selected+1)
 	case 27:
 		p.dismissed = true
-	case '\t', '\r', '\n':
+	case right, '\t', '\r', '\n':
+		if k == right && !p.suffixVisible {
+			return false
+		}
 		s := p.matches[p.selected]
+		if (k == right || k == '\t') && p.suffixVisible {
+			s = *p.completion
+		}
 		c.bound = slices.DeleteFunc(c.bound, func(b boundSkill) bool { return b.start >= p.start })
 		c.text = append(c.text[:p.start], []rune("$"+s.Name+" ")...)
 		c.cursor = len(c.text)
+		c.autoSpaceCursor = c.cursor
 		c.bound = append(c.bound, boundSkill{p.start, s})
 		c.inline = nil
 	default:

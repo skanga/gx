@@ -180,7 +180,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		prefix = ">"
 	}
 	available := max(0, width-uniseg.StringWidth(prefix)-1)
-	hint := c.inline.hint(available / 2)
+	hint := ""
+	if isDraft && c.inline != nil {
+		visible, _ := c.viewport(available)
+		suffix := c.inline.visibleSuffix(available - uniseg.StringWidth(visible))
+		hint = suffix + c.inline.hint(min(available/2, available-uniseg.StringWidth(suffix)))
+	}
 	if len(c.workspaceActions) > 0 {
 		var row composer
 		row.set(fmt.Sprintf("  [%d/%d] %s", c.workspaceAction+1, len(c.workspaceActions), c.workspaceActions[c.workspaceAction]))
@@ -996,6 +1001,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					selected := picker.items[picker.selected].skill
 					input.set("$" + selected.Name + " ")
 					input.bound = []boundSkill{{skill: *selected}}
+					input.autoSpaceCursor = input.cursor
 					picker = nil
 					prefix = "gx> "
 					if !t.raw {

@@ -2359,10 +2359,12 @@ os.write(t.fd, b"Use $picker-tw")
 t.expect(b"[1/2] picker-twin")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Use $picker-twin ")
-os.write(t.fd, b"and $picker-tw\t")
+os.write(t.fd, b" and $PICKER-tw")
+t.expect(b"and $PICKER-tw\x1b[2min")
+os.write(t.fd, b"\x1b[C")
 t.expect(b"and $picker-twin ")
 assert not requests
-exchange(t, "together.")
+exchange(t, " together.")
 picked = requests[0]["messages"][-1]["content"]
 assert picked.startswith("Use $picker-twin and $picker-twin together.")
 assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "Ambiguous skill" not in picked
