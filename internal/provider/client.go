@@ -61,7 +61,9 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	}
 	items := make([]object, 0, len(history))
 	var instructions []string
-	for _, m := range history {
+	var pending []model.Image
+	imageResults := 0
+	for i, m := range history {
 		if codex {
 			switch m.Role {
 			case "system", "developer":
@@ -69,7 +71,11 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 					instructions = append(instructions, m.Content)
 				}
 			case "tool":
-				items = append(items, object{"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content})
+				var output any = m.Content
+				if len(m.Images) > 0 {
+					output = userContent(m, true)
+				}
+				items = append(items, object{"type": "function_call_output", "call_id": m.ToolCallID, "output": output})
 			case "user":
 				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
@@ -105,6 +111,19 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 				item["tool_calls"] = calls
 			}
 			items = append(items, item)
+			if m.Role == "tool" && len(m.Images) > 0 {
+				pending = append(pending, m.Images...)
+				imageResults++
+			}
+			if len(pending) > 0 && (i+1 == len(history) || history[i+1].Role != "tool") {
+				label := fmt.Sprintf("Tool results returned %d image(s).", len(pending))
+				if imageResults == 1 {
+					label = fmt.Sprintf("The tool \"read_file\" returned %d image(s).", len(pending))
+				}
+				items = append(items, object{"role": "user", "content": userContent(model.Message{Content: label, Images: pending}, false)})
+				pending = nil
+				imageResults = 0
+			}
 		}
 	}
 	if codex {
@@ -149,6 +168,13 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
+	if hasToolImages(history) {
+		caps, err := c.modelCapabilities(ctx, name)
+		if err != nil {
+			return zero, err
+		}
+		history = projectToolImages(history, caps.ImageInput)
+	}
 	request := requestBody(codex, name, endpointHash, history, tools)
 	hasEffort := effort != "" && effort != "auto"
 	if codex && (hasEffort || fast) {

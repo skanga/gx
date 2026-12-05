@@ -21,6 +21,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		reserve = min(uint64(32768), window/8)
 	}
 	estimate := func(messages []model.Message, definitions []model.Tool) (uint64, error) {
+		messages = projectToolImages(messages, caps.ImageInput)
 		body, err := json.Marshal(requestBody(c.Protocol == "codex", c.Model, c.endpointHash(), messages, definitions))
 		return estimateTokens(body), err
 	}

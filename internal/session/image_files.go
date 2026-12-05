@@ -24,7 +24,7 @@ import (
 func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) error {
 	var dir string
 	for i, m := range history {
-		if len(m.Images) == 0 {
+		if m.Role == "tool" || len(m.Images) == 0 {
 			continue
 		}
 		if dir == "" {

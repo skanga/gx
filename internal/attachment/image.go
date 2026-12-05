@@ -80,19 +80,26 @@ func ImageFromBytes(name string, data []byte) (model.Image, error) {
 	if len(data) > MaxImageBytes {
 		return img, errors.New("ImageTooLarge")
 	}
-	switch {
-	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
-		img.MediaType = "image/png"
-	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
-		img.MediaType = "image/jpeg"
-	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
-		img.MediaType = "image/gif"
-	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		img.MediaType = "image/webp"
-	default:
+	img.MediaType = MediaType(data)
+	if img.MediaType == "" {
 		return img, ErrUnsupportedImage
 	}
 	img.Name = name
 	img.Base64 = base64.StdEncoding.EncodeToString(data)
 	return img, nil
+}
+
+func MediaType(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		return "image/jpeg"
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		return "image/gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	default:
+		return ""
+	}
 }

@@ -480,3 +480,23 @@ func TestShellRunRepair(t *testing.T) {
 		}
 	}
 }
+
+func TestImageReadAdmission(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct{ name, data, notice string }{
+		{"oversized.gif", "GIF89a\x41\x1f\x01\x00", "exceeds 8000 pixels per side"},
+		{"truncated", "\x89PNG\r\n\x1a\n", "dimensions could not be verified"},
+		{"edge.gif", "GIF89a\x40\x1f\x01\x00", "image attached"},
+	} {
+		put(t, w, tc.name, tc.data)
+		a := prep(t, w, "read_file", map[string]string{"path": tc.name})
+		text, err := a.Execute(context.Background())
+		if err != nil || !strings.Contains(text, tc.notice) {
+			t.Fatal(text, err)
+		}
+		attached := tc.notice == "image attached"
+		if (a.ReadImage != nil) != attached || a.ImageWithheld == attached {
+			t.Fatal(tc.name, a.ReadImage, a.ImageWithheld)
+		}
+	}
+}

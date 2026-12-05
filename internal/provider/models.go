@@ -22,6 +22,7 @@ type CatalogModel struct {
 	*Capabilities
 }
 type Capabilities struct {
+	ImageInput      *bool    `json:"image_input,omitempty"`
 	ContextWindow   uint32   `json:"context_window,omitempty"`
 	MaxOutputTokens uint32   `json:"max_output_tokens,omitempty"`
 	Efforts         []string `json:"efforts"`
@@ -94,7 +95,11 @@ func chatModels(b []byte) ([]CatalogModel, error) {
 			ID            string
 			ContextWindow uint32 `json:"context_window"`
 			ContextLength uint32 `json:"context_length"`
-			MaxOutput     uint32 `json:"max_output_tokens"`
+			Architecture  struct {
+				Inputs []string `json:"input_modalities"`
+			} `json:"architecture"`
+			MaxOutput  uint32   `json:"max_output_tokens"`
+			Modalities []string `json:"input_modalities"`
 		}
 	}
 	if err := json.Unmarshal(b, &catalog); err != nil || catalog.Data == nil {
@@ -110,12 +115,23 @@ func chatModels(b []byte) ([]CatalogModel, error) {
 		if window == 0 {
 			window = m.ContextLength
 		}
-		if window > 0 {
-			row.Capabilities = &Capabilities{ContextWindow: window, MaxOutputTokens: m.MaxOutput}
+		if m.Modalities == nil {
+			m.Modalities = m.Architecture.Inputs
+		}
+		if window > 0 || m.Modalities != nil {
+			row.Capabilities = &Capabilities{ContextWindow: window, MaxOutputTokens: m.MaxOutput, ImageInput: imageCapability(m.Modalities)}
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+func imageCapability(modalities []string) *bool {
+	if modalities == nil {
+		return nil
+	}
+	supported := slices.Contains(modalities, "image")
+	return &supported
 }
 
 func validModelID(id string) bool {
@@ -125,8 +141,9 @@ func validModelID(id string) bool {
 func codexModels(b []byte) ([]CatalogModel, error) {
 	var catalog struct {
 		Models []struct {
-			ContextWindow uint32 `json:"context_window"`
-			MaxOutput     uint32 `json:"max_output_tokens"`
+			ContextWindow uint32   `json:"context_window"`
+			MaxOutput     uint32   `json:"max_output_tokens"`
+			Modalities    []string `json:"input_modalities"`
 			Slug          string
 			Visibility    string
 			Supported     *bool                     `json:"supported_in_api"`
@@ -149,7 +166,7 @@ func codexModels(b []byte) ([]CatalogModel, error) {
 		if !validModelID(m.Slug) || strings.Contains(m.Slug, " ") || len(m.Levels) > 16 || len(m.Tiers) > 32 {
 			return nil, errors.New("invalid Codex model entry")
 		}
-		caps := &Capabilities{ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: []string{}, Fast: slices.Contains(m.Tiers, "fast")}
+		caps := &Capabilities{ImageInput: imageCapability(m.Modalities), ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: []string{}, Fast: slices.Contains(m.Tiers, "fast")}
 		for _, level := range m.Levels {
 			effort, err := model.ParseEffort(level.Effort)
 			if err != nil {

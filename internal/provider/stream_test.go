@@ -242,3 +242,23 @@ func TestChatCachedUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestToolImageBatchAndInputLimits(t *testing.T) {
+	im := model.Image{MediaType: "image/png", Base64: "cG5n", Width: 3420, Height: 2224}
+	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
+	h := []model.Message{{Role: "assistant", Calls: calls}, {Role: "tool", ToolCallID: "one", Content: "one", Images: []model.Image{im}}, {Role: "tool", ToolCallID: "two", Content: "two", Images: []model.Image{im}}}
+	messages := requestBody(false, "m", "", h, nil)["messages"].([]object)
+	if len(messages) != 4 || messages[1]["role"] != "tool" || messages[2]["role"] != "tool" || messages[3]["role"] != "user" || len(messages[3]["content"].([]object)) != 3 {
+		t.Fatal(messages)
+	}
+	textOnly := false
+	projected := projectToolImages(h, &textOnly)
+	if len(projected[1].Images) != 0 || !strings.Contains(projected[1].Content, "does not accept image input") || len(h[1].Images) != 1 {
+		t.Fatal(projected)
+	}
+	h = append(h, model.Message{Role: "user", Images: make([]model.Image, 19)})
+	projected = projectToolImages(h, nil)
+	if len(projected[2].Images) != 0 || !strings.Contains(projected[2].Content, "2000 per side") || len(h[2].Images) != 1 {
+		t.Fatal(projected)
+	}
+}

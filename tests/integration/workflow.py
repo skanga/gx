@@ -1229,6 +1229,50 @@ assert [p["image_url"]["url"] for p in parts[1:]] == [
 typed_file.unlink()
 t.close()
 
+# Re-open a session copy through the normal read_file approval/execution
+# path. The digest filename has no extension and the source is already gone.
+saved_png = json.loads(parts[0]["text"].splitlines()[0].split(" is saved at ", 1)[1][:-2])
+for protocol in ("codex", "chat"):
+    requests.clear()
+    steps = [("read_file", {"path": saved_png})]
+    t = Terminal(flags=("-mode", "full-access"))
+    t.send(b"Inspect the saved screenshot.")
+    t.expect(b"Session continued.")
+    assert len(requests) == 2, requests
+    def check_tool_image(request):
+        if protocol == "codex":
+            output = next(item["output"] for item in request["input"] if item.get("type") == "function_call_output")
+            assert "image attached (image/png" in output[0]["text"]
+            assert output[1] == {"type": "input_image", "image_url": "data:image/png;base64," + pixel}
+        else:
+            messages = request["messages"]
+            index = next(i for i, item in enumerate(messages) if item["role"] == "tool")
+            assert "image attached (image/png" in messages[index]["content"]
+            assert messages[index+1]["role"] == "user"
+            assert messages[index+1]["content"][1]["image_url"]["url"] == "data:image/png;base64," + pixel
+    check_tool_image(requests[-1])
+    t.close()
+    steps = []
+    requests.clear()
+    t = Terminal(resume=True)
+    t.send(b"Recall the screenshot.")
+    t.expect(b"Session continued.")
+    check_tool_image(requests[-1])
+    t.close()
+# Replaying the same stored result with a text-only model sends guidance.
+saved_catalog = chat_catalog
+chat_catalog = [{"id": "text-reader", "architecture": {"input_modalities": ["text"]}}]
+requests.clear()
+t = Terminal(resume=True, model="text-reader")
+t.send(b"Recall the screenshot as text.")
+t.expect(b"Session continued.")
+messages = requests[-1]["messages"]
+assert any("does not accept image input" in m["content"] for m in messages if m["role"] == "tool")
+assert pixel not in json.dumps(messages)
+t.close()
+chat_catalog = saved_catalog
+requests.clear()
+
 # A remote session asks the user's terminal for a PNG, including via /paste.
 # Split the bytes across two DATA packets and verify the model receives the image.
 t = Terminal(extra_env=dict(clip_env, SSH_CONNECTION="client 22 server 22"))

@@ -281,6 +281,10 @@ func (w *Workspace) readText(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return readTextFrom(f, path)
+}
+
+func readTextFrom(f io.Reader, path string) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return "", err
@@ -331,17 +335,19 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
-	shell        ShellRun
-	mcpRun       bool
-	mcpOpen      string
-	definition   string
-	lookup       *toolboxSearch
-	install      *skillSource
-	skill        *skillRead
-	Call         model.Call
-	Edit         *model.Edit
-	Instructions string
-	Routine      bool
+	ReadImage     *model.Image
+	ImageWithheld bool
+	shell         ShellRun
+	mcpRun        bool
+	mcpOpen       string
+	definition    string
+	lookup        *toolboxSearch
+	install       *skillSource
+	skill         *skillRead
+	Call          model.Call
+	Edit          *model.Edit
+	Instructions  string
+	Routine       bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
 	Target    string
 	workspace *Workspace
@@ -564,7 +570,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	case "skill", "toolbox":
 		return a.loadSkill(a.workspace.MaxToolResultBytes)
 	case "read_file":
-		return a.workspace.readText(a.Target)
+		return a.readFile()
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":

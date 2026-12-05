@@ -802,15 +802,15 @@ func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) er
 
 // Finish commits the operation outcome, transcript result and any edit together.
 func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
-	return s.finish(id, status, result, edit, false)
+	return s.finish(id, status, result, edit, false, nil)
 }
 
 // FinishRead records whether the complete file fit in the model's result.
-func (s *Session) FinishRead(id, status, result string, fullFileView bool) error {
-	return s.finish(id, status, result, nil, fullFileView)
+func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
+	return s.finish(id, status, result, nil, fullFileView, image)
 }
 
-func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool) error {
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -835,7 +835,11 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: id, Content: result})
+		msg := model.Message{Role: "tool", ToolCallID: id, Content: result}
+		if image != nil {
+			msg.Images = []model.Image{*image}
+		}
+		next.Messages = append(slices.Clip(next.Messages), msg)
 		if err := s.save(next); err != nil {
 			return err
 		}
