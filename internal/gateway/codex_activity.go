@@ -247,7 +247,7 @@ func shareText(values map[shareKey]float64) string {
 	}
 	return strings.Join(parts, ", ")
 }
-func (bd *CodexBreakdown) text(b *strings.Builder, period string, first, last int64) {
+func (bd *CodexBreakdown) totals(first, last int64) (map[shareKey]float64, map[shareKey]float64) {
 	models, surfaces := map[shareKey]float64{}, map[shareKey]float64{}
 	labels := map[string]string{"desktop_app": "desktop app", "work_desktop": "desktop app", "work_web": "web", "work_mobile": "mobile", "vscode": "vs code", "github_code_review": "code review", "agent_identity": "agents", "unknown": "other"}
 	add := func(rows map[shareKey]float64, k shareKey, v float64) {
@@ -270,5 +270,49 @@ func (bd *CodexBreakdown) text(b *strings.Builder, period string, first, last in
 			add(surfaces, shareKey{name, ""}, s.Value)
 		}
 	}
+	return models, surfaces
+}
+func (bd *CodexBreakdown) text(b *strings.Builder, period string, first, last int64) {
+	models, surfaces := bd.totals(first, last)
 	fmt.Fprintf(b, "Share by model (%s): %s\nShare by surface (%s): %s\n", period, shareText(models), period, shareText(surfaces))
+}
+
+type CodexShare struct {
+	Model, Speed string
+	Percent      float64
+}
+
+func (u *CodexUsage) ModelShares(period string, now time.Time) []CodexShare {
+	if u.Breakdown == nil {
+		return nil
+	}
+	now = now.UTC()
+	last := now.Unix() / 86400
+	first := last - int64(now.Day()) + 1
+	switch period {
+	case "today":
+		first = last
+	case "7d":
+		first = last - 6
+	}
+	values, _ := u.Breakdown.totals(first, last)
+	var total float64
+	for _, v := range values {
+		total += v
+	}
+	rows := make([]CodexShare, 0, len(values))
+	for k, v := range values {
+		rows = append(rows, CodexShare{k.name, k.speed, 100 * v / total})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Percent != b.Percent {
+			return a.Percent > b.Percent
+		}
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		return a.Speed < b.Speed
+	})
+	return rows
 }

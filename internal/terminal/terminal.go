@@ -41,6 +41,7 @@ const modHelp = "/mods                 List, inspect, install, update, enable, d
 
 const help = `/help                 Show commands and keys
 /status               Show current session and connection details
+/usage                Browse account usage by period and model
 /credits              Show Vercel AI Gateway credits
 /compact              Compact earlier conversation turns
 /paste                Attach an image from the local macOS clipboard
@@ -978,6 +979,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	var cancel context.CancelFunc
 	statusOffset := -1
+	usage := usagePanel{index: 2}
+	defer usage.close()
+	drawStatus := func(offset int) int {
+		if usage.open {
+			t.drawUsage(&usage)
+			return 0
+		}
+		return t.drawStatus(offset)
+	}
 	var pager *transcriptPager
 	var pagerTimer *time.Ticker
 	var pagerTick <-chan time.Time
@@ -1459,6 +1469,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.updateInline(t.Agent.Workspace)
 			}
 			t.draw(prefix, &input)
+		case r := <-usage.reply:
+			usage.reply = nil
+			usage.cancel()
+			usage.cancel = nil
+			usage.report = r
+			t.drawUsage(&usage)
+		case <-usage.tick:
+			usage.refresh(turns, client, true)
+			t.drawUsage(&usage)
 		case message := <-visibleCredits:
 			creditsReply = nil
 			t.hide()
@@ -1506,7 +1525,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if statusOffset >= 0 {
-					statusOffset = t.drawStatus(statusOffset)
+					statusOffset = drawStatus(statusOffset)
 					continue
 				}
 				if picker != nil {
@@ -1528,6 +1547,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if s == os.Interrupt {
 				if statusOffset >= 0 {
 					statusOffset = -1
+					usage.close()
 					t.hide()
 					t.draw(prefix, &input)
 					continue
@@ -1551,6 +1571,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.hide()
 			statusOffset = -1
+			usage.close()
 			savedDraft = input
 			input = composer{}
 			waiting = &q
@@ -1613,6 +1634,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			t.hide()
+			if usage.open && (teamAction != "" || client.UsageIdentity() != usage.identity) {
+				usage.close()
+				statusOffset = -1
+			}
 			if waiting != nil {
 				input = savedDraft
 				waiting = nil
@@ -1700,7 +1725,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			if statusOffset >= 0 {
-				statusOffset = t.drawStatus(statusOffset)
+				statusOffset = drawStatus(statusOffset)
 			} else {
 				t.draw(prefix, &input)
 			}
@@ -1883,6 +1908,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			if usage.open {
+				close, refresh := usage.input(ev)
+				if close {
+					usage.close()
+					statusOffset = -1
+					t.hide()
+					t.draw(prefix, &input)
+				} else {
+					if refresh {
+						usage.refresh(turns, client, true)
+					}
+					t.drawUsage(&usage)
+				}
+				continue
+			}
 			if statusOffset >= 0 {
 				switch ev.key {
 				case up, down:
@@ -1890,9 +1930,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if ev.key == up {
 						delta = -1
 					}
-					statusOffset = t.drawStatus(statusOffset + delta)
+					statusOffset = drawStatus(statusOffset + delta)
 				case 3, 27, '\n', '\r':
 					statusOffset = -1
+					usage.close()
 					t.hide()
 					t.draw(prefix, &input)
 				}
@@ -2194,11 +2235,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
+			if waiting == nil && client != nil && strings.TrimSpace(line) == "/usage" {
+				t.hide()
+				input.clear()
+				if t.raw {
+					statusOffset = 0
+					usage.refresh(turns, client, false)
+					t.drawUsage(&usage)
+				} else {
+					t.print(client.Usage(turns, "month").Text())
+					t.draw(prefix, &input)
+				}
+				continue
+			}
 			if waiting == nil && strings.TrimSpace(line) == "/status" {
 				t.hide()
 				input.clear()
 				if t.raw {
-					statusOffset = t.drawStatus(0)
+					statusOffset = drawStatus(0)
 				} else {
 					t.print("Status\n" + strings.Join(statusRows(t.statusFields(), 80), "\n") + "\n")
 					t.draw(prefix, &input)

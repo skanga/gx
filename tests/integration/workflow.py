@@ -86,6 +86,7 @@ codex_recovery_endings = {
 revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
+usage_queries = []
 team_step_up = False
 team_grant_limited = False
 credits_queries = []
@@ -104,8 +105,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             query = parse_qs(self.path.partition("?")[2])
             if self.path.startswith("/v1/report?"):
                 assert self.headers.get("x-vercel-ai-gateway-team") == "team_two"
+                usage_queries.append(query)
                 assert query["metered_scope"] == ["user"] and query["group_by"] == ["model"]
-                payload = {"results":[{"model":"provider/a","request_count":2,"input_tokens":10,"total_cost":0.5}]}
+                payload = {"results":[{"model":"provider/a","request_count":2,"input_tokens":10,"total_cost":0.5,"p90_ttft_ms":225,"cache_hit_pct":25}]}
             else:
                 assert self.headers.get("x-vercel-ai-gateway-team") is None
                 assert query["teamId"] == ["team_two"] and query["scope"] == ["user"]
@@ -3229,6 +3231,33 @@ if sys.platform.startswith("linux"):
     report = json.loads(usage.output)
     assert report["status"] == "ready" and report["totals"]["input_tokens"] == 10
     assert report["budget"] == {"limit":50,"spent":12,"period":"monthly"}
+    before = len(usage_queries)
+    t.send(b"/usage")
+    t.expect(b"Usage 1  today  7d  [month]")
+    t.expect(b"provider/a")
+    assert len(usage_queries) == before + 1
+    os.write(t.fd, b"\t")
+    t.expect(b"Usage 1  [today]  7d  month")
+    os.write(t.fd, b"\t")
+    t.expect(b"Usage 1  today  [7d]  month")
+    os.write(t.fd, b"pa\r")
+    t.expect(b"model 1 of 1")
+    t.expect(b"input 20")
+    t.expect(b"225.0ms")
+    assert len(usage_queries) == before + 1
+    os.write(t.fd, b"\x12")
+    t.expect(b"fetching")
+    t.expect(b"updated")
+    assert len(usage_queries) == before + 2
+    os.write(t.fd, b"\x1b")
+    t.expect(b"enter detail")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    t.send(b"/usage")
+    t.expect(b"Usage 1  today  [7d]  month")
+    assert len(usage_queries) == before + 2
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
     codex_marker = state.parent / "codex-auth.json"
     codex_marker.write_text("{}")
     revoke_status = 503

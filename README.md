@@ -53,6 +53,8 @@ Up and Down recall recent interactive input from the current repository across l
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 
+Open `/usage` in the terminal to browse the current account. Tab switches periods, typing filters models, and Enter opens the selected model. Ctrl-R refreshes. Esc returns to the list or closes the report.
+
 For a Codex subscription, run `gx login`, open the displayed URL, and complete sign-in. Then launch:
 
 ```sh

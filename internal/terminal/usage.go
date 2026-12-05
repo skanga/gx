@@ -1,0 +1,276 @@
+package terminal
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/x/term"
+	"github.com/rivo/uniseg"
+	"gx/internal/gateway"
+	"gx/internal/provider"
+)
+
+var usagePeriods = [...]string{"today", "7d", "month"}
+
+type usagePanel struct {
+	open, detail    bool
+	index, selected int
+	query           string
+	report          gateway.UsageReport
+	identity        [32]byte
+	started         time.Time
+	reply           <-chan gateway.UsageReport
+	cancel          context.CancelFunc
+	timer           *time.Timer
+	tick            <-chan time.Time
+}
+
+func (p *usagePanel) close() {
+	p.open, p.detail = false, false
+	p.query, p.selected = "", 0
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	if p.reply != nil {
+		p.started = time.Time{}
+	}
+	p.reply = nil
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	p.tick = nil
+}
+func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool) {
+	id := c.UsageIdentity()
+	if p.identity != id {
+		p.close()
+		*p = usagePanel{index: 2, identity: id}
+	}
+	p.open = true
+	if p.reply != nil {
+		return
+	}
+	now := time.Now()
+	if !p.started.IsZero() && now.UTC().Format(time.DateOnly) != p.started.UTC().Format(time.DateOnly) {
+		p.report = gateway.UsageReport{}
+		force = true
+	}
+	if force || p.started.IsZero() || now.Before(p.started) || now.Sub(p.started) >= time.Minute {
+		p.started = now
+		ctx, p.cancel = context.WithCancel(ctx)
+		ch := make(chan gateway.UsageReport, 1)
+		p.reply = ch
+		period := usagePeriods[p.index]
+		go func() { ch <- c.Usage(ctx, period) }()
+	}
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.timer = time.NewTimer(max(time.Millisecond, time.Until(p.started.Add(15*time.Minute))))
+	p.tick = p.timer.C
+}
+func usageMatch(name, query string) bool {
+	r := []rune(strings.ToLower(query))
+	i := 0
+	for _, v := range strings.ToLower(name) {
+		if i == len(r) {
+			break
+		}
+		if v == r[i] {
+			i++
+		}
+	}
+	return i == len(r)
+}
+
+type usageRow struct {
+	gateway.ModelUsage
+	share *gateway.CodexShare
+}
+
+func (p *usagePanel) models(r gateway.UsageReport) []usageRow {
+	var rows []usageRow
+	if r.Codex != nil {
+		for _, m := range r.Codex.ModelShares(r.Period, time.Now()) {
+			if usageMatch(m.Model+" "+m.Speed, p.query) {
+				rows = append(rows, usageRow{gateway.ModelUsage{Model: m.Model}, &m})
+			}
+		}
+	} else {
+		for _, m := range r.Models {
+			if usageMatch(m.Model, p.query) {
+				rows = append(rows, usageRow{ModelUsage: m})
+			}
+		}
+	}
+	return rows
+}
+func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
+	switch ev.key {
+	case 3, 27:
+		if p.detail {
+			p.detail = false
+		} else {
+			return true, false
+		}
+	case 18:
+		return false, true
+	case '\t':
+		p.index = (p.index + 1) % 3
+		p.selected = 0
+		p.detail = false
+	case down:
+		p.selected++
+	case up:
+		p.selected = max(0, p.selected-1)
+	case '\r', '\n':
+		p.detail = len(p.models(p.report.ForPeriod(usagePeriods[p.index]))) > 0
+	case 8, 127:
+		if !p.detail && p.query != "" {
+			_, n := utf8.DecodeLastRuneInString(p.query)
+			p.query = p.query[:len(p.query)-n]
+			p.selected = 0
+		}
+	default:
+		if !p.detail && ev.key >= 32 && ev.key <= utf8.MaxRune && unicode.IsPrint(rune(ev.key)) && len(p.query) < 256 {
+			p.query += string(rune(ev.key))
+			p.selected = 0
+		}
+	}
+	return false, false
+}
+func (p *usagePanel) lines(width, height int) []string {
+	period := usagePeriods[p.index]
+	r := p.report.ForPeriod(period)
+	rows := p.models(r)
+	p.selected = max(0, min(p.selected, len(rows)-1))
+	tabs := usagePeriods
+	tabs[p.index] = "[" + period + "]"
+	label := gateway.SafeLine(r.Label)
+	if r.Source == "chatgpt" {
+		label = "codex (ChatGPT)"
+		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
+			label += ", " + gateway.SafeLine(*r.Codex.Profile.Name)
+		}
+	}
+	if p.reply != nil {
+		label += " · fetching"
+	} else if r.Fetched != nil {
+		age := time.Since(time.UnixMilli(*r.Fetched))
+		if age >= 0 && age < time.Minute {
+			label += " · updated just now"
+		} else {
+			label += " · updated " + time.UnixMilli(*r.Fetched).Local().Format("15:04 MST")
+		}
+	}
+	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}
+	if !p.detail {
+		lines = append(lines, usageSummary(r)...)
+	}
+	if p.query != "" {
+		lines = append(lines, "┃ "+p.query)
+	}
+	if p.detail && len(rows) > 0 {
+		m := rows[p.selected]
+		v := m.Totals
+		lines = append(lines, fmt.Sprintf("model %d of %d", p.selected+1, len(rows)), gateway.SafeLine(m.Model))
+		if m.share != nil {
+			lines = append(lines, fmt.Sprintf("%s · %.1f%% of usage", gateway.SafeLine(m.share.Speed), m.share.Percent))
+		} else {
+			lines = append(lines, fmt.Sprintf("spend $%.4f    requests %d", v.Spend, v.Requests), fmt.Sprintf("input %d    output %d", v.Input, v.Output), fmt.Sprintf("cache read %d    cache write %d    reasoning %d", v.Read, v.Write, v.Reasoning))
+			lines = append(lines, "perf     cache hit   p90 ttft   tok/s   errors")
+			for _, period := range usagePeriods {
+				perf := r.Performance(period, m.Model)
+				lines = append(lines, fmt.Sprintf("%-7s  %8s  %8s  %6s  %6s", period, usageAverage(perf.Hit, perf.Requests, "%"), usageAverage(perf.TTFT, perf.TTFTRequests, "ms"), usageAverage(perf.TPS, perf.TPSRequests, ""), usageAverage(perf.Errors, perf.Requests, "%")))
+			}
+		}
+	} else if len(rows) > 0 {
+		lines = append(lines, "  model")
+		count := min(len(rows), min(10, max(1, height-len(lines)-4)))
+		start := max(0, p.selected-count+1)
+		for i, m := range rows[start : start+count] {
+			marker := "  "
+			if start+i == p.selected {
+				marker = "> "
+			}
+			if m.share != nil {
+				lines = append(lines, fmt.Sprintf("%s%s  %s  %.1f%%", marker, gateway.SafeLine(m.Model), gateway.SafeLine(m.share.Speed), m.share.Percent))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s%s  $%.4f  %d requests", marker, gateway.SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests))
+			}
+		}
+		if len(rows) > count {
+			lines = append(lines, fmt.Sprintf("%d more", len(rows)-count))
+		}
+	}
+	help := "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close"
+	if width < 75 {
+		help = "↑↓ move  tab period  enter detail  ctrl+r  esc"
+	}
+	if p.detail {
+		help = "↑↓ navigate     ctrl+r refresh     esc back"
+	}
+	lines = append(lines[:min(len(lines), max(1, height-3))], help)
+	for i, line := range lines {
+		g := uniseg.NewGraphemes(line)
+		cells, end := 0, 0
+		for g.Next() {
+			cells += g.Width()
+			if cells > width-1 {
+				break
+			}
+			_, end = g.Positions()
+		}
+		lines[i] = line[:end]
+	}
+	return lines
+}
+func usageSummary(r gateway.UsageReport) []string {
+	var lines []string
+	if r.Source == "chatgpt" || r.Status == "failed" || r.Status == "unavailable" {
+		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
+			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
+				break
+			}
+			if strings.HasPrefix(line, "Share by model") {
+				continue
+			}
+			if line != "" {
+				lines = append(lines, line)
+			}
+		}
+	} else if r.Status != "" {
+		lines = append(lines, "period       spend     requests     tokens")
+		for _, name := range usagePeriods {
+			v := r.ForPeriod(name).Totals
+			lines = append(lines, fmt.Sprintf("%-7s   $%-10.4f %d     %d", name, v.Spend, v.Requests, v.Total))
+		}
+		if r.Budget != nil {
+			lines = append(lines, fmt.Sprintf("Budget  $%.2f of $%.2f", r.Budget.Spent, r.Budget.Limit))
+		}
+	}
+	return lines
+}
+func usageAverage(sum float64, count uint64, suffix string) string {
+	if count == 0 {
+		return "-"
+	}
+	value := sum / float64(count)
+	if suffix == "%" {
+		value = min(100, value)
+	}
+	return fmt.Sprintf("%.1f%s", value, suffix)
+}
+func (t *Terminal) drawUsage(p *usagePanel) {
+	w, h, err := term.GetSize(t.fd)
+	if err != nil || w < 2 || h < 4 {
+		w, h = 80, 24
+	}
+	t.drawPanelAt(p.lines(w, h), 0, 0, w, h)
+}

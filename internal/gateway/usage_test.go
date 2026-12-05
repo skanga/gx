@@ -22,6 +22,7 @@ func TestGatewayUsageReportsAndFinishedDayCache(t *testing.T) {
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:9317")
 	var ranges []string
 	status := 200
+	failFinished := false
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -36,7 +37,11 @@ func TestGatewayUsageReportsAndFinishedDayCache(t *testing.T) {
 		} else if q.Get("start_date") == "2026-10-01" {
 			rows += `,{"model":"b","request_count":4,"input_tokens":40,"output_tokens":8,"total_cost":2}`
 		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"results":[` + rows + `]}`))}, nil
+		code := status
+		if failFinished && q.Get("start_date") != q.Get("end_date") {
+			code = 503
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"results":[` + rows + `]}`))}, nil
 	})
 	now := time.Date(2026, 10, 12, 5, 0, 0, 0, time.UTC)
 	get := func(period string) UsageReport { return fetchUsageAt(context.Background(), period, "gateway", now) }
@@ -59,6 +64,12 @@ func TestGatewayUsageReportsAndFinishedDayCache(t *testing.T) {
 	}
 	now = now.AddDate(0, 0, 1)
 	if r := get("today"); r.Totals.Requests != 0 || r.Fetched != nil {
+		t.Fatal(r)
+	}
+	status = 200
+	failFinished = true
+	r := get("month")
+	if r.Status != "failed" || r.Fetched != nil || r.Totals.Spend != 2.25 || r.ForPeriod("today").Totals.Spend != 0.5 || r.ForPeriod("7d").Totals.Spend != 0.25 {
 		t.Fatal(r)
 	}
 	t.Setenv("AI_GATEWAY_API_KEY", "separate-key")

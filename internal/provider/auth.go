@@ -442,3 +442,25 @@ func (c *Client) SubscriptionUsage(ctx context.Context, period string) gateway.U
 	}
 	return r
 }
+
+// UsageIdentity partitions terminal snapshots when a login or provider changes.
+func (c *Client) UsageIdentity() [32]byte {
+	id := c.Protocol
+	switch c.Protocol {
+	case "codex":
+		if cred, err := c.load(); err == nil {
+			id += "\x00" + cred.AccountID + "\x00" + cred.AccessToken
+		}
+	case "gateway":
+		a := gateway.LocalRequestAuth()
+		return a.Fingerprint()
+	}
+	return sha256.Sum256([]byte(id))
+}
+
+func (c *Client) Usage(ctx context.Context, period string) gateway.UsageReport {
+	if c.Protocol == "codex" {
+		return c.SubscriptionUsage(ctx, period)
+	}
+	return gateway.FetchUsage(ctx, period, c.Protocol)
+}

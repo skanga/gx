@@ -36,6 +36,8 @@ type ModelUsage struct {
 }
 
 type UsageReport struct {
+	days    *usageDays
+	Label   string       `json:"-"`
 	Kind    string       `json:"kind"`
 	Schema  int          `json:"schema_version"`
 	Source  string       `json:"source"`
@@ -93,7 +95,32 @@ func (c *reportCount) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func parseUsageRows(body []byte) ([]ModelUsage, UsageTotals, error) {
+// Performance stores request-weighted sums so cached and live ranges can be combined.
+type UsagePerformance struct {
+	Requests, TTFTRequests, TPSRequests uint64
+	Hit, Errors, TTFT, TPS              float64
+}
+
+func (p *UsagePerformance) add(x UsagePerformance) {
+	p.Requests = addCount(p.Requests, x.Requests)
+	p.TTFTRequests = addCount(p.TTFTRequests, x.TTFTRequests)
+	p.TPSRequests = addCount(p.TPSRequests, x.TPSRequests)
+	p.Hit += x.Hit
+	p.Errors += x.Errors
+	p.TTFT += x.TTFT
+	p.TPS += x.TPS
+}
+func (r UsageReport) Performance(period, model string) UsagePerformance {
+	var result UsagePerformance
+	if r.days == nil {
+		return result
+	}
+	for _, p := range r.days.visiblePeriods(period) {
+		result.add(r.days.Performance[p][model])
+	}
+	return result
+}
+func parseUsageRows(body []byte) ([]ModelUsage, map[string]UsagePerformance, error) {
 	var payload struct {
 		Results *[]struct {
 			Model     string
@@ -104,25 +131,56 @@ func parseUsageRows(body []byte) ([]ModelUsage, UsageTotals, error) {
 			Write     reportCount `json:"cache_creation_input_tokens"`
 			Reasoning reportCount `json:"reasoning_tokens"`
 			Requests  reportCount `json:"request_count"`
+			Hit       float64     `json:"cache_hit_pct"`
+			Failures  float64     `json:"http_failure_pct"`
+			Malformed float64     `json:"malformed_response_pct"`
+			TTFT      *float64    `json:"p90_ttft_ms"`
+			TPS       *float64    `json:"p90_tps"`
 		}
 	}
 	bad := errors.New("bad_response")
 	if json.Unmarshal(body, &payload) != nil || payload.Results == nil {
-		return nil, UsageTotals{}, bad
+		return nil, nil, bad
 	}
 	byModel := map[string]UsageTotals{}
+	perf := map[string]UsagePerformance{}
 	var totals UsageTotals
 	for _, row := range *payload.Results {
 		if row.Model == "" || len(row.Model) > 1024 || row.Cost == nil || *row.Cost < 0 {
-			return nil, UsageTotals{}, bad
+			return nil, nil, bad
 		}
 		v := UsageTotals{Input: uint64(row.Input), Output: uint64(row.Output), Read: uint64(row.Read), Write: uint64(row.Write), Reasoning: uint64(row.Reasoning), Requests: uint64(row.Requests), Spend: *row.Cost}
+		n := float64(row.Requests)
+		perfRow := UsagePerformance{Requests: v.Requests, Hit: row.Hit * n, Errors: (row.Failures + row.Malformed) * n}
+		if row.Hit < 0 || row.Failures < 0 || row.Malformed < 0 {
+			return nil, nil, bad
+		}
+		if row.TTFT != nil {
+			if *row.TTFT < 0 {
+				return nil, nil, bad
+			}
+			perfRow.TTFT = *row.TTFT * n
+			perfRow.TTFTRequests = v.Requests
+		}
+		if row.TPS != nil {
+			if *row.TPS < 0 {
+				return nil, nil, bad
+			}
+			perfRow.TPS = *row.TPS * n
+			perfRow.TPSRequests = v.Requests
+		}
+		p := perf[row.Model]
+		p.add(perfRow)
+		if math.IsInf(p.Hit+p.Errors+p.TTFT+p.TPS, 0) {
+			return nil, nil, bad
+		}
+		perf[row.Model] = p
 		perModel := byModel[row.Model]
 		perModel.add(v)
 		byModel[row.Model] = perModel
 		totals.add(v)
 		if len(byModel) > 256 || math.IsInf(totals.Spend, 0) {
-			return nil, UsageTotals{}, bad
+			return nil, nil, bad
 		}
 	}
 	rows := make([]ModelUsage, 0, len(byModel))
@@ -130,7 +188,7 @@ func parseUsageRows(body []byte) ([]ModelUsage, UsageTotals, error) {
 		rows = append(rows, ModelUsage{name, t})
 	}
 	sortUsage(rows)
-	return rows, totals, nil
+	return rows, perf, nil
 }
 
 func sortUsage(rows []ModelUsage) {
@@ -191,10 +249,25 @@ func (r *UsageReport) problem(status, reason string) UsageReport {
 }
 
 type usageDays struct {
-	Day    string
-	At     int64
-	Ranges map[string][]ModelUsage
-	Budget *UsageBudget
+	stale       map[string]bool
+	Performance map[string]map[string]UsagePerformance
+	Day         string
+	At          int64
+	Ranges      map[string][]ModelUsage
+	Budget      *UsageBudget
+}
+
+func (d usageDays) visiblePeriods(period string) []string {
+	if period == "today" {
+		return []string{"today"}
+	}
+	if _, ok := d.Ranges[period]; !ok {
+		return nil
+	}
+	if d.stale[period] {
+		return []string{period}
+	}
+	return []string{"today", period}
 }
 
 // Reports use today's live numbers plus the completed days of the selected period.
@@ -202,14 +275,12 @@ func (cache usageDays) report(r UsageReport) UsageReport {
 	r.Models = []ModelUsage{}
 	r.Totals = UsageTotals{}
 	r.Budget = cache.Budget
-	if cache.At != 0 {
+	r.Fetched = nil
+	periods := cache.visiblePeriods(r.Period)
+	if len(periods) > 0 && periods[0] == "today" && cache.At != 0 {
 		r.Fetched = &cache.At
 	}
 	rows := map[string]UsageTotals{}
-	periods := []string{"today"}
-	if r.Period != "today" {
-		periods = append(periods, r.Period)
-	}
 	for _, p := range periods {
 		for _, row := range cache.Ranges[p] {
 			v := rows[row.Model]
@@ -222,6 +293,15 @@ func (cache usageDays) report(r UsageReport) UsageReport {
 		r.Models = append(r.Models, ModelUsage{name, v})
 	}
 	sortUsage(r.Models)
+	return r
+}
+
+// ForPeriod selects a view of the same account snapshot without another request.
+func (r UsageReport) ForPeriod(period string) UsageReport {
+	r.Period = period
+	if r.days != nil {
+		return r.days.report(r)
+	}
 	return r
 }
 
@@ -250,6 +330,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 	}
 
 	today := now.Format(time.DateOnly)
+	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.Team + " (gx login)"}[auth.Source]
 	member := auth.Source == "Vercel login"
 	if member && auth.Team == "" {
 		return r.problem("unavailable", "no_team")
@@ -275,9 +356,20 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 			cache = usageDays{}
 		}
 	}
+	if cache.Day != "" && cache.Day < today && cache.Ranges != nil {
+		cache.stale = map[string]bool{"month": true, "7d": true}
+		delete(cache.Ranges, "today")
+		delete(cache.Performance, "today")
+		cache.At = 0
+		cache.Day = today
+	}
 	if cache.Day != today || cache.Ranges == nil {
 		cache = usageDays{Day: today, Ranges: map[string][]ModelUsage{}}
 	}
+	if cache.Performance == nil {
+		cache.Performance = map[string]map[string]UsagePerformance{}
+	}
+	r.days = &cache
 	r = cache.report(r)
 	first := now.AddDate(0, 0, 1-now.Day())
 	starts := []time.Time{now, now.AddDate(0, 0, -6), first}
@@ -288,7 +380,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 		end := yesterday
 		if name == "today" {
 			end = now
-		} else if _, ok := cache.Ranges[name]; ok {
+		} else if _, ok := cache.Ranges[name]; ok && !cache.stale[name] {
 			continue
 		}
 		rows := []ModelUsage{}
@@ -303,12 +395,19 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 			if reason != "" {
 				return r.problem("failed", reason)
 			}
-			rows, _, err = parseUsageRows(body)
+			var perf map[string]UsagePerformance
+			rows, perf, err = parseUsageRows(body)
 			if err != nil {
 				return r.problem("failed", "bad_response")
 			}
+			cache.Performance[name] = perf
 		}
 		cache.Ranges[name] = rows
+		delete(cache.stale, name)
+		if name == "today" {
+			cache.At = now.UnixMilli()
+		}
+		r = cache.report(r)
 	}
 	at := now.UnixMilli()
 	cache.At = at
