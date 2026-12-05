@@ -77,19 +77,20 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
-	firstSave      chan struct{}
-	undo           []int // Indices of edits completed during this open session.
-	steeringQueued chan struct{}
-	cancelRequest  context.CancelCauseFunc
-	liveLease      *os.File
-	live           liveRecord
-	memory         bool
-	mu             sync.Mutex
-	id, path       string
-	tempReplays    string
-	lock           *os.File
-	state          snapshot
-	pending        map[string]bool
+	transcriptRevision uint64
+	firstSave          chan struct{}
+	undo               []int // Indices of edits completed during this open session.
+	steeringQueued     chan struct{}
+	cancelRequest      context.CancelCauseFunc
+	liveLease          *os.File
+	live               liveRecord
+	memory             bool
+	mu                 sync.Mutex
+	id, path           string
+	tempReplays        string
+	lock               *os.File
+	state              snapshot
+	pending            map[string]bool
 }
 
 func location(root, repo string) (string, string, error) {
@@ -478,6 +479,7 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	next.Language = next.conversationLanguage()
 	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
 	if s.memory {
+		s.transcriptRevision++
 		s.state = next
 		return nil
 	}
@@ -505,6 +507,7 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	if err = os.Rename(f.Name(), s.path); err != nil {
 		return err
 	}
+	s.transcriptRevision++
 	s.state = next
 	if s.firstSave != nil {
 		close(s.firstSave)
@@ -728,6 +731,9 @@ func (s *Session) Close() error {
 func (s *Session) Messages() []model.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.cloneMessages()
+}
+func (s *Session) cloneMessages() []model.Message {
 	messages := slices.Clone(s.state.Messages)
 	for i := range messages {
 		messages[i] = messages[i].Clone()
@@ -742,6 +748,9 @@ func (s *Session) HasServedModel(requested, served string) bool {
 func (s *Session) Operations() []Operation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.cloneOperations()
+}
+func (s *Session) cloneOperations() []Operation {
 	ops := slices.Clone(s.state.Operations)
 	for i := range ops {
 		if ops[i].Edit != nil {
@@ -750,6 +759,17 @@ func (s *Session) Operations() []Operation {
 		}
 	}
 	return ops
+}
+
+// TranscriptSince returns a consistent snapshot only when the displayed session has changed.
+func (s *Session) TranscriptSince(prior uint64) (uint64, []model.Message, []Operation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	revision := s.transcriptRevision + 1
+	if revision == prior {
+		return revision, nil, nil
+	}
+	return revision, s.cloneMessages(), s.cloneOperations()
 }
 
 // BeginTurn saves the recovery record with the prompt before the agent can send it.

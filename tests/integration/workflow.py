@@ -458,8 +458,10 @@ class Terminal:
         elif not finished:
             # A visible reply can precede the durable end of the turn.
             states = re.findall(rb"\x1b\]7501;state=([a-z]+)", self.output)
-            if states and states[-1] == b"working":
-                self.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+            while states and states[-1] == b"working":
+                self.expect(b"\x1b]7501;state=")
+                self.expect(b"\x1b\\")
+                states = re.findall(rb"\x1b\]7501;state=([a-z]+):app=gx", self.output)
             self.send(b"/quit")
             if resume_id is not None:
                 self.expect(b"Resume this session with:\r\ngx --resume " + resume_id.encode() + b"\r\n")
@@ -3096,6 +3098,51 @@ t.send(b"Check a changed response ID.")
 t.expect(b"invalid provider stream")
 t.expect(b"gx> ")
 assert len(requests) == 1 and not (repo / "wrong-generation.txt").exists()
+t.close()
+
+# The transcript opens on the tail and leaves the inline terminal and draft intact.
+requests.clear()
+viewer_home = {"GX_HOME": str(tmp / "full-transcript-home"), "NO_COLOR": "1"}
+(repo / "viewer.txt").write_text("\n".join(f"viewer-line-{i:02}" for i in range(60)))
+steps = [("read_file", {"path": "viewer.txt"})]
+t = Terminal(extra_env=viewer_home, flags=("--auto",))
+exchange(t, "Read the viewer fixture.")
+viewer_id = t.status(1, True)
+t.close()
+t = Terminal(extra_env=viewer_home, flags=("--resume", viewer_id))
+os.write(t.fd, b"keep draft\x0f")
+t.expect(b"\x1b[?1049h")
+t.expect(b"Full transcript")
+t.expect(b"viewer-line-59")
+t.expect(b"completed")
+t.expect(b"Esc close")
+os.write(t.fd, b"\x1b[H")
+t.expect(b"user> Read the viewer fixture.")
+t.expect(b"[read_file]")
+t.expect(b"viewer-line-00")
+os.write(t.fd, b"\x1b[6~")
+t.expect(b"viewer-line-35")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
+t.expect(b"Full transcript")
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+t.expect(b"gx> keep draft")
+assert len(requests) == 2
+os.write(t.fd, b"\x15")
+steps = []
+release_markdown.clear()
+t.send(b"Resize the active reply.")
+t.expect(b"Partial ")
+os.write(t.fd, b"\x1b[111;5u")
+try:
+    t.expect(b"Full transcript")
+    t.expect(b"Partial ")
+finally:
+    release_markdown.set()
+t.expect(b"Partial unbroken reply.")
+os.write(t.fd, b"\x03")
+t.expect(b"\x1b[?1049l")
+t.expect(b"gx> ")
 t.close()
 
 budget = "max_tool_result_bytes"

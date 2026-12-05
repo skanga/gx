@@ -68,6 +68,7 @@ const help = `/help                 Show commands and keys
 
 Enter sends input. Esc cancels an approval. Press Esc twice to interrupt a turn or clear a draft.
 Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
+Ctrl-O opens the full transcript.
 Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
@@ -111,8 +112,10 @@ type Terminal struct {
 	lineOpen       bool
 	markdownOutput *os.File
 
-	display     transcriptDisplay
-	activeReply *replyStream
+	display      transcriptDisplay
+	activeReply  *replyStream
+	viewerOpen   bool
+	viewerOutput strings.Builder
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -159,6 +162,10 @@ func (t *Terminal) printWithLayout(s string, layout func(int) string) {
 }
 
 func (t *Terminal) printLocked(s string) {
+	if t.viewerOpen {
+		t.viewerOutput.WriteString(s)
+		return
+	}
 	if !t.raw {
 		fmt.Fprint(t.Out, s)
 		return
@@ -327,6 +334,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 func (t *Terminal) paintFrame(frame string, above, width, height int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.viewerOpen {
+		return
+	}
 	t.resizeTranscriptLocked(width, height, strings.Count(frame, "\n")+1)
 	if t.lineOpen {
 		t.display.append("\n", nil)
@@ -900,9 +910,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer closeTurns(nil)
 	var cancel context.CancelFunc
 	statusOffset := -1
+	var pager *transcriptPager
+	var pagerTimer *time.Ticker
+	var pagerTick <-chan time.Time
+	closePager := func() {
+		if pagerTimer != nil {
+			pagerTimer.Stop()
+			pagerTimer = nil
+			pagerTick = nil
+		}
+		pager = nil
+		t.closeTranscript()
+	}
 	var waiting *question
 	var savedDraft composer
 	defer func() {
+		closePager()
 		if cancel != nil {
 			cancel()
 			<-done
@@ -1280,6 +1303,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}
 		select {
+		case <-pagerTick:
+			pager.render(t, 0)
 		case <-tabTick:
 		case added := <-rexResult:
 			rexResult = nil
@@ -1335,6 +1360,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
+				if pager != nil {
+					pager.render(t, 0)
+					continue
+				}
 				if waiting != nil && waiting.batch != nil {
 					t.drawQuestion(waiting.batch)
 					continue
@@ -1380,6 +1409,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
+			closePager()
 			disarmEscape()
 			wireClipboard.abandon()
 			clipboard.stop()
@@ -1431,6 +1461,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			cancel()
 			cancel = nil
 			done = nil
+			if pager != nil {
+				pager.render(t, 0)
+				if pagerTimer != nil {
+					pagerTimer.Stop()
+					pagerTimer = nil
+					pagerTick = nil
+				}
+			}
 			t.hide()
 			if waiting != nil {
 				input = savedDraft
@@ -1463,6 +1501,29 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if !ev.eof && pager != nil {
+				if ev.key == 15 || ev.key == 27 || ev.key == 3 {
+					closePager()
+					t.draw(prefix, &input)
+				} else if ev.key != 0 {
+					pager.render(t, ev.key)
+				}
+				continue
+			}
+			if t.raw && ev.key == 15 && !ev.pasted && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" {
+				disarmExit()
+				disarmEscape()
+				clipboard.stop()
+				wireClipboard.abandon()
+				pager = &transcriptPager{follow: true}
+				t.openTranscript()
+				pager.render(t, 0)
+				if done != nil {
+					pagerTimer = time.NewTicker(150 * time.Millisecond)
+					pagerTick = pagerTimer.C
+				}
+				continue
+			}
 			if ev.wire != nil {
 				if wireClipboard.timer == nil && !pasteEvents {
 					continue

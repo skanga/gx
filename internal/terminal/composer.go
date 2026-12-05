@@ -27,6 +27,10 @@ const (
 	deleteWordLeft
 	deleteWordRight
 	redoEdit
+	pageUp
+	pageDown
+	wheelUp
+	wheelDown
 )
 
 type boundSkill struct {

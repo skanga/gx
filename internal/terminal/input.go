@@ -143,6 +143,16 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
 						return
 					}
+				} else if strings.HasPrefix(esc, "\x1b[<64;") || strings.HasPrefix(esc, "\x1b[<65;") {
+					if strings.HasSuffix(esc, "M") {
+						k := wheelUp
+						if strings.HasPrefix(esc, "\x1b[<65;") {
+							k = wheelDown
+						}
+						if !send(inputEvent{key: k}) {
+							return
+						}
+					}
 				} else if k, ok := escapeKeys[esc]; ok {
 					if !send(inputEvent{key: k}) {
 						return
@@ -271,6 +281,8 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 }
 
 var escapeKeys = map[string]key{
+	"\x1b[111;5u": 15, "\x1b[27;5;111~": 15,
+	"\x1b[5~": pageUp, "\x1b[6~": pageDown,
 	"\x1b[122;9u": 31, "\x1b[27;9;122~": 31,
 	"\x1b[122;10u": redoEdit, "\x1b[27;10;122~": redoEdit,
 	"\x1b[95;5u": 31, "\x1b[27;5;95~": 31,
