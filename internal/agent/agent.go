@@ -39,6 +39,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	Notice              func(string)
 	RetryStatus         func(model.RetryStatus)
 	RetryBudget         time.Duration
 	ShowQuestionResult  func(status, result string) bool
@@ -64,6 +65,21 @@ type Agent struct {
 	Confirm             func(context.Context, ApprovalPrompt) (string, error)
 }
 
+func (a *Agent) appendReply(reply model.Message) error {
+	announce := reply.ServedModel != "" && !a.Session.HasServedModel(reply.RequestedModel, reply.ServedModel)
+	if err := a.Session.AppendReply(reply); err != nil {
+		return err
+	}
+	if announce {
+		text := fmt.Sprintf(`requested model "%s", but the server answered with "%s"`, reply.RequestedModel, reply.ServedModel)
+		if a.Notice != nil {
+			a.Notice(text)
+		} else {
+			a.Print("[notice] " + text + "\n")
+		}
+	}
+	return nil
+}
 func (a *Agent) PermissionMode() string {
 	if a.Session != nil {
 		if mode := a.Session.AgentProfile().Mode; mode != "" {
@@ -520,7 +536,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				reply.OutputCut = nil
 				reason := fmt.Sprintf("The reply reached its output limit (%d consecutive cut replies). gx stopped the turn.", recovery.Consecutive+1)
 				reply.Content = strings.TrimSpace(reply.Content + "\n" + reason)
-				if saveErr := a.Session.AppendReply(reply); errors.Is(saveErr, session.ErrSteered) {
+				if saveErr := a.appendReply(reply); errors.Is(saveErr, session.ErrSteered) {
 					continue
 				} else if saveErr != nil {
 					return saveErr
@@ -551,7 +567,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				placeholder = true
 			}
 		}
-		if err = a.Session.AppendReply(reply); err != nil {
+		if err = a.appendReply(reply); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
 			}

@@ -40,6 +40,7 @@ func TestStreamRetryRequiresMissingFinishOrTransportFailure(t *testing.T) {
 	}
 	for _, read := range []func(io.Reader) (model.Message, error){
 		func(r io.Reader) (model.Message, error) { return readStream(r, true, nil) },
+		func(r io.Reader) (model.Message, error) { return readStream(r, false, nil) },
 		func(r io.Reader) (model.Message, error) { return readAnthropic(r, nil, true) },
 	} {
 		for _, input := range []io.Reader{strings.NewReader(""), iotest.ErrReader(io.ErrUnexpectedEOF)} {
@@ -51,8 +52,14 @@ func TestStreamRetryRequiresMissingFinishOrTransportFailure(t *testing.T) {
 		}
 		_, err := read(strings.NewReader(events("bad json")))
 		var failure *model.RetryFailure
-		if err == nil || errors.As(err, &failure) {
+		if !errors.As(err, &failure) || failure.Cause != "unreadable" {
 			t.Fatal(err)
+		}
+		for _, bad := range []string{`{"type":"ping","type":"ping"}`, `{"choices":[],"choices":[]}`, strings.Repeat("[", 65), `{"type":42}`} {
+			_, err := read(strings.NewReader(events(bad)))
+			if err == nil || errors.As(err, &failure) {
+				t.Fatalf("expected permanent failure for %q: %v", bad, err)
+			}
 		}
 	}
 }

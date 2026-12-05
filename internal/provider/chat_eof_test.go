@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -89,5 +90,61 @@ func TestSSEFrameBoundaries(t *testing.T) {
 	ended := io.MultiReader(strings.NewReader(events(chatStop, "[DONE]")), iotest.ErrReader(io.ErrUnexpectedEOF))
 	if _, err := readStream(ended, false, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChatResponseIdentity(t *testing.T) {
+	const content = `"choices":[{"index":0,"delta":{"content":"x"}}]`
+	const trailer = `"choices":[],"usage":{}`
+	for _, tc := range []struct {
+		first, last string
+		valid       bool
+	}{
+		{`"id":"a","model":"served"`, `"id":"a","model":"served"`, true},
+		{`"id":null,"model":""`, `"id":"a","model":"served"`, true},
+		{`"id":"a","model":"served"`, `"id":null,"model":""`, true},
+		{`"id":"a","model":"served"`, `"id":"b"`, false},
+		{`"id":"a","model":"served"`, `"model":"Served"`, false},
+		{`"id":"a"`, `"id":""`, false},
+		{`"id":false`, `"id":null`, false},
+		{`"model":7`, `"model":null`, false},
+		{`"id":"` + strings.Repeat("é", 128) + `"`, `"model":"` + strings.Repeat("é", 512) + `"`, true},
+		{`"id":"` + strings.Repeat("é", 128) + `x"`, `"model":null`, false},
+		{`"id":"a"`, `"model":"` + strings.Repeat("é", 512) + `x"`, false},
+	} {
+		wire := events("{"+tc.first+","+content+"}", chatStop, "{"+tc.last+","+trailer+"}", "[DONE]")
+		reply, err := readStream(strings.NewReader(wire), false, nil)
+		if tc.valid && (err != nil || reply.Content != "x") || !tc.valid && (!errors.Is(err, errInvalid) || reply.Content != "") {
+			t.Fatalf("first %q last %q: %+v %v", tc.first, tc.last, reply, err)
+		}
+	}
+}
+
+func TestChatServedModel(t *testing.T) {
+	for _, tc := range []struct{ requested, served, want string }{
+		{"gpt-4o", "GPT-4O", ""}, {"gpt-4o", "GPT-4O-2024-08-06", ""}, {"gpt-4o", "gpt-4o--", "gpt-4o--"},
+		{strings.Repeat("m", 300), strings.Repeat("m", 300), ""}, {"m", "llama\x1b[2J\n\u202e", `llama\x1b[2J\x0a\u{202e}`},
+		{"m", strings.Repeat("x", 252) + "💡y", strings.Repeat("x", 252) + "..."},
+	} {
+		raw, err := json.Marshal(map[string]any{"model": tc.served, "id": "a\n", "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": "ok"}, "finish_reason": "stop"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readModelStream(strings.NewReader(events(string(raw))), false, tc.requested, nil)
+		if err != nil || reply.ServedModel != tc.want || reply.GenerationID != `a\x0a` {
+			t.Fatal(reply, err)
+		}
+	}
+}
+
+func TestServedIdentityFromProtocolSnapshots(t *testing.T) {
+	response := events(`{"type":"response.created","response":{"model":"provisional"}}`, `{"type":"response.completed","response":{"status":"completed","id":"finished","model":"llama3","output":[]}}`)
+	reply, err := readModelStream(strings.NewReader(response), true, "alias", nil)
+	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "llama3" || reply.GenerationID != "finished" {
+		t.Fatal(reply, err)
+	}
+	reply, err = readAnthropicReply(strings.NewReader(anthropicFixture(t, "text")), nil, true, nil, "alias")
+	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "qwen2.5:0.5b" || reply.GenerationID != "msg_a4216e0d39afa02d74232fc3" {
+		t.Fatal(reply, err)
 	}
 }

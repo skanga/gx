@@ -156,22 +156,35 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		return true, s.chatFinish()
 	}
 	var e struct {
-		Usage   *chatUsage
-		Error   json.RawMessage
-		Choices []struct {
+		ID, Model *string
+		Usage     *chatUsage
+		Error     json.RawMessage
+		Choices   []struct {
 			Index  int
 			Finish string `json:"finish_reason"`
 			Delta  json.RawMessage
 		}
 	}
-	if exceedsJSONDepth(data) || json.Unmarshal([]byte(data), &e) != nil {
-		return false, errInvalid
+	if err := decodeStreamEvent(data, &e); err != nil {
+		return false, err
 	}
 	if len(e.Error) > 0 && string(e.Error) != "null" && isContextOverflow(string(e.Error)) {
 		return false, model.ErrContextOverflow
 	}
 	if len(e.Error) > 0 && string(e.Error) != "null" || e.Choices == nil {
 		return false, errInvalid
+	}
+	if e.ID != nil {
+		if *e.ID == "" || len(*e.ID) > 256 || s.generationID != "" && s.generationID != *e.ID {
+			return false, errInvalid
+		}
+		s.generationID = *e.ID
+	}
+	if e.Model != nil && *e.Model != "" {
+		if len(*e.Model) > 1024 || s.responseModel != "" && s.responseModel != *e.Model {
+			return false, errInvalid
+		}
+		s.responseModel = *e.Model
 	}
 	if len(e.Choices) == 0 {
 		if s.finish == "" || e.Usage == nil {

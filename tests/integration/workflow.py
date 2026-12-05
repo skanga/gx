@@ -197,6 +197,20 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 body = stream("codex", len(steps), "Recovered Codex answer.")
             self.mcp_reply(200, body, "text/event-stream")
             return
+        if prompt in ("Check a damaged frame.", "Check a changed response ID.", "Report the served model.", "Report the snapshot."):
+            requests.append(request)
+            if prompt in ("Check a damaged frame.", "Check a changed response ID.") and len(requests) == 1:
+                call = dict(index=0, id="discard", type="function", function=dict(name="write_file", arguments=json.dumps(
+                    {"path": "wrong-generation.txt", "content": "unexpected"})))
+                frame = json.dumps({"id": "first", "choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]})
+                tail = "{broken" if prompt == "Check a damaged frame." else json.dumps({"id": "second", "choices": [], "usage": {}})
+                body = ("data: " + frame + "\n\ndata: " + tail + "\n\ndata: [DONE]\n\n").encode()
+            else:
+                served = "FIXTURE-2024-09-01" if prompt == "Report the snapshot." else "other\x1b[2J"
+                frame = {"id": "gen-1", "model": served, "choices": [{"delta": {"content": "Identity checked."}, "finish_reason": "stop"}]}
+                body = ("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode()
+            self.mcp_reply(200, body, "text/event-stream")
+            return
         if prompt == "Read the reasoning fixture.":
             requests.append(request)
             call = {"index": 0, "type": "function", "id": "functions/read:0", "function": {
@@ -3039,6 +3053,31 @@ t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"],
              first_output=b'"final_output":"Session continued."')
 t.close(finished=True)
 assert len(requests) == 3 and requests[-1]["messages"][:-2] == history
+
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--yolo", "Check a damaged frame."), first_output=b"Unreadable reply")
+t.expect(b'"final_output":"Identity checked."')
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert result["recovery"] == {"state": "recovered", "attempt": 2, "cause": "unreadable"}
+assert result["served_model"] == r"other\x1b[2J" and not result["tool_calls"]
+assert any("requested model" in notice for notice in result["notices"])
+assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "wrong-generation.txt").exists()
+sid = result["session_id"]
+for prompt in ("Report the served model.", "Report the snapshot."):
+    t = Terminal(flags=("ask", "--json", "--auto", "--resume", sid, prompt), first_output=b'"final_output":"Identity checked."')
+    t.close(finished=True)
+    result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+    assert not any("requested model" in notice for notice in result["notices"])
+    assert result.get("served_model") == (r"other\x1b[2J" if prompt == "Report the served model." else None)
+
+requests.clear()
+t = Terminal(flags=("--yolo",))
+t.send(b"Check a changed response ID.")
+t.expect(b"invalid provider stream")
+t.expect(b"gx> ")
+assert len(requests) == 1 and not (repo / "wrong-generation.txt").exists()
+t.close()
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

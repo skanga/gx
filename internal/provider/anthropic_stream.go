@@ -19,9 +19,13 @@ type anthropicBlock struct {
 }
 
 type anthropicEvent struct {
-	Type         string
-	Index        *int
-	Message      *struct{ Usage map[string]json.RawMessage }
+	Type    string
+	Index   *int
+	Message *struct {
+		ID    *string
+		Model string
+		Usage map[string]json.RawMessage
+	}
 	ContentBlock *struct {
 		Type, ID, Name, Text, Thinking, Signature string
 		Data                                      *string
@@ -38,24 +42,25 @@ type anthropicEvent struct {
 }
 
 type anthropicReader struct {
-	format               *ResponseFormat
-	started, allowTools  bool
-	emit                 func(string)
-	stop                 string
-	text                 strings.Builder
-	blocks               []*anthropicBlock
-	calls, thinkingBytes int
-	usage                model.Usage
+	generationID, requestedModel, responseModel string
+	format                                      *ResponseFormat
+	started, allowTools                         bool
+	emit                                        func(string)
+	stop                                        string
+	text                                        strings.Builder
+	blocks                                      []*anthropicBlock
+	calls, thinkingBytes                        int
+	usage                                       model.Usage
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil)
+	return readAnthropicReply(body, emit, allowTools, nil, "")
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat) (model.Message, error) {
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{emit: emit, allowTools: allowTools, format: format}
+	state := anthropicReader{requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -65,7 +70,10 @@ func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, form
 			return model.Message{}, streamReadFailure(err)
 		}
 		var event anthropicEvent
-		if !validAnthropicJSON(data) || json.Unmarshal([]byte(data), &event) != nil || event.Type == "" {
+		if err := decodeStreamEvent(data, &event); err != nil {
+			return model.Message{}, err
+		}
+		if event.Type == "" {
 			return model.Message{}, errInvalid
 		}
 		if err := state.accept(event); err != nil {
@@ -102,6 +110,13 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 		if s.started || e.Message == nil {
 			return errInvalid
 		}
+		if id := e.Message.ID; id != nil {
+			if *id == "" || len(*id) > 256 {
+				return errInvalid
+			}
+			s.generationID = *id
+		}
+		s.responseModel = e.Message.Model
 		s.started = true
 		return s.updateUsage(e.Message.Usage)
 	case "message_stop", "message_delta", "content_block_start", "content_block_delta", "content_block_stop":
@@ -269,7 +284,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 	default:
 		return model.Message{}, serverFailure(errors.New("Anthropic ended the response with an unrecognized stop reason"))
 	}
-	m := model.Message{Role: "assistant", Content: s.text.String()}
+	m := assistantReply(s.text.String(), s.generationID, s.requestedModel, s.responseModel)
 	lastTool := -1
 	if s.stop == "max_tokens" {
 		m.OutputCut = &model.OutputCut{}

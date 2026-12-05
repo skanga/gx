@@ -124,19 +124,20 @@ type askCall struct {
 	Status string `json:"status"`
 }
 type askResult struct {
-	Recovery *model.RetryStatus `json:"recovery,omitempty"`
-	Output   string             `json:"output"`
-	Final    string             `json:"final_output"`
-	Exit     int                `json:"exit_code"`
-	Model    string             `json:"model"`
-	Resolved *string            `json:"resolved_provider"`
-	Session  string             `json:"session_id"`
-	Steps    int                `json:"steps"`
-	Calls    []askCall          `json:"tool_calls"`
-	Usage    model.Usage        `json:"usage"`
-	Error    string             `json:"error,omitempty"`
-	Partial  bool               `json:"partial,omitempty"`
-	Notices  []string           `json:"notices"`
+	ServedModel string             `json:"served_model,omitempty"`
+	Recovery    *model.RetryStatus `json:"recovery,omitempty"`
+	Output      string             `json:"output"`
+	Final       string             `json:"final_output"`
+	Exit        int                `json:"exit_code"`
+	Model       string             `json:"model"`
+	Resolved    *string            `json:"resolved_provider"`
+	Session     string             `json:"session_id"`
+	Steps       int                `json:"steps"`
+	Calls       []askCall          `json:"tool_calls"`
+	Usage       model.Usage        `json:"usage"`
+	Error       string             `json:"error,omitempty"`
+	Partial     bool               `json:"partial,omitempty"`
+	Notices     []string           `json:"notices"`
 }
 
 func askContext() (context.Context, func()) {
@@ -363,6 +364,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 
+	a.Notice = func(message string) {
+		result.Notices = append(result.Notices, message)
+		if !o.quiet {
+			if display != nil {
+				display.finishLine()
+			}
+			fmt.Fprintln(os.Stderr, "[notice]", message)
+		}
+	}
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error
@@ -428,6 +438,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	result.Output = output.String()
 	messages := s.Messages()[start:]
 	for i, m := range messages {
+		if m.Role == "assistant" || m.Role == model.SummaryRequestRole {
+			result.ServedModel = m.ServedModel
+		}
 		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole {
 			result.Usage.Add(m.Usage)
 		}

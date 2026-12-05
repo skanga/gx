@@ -38,6 +38,9 @@ const SummaryRequestRole = "summary_request"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
+	GenerationID    string           `json:",omitempty"`
+	RequestedModel  string           `json:",omitempty"`
+	ServedModel     string           `json:",omitempty"`
 	OutputCut       *OutputCut       `json:",omitempty"`
 	ToolFailed      bool             `json:",omitempty"`
 	Anthropic       *AnthropicReplay `json:",omitempty"`

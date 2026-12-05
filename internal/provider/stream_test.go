@@ -16,6 +16,10 @@ import (
 	"gx/internal/model"
 )
 
+func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
+	return readModelStream(body, codex, "", emit)
+}
+
 func events(data ...string) string {
 	var out strings.Builder
 	for _, v := range data {

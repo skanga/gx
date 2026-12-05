@@ -3,10 +3,29 @@ package provider
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
+
+	"gx/internal/model"
 )
+
+// A damaged JSON frame is retryable. A complete but ambiguous or excessively
+// nested value is a protocol violation and must end the turn.
+func decodeStreamEvent(data string, event any) error {
+	if exceedsJSONDepth(data) {
+		return errInvalid
+	}
+	if !utf8.ValidString(data) || !json.Valid([]byte(data)) {
+		return &model.RetryFailure{Cause: "unreadable", Label: "Unreadable reply", Err: errors.New("malformed JSON in provider stream")}
+	}
+	if !validJSONWithinDepth(data, 64) || json.Unmarshal([]byte(data), event) != nil {
+		return errInvalid
+	}
+	return nil
+}
 
 // eventReader dispatches data only on a blank line. It accepts the three SSE line
 // endings and a leading UTF-8 BOM, including across partial network reads.

@@ -40,11 +40,12 @@ type stream struct {
 	emit      func(string)
 	text      strings.Builder
 
-	callOrder     []int
-	calls         map[int]*callParts
-	finish        string
-	usage         chatUsageState
-	chatReasoning chatReasoning
+	callOrder                                   []int
+	calls                                       map[int]*callParts
+	finish                                      string
+	usage                                       chatUsageState
+	chatReasoning                               chatReasoning
+	generationID, responseModel, requestedModel string
 }
 
 func (s *stream) call(i int) *callParts {
@@ -93,8 +94,8 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	return nil
 }
 
-func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
-	s := stream{reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
+func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string)) (model.Message, error) {
+	s := stream{requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
 		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
@@ -132,7 +133,7 @@ func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, e
 }
 
 func (s *stream) result() (model.Message, error) {
-	msg := model.Message{Role: "assistant", Content: s.text.String()}
+	msg := assistantReply(s.text.String(), s.generationID, s.requestedModel, s.responseModel)
 	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil {
 		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite}
 	}
@@ -304,6 +305,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		ItemID                                string `json:"item_id"`
 		Item                                  responseItem
 		Response                              *struct {
+			ID, Model  json.RawMessage
 			Status     string
 			Incomplete *struct{ Reason string } `json:"incomplete_details"`
 			Error      json.RawMessage
@@ -315,7 +317,10 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			}
 		}
 	}
-	if json.Unmarshal([]byte(data), &e) != nil || e.Type == "" || e.Index < 0 || e.ContentIndex < 0 {
+	if err := decodeStreamEvent(data, &e); err != nil {
+		return false, err
+	}
+	if e.Type == "" || e.Index < 0 || e.ContentIndex < 0 {
 		return false, errInvalid
 	}
 	if err := s.identify(e.Index, "", e.ItemID); err != nil {
@@ -328,6 +333,10 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		if e.Response == nil {
 			return false, errInvalid
 		}
+		// Responses reports the served identity on its terminal snapshot.
+		// Optional non-string metadata is ignored by the reference reader.
+		_ = json.Unmarshal(e.Response.ID, &s.generationID)
+		_ = json.Unmarshal(e.Response.Model, &s.responseModel)
 		status := e.Response.Status
 		if e.Type == "response.done" {
 			if status == "" {

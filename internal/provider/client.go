@@ -436,13 +436,13 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	defer resp.Body.Close()
 	var msg model.Message
 	if c.anthropic() {
-		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format)
+		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.connectionBinding()
 		}
 	} else {
-		msg, err = readStream(resp.Body, codex, emit)
+		msg, err = readModelStream(resp.Body, codex, name, emit)
 	}
 
 	if cause := finishResponse(resp.Body); cause != nil {

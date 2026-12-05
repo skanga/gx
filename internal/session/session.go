@@ -734,6 +734,11 @@ func (s *Session) Messages() []model.Message {
 	}
 	return messages
 }
+func (s *Session) HasServedModel(requested, served string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.state.Messages, func(m model.Message) bool { return m.ServedModel == served && m.RequestedModel == requested })
+}
 func (s *Session) Operations() []Operation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
