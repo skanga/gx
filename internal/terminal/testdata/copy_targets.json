@@ -1,0 +1,807 @@
+[
+  {
+    "case": "fence closing requires the same marker and a sufficient run",
+    "reply": "  ````lang\n  keep\n```\n~~~~\n````extra\n  `````\n",
+    "want": {
+      "1": {
+        "text": "keep\n```\n~~~~\n````extra\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "table separators and escaped pipes",
+    "reply": "a | b\n--- | :---:\nx\\|y | z\n\na | b\n--- | nope\n\na | b\n--- | --- | ---\n\na\\|b | c\n--- | ---\nrow | x\n",
+    "want": {
+      "1": {
+        "text": "a | b\n--- | :---:\nx\\|y | z\n"
+      },
+      "2": {
+        "name": "paragraph_a_b"
+      },
+      "3": {
+        "name": "table_a_b_2"
+      },
+      "4": {
+        "text": "a\\|b | c\n--- | ---\nrow | x\n"
+      }
+    },
+    "count": 5
+  },
+  {
+    "case": "table recognition takes precedence over list or heading markers",
+    "reply": "- A | B\n--- | ---\nrow | value\n\n# C | D\n--- | ---\n",
+    "want": {
+      "1": {
+        "name": "table_a_b",
+        "text": "- A | B\n--- | ---\nrow | value\n"
+      },
+      "2": {
+        "name": "table_c_d"
+      }
+    },
+    "count": 3
+  },
+  {
+    "case": "pipe blocks follow renderer separator and row rules",
+    "reply": "| A | B |\r\n| --- |\r\n``` | row |\r\n| x | y |\r\n\r\nA\n| - |\n| value |\n\n| first |\n| not separator |\n| later |\n| --- |\n",
+    "want": {
+      "1": {
+        "name": "table_a_b",
+        "text": "| A | B |\r\n| --- |\r\n``` | row |\r\n| x | y |\r\n"
+      },
+      "2": {
+        "name": "paragraph_a"
+      },
+      "3": {
+        "name": "paragraph"
+      },
+      "4": {
+        "name": "paragraph_first",
+        "text": "| first |\n| not separator |\n| later |\n| --- |\n"
+      }
+    },
+    "count": 5
+  },
+  {
+    "case": "nested fences emit owned targets including unclosed and inline openings",
+    "reply": "- ```sh\r\n  echo one\r\n  ```\r\n- next\r\n  ~~~zig\r\n  const x = 1;\r\n\r\nend",
+    "want": {
+      "1": {
+        "name": "list_sh"
+      },
+      "2": {
+        "name": "cmd_echo_one",
+        "text": "echo one\r\n"
+      },
+      "3": {
+        "name": "code_const_x_1",
+        "text": "const x = 1;\r\n\r\n"
+      },
+      "4": {
+        "name": "paragraph_end"
+      }
+    },
+    "count": 5
+  },
+  {
+    "case": "fences with pipes keep their contents instead of starting pipe blocks",
+    "reply": "~~~foo | bar\nsecret\n~~~\nafter\n",
+    "want": {
+      "1": {
+        "name": "code_secret",
+        "text": "secret\n"
+      },
+      "2": {
+        "name": "paragraph_after"
+      }
+    },
+    "count": 3
+  },
+  {
+    "case": "quoted and listed containers expose tables and usable python",
+    "reply": "> > | A | B |\r\n> > | - | - |\r\n> > | x | y |\r\n> >\r\n> > ```python\r\n> > if True:\r\n> >     print(1)\r\n> > ```\r\n\r\n- Parent\n  | H | V |\n  | - | - |\n  | x | y |\n\n  - nested\n    > ```python\n    > if True:\n    >     print(2)\n    > ```\n\n        if True:\n            print(3)\n",
+    "want": {
+      "0": {
+        "name": "all",
+        "text": "> > | A | B |\r\n> > | - | - |\r\n> > | x | y |\r\n> >\r\n> > ```python\r\n> > if True:\r\n> >     print(1)\r\n> > ```\r\n\r\n- Parent\n  | H | V |\n  | - | - |\n  | x | y |\n\n  - nested\n    > ```python\n    > if True:\n    >     print(2)\n    > ```\n\n        if True:\n            print(3)\n"
+      },
+      "1": {
+        "name": "quote_a_b",
+        "text": "> > | A | B |\r\n> > | - | - |\r\n> > | x | y |\r\n> >\r\n> > ```python\r\n> > if True:\r\n> >     print(1)\r\n> > ```\r\n"
+      },
+      "2": {
+        "name": "table_a_b",
+        "text": "| A | B |\r\n| - | - |\r\n| x | y |\r\n"
+      },
+      "3": {
+        "name": "code_if_true",
+        "text": "if True:\r\n    print(1)\r\n"
+      },
+      "4": {
+        "name": "list_parent",
+        "text": "- Parent\n  | H | V |\n  | - | - |\n  | x | y |\n\n  - nested\n    > ```python\n    > if True:\n    >     print(2)\n    > ```\n\n        if True:\n            print(3)\n"
+      },
+      "5": {
+        "name": "table_h_v",
+        "text": "| H | V |\n| - | - |\n| x | y |\n"
+      },
+      "6": {
+        "name": "list_nested",
+        "text": "- nested\n  > ```python\n  > if True:\n  >     print(2)\n  > ```\n\n      if True:\n          print(3)\n"
+      },
+      "7": {
+        "name": "code_if_true_2",
+        "text": "if True:\n    print(2)\n"
+      },
+      "8": {
+        "name": "code_if_true_3",
+        "text": "if True:\n    print(3)\n"
+      }
+    }
+  },
+  {
+    "case": "inline list tables and quotes nested in lists are separate targets",
+    "reply": "- | Name | Value |\n  | --- | --- |\n  | x | y |\n\n- > ~~~python | info\n  > if True:\n  >     print(1)\n  > ~~~\n",
+    "want": {
+      "2": {
+        "name": "table_name_value",
+        "text": "| Name | Value |\n| --- | --- |\n| x | y |\n"
+      },
+      "3": {
+        "name": "code_if_true",
+        "text": "if True:\n    print(1)\n"
+      }
+    },
+    "count": 4
+  },
+  {
+    "case": "indented code removes markdown indentation but keeps python nesting",
+    "reply": "    if True:\r\n        print(1)\r\n",
+    "want": {
+      "1": {
+        "text": "if True:\r\n    print(1)\r\n"
+      }
+    }
+  },
+  {
+    "case": "indented code copies its lines without the blank lines after it",
+    "reply": "Intro\n\n    first line\n\n    after a gap\n\n\nNext paragraph\n\n    last block\r\n\r\n  \r\n",
+    "want": {
+      "2": {
+        "name": "code_first_line",
+        "text": "first line\n\nafter a gap\n"
+      },
+      "3": {
+        "name": "paragraph_next_paragraph"
+      },
+      "4": {
+        "name": "code_last_block",
+        "text": "last block\r\n"
+      }
+    },
+    "count": 5
+  },
+  {
+    "case": "task list items open fences and headings like other list items",
+    "reply": "Task list test:\n- [x] ```sh\n      echo task_secret_cmd\n      ```\n- [ ] # Task Heading\n\n- [X] ```\n  two space body\n  ```\n",
+    "want": {
+      "cmd_echo_task_secret_cmd": {
+        "text": "echo task_secret_cmd\n"
+      },
+      "heading_task_heading": {
+        "text": "# Task Heading\n"
+      },
+      "code_two_space_body": {
+        "text": "two space body\n"
+      }
+    }
+  },
+  {
+    "case": "a task list fence keeps the indentation inside its body",
+    "reply": "- [X] ```python\n  def f():\n\n      return 1\n  ```\n- [ ] ```\n    four\n      six\n    ```\n- [x] ```\n      flush\n        nested\n      ```\n",
+    "want": {
+      "code_def_f": {
+        "text": "def f():\n\n    return 1\n"
+      },
+      "code_four": {
+        "text": "four\n  six\n"
+      },
+      "code_flush": {
+        "text": "flush\n  nested\n"
+      }
+    }
+  },
+  {
+    "case": "spaces between a task box and its fence are stripped once",
+    "reply": "- [X]   ```python\n  def extra_sp():\n      return 2\n  ```\n- [ ]     ```\n          deep\n            nested\n          ```\n-   ```\n  def g():\n      return 3\n  ```\n",
+    "want": {
+      "code_def_extra_sp": {
+        "text": "def extra_sp():\n    return 2\n"
+      },
+      "code_deep": {
+        "text": "deep\n  nested\n"
+      },
+      "code_def_g": {
+        "text": "def g():\n  return 3\n"
+      }
+    }
+  },
+  {
+    "case": "unquoted prose cannot continue an open quoted fence",
+    "reply": "> ```sh\n> echo quoted\noutside paragraph\n",
+    "want": {
+      "1": {
+        "text": "> ```sh\n> echo quoted\n"
+      },
+      "2": {
+        "name": "cmd_echo_quoted",
+        "text": "echo quoted\n"
+      },
+      "3": {
+        "name": "paragraph_outside_paragraph",
+        "text": "outside paragraph\n"
+      }
+    },
+    "count": 4
+  },
+  {
+    "case": "quoted fences stop lazy prose without breaking pipe rows or quoted paragraphs",
+    "reply": "> before\nlazy prose\n\n> ```sh\n> echo a\n> ```\n> after\nlazy after\n\n> | h |\n> | - |\n> ``` | row |\n> | end |\noutside\n",
+    "want": {
+      "1": {
+        "text": "> before\nlazy prose\n"
+      },
+      "2": {
+        "text": "> ```sh\n> echo a\n> ```\n> after\nlazy after\n"
+      },
+      "3": {
+        "name": "cmd_echo_a"
+      },
+      "5": {
+        "name": "table_h",
+        "text": "| h |\n| - |\n``` | row |\n| end |\n"
+      },
+      "6": {
+        "name": "paragraph_outside"
+      }
+    },
+    "count": 7
+  },
+  {
+    "case": "a shorter quoted fence does not close the open fence",
+    "reply": "> ~~~~sh\r\n> echo yes\r\n> ~~~\r\noutside\r\n",
+    "want": {
+      "2": {
+        "name": "cmd_echo_yes",
+        "text": "echo yes\r\n~~~\r\n"
+      },
+      "3": {
+        "name": "paragraph_outside"
+      }
+    },
+    "count": 4
+  },
+  {
+    "case": "a quoted list fence cannot consume unquoted prose",
+    "reply": "> - ```sh\n>   echo quoted\noutside\n",
+    "want": {
+      "2": {
+        "name": "list_sh"
+      },
+      "3": {
+        "name": "cmd_echo_quoted",
+        "text": "echo quoted\n"
+      },
+      "4": {
+        "name": "paragraph_outside"
+      }
+    },
+    "count": 5
+  },
+  {
+    "case": "nested headings and lists receive distinct targets",
+    "reply": "> # Project\n> - Parent\n>   - Child\n>\n> Nested title\n> ===\n",
+    "want": {
+      "0": {
+        "name": "all",
+        "text": "> # Project\n> - Parent\n>   - Child\n>\n> Nested title\n> ===\n"
+      },
+      "1": {
+        "name": "quote_project",
+        "text": "> # Project\n> - Parent\n>   - Child\n>\n> Nested title\n> ===\n"
+      },
+      "2": {
+        "name": "heading_project",
+        "text": "# Project\n"
+      },
+      "3": {
+        "name": "list_parent",
+        "text": "- Parent\n  - Child\n"
+      },
+      "4": {
+        "name": "list_child",
+        "text": "- Child\n"
+      },
+      "5": {
+        "name": "heading_nested_title",
+        "text": "Nested title\n===\n"
+      }
+    }
+  },
+  {
+    "case": "footnote definitions expose nested fences",
+    "reply": "[^note]: explanation\r\n  ```python\r\n  if True:\r\n      print(1)\r\n  ```\r\noutside\r\n\r\n[^cmd]: ```sh\n  echo yes\n  ```\n",
+    "want": {
+      "0": {
+        "name": "all",
+        "text": "[^note]: explanation\r\n  ```python\r\n  if True:\r\n      print(1)\r\n  ```\r\noutside\r\n\r\n[^cmd]: ```sh\n  echo yes\n  ```\n"
+      },
+      "1": {
+        "name": "footnote_note",
+        "text": "[^note]: explanation\r\n  ```python\r\n  if True:\r\n      print(1)\r\n  ```\r\n"
+      },
+      "2": {
+        "name": "code_if_true",
+        "text": "if True:\r\n    print(1)\r\n"
+      },
+      "3": {
+        "name": "paragraph_outside",
+        "text": "outside\r\n"
+      },
+      "4": {
+        "name": "footnote_cmd",
+        "text": "[^cmd]: ```sh\n  echo yes\n  ```\n"
+      },
+      "5": {
+        "name": "cmd_echo_yes",
+        "text": "echo yes\n"
+      }
+    }
+  },
+  {
+    "case": "footnote bodies expose nested headings and lists",
+    "reply": "[^n]: # Note\n  - one\n  - two\n",
+    "want": {
+      "1": {
+        "name": "footnote_n"
+      },
+      "2": {
+        "name": "heading_note",
+        "text": "# Note\n"
+      },
+      "3": {
+        "name": "list_one",
+        "text": "- one\n- two\n"
+      }
+    },
+    "count": 4
+  },
+  {
+    "case": "footnotes nested in quotes expose fences",
+    "reply": "> [^nested]: Example\n>   ```zig\n>   const x = 1;\n>   ```\n",
+    "want": {
+      "2": {
+        "name": "code_const_x_1",
+        "text": "const x = 1;\n"
+      }
+    },
+    "count": 3
+  },
+  {
+    "case": "commands require a shell language or an unlabelled prompt",
+    "reply": "```bash\n# comment\nfind . -name '*.zig'\n```\n```\n$ find . -name '*.zig'\n```\n```python\nfind . -name '*.zig'\n```\n```\nfind . -name '*.zig'\n```\n```python\n$ echo hi\n```\n",
+    "want": {
+      "1": {
+        "name": "cmd_find_name_zig"
+      },
+      "2": {
+        "name": "cmd_find_name_zig_2"
+      },
+      "3": {
+        "name": "code_find_name_zig"
+      },
+      "4": {
+        "name": "code_find_name_zig_2"
+      },
+      "5": {
+        "name": "code_echo_hi"
+      }
+    },
+    "count": 6
+  },
+  {
+    "case": "command targets copy only the prompted commands",
+    "reply": "```bash\n# comment\n$ npm test -- --watch\n```\n```\r\n$ git status\r\nOn branch main\r\n  $ docker run \\\r\n    -it ubuntu\r\nexited\r\n```\r\n```sh\n# setup\necho plain\n```\n```python\n$ echo hi\n```\n",
+    "want": {
+      "0": {
+        "name": "all",
+        "text": "```bash\n# comment\n$ npm test -- --watch\n```\n```\r\n$ git status\r\nOn branch main\r\n  $ docker run \\\r\n    -it ubuntu\r\nexited\r\n```\r\n```sh\n# setup\necho plain\n```\n```python\n$ echo hi\n```\n"
+      },
+      "1": {
+        "name": "cmd_npm_test_watch",
+        "text": "npm test -- --watch\n"
+      },
+      "2": {
+        "name": "cmd_git_status",
+        "text": "git status\r\ndocker run \\\r\n    -it ubuntu\r\n"
+      },
+      "3": {
+        "name": "cmd_echo_plain",
+        "text": "# setup\necho plain\n"
+      },
+      "4": {
+        "name": "code_echo_hi",
+        "text": "$ echo hi\n"
+      }
+    }
+  },
+  {
+    "case": "a shell block whose first command has no prompt copies as it is",
+    "reply": "```bash\ncat <<'EOF' > docs.md\n$ rm -rf build\nEOF\n```\n",
+    "want": {
+      "1": {
+        "name": "cmd_cat_eof_docs_md",
+        "text": "cat <<'EOF' > docs.md\n$ rm -rf build\nEOF\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "an even run of trailing backslashes ends the command",
+    "reply": "```bash\n$ echo foo\\\\\nfoo\\\n$ echo done\ndone\n```\n",
+    "want": {
+      "1": {
+        "name": "cmd_echo_foo",
+        "text": "echo foo\\\\\necho done\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "a continued line stays as written even when it starts with a prompt",
+    "reply": "```bash\r\n$ printf '%s\\n' \\\r\n  $ HOME \\\r\n\\\r\n  last\r\nprinted\r\n$ echo done\r\n```\r\n",
+    "want": {
+      "1": {
+        "name": "cmd_printf_s_n",
+        "text": "printf '%s\\n' \\\r\n  $ HOME \\\r\n\\\r\n  last\r\necho done\r\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "a prompt after a bare carriage return is read the same way for the kind and the text",
+    "reply": "```bash\n\r$ echo bare_cr\noutput\n```\n",
+    "want": {
+      "1": {
+        "name": "cmd_echo_bare_cr",
+        "text": "echo bare_cr\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "a backslash in a shell comment does not continue the command",
+    "reply": "```bash\n$ echo hi # note \\\nhi\n$ echo a;# also a comment \\\na\n$ echo done\ndone\n```\n",
+    "want": {
+      "1": {
+        "text": "echo hi # note \\\necho a;# also a comment \\\necho done\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "a prompted command goes on while a quote is open, and quoted or mid-word # starts no comment",
+    "reply": "```bash\r\n$ echo \"first\r\nsecond\" 'x # \\' \\\r\n  third\r\nout\r\n$ echo a#b \\\r\n  more\r\n$ echo '#' # tail \\\r\ngone\r\n```\r\n",
+    "want": {
+      "1": {
+        "name": "cmd_echo_first",
+        "text": "echo \"first\r\nsecond\" 'x # \\' \\\r\n  third\r\necho a#b \\\r\n  more\r\necho '#' # tail \\\r\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "quotes and # inside $(...) and ${...} in double quotes do not end the outer quote",
+    "reply": "```bash\n$ name=\"$(awk -F'\"' '{print $2}' config.json)\"\n$ echo \"$name\"\nfx\n$ echo \"msg: $(echo \"don't\")\"\nmsg: don't\n$ echo \"$(echo \"a # b\")\" \\\n  next\na # b next\n$ echo \"${msg:-\"don't\"}\"\ndon't\n$ echo ${x:-'a }'} $((16#ff)) $( (cd /; pwd) )\na } 255 /\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "name=\"$(awk -F'\"' '{print $2}' config.json)\"\necho \"$name\"\necho \"msg: $(echo \"don't\")\"\necho \"$(echo \"a # b\")\" \\\n  next\necho \"${msg:-\"don't\"}\"\necho ${x:-'a }'} $((16#ff)) $( (cd /; pwd) )\n"
+      }
+    }
+  },
+  {
+    "case": "a # inside backquotes ends at the closing backquote",
+    "reply": "```bash\n$ echo `echo hi # note` \\\n  more\nhi more\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo `echo hi # note` \\\n  more\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "an escaped quote inside $'...' does not close it, and $' in double quotes is plain text",
+    "reply": "```bash\n$ echo $'it\\'s fine'\nit's fine\n$ echo \"cost: $'5\"\ncost: $'5\n$ echo after_ansic\nafter_ansic\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo $'it\\'s fine'\necho \"cost: $'5\"\necho after_ansic\n"
+      }
+    }
+  },
+  {
+    "case": "prompted command edges: escaped quotes, joined lines, comments in substitutions, open quotes at the end",
+    "reply": "```bash\n$ echo \"a \\\" b\"\na \" b\n$ echo \"a\\\\\"\na\\\n$ echo ok\nok\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo \"a \\\" b\"\necho \"a\\\\\"\necho ok\n"
+      }
+    }
+  },
+  {
+    "case": "prompted command edges: escaped quotes, joined lines, comments in substitutions, open quotes at the end",
+    "reply": "```bash\n$ echo a \\\n# comment \\\nout\n$ echo a\\\n#notcomment\na#notcomment\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo a \\\n# comment \\\necho a\\\n#notcomment\n"
+      }
+    }
+  },
+  {
+    "case": "prompted command edges: escaped quotes, joined lines, comments in substitutions, open quotes at the end",
+    "reply": "```bash\n$ x=$(echo a # (not closed)\necho b)\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "x=$(echo a # (not closed)\necho b)\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "prompted command edges: escaped quotes, joined lines, comments in substitutions, open quotes at the end",
+    "reply": "```bash\n$ echo \"open\nstill quoted\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo \"open\nstill quoted\n"
+      }
+    }
+  },
+  {
+    "case": "a $ before a line continuation opens the substitution on the next line",
+    "reply": "```bash\n$ echo $\\\n(echo a;\necho b)\na b\n$ echo done\ndone\n```\n",
+    "want": {
+      "1": {
+        "text": "echo $\\\n(echo a;\necho b)\necho done\n"
+      }
+    },
+    "count": 2
+  },
+  {
+    "case": "a $ that a line continuation carries onto an empty line opens nothing",
+    "reply": "```bash\n$ echo \"$\\\n\n(hello\"\n$\n(hello\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "cmd_echo": {
+        "text": "echo \"$\\\n\n(hello\"\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "a $ that a line continuation carries onto an empty line opens nothing",
+    "reply": "```bash\n$ printf \"${x:-$\\\n\n(hello}\"\n$\n(hello\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "cmd_printf_x": {
+        "text": "printf \"${x:-$\\\n\n(hello}\"\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "a $ before line continuations opens what the next line starts",
+    "reply": "```bash\n$ echo $\\\n\\\n(echo a;\necho b)\na b\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "cmd_echo": {
+        "text": "echo $\\\n\\\n(echo a;\necho b)\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "a $ before line continuations opens what the next line starts",
+    "reply": "```bash\n$ echo $\\\n{x:-a\nb}\na\nb\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "cmd_echo": {
+        "text": "echo $\\\n{x:-a\nb}\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "a $ before line continuations opens what the next line starts",
+    "reply": "```bash\n$ echo $\\\n'a\nb'\na\nb\n$ echo done\ndone\n```\n",
+    "count": 2,
+    "want": {
+      "cmd_echo": {
+        "text": "echo $\\\n'a\nb'\necho done\n"
+      }
+    }
+  },
+  {
+    "case": "a # that starts a line inside $(...) starts a comment",
+    "reply": "```bash\n$ x=$(echo a\n# 1) step\necho b)\n$ echo next\nnext\n$ y=$(echo a\n# don't print\necho b)\n$ echo after\nafter\n$ z=$(echo \"a\nb\"#c)\n$ echo end\nend\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "x=$(echo a\n# 1) step\necho b)\necho next\ny=$(echo a\n# don't print\necho b)\necho after\nz=$(echo \"a\nb\"#c)\necho end\n"
+      }
+    }
+  },
+  {
+    "case": "a # after a subshell's ) starts a comment, and after a process substitution's ) it does not",
+    "reply": "```bash\n$ echo $( (echo 2)# don't\n)\n2\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo $( (echo 2)# don't\n)\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a # after a subshell's ) starts a comment, and after a process substitution's ) it does not",
+    "reply": "```bash\n$ echo <(echo 1)#2 'a\nb'\n/dev/fd/63#2 a\nb\n$ echo 2>(cat)#x 'a\nb'\n2/dev/fd/63#x a\nb\n$ echo $(printf %s <(echo 1)#2)\n/dev/fd/63#2\n$ echo $(( 1 + 1 ))#2 'a\nb'\n2#2 a\nb\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo <(echo 1)#2 'a\nb'\necho 2>(cat)#x 'a\nb'\necho $(printf %s <(echo 1)#2)\necho $(( 1 + 1 ))#2 'a\nb'\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a line continuation between a < or > and its ( keeps the process substitution",
+    "reply": "```bash\n$ echo b1 <\\\n(echo 1)#2 'a\nb'\n/dev/fd/63#2 a\nb\n$ echo b2 >\\\n(cat >/dev/null)#2 'a\nb'\n/dev/fd/63#2 a\nb\n$ echo b3 $(printf %s <\\\n(echo 1)#2)\n/dev/fd/63#2\n$ echo b4 <\\\n\\\n(echo 1)#2 'a\nb'\n/dev/fd/63#2 a\nb\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo b1 <\\\n(echo 1)#2 'a\nb'\necho b2 >\\\n(cat >/dev/null)#2 'a\nb'\necho b3 $(printf %s <\\\n(echo 1)#2)\necho b4 <\\\n\\\n(echo 1)#2 'a\nb'\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "an escaped byte, an empty line, or a real newline after a < or > opens no process substitution",
+    "reply": "```bash\n$ echo c1 <\\\n\\(echo 1)#2 'a\nb'\n$ echo c2 $(printf %s <\\\n\n(echo 1)#2 'a\n)\n$ echo c3 $(printf %s <\n(echo 1)#2 'a\n)\n$ echo c4 $(printf %s <\\\n(echo 1)#2\n(echo 2)# don't\n)\nc4 /dev/fd/63#22\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo c1 <\\\n\\(echo 1)#2 'a\necho c2 $(printf %s <\\\n\n(echo 1)#2 'a\n)\necho c3 $(printf %s <\n(echo 1)#2 'a\n)\necho c4 $(printf %s <\\\n(echo 1)#2\n(echo 2)# don't\n)\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a # in a pattern or right after its ) starts no comment, and a newline in it goes on",
+    "reply": "```bash\n$ echo @( )#'q\nr'\n@( )#q\nr\n$ echo *()#'q\nr'\n*()#q\nr\n$ echo @(a|b)#'multi\nline'\n@(a|b)#multi\nline\n$ echo test(N)#'multi\nline'\ntest(N)#multi\nline\n$ echo $(printf %s @(a|b)#2 | wc -c)\n8\n$ echo @(a|\nb)#2\n@(a|\nb)#2\n$ echo @(#a|b)#2 'x\ny'\n@(#a|b)#2 x\ny\n$ echo 'a'(N)#'q\nr'\na(N)#q\nr\n$ echo @\\\n(a|b)#'q\nr'\n@(a|b)#q\nr\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo @( )#'q\nr'\necho *()#'q\nr'\necho @(a|b)#'multi\nline'\necho test(N)#'multi\nline'\necho $(printf %s @(a|b)#2 | wc -c)\necho @(a|\nb)#2\necho @(#a|b)#2 'x\ny'\necho 'a'(N)#'q\nr'\necho @\\\n(a|b)#'q\nr'\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a # in a pattern or right after its ) starts no comment, and a newline in it goes on",
+    "reply": "```bash\n$ a=(1 2) #x 'q\nout\n$ a=(1 2)#x 'q\nout\n$ a+=(3)#x 'q\nout\n$ f()# don't\nout\n$ f( )# don't\nout\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "a=(1 2) #x 'q\na=(1 2)#x 'q\na+=(3)#x 'q\nf()# don't\nf( )# don't\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a \\\\ before a ksh pattern's operator makes its ( a function's (), so the # after its ) starts a comment",
+    "reply": "```bash\n$ f\\@()# don't\nout\n$ f\\@( )# don't\nout\n$ f\\*()# don't\nout\n$ f\\@\\\n()# don't\nout\n$ echo f\\\\@()#'q\nr'\nf\\@()#q\nr\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "f\\@()# don't\nf\\@( )# don't\nf\\*()# don't\nf\\@\\\n()# don't\necho f\\\\@()#'q\nr'\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a line continuation in a pattern's, an array's, or a function's ( changes nothing",
+    "reply": "```bash\n$ echo a1 @\\\n( )#'q\nr'\na1 @( )#q\nr\n$ echo a2 *\\\n()#'q\nr'\na2 *()#q\nr\n$ echo a3 @\\\n\\\n()#'q\nr'\na3 @()#q\nr\n$ echo a4 $(printf %s @\\\n( )#2 | wc -c)\na4 6\n$ echo a5 test(\\\nN)#'q\nr'\na5 test(N)#q\nr\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo a1 @\\\n( )#'q\nr'\necho a2 *\\\n()#'q\nr'\necho a3 @\\\n\\\n()#'q\nr'\necho a4 $(printf %s @\\\n( )#2 | wc -c)\necho a5 test(\\\nN)#'q\nr'\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a line continuation in a pattern's, an array's, or a function's ( changes nothing",
+    "reply": "```bash\n$ echo b1 $(a=\\\n(1 # 'q\n2); echo \"${#a[@]}\")\nb1 2\n$ echo b2 $(a\\\n=(1 # 'q\n2); echo \"${#a[@]}\")\nb2 2\n$ echo b3 $(a+\\\n=(1 # 'q\n2); echo \"${#a[@]}\")\nb3 2\n$ echo b4 $(fi\\\nles=(1 # 'q\n2); echo \"${#files[@]}\")\nb4 2\n$ f(\\\n)# don't\nout\n$ f( \\\n )# don't\nout\n$ f(\t\\\n\\\n)# don't\nout\n$ echo next\nnext\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo b1 $(a=\\\n(1 # 'q\n2); echo \"${#a[@]}\")\necho b2 $(a\\\n=(1 # 'q\n2); echo \"${#a[@]}\")\necho b3 $(a+\\\n=(1 # 'q\n2); echo \"${#a[@]}\")\necho b4 $(fi\\\nles=(1 # 'q\n2); echo \"${#files[@]}\")\nf(\\\n)# don't\nf( \\\n )# don't\nf(\t\\\n\\\n)# don't\necho next\n"
+      }
+    }
+  },
+  {
+    "case": "a line continuation in a pattern's, an array's, or a function's ( changes nothing",
+    "reply": "```bash\n$ echo c1 @\\\r\n( )#'q\r\nr'\r\nc1 @( )#q\r\nr\r\n$ echo c2 $(a=\\\r\n(1 # 'q\r\n2); echo \"${#a[@]}\")\r\nc2 2\r\n$ f(\\\r\n)# don't\r\nout\r\n$ echo next\r\nnext\r\n```\n",
+    "count": 2,
+    "want": {
+      "1": {
+        "text": "echo c1 @\\\r\n( )#'q\r\nr'\r\necho c2 $(a=\\\r\n(1 # 'q\r\n2); echo \"${#a[@]}\")\r\nf(\\\r\n)# don't\r\necho next\r\n"
+      }
+    }
+  },
+  {
+    "case": "paragraphs definitions footnotes and thematic breaks use block boundaries",
+    "reply": "First paragraph\r\ncontinues here\r\nTerm\r\n: first\r\n: second\r\n```\r\ncode\r\n```\r\n: orphan\r\n\r\n[^id]: footnote body\r\n  continuation\r\n\tlast\r\nAfter footnote\r\n\r\n***\r\n\r\n***\r\n",
+    "want": {
+      "0": {
+        "name": "all",
+        "text": "First paragraph\r\ncontinues here\r\nTerm\r\n: first\r\n: second\r\n```\r\ncode\r\n```\r\n: orphan\r\n\r\n[^id]: footnote body\r\n  continuation\r\n\tlast\r\nAfter footnote\r\n\r\n***\r\n\r\n***\r\n"
+      },
+      "1": {
+        "name": "paragraph_first_paragraph",
+        "text": "First paragraph\r\ncontinues here\r\n"
+      },
+      "2": {
+        "name": "definition_term",
+        "text": "Term\r\n: first\r\n: second\r\n"
+      },
+      "3": {
+        "name": "code_code",
+        "text": "code\r\n"
+      },
+      "4": {
+        "name": "paragraph_orphan",
+        "text": ": orphan\r\n"
+      },
+      "5": {
+        "name": "footnote_id",
+        "text": "[^id]: footnote body\r\n  continuation\r\n\tlast\r\n"
+      },
+      "6": {
+        "name": "paragraph_after_footnote",
+        "text": "After footnote\r\n"
+      },
+      "7": {
+        "name": "thematic_break",
+        "text": "***\r\n"
+      },
+      "8": {
+        "name": "thematic_break_2",
+        "text": "***\r\n"
+      }
+    }
+  },
+  {
+    "case": "names are bounded safe and collision suffixes do not shadow content",
+    "reply": "> \u001b]0;danger\u0007 Once\n\n> â\n\n> â\n\n> abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n\n> abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n\n> a\n\n> a 2\n\n> a\n",
+    "want": {
+      "2": {
+        "name": "quote"
+      },
+      "3": {
+        "name": "quote_2"
+      },
+      "6": {
+        "name": "quote_a"
+      },
+      "7": {
+        "name": "quote_a_2"
+      },
+      "8": {
+        "name": "quote_a_3"
+      }
+    }
+  }
+]

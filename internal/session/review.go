@@ -69,3 +69,17 @@ func (s *Session) PopUndo() (string, model.Edit, bool) {
 	s.undo = s.undo[:last]
 	return op.Target, *op.Edit, true
 }
+
+// CopyReplies selects completed, nonempty assistant replies newest first.
+func (s *Session) CopyReplies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var replies []string
+	for i := len(s.state.Messages) - 1; i >= 0 && len(replies) < 3; i-- {
+		m := s.state.Messages[i]
+		if m.Role == "assistant" && len(m.Calls) == 0 && m.Content != "" {
+			replies = append(replies, m.Content)
+		}
+	}
+	return replies
+}

@@ -44,6 +44,7 @@ const help = `/help                 Show commands and keys
 /mcp list             List MCP servers and project approval status
 /skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
+/copy [all|target]    Copy the latest reply or a named excerpt
 /diff                 Review this session's edits
 /undo                 Undo the latest tracked file operation
 /fork                 Fork before a prompt and edit it
@@ -534,6 +535,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 				t.print(" - " + img.Name + " (" + img.MediaType + ")\n")
 			}
 		}
+	case "/copy":
+		t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")))
 	case "/diff":
 		t.print(t.Agent.Session.Diff() + "\n")
 	case "/rename":
@@ -728,6 +731,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.transcript()
 	}
 	var input composer
+	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.Server {
 		cwd, err := os.Getwd()
 		if err != nil {

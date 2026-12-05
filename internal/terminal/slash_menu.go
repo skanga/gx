@@ -36,6 +36,8 @@ type slashMenu struct {
 	suffix          string
 	suffixVisible   bool
 	servers         []mcp.Server
+	copySource      []string
+	copyLabels      []string
 	loaded          time.Time
 }
 
@@ -63,7 +65,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" {
+	if hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" {
 		m.dismissed = false
 		return
 	}
@@ -72,7 +74,31 @@ func (m *slashMenu) update(c *composer) {
 	}
 	if hasArg {
 		m.command = name
-		m.arguments(strings.TrimLeft(arg, " "), c.loadServers)
+		if name == "/copy" {
+			if c.copyReplies == nil {
+				return
+			}
+			replies := c.copyReplies()
+			if m.copyLabels == nil || !slices.Equal(replies, m.copySource) {
+				m.copySource = replies
+				m.copyLabels = nil
+				for _, item := range copyTargets(replies) {
+					m.copyLabels = append(m.copyLabels, item.name)
+				}
+			}
+			filter := strings.ToLower(strings.TrimSpace(arg))
+			direct := slices.ContainsFunc(m.copyLabels, func(label string) bool { return strings.Contains(label, filter) })
+			for _, label := range m.copyLabels {
+				if strings.Contains(label, filter) || !direct && modelMatch(label, filter) > 0 {
+					if label == filter {
+						m.selected = len(m.items)
+					}
+					m.items = append(m.items, slashCommand{name: label})
+				}
+			}
+		} else {
+			m.arguments(strings.TrimLeft(arg, " "), c.loadServers)
+		}
 		return
 	}
 	for _, command := range slashCommands {

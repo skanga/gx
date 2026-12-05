@@ -51,6 +51,7 @@ type composer struct {
 	edits             editHistory
 	killed            killedText
 	slash             slashMenu
+	copyReplies       func() []string
 	loadServers       func() []mcp.Server
 	bound             []boundSkill
 	inline            *inlineSkills

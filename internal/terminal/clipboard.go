@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -164,4 +165,49 @@ end run`
 	}
 	img, err := attachment.LoadImage(dir, "clipboard.png")
 	return &img, err
+}
+
+func writeClipboard(text string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "pbcopy")
+	case "linux":
+		cmd = exec.CommandContext(ctx, "xclip", "-selection", "clipboard")
+	default:
+		return false
+	}
+	cmd.Stdin = strings.NewReader(text)
+	cmd.WaitDelay = 250 * time.Millisecond
+	return cmd.Run() == nil
+}
+
+func (t *Terminal) copyReply(target string) {
+	replies := t.Agent.Session.CopyReplies()
+	if len(replies) == 0 {
+		t.print("No assistant reply to copy.\n")
+		return
+	}
+	text := replies[0]
+	if target != "" && target != "all" {
+		found := false
+		for _, item := range copyTargets(replies) {
+			if item.name == target {
+				text = item.text
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.print("Copy target not found. Type /copy followed by a space to see targets.\n")
+			return
+		}
+	}
+	if !writeClipboard(text) {
+		t.print("Failed to copy to clipboard.\n")
+		return
+	}
+	t.print("Copied to clipboard.\n")
 }

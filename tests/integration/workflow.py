@@ -57,6 +57,7 @@ def stream(protocol, index, answer="Session continued."):
     return "".join("data: " + x + "\n\n" for x in data).encode()
 
 
+copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
@@ -212,7 +213,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(error)
                 return
-            body = stream(protocol, len(requests) - 1)
+            answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            body = stream(protocol, len(requests) - 1, answer)
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
             summary_requests.append(request)
             answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
@@ -1035,6 +1037,48 @@ t.expect(b"gx> @./recover-missing/present.md")
 os.write(t.fd, b"\x15")
 t.close()
 assert not requests
+
+# Replace the native clipboard helper to verify the bytes delivered by the CLI.
+if sys.platform.startswith("linux") or sys.platform == "darwin":
+    copy_bin = repo.parent / "copy-bin"
+    copy_bin.mkdir()
+    helper = copy_bin / ("pbcopy" if sys.platform == "darwin" else "xclip")
+    args = "" if sys.platform == "darwin" else "-selection clipboard"
+    helper.write_text(f'#!/bin/sh\n[ "$*" = "{args}" ] || exit 2\ncat > "$GX_COPY_CAPTURE"\n')
+    helper.chmod(0o755)
+    capture = repo.parent / "clipboard"
+    copy_env = {"PATH": str(copy_bin) + os.pathsep + os.environ["PATH"], "GX_COPY_CAPTURE": str(capture)}
+    steps = []
+    t = Terminal(extra_env=copy_env)
+    t.send(b"/copy")
+    t.expect(b"No assistant reply to copy.")
+    t.expect(b"gx> ")
+    t.send(b"Show copy fixture.")
+    t.expect("café".encode())
+    t.expect(b"gx> ")
+    t.send(b"/copy")
+    t.expect(b"Copied to clipboard.")
+    t.expect(b"gx> ")
+    assert capture.read_bytes() == copy_fixture.encode()
+    t.send(b"One more turn.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    t.close(terminate=True)
+    t = Terminal(True, extra_env=copy_env)
+    os.write(t.fd, b"/copy code_")
+    t.expect(b"code_fmt_println_x")
+    os.write(t.fd, b"\t\r")
+    t.expect(b"Copied to clipboard.")
+    t.expect(b"gx> ")
+    assert capture.read_bytes() == b'fmt.Println("$x")\r\n'
+    t.send(b"/copy missing_xyz")
+    t.expect(b"Copy target not found.")
+    t.expect(b"gx> ")
+    helper.write_text("#!/bin/sh\nexit 1\n")
+    t.send(b"/copy all")
+    t.expect(b"Failed to copy to clipboard.")
+    t.expect(b"gx> ")
+    t.close()
 
 # /undo consumes only successful file operations from the open session.
 undo_file = repo / "undo-fixture.txt"
