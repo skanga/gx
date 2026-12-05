@@ -1060,11 +1060,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.notice != "" {
+				t.print(ev.notice + "\n")
+			}
 			if ev.pasteSuffixDropped {
 				t.print("Input that arrived right after the paste was ignored.\n")
-				if ev.line == "" {
-					continue
-				}
+			}
+			if ev.notice != "" || ev.pasteSuffixDropped && ev.line == "" {
+				continue
 			}
 			if ev.key != 3 && exitExpired != nil {
 				disarmExit()
@@ -1312,6 +1315,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						input.autoSpaceCursor = 0
 						if waiting != nil {
 							ev.line = strings.NewReplacer("\n", " ", "\t", " ").Replace(ev.line)
+						}
+						if len(ev.line)+len(string(input.text)) > pasteLimit {
+							t.print(pasteLimitNotice + "\n")
+							continue
 						}
 						chars := []rune(ev.line)
 						input.replaceText(input.cursor, input.cursor, chars, input.cursor+len(chars))

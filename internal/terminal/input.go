@@ -3,9 +3,10 @@ package terminal
 import (
 	"bufio"
 	"io"
+	"os"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 )
 
 type inputEvent struct {
@@ -13,6 +14,7 @@ type inputEvent struct {
 	line                string
 	submit, eof, pasted bool
 	pasteSuffixDropped  bool
+	notice              string
 	err                 error
 }
 
@@ -39,10 +41,9 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		send(inputEvent{eof: true, err: scanner.Err()})
 		return
 	}
-	reader := bufio.NewReader(in)
+	source := &terminalInputReader{Reader: in}
+	reader := bufio.NewReader(source)
 	esc := ""
-	paste := false
-	var pasted strings.Builder
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
 	// A lone Escape cancels a picker. An escape sequence from an arrow
@@ -71,12 +72,12 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			return
 		}
 		if r == 27 {
-			if esc == "\x1b" && !paste {
+			if esc == "\x1b" {
 				esc += "\x1b"
 			} else {
 				esc = "\x1b"
 			}
-			if !paste && reader.Buffered() == 0 {
+			if reader.Buffered() == 0 {
 				complete := make(chan struct{})
 				delivered = complete
 				escapeTimer = time.AfterFunc(70*time.Millisecond, func() { defer close(complete); send(inputEvent{key: 27}) })
@@ -91,44 +92,118 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			}
 			switch esc {
 			case "\x1b[200~":
-				paste = true
-			case "\x1b[201~":
-				if paste {
-					// Input following the terminator in this read may be part of
-					// the clipboard contents. Only a subsequent read can submit.
-					suffix := reader.Buffered()
-					_, _ = reader.Discard(suffix)
-					text := strings.ReplaceAll(pasted.String(), "\r\n", "\n")
-					text = strings.ReplaceAll(text, "\r", "\n")
-					if (text != "" || suffix > 0) && !send(inputEvent{pasted: true, line: text, pasteSuffixDropped: suffix > 0}) {
-						return
+				source.paste = true
+				event, err := readPaste(reader)
+				source.paste = false
+				if err != nil {
+					if err == io.EOF {
+						err = nil
 					}
+					send(inputEvent{eof: true, err: err})
+					return
 				}
-				pasted.Reset()
-				paste = false
+				if (event.line != "" || event.notice != "" || event.pasteSuffixDropped) && !send(event) {
+					return
+				}
 			default:
-				if k, ok := escapeKeys[esc]; ok && !paste && !send(inputEvent{key: k}) {
+				if k, ok := escapeKeys[esc]; ok && !send(inputEvent{key: k}) {
 					return
 				}
 			}
 			esc = ""
 			continue
 		}
-		if paste {
-			switch r {
-			case '\r', '\n', '\t':
-				pasted.WriteRune(r)
-			default:
-				if !unicode.IsControl(r) {
-					pasted.WriteRune(r)
-				}
-			}
-			continue
-		}
 		if !send(inputEvent{key: key(r)}) {
 			return
 		}
 	}
+}
+
+// Wait for paste progress only when bufio needs more bytes from the terminal.
+type terminalInputReader struct {
+	io.Reader
+	paste bool
+}
+
+func (r *terminalInputReader) Read(data []byte) (int, error) {
+	if file, ok := r.Reader.(*os.File); ok && r.paste {
+		if err := waitPasteInput(file); err != nil {
+			return 0, err
+		}
+	}
+	return r.Reader.Read(data)
+}
+
+const pasteLimit = 8 << 20
+const unsupportedPasteNotice = "Pasted text contains unsupported bytes and was not added to the draft."
+const pasteLimitNotice = "That edit exceeds the local prompt safety limit and was not applied."
+
+func readPaste(reader *bufio.Reader) (inputEvent, error) {
+	const end = "\x1b[201~"
+	var text strings.Builder
+	matched, accepted := 0, 0
+	carried := false
+	keep := func(b byte) {
+		carried = true
+		if b == '\n' || b == '\r' || b == '\t' || b >= 32 && b != 127 {
+			if accepted < pasteLimit {
+				text.WriteByte(b)
+			}
+			accepted++
+		}
+	}
+	for {
+		b, err := reader.ReadByte()
+		if err == os.ErrDeadlineExceeded {
+			return inputEvent{notice: "The paste stopped before it finished, so gx dropped it. Paste again."}, nil
+		}
+		if err != nil {
+			return inputEvent{}, err
+		}
+		if b == end[matched] {
+			matched++
+			if matched == len(end) {
+				break
+			}
+			continue
+		}
+		for i := 0; i < matched; i++ {
+			keep(end[i])
+		}
+		matched = 0
+		if b == end[0] {
+			matched = 1
+		} else {
+			keep(b)
+		}
+	}
+	// The rest of this delivery could still belong to the clipboard.
+	suffix := reader.Buffered()
+	_, _ = reader.Discard(suffix)
+	event := inputEvent{pasted: true, pasteSuffixDropped: suffix > 0}
+	switch {
+	case accepted > pasteLimit:
+		event.notice = pasteLimitNotice
+	case !utf8.ValidString(text.String()):
+		event.notice = unsupportedPasteNotice
+	default:
+		payload := text.String()
+		// C1 controls can survive UTF-8 validation. Keep them out of the terminal frame.
+		if strings.IndexByte(payload, 0xc2) >= 0 {
+			payload = strings.Map(func(r rune) rune {
+				if r >= 0x80 && r <= 0x9f {
+					return -1
+				}
+				return r
+			}, payload)
+		}
+		if carried && payload == "" {
+			event.notice = unsupportedPasteNotice
+		} else {
+			event.line = strings.ReplaceAll(strings.ReplaceAll(payload, "\r\n", "\n"), "\r", "\n")
+		}
+	}
+	return event, nil
 }
 
 var escapeKeys = map[string]key{

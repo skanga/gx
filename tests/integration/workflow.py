@@ -1117,6 +1117,47 @@ t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "FIRST\nHOME_SECOND_ENDTHIRD"
 t.close()
 
+# A missing terminator drops only the incomplete paste, including a partial
+# end marker. New keys and a subsequent paste go into the existing draft.
+t = Terminal(extra_env=paste_home)
+os.write(t.fd, b"keep\x1b[200~lost\nbytes\x1b[20")
+t.expect(b"The paste stopped before it finished, so gx dropped it. Paste again.")
+os.write(t.fd, b"x\x1b[200~ world\x1b[201~")
+t.expect(b"gx> keepx world")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "keepx world"
+t.expect(b"gx> ")
+
+# The timeout measures inactivity, so a paste can take longer than a second.
+os.write(t.fd, b"\x1b[200~slow")
+for part in (b" but", b" still", b" arriving", b".\x1b[201~"):
+    time.sleep(0.35)
+    os.write(t.fd, part)
+t.expect(b"gx> slow but still arriving.")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "slow but still arriving."
+t.expect(b"gx> ")
+
+# Data already queued on the terminal wins over the inactivity timeout.
+os.write(t.fd, b"pre \x1b[200~alpha")
+t.expect(b"gx> pre ")
+time.sleep(0.1)
+os.kill(t.pid, signal.SIGSTOP)
+os.waitpid(t.pid, os.WUNTRACED)
+try:
+    os.write(t.fd, b"beta\ngamma\x1b[201~")
+    time.sleep(1.25)
+finally:
+    os.kill(t.pid, signal.SIGCONT)
+t.expect(b"gx> gamma")
+os.write(t.fd, b"!\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "pre alphabeta\ngamma!"
+assert t.output.count(b"The paste stopped before it finished") == 1
+t.close()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal()
 for accept in (b"\t", b"\x1b[C", b""):

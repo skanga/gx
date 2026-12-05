@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bufio"
 	"strings"
 	"testing"
 
@@ -66,6 +67,24 @@ func TestBracketedPasteNeverSubmitsEmbeddedNewlines(t *testing.T) {
 	}
 	if next := <-queue; !next.eof {
 		t.Fatalf("paste suffix delivered as a key: %+v", next)
+	}
+}
+
+func TestPastePayloadValidation(t *testing.T) {
+	for _, test := range []struct{ payload, want, notice string }{
+		{"a\x03b\x1b[31m", "ab[31m", ""},
+		{"\x01\x02", "", "unsupported bytes"},
+		{"\u009b", "", "unsupported bytes"},
+		{"a\u009bb", "ab", ""},
+		{"truncated \xf0\x9f", "", "unsupported bytes"},
+		{"\uFFFD", "\uFFFD", ""},
+		{"", "", ""},
+		{strings.Repeat("x", pasteLimit+1), "", "local prompt safety limit"},
+	} {
+		event, err := readPaste(bufio.NewReader(strings.NewReader(test.payload + "\x1b[201~")))
+		if err != nil || event.line != test.want || !strings.Contains(event.notice, test.notice) || test.notice == "" && event.notice != "" {
+			t.Fatalf("payload length %d: got %q, %q, %v", len(test.payload), event.line, event.notice, err)
+		}
 	}
 }
 

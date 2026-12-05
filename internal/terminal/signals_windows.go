@@ -8,3 +8,6 @@ import (
 var watchedSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 func resized(s os.Signal) bool { return false }
+
+// The native console handles paste through line input.
+func waitPasteInput(*os.File) error { return nil }
