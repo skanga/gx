@@ -23,6 +23,9 @@ type askFixture struct {
 }
 
 func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if os.Getenv("GX_TEST_NO_HTTP") == "1" {
+		panic("unexpected HTTP request in offline CLI test")
+	}
 	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
 		if err := os.WriteFile(marker, nil, 0600); err != nil {
 			return nil, err

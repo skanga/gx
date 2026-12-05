@@ -272,3 +272,47 @@ func TestFastLaunchOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestModelsListsInactiveConnections(t *testing.T) {
+	home := t.TempDir()
+	const declared = `{"protocol":"openai-chat-completions","base_url":"https://unused.invalid","auth":{"type":"none"},"model_metadata":{"first":{},"second":{}}}`
+	const quiet = `{"protocol":"openai-chat-completions","base_url":"https://unused.invalid","auth":{"type":"none"},"fetch_models":true}`
+	settings := `{"experimental":{"mods":true},"providers":{"local":` + declared + `,"remote":` + quiet + `}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(home, "mods", ".store", "pack-0123456789abcdef")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "mod.json"), []byte(`{"name":"pack","version":"1","providers":{"demo":`+declared+`}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(".store", filepath.Base(folder)), filepath.Join(home, "mods", "pack")); err != nil {
+		t.Skip(err)
+	}
+	run := func(args ...string) string {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "models", "ls"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=local", "GX_TEST_NO_HTTP=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out)
+	}
+	text := run()
+	if !strings.Contains(text, "[models] remote (settings): no models declared\n[models] demo (mod pack): 2 declared\n - first\n - second\n[models] use one with gx provider <name> or /provider\n") || strings.Contains(text, "[models] local (") {
+		t.Fatal(text)
+	}
+	var result struct {
+		Count       int
+		Connections []json.RawMessage
+	}
+	raw := run("--json")
+	if err := json.Unmarshal([]byte(raw), &result); err != nil || result.Count != 2 || len(result.Connections) != 2 {
+		t.Fatal(raw, err)
+	}
+	if string(result.Connections[0]) != `{"name":"remote","source":"settings","mod":null,"ids":[]}` || string(result.Connections[1]) != `{"name":"demo","source":"mod","mod":"pack","ids":["first","second"]}` {
+		t.Fatal(raw)
+	}
+}

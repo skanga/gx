@@ -32,6 +32,7 @@ type ConnectionTimeouts struct {
 }
 
 type ModProvider struct {
+	ModName     string             `json:"-"`
 	Timeouts    ConnectionTimeouts `json:"-"`
 	ToolChoice  string             `json:"-"`
 	WorkingDir  string             `json:"-"`
@@ -473,6 +474,7 @@ func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
 			continue
 		}
 		if len(connections) < 32 {
+			item.connection.ModName = item.mod
 			connections = append(connections, item.connection)
 		}
 	}

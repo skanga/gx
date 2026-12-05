@@ -386,7 +386,7 @@ func run() error {
 	if verb == "models" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return listModels(ctx, client, command[1:], os.Stdout)
+		return listModels(ctx, client, connections, command[1:], os.Stdout)
 	}
 	if isAsk {
 		ask.directories = directories
