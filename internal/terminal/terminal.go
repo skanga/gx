@@ -90,6 +90,7 @@ type Terminal struct {
 	raw            bool
 	fd             uintptr
 	exitDeadline   time.Time
+	frameAbove     int
 	frame          string
 	tail           strings.Builder
 	lineOpen       bool
@@ -116,7 +117,7 @@ func (t *Terminal) print(s string) {
 		t.tail.Reset()
 		t.tail.WriteString(s[cut:])
 		s = line
-		fmt.Fprint(t.Out, "\r\x1b[J")
+		t.eraseFrame()
 	}
 	fmt.Fprint(t.Out, strings.ReplaceAll(s, "\n", "\r\n"), t.frame)
 	if s != "" {
@@ -219,6 +220,37 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if len(c.slash.items) > 0 {
 		rows = c.slash.rows(width-1, height-1)
 	}
+	// Use the available rows around the active line. The frame ends with
+	// the cursor on that line so editing and streamed output can coexist.
+	var above []string
+	if isDraft && height > 1 {
+		spare := max(0, height-1-len(rows))
+		top, bottom := c.lineStart(c.cursor), c.lineEnd(c.cursor)
+		var below []string
+		for spare > 0 && (top > 0 || bottom < len(c.text)) {
+			if top > 0 {
+				prev := c.lineStart(top - 1)
+				row := composer{text: c.text[prev : top-1]}
+				visible, _ := row.viewport(width - 3)
+				above = append(above, "  "+visible)
+				top = prev
+				spare--
+			}
+			if spare > 0 && bottom < len(c.text) {
+				next := c.lineEnd(bottom + 1)
+				row := composer{text: c.text[bottom+1 : next]}
+				visible, _ := row.viewport(width - 3)
+				below = append(below, "  "+visible)
+				bottom = next
+				spare--
+			}
+		}
+		if len(above) > 0 {
+			slices.Reverse(above)
+			frame = strings.Join(above, "\r\n") + "\r\n" + frame
+		}
+		rows = append(below, rows...)
+	}
 	if len(rows) > 0 {
 		frame += "\r\n" + strings.Join(rows, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(rows))
 		if col := uniseg.StringWidth(prefix+draft) + hintWidth - back; col > 0 {
@@ -233,8 +265,18 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		fmt.Fprint(t.Out, "\r\n")
 		t.lineOpen = false
 	}
+	t.eraseFrame()
+	t.frameAbove = len(above)
 	t.frame = frame
-	fmt.Fprint(t.Out, "\r\x1b[J", frame)
+	fmt.Fprint(t.Out, frame)
+}
+
+// Called under t.mu with the cursor on the active frame row.
+func (t *Terminal) eraseFrame() {
+	if t.frameAbove > 0 {
+		fmt.Fprintf(t.Out, "\x1b[%dA", t.frameAbove)
+	}
+	fmt.Fprint(t.Out, "\r\x1b[J")
 }
 
 func (t *Terminal) hide() {
@@ -244,8 +286,9 @@ func (t *Terminal) hide() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.frame != "" {
-		fmt.Fprint(t.Out, "\r\x1b[J")
+		t.eraseFrame()
 		t.frame = ""
+		t.frameAbove = 0
 	}
 	if t.tail.Len() > 0 {
 		fmt.Fprint(t.Out, t.tail.String(), "\r\n")
@@ -1017,6 +1060,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.pasteSuffixDropped {
+				t.print("Input that arrived right after the paste was ignored.\n")
+				if ev.line == "" {
+					continue
+				}
+			}
 			if ev.key != 3 && exitExpired != nil {
 				disarmExit()
 			}
@@ -1200,7 +1249,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if priorSession != t.Agent.Session {
 						input.killed = killedText{}
 					}
-					input.set(draft.Content)
+					input.setDraft(draft.Content)
 					t.images = draft.Images
 					if !t.raw && isFork {
 						t.print("Draft (Enter sends, or type a replacement): " + draft.Content + "\n")
@@ -1238,7 +1287,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					if draft != nil {
-						input.set(draft.Content)
+						input.setDraft(draft.Content)
 						t.images = draft.Images
 						t.draw(prefix, &input)
 						continue
@@ -1261,6 +1310,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if !ev.submit {
 					if ev.pasted {
 						input.autoSpaceCursor = 0
+						if waiting != nil {
+							ev.line = strings.NewReplacer("\n", " ", "\t", " ").Replace(ev.line)
+						}
 						chars := []rune(ev.line)
 						input.replaceText(input.cursor, input.cursor, chars, input.cursor+len(chars))
 					} else {
@@ -1288,20 +1340,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if done != nil && waiting == nil {
-				line = strings.TrimSpace(line)
 				fields := strings.Fields(line)
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
 					t.hide()
-					t.command(line)
+					t.command(strings.TrimSpace(line))
 					input.clear()
 					t.draw(prefix, &input)
 					continue
 				}
-				if !workingTurn || strings.HasPrefix(line, "/") {
+				if !workingTurn || strings.HasPrefix(strings.TrimSpace(line), "/") {
 					t.print("Turn in progress. Press Ctrl-C to interrupt.\n")
 					continue
 				}
-				if line == "" && len(t.images) == 0 {
+				if strings.TrimSpace(line) == "" && len(t.images) == 0 {
 					continue
 				}
 				catalog, _ := t.Agent.Workspace.DiscoverSkills()
@@ -1324,9 +1375,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if t.raw {
 				t.print(prefix + line + "\n")
 			}
-			line = strings.TrimSpace(line)
 			if waiting != nil {
-				waiting.response <- line
+				waiting.response <- strings.TrimSpace(line)
 				waiting = nil
 				input = savedDraft
 				prefix = "gx> "
@@ -1334,6 +1384,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 				}
 				continue
+			}
+			if strings.HasPrefix(strings.TrimSpace(line), "/") {
+				line = strings.TrimSpace(line)
 			}
 			selectedSkills := input.selectedSkills()
 			rememberInput(line)
@@ -1490,7 +1543,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
-			if line == "" && len(t.images) == 0 {
+			if strings.TrimSpace(line) == "" && len(t.images) == 0 {
 				t.draw(prefix, &input)
 				continue
 			}

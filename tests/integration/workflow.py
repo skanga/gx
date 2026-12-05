@@ -1080,10 +1080,41 @@ os.write(t.fd, b"draftX\x1b[27;9;122~Y\x1b[27;10;122~\r")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "draftY"
-os.write(t.fd, b"keep\x1b[200~ pasted\ntext\x1b[201~\x1f\r")
+os.write(t.fd, b"keep\x1b[200~ pasted\ntext\x1b[201~")
+t.expect(b"gx> text")
+os.write(t.fd, b"\x1f\r")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "keep"
+t.close()
+
+# Pasting code preserves indentation and boundary whitespace. The terminal
+# normalizes CRLF once and restores exactly the same draft across launches.
+paste_home = {"GX_HOME": str(tmp / "paste-state")}
+source = b"    if ready:\r\n\tcall()\r\n\r\n"
+expected = source.replace(b"\r\n", b"\n").decode()
+t = Terminal(extra_env=paste_home)
+os.write(t.fd, b"\x1b[200~" + source + b"\x1b[201~/quit\r")
+t.expect(b"Input that arrived right after the paste was ignored.")
+t.expect(b"call()")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == expected
+t.expect(b"gx> ")
+os.write(t.fd, b"\x04")
+t.close(finished=True)
+t = Terminal(extra_env=paste_home)
+os.write(t.fd, b"\x1b[A")
+t.expect(b"call()")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == expected
+t.expect(b"gx> ")
+os.write(t.fd, b"\x1b[200~FIRST\nSECOND\nTHIRD\x1b[201~")
+t.expect(b"THIRD")
+os.write(t.fd, b"\x1b[A\x01HOME_\x05_END\x0b\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "FIRST\nHOME_SECOND_ENDTHIRD"
 t.close()
 
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.

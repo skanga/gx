@@ -59,31 +59,40 @@ func TestViewportAndControls(t *testing.T) {
 
 func TestBracketedPasteNeverSubmitsEmbeddedNewlines(t *testing.T) {
 	queue := make(chan inputEvent, 80)
-	readInput(strings.NewReader("\x1b[200~one\ntwo\x03\x1b[201~\x1b[D\r"), true, queue, nil)
-	var c composer
-	for {
-		ev := <-queue
-		if ev.eof {
-			t.Fatal("missing enter")
-		}
-		if ev.key == '\r' {
-			break
-		}
-		if ev.key == '\n' || ev.key == 3 {
-			t.Fatal("unescaped paste control")
-		}
-		if ev.pasted {
-			if ev.line != "one two" {
-				t.Fatalf("paste %q", ev.line)
-			}
-			chars := []rune(ev.line)
-			c.replaceText(c.cursor, c.cursor, chars, c.cursor+len(chars))
-		} else {
-			c.edit(ev.key)
-		}
+	readInput(strings.NewReader("\x1b[200~one\r\ntwo\x03\x1b[201~\x1b[D\r"), true, queue, nil)
+	ev := <-queue
+	if !ev.pasted || ev.line != "one\ntwo" || !ev.pasteSuffixDropped {
+		t.Fatalf("unexpected paste event %+v", ev)
 	}
-	if string(c.text) != "one two" || c.cursor != 6 {
-		t.Fatal(c)
+	if next := <-queue; !next.eof {
+		t.Fatalf("paste suffix delivered as a key: %+v", next)
+	}
+}
+
+func TestVerticalMovementRespectsDisplayedCells(t *testing.T) {
+	var c composer
+	c.setDraft("\tx\n🇺🇸xy\n1234")
+	c.edit(up)
+	if string(c.text[c.lineStart(c.cursor):c.cursor]) != "🇺🇸xy" {
+		t.Fatal(c.cursor)
+	}
+	c.edit(up)
+	if c.cursor != 1 {
+		t.Fatal(c.cursor)
+	}
+	row, back := c.viewport(8)
+	if row != "    x" || back != 1 {
+		t.Fatal(row, back)
+	}
+	c.edit(down)
+	c.edit(home)
+	c.edit(right)
+	if string(c.text[c.lineStart(c.cursor):c.cursor]) != "🇺🇸" {
+		t.Fatal(c.cursor)
+	}
+	c.edit(up)
+	if c.cursor != 0 {
+		t.Fatal(c.cursor)
 	}
 }
 

@@ -12,6 +12,7 @@ type inputEvent struct {
 	key                 key
 	line                string
 	submit, eof, pasted bool
+	pasteSuffixDropped  bool
 	err                 error
 }
 
@@ -92,8 +93,16 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			case "\x1b[200~":
 				paste = true
 			case "\x1b[201~":
-				if paste && pasted.Len() > 0 && !send(inputEvent{pasted: true, line: pasted.String()}) {
-					return
+				if paste {
+					// Input following the terminator in this read may be part of
+					// the clipboard contents. Only a subsequent read can submit.
+					suffix := reader.Buffered()
+					_, _ = reader.Discard(suffix)
+					text := strings.ReplaceAll(pasted.String(), "\r\n", "\n")
+					text = strings.ReplaceAll(text, "\r", "\n")
+					if (text != "" || suffix > 0) && !send(inputEvent{pasted: true, line: text, pasteSuffixDropped: suffix > 0}) {
+						return
+					}
 				}
 				pasted.Reset()
 				paste = false
@@ -108,7 +117,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		if paste {
 			switch r {
 			case '\r', '\n', '\t':
-				pasted.WriteByte(' ')
+				pasted.WriteRune(r)
 			default:
 				if !unicode.IsControl(r) {
 					pasted.WriteRune(r)

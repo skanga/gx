@@ -61,6 +61,15 @@ type composer struct {
 }
 
 func (c *composer) set(text string) {
+	c.setDraft(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text))
+}
+
+func (c *composer) setDraft(text string) {
 	c.edits = editHistory{}
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
@@ -70,7 +79,7 @@ func (c *composer) set(text string) {
 	c.workspaceActions = nil
 	c.workspaceAction = 0
 	c.text = []rune(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
 			return ' '
 		}
 		return r
@@ -121,16 +130,19 @@ func (c *composer) edit(k key) {
 	case right, 6:
 		_, c.cursor = c.editRange(right)
 	case home, 1:
-		c.cursor = 0
+		c.cursor = c.lineStart(c.cursor)
 	case end, 5:
-		c.cursor = len(c.text)
+		c.cursor = c.lineEnd(c.cursor)
 	case 21, 11, 23:
 		start, end := c.cursor, c.cursor
 		switch k {
 		case 21:
 			start = 0
 		case 11:
-			end = len(c.text)
+			end = c.lineEnd(c.cursor)
+			if end == c.cursor && end < len(c.text) {
+				end++
+			}
 		case 23:
 			start = c.whitespaceWordStart()
 		}
@@ -141,20 +153,28 @@ func (c *composer) edit(k key) {
 	case 25:
 		c.replaceText(c.cursor, c.cursor, c.killed.text, c.cursor+len(c.killed.text))
 	case up, 16:
+		if start := c.lineStart(c.cursor); start > 0 {
+			c.moveToLine(c.lineStart(start-1), start-1)
+			break
+		}
 		if c.index > 0 {
 			if c.index == len(c.history) {
 				c.draft = string(c.text)
 			}
 			c.index--
-			c.set(c.history[c.index])
+			c.setDraft(c.history[c.index])
 		}
 	case down, 14:
+		if end := c.lineEnd(c.cursor); end < len(c.text) {
+			c.moveToLine(end+1, c.lineEnd(end+1))
+			break
+		}
 		if c.index < len(c.history) {
 			c.index++
 			if c.index == len(c.history) {
-				c.set(c.draft)
+				c.setDraft(c.draft)
 			} else {
-				c.set(c.history[c.index])
+				c.setDraft(c.history[c.index])
 			}
 		}
 	default:
@@ -310,32 +330,77 @@ func (c *composer) wordBoundary(direction key) int {
 	return fallback
 }
 
+func (c *composer) lineStart(at int) int {
+	for at > 0 && c.text[at-1] != '\n' {
+		at--
+	}
+	return at
+}
+
+func (c *composer) lineEnd(at int) int {
+	for at < len(c.text) && c.text[at] != '\n' {
+		at++
+	}
+	return at
+}
+
+// Move vertically by display cells, keeping the cursor at a grapheme boundary.
+func (c *composer) moveToLine(start, end int) {
+	column := uniseg.StringWidth(displayText(c.text[c.lineStart(c.cursor):c.cursor]))
+	clusters := uniseg.NewGraphemes(string(c.text[start:end]))
+	c.cursor = start
+	for clusters.Next() {
+		width := clusters.Width()
+		if clusters.Str() == "\t" {
+			width = 4
+		}
+		if width > column {
+			break
+		}
+		column -= width
+		c.cursor += utf8.RuneCountInString(clusters.Str())
+	}
+}
+
+func displayText(text []rune) string {
+	return strings.ReplaceAll(string(text), "\t", "    ")
+}
+
+// Tabs occupy four display cells in the composer. Keep their original bytes
+// in the draft, including when it is recalled and edited.
+func displayCell(r rune) string {
+	if r == '\t' {
+		return "    "
+	}
+	return string(r)
+}
+
 // Keep the cursor visible without wrapping into scrollback. Measure visible
 // text in terminal cells, including wide characters and combining marks.
 func (c *composer) viewport(width int) (text string, back int) {
 	start, stop := c.cursor, c.cursor
 	cells := 0
 	leftWidth := width
-	if stop < len(c.text) {
-		leftWidth = max(0, width-uniseg.StringWidth(string(c.text[stop])))
+	if stop < len(c.text) && c.text[stop] != '\n' {
+		leftWidth = max(0, width-uniseg.StringWidth(displayCell(c.text[stop])))
 	}
-	for start > 0 {
-		n := uniseg.StringWidth(string(c.text[start-1]))
+	for start > 0 && c.text[start-1] != '\n' {
+		n := uniseg.StringWidth(displayCell(c.text[start-1]))
 		if cells+n > leftWidth {
 			break
 		}
 		cells += n
 		start--
 	}
-	for stop < len(c.text) {
-		n := uniseg.StringWidth(string(c.text[stop]))
+	for stop < len(c.text) && c.text[stop] != '\n' {
+		n := uniseg.StringWidth(displayCell(c.text[stop]))
 		if cells+n > width {
 			break
 		}
 		cells += n
 		stop++
 	}
-	return string(c.text[start:stop]), uniseg.StringWidth(string(c.text[c.cursor:stop]))
+	return displayText(c.text[start:stop]), uniseg.StringWidth(displayText(c.text[c.cursor:stop]))
 }
 
 func clean(s string) string {

@@ -128,6 +128,8 @@ func (t *Terminal) drawPanel(lines []string) {
 		fmt.Fprint(t.Out, "\r\n")
 		t.lineOpen = false
 	}
+	t.eraseFrame()
+	t.frameAbove = 0
 	t.frame = frame
-	fmt.Fprint(t.Out, "\r\x1b[J", frame)
+	fmt.Fprint(t.Out, frame)
 }
