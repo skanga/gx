@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,7 +22,7 @@ func inspectSession(storage string, args []string, out io.Writer) error {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, "gx session <last|id> [--tail <1-1000>] [--json]\ngx session --id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id> [--json]")
+			_, err := fmt.Fprintln(out, "gx session <last|id> [--tail <1-1000>] [--json]\ngx session --id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]")
 			return err
 		case "--json":
 			asJSON = true
@@ -71,21 +72,7 @@ func inspectSession(storage string, args []string, out io.Writer) error {
 		detail, err = session.Inspect(storage, repo, id, tail)
 	}
 	if err != nil {
-		code := "InvalidSessionFormat"
-		if errors.Is(err, os.ErrNotExist) {
-			code = "SessionNotFound"
-			err = errors.New("record not found")
-		}
-		if errors.Is(err, session.ErrNoSavedSessions) {
-			code = "NoSavedSessions"
-		}
-		if !asJSON {
-			return err
-		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": err.Error(), "code": code}); err != nil {
-			return err
-		}
-		return errReported
+		return sessionLookupError(out, asJSON, err)
 	}
 	if asJSON {
 		if summaryOnly {
@@ -145,4 +132,95 @@ func transcriptText(s string) string {
 		lines[i] = tableText(lines[i])
 	}
 	return strings.Join(lines, "\n")
+}
+
+func sessionLookupError(out io.Writer, asJSON bool, err error) error {
+	code := "InvalidSessionFormat"
+	if errors.Is(err, os.ErrNotExist) {
+		code = "SessionNotFound"
+		err = errors.New("record not found")
+	}
+	if errors.Is(err, session.ErrNoSavedSessions) {
+		code = "NoSavedSessions"
+	}
+	if !asJSON {
+		return err
+	}
+	if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": err.Error(), "code": code}); err != nil {
+		return err
+	}
+	return errReported
+}
+
+func forkSession(storage string, args []string, out io.Writer) error {
+	const usage = "gx session fork <last|id>|--id <id> [--json]"
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	}
+	var target string
+	var explicit, positional, asJSON bool
+	invalid := func(reason string) error {
+		problem := &usageError{"usage: " + usage}
+		if !slices.Contains(args, "--json") {
+			if reason != "invalid arguments" {
+				return &usageError{reason}
+			}
+			return problem
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": reason, "code": "InvalidSessionForkArgs"}); err != nil {
+			return err
+		}
+		return errors.Join(errReported, problem)
+	}
+	for i := 0; i < len(args); i++ {
+		word := args[i]
+		switch {
+		case word == "--json":
+			asJSON = true
+		case word == "--id" || strings.HasPrefix(word, "--id="):
+			explicit = true
+			if word == "--id" {
+				i++
+				if i == len(args) {
+					return invalid("invalid arguments")
+				}
+				target = args[i]
+			} else {
+				target = strings.TrimPrefix(word, "--id=")
+			}
+		case strings.HasPrefix(word, "-"):
+			if word == "--tail" || strings.HasPrefix(word, "--tail=") {
+				return invalid("invalid arguments")
+			}
+			return invalid(unknownFlag(word, strings.Fields(completionFlags["session fork"])).Error())
+		default:
+			if positional {
+				return invalid("invalid arguments")
+			}
+			positional = true
+			target = word
+		}
+	}
+	target = strings.Trim(target, " \t\r\n")
+	if target == "" || positional && explicit {
+		return invalid("invalid arguments")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	fork := session.Fork
+	if explicit {
+		fork = session.ForkID
+	}
+	result, err := fork(storage, repositoryRoot(dir), target)
+	if err != nil {
+		return sessionLookupError(out, asJSON, err)
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(result)
+	}
+	_, err = fmt.Fprintf(out, "[session fork] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.ForkID, result.Turns, result.ForkID)
+	return err
 }

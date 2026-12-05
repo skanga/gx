@@ -1,11 +1,8 @@
 package session
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"gx/internal/model"
-	"path/filepath"
 	"strings"
 )
 
@@ -22,35 +19,25 @@ type ForkResult struct {
 // Fork takes one atomic snapshot without acquiring the source session's writer
 // lock. A live turn remains owned by the source until its final reply is saved.
 func Fork(root, repo, id string) (ForkResult, error) {
-	var result ForkResult
 	if id == "last" {
-		ids, err := List(root, repo)
+		latest, err := LatestSummary(root, repo)
 		if err != nil {
-			return result, err
+			return ForkResult{}, err
 		}
-		if len(ids) == 0 {
-			return result, errors.New("no saved sessions")
-		}
-		id = ids[0]
+		id = latest.ID
 	}
-	if !validID(id) {
-		return result, errors.New("invalid session ID")
-	}
-	dir, repo, err := location(root, repo)
+	return ForkID(root, repo, id)
+}
+
+// ForkID always treats the argument as an exact ID, including the word "last".
+func ForkID(root, repo, id string) (ForkResult, error) {
+	var result ForkResult
+	state, err := readSnapshot(root, repo, id)
 	if err != nil {
 		return result, err
 	}
-	f, err := openForListing(filepath.Join(dir, id+".json"))
-	if err != nil {
+	if err = validateCheckpoints(state); err != nil {
 		return result, err
-	}
-	defer f.Close()
-	var state snapshot
-	if err = json.NewDecoder(f).Decode(&state); err != nil {
-		return result, err
-	}
-	if state.Version != 1 || state.Repository != repo {
-		return result, fmt.Errorf("incompatible session %s", id)
 	}
 	end, turns := 0, 0
 	for i, m := range state.Messages {
@@ -64,7 +51,7 @@ func Fork(root, repo, id string) (ForkResult, error) {
 		return result, err
 	}
 	defer fork.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: repo, Turns: turns, FilesComplete: true}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.Repository, Turns: turns, FilesComplete: true}, nil
 }
 
 // ForkBefore copies the history preceding the selected user message. The

@@ -84,8 +84,12 @@ func location(root, repo string) (string, string, error) {
 		}
 		root = filepath.Join(cfg, "gx")
 	}
+	return filepath.Join(root, "sessions", repositoryKey(repo)), repo, nil
+}
+
+func repositoryKey(repo string) string {
 	hash := sha256.Sum256([]byte(repo))
-	return filepath.Join(root, "sessions", hex.EncodeToString(hash[:])), repo, nil
+	return hex.EncodeToString(hash[:])
 }
 
 // Make each new directory entry durable, including the first session in a

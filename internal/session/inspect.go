@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -68,58 +67,64 @@ func LatestSummary(root, repo string) (Summary, error) {
 	return page.Sessions[0], nil
 }
 
-// Inspect opens one immutable generation of the snapshot. Opening a Session
-// would take its lock, run recovery and change the activity timestamp.
-func Inspect(root, repo, id string, tail int) (Detail, error) {
-	var result Detail
+// Explicit session IDs belong to the profile. Try this workspace first so
+// normal inspections and forks do not scan the whole profile.
+func readSnapshot(root, repo, id string) (snapshot, error) {
+	var state snapshot
 	if !validID(id) {
-		return result, os.ErrNotExist
+		return state, os.ErrNotExist
 	}
 	dir, _, err := location(root, repo)
 	if err != nil {
-		return result, err
+		return state, err
 	}
 	path := filepath.Join(dir, id+".json")
 	f, err := openForListing(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// Session IDs address the whole profile, even from another checkout.
-		base := filepath.Dir(dir)
-		entries, readErr := os.ReadDir(base)
-		if readErr != nil {
-			return result, readErr
+		dirs, e := catalogDirs(dir, true)
+		if e != nil {
+			return state, e
 		}
-		for _, e := range entries {
-			if !e.IsDir() || len(e.Name()) != 64 {
+		for _, other := range dirs {
+			if other == dir {
 				continue
 			}
-			if _, bad := hex.DecodeString(e.Name()); bad != nil {
-				continue
-			}
-			f, err = openForListing(filepath.Join(base, e.Name(), id+".json"))
+			path = filepath.Join(other, id+".json")
+			f, err = openForListing(path)
 			if !errors.Is(err, os.ErrNotExist) {
 				break
 			}
 		}
 	}
 	if err != nil {
-		return result, err
+		return state, err
 	}
 	defer f.Close()
-	var s snapshot
-	if err = json.NewDecoder(f).Decode(&s); err != nil {
-		return result, err
+	if err = json.NewDecoder(f).Decode(&state); err != nil {
+		return state, err
 	}
-	if s.Version != 1 || s.Repository == "" {
-		return result, errors.New("invalid saved session")
+	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
+		return state, errors.New("invalid saved session")
 	}
-	updated := time.Unix(0, s.ActiveAt).UnixMilli()
-	if s.ActiveAt == 0 {
+	if state.ActiveAt == 0 {
 		info, err := f.Stat()
 		if err != nil {
-			return result, err
+			return state, err
 		}
-		updated = info.ModTime().UnixMilli()
+		state.ActiveAt = info.ModTime().UnixNano()
 	}
+	return state, nil
+}
+
+// Inspect opens one immutable generation of the snapshot. Opening a Session
+// would take its lock, run recovery and change the activity timestamp.
+func Inspect(root, repo, id string, tail int) (Detail, error) {
+	var result Detail
+	s, err := readSnapshot(root, repo, id)
+	if err != nil {
+		return result, err
+	}
+	updated := time.Unix(0, s.ActiveAt).UnixMilli()
 	result = Detail{Kind: "session_detail", ID: id, Created: updated, Updated: updated, Language: s.conversationLanguage(), History: []InspectTurn{}}
 	if s.Summary != nil {
 		result.Created = s.Summary.Created

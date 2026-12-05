@@ -13,7 +13,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
-	"strings"
 
 	"gx/internal/agent"
 	"gx/internal/mcp"
@@ -193,7 +192,10 @@ func run() error {
 	if verb == "sessions" {
 		return listSessions(storage, command[1:], os.Stdout)
 	}
-	if verb == "session" && subcommand != "resume" && subcommand != "fork" {
+	if verb == "session" && subcommand == "fork" {
+		return forkSession(storage, command[2:], os.Stdout)
+	}
+	if verb == "session" && subcommand != "resume" {
 		return inspectSession(storage, command[1:], os.Stdout)
 	}
 	var modeFlag bool
@@ -279,8 +281,6 @@ func run() error {
 		launch.resume = true
 	}
 	switch {
-	case verb == "session" && subcommand == "fork":
-		return forkSession(storage, command[2:])
 	case launch.resume:
 	case verb == "login" || verb == "logout":
 		client.Protocol = "codex"
@@ -334,45 +334,4 @@ func main() {
 		}
 		os.Exit(1)
 	}
-}
-
-func forkSession(storage string, args []string) error {
-	var id string
-	asJSON := false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--json":
-			asJSON = true
-		case "--id":
-			if i+1 == len(args) || id != "" {
-				return fmt.Errorf("expected one session ID")
-			}
-			i++
-			id = args[i]
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				return unknownFlag(args[i], strings.Fields(completionFlags["session fork"]))
-			}
-			if id != "" {
-				return fmt.Errorf("expected one session ID")
-			}
-			id = args[i]
-		}
-	}
-	if id == "" {
-		return fmt.Errorf("usage: gx session fork <last|id> [--json]")
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	result, err := session.Fork(storage, repositoryRoot(dir), id)
-	if err != nil {
-		return err
-	}
-	if asJSON {
-		return json.NewEncoder(os.Stdout).Encode(result)
-	}
-	fmt.Printf("Forked %s into %s\n", result.SourceID, result.ForkID)
-	return nil
 }
