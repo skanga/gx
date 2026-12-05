@@ -2,6 +2,7 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,14 +49,15 @@ type snapshot struct {
 	TurnSeals       []turnSeal      `json:",omitempty"`
 	Operations      []Operation
 	Messages        []model.Message
-	FastBinding     string  `json:",omitempty"`
-	Fast            *bool   `json:",omitempty"`
-	Effort          string  `json:",omitempty"`
-	Title           string  `json:",omitempty"`
-	Interrupted     bool    `json:",omitempty"`
-	SuspendedSystem *string `json:",omitempty"`
-	TurnRunning     bool    `json:",omitempty"`
-	TurnCrashes     uint8   `json:",omitempty"`
+	FastBinding     string          `json:",omitempty"`
+	Fast            *bool           `json:",omitempty"`
+	Effort          string          `json:",omitempty"`
+	Title           string          `json:",omitempty"`
+	Interrupted     bool            `json:",omitempty"`
+	SuspendedSystem *string         `json:",omitempty"`
+	PendingSteering []model.Message `json:",omitempty"`
+	TurnRunning     bool            `json:",omitempty"`
+	TurnCrashes     uint8           `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {
@@ -71,14 +73,15 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
-	liveLease *os.File
-	live      liveRecord
-	memory    bool
-	mu        sync.Mutex
-	id, path  string
-	lock      *os.File
-	state     snapshot
-	pending   map[string]bool
+	cancelRequest context.CancelCauseFunc
+	liveLease     *os.File
+	live          liveRecord
+	memory        bool
+	mu            sync.Mutex
+	id, path      string
+	lock          *os.File
+	state         snapshot
+	pending       map[string]bool
 }
 
 func location(root, repo string) (string, string, error) {
@@ -656,14 +659,20 @@ func (s *Session) BeginTurn(m model.Message, system string, interactive bool) er
 	if m.Role != "user" {
 		return errors.New("turn must start with a user message")
 	}
-	return s.appendMessage(m, &system, interactive)
+	return s.appendMessage(m, &system, interactive, false)
 }
 
-func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false) }
+func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, false) }
 
-func (s *Session) appendMessage(m model.Message, system *string, interactive bool) error {
+// AppendReply rejects a provider response superseded by live user input.
+func (s *Session) AppendReply(m model.Message) error { return s.appendMessage(m, nil, false, true) }
+
+func (s *Session) appendMessage(m model.Message, system *string, interactive, providerReply bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if providerReply && len(s.state.PendingSteering) > 0 {
+		return ErrSteered
+	}
 	if m.Role == "assistant" && len(m.Calls) > 0 {
 		// Reject malformed replies before saving them; otherwise a repeated call
 		// ID leaves a transcript that cannot be paired with unique tool results.
@@ -688,6 +697,10 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	}
 	m = m.Clone()
 	next := s.state
+	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 {
+		next.Messages = append(slices.Clip(next.Messages), next.PendingSteering...)
+		next.PendingSteering = nil
+	}
 	if m.Role == "assistant" && len(m.Calls) == 0 || m.Role == "user" {
 		next.SuspendedSystem = system
 		next.TurnRunning = system != nil
@@ -723,6 +736,7 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 	}
 	if next.TurnRunning {
 		if next.TurnCrashes >= 2 {
+			next.PendingSteering = nil
 			next.Interrupted = true
 			next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
 			return "", true, s.saveMetadata(next)
@@ -756,6 +770,7 @@ func (s *Session) MarkInterrupted(partial string) error {
 		next.Messages = slices.Clone(next.Messages)
 		next.Messages[len(next.Messages)-1].InterruptedReply = partial
 	}
+	next.PendingSteering = nil
 	next.Interrupted = true
 	return s.save(next)
 }

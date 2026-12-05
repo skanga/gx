@@ -264,7 +264,8 @@ func (t *Terminal) confirm(ctx context.Context, text string) (string, error) {
 }
 
 func (t *Terminal) transcript() {
-	for _, m := range t.Agent.Session.Messages() {
+	messages := t.Agent.Session.Messages()
+	for i, m := range messages {
 		if m.Content != "" {
 			t.print(m.Role + "> " + m.Content + "\n")
 		}
@@ -272,7 +273,10 @@ func (t *Terminal) transcript() {
 			t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
 		}
 		if m.InterruptedReply != "" {
-			t.print("assistant> " + m.InterruptedReply + "\n[interrupted]\n")
+			t.print("assistant> " + m.InterruptedReply + "\n")
+			if i+1 == len(messages) || messages[i+1].Role != "steering" {
+				t.print("[interrupted]\n")
+			}
 		}
 	}
 	for _, op := range t.Agent.Session.Operations() {
@@ -664,6 +668,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}
 	}
+	rememberInput := func(line string) {
+		if historyEnabled {
+			input.remember(line)
+			if err := profile.RememberPrompt(t.Storage, t.Repo, line); err != nil {
+				t.print("Could not save prompt history: " + err.Error() + "\n")
+			}
+		} else {
+			input.clear()
+		}
+	}
 	prefix := "gx> "
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
@@ -682,6 +696,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
+	var workingTurn bool
 	turns, closeTurns := context.WithCancelCause(context.Background())
 	defer closeTurns(nil)
 	var cancel context.CancelFunc
@@ -819,6 +834,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
+				workingTurn = true
 				go func(result chan error) { result <- t.Agent.ResumeRequest(ctx) }(done)
 			}
 		}
@@ -894,6 +910,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			workingTurn = false
 			if switching != nil {
 				if err == nil {
 					err = switchCtx.Err()
@@ -1153,6 +1170,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+				if workingTurn && waiting == nil && ev.key == up && !ev.pasted && len(input.text) == 0 && len(t.images) == 0 {
+					draft, err := t.Agent.Session.RetractSteering()
+					if err != nil {
+						t.print(err.Error() + "\n")
+						continue
+					}
+					if draft != nil {
+						input.set(draft.Content)
+						t.images = draft.Images
+						t.draw(prefix, &input)
+						continue
+					}
+				}
 				switch ev.key {
 				case 3:
 					interrupt()
@@ -1195,8 +1225,36 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if done != nil && waiting == nil {
-				// The draft stays editable and can be sent after this turn.
-				t.print("Turn in progress. Press Ctrl-C to interrupt.\n")
+				line = strings.TrimSpace(line)
+				fields := strings.Fields(line)
+				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
+					t.hide()
+					t.command(line)
+					input.clear()
+					t.draw(prefix, &input)
+					continue
+				}
+				if !workingTurn || strings.HasPrefix(line, "/") {
+					t.print("Turn in progress. Press Ctrl-C to interrupt.\n")
+					continue
+				}
+				if line == "" && len(t.images) == 0 {
+					continue
+				}
+				catalog, _ := t.Agent.Workspace.DiscoverSkills()
+				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
+				if err == nil {
+					err = t.Agent.Session.QueueSteering(line, t.images, skills)
+				}
+				if err != nil {
+					t.print("Could not steer: " + err.Error() + "\n")
+					continue
+				}
+				t.hide()
+				t.print("┋ " + line + "\n")
+				t.images = nil
+				rememberInput(line)
+				t.draw(prefix, &input)
 				continue
 			}
 			t.hide()
@@ -1215,14 +1273,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			selectedSkills := input.selectedSkills()
-			if historyEnabled {
-				input.remember(line)
-				if err := profile.RememberPrompt(t.Storage, t.Repo, line); err != nil {
-					t.print("Could not save prompt history: " + err.Error() + "\n")
-				}
-			} else {
-				input.clear()
-			}
+			rememberInput(line)
 			fields := strings.Fields(line)
 			if len(fields) > 0 && fields[0] == "/compact" {
 				if len(fields) != 1 {
@@ -1385,6 +1436,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			done = make(chan error, 1)
 			images := t.images
 			t.images = nil
+			workingTurn = true
 			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
 		}
 	}

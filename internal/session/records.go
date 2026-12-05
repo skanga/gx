@@ -66,6 +66,9 @@ func visitTranscriptRecords(state snapshot, kind byte, number int, visit func(by
 				}
 			}
 		}
+		if b.Len() > 0 && m.Role == "steering" {
+			fmt.Fprintf(&b, "\nUser steering:\n%s\n", m.Content)
+		}
 		if b.Len() > 0 && m.InterruptedReply != "" {
 			fmt.Fprintf(&b, "\nInterrupted assistant reply:\n%s\n", m.InterruptedReply)
 		}

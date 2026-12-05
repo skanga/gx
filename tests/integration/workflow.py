@@ -1,4 +1,5 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
+import base64
 import errno
 import faulthandler
 import fcntl
@@ -629,6 +630,47 @@ def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r
     return json.loads(r.stdout)
+
+# A running shell finishes exactly once. Up takes back a pending steer so only
+# the edited text follows the tool result in the next model request.
+steps = [("shell", {"command": "touch steer-start; while [ ! -f steer-release ]; do sleep 0.05; done; echo tool-finished >> steer-count; cat steer-count"})]
+steer_home = {"GX_HOME": str(tmp / "steering-state")}
+t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
+t.send(b"Run the held command.")
+t.expect(b"[shell]")
+deadline = time.monotonic() + 10
+while not (repo / "steer-start").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert (repo / "steer-start").exists()
+pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
+(repo / "steer.png").write_bytes(base64.b64decode(pixel))
+t.send(b"/image steer.png")
+t.expect(b"attached image: steer.png")
+(repo / "steer.png").unlink()
+t.send(b"Use the updated result")
+t.expect("┋ Use the updated result".encode())
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> Use the updated result")
+t.send(b" in the summary.")
+t.expect("┋ Use the updated result in the summary.".encode())
+(repo / "steer-release").touch()
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+sid = t.status(1, True)
+t.close()
+assert (repo / "steer-count").read_text() == "tool-finished\n"
+assert len(requests) == 2, requests
+suffix = requests[1]["messages"][-2:]
+assert suffix[0]["role"] == "tool" and "tool-finished" in suffix[0]["content"], suffix
+assert suffix[1]["role"] == "user", suffix
+steer_text, steer_image = suffix[1]["content"]
+assert "<user_steering>" in steer_text["text"] and "in the summary." in steer_text["text"], suffix
+assert steer_image["image_url"]["url"] == "data:image/png;base64," + pixel
+detail = subprocess.check_output([binary, "session", sid, "--json"], env=dict(env, **steer_home), cwd=repo)
+assert json.loads(detail)["history"][0]["execution"]["steering"] == [
+    {"text":"Use the updated result in the summary.", "assistant_prefix":None, "after_tool_step_count":1}]
+steps = []
+requests.clear()
 
 extra = repo.parent / "second project"
 extra.mkdir()

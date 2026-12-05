@@ -64,6 +64,10 @@ func (s *Session) ContextMessages() []model.Message {
 // assistant text already shown to the user when it receives a follow-up.
 func appendContext(history, messages []model.Message) []model.Message {
 	for _, m := range messages {
+		if m.Role == "steering" {
+			m.Role = "user"
+			m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
+		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""
 		history = append(history, m.Clone())
@@ -159,7 +163,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 			continue
 		}
 		switch {
-		case m.Role == "user", m.Role == "assistant" && len(m.Calls) == 0:
+		case m.Role == "user", m.Role == "steering", m.Role == "assistant" && len(m.Calls) == 0:
 			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 		case m.Role == "tool":
 			fmt.Fprintf(&b, "Tool result %s: %s\n", m.ToolCallID, ResultHandle(m.Content))

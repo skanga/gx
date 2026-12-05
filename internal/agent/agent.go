@@ -271,24 +271,39 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return history
 	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
-	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; step++ {
-		if err = ctx.Err(); err != nil {
-			return err
+	request := func(checkBudget bool) (answer model.Message, requestErr error) {
+		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
+		if err != nil {
+			return model.Message{}, err
 		}
+		defer stop()
+		defer func() {
+			if errors.Is(context.Cause(requestCtx), session.ErrSteered) {
+				requestErr = session.ErrSteered
+			}
+		}()
+		partial.Reset()
 		history := requestHistory()
-		if estimator, ok := a.Provider.(compactionEstimator); ok && hasCompactableHistory(history) {
-			keep, err := estimator.CompactionRetention(ctx, history, tools, a.Workspace.AutoCompactPercent)
+		if estimator, ok := a.Provider.(compactionEstimator); checkBudget && ok && hasCompactableHistory(history) {
+			keep, err := estimator.CompactionRetention(requestCtx, history, tools, a.Workspace.AutoCompactPercent)
 			if err != nil {
-				return err
+				return model.Message{}, err
 			}
 			if keep > 0 {
-				if err := a.compact(ctx, keep); err != nil {
-					return err
+				if err := a.compact(requestCtx, keep); err != nil {
+					return model.Message{}, err
 				}
 				history = requestHistory()
 			}
 		}
-		reply, err := a.Provider.Turn(ctx, history, tools, stream)
+
+		return a.Provider.Turn(requestCtx, history, tools, stream)
+	}
+	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		reply, err := request(true)
 		if errors.Is(err, model.ErrContextOverflow) {
 			if err := a.compact(ctx, 0); err != nil {
 				return err
@@ -296,12 +311,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			partial.Reset()
-			reply, err = a.Provider.Turn(ctx, requestHistory(), tools, stream)
+			reply, err = request(false)
 		}
 		a.Print("\n")
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, session.ErrSteered) {
+			continue
 		}
 		if err != nil {
 			return err
@@ -312,7 +329,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
-		if err = a.Session.Append(reply); err != nil {
+		if err = a.Session.AppendReply(reply); err != nil {
+			if errors.Is(err, session.ErrSteered) {
+				continue
+			}
 			return err
 		}
 		partial.Reset()
@@ -325,6 +345,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return err
 			}
 		}
+		step++
 		maps.Copy(seenInstructions, learned)
 	}
 	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error()}); err != nil {

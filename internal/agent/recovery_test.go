@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -91,5 +92,41 @@ func TestCancelMultiCallSkipsAllUnstartedCalls(t *testing.T) {
 	ops := a.Session.Operations()
 	if len(ops) != 2 || ops[0].Status != "cancelled" || ops[1].Status != "cancelled" {
 		t.Fatal(ops)
+	}
+}
+
+func TestResumeDeliversSteeringAfterInterruptedTool(t *testing.T) {
+	a, root := newTestAgent(t, "full-access")
+	s := a.Session
+	call := toolCall("pending", "read_file", map[string]string{"path": "README"})
+	for _, err := range []error{
+		s.BeginTurn(model.Message{Role: "user", Content: "start"}, "instructions", true),
+		s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}),
+		s.Start(call, "approved"),
+		s.QueueSteering("continue carefully", nil, ""),
+		s.Close(),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed, err := session.OpenID(root, a.Workspace.Root, s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Session = resumed
+	a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		last := history[len(history)-1]
+		if last.Role != "user" || !strings.Contains(last.Content, "continue carefully") || history[len(history)-2].ToolCallID != "pending" {
+			t.Fatal(history)
+		}
+		return model.Message{Role: "assistant", Content: "finished"}, nil
+	})
+	if err := a.ResumeRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := session.Inspect(root, a.Workspace.Root, s.ID(), 0)
+	if err != nil || got.Total != 1 || len(got.History[0].Execution.Steering) != 1 {
+		t.Fatal(got, err)
 	}
 }

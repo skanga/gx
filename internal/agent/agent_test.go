@@ -446,3 +446,38 @@ func TestConfiguredCommandWildcardAdmission(t *testing.T) {
 		t.Fatal(prompts, ops)
 	}
 }
+
+func TestSteeringReplacesInFlightRequestWithinTurn(t *testing.T) {
+	a, root := newTestAgent(t, "full-access")
+	a.Workspace.MaxAgentSteps = 1
+	requests := 0
+	a.Provider = turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {
+		requests++
+		if requests == 1 {
+			emit("earlier text")
+			if err := a.Session.QueueSteering("use the diagram", []model.Image{{Name: "diagram.png", MediaType: "image/png", Base64: "AA=="}}, ""); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(context.Cause(ctx), session.ErrSteered) {
+				t.Fatal("request still running")
+			}
+			return model.Message{}, ctx.Err()
+		}
+		last := history[len(history)-1]
+		if requests != 2 || last.Role != "user" || !strings.Contains(last.Content, "<user_steering>") || !strings.Contains(last.Content, "use the diagram") || len(last.Images) != 1 || history[len(history)-2].Content != "earlier text" {
+			t.Fatal(history)
+		}
+		return model.Message{Role: "assistant", Content: "revised answer"}, nil
+	})
+	if err := a.Run(context.Background(), "start here"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := session.Inspect(root, a.Workspace.Root, a.Session.ID(), 0)
+	if err != nil || d.Total != 1 || d.History[0].Kind != "assistant" {
+		t.Fatal(d, err)
+	}
+	items := d.History[0].Execution.Steering
+	if len(items) != 1 || items[0].Prefix == nil || *items[0].Prefix != "earlier text" || items[0].After != 0 {
+		t.Fatal(items)
+	}
+}

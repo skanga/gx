@@ -47,9 +47,15 @@ type FileEvidence struct {
 	Stale        bool    `json:"stale"`
 }
 
+type InspectSteering struct {
+	Text   string  `json:"text"`
+	Prefix *string `json:"assistant_prefix"`
+	After  int     `json:"after_tool_step_count"`
+}
 type TurnExecution struct {
-	Files []FileEvidence `json:"files"`
-	Steps []InspectStep  `json:"tool_steps"`
+	Steering []InspectSteering `json:"steering"`
+	Files    []FileEvidence    `json:"files"`
+	Steps    []InspectStep     `json:"tool_steps"`
 }
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
@@ -123,7 +129,7 @@ func (e *TurnExecution) recordFile(op Operation) {
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	t.Kind = "interrupted"
 	t.InterruptedTools = &InterruptedTools{Completed: []string{}}
-	if len(t.Execution.Steps) == 0 {
+	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 {
 		t.Execution = nil
 		return
 	}
@@ -249,9 +255,14 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{Steps: []InspectStep{}, Files: []FileEvidence{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
+			}
+		case "steering":
+			if turn != nil {
+				turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: m.Content, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
+				turn.Assistant = nil
 			}
 		case "assistant":
 			if turn == nil {
