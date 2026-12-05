@@ -95,7 +95,7 @@ func (t *Terminal) drawWorkspaceMenu(m *workspaceMenu) {
 		c.cursor = 0
 		lines[i], _ = c.viewport(max(1, width-1))
 	}
-	t.drawPanel(lines)
+	t.drawPanelAt(lines, 0, 0, width, height)
 }
 
 // Update only after an edit. A command prepared by the menu starts with its

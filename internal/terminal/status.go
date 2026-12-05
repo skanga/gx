@@ -116,13 +116,11 @@ func (t *Terminal) drawStatus(offset int) int {
 	if uniseg.StringWidth(hint) <= width {
 		lines = append(lines, hint)
 	}
-	t.drawPanel(lines)
+	t.drawPanelAt(lines, 0, 0, width, height)
 	return offset
 }
 
-func (t *Terminal) drawPanel(lines []string) { t.drawPanelAt(lines, 0, 0) }
-
-func (t *Terminal) drawPanelAt(lines []string, row, column int) {
+func (t *Terminal) drawPanelAt(lines []string, row, column, width, height int) {
 	frame := strings.Join(lines, "\r\n") + "\r"
 	if up := len(lines) - 1 - row; up > 0 {
 		frame += fmt.Sprintf("\x1b[%dA", up)
@@ -130,15 +128,5 @@ func (t *Terminal) drawPanelAt(lines []string, row, column int) {
 	if column > 0 {
 		frame += fmt.Sprintf("\x1b[%dC", column)
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.lineOpen {
-		t.display.append("\n", nil)
-		fmt.Fprint(t.Out, "\r\n")
-		t.lineOpen = false
-	}
-	t.eraseFrame()
-	t.frameAbove = row
-	t.frame = frame
-	fmt.Fprint(t.Out, frame)
+	t.paintFrame(frame, row, width, height)
 }

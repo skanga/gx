@@ -316,15 +316,20 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	} else if back > 0 {
 		frame += fmt.Sprintf("\x1b[%dD", back)
 	}
+	t.paintFrame(frame, len(above), width, height)
+}
+
+func (t *Terminal) paintFrame(frame string, above, width, height int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.resizeTranscriptLocked(width, height, strings.Count(frame, "\n")+1)
 	if t.lineOpen {
 		t.display.append("\n", nil)
 		fmt.Fprint(t.Out, "\r\n")
 		t.lineOpen = false
 	}
 	t.eraseFrame()
-	t.frameAbove = len(above)
+	t.frameAbove = above
 	t.frame = frame
 	fmt.Fprint(t.Out, frame)
 }
@@ -1113,7 +1118,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			_ = t.writeControl(end)
 		}()
 	}
-	var resizePending bool
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -1126,13 +1130,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	for {
-		if resizePending && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
-			resizePending = false
-			t.resizeTranscript()
-			if done == nil || len(input.text) > 0 {
-				t.draw(prefix, &input)
-			}
-		}
 		if t.raw && observed != t.Agent.Session {
 			settledStatus = programIdle
 			tab.base = tabBase("", fallbackTab)
@@ -1288,10 +1285,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
-				resizePending = t.raw
-				if resizePending && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
-					continue
-				}
 				if waiting != nil && waiting.batch != nil {
 					t.drawQuestion(waiting.batch)
 					continue
@@ -1308,8 +1301,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.drawPicker(picker, prefix)
 					continue
 				}
-				if t.raw && (done == nil || waiting != nil || len(input.text) > 0) {
-					t.draw(prefix, &input)
+				if t.raw {
+					if done == nil || waiting != nil || len(input.text) > 0 || t.frame != "" {
+						t.draw(prefix, &input)
+					} else if w, h, err := term.GetSize(t.fd); err == nil {
+						t.mu.Lock()
+						t.resizeTranscriptLocked(w, h, 1)
+						t.mu.Unlock()
+					}
 				}
 			} else if runtime.GOOS != "windows" {
 				closeTurns(agent.ErrSessionClosing)
@@ -1410,7 +1409,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if statusOffset >= 0 {
 				statusOffset = t.drawStatus(statusOffset)
-			} else if !resizePending {
+			} else {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:

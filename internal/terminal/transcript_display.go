@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/charmbracelet/x/term"
 )
 
 // The emulator owns scrollback. Keep source entries for the current session
@@ -89,26 +87,23 @@ func projectViewport(body string, hasFrame bool, width, height int) viewport {
 	return v
 }
 
-func (t *Terminal) resizeTranscript() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	if !t.raw {
 		return
 	}
 	d := &t.display
-	width, height, err := term.GetSize(t.fd)
-	if err != nil || width < 1 || height < 2 || (width == d.width && height == d.height) {
+	if width < 1 || height < 2 || (width == d.width && height == d.height) {
 		return
 	}
 	d.width, d.height = width, height
 	hadFrame := t.frame != ""
 	original := viewportText(d.painted, d.entries[d.next:], false, width, height)
-	before := projectViewport(original, hadFrame, width, height)
+	before := projectViewport(original, hadFrame, width, max(1, height-strings.Count(t.frame, "\n")))
 	if t.activeReply != nil {
 		t.activeReply.reflow()
 	}
 	body := viewportText("", d.entries, true, width, height)
-	after := projectViewport(body, hadFrame, width, height)
+	after := projectViewport(body, hadFrame, width, max(1, height-nextFrameRows+1))
 	d.next = len(d.entries)
 	t.tail.Reset()
 	t.tail.WriteString(after.pending)
@@ -117,6 +112,7 @@ func (t *Terminal) resizeTranscript() {
 		return
 	}
 	t.eraseFrame()
+	t.frameAbove = 0
 	up := len(before.rows)
 	if before.open {
 		up--
@@ -129,7 +125,7 @@ func (t *Terminal) resizeTranscript() {
 	if len(after.rows) > 0 && !after.open {
 		visible += "\n"
 	}
-	fmt.Fprint(t.Out, strings.ReplaceAll(visible, "\n", "\r\n"), t.frame)
+	fmt.Fprint(t.Out, strings.ReplaceAll(visible, "\n", "\r\n"))
 	t.lineOpen = after.open
 	d.painted = visible + after.pending
 }

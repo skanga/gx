@@ -205,5 +205,5 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	if freeform {
 		cursorRow = selectedRow - start
 	}
-	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn)
+	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn, width, height)
 }
