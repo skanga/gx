@@ -105,6 +105,9 @@ type Terminal struct {
 	tail           strings.Builder
 	lineOpen       bool
 	markdownOutput *os.File
+
+	lastReply        *displayedReply
+	outputGeneration uint64
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -140,6 +143,12 @@ func (t *Terminal) print(s string) {
 func (t *Terminal) printRendered(s string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.lastReply = nil
+	t.outputGeneration++
+	t.printLocked(s)
+}
+
+func (t *Terminal) printLocked(s string) {
 	if !t.raw {
 		fmt.Fprint(t.Out, s)
 		return
@@ -1260,6 +1269,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
+				if done == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 && picker == nil {
+					t.resizeReply()
+				}
 				if waiting != nil && waiting.batch != nil {
 					t.drawQuestion(waiting.batch)
 					continue

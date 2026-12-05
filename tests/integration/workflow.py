@@ -2076,9 +2076,21 @@ t.expect("│ │ quoted\r\n│ │ lazy\r\n│ │ continuation".encode())
 t.expect(b"Done.")
 t.expect(b"gx> ")
 assert b"# Findings" not in t.output and b"**bold words**" not in t.output
+# A completed quote is laid out again on widening, with the unsent draft intact.
+os.write(t.fd, b"draft")
+t.expect(b"gx> draft")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 80, 0, 0))
+t.expect("│ │ lazy continuation".encode())
+t.expect(b"gx> draft")
 t.close(terminate=True)
 t = Terminal(True, extra_env=md_home)
 assert b"assistant> Findings\r\nStreaming bold words" in t.output and b"**bold words**" not in t.output
+history_before_resize = {p: p.read_bytes() for p in (Path(md_home["GX_HOME"]) / "sessions").glob("*/*.json")}
+assert history_before_resize
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
+t.expect("│ │ lazy\r\n│ │ continuation".encode())
+t.expect(b"gx> ")
+assert all(path.read_bytes() == data for path, data in history_before_resize.items())
 t.close(terminate=True)
 release_markdown.clear()
 
