@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestInstallLocalMod(t *testing.T) {
 		}
 	}
 	declined := errors.New("declined")
-	_, err := InstallLocalMod(home, src, func(s ModShow) error { return declined })
+	_, err := InstallMod(context.Background(), home, src, func(s ModShow) error { return declined })
 	if !errors.Is(err, declined) {
 		t.Fatal(err)
 	}
@@ -52,14 +53,14 @@ func TestInstallLocalMod(t *testing.T) {
 	if err := os.Symlink(agent, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := InstallLocalMod(home, src, yes); err == nil {
+	if _, err := InstallMod(context.Background(), home, src, yes); err == nil {
 		t.Fatal("accepted source symlink")
 	}
 	assertAbsent()
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InstallLocalMod(home, src, func(s ModShow) error {
+	_, err = InstallMod(context.Background(), home, src, func(s ModShow) error {
 		if len(s.Profiles) != 1 || s.Profiles[0].Name != "review" {
 			t.Fatal(s)
 		}
@@ -85,7 +86,7 @@ func TestInstallLocalMod(t *testing.T) {
 	if err := SetModEnabled(home, "demo", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := InstallLocalMod(home, src, yes); err == nil || !strings.Contains(err.Error(), "already installed") {
+	if _, err := InstallMod(context.Background(), home, src, yes); err == nil || !strings.Contains(err.Error(), "already installed") {
 		t.Fatal(err)
 	}
 }

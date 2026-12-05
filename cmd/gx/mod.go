@@ -15,7 +15,7 @@ import (
 	"gx/internal/profile"
 )
 
-const modUsage = "gx mod [list [--json]] | gx mod add FOLDER [--yes] | gx mod show NAME [--json] | gx mod <enable|disable> NAME (aliases: on, off)"
+const modUsage = "gx mod [list [--json]] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable> NAME (aliases: on, off)"
 
 func modCommand(storage string, args []string, out io.Writer) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -110,7 +110,7 @@ func modCell(s string, limit int) string {
 
 func printMods(out io.Writer, list profile.ModList) error {
 	if list.Count == 0 {
-		_, err := fmt.Fprintln(out, "No mods installed. Add one with: gx mod add <folder>")
+		_, err := fmt.Fprintln(out, "No mods installed. Add one with: gx mod add <folder|url>")
 		return err
 	}
 	rows := [][4]string{{"NAME", "VERSION", "STATUS", "SOURCE"}}

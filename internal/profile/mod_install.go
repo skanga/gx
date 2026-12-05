@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"gx/internal/filelock"
 	"gx/internal/safepath"
@@ -19,15 +19,27 @@ const modCopyLimit = 64 << 20
 
 var errModTooLarge = errors.New("mod exceeds the 4096-file or 64 MiB limit")
 
-// InstallLocalMod previews the private copy that will become the live version.
+// InstallMod previews the private copy that will become the live version.
 // Changes to the source while the confirmation prompt is open cannot change it.
-func InstallLocalMod(storage, source string, confirm func(ModShow) error) (ModShow, error) {
+func InstallMod(ctx context.Context, storage, source string, confirm func(ModShow) error) (ModShow, error) {
 	var preview ModShow
 	if !modsEnabled(storage) {
 		return preview, errors.New("enable experimental.mods in settings.json to manage mods")
 	}
-	if source == "" || len(source) > 1024 || strings.IndexFunc(source, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
-		return preview, errors.New("invalid mod source")
+	origin, remote, err := parseModSource(source)
+	if err != nil {
+		return preview, err
+	}
+	if remote {
+		temp, err := os.MkdirTemp("", "gx-mod-fetch-")
+		if err != nil {
+			return preview, err
+		}
+		defer os.RemoveAll(temp)
+		source = filepath.Join(temp, "mod")
+		if err = fetchMod(ctx, source, &origin); err != nil {
+			return preview, err
+		}
 	}
 	src, err := filepath.Abs(source)
 	if err != nil {
@@ -42,7 +54,10 @@ func InstallLocalMod(storage, source string, confirm func(ModShow) error) (ModSh
 		return preview, fmt.Errorf("%s is not a folder", src)
 	}
 	f.Close()
-	if len(src) > 1024 {
+	if !remote {
+		origin.Source = &src
+	}
+	if len(*origin.Source) > 1024 {
 		return preview, errors.New("source path is too long")
 	}
 	// Check the manifest before creating the installation store.
@@ -79,7 +94,7 @@ func InstallLocalMod(storage, source string, confirm func(ModShow) error) (ModSh
 		return preview, err
 	}
 	defer os.RemoveAll(stage)
-	var budget modCopyBudget
+	budget := modCopyBudget{ctx: ctx}
 	if err = budget.copyDir(src, stage, 0); err != nil {
 		return preview, err
 	}
@@ -88,7 +103,7 @@ func InstallLocalMod(storage, source string, confirm func(ModShow) error) (ModSh
 		return preview, err
 	}
 	live := filepath.Join(root, m.Name)
-	preview.ListedMod = ListedMod{Name: m.Name, Version: &m.Version, ModSource: ModSource{Source: &src}}
+	preview.ListedMod = ListedMod{Name: m.Name, Version: &m.Version, ModSource: origin}
 	preview.Description = m.Description
 	preview.scanAssets(stage)
 	preview.Providers, preview.Error = modProviders(m.Providers, live)
@@ -108,6 +123,9 @@ func InstallLocalMod(storage, source string, confirm func(ModShow) error) (ModSh
 		return preview, err
 	}
 	if err = confirm(preview); err != nil {
+		return preview, err
+	}
+	if err = ctx.Err(); err != nil {
 		return preview, err
 	}
 	lock, err := filelock.Try(filepath.Join(root, ".locks", m.Name))
@@ -162,6 +180,7 @@ func installManifest(dir string) (localModManifest, error) {
 }
 
 type modCopyBudget struct {
+	ctx   context.Context
 	files int
 	bytes int64
 }
@@ -178,6 +197,9 @@ func (b *modCopyBudget) copyDir(src, dst string, depth int) error {
 	for {
 		entries, readErr := d.ReadDir(64)
 		for _, e := range entries {
+			if err = b.ctx.Err(); err != nil {
+				return err
+			}
 			name := e.Name()
 			if depth == 0 && name == ".git" {
 				continue

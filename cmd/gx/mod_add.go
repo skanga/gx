@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
@@ -26,11 +28,16 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 		}
 	}
 	if len(sources) != 1 {
-		return &usageError{"usage: gx mod add FOLDER [--yes]"}
+		return &usageError{"usage: gx mod add SOURCE [--yes]"}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	confirm := func(s profile.ModShow) error {
 		var b strings.Builder
 		fmt.Fprintf(&b, "Mod: %s (%s)\n  source       %s\n", s.Name, *s.Version, modCell(*s.Source, 1024))
+		if s.Commit != nil {
+			fmt.Fprintf(&b, "  commit       %s\n", *s.Commit)
+		}
 		if strings.TrimSpace(s.Description) != "" {
 			fmt.Fprintf(&b, "  description  %s\n", modCell(s.Description, 512))
 		}
@@ -48,14 +55,23 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 		if _, err := fmt.Fprintf(notes, "\nInstall %s? [y/N] ", s.Name); err != nil {
 			return err
 		}
-		answer, err := bufio.NewReader(io.LimitReader(in, 256)).ReadString('\n')
-		if err != nil || !strings.EqualFold(strings.TrimSpace(answer), "y") {
-			fmt.Fprintln(notes, "Cancelled.")
-			return errReported
+		decision := make(chan bool, 1)
+		go func() {
+			answer, err := bufio.NewReader(io.LimitReader(in, 256)).ReadString('\n')
+			decision <- err == nil && strings.EqualFold(strings.TrimSpace(answer), "y")
+		}()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case yes := <-decision:
+			if yes {
+				return nil
+			}
 		}
-		return nil
+		fmt.Fprintln(notes, "Cancelled.")
+		return errReported
 	}
-	s, err := profile.InstallLocalMod(storage, sources[0], confirm)
+	s, err := profile.InstallMod(ctx, storage, sources[0], confirm)
 	if errors.Is(err, errReported) {
 		return err
 	}
