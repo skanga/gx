@@ -38,6 +38,7 @@ type snapshot struct {
 	ActiveAt    int64
 	Version     int
 	Repository  string
+	Language    string          `json:",omitempty"`
 	Summary     *displaySummary `json:",omitempty"`
 	Messages    []model.Message
 	Operations  []Operation
@@ -339,6 +340,7 @@ func (s *Session) save(next snapshot) error {
 	if next.Summary != nil {
 		created = next.Summary.Created * int64(time.Millisecond)
 	}
+	next.Language = next.conversationLanguage()
 	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
 	if s.memory {
 		s.state = next
@@ -556,6 +558,9 @@ func (s *Session) Append(m model.Message) error {
 	next := s.state
 	if m.Role == "user" {
 		next.Interrupted = false
+		if tag := promptLanguage(m.Content); tag != "" {
+			next.Language = tag
+		}
 	}
 	next.Messages = append(slices.Clip(next.Messages), m)
 	return s.save(next)

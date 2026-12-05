@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/session"
 )
 
 type askFixture struct{ requests int }
@@ -27,6 +29,10 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	reason := "stop"
 	switch f.requests {
 	case 1:
+		if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" {
+			delta = map[string]string{"content": reply}
+			break
+		}
 		if want := os.Getenv("GX_TEST_CONTEXT"); want != "" {
 			found := false
 			for _, m := range in.Messages {
@@ -187,4 +193,22 @@ func TestAskCLI(t *testing.T) {
 	if got := invoke("", 0, "--no-save", "inspect file"); got != "Checking.\nVerified." {
 		t.Fatal(got)
 	}
+	t.Setenv("GX_TEST_FINAL_REPLY", "Done.")
+	check(invoke("", 0, "--json", "こんにちは。日本語で返答してください。"))
+	id := result.Session
+	for _, prompt := range []string{"👍", "aя"} {
+		check(invoke("", 0, "--json", "--resume", id, prompt))
+		if result.Session != id {
+			t.Fatal("resumed another session", result)
+		}
+		page, err := session.LatestSummary(home, repo)
+		if err != nil || page.Language != "ja" || page.ID != id {
+			t.Fatal(page, err)
+		}
+		detail, err := session.Inspect(home, repo, id, 0)
+		if err != nil || detail.Language != "ja" {
+			t.Fatal(detail, err)
+		}
+	}
+
 }

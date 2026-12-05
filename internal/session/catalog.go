@@ -97,7 +97,7 @@ func readSummary(path, id string) (Summary, error) {
 		return Summary{}, err
 	}
 	defer f.Close()
-	s := Summary{ID: id, Language: "und"}
+	s := Summary{ID: id}
 	d := json.NewDecoder(f)
 	var active int64
 	var version int
@@ -116,9 +116,11 @@ func readSummary(path, id string) (Summary, error) {
 			err = d.Decode(&s.Workspace)
 		case "Version":
 			err = d.Decode(&version)
+		case "Language":
+			err = d.Decode(&s.Language)
 		case "Summary":
 			err = d.Decode(&s.displaySummary)
-			if err == nil && version == 1 && active != 0 && s.Workspace != "" && s.Title != "" {
+			if err == nil && s.Language != "" && version == 1 && active != 0 && s.Workspace != "" && s.Title != "" {
 				s.Updated = time.Unix(0, active).UnixMilli()
 				s.Origin = s.Workspace
 				return s, nil
@@ -141,6 +143,7 @@ legacy:
 	if state.Version != 1 || state.Repository == "" {
 		return s, errors.New("invalid saved session")
 	}
+	s.Language = state.conversationLanguage()
 	if state.ActiveAt == 0 {
 		if len(state.Messages)+len(state.Operations) == 0 {
 			return s, nil

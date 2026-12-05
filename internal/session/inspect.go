@@ -120,7 +120,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		}
 		updated = info.ModTime().UnixMilli()
 	}
-	result = Detail{Kind: "session_detail", ID: id, Created: updated, Updated: updated, Language: "und", History: []InspectTurn{}}
+	result = Detail{Kind: "session_detail", ID: id, Created: updated, Updated: updated, Language: s.conversationLanguage(), History: []InspectTurn{}}
 	if s.Summary != nil {
 		result.Created = s.Summary.Created
 	}

@@ -95,6 +95,9 @@ func copyPrefix(root string, state snapshot, end int) (*Session, error) {
 			break
 		}
 	}
+	if end < len(state.Messages) {
+		state.Language = ""
+	}
 	state.Messages = state.Messages[:end]
 	included := map[string]bool{}
 	for _, m := range state.Messages {
