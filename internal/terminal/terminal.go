@@ -58,6 +58,7 @@ const help = `/help                 Show commands and keys
 /clear                Clear the screen and start a fresh session
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
+/logout [provider]    Sign out of Vercel or Codex
 /login [provider]     Choose a provider or switch Vercel teams
 /provider [name]      Choose a model connection (/login also opens the picker)
 /fast [on|off]        Toggle priority service for supported models
@@ -2289,6 +2290,45 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					var err error
 					compacted, err = t.Agent.Compact(ctx, notice)
 					result <- err
+				}(done)
+				continue
+			}
+			if len(fields) > 0 && fields[0] == "/logout" && t.NewProvider != nil {
+				target := "vercel"
+				if len(fields) == 1 && client.Protocol == "codex" {
+					target = "codex"
+				}
+				if len(fields) == 2 {
+					target = fields[1]
+				}
+				if len(fields) > 2 || (target != "codex" && target != "vercel" && target != "gateway") {
+					t.print("usage: /logout [codex|vercel]\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				catalog = nil
+				creditsReply = nil
+				t.Agent.ClearGrants()
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(ch chan error) {
+					if target == "codex" {
+						err := t.NewProvider("codex").Logout()
+						if err == nil {
+							t.print("Signed out of Codex.\n")
+						}
+						ch <- err
+						return
+					}
+					r, err := gateway.VercelLogout(ctx)
+					if err == nil || r.Deleted {
+						t.print(r.Message() + "\n")
+					}
+					if msg := r.Warning(); msg != "" {
+						t.print(msg + "\n")
+					}
+					ch <- err
 				}(done)
 				continue
 			}

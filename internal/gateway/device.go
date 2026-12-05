@@ -18,6 +18,7 @@ const defaultClientID = "cl_zzh5hiOZbwJ9bfqEcYqPIJv3TaPaEYL0"
 const maxOAuthResponse = 128 << 10
 
 type metadata struct {
+	Revoke string `json:"revocation_endpoint"`
 	Issuer string `json:"issuer"`
 	Device string `json:"device_authorization_endpoint"`
 	Token  string `json:"token_endpoint"`
@@ -91,7 +92,7 @@ func oauthJSON(ctx context.Context, endpoint string, form url.Values, dst any) e
 		}
 		return fmt.Errorf("Vercel sign-in service returned HTTP %d", res.StatusCode)
 	}
-	if json.Unmarshal(raw, dst) != nil {
+	if dst != nil && json.Unmarshal(raw, dst) != nil {
 		return errors.New("invalid Vercel sign-in response")
 	}
 	return nil

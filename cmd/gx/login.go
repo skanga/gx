@@ -17,7 +17,7 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	verb, args := command[0], command[1:]
 	usage := "gx login [codex | vercel [--api-key]]"
 	if verb == "logout" {
-		usage = "gx logout [codex]"
+		usage = "gx logout [codex|vercel]"
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
@@ -25,6 +25,18 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	}
 	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
 		return false, nil
+	}
+	if verb == "logout" && len(args) == 1 && args[0] == "vercel" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := gateway.VercelLogout(ctx)
+		if result.Deleted || err == nil {
+			fmt.Println(result.Message())
+		}
+		if msg := result.Warning(); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+		}
+		return true, err
 	}
 	if verb != "login" {
 		return true, fmt.Errorf("usage: %s", usage)
@@ -49,6 +61,13 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 		}
 		if err == nil {
 			fmt.Println("Signed in to Vercel.")
+			result, retryErr := gateway.RetryVercelSignOuts(ctx)
+			if msg := result.Warning(); msg != "" {
+				fmt.Fprintln(os.Stderr, msg)
+			}
+			if retryErr != nil {
+				fmt.Fprintln(os.Stderr, "Could not retry earlier Vercel sign-outs.")
+			}
 		}
 		return true, err
 	}

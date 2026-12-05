@@ -83,6 +83,8 @@ codex_recovery_endings = {
 
 
 
+revoke_status = 200
+revoked_tokens = []
 team_step_up = False
 team_grant_limited = False
 credits_queries = []
@@ -99,7 +101,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/.well-known/openid-configuration":
             origin = "http://" + self.headers["Host"]
             self.mcp_reply(200, json.dumps(dict(issuer=origin, device_authorization_endpoint=origin+"/device",
-                                                token_endpoint=origin+"/token")).encode())
+                                                token_endpoint=origin+"/token", revocation_endpoint=origin+"/revoke")).encode())
             return
         if self.path in ("/v2/teams", "/v2/teams?until=99"):
             assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
@@ -222,6 +224,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/revoke":
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form["client_id"] == ["gx-fixture"]
+            revoked_tokens.append((form["token_type_hint"][0], form["token"][0]))
+            assert not (Path(gateway_env["GX_HOME"]) / "vercel-auth.json").exists()
+            self.mcp_reply(revoke_status, b"")
+            return
         if self.path in ("/device", "/token"):
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             assert form["client_id"] == ["gx-fixture"]
@@ -3151,10 +3160,26 @@ t.expect(b"gx> ")
 t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Read the native fixture.")
 t.expect(b"gx> ")
-t.close(terminate=True)
-
 if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()
+    codex_marker = state.parent / "codex-auth.json"
+    codex_marker.write_text("{}")
+    revoke_status = 503
+    t.send(b"/logout vercel")
+    t.expect(b"Signed out of Vercel.")
+    t.expect(b"gx will retry")
+    t.expect(b"gx> ")
+    assert not state.exists()
+    assert (state.parent / "api-key").read_text() == "lower-priority-key"
+    assert codex_marker.read_text() == "{}"
+    pending = state.parent / "vercel-revocations.json"
+    assert pending.stat().st_mode & 0o777 == 0o600
+    revoke_status = 200
+    retry = Terminal(extra_env=gateway_env, flags=("logout", "vercel"), first_output=b"No Vercel login session found.")
+    retry.close(finished=True)
+    assert not pending.exists()
+    assert revoked_tokens == [("refresh_token", "refresh-fixture"), ("access_token", "team-grant")] * 2
+t.close(terminate=True)
 
 saved_team_answers = json.loads((Path(gateway_env["GX_HOME"]) / "token-pass.json").read_text())
 assert set(saved_team_answers["teams"].values()) == {"has_pass"}
