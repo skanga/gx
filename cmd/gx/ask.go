@@ -23,6 +23,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/terminal"
 	"gx/internal/workspace"
 )
 
@@ -67,16 +68,6 @@ type askResult struct {
 	Notices  []string    `json:"notices"`
 }
 
-type askSignal struct{ sig syscall.Signal }
-
-func (e askSignal) Error() string { return e.sig.String() }
-func (e askSignal) Unwrap() error {
-	if e.sig == syscall.SIGINT {
-		return context.Canceled
-	}
-	return agent.ErrSessionClosing
-}
-
 func askContext() (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
@@ -90,7 +81,11 @@ func askContext() (context.Context, func()) {
 		defer close(done)
 		select {
 		case sig := <-signals:
-			cancel(askSignal{sig.(syscall.Signal)})
+			cause := error(terminal.ExitSignal(sig.(syscall.Signal)))
+			if sig != os.Interrupt {
+				cause = errors.Join(cause, agent.ErrSessionClosing)
+			}
+			cancel(cause)
 		case <-ctx.Done():
 		}
 	}()

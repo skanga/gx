@@ -248,7 +248,7 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -258,7 +258,17 @@ class Terminal:
         if extra_env:
             env.update(extra_env)
         ready, start = os.pipe()
-        self.pid, self.fd = pty.fork()
+        if controlling:
+            self.pid, self.fd = pty.fork()
+        else:
+            self.fd, slave = pty.openpty()
+            self.pid = os.fork()
+            if self.pid == 0:
+                os.setsid()
+                os.close(self.fd)
+                for fd in (0, 1, 2):
+                    os.dup2(slave, fd)
+            os.close(slave)
         if self.pid == 0:
             os.close(start)
             os.read(ready, 1)
@@ -328,6 +338,7 @@ class Terminal:
         if kill:
             os.kill(self.pid, signal.SIGKILL)
         elif terminate:
+            expected_signal = signal.SIGTERM
             os.kill(self.pid, signal.SIGTERM)
         elif not finished:
             self.send(b"/quit")
@@ -647,6 +658,43 @@ for close_signal in (signal.SIGTERM, signal.SIGHUP):
     history = requests[0]["messages"]
     assert [m["content"] for m in history if m["role"] == "user"] == [prompt], history
     assert "Keep this system instruction" in history[0]["content"], history
+    t.status(1, True)
+    t.close()
+    del suspended_requests[prompt]
+
+for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
+    # A non-controlling PTY disconnects without sending gx a signal.
+    prompt = "Resume the terminal request after " + (close_signal.name if close_signal else "disconnect")
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = (held, release)
+    t = Terminal(controlling=close_signal is not None)
+    t.send(prompt.encode())
+    try:
+        assert held.wait(10), t.output
+        if close_signal:
+            os.kill(t.pid, close_signal)
+            t.close(finished=True, expected_signal=close_signal)
+        else:
+            os.close(t.fd)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                pid, status = os.waitpid(t.pid, os.WNOHANG)
+                if pid:
+                    break
+                time.sleep(.02)
+            else:
+                os.kill(t.pid, signal.SIGKILL)
+                os.waitpid(t.pid, 0)
+                raise AssertionError("terminal disconnect left gx running")
+            assert os.waitstatus_to_exitcode(status) == -signal.SIGHUP, status
+    finally:
+        release.set()
+    requests.clear()
+    t = Terminal(resume=True)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert len(requests) == 1, requests
+    assert [m["content"] for m in requests[0]["messages"] if m["role"] == "user"] == [prompt]
     t.status(1, True)
     t.close()
     del suspended_requests[prompt]

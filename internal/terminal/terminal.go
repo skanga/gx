@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
@@ -25,6 +26,11 @@ import (
 	"gx/internal/provider"
 	"gx/internal/session"
 )
+
+// ExitSignal reports the signal to deliver after the session and terminal close.
+type ExitSignal syscall.Signal
+
+func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 
 const help = `/help                 Show commands and keys
 /status               Show current session and connection details
@@ -624,6 +630,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
+	turns, closeTurns := context.WithCancelCause(context.Background())
+	defer closeTurns(nil)
 	var cancel context.CancelFunc
 	statusOffset := -1
 	var waiting *question
@@ -662,7 +670,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var switchCtx context.Context
 	startSwitch := func(protocol string) {
 		target := t.NewProvider(protocol)
-		ctx, stop := context.WithCancel(context.Background())
+		ctx, stop := context.WithCancel(turns)
 		cancel, switchCtx, switching = stop, ctx, target
 		done = make(chan error, 1)
 		t.print("Connecting to " + protocol + "…\n")
@@ -673,7 +681,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}(done)
 	}
 	loadCatalog := func(command string) {
-		ctx, stop := context.WithCancel(context.Background())
+		ctx, stop := context.WithCancel(turns)
 		cancel = stop
 		done = make(chan error, 1)
 		catalogCommand = command
@@ -727,7 +735,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
 			if suspended, _ := t.Agent.Session.SuspendedRequest(); suspended {
-				ctx, stop := context.WithCancel(context.Background())
+				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
 				go func(result chan error) { result <- t.Agent.ResumeRequest(ctx) }(done)
@@ -761,6 +769,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if t.raw && (done == nil || waiting != nil || len(input.text) > 0) {
 					t.draw(prefix, &input)
 				}
+			} else if runtime.GOOS != "windows" {
+				closeTurns(agent.ErrSessionClosing)
+				return ExitSignal(s.(syscall.Signal))
 			} else if s == os.Interrupt {
 				if statusOffset >= 0 {
 					statusOffset = -1
@@ -827,6 +838,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case ev := <-source:
 			if ev.eof {
+				if t.raw && (ev.err == nil || errors.Is(ev.err, syscall.EIO) && !term.IsTerminal(inputFile.Fd())) {
+					closeTurns(agent.ErrSessionClosing)
+					return ExitSignal(syscall.SIGHUP)
+				}
 				return ev.err
 			}
 			if statusOffset >= 0 {
@@ -1028,7 +1043,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				ctx, stop := context.WithCancel(context.Background())
+				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
 				go func(result chan error) { result <- t.Agent.Compact(ctx) }(done)
@@ -1116,7 +1131,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "show" {
-				ctx, stop := context.WithCancel(context.Background())
+				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
 				go func(result chan error, args []string) {
@@ -1134,7 +1149,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/skills" && (fields[1] == "add" || fields[1] == "install") {
-				ctx, stop := context.WithCancel(context.Background())
+				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
 				arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, "/skills")), fields[1]))
@@ -1166,7 +1181,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			ctx, stop := context.WithCancel(context.Background())
+			ctx, stop := context.WithCancel(turns)
 			cancel = stop
 			done = make(chan error, 1)
 			images := t.images

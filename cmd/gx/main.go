@@ -363,16 +363,16 @@ func run() error {
 }
 func main() {
 	if err := run(); err != nil {
-		var stop askSignal
+		var stop terminal.ExitSignal
 		if errors.As(err, &stop) {
 			// run has flushed the terminal and released the session. Restore
 			// the parent-visible signal now that cancellation is durable.
 			self, findErr := os.FindProcess(os.Getpid())
-			if findErr == nil && !signal.Ignored(stop.sig) && self.Signal(stop.sig) == nil {
+			if findErr == nil && !signal.Ignored(syscall.Signal(stop)) && self.Signal(syscall.Signal(stop)) == nil {
 				// Signal delivery can race a direct os.Exit on another thread.
 				time.Sleep(time.Second)
 			}
-			os.Exit(128 + int(stop.sig))
+			os.Exit(128 + int(syscall.Signal(stop)))
 		}
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, "gx:", err)
