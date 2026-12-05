@@ -250,7 +250,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}()
 	turnWorkspace.NewShellReplay = a.Session.NewShellReplay
-	catalog, diagnostics := turnWorkspace.DiscoverSkills()
+	catalog, diagnostics, releaseSkills := turnWorkspace.DiscoverSkillsPinned()
+	defer releaseSkills()
 	if a.Profile != "" {
 		runtime := a.MCP
 		if runtime == nil {

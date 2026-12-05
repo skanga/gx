@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gx/internal/profile"
 	"gx/internal/safepath"
 )
 
@@ -22,6 +23,7 @@ type Skill struct {
 	Name               string `json:"name"`
 	Description        string `json:"description,omitempty"`
 	Path               string `json:"path"`
+	ModName            string `json:"mod,omitempty"`
 	location           string
 	candidate, primary string
 	identity           os.FileInfo
@@ -54,9 +56,9 @@ func isGitRoot(dir string) bool {
 	return err == nil && (info.IsDir() || info.Mode().IsRegular())
 }
 
-type skillRoot struct{ path, authority string }
+type skillRoot struct{ path, authority, modName string }
 
-func (w *Workspace) skillRoots() []skillRoot {
+func (w *Workspace) skillRoots(modRoots []profile.ModSkillRoot) []skillRoot {
 	home, _ := os.UserHomeDir()
 	if home != "" {
 		home, _ = filepath.EvalSymlinks(home)
@@ -64,14 +66,17 @@ func (w *Workspace) skillRoots() []skillRoot {
 	var roots []skillRoot
 	for _, parent := range workspaceSkillParents(w.Root, home) {
 		for _, name := range []string{".gx/skills", ".fx/skills", "skills", ".opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{filepath.Join(parent, name), parent})
+			roots = append(roots, skillRoot{path: filepath.Join(parent, name), authority: parent})
 		}
 	}
 	// The CLI stores managed data alongside its Codex credential.
 	roots = append(roots, skillRoot{path: filepath.Join(filepath.Dir(w.authPath), "skills")})
+	for _, mod := range modRoots {
+		roots = append(roots, skillRoot{path: mod.Path, modName: mod.Name})
+	}
 	if home != "" {
 		for _, name := range []string{".config/opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{filepath.Join(home, name), home})
+			roots = append(roots, skillRoot{path: filepath.Join(home, name), authority: home})
 		}
 	}
 	return roots
@@ -108,13 +113,21 @@ func (w *Workspace) SkillCatalog() []Skill {
 }
 
 func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
+	skills, diagnostics, release := w.DiscoverSkillsPinned()
+	defer release()
+	return skills, diagnostics
+}
+
+// DiscoverSkillsPinned keeps mod files readable for the lifetime of a turn.
+func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
+	modPaths, release := profile.PinModSkillRoots(filepath.Dir(w.authPath))
 	var diagnostics []string
 	warn := func(path string) {
 		diagnostics = append(diagnostics, fmt.Sprintf("Linked skill path %q is unavailable. Check the link or authorize its external location with skill_symlink_authorities.", path))
 	}
 	skills := []Skill{}
 	seen := map[string]bool{}
-	for _, root := range w.skillRoots() {
+	for _, root := range w.skillRoots(modPaths) {
 		dir, ok := w.skillPath(root.path, root)
 		if !ok {
 			if info, err := os.Lstat(root.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -154,11 +167,11 @@ func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
 			}
 			seen[candidate] = true
 			location, _ := w.relative(filepath.Join(logical, "SKILL.md"))
-			skills = append(skills, Skill{Name: name, Description: description, Path: location, candidate: candidate, primary: primary, identity: identity})
+			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, candidate: candidate, primary: primary, identity: identity})
 		}
 	}
 	assignSkillLocations(skills)
-	return skills, diagnostics
+	return skills, diagnostics, release
 }
 
 // Scope the root indexes to the ordered catalog. Relative workspace paths

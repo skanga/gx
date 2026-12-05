@@ -62,6 +62,9 @@ func (t *Terminal) openSkillsPicker(focus string) *sessionPicker {
 	for i := range skills {
 		s := &skills[i]
 		label := fmt.Sprintf("%s (%q)  %s", s.Name, s.Path, s.Description)
+		if s.ModName != "" {
+			label += "  [mod " + s.ModName + "]"
+		}
 		p.all = append(p.all, pickerItem{text: label, id: s.Path, search: strings.ToLower(label), skill: s})
 		if !focused && strings.EqualFold(focus, s.Name) {
 			p.selected = i

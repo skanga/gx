@@ -1899,8 +1899,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if strings.TrimSpace(line) == "" && len(t.images) == 0 {
 					continue
 				}
-				catalog, _ := t.Agent.Workspace.DiscoverSkills()
+				catalog, _, releaseSkills := t.Agent.Workspace.DiscoverSkillsPinned()
 				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
+				releaseSkills()
 				if err == nil {
 					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills)
 				}

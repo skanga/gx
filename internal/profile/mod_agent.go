@@ -104,8 +104,18 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 		return empty, false, err
 	}
 	for _, mod := range installed {
-		dir, pin := findModAgent(root, mod, name)
+		dir, pin := pinEnabledMod(root, mod)
 		if pin == nil {
+			continue
+		}
+		agents, err := safepath.Open(filepath.Join(dir, "agents"), true)
+		if err != nil {
+			pin.Close()
+			continue
+		}
+		agents.Close()
+		if _, err := os.Stat(filepath.Join(dir, "agents", name, "profile.json")); errors.Is(err, os.ErrNotExist) {
+			pin.Close()
 			continue
 		}
 		held = append(held, pin)
@@ -122,8 +132,49 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 	return p, true, err
 }
 
+type ModSkillRoot struct {
+	Name, Path string
+}
+
+// PinModSkillRoots keeps the installed versions available until release.
+func PinModSkillRoots(storage string) (roots []ModSkillRoot, release func()) {
+	var pins []*os.File
+	release = func() {
+		for _, pin := range pins {
+			pin.Close()
+		}
+		pins = nil
+	}
+	if !ModsEnabled(storage) {
+		return
+	}
+	root, err := filepath.EvalSymlinks(filepath.Join(storage, "mods"))
+	if err != nil {
+		return
+	}
+	names, _, err := installedModNames(root)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		dir, pin := pinEnabledMod(root, name)
+		if pin == nil {
+			continue
+		}
+		path := filepath.Join(dir, "skills")
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			pin.Close()
+			continue
+		}
+		roots = append(roots, ModSkillRoot{Name: name, Path: path})
+		pins = append(pins, pin)
+	}
+	return
+}
+
 // Re-resolve the live link if an update retired its version before we pinned it.
-func findModAgent(root, mod, name string) (string, *os.File) {
+func pinEnabledMod(root, mod string) (string, *os.File) {
 	if !modName.MatchString(mod) {
 		return "", nil
 	}
@@ -148,18 +199,8 @@ func findModAgent(root, mod, name string) (string, *os.File) {
 			pin.Close()
 			continue
 		}
-		agents, err := safepath.Open(filepath.Join(dir, "agents"), true)
-		if err != nil {
-			pin.Close()
-			return "", nil
-		}
-		agents.Close()
 		manifest, err := readModManifest(dir)
 		if err != nil || !validModManifest(mod, manifest) {
-			pin.Close()
-			return "", nil
-		}
-		if _, err := os.Stat(filepath.Join(dir, "agents", name, "profile.json")); errors.Is(err, os.ErrNotExist) {
 			pin.Close()
 			return "", nil
 		}
