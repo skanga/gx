@@ -53,7 +53,7 @@ Up and Down recall recent interactive input from the current repository across l
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 
-Open `/settings` to change prompt history or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`.
+Open `/settings` to choose a model, adjust reasoning effort or fast mode, and configure prompt history or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`.
 
 In the terminal, `/help` opens a searchable list of commands. Tab changes the category. Enter opens the selected command or puts it in the draft for arguments. Escape closes help.
 

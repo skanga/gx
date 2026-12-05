@@ -3051,6 +3051,49 @@ check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
 t.close(terminate=True)
 
+# Agent settings use the advertised levels and update the next request.
+agent_home = tmp / "agent-settings"
+agent_home.mkdir()
+agent_settings = agent_home / "settings.json"
+agent_settings.write_text(json.dumps({"effort":"max"}))
+agent_env = {"GX_HOME":str(agent_home)}
+t = Terminal(model="fixture", extra_env=agent_env)
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"reason")
+t.expect(b"> Reasoning effort        high")
+os.write(t.fd,b"\x1b[C")
+t.expect(b"> Reasoning effort        default")
+assert json.loads(agent_settings.read_text()) == {"effort":"auto"}
+os.write(t.fd,b"\x1b[D")
+t.expect(b"> Reasoning effort        high")
+os.write(t.fd,b"\x15fast mode\x1b[C")
+t.expect(b"> Fast mode               on")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.send(b"Check agent settings.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["reasoning"]["effort"] == "high" and requests[-1]["service_tier"] == "priority"
+t.close(terminate=True)
+t = Terminal(model="fixture", extra_env=agent_env)
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"reason")
+t.expect(b"> Reasoning effort        high")
+os.write(t.fd,b"\x15model\r")
+t.expect(b"Model [")
+t.send(b"luna")
+t.expect(b"Model: gpt-5.6-luna")
+t.expect(b"> Model                   gpt-5.6-luna")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.send(b"Check new model.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["model"] == "gpt-5.6-luna" and "service_tier" not in requests[-1]
+t.close(terminate=True)
+
 # Interface settings apply immediately and survive a new process.
 settings_home = tmp / "menu-state"
 settings_home.mkdir()

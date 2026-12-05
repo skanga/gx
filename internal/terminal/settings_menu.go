@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
@@ -21,11 +23,18 @@ var settingsRows = []settingRow{
 	{"context", "Status line context", "Interface", "Show context usage in the status line"},
 	{"session", "Status line session", "Interface", "Show the session title in the status line"},
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
+	{"model", "Model", "Agent", "Choose the model used for new turns"},
+	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
+	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
 }
-var settingsCategories = []string{"All", "Interface", "Advanced"}
+var settingsCategories = []string{"All", "Interface", "Agent", "Advanced"}
 
 type settingsPanel struct {
+	catalog            []provider.CatalogModel
+	picker             *sessionPicker
+	attempted          bool
+	pending            []settingChange
 	statusOnly         bool
 	category, selected int
 	query              composer
@@ -35,7 +44,7 @@ func (p *settingsPanel) rows() []settingRow {
 	var rows []settingRow
 	query := strings.ToLower(strings.TrimSpace(string(p.query.text)))
 	for _, row := range settingsRows {
-		if p.statusOnly && row.key == "history" || p.category != 0 && settingsCategories[p.category] != row.category {
+		if p.statusOnly && row.category != "Interface" || p.category != 0 && settingsCategories[p.category] != row.category {
 			continue
 		}
 		if strings.Contains(strings.ToLower(row.label+" "+row.category+" "+row.description), query) {
@@ -64,7 +73,11 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 		}
 	case ev.key == left || ev.key == right || ev.key == '\r' || ev.key == '\n':
 		if len(rows) > 0 {
-			return false, rows[p.selected].key
+			key := rows[p.selected].key
+			if key == "model" && ev.key == left || !p.statusOnly && key != "model" && (ev.key == '\r' || ev.key == '\n') {
+				return false, ""
+			}
+			return false, key
 		}
 	case ev.key == '\t' || ev.key == backTab:
 		if !p.statusOnly {
@@ -90,7 +103,87 @@ func onOff(v bool) string {
 	return "off"
 }
 
+type settingChange struct {
+	key   string
+	delta int
+}
+
+func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) string {
+	switch key {
+	case "model":
+		return t.Model
+	case "fast":
+		return onOff(t.Agent.Session.FastMode(t.FastOverride, t.fastDefault))
+	case "effort":
+		effort := model.EffectiveEffort(t.effortLevels(p.catalog), t.Agent.Session.ReasoningEffort())
+		if effort == "auto" {
+			return "default"
+		}
+		return effort
+	case "history":
+		return onOff(history)
+	}
+	return onOff(t.statusItems[key])
+}
+
+func (p *settingsPanel) supportsFast(id string) bool {
+	for _, m := range p.catalog {
+		if m.ID == id {
+			return m.Capabilities != nil && m.Fast
+		}
+	}
+	return false
+}
+
+func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
+	switch change.key {
+	case "model":
+		p.picker = t.modelPicker(p.catalog)
+	case "effort":
+		levels := t.effortLevels(p.catalog)
+		current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
+		next := levels[(slices.Index(levels, current)+len(levels)+change.delta)%len(levels)]
+		if err := t.Agent.Session.SetEffort(next); err != nil {
+			return err
+		}
+		_, err := profile.SetEffort(t.Storage, next)
+		return err
+	case "fast":
+		enabled := !t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+		if enabled && !p.supportsFast(t.Model) {
+			return nil
+		}
+		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
+			return err
+		}
+		t.saveFastDefault(enabled, true)
+	}
+	return nil
+}
+
+func (t *Terminal) settingsModelInput(p *settingsPanel, client *provider.Client, ev inputEvent) {
+	if ev.key == 3 || ev.key == 27 || ev.key == left {
+		p.picker = nil
+		return
+	}
+	chosen, err := p.picker.input(ev)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	if chosen {
+		id := p.picker.items[p.picker.selected].id
+		fast := p.supportsFast(id) && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+		t.applyModel(client, id, t.Agent.Session.ReasoningEffort(), &fast)
+		p.picker = nil
+	}
+}
+
 func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
+	if p.picker != nil {
+		t.drawPicker(p.picker, p.picker.prefix())
+		return
+	}
 	w, h, err := term.GetSize(t.fd)
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
@@ -120,13 +213,9 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		if i+start == p.selected {
 			marker = "> "
 		}
-		value := t.statusItems[row.key]
-		if row.key == "history" {
-			value = history
-		}
-		options := onOff(value)
+		options := t.settingValue(p, row.key, history)
 		if p.statusOnly {
-			if value {
+			if t.statusItems[row.key] {
 				options = "off  [on]"
 			} else {
 				options = "[off]  on"

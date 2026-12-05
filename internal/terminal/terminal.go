@@ -559,7 +559,7 @@ func (t *Terminal) setFast(enabled bool) bool {
 		t.print(err.Error() + "\n")
 		return false
 	}
-	t.saveFastDefault(enabled)
+	t.saveFastDefault(enabled, false)
 	if enabled {
 		t.print("Fast mode: on\n")
 	} else {
@@ -568,9 +568,9 @@ func (t *Terminal) setFast(enabled bool) bool {
 	return true
 }
 
-func (t *Terminal) saveFastDefault(enabled bool) {
+func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 	t.FastOverride = nil
-	if t.Model != "" && t.Model != t.launchModel {
+	if t.Model != "" && (includeLaunch || t.Model != t.launchModel) {
 		if err := profile.SaveFast(t.Storage, enabled, t.fastBinding()); err != nil {
 			t.print("Could not save the fast mode default: " + err.Error() + "\n")
 		} else {
@@ -1233,6 +1233,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	applyCatalog := func(command string) {
 		switch command {
+		case "settings":
+			if settingsMenu != nil {
+				settingsMenu.catalog = catalog
+				for _, change := range settingsMenu.pending {
+					if err := t.changeAgentSetting(settingsMenu, change); err != nil {
+						t.print(err.Error() + "\n")
+					}
+				}
+				settingsMenu.pending = nil
+				t.drawSettings(settingsMenu, historyEnabled)
+			}
+			return
 		case "preset":
 			t.applyShortcutPreset(client, catalog, preset)
 		case "/model", "Ctrl-P":
@@ -2058,15 +2070,40 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if settingsMenu != nil {
+				if settingsMenu.picker != nil {
+					t.settingsModelInput(settingsMenu, client, ev)
+					t.drawSettings(settingsMenu, historyEnabled)
+					continue
+				}
 				close, key := settingsMenu.input(ev)
 				if close {
+					if catalogCommand == "settings" {
+						cancel()
+						catalogCommand = ""
+					}
 					settingsMenu = nil
 					statusOffset = -1
 					t.hide()
 					t.draw(prefix, &input)
 					continue
 				}
-				if key != "" {
+				rows := settingsMenu.rows()
+				if len(rows) > 0 && rows[settingsMenu.selected].category == "Agent" && !settingsMenu.attempted && client != nil && done == nil {
+					settingsMenu.attempted = true
+					loadCatalog("settings")
+				}
+				if key == "model" || key == "fast" || key == "effort" {
+					delta := 1
+					if ev.key == left {
+						delta = -1
+					}
+					change := settingChange{key, delta}
+					if catalogCommand == "settings" {
+						settingsMenu.pending = append(settingsMenu.pending, change)
+					} else if err := t.changeAgentSetting(settingsMenu, change); err != nil {
+						t.print(err.Error() + "\n")
+					}
+				} else if key != "" {
 					var err error
 					if key == "history" {
 						v := !historyEnabled
@@ -2536,17 +2573,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				compact := fields[0] == "/statusline"
 				switch {
 				case len(fields) == 1 && t.raw:
-					settingsMenu = &settingsPanel{statusOnly: compact}
+					settingsMenu = &settingsPanel{statusOnly: compact, catalog: catalog, attempted: catalog != nil && time.Since(catalogLoaded) < 5*time.Second}
 					statusOffset = 0
 					t.drawSettings(settingsMenu, historyEnabled)
 					continue
 				case len(fields) == 1:
-					for _, r := range (&settingsPanel{statusOnly: compact}).rows() {
-						v := t.statusItems[r.key]
-						if r.key == "history" {
-							v = historyEnabled
-						}
-						t.print(r.label + ": " + onOff(v) + "\n")
+					panel := &settingsPanel{statusOnly: compact, catalog: catalog}
+					for _, r := range panel.rows() {
+						t.print(r.label + ": " + t.settingValue(panel, r.key, historyEnabled) + "\n")
 					}
 				case compact && len(fields) == 2 && slices.Contains([]string{"context", "session", "workspace"}, fields[1]):
 					if err := t.toggleStatusItem(fields[1]); err != nil {

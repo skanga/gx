@@ -219,8 +219,7 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 	return p
 }
 
-// effortPicker handles direct choices and builds the menu from the same list.
-func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, cycle bool) *sessionPicker {
+func (t *Terminal) effortLevels(catalog []provider.CatalogModel) []string {
 	levels := []string{"auto"}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok && c.Connection != nil {
 		levels = append(levels, c.Connection.ModelMetadata(t.Model).EffortNames()...)
@@ -236,6 +235,12 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		}
 		break
 	}
+	return levels
+}
+
+// effortPicker handles direct choices and builds the menu from the same list.
+func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, cycle bool) *sessionPicker {
+	levels := t.effortLevels(catalog)
 	if len(levels) == 1 {
 		t.print("Model " + t.Model + " has no reasoning effort levels to choose from.\n")
 		return nil
@@ -326,7 +331,7 @@ func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *
 		t.profileModel = id
 	}
 	if fast != nil {
-		t.saveFastDefault(*fast)
+		t.saveFastDefault(*fast, false)
 	}
 	if err := t.Agent.Session.TrackLive(id); err != nil {
 		t.print(err.Error() + "\n")
