@@ -7,10 +7,11 @@ import (
 )
 
 type launchOptions struct {
-	prompt   string
-	resumeID string
-	resume   bool
-	pick     bool
+	prompt     string
+	resumeID   string
+	resume     bool
+	remembered bool
+	pick       bool
 }
 
 // parseLaunch leaves command-specific arguments for the command, but accepts
@@ -32,6 +33,7 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			case "r", "resume", "c", "continue":
 				launch.resume = true
 				launch.pick = false
+				launch.remembered = key == "c" || key == "continue"
 				launch.resumeID = ""
 				if assigned {
 					if key == "c" || key == "continue" || value == "" {

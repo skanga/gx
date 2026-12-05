@@ -63,7 +63,7 @@ Use `/fast on` to request priority service on a Codex model that advertises fast
 
 ## Work on a repository
 
-1. Start gx in the repository directory. Enter a request at the prompt or launch it with one, for example `gx "Fix the failing test and rerun it"`. To resume and send a follow-up in one command, use `gx -c "Show me the diff"`.
+1. Start gx in the repository directory. Enter a request at the prompt or launch it with one, for example `gx "Fix the failing test and rerun it"`. Use `gx -c "Show me the diff"` to send a follow-up to the last session you worked in interactively in this workspace. One-shot asks and browsing saved sessions leave that choice intact. Use `gx --resume last` to open the newest saved session.
 2. Watch the file reads, commands, exit statuses, and edit diffs. Type `/diff` to see all recorded edits from this session. Shell activity is listed separately because shell commands can change files too.
 3. Press Ctrl-C during a turn to return to the prompt. On Unix, closing the terminal or sending the interactive process SIGHUP, SIGTERM, or SIGINT leaves an in-flight model request open. Resuming the session retries that request automatically. After a process crash, gx resumes the unfinished turn from its saved messages and tool results. After three crashes in the same turn it waits for a new message. Use `/quit` to exit. From the same Git worktree run `gx -resume` to restore the last session, or use `gx -r`, `gx --resume`, or `/resume` inside gx to pick an earlier session. Type part of its title, preview, or ID to filter the list. Press Enter to resume or Esc to cancel.
 4. If gx reports an unknown outcome after a crash, inspect the workspace before approving another attempt. An interrupted command may already have made changes.

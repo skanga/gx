@@ -31,21 +31,22 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
 
 type Agent struct {
-	MCP             *mcp.Runtime
-	Profile         string
-	ToolEvent       func(call model.Call, status string)
-	Provider        Provider
-	Workspace       *workspace.Workspace
-	Session         *session.Session
-	Mode            string
-	Print           func(string)
-	SkillDiagnostic func(string)
-	AssistantText   func(string)
-	SystemPrompt    string
-	ShellTimeout    time.Duration
-	grantMu         sync.Mutex
-	grants          []permissions.Grant
-	Confirm         func(context.Context, string) (string, error)
+	RememberForContinue bool
+	MCP                 *mcp.Runtime
+	Profile             string
+	ToolEvent           func(call model.Call, status string)
+	Provider            Provider
+	Workspace           *workspace.Workspace
+	Session             *session.Session
+	Mode                string
+	Print               func(string)
+	SkillDiagnostic     func(string)
+	AssistantText       func(string)
+	SystemPrompt        string
+	ShellTimeout        time.Duration
+	grantMu             sync.Mutex
+	grants              []permissions.Grant
+	Confirm             func(context.Context, string) (string, error)
 }
 
 func (a *Agent) SessionGrants() []permissions.Grant {
@@ -233,6 +234,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		ownsTurn = true
+	}
+	if a.RememberForContinue {
+		if err := profile.RememberSession(a.Profile, a.Workspace.Root, a.Session.ID()); err != nil {
+			return err
+		}
 	}
 	if basePrompt == "" {
 		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."

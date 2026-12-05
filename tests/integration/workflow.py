@@ -583,6 +583,45 @@ def configure(*args):
 assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
 steps = []
 requests, reviews = [], []
+# -c follows the last interactive turn even when a newer ask or picker
+# selection changes the latest session in this workspace.
+remember_home = {"GX_HOME": str(tmp / "remembered-profile")}
+def continue_error(option, message):
+    run = subprocess.run([binary, option], env=dict(env, **remember_home), cwd=repo,
+                         capture_output=True, timeout=5)
+    assert run.returncode == 1 and message in run.stderr, run
+
+t = Terminal(flags=("ask", "One-shot only."), first_output=b"Session continued.", extra_env=remember_home)
+t.close(finished=True)
+continue_error("-c", b"no remembered session")
+t = Terminal(extra_env=remember_home)
+t.send(b"Work on the interactive conversation.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+remembered_id = t.status(1, True)
+t.close()
+t = Terminal(flags=("ask", "A newer one-shot conversation."), first_output=b"Session continued.",
+             extra_env=remember_home)
+t.close(finished=True)
+latest = Terminal(flags=("session", "resume", "last"), extra_env=remember_home)
+latest_id = latest.status(1, True)
+assert latest_id != remembered_id and b"A newer one-shot conversation." in latest.output
+latest.close()
+active = Terminal(flags=("--continue",), extra_env=remember_home)
+assert active.status(1, True) == remembered_id
+continue_error("-c", b"another gx process")
+active.send(("/resume " + latest_id).encode())
+active.expect(b"A newer one-shot conversation.")
+active.expect(b"gx> ")
+active.close()
+t = Terminal(flags=("-c",), extra_env=remember_home)
+assert t.status(1, True) == remembered_id
+t.close()
+bookmark = next((Path(remember_home["GX_HOME"]) / "continue").iterdir())
+bookmark.unlink()
+os.mkfifo(bookmark)
+continue_error("--continue", b"remembered session ID could not be read")
+requests.clear()
 # One-shot asks share the terminal with their tool summaries, without a composer.
 (repo / "sample.txt").write_text("Tool result body.")
 steps = [("read_file", {"path": "sample.txt"}), ("read_file", {"path": "sample.txt"})]

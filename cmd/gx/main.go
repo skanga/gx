@@ -347,6 +347,12 @@ func run() error {
 	}
 	maps.Copy(w.Placement, placement)
 	w.ContextLimits.Apply(limits)
+	if launch.remembered {
+		resumeID, err = profile.RememberedSession(storage, w.Root)
+		if err != nil {
+			return err
+		}
+	}
 	var s *session.Session
 	if resumeID != "" && resumeID != "last" {
 		s, err = session.OpenID(storage, repo, resumeID)
@@ -356,7 +362,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	a := &agent.Agent{Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 	term := terminal.Terminal{NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, InitialPrompt: launch.prompt}
 	return term.Run(os.Stdin, launch.resume && !launch.pick)
