@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -145,15 +144,98 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
-	revision           uint64
-	entries            []transcriptEntry
-	rows               []string
-	starts             []int
-	top, width, height int
-	follow             bool
-	lastFrame          string
-	liveText           string
-	liveRows           []string
+	revision      uint64
+	entries       []transcriptEntry
+	cache         map[int][]string
+	top           transcriptPosition
+	width, height int
+	follow        bool
+	lastFrame     string
+	liveText      string
+	liveRows      []string
+}
+
+type transcriptPosition struct {
+	entry, row int
+}
+
+func (p *transcriptPager) rowsAt(index int) []string {
+	if index == len(p.entries) {
+		return p.liveRows
+	}
+	if rows := p.cache[index]; rows != nil {
+		return rows
+	}
+	rows := p.entries[index].wrap(p.width, true)
+	p.cache[index] = rows
+	return rows
+}
+
+// move crosses entry boundaries only as far as the requested screen rows.
+func (p *transcriptPager) move(pos transcriptPosition, delta, lastEntry int) transcriptPosition {
+	for delta < -pos.row && pos.entry > 0 {
+		delta += pos.row + 1
+		pos.entry--
+		pos.row = len(p.rowsAt(pos.entry)) - 1
+	}
+	for delta > 0 && pos.entry < lastEntry {
+		toNext := len(p.rowsAt(pos.entry)) - pos.row
+		if delta < toNext {
+			break
+		}
+		delta -= toNext
+		pos.entry++
+		pos.row = 0
+	}
+	pos.row = max(0, min(len(p.rowsAt(pos.entry))-1, pos.row+delta))
+	return pos
+}
+
+func (p *transcriptPager) viewport(k key, body int) []string {
+	lastEntry := len(p.entries)
+	if len(p.liveRows) == 0 {
+		lastEntry--
+	}
+	if lastEntry < 0 {
+		p.top = transcriptPosition{}
+		p.follow = true
+		return nil
+	}
+	last := transcriptPosition{lastEntry, len(p.rowsAt(lastEntry)) - 1}
+	tail := p.move(last, 1-body, lastEntry)
+	if p.follow {
+		p.top = tail
+	} else {
+		p.top.entry = min(p.top.entry, lastEntry)
+		p.top.row = min(p.top.row, len(p.rowsAt(p.top.entry))-1)
+	}
+	switch k {
+	case up, wheelUp:
+		p.top = p.move(p.top, -3, lastEntry)
+	case down, wheelDown:
+		p.top = p.move(p.top, 3, lastEntry)
+	case pageUp:
+		p.top = p.move(p.top, -body, lastEntry)
+	case pageDown:
+		p.top = p.move(p.top, body, lastEntry)
+	case home:
+		p.top = transcriptPosition{}
+	case end:
+		p.top = tail
+	}
+	p.follow = p.top.entry > tail.entry || p.top.entry == tail.entry && p.top.row >= tail.row
+	if p.follow {
+		p.top = tail
+	}
+	rows := make([]string, 0, body)
+	for i := p.top.entry; i <= lastEntry && len(rows) < body; i++ {
+		part := p.rowsAt(i)
+		if i == p.top.entry {
+			part = part[p.top.row:]
+		}
+		rows = append(rows, part[:min(len(part), body-len(rows))]...)
+	}
+	return rows
 }
 
 func wrapRows(line string, width int) []string {
@@ -170,42 +252,20 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	w, h = max(1, w), max(1, h)
 	body := max(1, h-2)
 	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
-	if revision != p.revision || w != p.width {
-		line, within := 0, 0
-		if len(p.starts) > 0 && !p.follow {
-			line, _ = slices.BinarySearch(p.starts, p.top+1)
-			line = max(0, line-1)
-			within = p.top - p.starts[line]
-		}
-		entries := p.entries
-		if revision != p.revision {
-			entries = transcriptEntries(messages, ops)
-			p.revision = revision
-		}
-		// Retain the rendered prefix when a tool finishes or a new message arrives.
-		keep := 0
-		if w == p.width {
-			for keep < min(len(entries), len(p.entries)) && entries[keep] == p.entries[keep] {
-				keep++
+	resized := w != p.width
+	if resized || p.cache == nil {
+		p.cache = make(map[int][]string)
+		p.width = w
+	}
+	if revision != p.revision {
+		entries := transcriptEntries(messages, ops)
+		for i := range p.cache {
+			if i >= len(entries) || entries[i] != p.entries[i] {
+				delete(p.cache, i)
 			}
-		}
-		if keep < len(p.starts) {
-			clear(p.rows[p.starts[keep]:])
-			p.rows = p.rows[:p.starts[keep]]
-		}
-		p.starts = p.starts[:keep]
-		for _, entry := range entries[keep:] {
-			p.starts = append(p.starts, len(p.rows))
-			p.rows = append(p.rows, entry.wrap(w, true)...)
 		}
 		p.entries = entries
-		if line < len(p.starts) {
-			limit := len(p.rows)
-			if line+1 < len(p.starts) {
-				limit = p.starts[line+1]
-			}
-			p.top = min(limit-1, p.starts[line]+within)
-		}
+		p.revision = revision
 	}
 	t.mu.Lock()
 	liveText := ""
@@ -213,44 +273,17 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		liveText = live.source.String()
 	}
 	t.mu.Unlock()
-	if liveText != p.liveText || w != p.width {
+	if liveText != p.liveText || resized {
 		p.liveText = liveText
 		p.liveRows = nil
 		if liveText != "" {
 			p.liveRows = (transcriptEntry{text: liveText, assistant: true}).wrap(w, false)
 		}
 	}
-	count := len(p.rows) + len(p.liveRows)
-	last := max(0, count-body)
-	if p.follow {
-		p.top = last
-	}
-	switch k {
-	case up, wheelUp:
-		p.top -= 3
-	case down, wheelDown:
-		p.top += 3
-	case pageUp:
-		p.top -= body
-	case pageDown:
-		p.top += body
-	case home:
-		p.top = 0
-	case end:
-		p.top = last
-	}
-	p.top = min(last, max(0, p.top))
-	p.follow = p.top == last
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
 	b.WriteString(wrapRows("Full transcript", w)[0])
-	for i := p.top; i < min(count, p.top+body); i++ {
-		var s string
-		if i < len(p.rows) {
-			s = p.rows[i]
-		} else {
-			s = p.liveRows[i-len(p.rows)]
-		}
+	for _, s := range p.viewport(k, body) {
 		if h > 1 {
 			b.WriteString("\r\n")
 			b.WriteString(s)
@@ -260,7 +293,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, wrapRows("↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close", w)[0])
 	}
 	frame := b.String()
-	if frame != p.lastFrame || p.width != w || p.height != h || k == 12 {
+	if frame != p.lastFrame || resized || p.height != h || k == 12 {
 		_ = t.writeControl(frame)
 		p.lastFrame = frame
 	}

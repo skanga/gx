@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,5 +41,42 @@ func TestFullTranscriptCallOrderAndControlText(t *testing.T) {
 			t.Fatalf("missing %q in %q", want, text)
 		}
 		text = rest
+	}
+}
+
+func TestTranscriptViewportMatchesFullyWrappedHistory(t *testing.T) {
+	p := transcriptPager{cache: make(map[int][]string), width: 20, follow: true, liveRows: []string{"streaming"}}
+	var all []string
+	for i := 0; i < 100; i++ {
+		e := transcriptEntry{text: fmt.Sprintf("%d %s", i, strings.Repeat("word ", 1+i%12))}
+		p.entries = append(p.entries, e)
+		all = append(all, e.wrap(p.width, true)...)
+	}
+	all = append(all, p.liveRows...)
+	const body = 7
+	last := len(all) - body
+	top := last
+	for _, k := range []key{0, up, pageUp, home, up, pageDown, wheelDown, wheelUp, end, down, home} {
+		switch k {
+		case up, wheelUp:
+			top -= 3
+		case down, wheelDown:
+			top += 3
+		case pageUp:
+			top -= body
+		case pageDown:
+			top += body
+		case home:
+			top = 0
+		case end:
+			top = last
+		}
+		top = min(last, max(0, top))
+		if got := p.viewport(k, body); !slices.Equal(got, all[top:top+body]) || p.follow != (top == last) {
+			t.Fatalf("key %v at row %d: got %q, want %q", k, top, got, all[top:top+body])
+		}
+	}
+	if len(p.cache) >= len(p.entries)/2 {
+		t.Fatalf("rendered %d entries for navigation near the two ends", len(p.cache))
 	}
 }
