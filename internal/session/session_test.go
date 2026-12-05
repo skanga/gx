@@ -294,3 +294,60 @@ func TestResumeFromAnotherWorkspace(t *testing.T) {
 		t.Fatal(continued.Messages())
 	}
 }
+
+func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
+	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	work := func(repo string, interactive bool) string {
+		s := newSession(t, root, repo)
+		requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "work"}, "instructions", interactive))
+		requireOK(t, s.Append(model.Message{Role: "assistant", Content: "done"}))
+		requireOK(t, s.Close())
+		return s.ID()
+	}
+	expect := func(repo, id string) {
+		t.Helper()
+		got, err := RememberedSession(root, repo)
+		requireOK(t, err)
+		if got != id {
+			t.Fatalf("continue in %s: got %s, want %s", repo, got, id)
+		}
+	}
+	earlier := work(origin, true)
+	latest := work(origin, true)
+	destinationLatest := work(destination, true)
+	work(destination, false)
+	moved, err := OpenID(root, destination, latest)
+	requireOK(t, err)
+	expect(origin, earlier)
+	expect(destination, destinationLatest)
+	requireOK(t, moved.BeginTurn(model.Message{Role: "user", Content: "follow up"}, "instructions", true))
+	expect(destination, latest)
+	requireOK(t, moved.Close())
+	back, err := OpenID(root, origin, latest)
+	requireOK(t, err)
+	defer back.Close()
+	expect(destination, destinationLatest)
+	expect(origin, latest)
+}
+
+func TestLegacyContinuationFollowsSessionWhenRebound(t *testing.T) {
+	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	s := newSession(t, root, origin)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "legacy work"}))
+	requireOK(t, s.Close())
+	dir := filepath.Join(root, "continue")
+	requireOK(t, os.Mkdir(dir, 0700))
+	requireOK(t, os.WriteFile(filepath.Join(dir, repositoryKey(origin)), []byte(s.ID()), 0600))
+	for _, repo := range []string{origin, destination} {
+		if repo == destination {
+			moved, err := OpenID(root, repo, s.ID())
+			requireOK(t, err)
+			requireOK(t, moved.Close())
+		}
+		got, err := RememberedSession(root, repo)
+		requireOK(t, err)
+		if got != s.ID() {
+			t.Fatalf("got %s, want %s", got, s.ID())
+		}
+	}
+}

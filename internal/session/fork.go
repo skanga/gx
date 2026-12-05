@@ -113,6 +113,7 @@ func copyPrefix(root string, state snapshot, end int) (*Session, error) {
 	}
 	state.Summary = nil
 	state.ActiveAt = 0
+	state.InteractiveAt = 0
 	state.Interrupted = false
 	if err = fork.save(state); err != nil {
 		fork.Close()

@@ -158,7 +158,7 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
 	basePrompt := a.SystemPrompt
 	if resume {
-		system, stopped, err := a.Session.ClaimPendingTurn()
+		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue)
 		if err != nil {
 			return err
 		}
@@ -230,15 +230,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
-		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt); err != nil {
+		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt, a.RememberForContinue); err != nil {
 			return err
 		}
 		ownsTurn = true
-	}
-	if a.RememberForContinue {
-		if err := profile.RememberSession(a.Profile, a.Workspace.Root, a.Session.ID()); err != nil {
-			return err
-		}
 	}
 	if basePrompt == "" {
 		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."

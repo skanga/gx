@@ -36,6 +36,7 @@ type modelPreference struct {
 type snapshot struct {
 	// Workspace overrides the origin repository when resumed elsewhere.
 	Workspace       string           `json:",omitempty"`
+	InteractiveAt   int64            `json:",omitempty"`
 	Checkpoints     []Checkpoint     `json:",omitempty"`
 	Model           *modelPreference `json:",omitempty"`
 	ActiveAt        int64
@@ -286,6 +287,13 @@ func (s *Session) load(repo string, rebind bool) error {
 	}
 	if !rebind && repo != saved.workspace() {
 		return os.ErrNotExist
+	}
+	if saved.InteractiveAt == 0 && repo != saved.workspace() {
+		// Older gx versions only recorded one interactive ID per workspace.
+		id, worked, _ := legacyContinuation(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), saved.workspace())
+		if id == s.id {
+			saved.InteractiveAt = worked
+		}
 	}
 	if repo == saved.Repository {
 		saved.Workspace = ""
@@ -606,16 +614,16 @@ func (s *Session) Operations() []Operation {
 }
 
 // BeginTurn saves the recovery record with the prompt before the agent can send it.
-func (s *Session) BeginTurn(m model.Message, system string) error {
+func (s *Session) BeginTurn(m model.Message, system string, interactive bool) error {
 	if m.Role != "user" {
 		return errors.New("turn must start with a user message")
 	}
-	return s.appendMessage(m, &system)
+	return s.appendMessage(m, &system, interactive)
 }
 
-func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil) }
+func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false) }
 
-func (s *Session) appendMessage(m model.Message, system *string) error {
+func (s *Session) appendMessage(m model.Message, system *string, interactive bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.Role == "assistant" && len(m.Calls) > 0 {
@@ -653,6 +661,9 @@ func (s *Session) appendMessage(m model.Message, system *string) error {
 			next.Language = tag
 		}
 	}
+	if interactive {
+		next.InteractiveAt = time.Now().UnixNano()
+	}
 	next.Messages = append(slices.Clip(next.Messages), m)
 	return s.save(next)
 }
@@ -665,7 +676,7 @@ func (s *Session) HasPendingTurn() bool {
 
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
-func (s *Session) ClaimPendingTurn() (system string, stopped bool, err error) {
+func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -681,6 +692,9 @@ func (s *Session) ClaimPendingTurn() (system string, stopped bool, err error) {
 		next.TurnCrashes++
 	}
 	next.TurnRunning = true
+	if interactive {
+		next.InteractiveAt = time.Now().UnixNano()
+	}
 	return *next.SuspendedSystem, false, s.save(next)
 }
 

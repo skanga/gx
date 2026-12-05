@@ -365,7 +365,7 @@ func run() error {
 	maps.Copy(w.Placement, placement)
 	w.ContextLimits.Apply(limits)
 	if launch.remembered {
-		resumeID, err = profile.RememberedSession(storage, w.Root)
+		resumeID, err = session.RememberedSession(storage, w.Root)
 		if err != nil {
 			return err
 		}

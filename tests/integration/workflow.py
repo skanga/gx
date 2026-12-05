@@ -1005,8 +1005,10 @@ active.close()
 t = Terminal(flags=("-c",), extra_env=remember_home)
 assert t.status(1, True) == remembered_id
 t.close()
-bookmark = next((Path(remember_home["GX_HOME"]) / "continue").iterdir())
-bookmark.unlink()
+# Older profiles kept one 32-byte bookmark per workspace. A nonregular
+# entry still reports an error without opening the FIFO.
+bookmark = Path(remember_home["GX_HOME"]) / "continue" / hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
+bookmark.parent.mkdir(exist_ok=True)
 os.mkfifo(bookmark)
 continue_error("--continue", b"remembered session ID could not be read")
 requests.clear()

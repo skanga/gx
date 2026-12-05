@@ -23,6 +23,7 @@ type displaySummary struct {
 }
 
 type Summary struct {
+	interactiveAt int64
 	displaySummary
 	ID        string `json:"id"`
 	Workspace string `json:"workspace_root"`
@@ -111,6 +112,8 @@ func readSummary(path, id string) (Summary, error) {
 			return s, err
 		}
 		switch key {
+		case "InteractiveAt":
+			err = d.Decode(&s.interactiveAt)
 		case "ActiveAt":
 			err = d.Decode(&active)
 		case "Repository":
@@ -148,6 +151,7 @@ legacy:
 	if state.Version != 1 || state.Repository == "" {
 		return s, errors.New("invalid saved session")
 	}
+	s.interactiveAt = state.InteractiveAt
 	s.Language = state.conversationLanguage()
 	if state.ActiveAt == 0 {
 		if len(state.Messages)+len(state.Operations) == 0 {
