@@ -8,6 +8,11 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "rex_resume_rule": {
+      "type": "boolean",
+      "default": true,
+      "description": "Manage the gx resume rule in Rex."
+    },
     "effort": {
       "$ref": "#/$defs/effort"
     },

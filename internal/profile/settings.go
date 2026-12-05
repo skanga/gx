@@ -266,6 +266,41 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	return layers, nil
 }
 
+const RexResumeRule = "rex_resume_rule"
+
+func RexRuleSetting(storage string) (bool, bool, error) {
+	data, err := SettingsJSON(storage)
+	if err != nil || data == nil {
+		return true, false, err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return false, false, err
+	}
+	switch string(doc[RexResumeRule]) {
+	case "":
+		return true, false, nil
+	case "true":
+		return true, true, nil
+	case "false":
+		return false, true, nil
+	default:
+		return false, false, fmt.Errorf("%s must be a boolean", RexResumeRule)
+	}
+}
+
+func SetRexRule(root string, value *bool) (bool, error) {
+	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
+		old, exists := node[RexResumeRule]
+		if value == nil {
+			delete(node, RexResumeRule)
+			return exists, nil
+		}
+		node[RexResumeRule] = *value
+		return old != *value, nil
+	})
+}
+
 // SetEffort changes the profile preference. An empty value removes it.
 func SetEffort(root, value string) (bool, error) {
 	return editSettings(root, nil, value != "", func(node map[string]any) (bool, error) {

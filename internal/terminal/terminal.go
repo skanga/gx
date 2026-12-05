@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/rex"
 	"gx/internal/session"
 )
 
@@ -1007,6 +1009,25 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		clipboard.start(runtime.GOOS, imageOnly)
 	}
 
+	var rexResult <-chan bool
+	rexStarted := false
+	rexCtx, stopRex := context.WithCancel(context.Background())
+	defer func() {
+		stopRex()
+		if rexResult != nil {
+			<-rexResult
+		}
+	}()
+	reportResume := func() {
+		folder := t.reportResume()
+		if folder == "" || rexStarted {
+			return
+		}
+		rexStarted = true
+		result := make(chan bool, 1)
+		rexResult = result
+		go func() { result <- rex.Install(rexCtx, t.Storage, t.Repo, filepath.Dir(folder)) }()
+	}
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -1025,7 +1046,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			select {
 			case <-saved:
 				saved = nil
-				t.reportResume()
+				reportResume()
 			default:
 			}
 		}
@@ -1071,9 +1092,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
+		case added := <-rexResult:
+			rexResult = nil
+			if added {
+				t.print("gx added its Rex resume rule\n")
+			}
 		case <-saved:
 			saved = nil
-			t.reportResume()
+			reportResume()
 		case <-wireClipboard.timeout:
 			if notice := wireClipboard.expire(); notice != "" {
 				t.print(notice + "\n")

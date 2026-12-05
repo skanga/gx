@@ -1094,6 +1094,41 @@ t.close()
 assert b"\x1b]7577;" not in t.output
 requests.clear()
 
+# A folder report in Rex installs one verified rule for this profile.
+if os.getuid() != 0 and sys.platform in ("linux", "darwin"):
+    rex_bin = tmp / "rex-bin"
+    rex_bin.mkdir()
+    rex = rex_bin / "rex"
+    rex.write_text("""#!/bin/sh
+case "$1" in
+    block)
+        verdict='"untrusted_reason":"no_rule"'
+        if test -f "$XDG_CONFIG_HOME/rex/gx.lua" && test -f "$XDG_CONFIG_HOME/reloaded"; then verdict='"trusted":true'; fi
+        printf '{"records":[{"owner":{"pid":%s},%s}]}' "$PPID" "$verdict";;
+    config)
+        if test "$2" = reload; then touch "$XDG_CONFIG_HOME/reloaded"; fi;;
+esac
+""")
+    rex.chmod(0o700)
+    xdg = tmp / "rex-config"
+    rex_env = dict(resume_env, REX_BIN_DIR=str(rex_bin), REX_BLOCK="b:1",
+                   REX_SERVER="unix:///tmp/test-rex", XDG_CONFIG_HOME=str(xdg))
+    t = Terminal(extra_env=rex_env, flags=("--resume", str(folder)))
+    t.expect(b"gx added its Rex resume rule")
+    t.close()
+    assert t.output.count(b"gx added its Rex resume rule") == 1
+    assert 'rex.match.under(' in (xdg / "rex" / "gx.lua").read_text()
+    assert resume_token.encode() not in (xdg / "rex" / "gx.lua").read_bytes()
+    result = subprocess.run([binary, "config", "set", "rex_resume_rule", "false", "--json"],
+                            cwd=repo, env=dict(os.environ, **rex_env), capture_output=True, check=True)
+    assert json.loads(result.stdout)["value"] is False
+    t = Terminal(extra_env=rex_env, flags=("--resume", str(folder)))
+    deadline = time.monotonic() + 5
+    while (xdg / "rex" / "gx.lua").exists() and time.monotonic() < deadline:
+        time.sleep(.025)
+    assert not (xdg / "rex" / "gx.lua").exists() and not (xdg / "rex" / "init.lua").exists()
+    t.close()
+
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":
     copy_bin = repo.parent / "copy-bin"

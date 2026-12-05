@@ -43,6 +43,27 @@ func folderID(root, path string) (string, error) {
 	return filepath.Base(folder), nil
 }
 
+// ResumeFolder returns the canonical folder only if it resolves back to this
+// session inside the profile. An unavailable folder falls back to an ID report.
+func ResumeFolder(root, id string) string {
+	if !validID(id) {
+		return ""
+	}
+	path, err := filepath.Abs(filepath.Join(root, "session-files", id))
+	if err != nil {
+		return ""
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return ""
+	}
+	resolved, err := folderID(root, path)
+	if err != nil || resolved != id {
+		return ""
+	}
+	return path
+}
+
 func ensureFilesDir(dir string) (string, error) {
 	if err := ensureDir(dir); err != nil {
 		return "", err

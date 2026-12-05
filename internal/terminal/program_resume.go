@@ -5,11 +5,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"gx/internal/session"
 )
 
 // TakeProgramResume removes the terminal's token before any gx child can
@@ -34,7 +35,7 @@ func TakeProgramResume() *ProgramResume {
 // ProgramResume keeps the last record published to an interactive terminal.
 type ProgramResume struct {
 	token, executable, lastID string
-	reported                  bool
+	reported, namesFolder     bool
 }
 
 func resumeText(s string) bool {
@@ -79,6 +80,7 @@ func (r *ProgramResume) update(id, folder, cwd string) string {
 			frame := r.frame(argv + encode([]byte(value)) + workingDir)
 			if frame != "" {
 				r.reported = true
+				r.namesFolder = value == folder
 				return frame
 			}
 		}
@@ -86,19 +88,16 @@ func (r *ProgramResume) update(id, folder, cwd string) string {
 	return r.clear(header)
 }
 
-func (t *Terminal) reportResume() {
+func (t *Terminal) reportResume() string {
 	id := t.Agent.Session.ID()
 	if id == t.ProgramResume.lastID {
-		return
+		return ""
 	}
-	folder, err := filepath.Abs(filepath.Join(t.Storage, "session-files", id))
-	if err == nil {
-		folder, err = filepath.EvalSymlinks(folder)
-	}
-	if err != nil {
-		folder = ""
-	}
+	folder := session.ResumeFolder(t.Storage, id)
 	if frame := t.ProgramResume.update(id, folder, t.Repo); frame != "" {
-		_ = t.writeControl(frame)
+		if t.writeControl(frame) == nil && t.ProgramResume.reported && t.ProgramResume.namesFolder {
+			return folder
+		}
 	}
+	return ""
 }
