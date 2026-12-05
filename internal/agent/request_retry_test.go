@@ -13,6 +13,10 @@ import (
 	"gx/internal/session"
 )
 
+type namedRetryProvider struct{ turnFunc }
+
+func (namedRetryProvider) CallIdentity() (string, string) { return "local", "fixture" }
+
 func TestRetryReplaysToolResultAndResumesAfterHangup(t *testing.T) {
 	a, root := newTestAgent(t, "full-access")
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -24,14 +28,14 @@ func TestRetryReplaysToolResultAndResumesAfterHangup(t *testing.T) {
 	}
 	attempt := 0
 	var original []model.Message
-	a.Provider = turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	a.Provider = namedRetryProvider{turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		attempt++
 		if attempt == 1 {
 			return model.Message{Role: "assistant", Calls: []model.Call{toolCall("once", "list_files", map[string]string{})}}, nil
 		}
 		original = h
 		return model.Message{}, &model.RetryFailure{Cause: "server", Label: "Gateway error", Err: errors.New("HTTP 503")}
-	})
+	})}
 	err := a.Run(ctx, "list this directory")
 	if !errors.Is(err, context.Canceled) || !a.Session.HasPendingTurn() || a.Session.RequestRetry().Attempt != 1 {
 		t.Fatal(err, a.Session.RequestRetry())
@@ -50,14 +54,18 @@ func TestRetryReplaysToolResultAndResumesAfterHangup(t *testing.T) {
 			statuses = append(statuses, st)
 		}
 	}
-	a.Provider = turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	a.Provider = namedRetryProvider{turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		if !reflect.DeepEqual(original, h) {
 			t.Fatal("resent history changed")
 		}
 		return model.Message{Role: "assistant", Content: "done"}, nil
-	})
+	})}
 	if err := a.ResumeRequest(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	calls := a.Session.Messages()[0].ModelCalls
+	if len(calls) != 3 || calls[0].Finish != "tool_calls" || calls[1].Failure != "server" || calls[1].NextTry != 0 || calls[2].RecoveredOn != 2 || calls[2].ResentAs != 0 || calls[2].AfterSteps != 1 {
+		t.Fatalf("unexpected resumed model calls: %+v", calls)
 	}
 	if len(a.Session.Operations()) != 1 || a.Session.RequestRetry().Attempt != 0 || len(statuses) != 2 || statuses[0].State != "retrying" || statuses[1].State != "recovered" || statuses[1].Attempt != 2 {
 		t.Fatal(a.Session.Operations(), statuses)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/model"
 	"gx/internal/session"
 )
 
@@ -220,7 +221,24 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		if len(steps) > 0 {
 			b.WriteString("[execution]\n")
 		}
-		for _, step := range steps {
+		var records []model.CallRecord
+		if t.Execution != nil {
+			records = t.Execution.ModelCalls
+		}
+		for boundary := 0; boundary <= len(steps); boundary++ {
+			for len(records) > 0 && records[0].AfterSteps <= boundary {
+				r := records[0]
+				fmt.Fprintf(&b, "model_call: %s %s %s %s (%d ms)", transcriptLabel(r.Purpose), transcriptLabel(r.Provider), transcriptLabel(r.Model), transcriptLabel(r.Outcome), r.ElapsedMS)
+				if r.Failure != "" {
+					fmt.Fprintf(&b, " %s", transcriptLabel(r.Failure))
+				}
+				b.WriteByte('\n')
+				records = records[1:]
+			}
+			if boundary == len(steps) {
+				break
+			}
+			step := steps[boundary]
 			if step.Assistant != "" {
 				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(step.Assistant))
 			}

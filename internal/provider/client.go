@@ -264,6 +264,10 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 	return body, nil
 }
 
+func (c *Client) CallIdentity() (string, string) {
+	return safeCallText(c.Protocol, 256), safeCallText(c.Model, 1024)
+}
+
 // BindsReasoning reports whether a local summary must fold every completed turn.
 func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
 
@@ -606,12 +610,12 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 			}
 			if resp.StatusCode == 401 {
 				if subscription {
-					return nil, errors.New("Codex rejected the login; run gx login")
+					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}
 				}
 				if c.Connection != nil {
-					return nil, fmt.Errorf("provider %s rejected its configured credentials", c.Protocol)
+					return nil, httpFailure{status: 401, detail: fmt.Sprintf("provider %s rejected its configured credentials", c.Protocol)}
 				}
-				return nil, errors.New("provider returned HTTP 401; check GX_API_KEY")
+				return nil, httpFailure{status: 401, detail: "provider returned HTTP 401; check GX_API_KEY"}
 			}
 			return nil, responseFailure(resp, quota)
 		}

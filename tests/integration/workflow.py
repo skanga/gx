@@ -636,7 +636,10 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         turn = json.loads(inspected.stdout)["history"][0]
         assert (turn["kind"], turn["assistant"], turn["tool_call"], turn["completed_tool_names"]) == (
             "interrupted", "Streaming now", None, [])
-        assert "execution" not in turn
+        cancelled, = turn["execution"]["model_calls"]
+        assert (cancelled["purpose"], cancelled["outcome"], cancelled["showed_text"]) == ("turn", "cancelled", True)
+        assert cancelled["after_tool_step_count"] == 0 and cancelled["elapsed_ms"] >= 0
+        assert turn["execution"]["tool_steps"] == []
         inspect_env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
         detail = subprocess.check_output([binary, "session", source.stem, "--json"], cwd=repo, env=inspect_env)
         files = json.loads(detail)["history"][0]["execution"]["files"]
@@ -808,7 +811,9 @@ steer_text, steer_image = suffix[1]["content"]
 assert "<user_steering>" in steer_text["text"] and "in the summary." in steer_text["text"], suffix
 assert steer_image["image_url"]["url"] == "data:image/png;base64," + pixel
 detail = subprocess.check_output([binary, "session", sid, "--json"], env=dict(env, **steer_home), cwd=repo)
-assert json.loads(detail)["history"][0]["execution"]["steering"] == [
+saved_execution = json.loads(detail)["history"][0]["execution"]
+assert [(r["after_tool_step_count"], r["after_steering_count"]) for r in saved_execution["model_calls"]] == [(0, 0), (1, 1)]
+assert saved_execution["steering"] == [
     {"text":"Use the updated result in the summary.", "assistant_prefix":None, "after_tool_step_count":1}]
 steps = []
 requests.clear()
@@ -3064,12 +3069,26 @@ assert result["served_model"] == r"other\x1b[2J" and not result["tool_calls"]
 assert any("requested model" in notice for notice in result["notices"])
 assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "wrong-generation.txt").exists()
 sid = result["session_id"]
+def recorded_calls(session_id):
+    detail = subprocess.check_output([binary, "session", session_id, "--json"], cwd=repo, env=env)
+    return [t["execution"]["model_calls"] for t in json.loads(detail)["history"]]
+failed, recovered = recorded_calls(sid)[0]
+assert (failed["outcome"], failed["failure"], failed["next_try"]) == ("failed", "unreadable", 2)
+assert (recovered["outcome"], recovered["finish"], recovered["resent_as_try"], recovered["recovered_on_try"]) == ("completed", "stop", 2, 2)
+assert (recovered["provider"], recovered["model"], recovered["generation_id"]) == ("chat", "fixture", "gen-1")
+assert recovered["served_model"] == result["served_model"] and recovered["showed_text"]
+assert failed["at_ms"] <= recovered["at_ms"] and recovered["elapsed_ms"] >= 0
 for prompt in ("Report the served model.", "Report the snapshot."):
     t = Terminal(flags=("ask", "--json", "--auto", "--resume", sid, prompt), first_output=b'"final_output":"Identity checked."')
     t.close(finished=True)
     result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
     assert not any("requested model" in notice for notice in result["notices"])
     assert result.get("served_model") == (r"other\x1b[2J" if prompt == "Report the served model." else None)
+
+assert [len(records) for records in recorded_calls(sid)] == [2, 1, 1]
+assert all(k not in json.dumps(requests[-1]).lower() for k in ("modelcalls", "model_calls", "elapsed_ms", "recovered_on_try"))
+copy = json.loads(subprocess.check_output([binary, "session", "fork", sid, "--json"], cwd=repo, env=env))
+assert recorded_calls(copy["fork_id"]) == recorded_calls(sid)
 
 requests.clear()
 t = Terminal(flags=("--yolo",))
@@ -3287,6 +3306,10 @@ assert any(m["role"] == "user" and "Record one completion" in m["content"] for m
 assert any(m["role"] == "assistant" and "Tool call call0: shell" in m["content"] for m in retry)
 assert not any(m["role"] == "tool" for m in retry)
 assert (repo / "overflow-count").read_text() == "done\n"
+calls, = recorded_calls(t.status(1, True))
+assert [(r["purpose"], r["outcome"]) for r in calls[:3]] == [("turn", "completed"), ("turn", "failed"), ("compaction", "completed")]
+assert calls[1]["failure"] == "request_too_large" and calls[-1]["finish"] == "stop"
+assert [r["after_tool_step_count"] for r in calls] == [0] + [1] * (len(calls) - 1)
 t.close(terminate=True)
 overflow_at = None
 t = Terminal(True)

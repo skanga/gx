@@ -83,8 +83,48 @@ func rateLimitFailure(err error) *model.RetryFailure {
 	return &model.RetryFailure{Cause: "rate_limited", Label: "Rate limited", Err: err}
 }
 
+type httpFailure struct {
+	status int
+	quota  bool
+	detail string
+}
+
+func (e httpFailure) Error() string {
+	if e.detail != "" {
+		return e.detail
+	}
+	return fmt.Sprintf("provider returned HTTP %d", e.status)
+}
+func (e httpFailure) FailureKind() string {
+	switch e.status {
+	case 400:
+		return "invalid_request"
+	case 401:
+		return "unauthorized"
+	case 403:
+		return "forbidden"
+	case 413:
+		return "request_too_large"
+	case 429:
+		if e.quota {
+			return "quota_exhausted"
+		}
+		return "rate_limited"
+	case 502:
+		return "bad_gateway"
+	case 503:
+		return "unavailable"
+	case 504:
+		return "gateway_timeout"
+	}
+	if e.status >= 500 && e.status < 600 && e.status != 501 && e.status != 505 {
+		return "server_error"
+	}
+	return "provider_error"
+}
+
 func responseFailure(resp *http.Response, quota bool) error {
-	err := fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
+	err := httpFailure{status: resp.StatusCode, quota: quota}
 	var failure *model.RetryFailure
 	switch n := resp.StatusCode; {
 	case n == 429 && !quota:

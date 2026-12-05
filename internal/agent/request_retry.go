@@ -29,7 +29,7 @@ func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, bu
 	return d, d
 }
 
-func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context) (model.Message, error)) (model.Message, error) {
+func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
 	r := a.Session.RequestRetry()
 	show := func(state, message string) {
 		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt, Cause: r.Cause}
@@ -47,20 +47,21 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context)
 		r.Attempt = 1
 	}
 	var firstFailure time.Time
+	automatic := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return model.Message{}, err
 		}
 		attemptCtx := ctx
 		if r.Attempt > 1 {
-			if err := a.Session.SaveRequestRetry(r); err != nil {
+			if err := a.Session.SaveRequestRetry(r, automatic); err != nil {
 				return model.Message{}, err
 			}
 		}
 		if r.NoFast {
 			attemptCtx = model.WithoutFast(ctx)
 		}
-		reply, err := send(attemptCtx)
+		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
@@ -92,7 +93,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context)
 			show("failed", failure.Label)
 			return reply, err
 		}
-		if err := a.Session.SaveRequestRetry(r); err != nil {
+		if err := a.Session.SaveRequestRetry(r, false); err != nil {
 			return model.Message{}, err
 		}
 		seconds := (delay + time.Second - 1) / time.Second
@@ -109,6 +110,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context)
 		case <-timer.C:
 		}
 		r.Attempt++
+		automatic = true
 		verb := "retrying"
 		if failure.Cause == "server" && r.NoFast {
 			verb = "retrying without Fast"

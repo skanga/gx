@@ -471,7 +471,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.AssistantTextDone != nil {
 			defer a.AssistantTextDone()
 		}
-		return a.requestWithRetry(requestCtx, func(requestCtx context.Context) (model.Message, error) {
+		return a.requestWithRetry(requestCtx, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
 			restart := func() {
 				if obsolete == 0 {
@@ -494,13 +494,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					stream(text)
 				}
 			}
-			var reply model.Message
-			var err error
-			if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
-				reply, err = p.TurnAfterCompaction(requestCtx, history, requestTools, delta)
-			} else {
-				reply, err = a.Provider.Turn(requestCtx, history, requestTools, delta)
-			}
+			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, history, requestTools, delta)
 			if err == nil || errors.Is(err, model.ErrOutputLimit) {
 				restart()
 			}

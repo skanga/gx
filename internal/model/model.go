@@ -38,6 +38,7 @@ const SummaryRequestRole = "summary_request"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
+	ModelCalls      []CallRecord     `json:",omitempty"`
 	GenerationID    string           `json:",omitempty"`
 	RequestedModel  string           `json:",omitempty"`
 	ServedModel     string           `json:",omitempty"`
@@ -93,6 +94,10 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	m.ModelCalls = slices.Clone(m.ModelCalls)
+	for i, r := range m.ModelCalls {
+		m.ModelCalls[i] = r.Clone()
+	}
 	if m.RequestEstimate != nil {
 		v := *m.RequestEstimate
 		m.RequestEstimate = &v
