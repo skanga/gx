@@ -915,6 +915,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var checkedSession *session.Session
 	for {
+		if input.limitRejected {
+			input.limitRejected = false
+			t.print(pasteLimitNotice + "\n")
+		}
+
 		if t.raw && files.ensureScope(t.Agent.Workspace) && input.files != nil {
 			refreshFiles()
 		}
@@ -1263,7 +1268,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			line := ev.line
 			if ev.submit && line == "" && len(input.text) > 0 {
-				line = string(input.text)
+				line = input.expandedDraft()
 			}
 			if !ev.submit {
 				if waiting == nil && !ev.pasted {
@@ -1308,7 +1313,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				case '\n', '\r':
 					ev.submit = true
-					line = string(input.text)
+					line = input.expandedDraft()
 				}
 				if !ev.submit {
 					if ev.pasted {
@@ -1316,12 +1321,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						if waiting != nil {
 							ev.line = strings.NewReplacer("\n", " ", "\t", " ").Replace(ev.line)
 						}
-						if len(ev.line)+len(string(input.text)) > pasteLimit {
-							t.print(pasteLimitNotice + "\n")
-							continue
-						}
-						chars := []rune(ev.line)
-						input.replaceText(input.cursor, input.cursor, chars, input.cursor+len(chars))
+						input.insertPaste(ev.line, waiting == nil)
 					} else {
 						input.edit(ev.key)
 					}

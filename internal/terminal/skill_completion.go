@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -171,10 +170,11 @@ func (c *composer) inlineKey(k key) bool {
 		if (k == right || k == '\t') && p.suffixVisible {
 			s = *p.completion
 		}
+		label := []rune("$" + s.Name + " ")
+		if !c.replaceWithPastes(p.start, len(c.text), label, p.start+len(label), nil) {
+			return true
+		}
 		c.edits = editHistory{}
-		c.bound = slices.DeleteFunc(c.bound, func(b boundSkill) bool { return b.start >= p.start })
-		c.text = append(c.text[:p.start], []rune("$"+s.Name+" ")...)
-		c.cursor = len(c.text)
 		c.autoSpaceCursor = c.cursor
 		c.bound = append(c.bound, boundSkill{start: p.start, skill: s, ownsSpace: true})
 		c.inline = nil

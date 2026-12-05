@@ -1117,6 +1117,46 @@ t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "FIRST\nHOME_SECOND_ENDTHIRD"
 t.close()
 
+# Registered large pastes move and edit as one block. A typed copy of
+# the exact same label remains ordinary text when the model receives it.
+t = Terminal(extra_env=paste_home)
+large = ("界" * 1000 + "\nlast\n").encode()
+label = b"[Pasted text #1, 2 lines]"
+os.write(t.fd, b"\x1b[200~" + large + b"\x1b[201~")
+t.expect(label)
+assert large[:90] not in t.output
+os.write(t.fd, b"\x1b[Dhead \x1b[C tail " + label + b"\r")
+t.expect(b"Session continued.")
+expected = "head " + large.decode() + " tail " + label.decode()
+assert requests.pop()["messages"][-1]["content"] == expected
+t.expect(b"gx> ")
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> head " + label)
+os.write(t.fd, b"\x15\x19\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == expected
+t.close()
+
+# Drive a multi-megabyte paste through the compiled terminal. Drain the
+# submitted echo incrementally so the harness doesn't repeatedly copy it.
+t = Terminal(extra_env={"GX_HOME": str(tmp / "large-paste-state")})
+large = b"v" * ((4 << 20) + 1)
+with os.fdopen(os.dup(t.fd), "wb") as writer:
+    writer.write(b"\x1b[200~" + large + b"\x1b[201~")
+t.expect(b"[Pasted text #1, 1 line]")
+os.write(t.fd, b"\x01HEAD-\x05-TAIL")
+t.expect(b"HEAD-[Pasted text #1, 1 line]-TAIL")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 42, 0, 0))
+os.write(t.fd, b"\r")
+marker = b"Session continued."
+chunk = t.buf
+while marker not in chunk:
+    assert select.select([t.fd], [], [], 30)[0], "large paste submission timed out"
+    chunk = chunk[-len(marker):] + os.read(t.fd, 65536)
+t.buf = chunk.split(marker, 1)[1]
+assert requests.pop()["messages"][-1]["content"] == "HEAD-" + large.decode() + "-TAIL"
+t.close()
+
 # A missing terminator drops only the incomplete paste, including a partial
 # end marker. New keys and a subsequent paste go into the existing draft.
 t = Terminal(extra_env=paste_home)

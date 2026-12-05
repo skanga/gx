@@ -88,6 +88,51 @@ func TestPastePayloadValidation(t *testing.T) {
 	}
 }
 
+func TestLargePasteLimitAndAtomicEdits(t *testing.T) {
+	var c composer
+	half := strings.Repeat("🧪", pasteLimit/8)
+	for i := 0; i < 2; i++ {
+		if !c.insertPaste(half, true) {
+			t.Fatal("paste at limit rejected")
+		}
+	}
+	if c.insertPaste("x", true) {
+		t.Fatal("over-limit paste accepted")
+	}
+	c.edit('x')
+	if got := c.expandedDraft(); len(c.pastes) != 2 || got != half+half {
+		t.Fatal("edit changed full draft", len(got))
+	}
+	c.edit(127)
+	c.edit(31)
+	if c.expandedDraft() != half+half {
+		t.Fatal("undo lost pasted text")
+	}
+	c.edit(redoEdit)
+	if c.expandedDraft() != half {
+		t.Fatal("redo changed the wrong block")
+	}
+	c.edit(21)
+	c.edit(25)
+	if c.expandedDraft() != half {
+		t.Fatal("yank lost pasted text")
+	}
+	c.clear()
+	c.insertPaste(strings.Repeat("界", 1000), true)
+	if len(c.pastes) != 0 {
+		t.Fatal("threshold counted UTF-8 bytes")
+	}
+	c.clear()
+	c.insertPaste("x\n", true)
+	c.insertPaste(strings.Repeat("v", 1001), true)
+	for _, k := range []key{up, left, right, down, '!'} {
+		c.edit(k)
+	}
+	if c.expandedDraft() != "x\n!"+strings.Repeat("v", 1001) {
+		t.Fatal("vertical movement split the label")
+	}
+}
+
 func TestVerticalMovementRespectsDisplayedCells(t *testing.T) {
 	var c composer
 	c.setDraft("\tx\n🇺🇸xy\n1234")

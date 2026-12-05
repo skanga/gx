@@ -38,11 +38,15 @@ type boundSkill struct {
 func (b boundSkill) end() int { return b.start + 1 + utf8.RuneCountInString(b.skill.Name) }
 
 type killedText struct {
-	text  []rune
-	bound []boundSkill
+	blocks []pasteBlock
+	text   []rune
+	bound  []boundSkill
 }
 
 type composer struct {
+	pastes           []pasteBlock
+	lastPasteID      int
+	limitRejected    bool
 	edits            editHistory
 	killed           killedText
 	slash            slashMenu
@@ -55,9 +59,9 @@ type composer struct {
 	text             []rune
 	cursor           int
 	autoSpaceCursor  int
-	history          []string
+	history          []draftSnapshot
 	index            int
-	draft            string
+	draft            draftSnapshot
 }
 
 func (c *composer) set(text string) {
@@ -73,6 +77,8 @@ func (c *composer) setDraft(text string) {
 	c.edits = editHistory{}
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
+	c.pastes = nil
+	c.lastPasteID = 0
 	c.bound = nil
 	c.inline = nil
 	c.files = nil
@@ -90,12 +96,16 @@ func (c *composer) setDraft(text string) {
 func (c *composer) clear() {
 	c.set("")
 	c.index = len(c.history)
-	c.draft = ""
+	c.draft = draftSnapshot{}
 }
 
 func (c *composer) remember(line string) {
-	if line != "" && (len(c.history) == 0 || line != c.history[len(c.history)-1]) {
-		c.history = append(c.history, line)
+	d := draftSnapshot{visible: line}
+	if len(c.pastes) > 0 && c.expandedDraft() == line {
+		d = c.snapshot()
+	}
+	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks)) {
+		c.history = append(c.history, d)
 		if len(c.history) > 100 {
 			c.history = c.history[len(c.history)-100:]
 		}
@@ -151,7 +161,9 @@ func (c *composer) edit(k key) {
 			c.replaceText(start, end, nil, start)
 		}
 	case 25:
-		c.replaceText(c.cursor, c.cursor, c.killed.text, c.cursor+len(c.killed.text))
+		if !c.replaceWithPastes(c.cursor, c.cursor, c.killed.text, c.cursor+len(c.killed.text), c.killed.blocks) {
+			return
+		}
 	case up, 16:
 		if start := c.lineStart(c.cursor); start > 0 {
 			c.moveToLine(c.lineStart(start-1), start-1)
@@ -159,10 +171,10 @@ func (c *composer) edit(k key) {
 		}
 		if c.index > 0 {
 			if c.index == len(c.history) {
-				c.draft = string(c.text)
+				c.draft = c.snapshot()
 			}
 			c.index--
-			c.setDraft(c.history[c.index])
+			c.restoreDraft(c.history[c.index])
 		}
 	case down, 14:
 		if end := c.lineEnd(c.cursor); end < len(c.text) {
@@ -172,9 +184,9 @@ func (c *composer) edit(k key) {
 		if c.index < len(c.history) {
 			c.index++
 			if c.index == len(c.history) {
-				c.setDraft(c.draft)
+				c.restoreDraft(c.draft)
 			} else {
-				c.setDraft(c.history[c.index])
+				c.restoreDraft(c.history[c.index])
 			}
 		}
 	default:
@@ -203,7 +215,7 @@ func (c *composer) edit(k key) {
 }
 
 func (c *composer) captureKill(start, end int) {
-	kill := killedText{text: slices.Clone(c.text[start:end])}
+	kill := killedText{blocks: c.blocksIn(start, end), text: slices.Clone(c.text[start:end])}
 	for _, b := range c.bound {
 		if b.start >= start && b.end() <= end {
 			b.ownsSpace = b.ownsSpace && b.end() < end && c.text[b.end()] == ' '
@@ -231,6 +243,11 @@ func (c *composer) whitespaceWordStart() int {
 			return b.start
 		}
 	}
+	for _, b := range c.pastes {
+		if b.start < start && start < b.end {
+			return b.start
+		}
+	}
 	return start
 }
 
@@ -242,6 +259,14 @@ func wordCharacter(r rune) bool {
 func (c *composer) editRange(k key) (int, int) {
 	backward := k == left || k == deleteWordLeft || k == 8 || k == 127
 	stop := len(c.text)
+	for _, b := range c.pastes {
+		if backward && b.start < c.cursor && c.cursor <= b.end || !backward && b.start <= c.cursor && c.cursor < b.end {
+			return b.start, b.end
+		}
+		if b.start > c.cursor {
+			stop = min(stop, b.start)
+		}
+	}
 	for _, b := range c.bound {
 		end := b.end()
 		if backward && b.start < c.cursor && c.cursor <= end {
@@ -309,6 +334,20 @@ func (c *composer) wordBoundary(direction key) int {
 			stop, fallback = binding.start, end
 		}
 	}
+	for _, b := range c.pastes {
+		if direction == wordLeft && b.end <= c.cursor && b.end >= start {
+			if b.end == c.cursor {
+				return b.start
+			}
+			start, fallback = b.end, b.end
+		}
+		if direction == wordRight && b.start >= c.cursor && b.start <= stop {
+			if b.start == c.cursor {
+				return b.end
+			}
+			stop, fallback = b.start, b.start
+		}
+	}
 	inWord := false
 	offset := start
 	clusters := uniseg.NewGraphemes(string(c.text[start:stop]))
@@ -359,6 +398,12 @@ func (c *composer) moveToLine(start, end int) {
 		}
 		column -= width
 		c.cursor += utf8.RuneCountInString(clusters.Str())
+	}
+	for _, b := range c.pastes {
+		if c.cursor > b.start && c.cursor < b.end {
+			c.cursor = b.start
+			break
+		}
 	}
 }
 
