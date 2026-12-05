@@ -39,12 +39,11 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if err = validateCheckpoints(state); err != nil {
 		return result, err
 	}
-	end, turns := 0, 0
-	for i, m := range state.Messages {
-		if m.Role == "assistant" && len(m.Calls) == 0 {
-			end = i + 1
-			turns++
-		}
+	// Legacy transcripts can predate saved turn boundaries.
+	state.sealFinishedTurns()
+	turns, end := len(state.TurnSeals), 0
+	if turns > 0 {
+		end = state.TurnSeals[turns-1].End
 	}
 	fork, err := copyPrefix(root, state, end)
 	if err != nil {
@@ -67,7 +66,9 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 			continue
 		}
 		if promptIndex == 0 {
-			dst, err := copyPrefix(root, s.state, i)
+			state := s.state
+			state.sealFinishedTurns()
+			dst, err := copyPrefix(root, state, i)
 			return dst, m.Clone(), err
 		}
 		promptIndex--
@@ -101,7 +102,7 @@ func copyPrefix(root string, state snapshot, end int) (*Session, error) {
 		}
 	}
 	state.Operations = ops
-	fork, err := Open(root, state.Repository, false)
+	fork, err := newSavedCopy(root, state.workspace())
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +115,13 @@ func copyPrefix(root string, state snapshot, end int) (*Session, error) {
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0
-	state.Interrupted = false
+	state.Interrupted = len(state.TurnSeals) > 0 && state.TurnSeals[len(state.TurnSeals)-1].Interrupted
+	if state.Repository != fork.state.Repository {
+		// Digests include the origin workspace. The copy has its own origin.
+		state.Repository = fork.state.Repository
+		state.TurnSeals = nil
+	}
+	state.Workspace = ""
 	if err = fork.save(state); err != nil {
 		fork.Close()
 		return nil, err

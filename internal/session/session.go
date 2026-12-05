@@ -89,17 +89,22 @@ func location(root, repo string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	dir, err := sessionDir(root, repo)
+	return dir, repo, err
+}
+
+func sessionDir(root, repo string) (string, error) {
 	if root == "" {
 		root = os.Getenv("GX_HOME")
 	}
 	if root == "" {
 		cfg, err := os.UserConfigDir()
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 		root = filepath.Join(cfg, "gx")
 	}
-	return filepath.Join(root, "sessions", repositoryKey(repo)), repo, nil
+	return filepath.Join(root, "sessions", repositoryKey(repo)), nil
 }
 
 func repositoryKey(repo string) string {
@@ -204,62 +209,86 @@ func Open(root, repo string, resumeLast bool) (*Session, error) {
 		}
 		return OpenWorkspaceID(root, repo, ids[0])
 	}
+	dir, canonical, err := location(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	return newSessionInDir(dir, canonical)
+}
+
+// A saved workspace is already canonical. Forking or recovering its transcript
+// only needs the profile directory, even if the checkout has since been removed.
+func newSavedCopy(root, repo string) (*Session, error) {
+	if !filepath.IsAbs(repo) {
+		return nil, errors.New("invalid saved workspace")
+	}
+	dir, err := sessionDir(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	return newSessionInDir(dir, repo)
+}
+
+func newSessionInDir(dir, repo string) (*Session, error) {
+	if err := ensureDir(dir); err != nil {
+		return nil, err
+	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
 	}
-	return open(root, repo, hex.EncodeToString(random[:]), true, false)
-}
-
-func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, false, true) }
-
-// OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
-func OpenWorkspaceID(root, repo, id string) (*Session, error) {
-	return open(root, repo, id, false, false)
-}
-
-func open(root, repo, id string, create, rebind bool) (*Session, error) {
-	if !validID(id) {
-		return nil, fmt.Errorf("invalid session ID")
-	}
-	dir, repo, err := location(root, repo)
+	s, err := lockSession(dir, repo, hex.EncodeToString(random[:]))
 	if err != nil {
 		return nil, err
 	}
-	if create {
-		if err := ensureDir(dir); err != nil {
-			return nil, err
-		}
-	}
-	if !create {
-		f, err := openSnapshot(root, repo, id)
+	if _, err := os.Lstat(s.path); !errors.Is(err, os.ErrNotExist) {
+		s.Close()
 		if err != nil {
 			return nil, err
 		}
-		dir = filepath.Dir(f.Name())
-		f.Close()
+		return nil, errors.New("session ID already exists")
 	}
-	path := filepath.Join(dir, id+".json")
+	return s, nil
+}
+
+func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, true) }
+
+// OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
+func OpenWorkspaceID(root, repo, id string) (*Session, error) {
+	return open(root, repo, id, false)
+}
+
+func open(root, repo, id string, rebind bool) (*Session, error) {
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid session ID")
+	}
+	_, repo, err := location(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openSnapshot(root, repo, id)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(f.Name())
+	f.Close()
+	s, err := lockSession(dir, repo, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.load(repo, rebind); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func lockSession(dir, repo, id string) (*Session, error) {
 	lock, err := filelock.Try(filepath.Join(dir, id+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock session %s: %w", id, err)
 	}
-	s := &Session{path: path, id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}
-	if create {
-		if _, err = os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			// The session becomes resumable on its first durable turn or operation.
-			err = nil
-		} else if err == nil {
-			err = errors.New("session ID already exists")
-		}
-	} else {
-		err = s.load(repo, rebind)
-	}
-	if err != nil {
-		lock.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Session{path: filepath.Join(dir, id+".json"), id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}, nil
 }
 
 func (s *Session) load(repo string, rebind bool) error {

@@ -99,7 +99,8 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	state.Summary = nil
 	state.Language = ""
 	state.ActiveAt = 0
-	dst, err := Open(root, state.Repository, false)
+	state.Workspace = ""
+	dst, err := newSavedCopy(root, state.Repository)
 	if err != nil {
 		return result, err
 	}

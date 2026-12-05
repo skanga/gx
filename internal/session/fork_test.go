@@ -1,8 +1,11 @@
 package session
 
 import (
-	"gx/internal/model"
+	"bytes"
+	"os"
 	"testing"
+
+	"gx/internal/model"
 )
 
 func TestForkLiveOnlyCompletedHistory(t *testing.T) {
@@ -88,5 +91,49 @@ func TestForkBeforeRestoresImageDraftAndCutsLedger(t *testing.T) {
 	defer first.Close()
 	if len(first.Messages()) != 0 || len(first.Operations()) != 0 {
 		t.Fatal("first-prompt fork retained history")
+	}
+}
+
+func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
+	root, origin, moved, caller := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	source := newSession(t, root, origin)
+	origin = source.state.Repository
+	requireOK(t, source.Append(model.Message{Role: "user", Content: "first"}))
+	requireOK(t, source.Append(model.Message{Role: "assistant", Content: "answer"}))
+	requireOK(t, source.Append(model.Message{Role: "user", Content: "second"}))
+	requireOK(t, source.MarkInterrupted())
+	requireOK(t, source.Close())
+	rebound, err := OpenID(root, moved, source.ID())
+	requireOK(t, err)
+	moved = rebound.state.workspace()
+	requireOK(t, rebound.Close())
+	before, err := os.ReadFile(source.path)
+	requireOK(t, err)
+	requireOK(t, os.Remove(origin))
+	requireOK(t, os.Remove(moved))
+
+	fork, err := ForkID(root, caller, source.ID())
+	requireOK(t, err)
+	if fork.Turns != 2 || fork.Repository != moved {
+		t.Fatal(fork)
+	}
+	recovered, err := Recover(root, caller, source.ID())
+	requireOK(t, err)
+	for id, want := range map[string]string{fork.ForkID: moved, recovered.RecoveredID: origin} {
+		saved, err := readSnapshot(root, caller, id)
+		requireOK(t, err)
+		if saved.Repository != want || saved.workspace() != want {
+			t.Fatalf("copy %s: origin %s, workspace %s", id, saved.Repository, saved.workspace())
+		}
+		detail, err := Inspect(root, caller, id, 0)
+		requireOK(t, err)
+		if detail.Total != 2 || detail.History[1].Kind != "interrupted" || detail.History[1].User.Text != "second" {
+			t.Fatal(detail)
+		}
+	}
+	after, err := os.ReadFile(source.path)
+	requireOK(t, err)
+	if !bytes.Equal(after, before) {
+		t.Fatal("copying changed source snapshot")
 	}
 }
