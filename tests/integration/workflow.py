@@ -1242,6 +1242,51 @@ t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "plain prompt"
 t.close()
 
+# A local terminal offers MIME types before gx requests a transfer. The
+# opaque password belongs only on the wire. The text is still a draft.
+t = Terminal(extra_env=clip_env)
+assert b"\x1b[?5522h" in t.output
+def offer_clipboard(types, primary=False):
+    fields = b"OK:pw=c2VjcmV0" + (b":loc=primary" if primary else b"")
+    os.write(t.fd, clip_packet(fields) + clip_packet(b"DATA:mime=Lg==", b";" + base64.b64encode(types)) + clip_packet(b"DONE"))
+def paste_read(mime, primary=False):
+    return (b"\x1b]5522;type=read" + (b":loc=primary" if primary else b"") +
+            b":pw=c2VjcmV0:name=UGFzdGUgZXZlbnQ=;" + base64.b64encode(mime) + b"\x1b\\")
+def paste_reply(mime, data):
+    os.write(t.fd, clip_packet(b"OK") +
+             clip_packet(b"DATA:mime=" + base64.b64encode(mime), b";" + base64.b64encode(data)) + clip_packet(b"DONE"))
+utf8_mime = b"text/plain;charset=utf-8"
+offer_clipboard(b"image/png text/plain " + utf8_mime, primary=True)
+t.expect(paste_read(utf8_mime, primary=True))
+paste_reply(utf8_mime, b"line one\r\n  line two")
+t.expect(b"gx>   line two")
+os.write(t.fd,b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "line one\n  line two"
+t.expect(b"gx> ")
+offer_clipboard(b"image/png")
+t.expect(paste_read(b"image/png"))
+paste_reply(b"image/png", raw_image)
+t.expect(b"attached image: clipboard.png")
+t.send(b"Describe the offered PNG.")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"][-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+t.expect(b"gx> ")
+offer_clipboard(b"text/plain")
+t.expect(paste_read(b"text/plain"))
+os.write(t.fd, clip_packet(b"EPERM"))
+t.expect(b"\x1b[?5522l")
+t.expect(b"gx turned off paste events")
+os.write(t.fd, b"\x1b[200~fallback\x1b[201~")
+t.expect(b"gx> fallback")
+os.write(t.fd,b"\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "fallback"
+assert b"status=" not in t.output and b"secret" not in t.output
+t.send(b"/quit")
+t.expect(b"\x1b[?5522l")
+t.close(finished=True)
+
 # A missing terminator drops only the incomplete paste, including a partial
 # end marker. New keys and a subsequent paste go into the existing draft.
 t = Terminal(extra_env=paste_home)

@@ -97,6 +97,14 @@ type Terminal struct {
 	lineOpen       bool
 }
 
+// Terminal protocol messages bypass transcript rendering and share its output lock.
+func (t *Terminal) writeControl(s string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, err := io.WriteString(t.Out, s)
+	return err
+}
+
 func (t *Terminal) print(s string) {
 	s = clean(s)
 	t.mu.Lock()
@@ -680,9 +688,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			return err
 		}
 		t.raw, t.fd = true, outputFile.Fd()
-		fmt.Fprint(t.Out, "\x1b[?2004h")
+		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
 		defer func() {
-			fmt.Fprint(t.Out, "\x1b[?2004l")
+			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
 		}()
 	}
@@ -915,24 +923,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var checkedSession *session.Session
-	var remoteImage remoteImageRead
-	defer remoteImage.reset()
+	pasteEvents, terminalClipboardProven := t.raw, false
+	var pastePicker *sessionPicker
+	var wireClipboard terminalClipboardRead
+	defer wireClipboard.reset()
 	var clipboard clipboardRead
 	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
 	clipboardKeys := make(chan inputEvent, 64)
 	defer clipboard.stop()
 	startClipboard := func(imageOnly bool) {
-		if t.raw && remoteClipboard() {
-			if remoteImage.timer != nil {
+		if t.raw && (remoteClipboard() || terminalClipboardProven && runtime.GOOS != "darwin") {
+			if wireClipboard.timer != nil {
 				t.print("still waiting for the clipboard image from the terminal\n")
 				return
 			}
-			remoteImage.start()
-			t.mu.Lock()
-			_, err := io.WriteString(t.Out, clipboardImageRequest)
-			t.mu.Unlock()
-			if err != nil {
-				remoteImage.reset()
+			wireClipboard.start()
+			if err := t.writeControl(clipboardImageRequest); err != nil {
+				wireClipboard.reset()
 				t.print("could not request the clipboard image\n")
 			}
 			return
@@ -990,8 +997,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
-		case <-remoteImage.timeout:
-			if notice := remoteImage.expire(); notice != "" {
+		case <-wireClipboard.timeout:
+			if notice := wireClipboard.expire(); notice != "" {
 				t.print(notice + "\n")
 			}
 		case result := <-clipboard.result:
@@ -1067,7 +1074,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
-			remoteImage.abandon()
+			wireClipboard.abandon()
 			clipboard.stop()
 			if len(clipboardKeys) > 0 {
 				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
@@ -1131,7 +1138,42 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case ev := <-source:
 			if ev.wire != nil {
-				result := remoteImage.receive(*ev.wire)
+				if wireClipboard.timer == nil && !pasteEvents {
+					continue
+				}
+				if wireClipboard.eventMIME != "" && !wireClipboard.discarding && (pastePicker != picker || waiting != nil || statusOffset >= 0 || workspacePicker != nil) {
+					wireClipboard.abandon()
+				}
+				result := wireClipboard.receive(*ev.wire)
+				if result.disableEvents {
+					pasteEvents = false
+					if err := t.writeControl("\x1b[?5522l"); err != nil {
+						t.print("couldn't turn off paste events; restart gx if pastes stop working\n")
+					}
+				}
+				if offer := result.offer; offer != nil && pasteEvents {
+					terminalClipboardProven = true
+					if waiting != nil || workspacePicker != nil || statusOffset >= 0 {
+						t.print("this prompt doesn't take pasted text\n")
+						continue
+					}
+					mime, request := offer.readRequest(picker == nil)
+					if mime == "" {
+						if len(strings.Fields(string(offer.mimes))) == 0 {
+							t.print("clipboard is empty\n")
+						} else {
+							t.print("the clipboard holds nothing gx can paste\n")
+						}
+						continue
+					}
+					pastePicker = picker
+					wireClipboard.eventMIME = mime
+					wireClipboard.wait(time.Minute)
+					if err := t.writeControl(request); err != nil {
+						wireClipboard.reset()
+						t.print("failed to read clipboard paste; paste again\n")
+					}
+				}
 				if result.notice != "" {
 					t.print(result.notice + "\n")
 				}
@@ -1139,10 +1181,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.images = append(t.images, *result.image)
 					t.print("attached image: " + result.image.Name + "\n")
 				}
-				continue
+				if result.text == "" {
+					continue
+				}
+				ev = inputEvent{pasted: true, line: result.text}
 			}
-			if remoteImage.timer != nil && !remoteImage.discarding && (ev.submit || ev.key == 3 || ev.key == 4 || ev.key == 16 || ev.key == '\r' || ev.key == '\n') {
-				remoteImage.abandon()
+			if wireClipboard.timer != nil && !wireClipboard.discarding && (ev.submit || ev.key == 3 || ev.key == 4 || ev.key == 16 || ev.key == '\r' || ev.key == '\n') {
+				wireClipboard.abandon()
 			}
 			if clipboard.result != nil {
 				if ev.eof || ev.key == 3 {

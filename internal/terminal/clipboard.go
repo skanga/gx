@@ -17,9 +17,11 @@ import (
 )
 
 type clipboardResult struct {
-	text   string
-	image  *model.Image
-	notice string
+	offer         *pasteOffer
+	disableEvents bool
+	text          string
+	image         *model.Image
+	notice        string
 }
 
 type clipboardRead struct {
@@ -115,7 +117,11 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	if out.data.Len() == 0 {
 		return clipboardResult{notice: "no image or text found on clipboard"}
 	}
-	if !utf8.Valid(out.data.Bytes()) {
+	return clipboardText(out.data.Bytes())
+}
+
+func clipboardText(data []byte) clipboardResult {
+	if !utf8.Valid(data) {
 		return clipboardResult{notice: unsupportedPasteNotice}
 	}
 	text := strings.Map(func(r rune) rune {
@@ -123,7 +129,7 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 			return -1
 		}
 		return r
-	}, out.data.String())
+	}, string(data))
 	if text == "" {
 		return clipboardResult{notice: unsupportedPasteNotice}
 	}

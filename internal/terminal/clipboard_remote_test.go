@@ -7,7 +7,7 @@ import (
 )
 
 func TestRemoteImageTransferRecovery(t *testing.T) {
-	var r remoteImageRead
+	var r terminalClipboardRead
 	defer r.reset()
 	packet := func(body string) clipboardResult {
 		return r.receive(clipboardWireEvent{packet: "type=read:status=" + body})

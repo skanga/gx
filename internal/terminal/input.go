@@ -45,7 +45,6 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	}
 	source := &terminalInputReader{Reader: in}
 	reader := bufio.NewReader(source)
-	remote := remoteClipboard()
 	esc := ""
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
@@ -57,7 +56,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		}
 	}()
 	for {
-		modePrefix := remote && strings.HasPrefix(esc, "\x1b[?55") && (strings.HasPrefix("\x1b[?5522;", esc) || strings.HasPrefix(esc, "\x1b[?5522;"))
+		modePrefix := strings.HasPrefix(esc, "\x1b[?55") && (strings.HasPrefix("\x1b[?5522;", esc) || strings.HasPrefix(esc, "\x1b[?5522;"))
 		source.timed = modePrefix
 		r, _, err := reader.ReadRune()
 		source.timed = false
@@ -103,7 +102,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		if esc != "" {
 			introducer := esc == "\x1b" || esc == "\x1b\x1b"
 			esc += string(r)
-			if remote && esc == "\x1b]" {
+			if esc == "\x1b]" {
 				if err := readClipboardOSC(reader, source, send); err != nil {
 					if err == io.EOF {
 						err = nil

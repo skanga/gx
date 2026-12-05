@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ const (
 	clipboardMalformed    = "terminal sent an unreadable clipboard image; paste again"
 	clipboardTimeout      = "terminal didn't send the clipboard image; paste again"
 	clipboardUnsupported  = "this terminal can't send clipboard images; attach a file with /image <path>"
+	pasteMalformed        = "terminal sent an unreadable clipboard paste; paste again"
 	maxClipboardPacket    = 8192
 )
 
@@ -28,7 +30,67 @@ type clipboardWireEvent struct {
 	failure   string
 }
 
-type remoteImageRead struct {
+type pasteOffer struct {
+	password    string // validated base64, used only in the terminal read request
+	primary     bool
+	sawList     bool
+	hasPassword bool
+	mimes       []byte
+}
+
+func (o *pasteOffer) readRequest(imageAllowed bool) (mime, request string) {
+	types := strings.Fields(string(o.mimes))
+	for _, t := range []string{"text/plain;charset=utf-8", "text/plain", "image/png"} {
+		if (imageAllowed || t != "image/png") && slices.Contains(types, t) {
+			mime = base64.StdEncoding.EncodeToString([]byte(t))
+			break
+		}
+	}
+	if mime == "" {
+		return "", ""
+	}
+	request = "\x1b]5522;type=read"
+	if o.primary {
+		request += ":loc=primary"
+	}
+	if o.password != "" {
+		request += ":pw=" + o.password
+	}
+	return mime, request + ":name=UGFzdGUgZXZlbnQ=;" + mime + "\x1b\\"
+}
+
+type clipboardPacket struct {
+	kind, status, mime, password, location, payload string
+	hasPassword, hasLocation                        bool
+}
+
+func parseClipboardPacket(raw string) (p clipboardPacket) {
+	header, payload, _ := strings.Cut(raw, ";")
+	p.payload = payload
+	for _, field := range strings.Split(header, ":") {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			return clipboardPacket{}
+		}
+		switch k {
+		case "type":
+			p.kind = v
+		case "status":
+			p.status = v
+		case "mime":
+			p.mime = v
+		case "pw":
+			p.password = v
+			p.hasPassword = true
+		case "loc":
+			p.location = v
+			p.hasLocation = true
+		}
+	}
+	return p
+}
+
+type terminalClipboardRead struct {
 	timer        *time.Timer
 	timeout      <-chan time.Time
 	awaitingMode bool
@@ -36,16 +98,18 @@ type remoteImageRead struct {
 	receiving    bool
 	listing      bool
 	data         []byte
+	offer        *pasteOffer
+	eventMIME    string
 }
 
-func (r *remoteImageRead) reset() {
+func (r *terminalClipboardRead) reset() {
 	if r.timer != nil {
 		r.timer.Stop()
 	}
-	*r = remoteImageRead{}
+	*r = terminalClipboardRead{}
 }
 
-func (r *remoteImageRead) wait(d time.Duration) {
+func (r *terminalClipboardRead) wait(d time.Duration) {
 	if r.timer == nil {
 		r.timer = time.NewTimer(d)
 	} else {
@@ -54,24 +118,25 @@ func (r *remoteImageRead) wait(d time.Duration) {
 	r.timeout = r.timer.C
 }
 
-func (r *remoteImageRead) start() {
+func (r *terminalClipboardRead) start() {
 	r.awaitingMode = true
 	r.wait(2 * time.Second)
 }
 
 // A cancelled or incomplete transfer may have more DATA packets already in
 // flight. Drain that transfer before accepting a new image for another draft.
-func (r *remoteImageRead) abandon() {
+func (r *terminalClipboardRead) abandon() {
 	if r.timer == nil {
 		return
 	}
 	r.data = nil
+	r.offer = nil
 	r.awaitingMode = false
 	r.discarding = true
 	r.wait(5 * time.Second)
 }
 
-func (r *remoteImageRead) expire() string {
+func (r *terminalClipboardRead) expire() string {
 	if r.discarding {
 		r.reset()
 		return ""
@@ -80,13 +145,21 @@ func (r *remoteImageRead) expire() string {
 		r.reset()
 		return clipboardUnsupported
 	}
+	notice := clipboardTimeout
+	if r.offer != nil || r.eventMIME != "" {
+		notice = "terminal didn't send the clipboard paste; paste again"
+	}
 	r.abandon()
-	return clipboardTimeout
+	return notice
 }
 
-func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
+func (r *terminalClipboardRead) receive(ev clipboardWireEvent) clipboardResult {
+	p := parseClipboardPacket(ev.packet)
 	if r.timer == nil {
-		return clipboardResult{}
+		if ev.failure != "" || p.kind != "read" || p.status != "OK" {
+			return clipboardResult{}
+		}
+		return r.beginOffer(p)
 	}
 	if ev.started {
 		// An in-progress packet has its own one-second inactivity timeout.
@@ -105,26 +178,8 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 		}
 		return clipboardResult{}
 	}
-	header, payload, _ := strings.Cut(ev.packet, ";")
-	var kind, status, mime string
-	listingMetadata := false
-	for _, field := range strings.Split(header, ":") {
-		k, v, valid := strings.Cut(field, "=")
-		if !valid {
-			kind = ""
-			break
-		}
-		switch k {
-		case "type":
-			kind = v
-		case "status":
-			status = v
-		case "mime":
-			mime = v
-		case "pw", "loc":
-			listingMetadata = true
-		}
-	}
+	kind, status, mime, payload := p.kind, p.status, p.mime, p.payload
+	listingMetadata := p.hasPassword || p.hasLocation
 	if r.discarding {
 		if kind == "read" && (status == "DONE" || status == "EPERM" || status == "ENOSYS" || status == "EBUSY") {
 			r.reset()
@@ -143,6 +198,9 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 	}
 	if kind != "read" {
 		return clipboardResult{}
+	}
+	if r.offer != nil {
+		return r.receiveOffer(p)
 	}
 	// An unsolicited paste listing shares the read packet type. Its MIME
 	// list and closing DONE belong to that listing, not the image request.
@@ -165,13 +223,21 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 			r.abandon()
 			return clipboardResult{notice: clipboardMalformed}
 		}
-		if mime != pngMIME {
+		wanted := r.eventMIME
+		if wanted == "" {
+			wanted = pngMIME
+		}
+		if mime != wanted {
 			return clipboardResult{}
 		}
 		chunk, err := base64.StdEncoding.DecodeString(payload)
 		if err != nil {
 			r.abandon()
 			return clipboardResult{notice: clipboardMalformed}
+		}
+		if wanted != pngMIME && len(r.data)+len(chunk) > pasteLimit {
+			r.abandon()
+			return clipboardResult{notice: pasteLimitNotice}
 		}
 		if len(r.data)+len(chunk) > attachment.MaxImageBytes {
 			r.abandon()
@@ -181,7 +247,14 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 		return clipboardResult{}
 	case "DONE":
 		data := r.data
+		text := r.eventMIME != "" && r.eventMIME != pngMIME
 		r.reset()
+		if text {
+			if len(data) == 0 {
+				return clipboardResult{notice: "clipboard is empty"}
+			}
+			return clipboardText(data)
+		}
 		if len(data) == 0 {
 			return clipboardResult{notice: "no image found on clipboard"}
 		}
@@ -191,7 +264,11 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 		}
 		return clipboardResult{image: &img}
 	case "EPERM":
+		event := r.eventMIME != ""
 		r.reset()
+		if event {
+			return clipboardResult{disableEvents: true, notice: "The terminal blocked gx from reading the clipboard, so gx turned off paste events. Paste again."}
+		}
 		return clipboardResult{notice: "clipboard access denied; allow it in the terminal and paste again"}
 	case "EBUSY":
 		r.reset()
@@ -202,6 +279,73 @@ func (r *remoteImageRead) receive(ev clipboardWireEvent) clipboardResult {
 	default:
 		r.abandon()
 		return clipboardResult{notice: clipboardMalformed}
+	}
+}
+
+func (r *terminalClipboardRead) beginOffer(p clipboardPacket) clipboardResult {
+	password, err := base64.StdEncoding.DecodeString(p.password)
+	if err != nil || len(password) > 128 || p.hasLocation && p.location != "primary" {
+		r.discarding = true
+		r.wait(5 * time.Second)
+		return clipboardResult{notice: pasteMalformed}
+	}
+	r.offer = &pasteOffer{password: base64.StdEncoding.EncodeToString(password), primary: p.hasLocation, hasPassword: p.hasPassword}
+	clear(password)
+	r.wait(5 * time.Second)
+	return clipboardResult{}
+}
+
+func (r *terminalClipboardRead) receiveOffer(p clipboardPacket) clipboardResult {
+	if p.status == "OK" {
+		if !r.offer.hasPassword && !r.offer.sawList {
+			r.reset()
+			return r.beginOffer(p)
+		}
+		if !p.hasPassword || p.password != r.offer.password {
+			r.listing = true
+			return clipboardResult{}
+		}
+	}
+	if r.listing {
+		if p.status == "DONE" {
+			r.listing = false
+		}
+		return clipboardResult{}
+	}
+	if p.hasPassword && (!r.offer.hasPassword || p.password != r.offer.password) {
+		r.abandon()
+		return clipboardResult{notice: pasteMalformed}
+	}
+	switch p.status {
+	case "DATA":
+		chunk, err := base64.StdEncoding.DecodeString(p.payload)
+		if p.mime != "Lg==" {
+			if !r.offer.hasPassword && !r.offer.sawList {
+				r.reset()
+			}
+			return clipboardResult{}
+		}
+		if err != nil || len(r.offer.mimes)+len(chunk) > 4096 {
+			r.abandon()
+			return clipboardResult{notice: pasteMalformed}
+		}
+		r.offer.sawList = true
+		r.offer.mimes = append(r.offer.mimes, chunk...)
+		r.wait(5 * time.Second)
+		return clipboardResult{}
+	case "DONE":
+		offer := r.offer
+		r.reset()
+		if !offer.sawList {
+			if offer.hasPassword {
+				return clipboardResult{notice: pasteMalformed}
+			}
+			return clipboardResult{}
+		}
+		return clipboardResult{offer: offer}
+	default:
+		r.abandon()
+		return clipboardResult{notice: pasteMalformed}
 	}
 }
 
