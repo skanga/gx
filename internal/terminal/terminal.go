@@ -616,7 +616,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var input composer
 	files := newFileCompletions(stopInput, t.raw)
-	defer files.endMention()
+	defer files.close()
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
 	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
 	if err != nil {
@@ -752,8 +752,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var checkedSession *session.Session
 	for {
+		if t.raw && files.ensureScope(t.Agent.Workspace) && input.files != nil {
+			refreshFiles()
+		}
 		if input.files == nil || input.files.dismissed {
-			files.endMention()
+			files.stopJob()
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session

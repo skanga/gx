@@ -626,6 +626,21 @@ for flags, expected in [
         assert json.loads(listed) == list(map(str, expected)), system
     else:
         assert "Additional workspace directories" not in system, system
+# Git's own trace verifies startup discovery happened before any composer input.
+git_trace = tmp / "file-index-git-trace.jsonl"
+t = Terminal(extra_env={"GIT_TRACE2_EVENT": str(git_trace)})
+deadline = time.monotonic() + 10
+while not (git_trace.exists() and '"ls-files"' in git_trace.read_text(errors="replace")):
+    assert time.monotonic() < deadline, "interactive launch did not start the file index"
+    time.sleep(0.02)
+(repo / "first-episode-late.txt").touch()
+os.write(t.fd, b"@first-episode-late")
+t.expect(b"\x1b[1mfirst-episode-late\x1b[0m.txt")
+os.write(t.fd, b"\t")
+t.expect(b"gx> @first-episode-late.txt")
+os.write(t.fd, b"\x15")
+t.close()
+
 # A quoted explicit path can browse a folder with spaces. Selecting the file
 # sends the mention literally and never attaches the fixture contents.
 mention_dir = repo / "notes folder"

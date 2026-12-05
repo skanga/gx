@@ -140,7 +140,7 @@ func TestFilePickerRefreshKeepsRowsAndRejectsLateReplies(t *testing.T) {
 	}
 	w := &workspace.Workspace{Root: root, AdditionalDirectories: []string{extra}}
 	files := newFileCompletions(nil, false)
-	defer files.endMention()
+	defer files.close()
 	var c composer
 	c.set("@a")
 	files.update(&c, w)
@@ -159,7 +159,7 @@ func TestFilePickerRefreshKeepsRowsAndRejectsLateReplies(t *testing.T) {
 		t.Fatal(c.files.matches)
 	}
 
-	files.endMention()
+	files.stopJob()
 	c.set("@al")
 	if err := os.Remove(filepath.Join(extra, "alpha.go")); err != nil {
 		t.Fatal(err)
@@ -195,11 +195,64 @@ func TestFilePickerRefreshKeepsRowsAndRejectsLateReplies(t *testing.T) {
 		t.Fatal("wrong refreshed rows", c.files.matches)
 	}
 
-	files.endMention()
+	files.stopJob()
 	c.set("@al")
 	w.AdditionalDirectories = nil
 	files.update(&c, w)
 	if len(c.files.matches) != 0 || files.loaded != nil {
 		t.Fatal("previous scope leaked into current picker")
+	}
+}
+
+func TestStartupCatalogRefreshesOnFirstMention(t *testing.T) {
+	for _, duringScan := range []bool{false, true} {
+		name := "after startup"
+		if duringScan {
+			name = "during startup"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := &workspace.Workspace{Root: t.TempDir()}
+			f := newFileCompletions(nil, false)
+			defer f.close()
+			var c composer
+			if !f.ensureScope(w) || f.sendScan == nil {
+				t.Fatal("startup did not queue a scan")
+			}
+			startup := f.scanning
+			f.sendScan = nil // The scanner accepted the job.
+			if !startup.build() {
+				t.Fatal("startup canceled")
+			}
+			if !duringScan {
+				f.adopt(&c, startup)
+				if f.loaded != startup || f.sendJob != nil {
+					t.Fatal("idle adoption opened a picker")
+				}
+			}
+			if err := os.WriteFile(filepath.Join(w.Root, "late-file.txt"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			c.set("@late")
+			f.update(&c, w)
+			c.edit('-')
+			f.update(&c, w)
+			if duringScan {
+				if !f.rescan || f.scanning != startup {
+					t.Fatal("first mention replaced unfinished scan")
+				}
+				f.adopt(&c, startup)
+			}
+			if c.files.catalog != startup || f.sendScan == nil {
+				t.Fatal("first mention needs both the startup catalog and a refresh")
+			}
+			replacement := f.scanning
+			if !replacement.build() {
+				t.Fatal("refresh canceled")
+			}
+			f.adopt(&c, replacement)
+			if f.sendScan != nil || !f.apply(c.files, listFileMatches(f.pending)) || len(c.files.matches) != 1 || c.files.matches[0].path != "late-file.txt" {
+				t.Fatal(c.files)
+			}
+		})
 	}
 }
