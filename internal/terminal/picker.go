@@ -20,6 +20,7 @@ type pickerItem struct {
 	skill            *workspace.Skill
 }
 type sessionPicker struct {
+	loading   bool
 	label     string
 	items     []pickerItem
 	all       []pickerItem // resume candidates, in last-active order
@@ -99,6 +100,9 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
 	if t.raw {
 		text := "No matches"
+		if p.loading {
+			text = "Loading models…"
+		}
 		if len(p.items) > 0 {
 			text = p.items[p.selected].text
 		}
@@ -153,6 +157,9 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		if ev.key != '\n' && ev.key != '\r' {
 			return false, nil
 		}
+	}
+	if p.loading {
+		return false, nil
 	}
 	if len(p.items) == 0 {
 		return false, errors.New("no matching entries")

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
@@ -59,7 +60,7 @@ const help = `/help                 Show commands and keys
 /exit                 Save and exit
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
-Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
+Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
 
@@ -676,6 +677,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.draw(prefix, &input)
 	}
 	var catalog []provider.CatalogModel
+	var catalogLoaded time.Time
 	catalogCommand := ""
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
@@ -695,9 +697,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print("Resume this session with:\ngx --resume " + id + "\n")
 		}
 	}()
+	shortcutModel := false
 	interrupt := func() {
 		workspacePicker = nil
 		t.hide()
+		if shortcutModel {
+			shortcutModel = false
+			picker = nil
+			prefix = "gx> "
+			if catalogCommand == "Ctrl-P" {
+				catalogCommand = ""
+				cancel()
+			}
+			t.draw(prefix, &input)
+			return
+		}
 		if picker != nil {
 			picker = nil
 			launchPrompt = ""
@@ -744,8 +758,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	applyCatalog := func(command string) {
 		switch command {
-		case "/model":
+		case "/model", "Ctrl-P":
+			query := ""
+			if command == "Ctrl-P" && picker != nil {
+				query = picker.query
+			}
 			picker = t.modelPicker(catalog)
+			if picker == nil {
+				shortcutModel = false
+			} else if query != "" {
+				picker.filter(query)
+			}
 		case "/fast on":
 			var caps *provider.Capabilities
 			for _, entry := range catalog {
@@ -899,7 +922,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			prefix = "gx> "
 			if catalogCommand != "" {
 				command := catalogCommand
+				if err == nil {
+					catalogLoaded = time.Now()
+				}
 				catalogCommand = ""
+				if command == "Ctrl-P" && err != nil {
+					shortcutModel = false
+					picker = nil
+				}
 				if err == nil || (!errors.Is(err, context.Canceled) && strings.HasPrefix(command, "/model ")) {
 					applyCatalog(command)
 					continue
@@ -958,6 +988,25 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			if ev.key == 16 && !ev.pasted {
+				if shortcutModel || picker != nil && picker.label == "Model" {
+					interrupt()
+				} else if waiting == nil && done == nil && client != nil && (picker == nil || picker.label == "Effort") {
+					t.hide()
+					shortcutModel = true
+					picker = nil
+					if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
+						// Keep early filter keystrokes in the picker while the catalog loads.
+						picker = &sessionPicker{label: "Model", loading: true, all: []pickerItem{}}
+						prefix = picker.prefix()
+						loadCatalog("Ctrl-P")
+						t.drawPicker(picker, prefix)
+					} else {
+						applyCatalog("Ctrl-P")
+					}
+				}
+				continue
+			}
 			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
 				t.hide()
 				if client.Protocol == "codex" && catalog == nil {
@@ -968,7 +1017,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if picker != nil {
-				if ev.key == 3 || ev.key == 4 || ev.key == 27 {
+				if ev.key == 3 || ev.key == 4 || ev.key == 27 || shortcutModel && ev.key == 21 && picker.previous != nil {
 					interrupt()
 					continue
 				}
@@ -1026,6 +1075,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if picker.label == "Model" || picker.previous != nil {
 					picker = t.advanceModelPicker(picker, catalog, client)
+					if picker == nil {
+						shortcutModel = false
+					}
 					if picker != nil {
 						prefix = picker.prefix()
 						t.drawPicker(picker, prefix)

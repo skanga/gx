@@ -1270,12 +1270,27 @@ t = Terminal(model="")
 assert "fixture · ⚡︎  gx> ".encode() in t.output
 check_fast_turn(t, True)
 assert requests[-1]["model"] == "fixture"
-t.send(b"/model")
+# The Ctrl+P menu borrows the keyboard while the cursor stays inside the draft.
+os.write(t.fd, b"check draft\x1b[D\x1b[D\x1b[D\x10")
+t.expect(b"Model [1/2]> ")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> check draft")
+os.write(t.fd, b"X\x10")
+t.expect(b"Model [1/2]> ")
+t.send(b"fixture")
+t.expect(b"Reasoning [")
+os.write(t.fd, b"\x10")
+t.expect(b"gx> check drXaft")
+os.write(t.fd, b"\x10")
 t.expect(b"Model [1/2]> ")
 t.send(b"luna")
 t.expect(b"Model: gpt-5.6-luna")
+t.expect(b"gx> check drXaft")
+t.send(b"Y")
+t.expect(b"Session continued.")
 t.expect(b"gx> ")
-check_fast_turn(t, False)
+assert requests[-1]["model"] == "gpt-5.6-luna"
+assert requests[-1]["input"][-1]["content"][0]["text"] == "check drXYaft"
 t.close(terminate=True)
 t = Terminal(model="")
 assert b"gpt-5.6-luna  gx> " in t.output
