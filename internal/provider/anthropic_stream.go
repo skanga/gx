@@ -59,10 +59,10 @@ func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, form
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
-			return model.Message{}, errIncomplete
+			return model.Message{}, incompleteStream()
 		}
 		if err != nil {
-			return model.Message{}, err
+			return model.Message{}, streamReadFailure(err)
 		}
 		var event anthropicEvent
 		if !validAnthropicJSON(data) || json.Unmarshal([]byte(data), &event) != nil || event.Type == "" {

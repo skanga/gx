@@ -414,6 +414,10 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 
 	if cause := finishResponse(resp.Body); cause != nil {
+		var timeout *phaseTimeout
+		if errors.As(cause, &timeout) && ctx.Err() == nil {
+			return zero, connectionFailure(timeout)
+		}
 		return zero, cause
 	}
 	if ctx.Err() != nil {

@@ -36,6 +36,19 @@ func connectionFailure(err error) error {
 	return failure
 }
 
+func streamReadFailure(err error) error {
+	var retry *model.RetryFailure
+	if errors.As(connectionFailure(err), &retry) {
+		return retry
+	}
+	return errors.New("provider stream read failed")
+}
+
+// EOF is valid only when the protocol has already accepted its finish marker.
+func incompleteStream() error {
+	return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: errIncomplete}
+}
+
 func quotaExceeded(raw []byte) bool {
 	type detail struct {
 		Code, Type string

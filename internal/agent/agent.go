@@ -55,6 +55,7 @@ type Agent struct {
 	SkillDiagnostic     func(string)
 	AssistantText       func(string)
 	AssistantTextDone   func()
+	RestartAnswer       func(discardBytes int)
 	RequestStarted      func()
 	SystemPrompt        string
 	ShellTimeout        time.Duration
@@ -432,10 +433,39 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			defer a.AssistantTextDone()
 		}
 		return a.requestWithRetry(requestCtx, func(requestCtx context.Context) (model.Message, error) {
-			if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
-				return p.TurnAfterCompaction(requestCtx, history, requestTools, stream)
+			obsolete := partial.Len()
+			restart := func() {
+				if obsolete == 0 {
+					return
+				}
+				if a.AssistantTextDone != nil {
+					a.AssistantTextDone()
+				}
+				if a.RestartAnswer != nil {
+					a.RestartAnswer(obsolete)
+				} else {
+					a.Print("\n↻ Restarted the answer\n")
+				}
+				partial.Reset()
+				obsolete = 0
 			}
-			return a.Provider.Turn(requestCtx, history, requestTools, stream)
+			delta := func(text string) {
+				if text != "" {
+					restart()
+					stream(text)
+				}
+			}
+			var reply model.Message
+			var err error
+			if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
+				reply, err = p.TurnAfterCompaction(requestCtx, history, requestTools, delta)
+			} else {
+				reply, err = a.Provider.Turn(requestCtx, history, requestTools, delta)
+			}
+			if err == nil || errors.Is(err, model.ErrOutputLimit) {
+				restart()
+			}
+			return reply, err
 		})
 	}
 	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {

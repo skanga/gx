@@ -95,7 +95,7 @@ func (s *chatUsageState) observe(u chatUsage, final bool) error {
 
 func (s *stream) chatFinish() error {
 	if s.finish == "" {
-		return errIncomplete
+		return incompleteStream()
 	}
 	if s.finish == "length" {
 		return nil

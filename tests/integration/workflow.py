@@ -171,6 +171,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        if prompt == "Recover the interrupted stream.":
+            requests.append(request)
+            if len(requests) == 1:
+                delta = {"content": "obsolete preview", "tool_calls": [{
+                    "index": 0, "id": "discard", "type": "function", "function": {
+                        "name": "write_file", "arguments": json.dumps({"path": "discard.txt", "content": "wrong"})}}]}
+                body = ("data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n\n").encode()
+            else:
+                body = stream("chat", len(steps), "Replacement answer.")
+            self.mcp_reply(200, body, "text/event-stream")
+            return
         if prompt in ("Render a streamed Markdown fixture.", "Resize the active reply."):
             def event(text, finish=None):
                 return ("data: " + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": finish}]}) + "\n\n").encode()
@@ -2844,6 +2855,17 @@ assert any(m["role"] == "assistant" and "step limit reached" in m["content"] for
 t.close(terminate=True)
 assert configure("unset", step_key)["changed"]
 assert configure("get", step_key)["entries"][0]["value"] == 5
+
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--yolo", "--no-save", "Recover the interrupted stream."),
+             first_output=b"Restarted the answer")
+t.expect(b'"final_output":"Replacement answer."')
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert result["output"] == result["final_output"] == "Replacement answer.", result
+assert result["recovery"] == {"state": "recovered", "attempt": 2, "cause": "dropped"}, result
+assert len(requests) == 2 and requests[0] == requests[1]
+assert not result["tool_calls"] and not (repo / "discard.txt").exists()
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

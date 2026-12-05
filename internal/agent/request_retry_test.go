@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -88,5 +89,37 @@ func TestRetryServerStreakAndBudget(t *testing.T) {
 	err := a.Run(context.Background(), "again")
 	if err == nil || !strings.Contains(err.Error(), "429") || n != 1 {
 		t.Fatal(err, n)
+	}
+}
+
+// The replacement can be a tool call with no text delta of its own.
+func TestToolOnlyReplacementPreservesEarlierCommentary(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	var output bytes.Buffer
+	a.AssistantText = func(text string) { output.WriteString(text) }
+	a.RestartAnswer = func(n int) { output.Truncate(output.Len() - n) }
+	var attempt int
+	a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {
+		attempt++
+		switch attempt {
+		case 1:
+			emit("Inspecting. ")
+			return model.Message{Role: "assistant", Content: "Inspecting. ", Calls: []model.Call{toolCall("one", "list_files", map[string]string{})}}, nil
+		case 2:
+			emit("obsolete café")
+			return model.Message{}, &model.RetryFailure{Cause: "dropped", Label: "Connection lost", After: time.Millisecond, Err: errors.New("incomplete")}
+		case 3:
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall("two", "list_files", map[string]string{})}}, nil
+		}
+		for _, m := range history {
+			if strings.Contains(m.Content, "obsolete") || m.InterruptedReply != "" {
+				t.Fatal(m)
+			}
+		}
+		emit("Done.")
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	if err := a.Run(context.Background(), "Inspect twice"); err != nil || attempt != 4 || output.String() != "Inspecting. Done." || len(a.Session.Operations()) != 2 {
+		t.Fatal(err, attempt, output.String(), a.Session.Operations())
 	}
 }

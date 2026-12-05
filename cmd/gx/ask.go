@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -398,7 +399,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			stop()
 		}
 	}
-	var output strings.Builder
+	var output bytes.Buffer
+	a.RestartAnswer = func(discard int) {
+		output.Truncate(output.Len() - discard)
+		if !o.quiet {
+			fmt.Fprintln(os.Stderr, "↻ Restarted the answer")
+		}
+	}
 	a.AssistantText = func(v string) {
 		output.WriteString(v)
 		if display != nil {

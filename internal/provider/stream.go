@@ -97,7 +97,7 @@ func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, e
 		data, err := reader.next()
 		if err == io.EOF {
 			if codex {
-				return model.Message{}, errIncomplete
+				return model.Message{}, incompleteStream()
 			}
 			if err := s.chatFinish(); err != nil {
 				return model.Message{}, err
@@ -105,7 +105,7 @@ func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, e
 			return s.result()
 		}
 		if err != nil {
-			return model.Message{}, errors.New("provider stream read failed")
+			return model.Message{}, streamReadFailure(err)
 		}
 		var done bool
 		if codex {
