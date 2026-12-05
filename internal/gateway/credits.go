@@ -89,7 +89,9 @@ func gatewayOrigin(raw string) (string, error) {
 var amount = regexp.MustCompile(`^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
 var resetTime = regexp.MustCompile(`^[0-9TZ:.+-]{1,40}$`)
 
-func credential() string {
+func Origin() (string, error) { return gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL")) }
+
+func Credential() string {
 	if key := os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
 		return key
 	}
@@ -102,11 +104,11 @@ func gatewayHTTPClient() *http.Client {
 
 func FetchCredits(ctx context.Context) (Credits, error) {
 	var zero Credits
-	origin, err := gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL"))
+	origin, err := Origin()
 	if err != nil {
 		return zero, err
 	}
-	key := credential()
+	key := Credential()
 	client := gatewayHTTPClient()
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", origin+"/coding-agent/v1/credits", nil)

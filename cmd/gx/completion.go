@@ -87,7 +87,7 @@ var completionCommands = map[string]string{
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"mcp":    "list show approve reject add remove",
 	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
-	"workspace": "list add remove clear", "provider": "chat codex", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
+	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
@@ -104,7 +104,7 @@ var completionFlags = map[string]string{
 
 var completionValues = map[string]string{
 	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
-	"mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex",
+	"mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 

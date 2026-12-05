@@ -126,6 +126,12 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	toolsDone := make(chan diagnosis, 1)
 	go func() { var local diagnosis; local.tools(ctx, cwd); toolsDone <- local }()
 	switch {
+	case c.Protocol == "gateway":
+		if auth.Source == "missing" {
+			d.add("Auth and model", "auth", "fail", "Gateway credentials are missing", auth.Help)
+		} else {
+			d.add("Auth and model", "auth", "ok", "Gateway uses "+auth.Source, "")
+		}
 	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
 		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")
 	case c.Protocol == "chat":

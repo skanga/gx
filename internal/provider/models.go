@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 )
 
@@ -89,6 +90,17 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 }
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.Protocol == "gateway" {
+		cat, err := gateway.FetchPrivateCatalog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]CatalogModel, 0, len(cat.Entries))
+		for _, m := range cat.Entries {
+			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
+		}
+		return rows, nil
+	}
 	path := "/models"
 	if c.Protocol == "codex" {
 		path += "?client_version=0.172.0"

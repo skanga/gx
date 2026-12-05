@@ -118,6 +118,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_GATEWAY_TURN_FIXTURE") == "1" {
+		http.DefaultTransport = &gatewayTurnFixture{}
+	}
 	if os.Getenv("GX_CREDITS_FIXTURE") != "" {
 		http.DefaultTransport = creditsFixture{}
 	}

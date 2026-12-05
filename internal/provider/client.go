@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
 )
@@ -193,6 +194,9 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
 	var body object
+	if c.Protocol == "gateway" {
+		return gatewayBody(history, tools), nil
+	}
 	if c.anthropic() {
 		var err error
 		body, err = c.anthropicBody(name, history, tools)
@@ -295,14 +299,16 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
 		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
 	}
-	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" {
+	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" && c.Protocol != "gateway" {
 		return zero, errors.New("unknown provider protocol")
 	}
 	if name == "" {
 		return zero, errors.New("select a provider model with -model or GX_MODEL")
 	}
 	suffix := "/chat/completions"
-	if codex {
+	if c.Protocol == "gateway" {
+		suffix = "/v4/ai/language-model"
+	} else if codex {
 		suffix = "/responses"
 	} else if c.anthropic() {
 		suffix = "/messages"
@@ -355,7 +361,24 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		}
 	}
 	hasEffort := effort != "" && effort != "auto"
-	if c.Connection == nil && codex && (hasEffort || fast) {
+	if c.Protocol == "gateway" {
+		if limit, ok := options["max_tokens"]; ok {
+			options["maxOutputTokens"] = limit
+			delete(options, "max_tokens")
+		}
+		if hasEffort || fast {
+			caps, err := c.modelCapabilities(ctx, name)
+			if err != nil {
+				return zero, err
+			}
+			if effective := model.EffectiveEffort(caps.Efforts, effort); hasEffort && effective != "auto" {
+				options["reasoning"] = effective
+			}
+			if fast && caps.Fast {
+				options["providerOptions"] = object{"gateway": object{"speed": "fast"}}
+			}
+		}
+	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -420,7 +443,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 				return zero, fmt.Errorf("compacted request exceeds the model context window (estimated %d input tokens, %d available)", cost.TextTokens, usable)
 			}
 		}
-		resp, err = c.request(ctx, http.MethodPost, suffix, "text/event-stream", body)
+		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name)
 		if err == nil {
 			break
 		}
@@ -439,7 +462,9 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 	defer resp.Body.Close()
 	var msg model.Message
-	if c.anthropic() {
+	if c.Protocol == "gateway" {
+		msg, err = readGatewayReply(resp.Body, emit, name)
+	} else if c.anthropic() {
 		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
@@ -515,6 +540,10 @@ func (c *Client) baseURL() string {
 	if c.Connection != nil {
 		return c.Connection.BaseURL
 	}
+	if c.Protocol == "gateway" {
+		base, _ := gateway.Origin()
+		return base
+	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base
 	}
@@ -525,6 +554,9 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
+	return c.requestModel(ctx, method, suffix, accept, body, c.Model)
+}
+func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
 	subscription := codex && c.APIKey == ""
@@ -538,8 +570,20 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 			return nil, err
 		}
 	}
+	base := c.baseURL()
+	if c.Protocol == "gateway" {
+		var err error
+		base, err = gateway.Origin()
+		if err != nil {
+			return nil, err
+		}
+		cred.AccessToken = gateway.Credential()
+		if cred.AccessToken == "" {
+			return nil, errors.New("set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN to use gateway chat")
+		}
+	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL()+suffix, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, base+suffix, bytes.NewReader(body))
 		if err != nil {
 			return nil, errors.New("invalid provider URL")
 		}
@@ -549,6 +593,14 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 		req.Header.Set("Accept", accept)
 		if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
+		}
+		if c.Protocol == "gateway" {
+			req.Header.Set("ai-gateway-protocol-version", "0.0.1")
+			req.Header.Set("ai-language-model-specification-version", "4")
+			req.Header.Set("ai-language-model-id", name)
+			req.Header.Set("ai-language-model-streaming", "true")
+			req.Header.Set("x-vercel-gateway-extended-time", "true")
+			req.Header.Set("X-Title", "gx")
 		}
 		var lease *helperCredential
 		if c.Connection != nil {
@@ -609,6 +661,9 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				c.rejectHelper(lease)
 			}
 			if resp.StatusCode == 401 {
+				if c.Protocol == "gateway" {
+					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
+				}
 				if subscription {
 					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}
 				}

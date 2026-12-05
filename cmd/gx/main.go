@@ -68,7 +68,7 @@ func run() error {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, or a configured connection name")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast *bool
@@ -324,7 +324,7 @@ func run() error {
 	for _, note := range notes {
 		fmt.Fprintln(os.Stderr, "gx:", tableText(note))
 	}
-	names := []string{"chat", "codex"}
+	names := []string{"chat", "codex", "gateway"}
 	configured := make(map[string]*profile.ModProvider)
 	for i := range connections {
 		c := &connections[i]
@@ -350,7 +350,7 @@ func run() error {
 			*protocol = "chat"
 		}
 	}
-	if !slices.Contains(names, *protocol) && !(verb == "models" && *protocol == "gateway") {
+	if !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 

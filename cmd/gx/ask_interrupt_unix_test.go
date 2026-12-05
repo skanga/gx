@@ -18,8 +18,9 @@ import (
 )
 
 func TestAskSIGINT(t *testing.T) {
-	for _, mode := range []string{"--json", "--stream-events"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct{ protocol, mode string }{{"chat", "--json"}, {"chat", "--stream-events"}, {"gateway", "--json"}} {
+		mode := tc.mode
+		t.Run(tc.protocol+mode, func(t *testing.T) {
 			repo, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -33,7 +34,10 @@ func TestAskSIGINT(t *testing.T) {
 			command := func(args ...string) *exec.Cmd {
 				cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask"}, args...)...)
 				cmd.Dir = repo
-				cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=http://fixture/v1", "GX_API_KEY=fixture")
+				cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER="+tc.protocol, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture/v1", "GX_API_KEY=fixture")
+				if tc.protocol == "gateway" {
+					cmd.Env = append(cmd.Env, "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=")
+				}
 				return cmd
 			}
 			marker := filepath.Join(home, "held")

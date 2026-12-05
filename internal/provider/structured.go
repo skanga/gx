@@ -38,6 +38,11 @@ func (c *Client) applyResponseFormat(body object, format ResponseFormat) {
 		return
 	}
 	spec["schema"] = format.Schema
+	if c.Protocol == "gateway" {
+		spec["type"] = "json"
+		body["responseFormat"] = spec
+		return
+	}
 	if c.responses() {
 		spec["type"] = "json_schema"
 		spec["strict"] = true

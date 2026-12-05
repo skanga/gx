@@ -122,12 +122,12 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	auth := client.LocalAuth()
 	field("auth", auth.Source)
 	var connected []string
-	for _, protocol := range []string{"chat", "codex"} {
+	for _, protocol := range []string{"chat", "codex", "gateway"} {
 		state := auth
 		if protocol != client.Protocol {
 			state = newClient(protocol).LocalAuth()
 		}
-		if state.Source == "API key" || state.Refreshable {
+		if state.Source == "API key" || state.Source == "Vercel OIDC" || state.Refreshable {
 			connected = append(connected, protocol)
 		}
 	}

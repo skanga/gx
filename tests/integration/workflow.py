@@ -93,6 +93,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/coding-agent/v1/models":
+            assert self.headers.get("Authorization") == "Bearer native-fixture"
+            self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]}]}')
+            return
         if self.path == "/coding-agent/v1/credits":
             credits_queries.append(self.headers.get("Authorization"))
             credits_release.wait(10)
@@ -184,6 +188,23 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v4/ai/language-model":
+            assert self.headers.get("ai-language-model-id") == "native-model"
+            assert self.headers.get("Authorization") == "Bearer native-fixture"
+            last = request["prompt"][-1]
+            if last["role"] == "user":
+                assert any(t["name"] == "read_file" for t in request["tools"])
+                event = {"type":"tool-call", "toolCallId":"read-native", "toolName":"read_file",
+                         "input":{"path":"gateway-fixture.txt"}}
+                reason = "tool-calls"
+            else:
+                part = last["content"][0]
+                assert part["toolCallId"] == "read-native" and "native file contents" in part["output"]["value"]
+                event = {"type":"text-delta", "id":"final", "delta":"Read the native fixture."}
+                reason = "stop"
+            finish = {"type":"finish", "finishReason":{"unified":reason}}
+            self.mcp_reply(200, ("data: " + json.dumps(event) + "\n\ndata: " + json.dumps(finish) + "\n\n").encode(), "text/event-stream")
+            return
         if self.path.startswith("/mcp/"):
             self.handle_mcp(request)
             return
@@ -2961,11 +2982,11 @@ def exchange(t, prompt):
 
 exchange(t, "First turn on chat.")
 t.send(b"/login")
-t.expect(b"Provider [1/2]> ")
+t.expect(b"Provider [1/3]> ")
 os.write(t.fd, b"\x03")
 t.expect(b"gx> ")
 t.send(b"/provider")
-t.expect(b"Provider [1/2]> ")
+t.expect(b"Provider [1/3]> ")
 t.send(b"codex")
 t.expect(b"Provider: codex")
 t.expect(b"gx> ")
@@ -2988,6 +3009,19 @@ assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] =
     "First turn on chat.", "Second turn on Codex.", "Still on Codex.", "Back on chat."
 ]
 assert configure("get", "provider")["entries"][0]["value"] == "chat"
+t.close(terminate=True)
+
+# A live chat session switches to the native Gateway protocol and completes a tool turn.
+(repo / "gateway-fixture.txt").write_text("native file contents")
+gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
+               "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+t = Terminal(extra_env=gateway_env, flags=("--full-access",))
+t.send(b"/provider gateway")
+t.expect(b"Provider: gateway")
+t.expect(b"gx> ")
+t.send(b"Read gateway-fixture.txt.")
+t.expect(b"Read the native fixture.")
+t.expect(b"gx> ")
 t.close(terminate=True)
 
 step_key = "max_agent_steps"

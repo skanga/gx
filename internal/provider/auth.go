@@ -69,6 +69,9 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 
 // CheckSelectionAuth prepares subscription credentials before reusing a saved selection.
 func (c *Client) CheckSelectionAuth(ctx context.Context) error {
+	if c.Protocol == "gateway" && c.LocalAuth().Source == "missing" {
+		return errors.New(c.LocalAuth().Help)
+	}
 	if c.Protocol != "codex" || c.APIKey != "" {
 		return nil
 	}
@@ -103,6 +106,15 @@ func (c *Client) LocalAuth() AuthStatus {
 			return AuthStatus{Source: "API key"}
 		}
 		return AuthStatus{Source: "none"}
+	}
+	if c.Protocol == "gateway" {
+		if os.Getenv("VERCEL_OIDC_TOKEN") != "" {
+			return AuthStatus{Source: "Vercel OIDC"}
+		}
+		if os.Getenv("AI_GATEWAY_API_KEY") != "" {
+			return AuthStatus{Source: "API key"}
+		}
+		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}

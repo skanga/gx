@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +18,10 @@ import (
 )
 
 type CatalogEntry struct {
+	ContextWindow uint32 `json:"-"`
+	MaxTokens     uint32 `json:"-"`
+	Vision        bool   `json:"-"`
+
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name,omitempty"`
 	Efforts                []string `json:"efforts"`
@@ -48,14 +51,22 @@ func (e CatalogError) Error() string {
 	return "could not list models: " + detail
 }
 
-func FetchCatalog(ctx context.Context) (Catalog, error) {
-	origin, err := gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL"))
+func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, true) }
+
+// FetchPrivateCatalog verifies that the selected credential can access the gateway.
+func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, false) }
+
+func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
+	origin, err := Origin()
 	if err != nil {
 		return Catalog{}, err
 	}
-	key := credential()
+	key := Credential()
 	notice := ""
 	if key == "" {
+		if !publicFallback {
+			return Catalog{}, CatalogError("AuthenticationRejected")
+		}
 		notice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
 	}
 	client := gatewayHTTPClient()
@@ -82,7 +93,7 @@ func FetchCatalog(ctx context.Context) (Catalog, error) {
 			resp.Body.Close()
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
-				if key == "" {
+				if key == "" || !publicFallback {
 					return Catalog{}, CatalogError("AuthenticationRejected")
 				}
 				key = ""
@@ -113,6 +124,17 @@ func FetchCatalog(ctx context.Context) (Catalog, error) {
 func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func array(v any) []any           { a, _ := v.([]any); return a }
 func text(v any) string           { s, _ := v.(string); return s }
+func catalogUint32(v any) uint32 {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0
+	}
+	limit, err := strconv.ParseUint(n.String(), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(limit)
+}
 func positive(v any) bool {
 	s := text(v)
 	if n, ok := v.(json.Number); ok {
@@ -138,14 +160,18 @@ func parseCatalog(body []byte) ([]CatalogEntry, error) {
 			continue
 		}
 		e := CatalogEntry{ID: id, Name: strings.TrimSpace(text(m["name"])), Efforts: []string{}}
+		e.ContextWindow = catalogUint32(m["context_window"])
+		e.MaxTokens = catalogUint32(m["max_tokens"])
 		e.tier, e.provider, e.lineup = modelRank(id)
 		if n, ok := m["released"].(json.Number); ok {
 			e.released, _ = n.Int64()
 		}
 		for _, tag := range array(m["tags"]) {
+			if strings.EqualFold(text(tag), "vision") || strings.EqualFold(text(tag), "file-input") {
+				e.Vision = true
+			}
 			if strings.EqualFold(text(tag), "tool-use") {
 				e.toolUse = true
-				break
 			}
 		}
 		for _, opt := range array(m["reasoning_options"]) {
