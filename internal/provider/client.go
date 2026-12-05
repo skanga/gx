@@ -35,6 +35,9 @@ type Client struct {
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
 	noTokenPass                                atomic.Pointer[gatewayTeam]
 	gatewayChecks                              sync.WaitGroup
+	gatewayMu                                  sync.Mutex
+	gatewayObservations                        uint64
+	gatewayProfile                             string
 	FastMode                                   func() bool
 	ReasoningEffort                            func() string
 	Protocol, BaseURL, Model, APIKey, AuthPath string
@@ -297,6 +300,10 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
 	var zero model.Message
+	var passTeam gatewayTeam
+	if c.Protocol == "gateway" {
+		passTeam = gatewayTeam{c.ConnectionID(), c.catalogCredential()}
+	}
 	codex := c.responses()
 	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
 		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
@@ -501,6 +508,9 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		cost.Connection, cost.Model = key.connection, name
 		msg.RequestEstimate = &cost
 	}
+	if strings.EqualFold(msg.ServedBy, "token-pass") && (err == nil || errors.Is(err, model.ErrOutputLimit)) {
+		c.observeGatewayPass(passTeam, true)
+	}
 	if msg.Chat != nil {
 		msg.Chat.Binding = endpointHash
 		if c.Connection != nil {
@@ -573,6 +583,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 	}
 	base := c.baseURL()
+	var requestTeam gatewayTeam
 	if c.Protocol == "gateway" {
 		var err error
 		base, err = gateway.Origin()
@@ -580,6 +591,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, err
 		}
 		cred.AccessToken = gateway.Credential()
+		requestTeam = gatewayTeam{c.ConnectionID(), sha256.Sum256([]byte(cred.AccessToken))}
 		if cred.AccessToken == "" {
 			return nil, errors.New("set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN to use gateway chat")
 		}
@@ -631,6 +643,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
+			var forbidden string
+			var noPass bool
+			if c.Protocol == "gateway" && resp.StatusCode == http.StatusForbidden {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
+			}
 			if resp.StatusCode == http.StatusTooManyRequests {
 				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				quota = quotaExceeded(detail)
@@ -645,6 +663,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			resp.Body.Close()
 			if cause != nil {
 				return nil, cause
+			}
+			if forbidden != "" {
+				if noPass {
+					c.observeGatewayPass(requestTeam, false)
+				}
+				return nil, httpFailure{status: 403, detail: forbidden}
 			}
 			if tooLarge {
 				return nil, errRequestTooLarge

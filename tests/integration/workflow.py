@@ -214,7 +214,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 assert part["toolCallId"] == "read-native" and "native file contents" in part["output"]["value"]
                 event = {"type":"text-delta", "id":"final", "delta":"Read the native fixture."}
                 reason = "stop"
-            finish = {"type":"finish", "finishReason":{"unified":reason}}
+            finish = {"type":"finish", "finishReason":{"unified":reason},
+                      "providerMetadata":{"gateway":{"routing":{"finalProvider":"token-pass"}}}}
             self.mcp_reply(200, ("data: " + json.dumps(event) + "\n\ndata: " + json.dumps(finish) + "\n\n").encode(), "text/event-stream")
             return
         if self.path.startswith("/mcp/"):
@@ -3042,6 +3043,9 @@ t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Read the native fixture.")
 t.expect(b"gx> ")
 t.close(terminate=True)
+
+saved_team_answers = json.loads((Path(gateway_env["GX_HOME"]) / "token-pass.json").read_text())
+assert list(saved_team_answers["teams"].values()) == ["has_pass"]
 
 startup_env = dict(gateway_env, GX_HOME=str(tmp / "gateway-start-state"), GX_PROVIDER="gateway",
                    GX_MODEL="", AI_GATEWAY_API_KEY="startup-fixture")

@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 
 	"gx/internal/model"
@@ -93,6 +95,7 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 		}
 		var event struct {
 			Type, ID, Delta, ToolName, ToolCallID, ModelID string
+			ProviderMetadata                               json.RawMessage
 			ProviderExecuted                               bool
 			Input                                          json.RawMessage
 			FinishReason                                   struct{ Unified string }
@@ -162,6 +165,7 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			return zero, errors.New("gateway reported a stream error")
 		case "finish":
 			msg := assistantReply(text.String(), generation, name, served)
+			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
 			in, out := event.Usage.InputTokens, event.Usage.OutputTokens
 			for _, count := range []*int64{in.Total, in.CacheRead, in.CacheWrite, out.Total} {
 				if count != nil && *count < 0 {
@@ -184,4 +188,78 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			}
 		}
 	}
+}
+
+func gatewayServedBy(data json.RawMessage) string {
+	var meta struct {
+		Gateway struct{ Routing map[string]json.RawMessage }
+	}
+	if json.Unmarshal(data, &meta) != nil {
+		return ""
+	}
+	value, ok := meta.Gateway.Routing["finalProvider"]
+	if !ok {
+		value = meta.Gateway.Routing["resolvedProvider"]
+	}
+	var name string
+	if json.Unmarshal(value, &name) != nil || len(name) > 128 {
+		return ""
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x21 || name[i] > 0x7e {
+			return ""
+		}
+	}
+	return name
+}
+
+var gatewaySecret = regexp.MustCompile(`(?i)(bearer[ \t]+|[a-z0-9_]*(?:api[_-]?key|token|password|secret)["']?\s*[:=]\s*["']?)[^\s,"';}]+`)
+var gatewayKey = regexp.MustCompile(`(?:sk-|ghp_|gho_|github_pat_|vcp_)[A-Za-z0-9_-]{12,}`)
+
+// Gateway reports both account denials and scoped key restrictions as HTTP 403.
+func gatewayForbidden(raw []byte, credential string) (detail string, noPass bool) {
+	var payload struct {
+		Error struct {
+			Code, Type, Message, Provider string
+			Param                         json.RawMessage
+		}
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return "", false
+	}
+	e := payload.Error
+	var param struct{ Name, Message string }
+	_ = json.Unmarshal(e.Param, &param)
+	code, msg := cmp.Or(e.Code, e.Type, param.Name), cmp.Or(e.Message, param.Message)
+	detail = "API access denied · HTTP 403"
+	if e.Provider != "" {
+		detail += " · Provider: " + e.Provider
+	}
+	if code != "" {
+		detail += " · " + code
+	}
+	if msg != "" && msg != code {
+		if code != "" {
+			detail += ": "
+		} else {
+			detail += " · "
+		}
+		detail += msg
+	}
+	if credential != "" {
+		detail = strings.ReplaceAll(detail, credential, "[redacted]")
+	}
+	detail = gatewaySecret.ReplaceAllString(detail, "${1}[redacted]")
+	detail = safeCallText(gatewayKey.ReplaceAllString(detail, "[redacted]"), 768)
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "token pass credits are used up"):
+		detail += " · This API key spends only Token Pass credit. Wait for the next billing period or use a standard AI Gateway key."
+	case strings.Contains(lower, "scoped to vercel token pass"):
+		detail += " · Choose a Token Pass model in /model at standard speed, or use a standard AI Gateway key."
+	case strings.Contains(lower, "requires an active vercel token pass"):
+		detail += " · Check the team's Token Pass subscription at https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass or use a credential for a team with an active pass."
+		noPass = true
+	}
+	return detail, noPass
 }

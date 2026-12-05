@@ -43,6 +43,7 @@ type Message struct {
 	ModelCalls      []CallRecord     `json:",omitempty"`
 	GenerationID    string           `json:",omitempty"`
 	RequestedModel  string           `json:",omitempty"`
+	ServedBy        string           `json:",omitempty"`
 	ServedModel     string           `json:",omitempty"`
 	OutputCut       *OutputCut       `json:",omitempty"`
 	ToolFailed      bool             `json:",omitempty"`

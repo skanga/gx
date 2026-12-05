@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"sync"
 	"time"
 
 	"gx/internal/gateway"
@@ -24,6 +23,24 @@ type gatewayTeam struct {
 func (client *Client) teamHasNoPass() bool {
 	team := client.noTokenPass.Load()
 	return team != nil && team.connection == client.ConnectionID() && team.credential == client.catalogCredential()
+}
+
+// Model replies and denials are newer evidence than a credits lookup already in flight.
+func (client *Client) observeGatewayPass(team gatewayTeam, active bool) {
+	client.gatewayMu.Lock()
+	defer client.gatewayMu.Unlock()
+	if team.credential != client.catalogCredential() || team.connection != client.ConnectionID() {
+		return
+	}
+	client.gatewayObservations++
+	if active {
+		client.noTokenPass.Store(nil)
+	} else {
+		client.noTokenPass.Store(&team)
+	}
+	if client.gatewayProfile != "" {
+		_ = profile.SaveTokenPass(client.gatewayProfile, gateway.CurrentTeam().ID, active)
+	}
 }
 
 // GatewayStartModel refreshes the team's answer. A chosen model takes
@@ -46,7 +63,14 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 	active, known := profile.TokenPass(storage, lookup.ID)
 	// Credits can settle while the catalog is loading. Serialize the two
 	// publications so a catalog mark never overwrites the team's direct answer.
-	var mu sync.Mutex
+	client.gatewayMu.Lock()
+	revision := client.gatewayObservations
+	if save {
+		client.gatewayProfile = storage
+	} else {
+		client.gatewayProfile = ""
+	}
+	client.gatewayMu.Unlock()
 	var answered, fresh bool
 	done := make(chan struct{})
 	client.gatewayChecks.Add(1)
@@ -57,8 +81,11 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 		if err != nil || credits.TokenPass == nil && !credits.NoTokenPass {
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		client.gatewayMu.Lock()
+		defer client.gatewayMu.Unlock()
+		if revision != client.gatewayObservations {
+			return
+		}
 		fresh, answered = credits.TokenPass != nil, true
 		if fresh {
 			client.noTokenPass.Store(nil)
@@ -79,15 +106,17 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 			return GatewayDefaultModel, false
 		case <-timer.C:
 		}
-		mu.Lock()
+		client.gatewayMu.Lock()
 		active, known = fresh, answered
-		mu.Unlock()
+		client.gatewayMu.Unlock()
 		if !known && ctx.Err() == nil {
 			catalogCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 			defer stop()
 			rows, _ := client.Models(catalogCtx)
-			mu.Lock()
-			if answered {
+			client.gatewayMu.Lock()
+			if revision != client.gatewayObservations {
+				active = !client.teamHasNoPass()
+			} else if answered {
 				active = fresh
 			} else {
 				for _, m := range rows {
@@ -98,7 +127,7 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 					}
 				}
 			}
-			mu.Unlock()
+			client.gatewayMu.Unlock()
 		}
 	}
 	if active {
@@ -111,6 +140,11 @@ func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }
 
 // PrepareSelection authenticates and resolves a usable model before changing any preferences.
 func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+	if client.Protocol == "gateway" {
+		client.gatewayMu.Lock()
+		client.gatewayProfile = storage
+		client.gatewayMu.Unlock()
+	}
 	connection := client.ConnectionID()
 	saved, err := profile.Model(storage, connection)
 	if err != nil {

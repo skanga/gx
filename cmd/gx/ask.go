@@ -454,6 +454,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	for i, m := range messages {
 		if m.Role == "assistant" || m.Role == model.SummaryRequestRole {
 			result.ServedModel = m.ServedModel
+			if m.ServedBy != "" {
+				result.Resolved = &m.ServedBy
+			}
 		}
 		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole {
 			result.Usage.Add(m.Usage)

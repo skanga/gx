@@ -46,6 +46,9 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	if r.Method != "POST" || r.URL.Path != "/v4/ai/language-model" || r.Header.Get("ai-language-model-id") != want || r.Header.Get("ai-language-model-streaming") != "true" || r.Header.Get("ai-language-model-specification-version") != "4" {
 		return nil, errors.New("incorrect gateway stream request")
 	}
+	if denial := os.Getenv("GX_TEST_GATEWAY_FORBIDDEN"); denial != "" {
+		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(denial))}, nil
+	}
 	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
 		if err := os.WriteFile(marker, nil, 0600); err != nil {
 			return nil, err
@@ -94,7 +97,7 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 
 			return nil, errors.New("missing bound tool result")
 		}
-		events = []string{`{"type":"response-metadata","id":"g-final","modelId":"fixture"}`, `{"type":"text-delta","id":"a","delta":"File read."}`, `{"type":"finish","finishReason":{"unified":"stop"},"usage":{"inputTokens":{"total":7},"outputTokens":{"total":3}}}`}
+		events = []string{`{"type":"response-metadata","id":"g-final","modelId":"fixture"}`, `{"type":"text-delta","id":"a","delta":"File read."}`, `{"type":"finish","finishReason":{"unified":"stop"},"providerMetadata":{"gateway":{"routing":{"resolvedProvider":"other","finalProvider":"token-pass"}}},"usage":{"inputTokens":{"total":7},"outputTokens":{"total":3}}}`}
 	default:
 		return nil, errors.New("unexpected extra turn")
 	}
@@ -114,7 +117,7 @@ func TestGatewayAskToolTurn(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_API_KEY=unrelated", "GX_MODE=full-access")
 	raw, err := cmd.Output()
 	var result askResult
-	if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || result.Resolved == nil || *result.Resolved != "token-pass" || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {
 		t.Fatal(string(raw), err)
 	}
 }
@@ -168,6 +171,41 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 			id := run("")
 			if got := run(id); got != id {
 				t.Fatalf("resumed %s, want %s", got, id)
+			}
+		})
+	}
+}
+
+func TestGatewayForbiddenAsk(t *testing.T) {
+	for _, tc := range []struct {
+		message, hint string
+		noPass        bool
+	}{
+		{"Your Vercel Token Pass credits are used up until the next billing cycle.", "next billing period", false},
+		{"This API key is scoped to Vercel Token Pass.", "/model at standard speed", false},
+		{"This model requires an active Vercel Token Pass.", "Token Pass subscription", true},
+		{"This provider is restricted.", "This provider is restricted.", false},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			root := t.TempDir()
+			raw, _ := json.Marshal(map[string]any{"error": map[string]string{"message": tc.message, "type": "no_providers_available"}})
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--json", "say hello")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GX_HOME="+root, "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_GATEWAY_FORBIDDEN="+string(raw))
+			var diagnostic strings.Builder
+			cmd.Stderr = &diagnostic
+			out, err := cmd.Output()
+			var result askResult
+			if err == nil || json.Unmarshal(out, &result) != nil || result.Error != "RequestFailed" || !strings.Contains(diagnostic.String(), "HTTP 403 · no_providers_available") || !strings.Contains(diagnostic.String(), tc.hint) {
+				t.Fatal(string(out), err)
+			}
+			saved, err := os.ReadFile(filepath.Join(root, "token-pass.json"))
+			if tc.noPass {
+				if err != nil || !strings.Contains(string(saved), "no_pass") {
+					t.Fatal(string(saved), err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal("unexpected pass update", string(saved), err)
 			}
 		})
 	}

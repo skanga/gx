@@ -138,3 +138,60 @@ func TestRememberedGatewayPassStartsWhileCreditsPending(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayForbiddenMasksAndBoundsDetail(t *testing.T) {
+	raw := []byte(`{"error":{"param":{"name":"AccessError","message":"secret-value AI_GATEWAY_API_KEY=example-private-key Authorization: Bearer another-secret\u001b[31m"}}}`)
+	detail, noPass := gatewayForbidden(raw, "secret-value")
+	if noPass || !strings.Contains(detail, "AccessError") || strings.Contains(detail, "secret-value") || strings.Contains(detail, "example-private-key") || strings.Contains(detail, "another-secret") || strings.ContainsRune(detail, 27) {
+		t.Fatal(detail, noPass)
+	}
+}
+
+func TestGatewayFinishRoutingIgnoresMalformedMetadata(t *testing.T) {
+	for _, tc := range []struct{ routing, want string }{
+		{`{"finalProvider":"primary","resolvedProvider":"backup"}`, "primary"},
+		{`{"resolvedProvider":"backup"}`, "backup"},
+		{`{"finalProvider":null,"resolvedProvider":"backup"}`, ""},
+		{`{"finalProvider":"bad\u001b[0m"}`, ""},
+		{`"unexpected"`, ""},
+	} {
+		wire := "data: " + `{"type":"finish","finishReason":{"unified":"stop"},"providerMetadata":{"gateway":{"routing":` + tc.routing + `}}}` + "\n\n"
+		msg, err := readGatewayReply(strings.NewReader(wire), nil, "fixture")
+		if err != nil || msg.ServedBy != tc.want {
+			t.Fatal(tc.routing, msg, err)
+		}
+	}
+}
+
+func TestGatewayModelReplyOutlastsPendingCredits(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8319")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "team-fixture")
+	for _, save := range []bool{true, false} {
+		root := t.TempDir()
+		id := gateway.CurrentTeam().ID
+		if err := profile.SaveTokenPass(root, id, false); err != nil {
+			t.Fatal(err)
+		}
+		f := heldPassCredits{make(chan struct{}), make(chan struct{})}
+		previous := http.DefaultTransport
+		http.DefaultTransport = f
+		c := Client{Protocol: "gateway", Model: "fixture"}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		c.GatewayStartModel(ctx, root, c.Model, save)
+		select {
+		case <-f.started:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		c.observeGatewayPass(gatewayTeam{c.ConnectionID(), c.catalogCredential()}, true)
+		close(f.release)
+		c.WaitGatewayCheck()
+		cancel()
+		http.DefaultTransport = previous
+		active, known := profile.TokenPass(root, id)
+		if !known || active != save || c.teamHasNoPass() {
+			t.Fatalf("save=%t, active=%t, known=%t, denied=%t", save, active, known, c.teamHasNoPass())
+		}
+	}
+}
