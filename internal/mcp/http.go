@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+type httpStatusError int
+
+func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returned HTTP %d", int(s)) }
+
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
@@ -104,7 +108,7 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
-	statusErr := fmt.Errorf("MCP server returned HTTP %d", status)
+	statusErr := httpStatusError(status)
 	if status < 200 || status >= 300 {
 		if method != "server/discover" || (status != 400 && status != 404 && status != 405) {
 			return nil, statusErr
@@ -156,7 +160,7 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 
 // The discovery probe is the only request that can fall back to initialize.
 func discoveryFailure(status int, r io.Reader, id int) error {
-	statusErr := fmt.Errorf("MCP server returned HTTP %d", status)
+	statusErr := httpStatusError(status)
 	body, err := io.ReadAll(io.LimitReader(r, 65537))
 	if err != nil || len(body) > 65536 {
 		return statusErr

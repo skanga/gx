@@ -1,0 +1,283 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+
+	"gx/internal/mcp"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+	"gx/internal/subprocess"
+	"gx/internal/workspace"
+)
+
+const doctorUsage = "gx doctor [--json] [--deep]"
+
+type doctorCheck struct {
+	Group  string `json:"-"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+	Fix    string `json:"fix,omitempty"`
+}
+
+type diagnosis struct {
+	Kind        string        `json:"kind"`
+	OK          int           `json:"ok_count"`
+	Warnings    int           `json:"warn_count"`
+	Failures    int           `json:"fail_count"`
+	Version     string        `json:"version"`
+	Workspace   string        `json:"workspace"`
+	Model       string        `json:"model"`
+	Auth        string        `json:"auth"`
+	Refreshable bool          `json:"auth_refreshable"`
+	Mode        string        `json:"permission_mode"`
+	Limit       uint64        `json:"agent_step_limit"`
+	Checks      []doctorCheck `json:"checks"`
+	MCP         mcp.Health    `json:"mcp"`
+}
+
+func (d *diagnosis) add(group, name, status, detail, fix string) {
+	d.Checks = append(d.Checks, doctorCheck{group, name, status, detail, fix})
+	switch status {
+	case "ok":
+		d.OK++
+	case "warn":
+		d.Warnings++
+	case "fail":
+		d.Failures++
+	}
+}
+
+func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	d := diagnosis{Kind: "doctor", Workspace: repositoryRoot(cwd), Mode: mode, Model: c.Model, Version: "(devel)"}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		d.Version = info.Main.Version
+	}
+	if d.Model == "" {
+		d.Model, err = profile.Model(storage, c.ConnectionID())
+		configErr = errors.Join(configErr, err)
+	}
+	w, err := workspace.OpenConfigured(d.Workspace, c.AuthPath, storage, cwd)
+	configErr = errors.Join(configErr, err)
+	if w != nil {
+		d.Workspace, d.Limit = w.Root, w.MaxAgentSteps
+		_, notes := w.DiscoverSkills()
+		for _, note := range notes {
+			d.add("Config", "skill", "warn", note, "review the skill file")
+		}
+	}
+	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")
+	exe, err := os.Executable()
+	if err == nil {
+		d.add("Install", "install", "ok", "gx "+d.Version+" at "+exe, "")
+		if other, err := exec.LookPath("gx"); err == nil {
+			a, e1 := os.Stat(exe)
+			b, e2 := os.Stat(other)
+			if e1 == nil && e2 == nil && !os.SameFile(a, b) {
+				d.add("Install", "install", "warn", "another gx at "+other+" is on PATH", "keep the intended gx first on PATH")
+			}
+		}
+	}
+	if configErr != nil {
+		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
+	} else {
+		d.add("Config", "config", "ok", "configuration loaded", "")
+	}
+	if d.Model == "" {
+		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
+	} else {
+		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
+	}
+	auth := c.LocalAuth()
+	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	type mcpResult struct {
+		health mcp.Health
+		probes []mcp.Probe
+	}
+	result := make(chan mcpResult, 1)
+	go func() { h, p := mcp.CheckHealth(ctx, storage, cwd); result <- mcpResult{h, p} }()
+	toolsDone := make(chan diagnosis, 1)
+	go func() { var local diagnosis; local.tools(ctx, cwd); toolsDone <- local }()
+	switch {
+	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
+		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")
+	case c.Protocol == "chat":
+		d.add("Auth and model", "auth", "ok", "configured endpoint uses "+auth.Source, "")
+	case auth.Source == "missing" || auth.Source == "unavailable":
+		d.add("Auth and model", "auth", "fail", "Codex credentials are "+auth.Source, "gx login")
+	default:
+		models, err := c.Models(ctx)
+		if err != nil {
+			d.add("Auth and model", "provider", "fail", "Codex model catalog: "+err.Error(), "check the connection and run gx models")
+		} else {
+			d.add("Auth and model", "provider", "ok", "Codex returned its model catalog", "")
+			if d.Model != "" {
+				found := slices.ContainsFunc(models, func(m provider.CatalogModel) bool { return m.ID == d.Model })
+				if found {
+					d.add("Auth and model", "model", "ok", "model is listed", "")
+				} else {
+					d.add("Auth and model", "model", "fail", "Codex does not list "+d.Model, "gx models")
+				}
+			}
+		}
+	}
+	deep := slices.Contains(args, "--deep")
+	scanCtx := ctx
+	if deep {
+		scanCtx = parent
+	}
+	d.sessions(scanCtx, storage, deep)
+	for _, check := range (<-toolsDone).Checks {
+		d.add(check.Group, check.Name, check.Status, check.Detail, check.Fix)
+	}
+	m := <-result
+	d.MCP = m.health
+	if m.health.InspectionError != nil {
+		d.add("Tools", "mcp_config", "fail", *m.health.InspectionError, "check the MCP configuration files")
+	}
+	for _, issue := range m.health.Issues {
+		file := ".mcp.json"
+		if strings.HasPrefix(issue, "$GX_HOME/") {
+			file = "$GX_HOME/mcp.json"
+		}
+		d.add("Tools", "mcp_config", "fail", issue, "fix "+file+", then run gx doctor again")
+	}
+	for _, p := range m.probes {
+		d.add("Tools", "mcp", p.Status, p.Detail, p.Fix)
+	}
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	if slices.Contains(args, "--json") {
+		err = json.NewEncoder(out).Encode(d)
+	} else {
+		err = d.text(out)
+	}
+	if err != nil {
+		return err
+	}
+	if d.Failures > 0 {
+		return errReported
+	}
+	return nil
+}
+
+func (d *diagnosis) sessions(ctx context.Context, storage string, deep bool) {
+	cursor, count := "", 0
+	for {
+		page, err := session.SavedPage(storage, d.Workspace, false, 100, cursor)
+		if err != nil {
+			d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
+			return
+		}
+		if cursor == "" && page.Skipped > 0 {
+			d.add("Sessions", "sessions", "warn", fmt.Sprintf("%d unreadable session records", page.Skipped), "inspect the saved session files")
+		}
+		for _, s := range page.Sessions {
+			if ctx.Err() != nil {
+				d.add("Sessions", "sessions", "warn", "session check interrupted", "gx doctor --deep")
+				return
+			}
+			count++
+			if deep {
+				if _, err := session.Inspect(storage, d.Workspace, s.ID, 1); err != nil {
+					d.add("Sessions", "sessions", "fail", s.ID+": "+err.Error(), "gx session recover "+s.ID)
+				}
+			}
+		}
+		if !page.More {
+			break
+		}
+		cursor = page.Cursor
+	}
+	d.add("Sessions", "state", "ok", "session catalog readable", "")
+	msg := "no saved sessions yet"
+	if count > 0 {
+		msg = fmt.Sprintf("%d saved sessions", count)
+	}
+	d.add("Sessions", "sessions", "ok", msg, "")
+}
+
+func (d *diagnosis) tools(ctx context.Context, cwd string) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		d.add("Tools", "git", "warn", "git is unavailable", "install git")
+		return
+	}
+	run := func(name string, args ...string) error {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0")
+		subprocess.Configure(cmd)
+		return cmd.Run()
+	}
+	if run(git, "rev-parse", "--git-dir") != nil {
+		d.add("Tools", "git", "warn", "this folder is outside a git repository", "run gx inside a repository")
+		return
+	}
+	d.add("Tools", "git", "ok", "git is installed and this folder is in a repository", "")
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		d.add("Tools", "gh", "warn", "gh is unavailable", "install GitHub CLI")
+		return
+	}
+	if run(gh, "repo", "view", "--json", "nameWithOwner") != nil {
+		d.add("Tools", "gh", "warn", "gh could not access this repository", "check the repository remote and gh auth status")
+		return
+	}
+	d.add("Tools", "gh", "ok", "gh can access this repository", "")
+}
+
+func (d diagnosis) text(out io.Writer) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "gx doctor  gx %s\n\n  Workspace    %s\n  Model        %s\n  Auth         %s\n  Permissions  %s\n", statusText(d.Version), statusText(d.Workspace), statusText(d.Model), statusText(d.Auth), statusText(d.Mode))
+	limit := "none"
+	if d.Limit != 0 {
+		limit = fmt.Sprint(d.Limit)
+	}
+	fmt.Fprintf(&b, "  Step limit   %s\n  MCP          %d servers\n", limit, len(d.MCP.Servers))
+	for _, group := range []string{"Install", "Config", "Auth and model", "Sessions", "Tools"} {
+		fmt.Fprintf(&b, "\n%s\n", group)
+		for _, c := range d.Checks {
+			if c.Group != group {
+				continue
+			}
+			mark := "✓"
+			if c.Status == "warn" {
+				mark = "!"
+			} else if c.Status == "fail" {
+				mark = "✗"
+			}
+			fmt.Fprintf(&b, "  %s %-10s %s\n", mark, c.Name, statusText(c.Detail))
+			if c.Fix != "" {
+				fmt.Fprintf(&b, "               fix: %s\n", statusText(c.Fix))
+			}
+		}
+	}
+	fmt.Fprintf(&b, "\n%d ok · %d %s · %d %s\n", d.OK, d.Warnings, plural(d.Warnings, "warning"), d.Failures, plural(d.Failures, "failure"))
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}

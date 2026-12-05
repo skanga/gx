@@ -19,21 +19,25 @@ import (
 
 const statusUsage = "gx status [--json]"
 
-func validateStatusArgs(args []string) error {
+func validateDiagnosticArgs(verb string, args []string) error {
+	usage := statusUsage
+	if verb == "doctor" {
+		usage = doctorUsage
+	}
 	for _, arg := range args {
-		if arg == "--json" {
+		if arg == "--json" || verb == "doctor" && arg == "--deep" {
 			continue
 		}
 		reason := errors.New("invalid arguments")
 		if strings.HasPrefix(arg, "-") {
-			reason = unknownFlag(arg, []string{"--json", "--help"})
+			reason = unknownFlag(arg, strings.Fields(completionFlags[verb]))
 		}
 		if slices.Contains(args, "--json") {
-			return sessionUsageFailure(os.Stdout, true, "status", "InvalidLocalSurfaceArgs", statusUsage, reason)
+			return sessionUsageFailure(os.Stdout, true, verb, "InvalidLocalSurfaceArgs", usage, reason)
 		}
-		message := "usage: " + statusUsage
+		message := "usage: " + usage
 		if strings.HasPrefix(arg, "-") {
-			message = "gx status: " + reason.Error() + "\n" + message
+			message = "gx " + verb + ": " + reason.Error() + "\n" + message
 		}
 		if _, err := fmt.Fprintln(os.Stderr, message); err != nil {
 			return err

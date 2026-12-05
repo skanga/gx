@@ -1,5 +1,12 @@
 package mcp
 
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+)
+
 type HealthServer struct {
 	Name           string  `json:"name"`
 	Source         string  `json:"source"`
@@ -20,8 +27,11 @@ type Health struct {
 
 // LocalHealth reads the inventory without connecting to any configured server.
 func LocalHealth(storage, cwd string) Health {
+	return healthSnapshot(Inventory(storage, cwd))
+}
+
+func healthSnapshot(servers []Server, issues []string, err error) Health {
 	h := Health{ConnectionCheck: "not_checked", Servers: []HealthServer{}, Issues: []string{}}
-	servers, issues, err := Inventory(storage, cwd)
 	if err != nil {
 		message := err.Error()
 		h.InspectionError = &message
@@ -37,4 +47,100 @@ func LocalHealth(storage, cwd string) Health {
 			Required: server.required, Transport: server.Transport, Connection: "not_checked", Authentication: "not_checked"})
 	}
 	return h
+}
+
+type Probe struct{ Status, Detail, Fix string }
+
+// CheckHealth probes admitted servers with the same handshake and tool
+// discovery as mcp show. Keep report order stable as workers finish.
+func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
+	servers, issues, err := Inventory(storage, cwd)
+	health := healthSnapshot(servers, issues, err)
+	reports := make([]Probe, len(health.Servers))
+	if len(reports) == 0 {
+		return health, reports
+	}
+	indices := make(chan int)
+	var workers sync.WaitGroup
+	for range min(16, len(reports)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := range indices {
+				reports[i] = probe(ctx, storage, cwd, servers[i], &health.Servers[i])
+			}
+		}()
+	}
+	for i := range reports {
+		indices <- i
+	}
+	close(indices)
+	workers.Wait()
+	for _, s := range health.Servers {
+		if s.Connection != "not_checked" {
+			health.ConnectionCheck = "checked"
+			break
+		}
+	}
+	return health, reports
+}
+
+func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer) Probe {
+	result := Probe{Status: "warn", Fix: "gx mcp show " + s.Name}
+	switch s.Status {
+	case "missing_env":
+		result.Status = "fail"
+		result.Detail = s.Name + " needs " + s.missing
+		result.Fix = "set " + s.missing + ", then run gx doctor again"
+	case "waiting_for_approval":
+		result.Detail = s.Name + " is waiting for approval"
+		result.Fix = "gx mcp approve " + s.Name
+	case "rejected", "disabled":
+		result.Detail = s.Name + " is " + s.Status
+		result.Fix = "review " + s.label
+	case "not_supported":
+		result.Detail = s.Name + " uses a transport gx does not support"
+		result.Fix = "use stdio or HTTP in " + s.label
+	}
+	if strings.HasPrefix(s.Name, "-") {
+		if result.Detail == "" {
+			result.Detail = s.Name + " was not checked: its name starts with a dash"
+		}
+		result.Fix = "rename the server in " + s.label + " so its name does not start with a dash"
+	}
+	if result.Detail != "" {
+		return result
+	}
+	result.Status = "fail"
+	if ctx.Err() != nil {
+		row.Connection = "timed_out"
+		result.Detail = s.Name + " was not checked before the deadline"
+		return result
+	}
+	// A diagnostic owns its stdio child through cancellation and shutdown.
+	s.shared = false
+	r := Runtime{ctx: ctx, storage: storage, cwd: cwd, connections: map[string]*connection{}, failures: map[string]error{}, aliases: map[string]Match{}, reserved: map[string]toolIdentity{}}
+	defer r.Close()
+	err := r.load(&s)
+	var httpStatus httpStatusError
+	var refusal catalogRefusal
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+		row.Connection = "timed_out"
+		result.Detail = s.Name + " did not answer before the deadline"
+	case errors.As(err, &httpStatus) && httpStatus == 401:
+		row.Connection, row.Authentication = "failed", "needs_login"
+		result.Detail = s.Name + " needs sign-in"
+		result.Fix = "check credentials in " + s.label
+	case err != nil && !errors.As(err, &refusal):
+		row.Connection = "failed"
+		result.Detail = s.Name + " failed to connect"
+	case err != nil:
+		row.Connection = "ready"
+		result.Detail = s.Name + " refused the tool list"
+	default:
+		row.Connection, row.Authentication = "ready", "ok"
+		result = Probe{Status: "ok", Detail: s.Name + " ready, " + toolCount(len(r.connections[s.Name].catalog.Tools))}
+	}
+	return result
 }

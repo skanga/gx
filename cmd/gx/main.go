@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"syscall"
 
 	"gx/internal/agent"
 	"gx/internal/mcp"
@@ -142,8 +143,12 @@ func run() error {
 		fmt.Println(statusUsage + "\nShow configuration and runtime information. Use --json for machine-readable output.")
 		return nil
 	}
-	if verb == "status" {
-		if err := validateStatusArgs(command[1:]); err != nil {
+	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts.")
+		return nil
+	}
+	if verb == "status" || verb == "doctor" {
+		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
 			return err
 		}
 	}
@@ -164,7 +169,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx doctor [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -208,6 +213,7 @@ func run() error {
 	if verb == "session" && subcommand != "resume" {
 		return sessionCommand(storage, command[1:], os.Stdout)
 	}
+	var configErr error
 	var modeFlag, modelFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -222,9 +228,12 @@ func run() error {
 	}
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if verb == "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
-			if err != nil {
+			if err != nil && verb == "doctor" {
+				configErr = err
+				saved = "auto"
+			} else if err != nil {
 				return err
 			}
 			*mode = saved
@@ -243,7 +252,9 @@ func run() error {
 		*protocol = subcommand
 	} else if *protocol == "" {
 		saved, err := profile.SelectedProvider(storage)
-		if err != nil {
+		if err != nil && verb == "doctor" {
+			configErr = errors.Join(configErr, err)
+		} else if err != nil {
 			return err
 		}
 		*protocol = saved
@@ -266,6 +277,11 @@ func run() error {
 		return client
 	}
 	client := newClient(*protocol)
+	if verb == "doctor" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
+	}
 	if verb == "status" {
 		return showStatus(storage, *mode, effort, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
 	}
