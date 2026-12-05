@@ -8,16 +8,30 @@ import (
 	"gx/internal/session/diff"
 )
 
+type EditSummary struct {
+	Path           string
+	Added, Removed int
+}
+
 // FormatEdit renders the exact stored snapshots, including a missing final newline.
 func FormatEdit(e model.Edit) string {
+	patch, _ := FormatEditWithSummary(e)
+	return patch
+}
+
+// FormatEditWithSummary counts changed lines while rendering the same patch used for review.
+func FormatEditWithSummary(e model.Edit) (string, EditSummary) {
+	summary := EditSummary{Path: e.Path}
 	before := "a/" + e.Path
 	if e.Created {
 		before = "/dev/null"
 		if e.After == "" {
-			return fmt.Sprintf("Created empty file %s\n", e.Path)
+			return fmt.Sprintf("Created empty file %s\n", e.Path), summary
 		}
 	}
-	return string(diff.Diff(before, []byte(e.Before), "b/"+e.Path, []byte(e.After)))
+	patch, added, removed := diff.Diff(before, []byte(e.Before), "b/"+e.Path, []byte(e.After))
+	summary.Added, summary.Removed = added, removed
+	return string(patch), summary
 }
 
 // Diff combines consecutive versions of each file. If another writer changed a

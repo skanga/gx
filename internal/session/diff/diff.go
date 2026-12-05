@@ -43,9 +43,9 @@ type pair struct{ x, y int }
 // Second, the name is frequently interpreted as meaning that you have
 // to wait longer (to be patient) for the diff, meaning that it is a slower algorithm,
 // when in fact the algorithm is faster than the standard one.
-func Diff(oldName string, old []byte, newName string, new []byte) []byte {
+func Diff(oldName string, old []byte, newName string, new []byte) (patch []byte, added, removed int) {
 	if bytes.Equal(old, new) {
-		return nil
+		return nil, 0, 0
 	}
 	x := lines(old)
 	y := lines(new)
@@ -91,6 +91,8 @@ func Diff(oldName string, old []byte, newName string, new []byte) []byte {
 
 		// Emit the mismatched lines before start into this chunk.
 		// (No effect on first sentinel iteration, when start = {0,0}.)
+		removed += start.x - done.x
+		added += start.y - done.y
 		for _, s := range x[done.x:start.x] {
 			ctext = append(ctext, "-"+s)
 			count.x++
@@ -160,7 +162,7 @@ func Diff(oldName string, old []byte, newName string, new []byte) []byte {
 		done = end
 	}
 
-	return out.Bytes()
+	return out.Bytes(), added, removed
 }
 
 // lines returns the lines in the file x, including newlines.

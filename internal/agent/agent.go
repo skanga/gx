@@ -42,7 +42,7 @@ type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
 	Profile             string
-	ToolEvent           func(call model.Call, status, result string)
+	ToolEvent           func(call model.Call, status, result string, edit *session.EditSummary)
 	Provider            Provider
 	Workspace           *workspace.Workspace
 	Session             *session.Session
@@ -407,7 +407,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, "started", "")
+		a.ToolEvent(call, "started", "", nil)
 	}
 	if call.Name != "ask_user_question" || a.ShowQuestionResult == nil {
 		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
@@ -521,8 +521,14 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if err != nil {
 		return err
 	}
+	var patch string
+	var summary *session.EditSummary
+	if edit != nil {
+		text, stats := session.FormatEditWithSummary(*edit)
+		patch, summary = text, &stats
+	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, output)
+		a.ToolEvent(call, status, output, summary)
 	}
 	if call.Name == "shell" && runErr == nil {
 		var result struct {
@@ -560,7 +566,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		a.Print(output + "\n")
 	}
 	if edit != nil {
-		a.Print(session.FormatEdit(*edit) + "\n")
+		a.Print(patch + "\n")
 	}
 	return nil
 }
@@ -571,7 +577,7 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, reason)
+		a.ToolEvent(call, status, reason, nil)
 	}
 	return nil
 }

@@ -22,10 +22,12 @@ type askTerminal struct {
 	painted  string
 	programs map[string]string
 	thinking bool
+	color    bool
 	markdown *terminal.MarkdownStream
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {
+	t.color = color
 	theme := os.Getenv("GX_THEME")
 	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", t.columns)
 	name := "gx"
@@ -79,7 +81,7 @@ func (t *askTerminal) clearThinking() {
 		// when its last grapheme occupies the right margin.
 		width := t.columns()
 		lastLine := t.painted[strings.LastIndexByte(t.painted, '\n')+1:]
-		cells := uniseg.NewGraphemes(lastLine)
+		cells := uniseg.NewGraphemes(askPlainText.Replace(lastLine))
 		col, lastWidth, last := 0, 0, ""
 		for cells.Next() {
 			n := cells.Width()

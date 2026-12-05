@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gx/internal/model"
+	"gx/internal/session"
 	"gx/internal/workspace"
 
 	"github.com/charmbracelet/x/term"
@@ -17,8 +18,8 @@ import (
 
 // Rows are grouped only until the next assistant text or approval prompt.
 type askToolRow struct {
-	key, kind, label, status string
-	count                    int
+	key, kind, label, status      string
+	count, writes, added, removed int
 }
 type askToolGroup struct{ calls []askToolRow }
 
@@ -36,7 +37,15 @@ func (g *askToolGroup) rows() []askToolRow {
 			if r.key != call.key && r.kind != "read" {
 				continue
 			}
+			if r.kind == "edit" && call.status == "started" {
+				// Keep the last committed counts while the next edit is running.
+				merged = true
+				break
+			}
 			rows[i].count++
+			rows[i].writes += call.writes
+			rows[i].added += call.added
+			rows[i].removed += call.removed
 			rows[i].label, rows[i].status = call.label, call.status
 			merged = true
 			break
@@ -67,18 +76,69 @@ func (g *askToolGroup) rows() []askToolRow {
 	return rows
 }
 
-func (r askToolRow) text() string {
-	if r.count > 1 {
-		return fmt.Sprintf("%s · %d calls", r.label, r.count)
+const (
+	askAddedStyle   = "\x1b[38;2;48;164;108m"
+	askRemovedStyle = "\x1b[38;2;229;72;77m"
+	askResetStyle   = "\x1b[0m"
+)
+
+var askPlainText = strings.NewReplacer(askAddedStyle, "", askRemovedStyle, "", askResetStyle, "")
+
+func editCounts(added, removed int, separator string, color bool) string {
+	var parts []string
+	if added > 0 {
+		n := fmt.Sprintf("+%d", added)
+		if color {
+			n = askAddedStyle + n + askResetStyle
+		}
+		parts = append(parts, n)
 	}
-	return r.label
+	if removed > 0 {
+		n := fmt.Sprintf("-%d", removed)
+		if color {
+			n = askRemovedStyle + n + askResetStyle
+		}
+		parts = append(parts, n)
+	}
+	return strings.Join(parts, separator)
 }
 
-func (g *askToolGroup) text() string {
+func (r askToolRow) text(width int, color bool) string {
+	suffix := ""
+	unit := "calls"
+	if r.kind == "edit" {
+		if counts := editCounts(r.added, r.removed, "/", color); counts != "" {
+			suffix = " " + counts
+		}
+		switch r.writes {
+		case 0:
+			unit = "edits"
+		case r.count:
+			unit = "writes"
+		default:
+			unit = "changes"
+		}
+	}
+	if r.count > 1 {
+		suffix += fmt.Sprintf(" · %d %s", r.count, unit)
+	}
+	if suffix != "" {
+		room := width - uniseg.StringWidth(askPlainText.Replace(suffix))
+		if room > 0 {
+			return clipToolText(r.label, room) + suffix
+		}
+		// On a very narrow terminal show as much of the count as will fit.
+		return clipToolText(strings.TrimSpace(askPlainText.Replace(suffix)), width)
+	}
+	return clipToolText(r.label, width)
+}
+
+func (g *askToolGroup) text(width int, collapsed, color bool) string {
 	rows := g.rows()
 	if len(rows) == 1 {
-		return "● " + rows[0].text()
+		return "● " + rows[0].text(width-2, color)
 	}
+	var added, removed int
 	var kinds []string
 	counts := map[string]int{}
 	failed := 0
@@ -88,6 +148,8 @@ func (g *askToolGroup) text() string {
 			kinds = append(kinds, r.kind)
 		}
 		counts[r.kind]++
+		added += r.added
+		removed += r.removed
 		if r.status != "started" && r.status != "completed" {
 			failed++
 		}
@@ -117,7 +179,16 @@ func (g *askToolGroup) text() string {
 		case "search":
 			names = append(names, "searched")
 		case "edit":
-			names = append(names, "edited files")
+			name := "edited files"
+			if counts[kind] == 1 {
+				name = "edited a file"
+			}
+			if collapsed {
+				if n := editCounts(added, removed, " ", false); n != "" {
+					name += " " + n
+				}
+			}
+			names = append(names, name)
 		default:
 			names = append(names, "used tools")
 		}
@@ -137,12 +208,12 @@ func (g *askToolGroup) text() string {
 		} else {
 			out.WriteString("\n├ ")
 		}
-		out.WriteString(r.text())
+		out.WriteString(r.text(width-2, color))
 	}
 	return out.String()
 }
 
-func (t *askTerminal) tool(call model.Call, target, status, result string) {
+func (t *askTerminal) tool(call model.Call, target, status, result string, edit *session.EditSummary) {
 	label := askToolLabel(call.Name, target)
 	kind, key := "other", call.Name+":"+label
 
@@ -170,7 +241,15 @@ func (t *askTerminal) tool(call model.Call, target, status, result string) {
 	case "search", "grep_files", "glob_files", "list_files":
 		kind = "search"
 	case "write_file", "edit_file":
-		kind = "edit"
+		kind, key = "edit", filepath.Clean(target)
+		if edit != nil {
+			key = edit.Path
+			verb := "Edited"
+			if call.Name == "write_file" {
+				verb = "Wrote"
+			}
+			label = verb + " " + printableSetting(filepath.Base(edit.Path))
+		}
 	}
 	if status == "completed" && kind == "command" {
 		var shell struct {
@@ -203,7 +282,7 @@ func (t *askTerminal) tool(call model.Call, target, status, result string) {
 		}
 	}
 	// An outside approval prompt has already committed the starting row.
-	if status == "completed" && len(t.group.calls) == 0 {
+	if status == "completed" && edit == nil && len(t.group.calls) == 0 {
 		return
 	}
 	if status == "started" || len(t.group.calls) == 0 {
@@ -212,13 +291,20 @@ func (t *askTerminal) tool(call model.Call, target, status, result string) {
 	}
 	row := &t.group.calls[len(t.group.calls)-1]
 	row.key, row.label, row.status = key, label, status
-	text := t.group.text()
+	if edit != nil {
+		row.added, row.removed = edit.Added, edit.Removed
+	}
+	if call.Name == "write_file" {
+		row.writes = 1
+	}
+	width, height := 80, 24
 	if file, ok := t.out.(*os.File); ok {
-		if width, height, err := term.GetSize(file.Fd()); err == nil && width > 0 && height > 1 {
-			text = fitAskToolGroup(text, width, height-1)
+		if w, h, err := term.GetSize(file.Fd()); err == nil && w > 0 && h > 0 {
+			width, height = w, h
 		}
 	}
-	t.paintTools(text)
+	limit := max(1, height-1)
+	t.paintTools(fitAskToolGroup(t.group.text(width, limit == 1, t.color), width, limit))
 }
 
 // Keep a row available for Thinking. When a large group fills the screen,
@@ -233,21 +319,31 @@ func fitAskToolGroup(text string, width, limit int) string {
 		}
 	}
 	for i, line := range lines {
-		if uniseg.StringWidth(line) <= width {
-			continue
+		plain := askPlainText.Replace(line)
+		if uniseg.StringWidth(plain) > width {
+			lines[i] = clipToolText(plain, width)
 		}
-		g := uniseg.NewGraphemes(line)
-		cols, end := 0, 0
-		for g.Next() {
-			cols += g.Width()
-			if cols >= width {
-				break
-			}
-			_, end = g.Positions()
-		}
-		lines[i] = line[:end] + "…"
 	}
 	return strings.Join(lines, "\n")
+}
+
+func clipToolText(line string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if uniseg.StringWidth(line) <= width {
+		return line
+	}
+	g := uniseg.NewGraphemes(line)
+	cols, end := 0, 0
+	for g.Next() {
+		cols += g.Width()
+		if cols >= width {
+			break
+		}
+		_, end = g.Positions()
+	}
+	return line[:end] + "…"
 }
 
 func (t *askTerminal) paintTools(text string) {
@@ -266,7 +362,7 @@ func (t *askTerminal) paintTools(text string) {
 		rows := 0
 		w := t.columns()
 		for _, line := range oldLines[common:] {
-			cells := uniseg.NewGraphemes(line)
+			cells := uniseg.NewGraphemes(askPlainText.Replace(line))
 			col := 0
 			rows++
 			for cells.Next() {
