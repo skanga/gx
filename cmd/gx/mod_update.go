@@ -5,15 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
 	"gx/internal/profile"
 )
 
-func updateModCommand(storage string, args []string, in *os.File, out, notes io.Writer) error {
+func (ui modConsole) updateModCommand(ctx context.Context, storage string, args []string, out io.Writer) error {
+	in, notes := ui.stdin, ui.notes
 	var names []string
 	yes := false
 	for _, arg := range args {
@@ -27,7 +26,7 @@ func updateModCommand(storage string, args []string, in *os.File, out, notes io.
 		}
 	}
 	if len(names) > 1 {
-		return &usageError{"usage: gx mod update [NAME] [--yes]"}
+		return &usageError{"usage: " + ui.program + " update [NAME] [--yes]"}
 	}
 	batch := len(names) == 0
 	if batch {
@@ -43,11 +42,9 @@ func updateModCommand(storage string, args []string, in *os.File, out, notes io.
 			return err
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	confirm := func(s profile.ModShow, d profile.ModChanges) error {
-		tty := term.IsTerminal(in.Fd())
-		if batch && !yes && !tty {
+		tty := in != nil && term.IsTerminal(in.Fd())
+		if in != nil && batch && !yes && !tty {
 			fmt.Fprintf(notes, "%s: update adds or changes what the mod runs or sends; run gx mod update %s --yes\n", s.Name, s.Name)
 			return errReported
 		}
@@ -72,6 +69,10 @@ func updateModCommand(storage string, args []string, in *os.File, out, notes io.
 		if yes {
 			return nil
 		}
+		if in == nil {
+			fmt.Fprintf(notes, "\nRun /mods update %s --yes to update.\n", s.Name)
+			return errModPreview
+		}
 		if !tty {
 			fmt.Fprintln(notes, "\nCannot confirm update without a terminal. Re-run with --yes to update.")
 			return errReported
@@ -85,8 +86,11 @@ func updateModCommand(storage string, args []string, in *os.File, out, notes io.
 		}
 		r, err := profile.UpdateMod(ctx, storage, name, confirm)
 		if err != nil {
+			if errors.Is(err, errModPreview) {
+				continue
+			}
 			if !errors.Is(err, errReported) {
-				fmt.Fprintf(notes, "gx mod update: %s.\n", transcriptLabel(err.Error()))
+				fmt.Fprintf(notes, "%s update: %s.\n", ui.program, transcriptLabel(err.Error()))
 			}
 			result = errReported
 			continue

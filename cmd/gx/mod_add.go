@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
 	"gx/internal/profile"
 )
 
-func addModCommand(storage string, args []string, in *os.File, out, notes io.Writer) error {
+func (ui modConsole) addModCommand(ctx context.Context, storage string, args []string, out io.Writer) error {
+	in, notes := ui.stdin, ui.notes
 	var sources []string
 	yes := false
 	for _, arg := range args {
@@ -28,16 +28,22 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 		}
 	}
 	if len(sources) != 1 {
-		return &usageError{"usage: gx mod add SOURCE [--yes]"}
+		return &usageError{"usage: " + ui.program + " add SOURCE [--yes]"}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	confirm := func(s profile.ModShow) error {
 		if _, err := io.WriteString(notes, modPreview(s)); err != nil {
 			return err
 		}
 		if yes {
 			return nil
+		}
+		if in == nil {
+			source := sources[0]
+			if strings.ContainsAny(source, " \t\r\n'\"\\") {
+				source = "'" + strings.ReplaceAll(source, "'", "'\\''") + "'"
+			}
+			fmt.Fprintf(notes, "\nRun /mods add %s --yes to install.\n", transcriptLabel(source))
+			return errModPreview
 		}
 		if !term.IsTerminal(in.Fd()) {
 			fmt.Fprintln(notes, "\nCannot confirm installation without a terminal. Re-run with --yes to install.")
@@ -47,6 +53,9 @@ func addModCommand(storage string, args []string, in *os.File, out, notes io.Wri
 	}
 
 	s, err := profile.InstallMod(ctx, storage, sources[0], confirm)
+	if errors.Is(err, errModPreview) {
+		return nil
+	}
 	if errors.Is(err, errReported) {
 		return err
 	}

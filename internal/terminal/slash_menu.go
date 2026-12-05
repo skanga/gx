@@ -57,6 +57,9 @@ func (m *slashMenu) update(c *composer) {
 		}
 		if !m.dismissed {
 			for _, item := range slashCommands {
+				if item.name == "/mods" && !c.mods {
+					continue
+				}
 				if suffix, ok := strings.CutPrefix(item.name, prefix); ok && suffix != "" {
 					m.suffix = suffix
 					break
@@ -65,7 +68,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" {
+	if hasArg && !(name == "/mods" && c.mods) && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" {
 		m.dismissed = false
 		return
 	}
@@ -102,6 +105,9 @@ func (m *slashMenu) update(c *composer) {
 		return
 	}
 	for _, command := range slashCommands {
+		if command.name == "/mods" && !c.mods {
+			continue
+		}
 		command.rank = modelMatch(command.name[1:], query[1:])
 		if command.rank > 0 {
 			m.items = append(m.items, command)
@@ -120,6 +126,14 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
+	if m.command == "/mods" {
+		for _, verb := range []string{"list", "show", "add", "update", "enable", "disable", "remove"} {
+			if strings.HasPrefix(verb, strings.ToLower(query)) {
+				m.items = append(m.items, slashCommand{name: verb})
+			}
+		}
+		return
+	}
 	if m.command == "/allowlist" {
 		m.allowlistArguments(query)
 		return

@@ -27,7 +27,7 @@ func InstallMod(ctx context.Context, storage, source string, confirm func(ModSho
 
 func publishMod(ctx context.Context, storage, source string, old *installedVersion, confirm func(ModShow, ModChanges) error) (ModShow, error) {
 	var preview ModShow
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return preview, errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	origin, remote, err := parseModSource(source)

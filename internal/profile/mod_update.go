@@ -55,7 +55,7 @@ func (v installedVersion) currentLink(root string) (string, error) {
 
 func UpdateMod(ctx context.Context, storage, name string, confirm func(ModShow, ModChanges) error) (ModRefresh, error) {
 	var result ModRefresh
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return result, errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	if !modName.MatchString(name) {

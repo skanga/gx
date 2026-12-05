@@ -44,6 +44,7 @@ type killedText struct {
 }
 
 type composer struct {
+	mods              bool
 	pastes            []pasteBlock
 	lastPasteID       int
 	lastImageID       int

@@ -40,7 +40,7 @@ type ModList struct {
 
 func ListMods(storage string) (ModList, error) {
 	result := ModList{Kind: "mod_list", Mods: []ListedMod{}}
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return result, errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	root, err := filepath.Abs(filepath.Join(storage, "mods"))

@@ -23,7 +23,7 @@ var modName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,63}$")
 var modToken = regexp.MustCompile("^[0-9a-f]{16}$")
 var modVersion = regexp.MustCompile("^[A-Za-z0-9.+-]{1,64}$")
 
-func modsEnabled(storage string) bool {
+func ModsEnabled(storage string) bool {
 	data, err := SettingsJSON(storage)
 	if err != nil {
 		return false
@@ -80,7 +80,7 @@ func installedModNames(root string) ([]string, bool, error) {
 
 func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 	var empty AgentProfile
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return empty, false, nil
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(storage, "mods"))
@@ -299,7 +299,7 @@ func RemoveMod(storage, name string) error {
 }
 
 func changeModLink(storage, name string, change func(string, bool, os.FileInfo) error) error {
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	if !modName.MatchString(name) {

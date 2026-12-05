@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -18,28 +20,64 @@ import (
 const modUsage = "gx mod [list [--json]] | gx mod update [NAME] [--yes] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable|remove> NAME (aliases: on, off, rm)"
 
 func modCommand(storage string, args []string, out io.Writer) error {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(out, modUsage)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	ui := modConsole{program: "gx mod", stdin: os.Stdin, notes: os.Stderr}
+	return ui.run(ctx, storage, args, out)
+}
+
+// The CLI can prompt on stdin. The session composer owns its input and
+// confirms a preview by rerunning the slash command with --yes.
+type modConsole struct {
+	program string
+	stdin   *os.File
+	notes   io.Writer
+}
+
+var errModPreview = errors.New("mod preview displayed")
+
+func sessionMods(ctx context.Context, storage string, args []string, out io.Writer) error {
+	ui := modConsole{program: "/mods", notes: out}
+	err := ui.run(ctx, storage, args, out)
+	if errors.Is(err, errReported) {
+		return nil
+	}
+	return err
+}
+
+func (ui modConsole) run(ctx context.Context, storage string, args []string, out io.Writer) error {
+	usage := strings.ReplaceAll(modUsage, "gx mod", ui.program)
+	if ui.stdin == nil {
+		usage = strings.ReplaceAll(usage, " [--json]", "")
+	}
+	if len(args) > 0 && (args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
+		if sub := ui.verbUsage(args[0]); sub != "" {
+			usage = "usage: " + sub
+		}
+		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
+	if ui.stdin == nil && slices.Contains(args, "--json") {
+		return errors.New("unknown flag --json")
+	}
 	if len(args) == 0 {
-		return listModCommand(storage, nil, out)
+		return ui.listModCommand(storage, nil, out)
 	}
 	if args[0] == "update" {
-		return updateModCommand(storage, args[1:], os.Stdin, out, os.Stderr)
+		return ui.updateModCommand(ctx, storage, args[1:], out)
 	}
 	if args[0] == "add" {
-		return addModCommand(storage, args[1:], os.Stdin, out, os.Stderr)
+		return ui.addModCommand(ctx, storage, args[1:], out)
 	}
 	if args[0] == "show" {
-		return showModCommand(storage, args[1:], out)
+		return ui.showModCommand(storage, args[1:], out)
 	}
 	if args[0] == "list" || args[0] == "ls" {
-		return listModCommand(storage, args[1:], out)
+		return ui.listModCommand(storage, args[1:], out)
 	}
 	if args[0] == "remove" || args[0] == "rm" {
 		if len(args) != 2 {
-			return &usageError{"gx mod remove needs one mod NAME.\nusage: gx mod remove NAME"}
+			return &usageError{ui.program + " remove needs one mod NAME.\nusage: " + ui.program + " remove NAME"}
 		}
 		if strings.HasPrefix(args[1], "-") {
 			return &usageError{"unknown flag " + transcriptLabel(args[1])}
@@ -51,7 +89,7 @@ func modCommand(storage string, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) != 2 {
-		return &usageError{modUsage}
+		return &usageError{usage}
 	}
 	var enabled bool
 	switch args[0] {
@@ -59,7 +97,7 @@ func modCommand(storage string, args []string, out io.Writer) error {
 		enabled = true
 	case "disable", "off":
 	default:
-		return &usageError{modUsage}
+		return &usageError{usage}
 	}
 	if err := profile.SetModEnabled(storage, args[1], enabled); err != nil {
 		return err
@@ -72,7 +110,32 @@ func modCommand(storage string, args []string, out io.Writer) error {
 	return err
 }
 
-func listModCommand(storage string, args []string, out io.Writer) error {
+func (ui modConsole) verbUsage(verb string) string {
+	switch verb {
+	case "list", "ls":
+		verb = "list"
+	case "show":
+		verb = "show NAME"
+	case "add":
+		return ui.program + " add [--yes] <folder|git URL[@ref]>"
+	case "update":
+		return ui.program + " update [--yes] [NAME]"
+	case "on", "enable":
+		return ui.program + " enable NAME"
+	case "off", "disable":
+		return ui.program + " disable NAME"
+	case "rm", "remove":
+		return ui.program + " remove NAME"
+	default:
+		return ""
+	}
+	if ui.stdin != nil {
+		verb += " [--json]"
+	}
+	return ui.program + " " + verb
+}
+
+func (ui modConsole) listModCommand(storage string, args []string, out io.Writer) error {
 	asJSON := slices.Contains(args, "--json")
 	problem := ""
 	for _, arg := range args {
@@ -83,7 +146,7 @@ func listModCommand(storage string, args []string, out io.Writer) error {
 			problem = "unknown flag " + transcriptLabel(arg)
 			break
 		}
-		problem = "gx mod list takes no arguments."
+		problem = ui.program + " list takes no arguments."
 	}
 	if problem != "" {
 		if asJSON {
@@ -92,7 +155,7 @@ func listModCommand(storage string, args []string, out io.Writer) error {
 			}
 			return errors.Join(errReported, &usageError{problem})
 		}
-		return &usageError{problem + "\nusage: gx mod list [--json]"}
+		return &usageError{problem + "\nusage: " + ui.verbUsage("list")}
 	}
 	list, err := profile.ListMods(storage)
 	if err != nil {
@@ -101,7 +164,7 @@ func listModCommand(storage string, args []string, out io.Writer) error {
 	if asJSON {
 		return json.NewEncoder(out).Encode(list)
 	}
-	return printMods(out, list)
+	return ui.printMods(out, list)
 }
 
 func modCell(s string, limit int) string {
@@ -124,9 +187,9 @@ func modCell(s string, limit int) string {
 	return b.String()
 }
 
-func printMods(out io.Writer, list profile.ModList) error {
+func (ui modConsole) printMods(out io.Writer, list profile.ModList) error {
 	if list.Count == 0 {
-		_, err := fmt.Fprintln(out, "No mods installed. Add one with: gx mod add <folder|url>")
+		_, err := fmt.Fprintln(out, "No mods installed. Add one with: "+ui.program+" add <folder|url>")
 		return err
 	}
 	rows := [][4]string{{"NAME", "VERSION", "STATUS", "SOURCE"}}

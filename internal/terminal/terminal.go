@@ -36,6 +36,8 @@ type ExitSignal syscall.Signal
 
 func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 
+const modHelp = "/mods                 List, inspect, install, update, enable, disable, or remove mods\n"
+
 const help = `/help                 Show commands and keys
 /status               Show current session and connection details
 /compact              Compact earlier conversation turns
@@ -44,7 +46,7 @@ const help = `/help                 Show commands and keys
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
 /mcp list             List MCP servers and project approval status
-/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
 /copy [all|target]    Copy the latest reply or a named excerpt
 /diff                 Review this session's edits
@@ -78,6 +80,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	ModCommand     func(context.Context, string, []string, io.Writer) error
 	ProgramResume  *ProgramResume
 	NewProvider    func(string) *provider.Client
 	launchModel    string
@@ -538,13 +541,35 @@ func (t *Terminal) showEffort(choice string) {
 	t.print("Reasoning effort: " + level + "\n")
 }
 
+// Session commands write previews before committing and share the terminal's output lock.
+type modOutput struct{ t *Terminal }
+
+func (w modOutput) Write(p []byte) (int, error) { w.t.print(string(p)); return len(p), nil }
+func (t *Terminal) runMods(ctx context.Context, line string) error {
+	args, err := commandArgs(line)
+	if err != nil {
+		return err
+	}
+	return t.ModCommand(ctx, t.Storage, args[1:], modOutput{t})
+}
+
 func (t *Terminal) command(line string) (quit, handled bool) {
 	fields := strings.Fields(line)
+	if fields[0] == "/mods" && t.ModCommand != nil {
+		if err := t.runMods(context.Background(), line); err != nil {
+			t.print(err.Error() + "\n")
+		}
+		return false, true
+	}
 	switch fields[0] {
 	case "/quit", "/exit":
 		return true, true
 	case "/help":
-		t.print(help)
+		if t.ModCommand != nil {
+			t.print(help)
+		} else {
+			t.print(strings.Replace(help, modHelp, "", 1))
+		}
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
 	case "/mcp":
@@ -806,6 +831,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.transcript()
 	}
 	var input composer
+	input.mods = t.ModCommand != nil
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.Server {
 		cwd, err := os.Getwd()
@@ -2048,6 +2074,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					t.draw(prefix, &input)
 				}
+				continue
+			}
+			if interactiveTTY && t.ModCommand != nil && len(fields) >= 2 && fields[0] == "/mods" && (fields[1] == "add" || fields[1] == "update") {
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, line string) { result <- t.runMods(ctx, line) }(done, line)
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "show" {

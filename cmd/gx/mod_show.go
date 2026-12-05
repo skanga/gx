@@ -12,7 +12,7 @@ import (
 	"gx/internal/profile"
 )
 
-func showModCommand(storage string, args []string, out io.Writer) error {
+func (ui modConsole) showModCommand(storage string, args []string, out io.Writer) error {
 	asJSON := slices.Contains(args, "--json")
 	var names []string
 	var problem string
@@ -27,10 +27,10 @@ func showModCommand(storage string, args []string, out io.Writer) error {
 		names = append(names, arg)
 	}
 	if len(names) != 1 && problem == "" {
-		problem = "gx mod show needs one mod NAME."
+		problem = ui.program + " show needs one mod NAME."
 	}
 	if problem != "" {
-		err := &usageError{problem + "\nusage: gx mod show NAME [--json]"}
+		err := &usageError{problem + "\nusage: " + ui.verbUsage("show")}
 		if !asJSON {
 			return err
 		}
@@ -43,7 +43,7 @@ func showModCommand(storage string, args []string, out io.Writer) error {
 		switch {
 		case errors.Is(err, profile.ErrModMissing):
 			code = "ModNotFound"
-			msg = fmt.Sprintf("No mod named %s. Run gx mod list to see installed mods.", transcriptLabel(name))
+			msg = fmt.Sprintf("No mod named %s. Run %s list to see installed mods.", transcriptLabel(name), ui.program)
 		case errors.Is(err, profile.ErrModName):
 			code = "ModNotFound"
 			msg = err.Error()

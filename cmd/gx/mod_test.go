@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,5 +91,57 @@ func TestModShow(t *testing.T) {
 	out.Reset()
 	if err := modCommand(home, []string{"show", "missing", "--json"}, &out); err == nil || !strings.Contains(out.String(), "ModNotFound") {
 		t.Fatal(out.String(), err)
+	}
+}
+
+func TestSlashModsPreviewsBeforeChangingStore(t *testing.T) {
+	storage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "local mod")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(manifest string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "mod.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"name":"pack","version":"1"}`)
+	if err := os.Symlink(dir, filepath.Join(storage, "probe")); err != nil {
+		t.Skip(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := sessionMods(context.Background(), storage, args, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if out := run("add", dir); !strings.Contains(out, "Run /mods add '") || !strings.Contains(out, "--yes to install.") {
+		t.Fatal(out)
+	}
+	link := filepath.Join(storage, "mods", "pack")
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("published preview", err)
+	}
+	run("add", dir, "--yes")
+	write(`{"name":"pack","version":"2","mcp":{"web":{"type":"http","url":"https://example.test"}}}`)
+	if out := run("update"); !strings.Contains(out, "Run /mods update pack --yes") {
+		t.Fatal(out)
+	}
+	if out := run("show", "pack"); !strings.Contains(out, "version      1") {
+		t.Fatal(out)
+	}
+	run("update", "pack", "--yes")
+	if out := run("show", "pack"); !strings.Contains(out, "version      2") {
+		t.Fatal(out)
+	}
+	run("rm", "pack")
+	if out := run(); !strings.Contains(out, "/mods add") {
+		t.Fatal(out)
 	}
 }

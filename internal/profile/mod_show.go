@@ -39,7 +39,7 @@ var themeName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 func ShowMod(storage, name string) (ModShow, error) {
 	s := ModShow{Kind: "mod_show", ListedMod: ListedMod{Name: name}, Skills: []string{}, Themes: []string{}, Profiles: []ModProfile{}, Providers: []ModProvider{}, MCP: []ModServer{}}
-	if !modsEnabled(storage) {
+	if !ModsEnabled(storage) {
 		return s, errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	if !modName.MatchString(name) {
