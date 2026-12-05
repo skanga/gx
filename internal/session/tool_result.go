@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -16,6 +17,12 @@ func ResultHandle(text string) string {
 	return "result-" + hex.EncodeToString(hash.Sum(nil)) + ".txt"
 }
 
+// ShellOutputHandle identifies the command text stream stored inside a shell
+// result so byte and line lookups use command-output offsets.
+func ShellOutputHandle(output string) string {
+	return "shell-output-" + strings.TrimPrefix(ResultHandle(output), "result-")
+}
+
 // Look up only results already present in this conversation. A handle is never a path.
 func (s *Session) ToolResult(handle string) (string, error) {
 	const missing = "ResultHandleNotFound: copy the handle from this session's tool result preview"
@@ -23,6 +30,22 @@ func (s *Session) ToolResult(handle string) (string, error) {
 	defer s.mu.Unlock()
 	if text, ok := archiveRecord(s.state, handle); ok {
 		return text, nil
+	}
+	if strings.HasPrefix(handle, "shell-output-") && len(handle) == len("shell-output-")+sha256.Size*2+len(".txt") && strings.HasSuffix(handle, ".txt") {
+		for i := len(s.state.Operations) - 1; i >= 0; i-- {
+			op := s.state.Operations[i]
+			if op.Call.Name != "shell" || op.Status != "completed" {
+				continue
+			}
+			var result struct {
+				Output    *string `json:"output"`
+				Truncated bool
+			}
+			if json.Unmarshal([]byte(op.Result), &result) == nil && result.Output != nil && !result.Truncated && ShellOutputHandle(*result.Output) == handle {
+				return *result.Output, nil
+			}
+		}
+		return "", errors.New(missing)
 	}
 	if len(handle) != len("result-")+sha256.Size*2+len(".txt") || !strings.HasPrefix(handle, "result-") || !strings.HasSuffix(handle, ".txt") {
 		return "", errors.New(missing)

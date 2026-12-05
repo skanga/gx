@@ -30,7 +30,8 @@ type shellJob struct {
 	input      *os.File
 	writeMu    sync.Mutex
 	mu         sync.Mutex
-	output     limitedOutput
+	output     shellOutput
+	delivered  bool
 	signal     int
 	launched   time.Time
 	duration   time.Duration
@@ -216,10 +217,11 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		Code            *int    `json:"exit_code"`
 		Signal          int     `json:"signal,omitempty"`
 		Error           string  `json:"error,omitempty"`
+		Advice          string  `json:"retry_guidance,omitempty"`
 		Accepted        *int    `json:"accepted_bytes"`
 		Duration        *int64  `json:"duration_ms,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
-	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.buf.String(), Truncated: j.output.truncated}
+	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
 	result.Delta, result.OutputTruncated = result.Output, result.Truncated
 	if j.tty {
 		result.Backend, result.Persistence = "tty", "session"
@@ -241,6 +243,8 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 			result.Error = "TimeoutExpired"
 		case j.err != nil:
 			return result.Output, j.err
+		default:
+			result.Advice = shellFailureAdvice(j.code, result.Output, !j.delivered && !result.Truncated)
 		}
 	default:
 		j.yielded = true
@@ -252,7 +256,8 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		result.ID = &j.id
 	}
 	raw, err := json.Marshal(result)
-	j.output = limitedOutput{}
+	j.delivered = j.delivered || j.output.total > 0
+	j.output = shellOutput{}
 	return string(raw), err
 }
 func (w *Workspace) CloseShellJobs() {

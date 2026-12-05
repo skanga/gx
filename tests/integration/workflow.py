@@ -1604,6 +1604,44 @@ assert configure("get", budget)["entries"][0]["origin"] == "project"
 assert configure("set", budget, "1_024")["changed"]
 invalid = subprocess.run([binary, "config", "set", budget, "1023", "--json"], cwd=repo, env=env, capture_output=True)
 assert invalid.returncode == 2 and json.loads(invalid.stdout)["code"] == "InvalidConfigValue"
+# The shell result must remain parseable at the smallest configured model
+# budget, with the actual failure at the tail and a usable output handle.
+shell_home = {"GX_HOME": str(tmp / "shell-output-home")}
+# Use the existing workspace setting with an explicit 1024-byte cap.
+(repo / ".gx.json").write_text('{"max_tool_result_bytes":1024}')
+log = "BUILD_START\n" + ("line αβγ\n" * 600) + "MIDDLE_DIAGNOSTIC\n" + ("line αβγ\n" * 600) + "FAIL: TestAddition\n"
+(repo / "build.log").write_text(log)
+steps = [("shell", {"command":"cat build.log; exit 1"})]
+requests.clear()
+shell_terminal = Terminal(extra_env=shell_home, flags=("-mode","full-access"))
+exchange(shell_terminal, "Inspect the build failure.")
+projected = requests[-1]["messages"][-1]["content"]
+preview = json.loads(projected)
+assert len(projected.encode()) <= 1024 and preview["exit_code"] == 1 and preview["state"] == "completed", preview
+assert preview["output_truncated"] and preview["output_delta"].startswith("BUILD_START") and preview["output_delta"].endswith("FAIL: TestAddition\n")
+assert "MIDDLE_DIAGNOSTIC" not in projected and "retry_guidance" not in preview
+handle = preview["full_output_handle"]
+requests.clear()
+steps = [("read_tool_result", {"handle":handle, "query":"MIDDLE_DIAGNOSTIC"})]
+exchange(shell_terminal, "Find the middle diagnostic.")
+assert "602|MIDDLE_DIAGNOSTIC" in requests[-1]["messages"][-1]["content"]
+requests.clear()
+steps = [("shell", {"command":"printf 'Usage: compile FILE\\n'; exit 64"})]
+exchange(shell_terminal, "Check the compiler invocation.")
+assert "required arguments" in json.loads(requests[-1]["messages"][-1]["content"])["retry_guidance"]
+requests.clear()
+(repo / "build.log").write_text("FIRST_LINE\n" + "log entry\n" * 10000 + "FINAL_ASSERTION\n")
+steps = [("shell", {"command":"cat build.log; exit 1"})]
+exchange(shell_terminal, "Inspect the larger log.")
+projected = requests[-1]["messages"][-1]["content"]
+preview = json.loads(projected)
+assert len(projected.encode()) <= 1024 and preview["exit_code"] == 1 and preview["output_truncated"], preview
+assert "FIRST_LINE" in preview["output_delta"] and "FINAL_ASSERTION" in preview["output_delta"]
+assert "result_handle" in preview and "full_output_handle" not in preview
+shell_terminal.close()
+(repo / ".gx.json").write_text('{"max_tool_result_bytes":2048}')
+requests.clear()
+
 original = "αβγ" * 240 + "\nend of complete result"
 (repo / "large.txt").write_text(original)
 steps = [("read_file", {"path": "large.txt"})]
