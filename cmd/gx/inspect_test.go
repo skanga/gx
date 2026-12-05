@@ -56,7 +56,7 @@ func TestInspectSessionCLI(t *testing.T) {
 	}
 	var detail session.Detail
 	raw := command(other, "--id="+s.ID(), "--tail=2", "--json")
-	if err = json.Unmarshal([]byte(raw), &detail); err != nil || detail.Total != 3 || detail.First != 2 || len(detail.History) != 2 || detail.History[0].User.Text != "two" || detail.History[1].Assistant != "answer three" {
+	if err = json.Unmarshal([]byte(raw), &detail); err != nil || detail.Total != 3 || detail.First != 2 || len(detail.History) != 2 || detail.History[0].User.Text != "two" || detail.History[1].Assistant == nil || *detail.History[1].Assistant != "answer three" {
 		t.Fatal(raw, err)
 	}
 	text := command(repo, "last", "--tail", "1")
@@ -70,11 +70,31 @@ func TestInspectSessionCLI(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatal("inspection changed snapshot", err)
 	}
-	if err = s.MarkInterrupted(); err != nil {
+	calls := []model.Call{{ID: "earlier", Name: "read_file"}, {ID: "held", Name: "shell"}}
+	if err = s.Append(model.Message{Role: "assistant", Calls: calls}); err != nil {
 		t.Fatal(err)
 	}
-	if raw := command(repo, s.ID(), "--tail", "1", "--json"); !strings.Contains(raw, `"kind":"interrupted"`) {
+	if err = s.Start(calls[0], "allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish("earlier", "completed", "one\r\ntwo\tthree\x1b[2J\n", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Start(calls[1], "allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkInterrupted(""); err != nil {
+		t.Fatal(err)
+	}
+	raw = command(repo, s.ID(), "--tail", "1", "--json")
+	if !strings.Contains(raw, `"assistant":null`) || !strings.Contains(raw, `"tool_call":{"id":"held","name":"shell"`) || !strings.Contains(raw, `"completed_tool_names":["read_file"]`) {
 		t.Fatal(raw)
+	}
+	text = command(repo, s.ID(), "--tail", "1")
+	for _, want := range []string{"one\ntwo\tthree\\x1b[2J\n", "[interrupted]\ntool_call_id: held\ntool_name: shell\ncompleted_tools: read_file\n"} {
+		if !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
 	}
 }
 

@@ -101,7 +101,7 @@ func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
 	requireOK(t, source.Append(model.Message{Role: "user", Content: "first"}))
 	requireOK(t, source.Append(model.Message{Role: "assistant", Content: "answer"}))
 	requireOK(t, source.Append(model.Message{Role: "user", Content: "second"}))
-	requireOK(t, source.MarkInterrupted())
+	requireOK(t, source.MarkInterrupted("partial answer"))
 	requireOK(t, source.Close())
 	rebound, err := OpenID(root, moved, source.ID())
 	requireOK(t, err)
@@ -127,9 +127,16 @@ func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
 		}
 		detail, err := Inspect(root, caller, id, 0)
 		requireOK(t, err)
-		if detail.Total != 2 || detail.History[1].Kind != "interrupted" || detail.History[1].User.Text != "second" {
+		if detail.Total != 2 || detail.History[1].Kind != "interrupted" || detail.History[1].User.Text != "second" || detail.History[1].Assistant == nil || *detail.History[1].Assistant != "partial answer" {
 			t.Fatal(detail)
 		}
+		resumed, err := OpenID(root, caller, id)
+		requireOK(t, err)
+		history := resumed.ContextMessages()
+		if last := history[len(history)-1]; last.Role != "assistant" || last.Content != "partial answer" {
+			t.Fatal(history)
+		}
+		requireOK(t, resumed.Close())
 	}
 	after, err := os.ReadFile(source.path)
 	requireOK(t, err)

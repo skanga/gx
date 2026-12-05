@@ -39,11 +39,16 @@ type InspectStep struct {
 type TurnExecution struct {
 	Steps []InspectStep `json:"tool_steps"`
 }
+type InterruptedTools struct {
+	Call      *InspectCall `json:"tool_call"`
+	Completed []string     `json:"completed_tool_names"`
+}
 type InspectTurn struct {
-	Kind      string        `json:"kind"`
-	User      TurnUser      `json:"user"`
-	Assistant string        `json:"assistant"`
-	Execution TurnExecution `json:"execution"`
+	*InterruptedTools
+	Kind      string         `json:"kind"`
+	User      TurnUser       `json:"user"`
+	Assistant *string        `json:"assistant"`
+	Execution *TurnExecution `json:"execution,omitempty"`
 }
 type Detail struct {
 	Kind     string        `json:"kind"`
@@ -54,6 +59,27 @@ type Detail struct {
 	First    int           `json:"first_turn,omitempty"`
 	Language string        `json:"conversation_language"`
 	History  []InspectTurn `json:"history"`
+}
+
+func (t *InspectTurn) interrupt(operations map[string]Operation) {
+	t.Kind = "interrupted"
+	t.InterruptedTools = &InterruptedTools{Completed: []string{}}
+	if len(t.Execution.Steps) == 0 {
+		t.Execution = nil
+		return
+	}
+	for i, step := range t.Execution.Steps {
+		for _, call := range step.Calls {
+			switch operations[call.ID].Status {
+			case "completed", "success", "error":
+				t.Completed = append(t.Completed, call.Name)
+			case "", "started", "uncertain", "cancelled":
+				if i == len(t.Execution.Steps)-1 && t.Call == nil {
+					t.Call = &call
+				}
+			}
+		}
+	}
 }
 
 func LatestSummary(root, repo string) (Summary, error) {
@@ -161,10 +187,10 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		switch m.Role {
 		case "user":
 			if turn != nil {
-				turn.Kind = "interrupted"
+				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: TurnExecution{Steps: []InspectStep{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{Steps: []InspectStep{}}}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
@@ -173,7 +199,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				continue
 			}
 			if len(m.Calls) == 0 {
-				turn.Assistant = m.Content
+				turn.Assistant = &m.Content
 				result.History = append(result.History, *turn)
 				turn = nil
 				continue
@@ -187,9 +213,12 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
 		}
+		if turn != nil && m.InterruptedReply != "" {
+			turn.Assistant = &m.InterruptedReply
+		}
 	}
 	if turn != nil && s.Interrupted {
-		turn.Kind = "interrupted"
+		turn.interrupt(operations)
 		result.History = append(result.History, *turn)
 	}
 	result.Total = len(result.History)

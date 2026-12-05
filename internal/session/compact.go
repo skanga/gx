@@ -55,10 +55,22 @@ func (s *Session) ContextMessages() []model.Message {
 	if n := len(s.state.Checkpoints); n > 0 {
 		start = s.state.Checkpoints[n-1].End
 	}
-	for _, m := range s.state.Messages[start:] {
-		history = append(history, m.Clone())
-	}
+	history = appendContext(history, s.state.Messages[start:])
 	attachSkillContext(history)
+	return history
+}
+
+// The saved turn keeps its interruption boundary. The provider also needs the
+// assistant text already shown to the user when it receives a follow-up.
+func appendContext(history, messages []model.Message) []model.Message {
+	for _, m := range messages {
+		partial := m.InterruptedReply
+		m.InterruptedReply = ""
+		history = append(history, m.Clone())
+		if partial != "" {
+			history = append(history, model.Message{Role: "assistant", Content: partial})
+		}
+	}
 	return history
 }
 
@@ -161,6 +173,9 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 				b.WriteByte('\n')
 			}
 		}
+		if m.InterruptedReply != "" {
+			fmt.Fprintf(&b, "Interrupted assistant reply: %s\n", m.InterruptedReply)
+		}
 	}
 	entries := c.Entries
 	if c.Folded {
@@ -221,9 +236,7 @@ func (s *Session) CompactionWindow(keep int) (start, end int, older []model.Mess
 	if start > 0 && !s.memory {
 		older = append([]model.Message{{Role: "assistant", Content: fmt.Sprintf("Earlier compaction (saved as L%d). Include its outstanding goals, decisions and status in the new summary.\n%s", len(s.state.Checkpoints), ledgerText(s.state, len(s.state.Checkpoints)-1))}}, older...)
 	}
-	for _, m := range s.state.Messages[start:end] {
-		older = append(older, m.Clone())
-	}
+	older = appendContext(older, s.state.Messages[start:end])
 	attachSkillContext(older)
 	return start, end, older
 }

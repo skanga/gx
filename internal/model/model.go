@@ -19,14 +19,16 @@ type Usage struct {
 type Image struct{ Name, MediaType, Base64 string }
 
 type Message struct {
-	SkillContext string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
-	Images       []Image `json:",omitempty"`
-	Usage        *Usage  `json:",omitempty"`
-	Role         string
-	Content      string
-	ToolCallID   string
-	Calls        []Call
-	Codex        *CodexReplay `json:",omitempty"`
+	// InterruptedReply is the streamed response following this message when a turn stopped.
+	InterruptedReply string  `json:",omitempty"`
+	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	Images           []Image `json:",omitempty"`
+	Usage            *Usage  `json:",omitempty"`
+	Role             string
+	Content          string
+	ToolCallID       string
+	Calls            []Call
+	Codex            *CodexReplay `json:",omitempty"`
 }
 
 // CodexReplay carries opaque reasoning only between turns on the same endpoint and model.

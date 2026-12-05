@@ -506,6 +506,14 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         assert len(snapshots) == 1
         source = snapshots[0]
         original_snapshot = source.read_bytes()
+        assert b"assistant> Streaming now" in t.output and b"[interrupted]" in t.output
+        inspected = subprocess.run([binary, "session", source.stem, "--tail", "1", "--json"],
+                                   cwd=repo, env=dict(os.environ, GX_HOME=str(repo.parent / "state")),
+                                   capture_output=True, check=True)
+        turn = json.loads(inspected.stdout)["history"][0]
+        assert (turn["kind"], turn["assistant"], turn["tool_call"], turn["completed_tool_names"]) == (
+            "interrupted", "Streaming now", None, [])
+        assert "execution" not in turn
         t.send(b"/fork")
         t.expect(b"Fork [3/3]> ")
         os.write(t.fd, b"\x1b[A")

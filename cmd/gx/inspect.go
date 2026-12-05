@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/session"
 )
@@ -197,7 +198,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		detail = session.Detail{ID: id, Created: summary.Created, Updated: summary.Updated, Language: summary.Language, Total: summary.Turns}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[session] %s\ncreated_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", detail.ID, detail.Created, detail.Updated, detail.Language, detail.Total)
+	fmt.Fprintf(&b, "[session] %s\ncreated_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", transcriptLabel(detail.ID), detail.Created, detail.Updated, transcriptLabel(detail.Language), detail.Total)
 	if detail.First > 0 {
 		fmt.Fprintf(&b, "first_turn: %d\n", detail.First)
 	}
@@ -210,38 +211,75 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 			fmt.Fprintf(&b, "[images] %d\n", len(t.User.Images))
 		}
 		for _, im := range t.User.Images {
-			fmt.Fprintf(&b, " - %s (%s)\n", tableText(im.Path), tableText(im.MediaType))
+			fmt.Fprintf(&b, " - %s (%s)\n", transcriptLabel(im.Path), transcriptLabel(im.MediaType))
 		}
-		if len(t.Execution.Steps) > 0 {
+		var steps []session.InspectStep
+		if t.Execution != nil {
+			steps = t.Execution.Steps
+		}
+		if len(steps) > 0 {
 			b.WriteString("[execution]\n")
 		}
-		for _, step := range t.Execution.Steps {
+		for _, step := range steps {
 			if step.Assistant != "" {
 				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(step.Assistant))
 			}
 			for _, c := range step.Calls {
-				fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", tableText(c.ID), tableText(c.Name), transcriptText(c.Arguments))
+				fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", transcriptLabel(c.ID), transcriptLabel(c.Name), transcriptText(c.Arguments))
 			}
 			for _, r := range step.Results {
-				fmt.Fprintf(&b, "tool_result: %s %s %s\noutput:\n%s\n", tableText(r.ID), tableText(r.Name), tableText(r.Status), transcriptText(r.Output))
+				fmt.Fprintf(&b, "tool_result: %s %s %s\noutput:\n%s\n", transcriptLabel(r.ID), transcriptLabel(r.Name), transcriptLabel(r.Status), transcriptText(r.Output))
 			}
 		}
-		if t.Kind == "interrupted" {
+		if t.Assistant != nil {
+			fmt.Fprintf(&b, "[assistant]\n%s\n", transcriptText(*t.Assistant))
+		}
+		if t.InterruptedTools != nil {
 			b.WriteString("[interrupted]\n")
-		} else {
-			fmt.Fprintf(&b, "[assistant]\n%s\n", transcriptText(t.Assistant))
+			if t.Call == nil {
+				b.WriteString("tool: (none)\n")
+			} else {
+				fmt.Fprintf(&b, "tool_call_id: %s\ntool_name: %s\n", transcriptLabel(t.Call.ID), transcriptLabel(t.Call.Name))
+			}
+			if len(t.Completed) > 0 {
+				fmt.Fprintf(&b, "completed_tools: %s\n", transcriptLabel(strings.Join(t.Completed, ", ")))
+			}
 		}
 	}
 	_, err = io.WriteString(out, b.String())
 	return err
 }
 
+func transcriptLabel(s string) string { return escapeTranscript(s, false) }
+
 func transcriptText(s string) string {
-	lines := strings.Split(s, "\n")
-	for i := range lines {
-		lines[i] = tableText(lines[i])
+	if s == "" {
+		return "(empty)"
 	}
-	return strings.Join(lines, "\n")
+	// The caller terminates the block with one newline.
+	return strings.TrimSuffix(escapeTranscript(s, true), "\n")
+}
+
+func escapeTranscript(s string, multiline bool) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case multiline && strings.HasPrefix(s, "\r\n"):
+			b.WriteByte('\n')
+			size = 2
+		case multiline && (r == '\n' || r == '\t'):
+			b.WriteRune(r)
+		case r == utf8.RuneError && size == 1 || r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", s[0])
+		case r >= 0x80 && r <= 0x9f || !multiline && ((r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) || (r >= 0x2060 && r <= 0x206f) || r == 0xfeff):
+			fmt.Fprintf(&b, "\\u{%04x}", r)
+		default:
+			b.WriteString(s[:size])
+		}
+		s = s[size:]
+	}
+	return b.String()
 }
 
 func sessionLookupError(out io.Writer, asJSON bool, err error) error {

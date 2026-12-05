@@ -746,11 +746,15 @@ func (s *Session) SuspendRequest(system string) error {
 
 // MarkInterrupted closes the current turn for transcript readers while
 // preserving its provider messages for session recovery.
-func (s *Session) MarkInterrupted() error {
+func (s *Session) MarkInterrupted(partial string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
+	if partial != "" && len(next.Messages) > 0 && (len(next.TurnSeals) == 0 || next.TurnSeals[len(next.TurnSeals)-1].End < len(next.Messages)) {
+		next.Messages = slices.Clone(next.Messages)
+		next.Messages[len(next.Messages)-1].InterruptedReply = partial
+	}
 	next.Interrupted = true
 	return s.save(next)
 }

@@ -271,6 +271,9 @@ func (t *Terminal) transcript() {
 		for _, call := range m.Calls {
 			t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
 		}
+		if m.InterruptedReply != "" {
+			t.print("assistant> " + m.InterruptedReply + "\n[interrupted]\n")
+		}
 	}
 	for _, op := range t.Agent.Session.Operations() {
 		if op.Status == "uncertain" {

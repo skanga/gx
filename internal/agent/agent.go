@@ -168,6 +168,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		basePrompt = system
 	}
+	var partial strings.Builder
 	ownsTurn := resume
 	savedSystem := basePrompt
 	defer func() {
@@ -178,7 +179,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 			saveErr = a.Session.SuspendRequest(savedSystem)
 		} else {
-			saveErr = a.Session.MarkInterrupted()
+			saveErr = a.Session.MarkInterrupted(partial.String())
 		}
 		if saveErr != nil {
 			runErr = errors.Join(runErr, saveErr)
@@ -251,6 +252,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if emit == nil {
 		emit = a.Print
 	}
+	stream := func(text string) {
+		partial.WriteString(text)
+		emit(text)
+	}
 	tools, behind := a.Workspace.ToolCatalog()
 	if len(behind) > 0 {
 		basePrompt += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
@@ -283,7 +288,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				history = requestHistory()
 			}
 		}
-		reply, err := a.Provider.Turn(ctx, history, tools, emit)
+		reply, err := a.Provider.Turn(ctx, history, tools, stream)
 		if errors.Is(err, model.ErrContextOverflow) {
 			if err := a.compact(ctx, 0); err != nil {
 				return err
@@ -291,7 +296,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			reply, err = a.Provider.Turn(ctx, requestHistory(), tools, emit)
+			partial.Reset()
+			reply, err = a.Provider.Turn(ctx, requestHistory(), tools, stream)
 		}
 		a.Print("\n")
 		if ctx.Err() != nil {
@@ -309,6 +315,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err = a.Session.Append(reply); err != nil {
 			return err
 		}
+		partial.Reset()
 		if len(reply.Calls) == 0 {
 			return nil
 		}
