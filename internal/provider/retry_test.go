@@ -67,6 +67,10 @@ func TestExplicitStreamErrorRecovery(t *testing.T) {
 		{`{"type":"response.failed","response":{"error":{"code":"invalid_prompt"}}}`, ""},
 		{`{"type":"error","code":"insufficient_quota"}`, ""},
 		{`{"type":"error","code":"unknown_code"}`, ""},
+		{`{"type":"response.incomplete","response":{"status":"incomplete"}}`, "server"},
+		{`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"something_new"}}}`, "server"},
+		{`{"type":"response.done","response":{"status":"cancelled"}}`, "server"},
+		{`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}`, ""},
 	} {
 		msg, err := readStream(strings.NewReader(events(tc.wire)), true, nil)
 		var retry *model.RetryFailure

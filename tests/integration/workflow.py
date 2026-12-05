@@ -73,6 +73,13 @@ summary_replies = []
 
 mcp_http_methods = []
 
+codex_recovery_endings = {
+    "Recover an explicit server error.": {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
+    "Recover an unexplained incomplete response.": {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "something_new"}}},
+    "Recover a provider cancellation.": {"type": "response.done", "response": {"status": "cancelled"}},
+}
+
+
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -171,7 +178,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
-        if self.path == "/v1/responses" and "Recover an explicit server error." in json.dumps(request.get("input", [])):
+        ending = None
+        if self.path == "/v1/responses":
+            model_input = json.dumps(request.get("input", []))
+            ending = next((frame for text, frame in codex_recovery_endings.items() if text in model_input), None)
+        if ending:
             requests.append(request)
             if len(requests) == 1:
                 frames = [
@@ -179,7 +190,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     {"type": "response.output_item.added", "output_index": 1, "item": {
                         "type": "function_call", "id": "failed", "call_id": "failed", "name": "write_file",
                         "arguments": json.dumps({"path": "failed-write.txt", "content": "wrong"})}},
-                    {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
+                    ending,
                 ]
                 body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
             else:
@@ -2687,15 +2698,16 @@ check_instructions(True)
 
 # An explicit session preference survives resume, including an explicit "off".
 protocol = "codex"
-requests.clear()
-t = Terminal(flags=("ask", "--json", "--yolo", "--no-save", "Recover an explicit server error."),
-             first_output=b"Gateway error")
-t.expect(b'"final_output":"Recovered Codex answer."')
-t.close(finished=True)
-answer = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
-assert answer["output"] == answer["final_output"] and not answer["tool_calls"], answer
-assert answer["recovery"] == {"state": "recovered", "attempt": 2, "cause": "server"}
-assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "failed-write.txt").exists()
+for prompt in codex_recovery_endings:
+    requests.clear()
+    t = Terminal(flags=("ask", "--json", "--yolo", "--no-save", prompt),
+                 first_output=b"Gateway error")
+    t.expect(b'"final_output":"Recovered Codex answer."')
+    t.close(finished=True)
+    answer = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+    assert answer["output"] == answer["final_output"] and not answer["tool_calls"], answer
+    assert answer["recovery"] == {"state": "recovered", "attempt": 2, "cause": "server"}
+    assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "failed-write.txt").exists()
 assert configure("get", "fast_mode")["entries"][0]["value"] is False
 assert configure("set", "fast_mode", "true")["changed"]
 def check_fast_turn(t, enabled):

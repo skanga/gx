@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -106,6 +107,19 @@ func TestAnthropicIncompleteReply(t *testing.T) {
 		m, err := readAnthropic(strings.NewReader(stream), nil, true)
 		if err == nil || len(m.Calls) != 0 {
 			t.Fatalf("returned executable calls: %v, %v", m, err)
+		}
+	}
+}
+
+func TestAnthropicPauseTurnWithholdsToolCall(t *testing.T) {
+	wire := anthropicFixture(t, "tool_call")
+	for _, stop := range []string{"pause_turn", "another_reason", "", "refusal"} {
+		raw := strings.Replace(wire, `"stop_reason":"tool_use"`, `"stop_reason":"`+stop+`"`, 1)
+		msg, err := readAnthropic(strings.NewReader(raw), nil, true)
+		var retry *model.RetryFailure
+		wantRetry := stop != "" && stop != "refusal"
+		if len(msg.Calls) != 0 || err == nil || errors.As(err, &retry) != wantRetry || retry != nil && retry.Cause != "server" {
+			t.Fatal(stop, msg, err)
 		}
 	}
 }

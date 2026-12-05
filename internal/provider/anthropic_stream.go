@@ -264,8 +264,10 @@ func (s *anthropicReader) finish() (model.Message, error) {
 		// Only a later tool start proves the preceding call was complete.
 	case "refusal":
 		return model.Message{}, errors.New("Anthropic refused the request")
-	default:
+	case "":
 		return model.Message{}, errInvalid
+	default:
+		return model.Message{}, serverFailure(errors.New("Anthropic ended the response with an unrecognized stop reason"))
 	}
 	m := model.Message{Role: "assistant", Content: s.text.String()}
 	lastTool := -1

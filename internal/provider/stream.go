@@ -292,7 +292,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 				}
 			}
 			switch status {
-			case "completed", "incomplete", "failed", "cancelled":
+			case "cancelled":
+				return false, serverFailure(errors.New("provider cancelled the response"))
+			case "completed", "incomplete", "failed":
 				e.Type = "response." + status
 			default:
 				return false, errInvalid
@@ -377,8 +379,11 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		}
 		return false, failure
 	case "response.incomplete":
+		if e.Response.Incomplete != nil && e.Response.Incomplete.Reason == "content_filter" {
+			return false, errors.New("provider filtered response")
+		}
 		if e.Response.Incomplete == nil || e.Response.Incomplete.Reason != "max_output_tokens" {
-			return false, errIncomplete
+			return false, serverFailure(errIncomplete)
 		}
 		for i, item := range e.Response.Output {
 			switch item.Type {
