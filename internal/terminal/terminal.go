@@ -1016,7 +1016,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if result.text != "" {
 				input.autoSpaceCursor = 0
-				input.insertPaste(result.text, true)
+				if err := input.pasteWithImagePaths(t.Repo, result.text); err != nil {
+					t.print("Could not paste image: " + err.Error() + "\n")
+				}
 				refreshFiles()
 				input.slash.update(&input)
 				input.updateWorkspaceActions()
@@ -1415,6 +1417,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			line := ev.line
+			directLine := ev.submit && line != ""
 			if ev.submit && line == "" && len(input.text) > 0 {
 				line = input.expandedDraft()
 			}
@@ -1468,8 +1471,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						input.autoSpaceCursor = 0
 						if waiting != nil {
 							ev.line = strings.NewReplacer("\n", " ", "\t", " ").Replace(ev.line)
+							input.insertPaste(ev.line, false)
+						} else if err := input.pasteWithImagePaths(t.Repo, ev.line); err != nil {
+							t.print("Could not paste image: " + err.Error() + "\n")
 						}
-						input.insertPaste(ev.line, waiting == nil)
 					} else {
 						input.edit(ev.key)
 					}
@@ -1482,6 +1487,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+			}
+			if waiting == nil && (done == nil || workingTurn) && strings.Contains(line, ".") && !isSlashCommand(line) {
+				if directLine {
+					input.setDraft(line)
+				}
+				if err := input.promoteTypedImagePaths(t.Repo); err != nil {
+					t.print("Could not attach image: " + err.Error() + "\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				line = input.expandedDraft()
 			}
 			if waiting == nil && strings.TrimSpace(line) == "/paste" {
 				input.clear()

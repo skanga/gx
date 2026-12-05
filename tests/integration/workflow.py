@@ -1199,6 +1199,25 @@ if sys.platform == "darwin":
         assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
 t.close()
 
+# Capture pasted files immediately. A path typed in the same draft is
+# resolved when Enter submits, preserving the order and surrounding text.
+first_file = repo / "pasted image.PNG"
+first_file.write_bytes(base64.b64decode(pixel))
+typed_file = repo / "typed.gif"
+typed_file.write_bytes(b"GIF89a")
+t = Terminal()
+os.write(t.fd, b'\x1b[200~inspect "pasted image.PNG", then \x1b[201~')
+t.expect(b"gx> inspect [Image 1], then ")
+first_file.unlink()
+t.send(b"typed.gif?! and missing.png")
+t.expect(b"Session continued.")
+parts = requests.pop()["messages"][-1]["content"]
+assert parts[0]["text"] == "inspect [Image #1], then [Image #2]?! and missing.png", parts
+assert [p["image_url"]["url"] for p in parts[1:]] == [
+    "data:image/png;base64," + pixel, "data:image/gif;base64," + base64.b64encode(b"GIF89a").decode()]
+typed_file.unlink()
+t.close()
+
 # A remote session asks the user's terminal for a PNG, including via /paste.
 # Split the bytes across two DATA packets and verify the model receives the image.
 t = Terminal(extra_env=dict(clip_env, SSH_CONNECTION="client 22 server 22"))

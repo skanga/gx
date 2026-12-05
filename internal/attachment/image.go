@@ -16,6 +16,8 @@ import (
 
 const MaxImageBytes = 20 << 20
 
+var ErrUnsupportedImage = errors.New("UnsupportedImageType")
+
 func LoadImages(root string, paths []string) ([]model.Image, error) {
 	var images []model.Image
 	for _, path := range paths {
@@ -31,11 +33,16 @@ func LoadImages(root string, paths []string) ([]model.Image, error) {
 	return images, nil
 }
 func LoadImage(root, path string) (model.Image, error) {
-	var img model.Image
 	path = strings.TrimSpace(path)
 	if len(path) >= 2 && (path[0] == '"' || path[0] == 39) && path[len(path)-1] == path[0] {
 		path = path[1 : len(path)-1]
 	}
+	return LoadImagePath(root, path)
+}
+
+// LoadImagePath reads a decoded filename, preserving literal spaces and quotes.
+func LoadImagePath(root, path string) (model.Image, error) {
+	var img model.Image
 	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -51,7 +58,7 @@ func LoadImage(root, path string) (model.Image, error) {
 		return img, err
 	}
 	if !info.Mode().IsRegular() {
-		return img, errors.New("UnsupportedImageType")
+		return img, ErrUnsupportedImage
 	}
 	if info.Size() > MaxImageBytes {
 		return img, errors.New("ImageTooLarge")
@@ -83,7 +90,7 @@ func ImageFromBytes(name string, data []byte) (model.Image, error) {
 	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		img.MediaType = "image/webp"
 	default:
-		return img, errors.New("UnsupportedImageType")
+		return img, ErrUnsupportedImage
 	}
 	img.Name = name
 	img.Base64 = base64.StdEncoding.EncodeToString(data)

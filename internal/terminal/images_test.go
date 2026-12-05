@@ -68,3 +68,50 @@ func TestClipboardImageEdits(t *testing.T) {
 		t.Fatal("history lost image attachments")
 	}
 }
+
+func TestInlineImagePathSyntax(t *testing.T) {
+	for _, tc := range []struct{ input, path, suffix string }{
+		{`/tmp/photo.png,`, `/tmp/photo.png`, ","},
+		{`@~/Desktop/test.png`, `~/Desktop/test.png`, ""},
+		{`@"/tmp/quoted image.webp"?!`, `/tmp/quoted image.webp`, "?!"},
+		{`'photo with spaces.JPG'.`, `photo with spaces.JPG`, "."},
+		{`photo\ image.jpeg`, "photo image.jpeg", ""},
+		{`@"a\\b\"c.gif"`, `a\b"c.gif`, ""},
+		{`@@photo.png`, "", ""},
+		{`"photo.png,"`, "", ""},
+		{`photo.png\,`, "", ""},
+		{`@"photo.png"other.png`, "", ""},
+		{`@"photo.png`, "", ""},
+		{`@"a\.png"`, "", ""},
+	} {
+		text := []rune(tc.input)
+		end, pathEnd := imageTokenEnd(text, 0)
+		if path := inlineImagePath(text[:pathEnd]); path != tc.path || string(text[pathEnd:end]) != tc.suffix {
+			t.Errorf("%q: path %q suffix %q", tc.input, path, string(text[pathEnd:end]))
+		}
+	}
+}
+
+func TestImageCommandPasteIsOneEdit(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.png"), []byte("\x89PNG\r\n\x1a\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ draft, paste string }{
+		{"", "/image a.png, describe"},
+		{"/img ", "a.png, describe"},
+	} {
+		var c composer
+		c.setDraft(tc.draft)
+		if err := c.pasteWithImagePaths(root, tc.paste); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.expandedDraft(); got != "[Image #1], describe" || len(c.draftImages()) != 1 {
+			t.Fatal(got)
+		}
+		c.edit(31)
+		if string(c.text) != tc.draft || len(c.draftImages()) != 0 {
+			t.Fatal("undo lost the original draft")
+		}
+	}
+}
