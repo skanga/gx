@@ -113,6 +113,13 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 }
 
 var escapeKeys = map[string]key{
+	"\x1bd": deleteWordRight, "\x1b\x1bd": deleteWordRight,
+	"\x1b\x7f": deleteWordLeft, "\x1b\b": deleteWordLeft,
+	"\x1b[3;3~": deleteWordRight, "\x1b[3;5~": deleteWordRight,
+	"\x1b[127;3u": deleteWordLeft, "\x1b[127;5u": deleteWordLeft,
+	"\x1b[100;3u": deleteWordRight, "\x1b[27;3;100~": deleteWordRight,
+	"\x1b[27;3;127~": deleteWordLeft, "\x1b[27;5;127~": deleteWordLeft,
+	"\x1b[57426;3u": deleteWordRight, "\x1b[57426;5u": deleteWordRight,
 	"\x1b\x1b[D": wordLeft, "\x1b\x1b[C": wordRight,
 	"\x1b\x1bb": wordLeft, "\x1b\x1bf": wordRight,
 	"\x1bb": wordLeft, "\x1bf": wordRight,

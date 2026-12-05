@@ -175,7 +175,7 @@ func (c *composer) inlineKey(k key) bool {
 		c.text = append(c.text[:p.start], []rune("$"+s.Name+" ")...)
 		c.cursor = len(c.text)
 		c.autoSpaceCursor = c.cursor
-		c.bound = append(c.bound, boundSkill{p.start, s})
+		c.bound = append(c.bound, boundSkill{start: p.start, skill: s, ownsSpace: true})
 		c.inline = nil
 	default:
 		return false

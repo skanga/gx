@@ -179,3 +179,81 @@ func TestWordKeyReports(t *testing.T) {
 		}
 	}
 }
+
+func TestWordDeleteRanges(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		key           key
+	}{
+		{"αβ.|a_b  next", "αβ.|next", deleteWordRight},
+		{"αβ|.  a_b next", "αβ|a_b next", deleteWordRight},
+		{"word.é_中--|tail", "word.|tail", deleteWordLeft},
+		{"|at start", "|at start", deleteWordLeft},
+		{"at end|", "at end|", deleteWordRight},
+		{"a👍🏽|b", "a|b", 127},
+		{"a|e\u0301b", "a|b", del},
+		{"a|🇺🇸b", "a|b", 4},
+	} {
+		left, right, _ := strings.Cut(tc.before, "|")
+		var c composer
+		c.set(left + right)
+		c.cursor = len([]rune(left))
+		c.edit(tc.key)
+		if got := string(c.text[:c.cursor]) + "|" + string(c.text[c.cursor:]); got != tc.after {
+			t.Errorf("%s: got %s, want %s", tc.before, got, tc.after)
+		}
+	}
+}
+
+func TestDeleteBoundSkillAsWord(t *testing.T) {
+	for _, tc := range []struct {
+		k      key
+		cursor int
+		claim  bool
+		want   string
+	}{
+		{deleteWordLeft, 3, false, " next"},
+		{deleteWordRight, 3, false, " next"},
+		{del, 0, false, "next"},
+		{127, 3, false, " next"},
+		{deleteWordLeft, 8, false, " next"},
+		{deleteWordRight, 0, false, "next"},
+		{deleteWordRight, 0, true, " next"},
+		{deleteWordLeft, 9, false, "next"},
+	} {
+		var c composer
+		c.set("$co")
+		c.inline = &inlineSkills{matches: []workspace.Skill{{Name: "co-pair"}}}
+		c.inlineKey('\r')
+		if tc.claim {
+			c.edit(' ')
+		}
+		for _, r := range "next" {
+			c.edit(key(r))
+		}
+		c.cursor = tc.cursor
+		c.edit(tc.k)
+		if string(c.text) != tc.want || len(c.bound) != 0 {
+			t.Fatalf("%+v: %q %v", tc, c.text, c.bound)
+		}
+	}
+}
+
+func TestCharacterMotionPreservesGraphemesAndBoundSkills(t *testing.T) {
+	var c composer
+	c.set("ae\u0301👍🏽$co-pair end")
+	c.bound = []boundSkill{{start: 5, skill: workspace.Skill{Name: "co-pair"}, ownsSpace: true}}
+	c.edit(home)
+	for _, want := range []int{1, 3, 5, 13, 14} {
+		c.edit(right)
+		if c.cursor != want {
+			t.Fatalf("right got %d, want %d", c.cursor, want)
+		}
+	}
+	for _, want := range []int{13, 5, 3, 1, 0} {
+		c.edit(left)
+		if c.cursor != want {
+			t.Fatalf("left got %d, want %d", c.cursor, want)
+		}
+	}
+}

@@ -23,12 +23,17 @@ const (
 	del
 	wordLeft
 	wordRight
+	deleteWordLeft
+	deleteWordRight
 )
 
 type boundSkill struct {
-	start int
-	skill workspace.Skill
+	start     int
+	skill     workspace.Skill
+	ownsSpace bool
 }
+
+func (b boundSkill) end() int { return b.start + 1 + utf8.RuneCountInString(b.skill.Name) }
 
 type composer struct {
 	slash            slashMenu
@@ -84,6 +89,11 @@ func (c *composer) edit(k key) {
 		claim := k == ' ' && c.cursor == c.autoSpaceCursor && c.text[c.cursor-1] == ' '
 		c.autoSpaceCursor = 0
 		if claim {
+			for i := range c.bound {
+				if c.bound[i].end() == c.cursor-1 {
+					c.bound[i].ownsSpace = false
+				}
+			}
 			return
 		}
 	}
@@ -91,23 +101,18 @@ func (c *composer) edit(k key) {
 	switch k {
 	case wordLeft, wordRight:
 		c.cursor = c.wordBoundary(k)
+	case deleteWordLeft, deleteWordRight, 8, 127, del, 4:
+		start, end := c.editRange(k)
+		c.text = append(c.text[:start], c.text[end:]...)
+		c.cursor = start
 	case left, 2:
-		c.cursor = max(0, c.cursor-1)
+		c.cursor, _ = c.editRange(left)
 	case right, 6:
-		c.cursor = min(len(c.text), c.cursor+1)
+		_, c.cursor = c.editRange(right)
 	case home, 1:
 		c.cursor = 0
 	case end, 5:
 		c.cursor = len(c.text)
-	case 8, 127:
-		if c.cursor > 0 {
-			c.cursor--
-			c.text = append(c.text[:c.cursor], c.text[c.cursor+1:]...)
-		}
-	case del, 4:
-		if c.cursor < len(c.text) {
-			c.text = append(c.text[:c.cursor], c.text[c.cursor+1:]...)
-		}
 	case 21:
 		c.text = append(c.text[:0], c.text[c.cursor:]...)
 		c.cursor = 0
@@ -161,15 +166,77 @@ func (c *composer) edit(k key) {
 		end := pos - min(delta, 0)
 		kept := c.bound[:0]
 		for _, binding := range c.bound {
+			tokenEnd := binding.end()
+			if (delta > 0 && pos == tokenEnd) || (delta < 0 && pos <= tokenEnd && tokenEnd < end) {
+				binding.ownsSpace = false
+			}
 			if end <= binding.start {
 				binding.start += delta
-			} else if pos < binding.start+1+len([]rune(binding.skill.Name)) {
+			} else if pos < tokenEnd {
 				continue
 			}
 			kept = append(kept, binding)
 		}
 		c.bound = kept
 	}
+}
+
+func wordCharacter(r rune) bool {
+	return r >= 0xc0 || r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+}
+
+// editRange returns the character, word, or bound skill touched by this key.
+func (c *composer) editRange(k key) (int, int) {
+	backward := k == left || k == deleteWordLeft || k == 8 || k == 127
+	stop := len(c.text)
+	for _, b := range c.bound {
+		end := b.end()
+		if backward && b.start < c.cursor && c.cursor <= end {
+			return b.start, end
+		}
+		if !backward && b.start <= c.cursor && c.cursor < end {
+			if k != right && c.cursor == b.start && b.ownsSpace && end < len(c.text) && c.text[end] == ' ' {
+				end++
+			}
+			return b.start, end
+		}
+		if b.start > c.cursor {
+			stop = min(stop, b.start)
+		}
+	}
+	if k == left || k == 8 || k == 127 {
+		if c.cursor > 1 && c.text[c.cursor-1] < utf8.RuneSelf && c.text[c.cursor-2] < utf8.RuneSelf {
+			return c.cursor - 1, c.cursor
+		}
+		start, end := 0, 0
+		clusters := uniseg.NewGraphemes(string(c.text[:c.cursor]))
+		for clusters.Next() {
+			start = end
+			end += utf8.RuneCountInString(clusters.Str())
+		}
+		return start, c.cursor
+	}
+	if k == right || k == del || k == 4 {
+		if c.cursor+1 < stop && c.text[c.cursor] < utf8.RuneSelf && c.text[c.cursor+1] < utf8.RuneSelf {
+			return c.cursor, c.cursor + 1
+		}
+		clusters := uniseg.NewGraphemes(string(c.text[c.cursor:stop]))
+		if clusters.Next() {
+			return c.cursor, c.cursor + utf8.RuneCountInString(clusters.Str())
+		}
+		return c.cursor, c.cursor
+	}
+	if k == deleteWordLeft {
+		return c.wordBoundary(wordLeft), c.cursor
+	}
+	end := c.cursor
+	for end < stop && wordCharacter(c.text[end]) {
+		end++
+	}
+	for end < stop && !wordCharacter(c.text[end]) {
+		end++
+	}
+	return c.cursor, end
 }
 
 // Word motion uses fx's character classes and treats a bound skill as one
@@ -181,7 +248,7 @@ func (c *composer) wordBoundary(direction key) int {
 		start, stop, fallback = c.cursor, len(c.text), len(c.text)
 	}
 	for _, binding := range c.bound {
-		end := binding.start + 1 + len([]rune(binding.skill.Name))
+		end := binding.end()
 		if direction == wordLeft && end <= c.cursor && end > start {
 			start, fallback = end, binding.start
 		}
@@ -194,7 +261,7 @@ func (c *composer) wordBoundary(direction key) int {
 	clusters := uniseg.NewGraphemes(string(c.text[start:stop]))
 	for clusters.Next() {
 		r := c.text[offset]
-		word := r >= 0xc0 || r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		word := wordCharacter(r)
 		if direction == wordRight && inWord && !word {
 			return offset
 		}

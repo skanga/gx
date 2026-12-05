@@ -60,7 +60,7 @@ const help = `/help                 Show commands and keys
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
 Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
-On Unix, Ctrl-W erases a word and Ctrl-D exits at an empty prompt.
+On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
 
 type question struct {
@@ -1000,7 +1000,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if picker.label == "Skills" {
 					selected := picker.items[picker.selected].skill
 					input.set("$" + selected.Name + " ")
-					input.bound = []boundSkill{{skill: *selected}}
+					input.bound = []boundSkill{{skill: *selected, ownsSpace: true}}
 					input.autoSpaceCursor = input.cursor
 					picker = nil
 					prefix = "gx> "

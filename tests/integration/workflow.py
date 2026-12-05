@@ -754,6 +754,17 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "héllo.a_b! now? tail"
 t.close()
 
+# Backward deletion consumes the previous word. Forward deletion consumes
+# the current word and its following separators, and keeps the next word.
+t = Terminal()
+os.write(t.fd, "keep.é_one-- tail".encode())
+os.write(t.fd, b"\x1bb\x1b\x7fnew_word  \x1bb\x1bd")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "keep.tail"
+t.close()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal()
 for accept in (b"\t", b"\x1b[C", b""):
