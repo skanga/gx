@@ -24,6 +24,10 @@ func (c *Client) anthropicBinding() string {
 
 // Reject ambiguous objects and excessive nesting before decoding events or replaying tool inputs.
 func validAnthropicJSON(raw string) bool {
+	return validJSONWithinDepth(raw, 64)
+}
+
+func validJSONWithinDepth(raw string, maxDepth int) bool {
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.UseNumber()
 	var visit func(int) bool
@@ -36,7 +40,7 @@ func validAnthropicJSON(raw string) bool {
 		if !ok {
 			return true
 		}
-		if depth >= 64 || (open != '{' && open != '[') {
+		if depth >= maxDepth || (open != '{' && open != '[') {
 			return false
 		}
 		var seen map[string]bool

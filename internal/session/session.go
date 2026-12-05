@@ -415,6 +415,9 @@ func (s *Session) recover(moved bool) error {
 			return
 		}
 		op := Operation{Call: call, Status: "cancelled", Result: "Interrupted before execution."}
+		if call.ArgumentError != "" {
+			op.Status, op.Result = "error", call.ArgumentError
+		}
 		if i, ok := pending[call.ID]; ok {
 			op = next.Operations[i]
 			op.Status = "uncertain"

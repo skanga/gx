@@ -156,10 +156,10 @@ func (s *stream) result() (model.Message, error) {
 			}
 			continue
 		}
-		if c.name == "" || !strings.HasPrefix(args, "{") || !json.Valid([]byte(args)) {
+		if c.name == "" {
 			return model.Message{}, errInvalid
 		}
-		msg.Calls = append(msg.Calls, model.Call{ID: c.id, Name: c.name, Arguments: args})
+		msg.Calls = append(msg.Calls, functionCall(c.id, c.name, c.arguments.String(), 256))
 	}
 	assignReplyCallIDs(msg.Calls)
 	if msg.OutputCut != nil {

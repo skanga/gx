@@ -387,3 +387,43 @@ func TestChatToolBatchAdmission(t *testing.T) {
 		t.Fatal(len(reply.Calls), err)
 	}
 }
+
+func TestFunctionCallArgumentDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		raw, failure string
+		offset       int
+	}{
+		{"", "truncated", 0},
+		{"  {\"é\":", "truncated", 8},
+		{"{\"é\":!}", "syntax_error", 6},
+		{"{} tail", "syntax_error", 3},
+		{`{"nested":[{"x":1,"\u0078":2}]}`, "rejected_value", -1},
+		{"42", "", -1}, {"true", "", -1}, {"null", "", -1}, {"[]", "", -1},
+	} {
+		call := functionCall("id", "tool", tc.raw, 256)
+		var envelope struct {
+			Error struct {
+				Type    string
+				Name    string `json:"tool_name"`
+				Details *struct {
+					Failure string
+					Bytes   int  `json:"received_bytes"`
+					Offset  *int `json:"error_offset"`
+				}
+			}
+		}
+		if call.Arguments != "{}" || json.Unmarshal([]byte(call.ArgumentError), &envelope) != nil || envelope.Error.Type != "tool_execution_failed" || envelope.Error.Name != "tool" {
+			t.Fatalf("%q: %+v", tc.raw, call)
+		}
+		d := envelope.Error.Details
+		if tc.failure == "" {
+			if d != nil {
+				t.Fatalf("%q: unexpected details %+v", tc.raw, d)
+			}
+			continue
+		}
+		if d == nil || d.Failure != tc.failure || d.Bytes != len(tc.raw) || (d.Offset == nil) != (tc.offset < 0) || d.Offset != nil && *d.Offset != tc.offset {
+			t.Fatalf("%q: %s", tc.raw, call.ArgumentError)
+		}
+	}
+}

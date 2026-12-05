@@ -578,7 +578,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		learned := make(map[string]bool)
 		for _, call := range reply.Calls {
-			if visionRequired {
+			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
 					if err = a.recordSkipped(call, "invalid", "Call vision with pending attached image IDs before other tools."); err != nil {
@@ -602,7 +602,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
 	outerName := call.Name
-	call = workspace.CarriedTool(call)
+	if call.ArgumentError == "" {
+		call = workspace.CarriedTool(call)
+	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "started", "", nil)
 	}
@@ -611,6 +613,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if err := ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if call.ArgumentError != "" {
+		return a.recordSkipped(call, "error", call.ArgumentError)
 	}
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", "Agent profile does not allow this tool.")

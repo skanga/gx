@@ -197,6 +197,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 body = stream("codex", len(steps), "Recovered Codex answer.")
             self.mcp_reply(200, body, "text/event-stream")
             return
+        if prompt == "Check the mixed argument batch.":
+            requests.append(request)
+            inputs = [("list_files", '{"never-log-argument":'), ("read_file", '{"path":"id-fixture-0.txt"}'),
+                      ("list_files", '[]'), ("write_file", '{"path":"never-log-argument","path":"duplicate"}')]
+            calls = [dict(index=i, id=f"mixed-{i}", type="function", function=dict(name=name, arguments=args))
+                     for i, (name, args) in enumerate(inputs)]
+            choice = {"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
+            self.mcp_reply(200, ("data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n").encode(), "text/event-stream")
+            return
         if prompt == "Check the malformed tool batch.":
             requests.append(request)
             calls = [{"index": 0, "id": "first", "type": "function", "function": {
@@ -2976,6 +2985,29 @@ t.expect(b"gx> ")
 assert len(requests) == 1 and not (repo / "invalid-batch.txt").exists()
 assert b"[write_file]" not in t.output
 t.close()
+
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--auto", "Check the mixed argument batch."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert b"never-log-argument" not in t.output
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert [call["status"] for call in result["tool_calls"]] == ["error", "success", "error", "error"]
+history = requests[1]["messages"]
+snapshot, = (repo.parent / "state" / "sessions").glob("*/" + result["session_id"] + ".json")
+assert b"never-log-argument" not in snapshot.read_bytes()
+assert "never-log-argument" not in json.dumps(history)
+calls = next(m["tool_calls"] for m in history if m["role"] == "assistant")
+assert [call["function"]["arguments"] for call in calls] == ["{}", '{"path":"id-fixture-0.txt"}', "{}", "{}"]
+outputs = [m["content"] for m in history if m["role"] == "tool"]
+assert json.loads(outputs[0])["error"]["details"] == {"failure": "truncated", "received_bytes": 22, "error_offset": 22}
+assert outputs[1] == "result-0"
+assert "JSON object" in json.loads(outputs[2])["error"]["message"]
+assert json.loads(outputs[3])["error"]["details"]["failure"] == "rejected_value"
+t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the mixed batch."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert len(requests) == 3 and requests[-1]["messages"][:-2] == history
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

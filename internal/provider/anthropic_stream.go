@@ -300,7 +300,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 				}
 				continue
 			}
-			m.Calls = append(m.Calls, model.Call{ID: b.id, Name: b.name, Arguments: args})
+			m.Calls = append(m.Calls, functionCall(b.id, b.name, args, 64))
 		case "thinking", "redacted_thinking":
 			if m.Anthropic == nil {
 				m.Anthropic = &model.AnthropicReplay{}

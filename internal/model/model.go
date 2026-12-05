@@ -119,7 +119,10 @@ func (m Message) Clone() Message {
 	return m
 }
 
-type Call struct{ ID, Name, Arguments string }
+type Call struct {
+	ID, Name, Arguments string
+	ArgumentError       string `json:",omitempty"`
+}
 type Tool struct {
 	Name, Description string
 	Parameters        map[string]any
