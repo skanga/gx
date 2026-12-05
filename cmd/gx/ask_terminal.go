@@ -11,6 +11,7 @@ import (
 	"gx/internal/terminal"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/rivo/uniseg"
 )
 
 // An open tool row stays visible while the tool runs. Finish it before writing
@@ -20,18 +21,13 @@ type askTerminal struct {
 	label    string
 	count    int
 	partial  bool
+	thinking bool
 	markdown *terminal.MarkdownStream
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {
 	theme := os.Getenv("GX_THEME")
-	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", func() int {
-		if file, ok := t.out.(*os.File); ok {
-			w, _, _ := term.GetSize(file.Fd())
-			return w
-		}
-		return 0
-	})
+	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", t.columns)
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"
@@ -49,8 +45,65 @@ func (t *askTerminal) header(model, effort string, fast, color bool) {
 	fmt.Fprint(t.out, " · gx ask --help\n\n")
 }
 
-func (t *askTerminal) finishLine() {
+func (t *askTerminal) columns() int {
+	if f, ok := t.out.(*os.File); ok {
+		if w, _, err := term.GetSize(f.Fd()); err == nil && w > 0 {
+			return w
+		}
+	}
+	return 80
+}
+
+func (t *askTerminal) startRequest() {
+	if os.Getenv("TERM") == "dumb" || t.thinking {
+		return
+	}
+	if t.count > 0 {
+		fmt.Fprintln(t.out)
+	}
+	label := []rune("• Thinking")
+	fmt.Fprint(t.out, string(label[:min(len(label), t.columns())]), "\r")
+	t.thinking = true
+}
+
+func (t *askTerminal) clearThinking() {
+	if !t.thinking {
+		return
+	}
+	t.thinking = false
+	// The cursor stays at the start of the activity row. Erase its
+	// continuation too if the emulator wrapped it after a resize.
+	fmt.Fprint(t.out, "\r\x1b[J")
+	if t.count > 0 {
+		// Restore the end of the open tool row, including delayed autowrap
+		// when its last grapheme occupies the right margin.
+		width := t.columns()
+		cells := uniseg.NewGraphemes("● " + t.label)
+		col, lastWidth, last := 0, 0, ""
+		for cells.Next() {
+			n := cells.Width()
+			if col+n > width {
+				col = 0
+			}
+			col += n
+			lastWidth, last = n, cells.Str()
+		}
+		fmt.Fprint(t.out, "\x1b[1F")
+		if col >= width {
+			fmt.Fprintf(t.out, "\x1b[%dG%s", max(1, col-lastWidth+1), last)
+		} else {
+			fmt.Fprintf(t.out, "\x1b[%dG", col+1)
+		}
+	}
+}
+
+func (t *askTerminal) finishRequest() {
+	t.clearThinking()
 	t.markdown.Finish()
+}
+
+func (t *askTerminal) finishLine() {
+	t.finishRequest()
 	if t.count > 1 {
 		fmt.Fprintf(t.out, " · %d calls", t.count)
 	}
@@ -64,6 +117,7 @@ func (t *askTerminal) text(text string) {
 	if text == "" {
 		return
 	}
+	t.clearThinking()
 	if t.count > 0 {
 		t.finishLine()
 	}

@@ -51,6 +51,7 @@ type Agent struct {
 	SkillDiagnostic     func(string)
 	AssistantText       func(string)
 	AssistantTextDone   func()
+	RequestStarted      func()
 	SystemPrompt        string
 	ShellTimeout        time.Duration
 	grantMu             sync.Mutex
@@ -336,6 +337,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return model.Message{}, err
 		}
 		submitted = true
+		if a.RequestStarted != nil {
+			a.RequestStarted()
+		}
 		if a.AssistantTextDone != nil {
 			defer a.AssistantTextDone()
 		}

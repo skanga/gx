@@ -62,6 +62,7 @@ stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
 release_markdown = threading.Event()
+release_ask_reply = threading.Event()
 chat_catalog = [{"id": "local-chat"}]
 overflow_at = None
 summary_requests = []
@@ -216,6 +217,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(error)
                 return
+            if (request.get("messages", [{}])[-1].get("role") == "tool" and
+                    any(m.get("content") == "Read the resize fixture." for m in request["messages"])):
+                release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
             body = stream(protocol, len(requests) - 1, answer)
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
@@ -260,7 +264,7 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -289,6 +293,8 @@ class Terminal:
                 os.set_blocking(fd, False)
                 os.set_inheritable(fd, True)
             os.chdir(workdir or repo)
+            if prior_output:
+                os.write(1, prior_output)
             os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
         self.original_mode = termios.tcgetattr(self.fd)
@@ -2045,13 +2051,34 @@ requests.clear()
 (repo / "sample.txt").write_text("Tool result body.")
 steps = [("read_file", {"path": "sample.txt"}), ("read_file", {"path": "sample.txt"})]
 t = Terminal(flags=("ask", "--auto", "--no-save", "--no-color", "--effort", "high", "Hidden ask prompt."),
-             first_output=b"fixture")
+             first_output=b"fixture", extra_env={"TERM":"dumb"})
 t.expect(" · high · gx ask --help".encode())
 t.expect("● Reading sample.txt · 2 calls".encode())
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert b"Hidden ask prompt." not in t.output and b"Tool result body." not in t.output
 assert b"\x1b[" not in t.output and b"[read_file]" not in t.output
+
+# The activity row appears between calls and is erased below prior scrollback.
+requests.clear()
+steps = [("read_file", {"path": "sample.txt"})]
+t = Terminal(flags=("ask", "--auto", "--no-color", "--no-save", "Read the resize fixture."),
+             first_output=b"PRIOR_SCROLLBACK_SENTINEL", prior_output=b"PRIOR_SCROLLBACK_SENTINEL\n",
+             extra_env={"TERM": "xterm-256color"})
+try:
+    t.expect("• Thinking".encode())
+    t.expect("● Reading sample.txt".encode())
+    t.expect("• Thinking".encode())
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 76, 0, 0))
+finally:
+    release_ask_reply.set()
+t.expect(b"\r\x1b[J")
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert t.output.count(b"PRIOR_SCROLLBACK_SENTINEL") == t.output.count(b"gx ask --help") == 1
+assert t.output.count(b"Session continued.") == t.output.count("● Reading sample.txt".encode()) == 1
+assert b"\x1b[2J" not in t.output and b"\x1b[3J" not in t.output and b"\x1bc" not in t.output
+assert len(requests) == 2
 
 requests.clear()
 steps = [("read_file", {"path": "sample.txt"})]
@@ -2243,6 +2270,21 @@ try:
     assert t.output.count(b"**unfinished") == 1, t.output[-2000:] and b"gx: " not in t.output
 finally:
     ask_interrupted.set()
+# A terminal interrupt removes the waiting row before the signal exit.
+prompt = "Interrupt the thinking row."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = (held, release)
+t = Terminal(flags=("ask", "--no-save", prompt), first_output="• Thinking".encode(),
+             extra_env={"TERM": "xterm-256color"})
+try:
+    assert held.wait(10)
+    os.kill(t.pid, signal.SIGINT)
+    t.expect(b"\r\x1b[J")
+    t.close(finished=True, expected_signal=signal.SIGINT)
+finally:
+    release.set()
+    del suspended_requests[prompt]
+
 steps = []
 for close_signal in (signal.SIGTERM, signal.SIGHUP):
     prompt = "Hold request for " + close_signal.name

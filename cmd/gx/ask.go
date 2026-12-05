@@ -334,6 +334,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	a := agent.Agent{Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
+	if display != nil {
+		a.RequestStarted = display.startRequest
+		a.AssistantTextDone = display.finishRequest
+	}
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error
