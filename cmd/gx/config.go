@@ -38,7 +38,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, fast_mode, rex_resume_rule, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, fast_mode, rex_resume_rule, rex_session_rename, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -117,10 +117,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && settingFile(words[1]) == "" {
+	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "skill_symlink_authorities", "tool_placement"}
+			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "skill_symlink_authorities", "tool_placement"}
 			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
@@ -149,13 +149,16 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		if !workspace && (key == "" || key == profile.RexResumeRule) {
-			value, set, err := profile.RexRuleSetting(root)
+		for _, name := range []string{profile.RexResumeRule, profile.RexSessionRename} {
+			if workspace || key != "" && key != name {
+				continue
+			}
+			value, set, err := profile.RexSetting(root, name)
 			if err != nil {
 				return err
 			}
 			if set {
-				entries = append(entries, configEntry{Key: profile.RexResumeRule, Value: value, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
+				entries = append(entries, configEntry{Key: name, Value: value, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
 			}
 		}
 		if !workspace {
@@ -430,9 +433,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 			enabled = &v
 			value = v
 		}
-		if key == profile.RexResumeRule {
+		if key == profile.RexResumeRule || key == profile.RexSessionRename {
 			file = filepath.Join(root, profile.SettingsFile)
-			changed, err = profile.SetRexRule(root, enabled)
+			changed, err = profile.SetRexSetting(root, key, enabled)
 		} else {
 			changed, err = profile.SetBoolSetting(root, name, enabled)
 		}

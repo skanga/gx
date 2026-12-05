@@ -1129,6 +1129,60 @@ esac
     assert not (xdg / "rex" / "gx.lua").exists() and not (xdg / "rex" / "init.lua").exists()
     t.close()
 
+# Title sync works independently of an OSC 7577 token and resume-rule installation.
+if sys.platform in ("linux", "darwin"):
+    title_bin = tmp / "rex-title-bin"
+    title_bin.mkdir()
+    title_exe = title_bin / "rex"
+    title_log = title_bin / "log"
+    label = title_bin / "label"
+    label.write_text("quiet-meadow")
+    title_exe.write_text("""#!/bin/sh
+echo "$*" >> "$REX_BIN_DIR/log"
+case "$1 $2" in
+    'skill status') echo '{"harnesses":[{"session_naming":true}]}';;
+    'session inspect') [ "$5" = "block:test" ] || exit 2
+        printf '{"label":"%s"}' "$(cat "$REX_BIN_DIR/label")";;
+    'session rename') [ "$3" = "--" ] && [ "$4" = "block:test" ] && [ "$#" = 5 ] || exit 2
+        printf '%s' "$5" > "$REX_BIN_DIR/label";;
+    *) exit 2;;
+esac
+""")
+    title_exe.chmod(0o700)
+    title_env = {"GX_HOME": str(tmp / "rex-title-profile"), "OSC7577_TOKEN": "",
+                 "REX_BLOCK": "block:test", "REX_BIN_DIR": str(title_bin), "REX_SERVER": "unix:///test"}
+    def wait_label(text):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if label.read_text() == text:
+                return
+            time.sleep(.025)
+        raise AssertionError((label.read_text(), text))
+    requests.clear()
+    steps = []
+    t = Terminal(extra_env=title_env)
+    t.send(b"Review the test fixture.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    wait_label("Review the test fixture.")
+    t.send(b"/rename Release checklist")
+    wait_label("Release checklist")
+    t.close()
+    label.write_text("morning-atoll")
+    t = Terminal(True, extra_env=title_env)
+    wait_label("Release checklist")
+    t.close()
+    before = title_log.read_text()
+    subprocess.run([binary, "config", "set", "rex_session_rename", "false"], cwd=repo,
+                   env=dict(os.environ, **title_env), check=True, capture_output=True)
+    label.write_text("morning-atoll")
+    t = Terminal(True, extra_env=title_env)
+    t.send(b"/rename Private name")
+    t.expect(b'Private name"')
+    t.close()
+    assert title_log.read_text() == before and label.read_text() == "morning-atoll"
+    requests.clear()
+
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":
     copy_bin = repo.parent / "copy-bin"

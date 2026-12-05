@@ -1019,6 +1019,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}()
 	reportResume := func() {
+		if t.ProgramResume == nil {
+			return
+		}
 		folder := t.reportResume()
 		if folder == "" || rexStarted {
 			return
@@ -1028,6 +1031,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		rexResult = result
 		go func() { result <- rex.Install(rexCtx, t.Storage, t.Repo, filepath.Dir(folder)) }()
 	}
+	var renamer *rex.Renamer
+	if t.raw {
+		renamer = rex.StartRenamer(t.Storage, t.Repo)
+		if renamer != nil {
+			defer renamer.Close()
+		}
+	}
+	var lastTitle string
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -1040,7 +1051,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	for {
-		if t.raw && t.ProgramResume != nil && observed != t.Agent.Session {
+		if t.raw && (t.ProgramResume != nil || renamer != nil) && observed != t.Agent.Session {
+			lastTitle = ""
 			observed = t.Agent.Session
 			saved = observed.WhenSaved()
 			select {
@@ -1048,6 +1060,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				saved = nil
 				reportResume()
 			default:
+			}
+		}
+		if renamer != nil {
+			if title := observed.CurrentTitle(); title != lastTitle {
+				lastTitle = title
+				renamer.Request(title)
 			}
 		}
 		if input.limitRejected {

@@ -8,6 +8,11 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "rex_session_rename": {
+      "type": "boolean",
+      "default": true,
+      "description": "Use the gx chat title for eligible Rex session labels."
+    },
     "rex_resume_rule": {
       "type": "boolean",
       "default": true,

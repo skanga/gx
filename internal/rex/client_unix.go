@@ -16,9 +16,15 @@ import (
 
 type client struct{ executable, block, config string }
 
+func rexTarget() (bin, block string, ok bool) {
+	bin, block = os.Getenv("REX_BIN_DIR"), os.Getenv("REX_BLOCK")
+	ok = filepath.IsAbs(bin) && len(block) > 0 && len(block) <= 128 && strings.Trim(block, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_.-") == "" && strings.HasPrefix(os.Getenv("REX_SERVER"), "unix://")
+	return
+}
+
 func environment(workspace string) (client, bool) {
-	bin, block := os.Getenv("REX_BIN_DIR"), os.Getenv("REX_BLOCK")
-	if os.Getuid() == 0 || !filepath.IsAbs(bin) || len(block) == 0 || len(block) > 128 || strings.Trim(block, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_.-") != "" || !strings.HasPrefix(os.Getenv("REX_SERVER"), "unix://") {
+	bin, block, ok := rexTarget()
+	if !ok || os.Getuid() == 0 {
 		return client{}, false
 	}
 	config := os.Getenv("XDG_CONFIG_HOME")
@@ -29,28 +35,33 @@ func environment(workspace string) (client, bool) {
 		}
 		config = filepath.Join(home, ".config")
 	}
+	path := rexExecutable(bin, workspace)
+	return client{path, block, filepath.Join(config, "rex")}, path != ""
+}
+
+func rexExecutable(bin, workspace string) string {
 	path := filepath.Join(bin, "rex")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
-		return client{}, false
+		return ""
 	}
 	uid := int(info.Sys().(*syscall.Stat_t).Uid)
 	if uid != 0 && uid != os.Getuid() {
-		return client{}, false
+		return ""
 	}
 	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
-		return client{}, false
+		return ""
 	}
 	workspace, err = filepath.EvalSymlinks(workspace)
 	if err != nil {
-		return client{}, false
+		return ""
 	}
 	rel, err := filepath.Rel(workspace, path)
 	if err != nil || (rel != ".." && !strings.HasPrefix(rel, "../")) {
-		return client{}, false
+		return ""
 	}
-	return client{path, block, filepath.Join(config, "rex")}, true
+	return path
 }
 
 const maxAnswer = 64 << 10
@@ -58,6 +69,10 @@ const maxAnswer = 64 << 10
 // Keep the leader unreaped until its whole process group has been stopped.
 // That reserves the pid while either the watchdog or this goroutine signals it.
 func (c client) run(ctx context.Context, args ...string) ([]byte, bool) {
+	return c.capture(ctx, maxAnswer, args...)
+}
+
+func (c client) capture(ctx context.Context, limit int, args ...string) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if ctx.Err() != nil {
@@ -76,8 +91,8 @@ func (c client) run(ctx context.Context, args ...string) ([]byte, bool) {
 	kill := func() { _ = syscall.Kill(-pid, syscall.SIGKILL) }
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { kill(); close(stopped) })
-	data, err := io.ReadAll(io.LimitReader(out, maxAnswer+1))
-	ok := err == nil && len(data) <= maxAnswer
+	data, err := io.ReadAll(io.LimitReader(out, int64(limit)+1))
+	ok := err == nil && len(data) <= limit
 	if ok {
 		ok = waitExited(pid) == nil
 	}

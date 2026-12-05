@@ -268,7 +268,9 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 
 const RexResumeRule = "rex_resume_rule"
 
-func RexRuleSetting(storage string) (bool, bool, error) {
+const RexSessionRename = "rex_session_rename"
+
+func RexSetting(storage, key string) (bool, bool, error) {
 	data, err := SettingsJSON(storage)
 	if err != nil || data == nil {
 		return true, false, err
@@ -277,7 +279,7 @@ func RexRuleSetting(storage string) (bool, bool, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return false, false, err
 	}
-	switch string(doc[RexResumeRule]) {
+	switch string(doc[key]) {
 	case "":
 		return true, false, nil
 	case "true":
@@ -285,18 +287,18 @@ func RexRuleSetting(storage string) (bool, bool, error) {
 	case "false":
 		return false, true, nil
 	default:
-		return false, false, fmt.Errorf("%s must be a boolean", RexResumeRule)
+		return false, false, fmt.Errorf("%s must be a boolean", key)
 	}
 }
 
-func SetRexRule(root string, value *bool) (bool, error) {
+func SetRexSetting(root, key string, value *bool) (bool, error) {
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
-		old, exists := node[RexResumeRule]
+		old, exists := node[key]
 		if value == nil {
-			delete(node, RexResumeRule)
+			delete(node, key)
 			return exists, nil
 		}
-		node[RexResumeRule] = *value
+		node[key] = *value
 		return old != *value, nil
 	})
 }

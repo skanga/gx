@@ -43,3 +43,21 @@ func (s *Session) Rename(raw string) (title string, unchanged bool, err error) {
 	}
 	return title, unchanged, nil
 }
+
+// CurrentTitle returns a pinned or derived chat title once one is available.
+func (s *Session) CurrentTitle() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Title != "" {
+		return s.state.Title
+	}
+	d := s.state.Summary
+	if d == nil && len(s.state.Messages) > 0 {
+		// Older snapshots have a transcript but no display summary.
+		d = summarize(s.state, 0)
+	}
+	if d == nil || d.Preview == nil && d.Title == "Untitled session" {
+		return ""
+	}
+	return d.Title
+}
