@@ -621,6 +621,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.transcript()
 	}
 	var input composer
+	input.loadServers = func() []mcp.Server {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil
+		}
+		servers, _, _ := mcp.Inventory(t.Storage, cwd)
+		return servers
+	}
 	files := newFileCompletions(stopInput, t.raw)
 	defer files.close()
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }

@@ -3,6 +3,8 @@ package terminal
 import (
 	"strings"
 	"testing"
+
+	"gx/internal/mcp"
 )
 
 func TestSlashSelectionScrollAndDismiss(t *testing.T) {
@@ -47,5 +49,36 @@ func TestSlashFuzzyTab(t *testing.T) {
 	c.slashKey(27)
 	if !c.slashKey('\t') || string(c.text) != "/rename" {
 		t.Fatal("Tab edited dismissed slash query")
+	}
+}
+
+func TestSlashMCPArguments(t *testing.T) {
+	loads := 0
+	c := composer{loadServers: func() []mcp.Server {
+		loads++
+		return []mcp.Server{{Name: "catalog-prod", Source: "profile"}, {Name: "catalog", Source: "project"}}
+	}}
+	c.set("/mcp SH")
+	c.slash.update(&c)
+	if len(c.slash.items) != 1 || c.slash.items[0].name != "show" || loads != 0 {
+		t.Fatal(c.slash.items, loads)
+	}
+	c.slashKey('\t')
+	for _, r := range " catalog" {
+		c.edit(key(r))
+		c.slash.update(&c)
+	}
+	if loads != 1 || len(c.slash.items) != 2 || c.slash.items[c.slash.selected].name != "show catalog" {
+		t.Fatal(c.slash, loads)
+	}
+	c.set("/mcp reject ")
+	c.slash.update(&c)
+	if len(c.slash.items) != 1 || c.slash.items[0].name != "reject catalog" {
+		t.Fatal(c.slash.items)
+	}
+	c.set("/mcp show catalog --json")
+	c.slash.update(&c)
+	if len(c.slash.items) != 0 {
+		t.Fatal(c.slash.items)
 	}
 }

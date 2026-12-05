@@ -758,6 +758,12 @@ os.write(t.fd, b"/ima")
 t.expect(b"Attach a file")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"no pending images")
+os.write(t.fd, b"/permissions a")
+t.expect("❯ ask".encode())
+os.write(t.fd, b"\x1b[B\t")
+t.expect(b"gx> /permissions auto")
+os.write(t.fd, b"\r")
+t.expect(b"Permission mode: auto (saved)")
 t.close()
 assert not requests
 
@@ -1747,6 +1753,15 @@ project_file.write_text(json.dumps({"mcpServers": {
     "project-docs": {"command": "touch", "args": [str(marker)]},
     "missing": {"command": "sensitive-prefix-${GX_FIXTURE_UNSET}"},
 }}))
+# Server-name completion reads inventory and respects project scope.
+t = Terminal()
+os.write(t.fd, b"/mcp approve ")
+t.expect("❯ approve project-docs".encode())
+os.write(t.fd, b"\t")
+t.expect(b"gx> /mcp approve project-docs")
+os.write(t.fd, b"\x15")
+t.close()
+assert not marker.exists()
 def mcp(*args, check=True):
     return subprocess.run([binary, "mcp", *args], cwd=repo, env=mcp_env, text=True,
                           capture_output=True, check=check)

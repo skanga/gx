@@ -6,6 +6,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"gx/internal/mcp"
 	"gx/internal/workspace"
 )
 
@@ -28,6 +29,7 @@ type boundSkill struct {
 
 type composer struct {
 	slash            slashMenu
+	loadServers      func() []mcp.Server
 	bound            []boundSkill
 	inline           *inlineSkills
 	files            *filePicker

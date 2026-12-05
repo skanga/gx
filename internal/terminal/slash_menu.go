@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+
+	"gx/internal/mcp"
 )
 
 type slashCommand struct {
@@ -28,17 +31,27 @@ type slashMenu struct {
 	items           []slashCommand
 	selected, first int
 	dismissed       bool
+	command         string
+	servers         []mcp.Server
+	loaded          time.Time
 }
 
 func (m *slashMenu) update(c *composer) {
 	m.items = nil
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
-	if !strings.HasPrefix(query, "/") || strings.ContainsAny(query, " \t\n") {
+	name, arg, hasArg := strings.Cut(query, " ")
+	m.command = ""
+	if !strings.HasPrefix(query, "/") || hasArg && name != "/permissions" && name != "/mcp" {
 		m.dismissed = false
 		return
 	}
 	if m.dismissed || c.cursor != len(c.text) {
+		return
+	}
+	if hasArg {
+		m.command = name
+		m.arguments(strings.TrimLeft(arg, " "), c.loadServers)
 		return
 	}
 	for _, command := range slashCommands {
@@ -50,6 +63,60 @@ func (m *slashMenu) update(c *composer) {
 	slices.SortStableFunc(m.items, func(a, b slashCommand) int { return cmp.Compare(b.rank, a.rank) })
 }
 
+var mcpVerbs = []slashCommand{
+	{name: "list", description: "List configured servers"},
+	{name: "show", description: "Connect to a server and list its tools"},
+	{name: "add", description: "Add a server"},
+	{name: "remove", description: "Remove a server"},
+	{name: "approve", description: "Approve a project server"},
+	{name: "reject", description: "Reject a project server"},
+}
+
+func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
+	if m.command == "/permissions" {
+		for _, mode := range []string{"ask", "auto", "full-access", "reset"} {
+			if strings.HasPrefix(mode, strings.ToLower(strings.TrimSpace(query))) {
+				m.items = append(m.items, slashCommand{name: mode})
+			}
+		}
+		return
+	}
+	verb, target, hasTarget := strings.Cut(query, " ")
+	verb = strings.ToLower(verb)
+	if !hasTarget {
+		for _, item := range mcpVerbs {
+			if strings.HasPrefix(item.name, verb) {
+				m.items = append(m.items, item)
+			}
+		}
+		return
+	}
+	if load == nil || strings.ContainsAny(target, " \t") || strings.HasPrefix(target, "-") {
+		return
+	}
+	switch verb {
+	case "show", "remove", "approve", "reject":
+	default:
+		return
+	}
+	if time.Since(m.loaded) >= 500*time.Millisecond {
+		m.servers = load()
+		m.loaded = time.Now()
+	}
+	for _, server := range m.servers {
+		if (verb == "approve" || verb == "reject") && server.Source != "project" {
+			continue
+		}
+		if strings.HasPrefix(server.Name, "-") || modelMatch(server.Name, target) == 0 {
+			continue
+		}
+		if server.Name == target {
+			m.selected = len(m.items)
+		}
+		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Status})
+	}
+}
+
 func (m *slashMenu) rows(width, height int) []string {
 	count := min(5, len(m.items), height-3)
 	if count < 1 || width < 1 {
@@ -57,7 +124,11 @@ func (m *slashMenu) rows(width, height int) []string {
 	}
 	m.first = min(m.first, m.selected, len(m.items)-count)
 	m.first = max(m.first, m.selected-count+1)
-	rows := []string{"commands"}
+	heading := "commands"
+	if m.command != "" {
+		heading = m.command
+	}
+	rows := []string{heading}
 	for i, item := range m.items[m.first : m.first+count] {
 		marker := "  "
 		if i+m.first == m.selected {
@@ -91,6 +162,9 @@ func (c *composer) slashKey(k key) bool {
 		m.items = nil
 	case '\t', '\r', '\n':
 		command := m.items[m.selected].name
+		if m.command != "" {
+			command = m.command + " " + command
+		}
 		if k == '\t' {
 			c.set(command)
 			c.slash.update(c)
