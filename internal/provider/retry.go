@@ -74,17 +74,27 @@ func quotaExceeded(raw []byte) bool {
 	return false
 }
 
+// A stream error uses the same backoff and notices as the equivalent HTTP status.
+func serverFailure(err error) *model.RetryFailure {
+	return &model.RetryFailure{Cause: "server", Label: "Gateway error", Err: err}
+}
+
+func rateLimitFailure(err error) *model.RetryFailure {
+	return &model.RetryFailure{Cause: "rate_limited", Label: "Rate limited", Err: err}
+}
+
 func responseFailure(resp *http.Response, quota bool) error {
 	err := fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
-	cause, label := "server", "Gateway error"
+	var failure *model.RetryFailure
 	switch n := resp.StatusCode; {
 	case n == 429 && !quota:
-		cause, label = "rate_limited", "Rate limited"
+		failure = rateLimitFailure(err)
 	case n >= 500 && n <= 599 && n != 501 && n != 505:
+		failure = serverFailure(err)
 	default:
 		return err
 	}
 	seconds, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 64)
-	delay := time.Duration(min(seconds, uint64(math.MaxInt64/int64(time.Second)))) * time.Second
-	return &model.RetryFailure{Cause: cause, Label: label, After: delay, Err: err}
+	failure.After = time.Duration(min(seconds, uint64(math.MaxInt64/int64(time.Second)))) * time.Second
+	return failure
 }

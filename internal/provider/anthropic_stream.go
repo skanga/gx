@@ -34,7 +34,7 @@ type anthropicEvent struct {
 		Stop                      string  `json:"stop_reason"`
 	}
 	Usage map[string]json.RawMessage
-	Error *struct{ Type string }
+	Error *struct{ Type, Message string }
 }
 
 type anthropicReader struct {
@@ -84,7 +84,20 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 		if e.Error == nil {
 			return errInvalid
 		}
-		return fmt.Errorf("Anthropic stream error: %q", e.Error.Type)
+		err := fmt.Errorf("Anthropic stream error: %q", e.Error.Type)
+		switch e.Error.Type {
+		case "overloaded_error", "api_error", "timeout_error":
+			return serverFailure(err)
+		case "rate_limit_error":
+			return rateLimitFailure(err)
+		case "request_too_large":
+			return model.ErrContextOverflow
+		case "invalid_request_error":
+			if isContextOverflow(e.Error.Message) {
+				return model.ErrContextOverflow
+			}
+		}
+		return err
 	case "message_start":
 		if s.started || e.Message == nil {
 			return errInvalid

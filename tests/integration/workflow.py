@@ -171,6 +171,21 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        if self.path == "/v1/responses" and "Recover an explicit server error." in json.dumps(request.get("input", [])):
+            requests.append(request)
+            if len(requests) == 1:
+                frames = [
+                    {"type": "response.output_text.delta", "delta": "DISCARDED_PREVIEW"},
+                    {"type": "response.output_item.added", "output_index": 1, "item": {
+                        "type": "function_call", "id": "failed", "call_id": "failed", "name": "write_file",
+                        "arguments": json.dumps({"path": "failed-write.txt", "content": "wrong"})}},
+                    {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
+                ]
+                body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
+            else:
+                body = stream("codex", len(steps), "Recovered Codex answer.")
+            self.mcp_reply(200, body, "text/event-stream")
+            return
         if prompt == "Recover the interrupted stream.":
             requests.append(request)
             if len(requests) == 1:
@@ -2669,6 +2684,15 @@ check_instructions(True)
 
 # An explicit session preference survives resume, including an explicit "off".
 protocol = "codex"
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--yolo", "--no-save", "Recover an explicit server error."),
+             first_output=b"Gateway error")
+t.expect(b'"final_output":"Recovered Codex answer."')
+t.close(finished=True)
+answer = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert answer["output"] == answer["final_output"] and not answer["tool_calls"], answer
+assert answer["recovery"] == {"state": "recovered", "attempt": 2, "cause": "server"}
+assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "failed-write.txt").exists()
 assert configure("get", "fast_mode")["entries"][0]["value"] is False
 assert configure("set", "fast_mode", "true")["changed"]
 def check_fast_turn(t, enabled):

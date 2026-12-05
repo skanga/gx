@@ -279,3 +279,24 @@ func TestLengthCutKeepsOnlyEarlierCompleteCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesDoneTerminalStatus(t *testing.T) {
+	const delta = `{"type":"response.output_text.delta","delta":"words"}`
+	for _, tc := range []struct {
+		response string
+		want     error
+	}{
+		{`{}`, nil},
+		{`{"status":"completed"}`, nil},
+		{`{"incomplete_details":{"reason":"max_output_tokens"}}`, model.ErrOutputLimit},
+		{`{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}`, model.ErrOutputLimit},
+		{`{"status":"running"}`, errInvalid},
+		{`null`, errInvalid},
+	} {
+		wire := events(delta, `{"type":"response.done","response":`+tc.response+`}`)
+		msg, err := readStream(strings.NewReader(wire), true, nil)
+		if !errors.Is(err, tc.want) || tc.want != errInvalid && msg.Content != "words" {
+			t.Fatal(tc.response, msg, err)
+		}
+	}
+}

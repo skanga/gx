@@ -56,3 +56,29 @@ func TestStreamRetryRequiresMissingFinishOrTransportFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitStreamErrorRecovery(t *testing.T) {
+	for _, tc := range []struct{ wire, cause string }{
+		{`{"type":"response.failed","response":{"error":{"code":"server_error"}}}`, "server"},
+		{`{"type":"response.done","response":{"status":"failed","error":{"code":"server_error"}}}`, "server"},
+		{`{"type":"response.done","response":{"error":{"code":"rate_limit_exceeded"}}}`, "rate_limited"},
+		{`{"type":"error","code":"rate_limit_exceeded"}`, "rate_limited"},
+		{`{"type":"response.failed","response":{"status":"completed","error":{"code":"server_error"}}}`, ""},
+		{`{"type":"response.failed","response":{"error":{"code":"invalid_prompt"}}}`, ""},
+		{`{"type":"error","code":"insufficient_quota"}`, ""},
+		{`{"type":"error","code":"unknown_code"}`, ""},
+	} {
+		msg, err := readStream(strings.NewReader(events(tc.wire)), true, nil)
+		var retry *model.RetryFailure
+		if err == nil || len(msg.Calls) != 0 || errors.As(err, &retry) != (tc.cause != "") || retry != nil && retry.Cause != tc.cause {
+			t.Fatal(tc, msg, err)
+		}
+	}
+	for kind, want := range map[string]string{"rate_limit_error": "rate_limited", "overloaded_error": "server", "api_error": "server", "timeout_error": "server", "authentication_error": "", "invalid_request_error": "", "unknown": ""} {
+		msg, err := readAnthropic(strings.NewReader(events(`{"type":"error","error":{"type":"`+kind+`"}}`)), nil, true)
+		var retry *model.RetryFailure
+		if err == nil || len(msg.Calls) != 0 || errors.As(err, &retry) != (want != "") || retry != nil && retry.Cause != want {
+			t.Fatal(kind, msg, err)
+		}
+	}
+}

@@ -423,6 +423,10 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
+	var streamRetry *model.RetryFailure
+	if errors.As(err, &streamRetry) {
+		streamRetry.Fast = options["service_tier"] == "priority"
+	}
 	if (err == nil || errors.Is(err, model.ErrOutputLimit)) && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
 		if cost.Bytes == 0 {
 			var measureErr error

@@ -254,9 +254,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		Index                                 int    `json:"output_index"`
 		ItemID                                string `json:"item_id"`
 		Item                                  responseItem
-		Response                              struct {
+		Response                              *struct {
 			Status     string
-			Incomplete struct{ Reason string } `json:"incomplete_details"`
+			Incomplete *struct{ Reason string } `json:"incomplete_details"`
 			Error      json.RawMessage
 			Output     []responseItem
 			Usage      struct {
@@ -273,6 +273,34 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		return false, err
 	}
 	key := textKey{e.Index, e.ContentIndex}
+	// Responses servers can send the same terminal metadata under response.done.
+	switch e.Type {
+	case "response.completed", "response.done", "response.failed", "response.incomplete":
+		if e.Response == nil {
+			return false, errInvalid
+		}
+		status := e.Response.Status
+		if e.Type == "response.done" {
+			if status == "" {
+				switch {
+				case len(e.Response.Error) != 0 && string(e.Response.Error) != "null":
+					status = "failed"
+				case e.Response.Incomplete != nil:
+					status = "incomplete"
+				default:
+					status = "completed"
+				}
+			}
+			switch status {
+			case "completed", "incomplete", "failed", "cancelled":
+				e.Type = "response." + status
+			default:
+				return false, errInvalid
+			}
+		} else if status != "" && e.Type != "response."+status {
+			return false, errInvalid
+		}
+	}
 	switch e.Type {
 	case "response.output_text.delta", "response.refusal.delta", "response.output_text.done", "response.refusal.done", "response.content_part.done":
 		if err := s.identify(e.Index, "message", e.ItemID); err != nil {
@@ -313,10 +341,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			}
 			c.arguments.WriteString(e.Delta)
 		}
-	case "response.completed", "response.done":
-		if e.Type == "response.done" && e.Response.Status != "completed" || e.Response.Status != "" && e.Response.Status != "completed" {
-			return false, errIncomplete
-		}
+	case "response.completed":
 		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {
 			return false, err
 		}
@@ -333,12 +358,26 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		}
 		return true, nil
 	case "response.failed", "error":
-		if isContextOverflow(e.Code+" "+e.Message) || isContextOverflow(string(e.Error)) || isContextOverflow(string(e.Response.Error)) {
+		failure := fmt.Errorf("provider stream ended with %s", e.Type)
+		code, detailText := e.Code, e.Message+" "+string(e.Error)
+		if e.Type == "response.failed" {
+			var detail struct{ Code string }
+			_ = json.Unmarshal(e.Response.Error, &detail)
+			code = detail.Code
+			detailText = string(e.Response.Error)
+		}
+		if isContextOverflow(code + " " + detailText) {
 			return false, model.ErrContextOverflow
 		}
-		return false, fmt.Errorf("provider stream ended with %s", e.Type)
+		switch code {
+		case "server_error":
+			return false, serverFailure(failure)
+		case "rate_limit_exceeded":
+			return false, rateLimitFailure(failure)
+		}
+		return false, failure
 	case "response.incomplete":
-		if e.Response.Incomplete.Reason != "max_output_tokens" {
+		if e.Response.Incomplete == nil || e.Response.Incomplete.Reason != "max_output_tokens" {
 			return false, errIncomplete
 		}
 		for i, item := range e.Response.Output {
