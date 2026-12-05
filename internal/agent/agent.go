@@ -241,6 +241,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	turnWorkspace := *a.Workspace
+	if p, ok := a.Provider.(visionProvider); ok {
+		if name, fallback := p.VisionRoute(); name != "" && fallback {
+			turnWorkspace.InspectImages = p.InspectImages
+			if len(images) > 0 {
+				images = a.Session.NumberAttachments(images)
+			}
+		}
+	}
 	ap := a.Session.AgentProfile()
 	turnWorkspace.AgentTools = ap.Tools
 	turnWorkspace.ShellSteering = &workspace.ShellSteering{Watch: a.Session.WatchSteering}
@@ -319,6 +327,20 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		emit(text)
 	}
 	tools, behind := turnWorkspace.ToolCatalog()
+	textOnlyVision := turnWorkspace.InspectImages != nil
+	if textOnlyVision {
+		catalog := a.Session.AttachmentCatalog()
+		if len(catalog) > 0 && turnWorkspace.AllowsAgentTool("vision") {
+			var refs strings.Builder
+			refs.WriteString("\n<available_images>")
+			for _, im := range catalog {
+				fmt.Fprintf(&refs, "\n[Image #%d]", im.ID)
+			}
+			refs.WriteString("\n</available_images>")
+			refs.WriteString("\nUse vision with the selected image IDs to obtain evidence before making visual claims.")
+			basePrompt += refs.String()
+		}
+	}
 	if len(behind) > 0 {
 		basePrompt += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
 		for _, tool := range behind {
@@ -340,7 +362,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			recovery.Observe(m)
 		}
 	}
-	var submitted bool
+	var submitted, visionRequired bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
@@ -362,8 +384,20 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			refold = false
 		}
 		history := requestHistory()
+		requestTools := tools
+		var pending []int
+		if textOnlyVision {
+			pending = a.pendingVisionIDs()
+		}
+		visionRequired = len(pending) > 0
+		if visionRequired {
+			if !turnWorkspace.AllowsAgentTool("vision") {
+				return model.Message{}, errors.New("the agent profile disables vision for this text-only model")
+			}
+			requestTools = []model.Tool{workspace.VisionTool}
+		}
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
-			keep, err := estimator.CompactionRetention(requestCtx, history, tools, a.Workspace.AutoCompactPercent)
+			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -376,8 +410,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 
-		if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
-			return model.Message{}, err
+		if visionRequired {
+			history[0].Content += fmt.Sprintf("\nCall vision for the pending image IDs: %v", pending)
+		}
+		if !textOnlyVision {
+			if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
+				return model.Message{}, err
+			}
+		}
+		if visionRequired {
+			requestCtx = model.RequireVision(requestCtx)
 		}
 		requestCtx = recovery.Context(requestCtx)
 		submitted = true
@@ -388,9 +430,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			defer a.AssistantTextDone()
 		}
 		if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
-			return p.TurnAfterCompaction(requestCtx, history, tools, stream)
+			return p.TurnAfterCompaction(requestCtx, history, requestTools, stream)
 		}
-		return a.Provider.Turn(requestCtx, history, tools, stream)
+		return a.Provider.Turn(requestCtx, history, requestTools, stream)
 	}
 	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
@@ -434,6 +476,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
+		if visionRequired && len(reply.Calls) == 0 && reply.OutputCut == nil {
+			return errors.New("required vision tool call missing")
+		}
 		if len(reply.Calls) > 0 {
 			reply, err = projectCallIDs(reply, a.Session.Messages())
 		}
@@ -456,6 +501,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		learned := make(map[string]bool)
 		for _, call := range reply.Calls {
+			if visionRequired {
+				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
+				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
+					if err = a.recordSkipped(call, "invalid", "Call vision with pending attached image IDs before other tools."); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned); err != nil {
 				return err
 			}
@@ -483,6 +537,15 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", "Agent profile does not allow this tool.")
+	}
+	if call.Name == "vision" {
+		req, err := workspace.ParseVisionRequest(call.Arguments)
+		if err != nil {
+			return a.recordSkipped(call, "invalid", err.Error())
+		}
+		if len(req.IDs) > 0 {
+			return a.inspectImages(ctx, call, req)
+		}
 	}
 	if call.Name == "ask_user_question" {
 		return a.askQuestions(ctx, call)
@@ -585,7 +648,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if action.Call.Name == "read_file" {
 		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && !action.ImageWithheld && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
 	} else {
-		err = a.Session.Finish(call.ID, status, output, edit)
+		err = a.Session.FinishWithUsage(call.ID, status, output, edit, action.Usage)
 	}
 	if err != nil {
 		return err

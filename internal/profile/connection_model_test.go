@@ -31,3 +31,16 @@ func TestConnectionModelOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredVisionModel(t *testing.T) {
+	for _, raw := range []string{`"vision/small"`, "null", `""`, "7", `"bad\nmodel"`} {
+		providers, err := modProviders(json.RawMessage(`{"local":{"protocol":"anthropic-messages","base_url":"http://localhost/v1","auth":{"type":"none"},"vision_model":`+raw+`}}`), "")
+		if raw == `"vision/small"` {
+			if err != nil || len(providers) != 1 || providers[0].VisionModel != "vision/small" {
+				t.Fatal(providers, err)
+			}
+		} else if err == nil {
+			t.Fatal(raw)
+		}
+	}
+}

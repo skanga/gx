@@ -270,6 +270,15 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
+	if format == nil {
+		if c.Connection != nil && c.Connection.VisionModel != "" {
+			meta := c.Connection.ModelMetadata(name)
+			if meta.ID == "" && meta.Vision == nil && !c.Connection.HasDefaults && slices.ContainsFunc(history, func(m model.Message) bool { return m.Role == "user" && len(m.Images) > 0 }) {
+				return zero, errors.New("image input capability is unknown for the selected model")
+			}
+		}
+		history = c.projectVisionReferences(name, history)
+	}
 	var usable uint64
 	if rebuilt || hasToolImages(history) {
 		caps, err := c.modelCapabilities(ctx, name)
@@ -331,6 +340,13 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 			return nil, err
 		}
 		maps.Copy(request, options)
+		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {
+			if c.anthropic() {
+				request["tool_choice"] = object{"type": "any"}
+			} else {
+				request["tool_choice"] = "required"
+			}
+		}
 		if format != nil {
 			c.applyResponseFormat(request, *format)
 		}

@@ -34,6 +34,8 @@ type ModProvider struct {
 	Models      []ConnectionModel `json:"-"`
 	Defaults    ConnectionModel   `json:"-"`
 	Reviewer    string            `json:"-"`
+	VisionModel string            `json:"-"`
+	HasDefaults bool              `json:"-"`
 
 	Name     string    `json:"name"`
 	Protocol string    `json:"protocol"`
@@ -123,6 +125,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			Metadata    json.RawMessage `json:"model_metadata"`
 			Defaults    json.RawMessage `json:"model_defaults"`
 			Reviewer    string          `json:"reviewer_model"`
+			VisionModel string          `json:"-"`
 			Protocol    string
 			BaseURL     string `json:"base_url"`
 			Auth        struct {
@@ -146,6 +149,11 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail("", "this must be a JSON object")
 		}
 		for _, field := range fields {
+			if field.name == "vision_model" {
+				if err := json.Unmarshal(field.raw, &cfg.VisionModel); err != nil || cfg.VisionModel == "" || len(cfg.VisionModel) > 1024 || strings.TrimSpace(cfg.VisionModel) != cfg.VisionModel || strings.IndexFunc(cfg.VisionModel, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+					return fail(".vision_model", "expected a model ID")
+				}
+			}
 			if !slices.Contains([]string{"protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "title_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata"}, field.name) {
 				return fail("."+field.name, "gx doesn't know this field; check its spelling or remove it")
 			}
@@ -174,6 +182,8 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail(".tool_choice_mode", "expected send or omit")
 		}
 		p.ToolChoice = cfg.ToolChoice
+		p.VisionModel = cfg.VisionModel
+		p.HasDefaults = len(cfg.Defaults) > 0
 		p.FetchModels, p.Reviewer = cfg.FetchModels, cfg.Reviewer
 		p.Defaults, err = parseConnectionModel(cfg.Protocol, cfg.Defaults, ConnectionModel{})
 		if err != nil {

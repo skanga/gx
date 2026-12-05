@@ -98,6 +98,9 @@ Invoke a discovered skill with `$skill-name`, a leading `/skill-name`, or a requ
 
 Use `--context-limit` with `skill_file_bytes` to cap each skill file (default 1 MiB) and `skill_chunk_bytes` to cap a named read (default 20 KiB). Setting an explicit chunk limit also caps whole-file requests. Use `skill_description_bytes` and `skill_catalog_bytes` to bound the skill metadata sent to the model. By default gx allows 200 characters per description and sizes the catalog from the cached model context window, falling back to 8,000 characters.
 
+A configured connection can set `vision_model` to a model that accepts images. When the main model declares `supports_vision: false`, gx gives it attachment IDs and requires it to call `vision` for newly attached images. The vision model receives the selected snapshots and the requested focus. The tool can also inspect file paths under the active permission mode. Set `--context-limit image_adapter_output_bytes=BYTES` to change the default 20 KiB response budget per batch of up to eight images.
+
+
 Run `gx config schema` for the editor schema for the profile’s `settings.json`, or `gx config schema --project` for the launch directory’s `.gx.json`. Each prints a JSON Schema document with a URL you can use as the file’s `$schema` value.
 
 To keep limits across sessions, create `settings.json` in the gx profile directory. For example, this sets a global skill chunk size and a smaller instruction budget for one repository. Use the repository’s absolute path. A launch flag overrides the saved value for that key. Run `gx config get context_limits --show-origin` to inspect the saved limits, or add `--workspace` to see just the repository override.

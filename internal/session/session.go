@@ -894,15 +894,19 @@ func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) er
 
 // Finish commits the operation outcome, transcript result and any edit together.
 func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
-	return s.finish(id, status, result, edit, false, nil, "")
+	return s.FinishWithUsage(id, status, result, edit, nil)
+}
+
+func (s *Session) FinishWithUsage(id, status, result string, edit *model.Edit, usage *model.Usage) error {
+	return s.finish(id, status, result, edit, false, nil, "", usage)
 }
 
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
-	return s.finish(id, status, result, nil, fullFileView, image, "")
+	return s.finish(id, status, result, nil, fullFileView, image, "", nil)
 }
 
-func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string) error {
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -937,7 +941,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
+		msg := model.Message{Usage: usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}

@@ -3,6 +3,7 @@ package model
 
 import (
 	"errors"
+	"math"
 	"slices"
 )
 
@@ -121,4 +122,26 @@ type Tool struct {
 type Edit struct {
 	Path, Before, After string
 	Created             bool
+}
+
+func (u *Usage) Add(v *Usage) {
+	if v == nil {
+		return
+	}
+	addCount(&u.Input, v.Input)
+	addCount(&u.Output, v.Output)
+	addCount(&u.CacheRead, v.CacheRead)
+	addCount(&u.CacheWrite, v.CacheWrite)
+}
+func addCount(total **int64, count *int64) {
+	if count != nil {
+		if *total == nil {
+			*total = new(int64)
+		}
+		if *count > math.MaxInt64-**total {
+			**total = math.MaxInt64
+		} else {
+			**total += *count
+		}
+	}
 }

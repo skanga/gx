@@ -119,6 +119,9 @@
         "skill_chunk_bytes": {
           "$ref": "#/$defs/byte_limit"
         },
+        "image_adapter_output_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
         "skill_file_bytes": {
           "$ref": "#/$defs/byte_limit"
         }
@@ -140,6 +143,7 @@
           "write_file",
           "shell",
           "ask_user_question",
+          "vision",
           "read_tool_result"
         ]
       },

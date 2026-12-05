@@ -33,7 +33,7 @@ func (p *ToolPlacement) Set(raw string) error {
 }
 
 func movableTool(name string) bool {
-	return name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+	return name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
 }
 
 func (p ToolPlacement) behind(name string) bool {
@@ -56,6 +56,9 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	case "skill", "mcp_select_tool", "capability_search":
 		return rules.Allows("toolbox")
 	case "toolbox":
+		if w.InspectImages != nil && w.Placement.behind("vision") && rules.Allows("vision") {
+			return true
+		}
 		for _, old := range []string{"skill", "mcp_select_tool", "capability_search"} {
 			if rules.Allows(old) {
 				return true
@@ -71,7 +74,11 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 }
 
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
-	for _, t := range Tools() {
+	definitions := Tools()
+	if w.InspectImages != nil {
+		definitions = append(definitions, VisionTool)
+	}
+	for _, t := range definitions {
 		if !w.AllowsAgentTool(t.Name) {
 			continue
 		}

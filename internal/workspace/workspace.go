@@ -19,6 +19,7 @@ import (
 )
 
 type Workspace struct {
+	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
 	ShellSteering         *ShellSteering
 	NewShellReplay        func() (*os.File, error)
@@ -336,6 +337,8 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	Usage         *model.Usage
+	vision        *visionPaths
 	ReadImage     *model.Image
 	ImageWithheld bool
 	shell         ShellRun
@@ -393,6 +396,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, err
 		}
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true}, nil
+	}
+	if call.Name == "vision" {
+		return w.prepareVision(call)
 	}
 	if call.Name == "toolbox" {
 		return w.prepareToolbox(call, catalog)
@@ -540,6 +546,9 @@ func (a *Action) checkTarget() error {
 func (a *Action) Execute(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if a.vision != nil {
+		return a.inspectPaths(ctx)
 	}
 	if a.mcpRun {
 		return a.workspace.MCP.Run(ctx, a.Call.Name, a.Call.Arguments)

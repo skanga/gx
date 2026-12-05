@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -400,6 +399,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	result.Output = output.String()
 	messages := s.Messages()[start:]
 	for i, m := range messages {
+		if m.Role == "assistant" || m.Role == "tool" {
+			result.Usage.Add(m.Usage)
+		}
 		if m.Role != "assistant" {
 			continue
 		}
@@ -407,12 +409,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			result.Final = model.JoinedReply(messages, i)
 		} else {
 			result.Steps++
-		}
-		if m.Usage != nil {
-			addCount(&result.Usage.Input, m.Usage.Input)
-			addCount(&result.Usage.Output, m.Usage.Output)
-			addCount(&result.Usage.CacheRead, m.Usage.CacheRead)
-			addCount(&result.Usage.CacheWrite, m.Usage.CacheWrite)
 		}
 	}
 	for _, op := range s.Operations()[opStart:] {
@@ -436,16 +432,4 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return context.Cause(ctx)
 	}
 	return o.writeResult(result)
-}
-func addCount(total **int64, count *int64) {
-	if count != nil {
-		if *total == nil {
-			*total = new(int64)
-		}
-		if *count > math.MaxInt64-**total {
-			**total = math.MaxInt64
-		} else {
-			**total += *count
-		}
-	}
 }

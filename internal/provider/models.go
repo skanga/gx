@@ -37,7 +37,12 @@ type capabilityCatalog struct {
 
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
 	if c.Connection != nil {
-		return connectionCapabilities(c.Connection.ModelMetadata(id)), nil
+		caps := connectionCapabilities(c.Connection.ModelMetadata(id))
+		if caps.ImageInput == nil && c.textOnlyModel(id) {
+			native := false
+			caps.ImageInput = &native
+		}
+		return caps, nil
 	}
 	cached := c.capabilityCatalog.Load()
 	if cached == nil || cached.connection != c.ConnectionID() {
