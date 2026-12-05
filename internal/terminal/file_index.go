@@ -13,50 +13,56 @@ import (
 	"strings"
 )
 
-// A catalog is shared only by successive edits to one @ mention. The file
-// worker is its sole reader/writer. A new mention observes filesystem changes.
+// The scanner owns a catalog until publication. Searches then share its immutable entries.
 type fileCatalog struct {
 	ctx     context.Context
 	roots   []string
-	entries []fileMatch
-	ready   bool
+	entries []indexedPath
+}
+
+// Keep ranking scores and highlighted spans only for the short result list.
+type indexedPath struct {
+	path, disk string
+	dir        bool
 }
 
 const maxIndexEntries = 100000
 
+func (c *fileCatalog) build() bool {
+	seen := make(map[string]bool)
+	var entries []indexedPath
+	for i, root := range c.roots {
+		scanRoot(c.ctx, root, func(rel string, dir bool) bool {
+			disk := filepath.Join(root, filepath.FromSlash(rel))
+			if !seen[disk] {
+				seen[disk] = true
+				display := rel
+				if i != 0 {
+					display = filepath.ToSlash(disk)
+					if !safeFileName(display) {
+						return true
+					}
+				}
+				if dir {
+					display += "/"
+				}
+				entries = append(entries, indexedPath{path: display, disk: disk, dir: dir})
+			}
+			return len(entries) < maxIndexEntries
+		})
+		if c.ctx.Err() != nil {
+			return false
+		}
+		if len(entries) >= maxIndexEntries {
+			break
+		}
+	}
+	c.entries = entries
+	return true
+}
+
 func (c *fileCatalog) search(job fileJob) fileResult {
 	result := fileResult{picker: job.picker, status: "no matching files"}
-	if !c.ready {
-		seen := make(map[string]bool)
-		var entries []fileMatch
-		for i, root := range c.roots {
-			scanRoot(c.ctx, root, func(rel string, dir bool) bool {
-				disk := filepath.Join(root, filepath.FromSlash(rel))
-				if !seen[disk] {
-					seen[disk] = true
-					display := rel
-					if i != 0 {
-						display = filepath.ToSlash(disk)
-						if !safeFileName(display) {
-							return true
-						}
-					}
-					if dir {
-						display += "/"
-					}
-					entries = append(entries, fileMatch{path: display, disk: disk, dir: dir})
-				}
-				return len(entries) < maxIndexEntries
-			})
-			if c.ctx.Err() != nil {
-				return result
-			}
-			if len(entries) >= maxIndexEntries {
-				break
-			}
-		}
-		c.entries, c.ready = entries, true
-	}
 	matcher := newFileMatcher(job.picker.query.name)
 	for _, entry := range c.entries {
 		if job.ctx.Err() != nil {
@@ -64,8 +70,7 @@ func (c *fileCatalog) search(job fileJob) fileResult {
 		}
 		name := strings.TrimSuffix(entry.path, "/")
 		if score, _, ok := matcher.score(name, false); ok {
-			entry.score = score
-			result.add(entry)
+			result.add(fileMatch{path: entry.path, disk: entry.disk, dir: entry.dir, score: score})
 		}
 	}
 	result.highlight(matcher, 0)

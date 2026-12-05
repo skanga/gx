@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/workspace"
 )
 
 func TestExplicitPathSelectionRechecksKind(t *testing.T) {
@@ -100,6 +102,7 @@ func TestCatalogRespectsIgnoreRulesAndDirectoryBoundaries(t *testing.T) {
 				git("add", "-f", "build/keep.log")
 			}
 			catalog := &fileCatalog{ctx: context.Background(), roots: []string{root, filepath.Join(root, "nested")}}
+			catalog.build()
 			result := catalog.search(fileJob{context.Background(), &filePicker{}})
 			var names []string
 			for _, m := range result.matches {
@@ -127,32 +130,76 @@ func TestCatalogRespectsIgnoreRulesAndDirectoryBoundaries(t *testing.T) {
 	}
 }
 
-func TestIndexFinishesWhenTypingSupersedesFirstQuery(t *testing.T) {
+func TestFilePickerRefreshKeepsRowsAndRejectsLateReplies(t *testing.T) {
 	root := t.TempDir()
-	first := filepath.Join(root, "main.go")
-	if err := os.WriteFile(first, nil, 0600); err != nil {
+	extra := t.TempDir()
+	for _, name := range []string{"alpha.go", "alpha.txt"} {
+		if err := os.WriteFile(filepath.Join(extra, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &workspace.Workspace{Root: root, AdditionalDirectories: []string{extra}}
+	files := newFileCompletions(nil, false)
+	defer files.endMention()
+	var c composer
+	c.set("@a")
+	files.update(&c, w)
+	first := files.scanning
+	c.edit('l')
+	files.update(&c, w)
+	if files.scanning != first || files.sendJob != nil {
+		t.Fatal("typing restarted the scan or searched an incomplete index")
+	}
+	if !first.build() {
+		t.Fatal("scan canceled")
+	}
+	files.adopt(&c, first)
+	initial := listFileMatches(files.pending)
+	if !files.apply(c.files, initial) || len(c.files.matches) != 2 {
+		t.Fatal(c.files.matches)
+	}
+
+	files.endMention()
+	c.set("@al")
+	if err := os.Remove(filepath.Join(extra, "alpha.go")); err != nil {
 		t.Fatal(err)
 	}
-	catalog := &fileCatalog{ctx: context.Background(), roots: []string{root}}
-	old, stop := context.WithCancel(context.Background())
-	stop()
-	picker := &filePicker{catalog: catalog, query: fileQuery{name: "m"}}
-	catalog.search(fileJob{old, picker})
-	if !catalog.ready {
-		t.Fatal("superseded query discarded the shared index")
-	}
-	if err := os.Remove(first); err != nil {
+	if err := os.WriteFile(filepath.Join(extra, "al.go"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	picker = &filePicker{catalog: catalog, query: fileQuery{name: "main"}}
-	r := catalog.search(fileJob{context.Background(), picker})
-	if len(r.matches) != 1 {
-		t.Fatal(r.matches)
+	files.update(&c, w)
+	if len(c.files.matches) != 2 || files.sendScan == nil || files.sendJob != nil {
+		t.Fatal("cached rows should be visible while refreshing")
 	}
-	picker.matches = r.matches
-	c := composer{files: picker}
 	handled, refresh := c.fileKey('\t')
-	if !handled || !refresh || c.files != nil {
-		t.Fatal("stale selection must acquire a fresh index")
+	if !handled || !refresh || string(c.text) != "@al" {
+		t.Fatal("stale cached match inserted", string(c.text))
+	}
+	files.update(&c, w)
+	c.fileKey(down)
+	chosen := c.files.matches[c.files.selected].path
+	replacement := files.scanning
+	if !replacement.build() {
+		t.Fatal("scan canceled")
+	}
+	oldPicker := c.files
+	files.adopt(&c, replacement)
+	if len(c.files.matches) != 2 || c.files.matches[c.files.selected].path != chosen {
+		t.Fatal("replacement cleared visible selection")
+	}
+	if files.apply(c.files, fileResult{picker: oldPicker}) {
+		t.Fatal("adopted obsolete reply")
+	}
+	files.apply(c.files, listFileMatches(files.pending))
+	if len(c.files.matches) != 2 || !strings.HasSuffix(c.files.matches[0].path, "/al.go") || c.files.matches[c.files.selected].path != chosen {
+		t.Fatal("wrong refreshed rows", c.files.matches)
+	}
+
+	files.endMention()
+	c.set("@al")
+	w.AdditionalDirectories = nil
+	files.update(&c, w)
+	if len(c.files.matches) != 0 || files.loaded != nil {
+		t.Fatal("previous scope leaked into current picker")
 	}
 }

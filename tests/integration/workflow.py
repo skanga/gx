@@ -664,6 +664,23 @@ request = requests.pop()
 assert request["messages"][-1]["content"] == f'Review @"notes folder/todo list.txt" and @"{extra}/new-reference.md" together'
 assert "SECOND_ROOT_MENTION" not in json.dumps(request)
 
+# Repeat a query after renaming its only match. Refresh must replace the
+# previous row and Tab must insert the current path.
+old_hit = repo / "refreshhit-old.md"
+new_hit = repo / "refreshhit-new.md"
+old_hit.touch()
+t = Terminal()
+os.write(t.fd, b"@refreshhit")
+t.expect(b"\x1b[1mrefreshhit\x1b[0m-old.md")
+os.write(t.fd, b"\x15")
+t.expect(b"gx> ")
+old_hit.rename(new_hit)
+os.write(t.fd, b"@refreshhit")
+t.expect(b"\x1b[1mrefreshhit\x1b[0m-new.md")
+os.write(t.fd, b"\t")
+t.expect(b"gx> @refreshhit-new.md")
+os.write(t.fd, b"\x15")
+t.close()
 # Launch-only directories work in a terminal and are discarded on resume.
 t = Terminal(flags=("--no-additional-dirs", "--add-dir", "launch-alias"))
 t.send(b"Identify this interactive workspace.")

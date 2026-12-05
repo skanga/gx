@@ -615,59 +615,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.transcript()
 	}
 	var input composer
-	fileJobs := make(chan fileJob)
-	fileReplies := make(chan fileResult)
-	if t.raw {
-		go fileWorker(stopInput, fileJobs, fileReplies)
-	}
-	var sendFileJob chan fileJob
-	var pendingFile fileJob
-	var cancelCatalog context.CancelFunc
-	var cancelFiles context.CancelFunc
-	defer func() {
-		if cancelCatalog != nil {
-			cancelCatalog()
-		}
-		if cancelFiles != nil {
-			cancelFiles()
-		}
-	}()
-	refreshFiles := func() {
-		if cancelFiles != nil {
-			cancelFiles()
-			cancelFiles = nil
-		}
-		sendFileJob = nil
-		q, ok := composerFileQuery(input.text, input.cursor, t.Agent.Workspace.Root)
-		if ok && input.files != nil && input.files.dismissed && q.start == input.files.query.start {
-			return
-		}
-		previous := input.files
-		reuseCatalog := ok && q.prefix == "" && previous != nil && previous.query.start == q.start && previous.catalog != nil && previous.catalog.ctx.Err() == nil
-		if !reuseCatalog && cancelCatalog != nil {
-			cancelCatalog()
-			cancelCatalog = nil
-		}
-		input.files = nil
-		if !ok {
-			return
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancelFiles = cancel
-		input.files = &filePicker{query: q}
-		if q.prefix == "" {
-			if reuseCatalog {
-				input.files.catalog = previous.catalog
-			} else {
-				roots := append([]string{q.parent}, t.Agent.Workspace.AdditionalDirectories...)
-				catalogCtx, stop := context.WithCancel(context.Background())
-				cancelCatalog = stop
-				input.files.catalog = &fileCatalog{ctx: catalogCtx, roots: roots}
-			}
-		}
-		pendingFile = fileJob{ctx, input.files}
-		sendFileJob = fileJobs
-	}
+	files := newFileCompletions(stopInput, t.raw)
+	defer files.endMention()
+	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
 	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
@@ -802,9 +752,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var checkedSession *session.Session
 	for {
-		if cancelCatalog != nil && (input.files == nil || input.files.dismissed) {
-			cancelCatalog()
-			cancelCatalog = nil
+		if input.files == nil || input.files.dismissed {
+			files.endMention()
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
@@ -831,13 +780,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
-		case sendFileJob <- pendingFile:
-			pendingFile = fileJob{}
-			sendFileJob = nil
-		case result := <-fileReplies:
-			if input.files == result.picker {
-				input.files.matches = result.matches
-				input.files.status = result.status
+		case files.sendScan <- files.scanning:
+			files.sendScan = nil
+		case catalog := <-files.scanned:
+			files.adopt(&input, catalog)
+		case files.sendJob <- files.pending:
+			files.pending = fileJob{}
+			files.sendJob = nil
+		case result := <-files.results:
+			if files.apply(input.files, result) {
 				if waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 					t.draw(prefix, &input)
 				}
