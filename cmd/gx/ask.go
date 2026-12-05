@@ -249,7 +249,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, "WorkspaceError", err)
 	}
-	defer w.CloseShellJobs()
 	warnProjectSettings("gx ask:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
@@ -269,6 +268,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "SessionError", err)
 	}
 	defer s.Close()
+	defer w.CloseShellJobs()
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}

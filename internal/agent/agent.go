@@ -201,6 +201,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	turnWorkspace := *a.Workspace
+	turnWorkspace.NewShellReplay = a.Session.NewShellReplay
 	catalog, diagnostics := turnWorkspace.DiscoverSkills()
 	if a.Profile != "" {
 		runtime := a.MCP
@@ -363,7 +364,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		return a.recordSkipped(call, "cancelled", err.Error())
 	}
 	if call.Name == "read_tool_result" {
-		return a.readToolResult(call)
+		return a.readToolResult(ctx, call)
 	}
 	action, err := w.PrepareWithSkills(ctx, call, catalog)
 	if err != nil {

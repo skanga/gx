@@ -2,13 +2,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/session"
 )
 
 type resultSelector struct {
@@ -19,7 +22,7 @@ type resultSelector struct {
 	Count  *uint64 `json:"byte_count"`
 }
 
-func (a *Agent) readToolResult(call model.Call) error {
+func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return a.recordSkipped(call, "invalid", "expected an object for read_tool_result")
@@ -69,6 +72,13 @@ func (a *Agent) readToolResult(call model.Call) error {
 	var err error
 	if phrases != nil {
 		text, err = a.Session.SearchArchive(phrases)
+	} else if session.IsShellReplay(req.Handle) {
+		var f *os.File
+		f, err = a.Session.OpenShellReplay(req.Handle)
+		if err == nil {
+			text, err = req.readReplay(ctx, f)
+			f.Close()
+		}
 	} else {
 		text, err = a.Session.ToolResult(req.Handle)
 		if err == nil {

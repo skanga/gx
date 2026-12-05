@@ -1630,15 +1630,49 @@ steps = [("shell", {"command":"printf 'Usage: compile FILE\\n'; exit 64"})]
 exchange(shell_terminal, "Check the compiler invocation.")
 assert "required arguments" in json.loads(requests[-1]["messages"][-1]["content"])["retry_guidance"]
 requests.clear()
-(repo / "build.log").write_text("FIRST_LINE\n" + "log entry\n" * 10000 + "FINAL_ASSERTION\n")
+(repo / "build.log").write_text("FIRST_LINE\n" + "log entry\n" * 5000 + "SPILLED_DIAGNOSTIC\n" + "log entry\n" * 5000 + "FINAL_ASSERTION\n")
 steps = [("shell", {"command":"cat build.log; exit 1"})]
 exchange(shell_terminal, "Inspect the larger log.")
 projected = requests[-1]["messages"][-1]["content"]
 preview = json.loads(projected)
 assert len(projected.encode()) <= 1024 and preview["exit_code"] == 1 and preview["output_truncated"], preview
 assert "FIRST_LINE" in preview["output_delta"] and "FINAL_ASSERTION" in preview["output_delta"]
-assert "result_handle" in preview and "full_output_handle" not in preview
+handle = preview["full_output_handle"]
+assert "SPILLED_DIAGNOSTIC" not in projected
+replay_session=shell_terminal.status(4,True)
 shell_terminal.close()
+(repo / "build.log").unlink()
+requests.clear()
+steps = [("read_tool_result", {"handle":handle, "query":"SPILLED_DIAGNOSTIC"})]
+shell_terminal = Terminal(extra_env=shell_home, flags=("--resume", replay_session, "-mode","full-access"))
+exchange(shell_terminal, "Find the original diagnostic after restart.")
+assert "5002|SPILLED_DIAGNOSTIC" in requests[-1]["messages"][-1]["content"]
+requests.clear()
+steps = [("read_tool_result", {"handle":handle, "start_byte":len("FIRST_LINE\n")+5000*len("log entry\n")+1, "byte_count":18})]
+exchange(shell_terminal, "Read the diagnostic by its byte position.")
+assert "\nSPILLED_DIAGNOSTIC\n" in requests[-1]["messages"][-1]["content"]
+shell_terminal.close()
+forked = json.loads(subprocess.check_output([binary, "session", "fork", replay_session, "--json"], cwd=repo, env=dict(env, **shell_home)))
+requests.clear()
+fork_terminal = Terminal(extra_env=shell_home, flags=("--resume", forked["fork_id"], "-mode","full-access"))
+exchange(fork_terminal, "Read the inherited replay.")
+assert "\nSPILLED_DIAGNOSTIC\n" in requests[-1]["messages"][-1]["content"]
+fork_terminal.close()
+requests.clear()
+unrelated = Terminal(extra_env=shell_home, flags=("-mode","full-access"))
+exchange(unrelated, "Look up this other conversation's replay.")
+assert "ResultHandleNotFound" in requests[-1]["messages"][-1]["content"]
+requests.clear()
+steps = [("shell", {"command":r"printf '\033[31m\000\377END'"})]
+exchange(unrelated, "Inspect the binary output.")
+binary_result=json.loads(requests[-1]["messages"][-1]["content"])
+assert binary_result["output_terminal_safe"] and r"\x00\xffEND" in binary_result["output_delta"]
+requests.clear()
+steps = [("read_tool_result", {"handle":binary_result["full_output_handle"],"start_byte":6,"byte_count":2})]
+exchange(unrelated, "Read the original binary bytes.")
+binary_range=requests[-1]["messages"][-1]["content"]
+assert 'encoding="base64"' in binary_range and "\nAP8=\n" in binary_range, binary_range
+unrelated.close()
 (repo / ".gx.json").write_text('{"max_tool_result_bytes":2048}')
 requests.clear()
 

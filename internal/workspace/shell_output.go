@@ -111,3 +111,26 @@ func shellFailureAdvice(code int, output string, whole bool) string {
 	}
 	return ""
 }
+
+// If the delta contains invalid UTF-8 or a NUL, present unsafe bytes as
+// visible hex escapes. Replay offsets continue to address the raw stream.
+func shellDisplay(text string) (string, bool) {
+	if utf8.ValidString(text) && strings.IndexByte(text, 0) < 0 {
+		return text, false
+	}
+	const hex = "0123456789abcdef"
+	var b strings.Builder
+	for len(text) > 0 {
+		r, n := utf8.DecodeRuneInString(text)
+		if (r == utf8.RuneError && n == 1) || (r < ' ' && r != '\n' && r != '\t') || r == 0x7f {
+			c := text[0]
+			b.WriteString(`\x`)
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&15])
+		} else {
+			b.WriteString(text[:n])
+		}
+		text = text[n:]
+	}
+	return b.String(), true
+}

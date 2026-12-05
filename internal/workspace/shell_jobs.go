@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
+
+	"gx/internal/filelock"
 )
 
 // Jobs belong to the active conversation. Closing it reaps all captured commands.
@@ -31,6 +35,9 @@ type shellJob struct {
 	writeMu    sync.Mutex
 	mu         sync.Mutex
 	output     shellOutput
+	newReplay  func() (*os.File, error)
+	replay     *os.File
+	replayErr  error
 	delivered  bool
 	signal     int
 	launched   time.Time
@@ -42,7 +49,48 @@ type shellJob struct {
 func (j *shellJob) Write(p []byte) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.newReplay != nil && j.replayErr == nil {
+		if j.replay == nil && j.output.total+int64(len(p)) > outputLimit {
+			j.beginReplay(j.output.text())
+		}
+		if j.replay != nil && j.replayErr == nil {
+			_, j.replayErr = j.replay.Write(p)
+		}
+	}
 	return j.output.Write(p)
+}
+
+func (j *shellJob) beginReplay(previous string) {
+	j.replay, j.replayErr = j.newReplay()
+	if j.replayErr == nil {
+		_, j.replayErr = io.WriteString(j.replay, previous)
+	}
+}
+
+// Seal a delivered delta before its handle enters a tool result. Discard
+// incomplete files on write failure or when their command is abandoned.
+func (j *shellJob) finishReplay(publish bool) (string, error) {
+	f, err := j.replay, j.replayErr
+	j.replay, j.replayErr = nil, nil
+	if f == nil {
+		return "", err
+	}
+	if publish && err == nil {
+		err = f.Sync()
+		if err == nil {
+			err = filelock.SyncDir(filepath.Dir(f.Name()))
+		}
+	}
+	err = errors.Join(err, f.Close())
+	if !publish || err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	return filepath.Base(f.Name()), nil
+}
+func (j *shellJob) discardReplay() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.finishReplay(false)
 }
 func (s *shellJobs) get(id string) *shellJob {
 	s.mu.Lock()
@@ -78,7 +126,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	s.mu.Lock()
 	if len(s.entries) >= 64 {
 		s.mu.Unlock()
@@ -100,6 +148,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	if ctx.Err() != nil {
 		cancel()
 		<-j.done
+		j.discardReplay()
 		s.remove(j.id)
 		return "", ctx.Err()
 	}
@@ -217,11 +266,21 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		Code            *int    `json:"exit_code"`
 		Signal          int     `json:"signal,omitempty"`
 		Error           string  `json:"error,omitempty"`
+		TerminalSafe    bool    `json:"output_terminal_safe,omitempty"`
+		FullOutput      string  `json:"full_output_handle,omitempty"`
+		ReplayError     string  `json:"replay_error,omitempty"`
 		Advice          string  `json:"retry_guidance,omitempty"`
 		Accepted        *int    `json:"accepted_bytes"`
 		Duration        *int64  `json:"duration_ms,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
 	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
+	if safe, escaped := shellDisplay(result.Output); escaped {
+		// A short binary delta still needs a replay to preserve the original bytes.
+		if j.replay == nil && j.newReplay != nil && j.replayErr == nil && !result.Truncated {
+			j.beginReplay(result.Output)
+		}
+		result.Output, result.TerminalSafe = safe, true
+	}
 	result.Delta, result.OutputTruncated = result.Output, result.Truncated
 	if j.tty {
 		result.Backend, result.Persistence = "tty", "session"
@@ -242,6 +301,7 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		case j.tty && errors.Is(j.err, context.DeadlineExceeded):
 			result.Error = "TimeoutExpired"
 		case j.err != nil:
+			j.finishReplay(false)
 			return result.Output, j.err
 		default:
 			result.Advice = shellFailureAdvice(j.code, result.Output, !j.delivered && !result.Truncated)
@@ -254,6 +314,11 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 	}
 	if j.yielded {
 		result.ID = &j.id
+	}
+	handle, replayErr := j.finishReplay(true)
+	result.FullOutput = handle
+	if replayErr != nil {
+		result.ReplayError = "Exact output could not be saved: " + replayErr.Error()
 	}
 	raw, err := json.Marshal(result)
 	j.delivered = j.delivered || j.output.total > 0
@@ -275,6 +340,7 @@ func (w *Workspace) CloseShellJobs() {
 	}
 	for _, j := range jobs {
 		<-j.done
+		j.discardReplay()
 	}
 }
 

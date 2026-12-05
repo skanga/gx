@@ -107,9 +107,9 @@ func shellPreview(text string, limit int) (string, bool) {
 		}
 	}
 	delete(fields, "output_delta")
-	if truncated {
+	if truncated && fields["full_output_handle"] == nil {
 		fields["result_handle"], _ = json.Marshal(session.ResultHandle(text))
-	} else {
+	} else if fields["full_output_handle"] == nil {
 		fields["full_output_handle"], _ = json.Marshal(session.ShellOutputHandle(output))
 	}
 	fields["output_truncated"] = json.RawMessage("true")

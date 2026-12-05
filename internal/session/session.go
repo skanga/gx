@@ -80,6 +80,7 @@ type Session struct {
 	memory        bool
 	mu            sync.Mutex
 	id, path      string
+	tempReplays   string
 	lock          *os.File
 	state         snapshot
 	pending       map[string]bool
@@ -622,6 +623,9 @@ func (s *Session) Close() error {
 	}
 	if s.memory {
 		s.memory = false
+		if s.tempReplays != "" {
+			return os.RemoveAll(s.tempReplays)
+		}
 		return nil
 	}
 	var liveErr error

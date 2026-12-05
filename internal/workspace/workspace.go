@@ -19,6 +19,7 @@ import (
 )
 
 type Workspace struct {
+	NewShellReplay        func() (*os.File, error)
 	jobs                  *shellJobs
 	DirectoryLaunch       profile.DirectoryLaunch
 	SavedDirectories      []string

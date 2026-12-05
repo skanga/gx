@@ -578,12 +578,12 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.Agent.MCP = new(mcp.Runtime)
-	defer t.Agent.Workspace.CloseShellJobs()
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
 	t.Agent.Confirm = t.confirm
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
+	defer t.Agent.Workspace.CloseShellJobs()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
 		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage)
