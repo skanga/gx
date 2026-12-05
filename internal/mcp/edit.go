@@ -23,6 +23,13 @@ const removeUsage = "gx mcp remove [--global | --project] NAME"
 
 var headerToken = regexp.MustCompile("^[!#$%&'*+.^_`|~A-Za-z0-9-]+$")
 
+func validHTTPHeader(key, value string) bool {
+	normalized := strings.ToLower(key)
+	reserved := slices.Contains([]string{"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "last-event-id", "mcp-method", "mcp-name", "mcp-protocol-version", "mcp-session-id", "transfer-encoding"}, normalized) || strings.HasPrefix(normalized, "mcp-param-")
+	badValue := strings.IndexFunc(value, func(c rune) bool { return c < 32 && c != '\t' || c == 127 }) >= 0
+	return !reserved && !badValue && headerToken.MatchString(key)
+}
+
 type editRequest struct {
 	name, scope string
 	definition  json.RawMessage
@@ -69,15 +76,12 @@ func parseEdit(op string, args []string) (editRequest, error) {
 				env[key] = value
 				continue
 			}
-			normalized := strings.ToLower(key)
 			for existing := range headers {
 				if strings.EqualFold(existing, key) {
 					return r, errors.New("duplicate HTTP header")
 				}
 			}
-			reserved := slices.Contains([]string{"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "last-event-id", "mcp-method", "mcp-name", "mcp-protocol-version", "mcp-session-id", "transfer-encoding"}, normalized) || strings.HasPrefix(normalized, "mcp-param-")
-			badValue := strings.IndexFunc(value, func(c rune) bool { return c < 32 && c != '\t' || c == 127 }) >= 0
-			if reserved || badValue || !headerToken.MatchString(key) {
+			if !validHTTPHeader(key, value) {
 				return r, errors.New("invalid HTTP header")
 			}
 			headers[key] = value

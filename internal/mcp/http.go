@@ -1,0 +1,239 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
+
+type httpWire struct {
+	projections      map[string][]projection
+	ctx              context.Context
+	client           *http.Client
+	server           *Server
+	version, session string
+}
+
+func openHTTP(parent context.Context, s *Server) *connection {
+	ctx, cancel := context.WithCancel(parent)
+	w := &httpWire{projections: map[string][]projection{}, ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &connection{rpcClient: &rpcClient{http: w}, interrupt: cancel, close: func() {
+		defer cancel()
+		if w.session == "" || ctx.Err() != nil {
+			return
+		}
+		end, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		req, err := w.newRequest(end, "DELETE", nil)
+		if err == nil {
+			resp, err := w.client.Do(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+		}
+	}}
+}
+
+func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, w.server.endpoint, body)
+	if err != nil {
+		return nil, errors.New("invalid HTTP MCP endpoint")
+	}
+	for k, v := range w.server.headers {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Accept-Encoding", "identity")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if w.version != "" {
+		req.Header.Set("Mcp-Protocol-Version", w.version)
+	}
+	if w.session != "" {
+		req.Header.Set("Mcp-Session-Id", w.session)
+	}
+	return req, nil
+}
+
+func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]json.RawMessage, error) {
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return nil, err
+	}
+	req, err := w.newRequest(w.ctx, "POST", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	method, _ := message["method"].(string)
+	if modern {
+		req.Header.Set("Mcp-Protocol-Version", modernVersion)
+		req.Header.Set("Mcp-Method", method)
+		if method == "tools/call" {
+			p := message["params"].(map[string]any)
+			name := p["name"].(string)
+			req.GetBody = nil // Never replay an operation with an unknown outcome.
+			req.Header.Set("Mcp-Name", encodeHeaderValue(name))
+			if err := projectArguments(req.Header, w.projections[name], p["arguments"].(json.RawMessage)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		if w.ctx.Err() != nil {
+			return nil, w.ctx.Err()
+		}
+		return nil, errors.New("MCP HTTP request failed")
+	}
+	defer resp.Body.Close()
+	status := resp.StatusCode
+	statusErr := fmt.Errorf("MCP server returned HTTP %d", status)
+	if status < 200 || status >= 300 {
+		if method != "server/discover" || (status != 400 && status != 404 && status != 405) {
+			return nil, statusErr
+		}
+		return nil, discoveryFailure(status, resp.Body, message["id"].(int))
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		return nil, errors.New("unsupported MCP HTTP response encoding")
+	}
+	if message["id"] == nil {
+		return nil, nil
+	}
+	id := strconv.Itoa(message["id"].(int))
+	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	var msg map[string]json.RawMessage
+	switch typ {
+	case "application/json":
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+		if err != nil {
+			return nil, errors.New("could not read MCP HTTP response")
+		}
+		if len(raw) > 4<<20 {
+			return nil, errors.New("MCP HTTP response exceeds 4 MiB")
+		}
+		msg, err = object(raw)
+		if err != nil {
+			return nil, err
+		}
+	case "text/event-stream":
+		msg, err = readEventResponse(resp.Body, id)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("unsupported MCP HTTP response content type")
+	}
+	if string(msg["jsonrpc"]) != `"2.0"` || string(msg["id"]) != id {
+		return nil, errors.New("invalid MCP HTTP response envelope")
+	}
+	if method == "initialize" && msg["result"] != nil {
+		session := resp.Header.Get("Mcp-Session-Id")
+		if len(session) > 1024 || strings.IndexFunc(session, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
+			return nil, errors.New("invalid MCP session ID")
+		}
+		w.session = session
+	}
+	return msg, nil
+}
+
+// The discovery probe is the only request that can fall back to initialize.
+func discoveryFailure(status int, r io.Reader, id int) error {
+	statusErr := fmt.Errorf("MCP server returned HTTP %d", status)
+	body, err := io.ReadAll(io.LimitReader(r, 65537))
+	if err != nil || len(body) > 65536 {
+		return statusErr
+	}
+	var envelope struct {
+		Version string `json:"jsonrpc"`
+		ID      json.RawMessage
+		Error   struct {
+			responseError
+			Message string
+		}
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
+		if status == 404 || status == 405 {
+			return &responseError{Code: -32601}
+		}
+		return statusErr
+	}
+	if len(envelope.ID) > 0 && string(envelope.ID) != "null" && string(envelope.ID) != strconv.Itoa(id) {
+		return statusErr
+	}
+	failure := envelope.Error
+	switch {
+	case status == 404 && failure.Code == -32601:
+		return errModernWithoutDiscovery
+	case failure.Code == -32022:
+		return &failure.responseError
+	case status == 404 || status == 405 || failure.Code == -32601 || failure.Code == -32004:
+		return &responseError{Code: -32601}
+	case (failure.Code == -32000 || failure.Code == -32600) && strings.Contains(strings.ToLower(failure.Message), "session"):
+		return &responseError{Code: -32601}
+	}
+	return statusErr
+}
+
+// SSE accepts CR, LF and CRLF. Return as soon as the matching event finishes,
+// including when the server keeps its response body open.
+func readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, error) {
+	reader := bufio.NewReader(io.LimitReader(body, (4<<20)+1))
+	var line, data bytes.Buffer
+	skipLF := false
+	event := ""
+	for n := 0; n <= 4<<20; n++ {
+		b, err := reader.ReadByte()
+		if err != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if skipLF {
+			skipLF = false
+			if b == '\n' {
+				continue
+			}
+		}
+		if b != '\r' && b != '\n' {
+			line.WriteByte(b)
+			continue
+		}
+		skipLF = b == '\r'
+		if line.Len() == 0 {
+			if data.Len() > 0 && (event == "" || event == "message") {
+				msg, err := object(data.Bytes())
+				if err != nil {
+					return nil, err
+				}
+				if string(msg["id"]) == id && msg["method"] == nil {
+					return msg, nil
+				}
+			}
+			data.Reset()
+			event = ""
+			continue
+		}
+		field, value, _ := strings.Cut(line.String(), ":")
+		value = strings.TrimPrefix(value, " ")
+		switch field {
+		case "data":
+			data.WriteString(value)
+			data.WriteByte('\n')
+		case "event":
+			event = value
+		}
+		line.Reset()
+	}
+	return nil, errors.New("MCP event stream exceeds 4 MiB")
+}

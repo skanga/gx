@@ -112,7 +112,7 @@ func (r *Runtime) KnownTool(alias string) bool {
 }
 
 func (r *Runtime) load(s *Server) error {
-	if s.Status != "not_started" || s.Transport != "stdio" {
+	if s.Status != "not_started" || (s.Transport != "stdio" && s.Transport != "http") {
 		return fmt.Errorf("MCP server %q is unavailable (%s, %s)", s.Name, s.Transport, s.Status)
 	}
 	// Recheck workspace approval and launch configuration before each access.
@@ -122,7 +122,7 @@ func (r *Runtime) load(s *Server) error {
 	}
 	valid := false
 	for _, v := range current {
-		if v.Name == s.Name && v.Status == s.Status && v.Source == s.Source && v.identity == s.identity && reflect.DeepEqual(v.argv, s.argv) && reflect.DeepEqual(v.env, s.env) && v.cwd == s.cwd {
+		if v.Name == s.Name && v.Status == s.Status && v.Source == s.Source && v.identity == s.identity && reflect.DeepEqual(v.argv, s.argv) && reflect.DeepEqual(v.env, s.env) && v.cwd == s.cwd && v.endpoint == s.endpoint && reflect.DeepEqual(v.headers, s.headers) {
 			valid = true
 			break
 		}
@@ -137,7 +137,7 @@ func (r *Runtime) load(s *Server) error {
 		return nil
 	}
 	copy := *s
-	c, err := startStdio(r.ctx, r.cwd, &copy)
+	c, err := startServer(r.ctx, r.cwd, &copy)
 	if err != nil {
 		r.failures[s.Name] = err
 		return err

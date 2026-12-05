@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"unicode"
@@ -23,6 +25,8 @@ import (
 )
 
 type Server struct {
+	endpoint               string
+	headers                map[string]string
 	operationTimeout       int64
 	identity               [32]byte
 	Name                   string     `json:"name"`
@@ -136,6 +140,28 @@ func readEntries(path, label string) ([]entry, error) {
 	return nil, nil
 }
 
+func validateEndpoint(raw string) error {
+	endpoint, parseErr := url.Parse(raw)
+	if parseErr != nil || strings.Contains(raw, "#") || strings.IndexFunc(raw, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
+		return errors.New("it needs an HTTP or HTTPS URL without embedded credentials")
+	}
+	if strings.HasPrefix(endpoint.Host, "[") {
+		addr, err := netip.ParseAddr(endpoint.Hostname())
+		if err != nil || !addr.Is6() {
+			return errors.New("invalid HTTP endpoint address")
+		}
+	}
+	if port := endpoint.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return errors.New("invalid HTTP endpoint port")
+		}
+	}
+	if endpoint.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(endpoint.Hostname())) {
+		return errors.New("gx uses plain http only for localhost, 127.0.0.1 and [::1]; use https")
+	}
+	return nil
+}
+
 func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	var cfg struct {
 		OperationTimeout          int64 `json:"operation_timeout_ms"`
@@ -145,7 +171,8 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		Args                      []string
 		Enabled                   *bool
 		Headers, Env, Environment map[string]string
-		Bearer                    string `json:"bearer_token_env"`
+		HeaderEnv                 map[string]string `json:"header_env"`
+		Bearer                    string            `json:"bearer_token_env"`
 	}
 	if _, err := members(data); err != nil {
 		return errors.New("invalid server definition")
@@ -175,24 +202,35 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			}
 		}
 		s.target = strings.Join(display, " ")
-	case "http", "sse":
+	case "http", "sse", "streamable-http":
 		if cfg.URL == "" {
 			return errors.New("it needs a URL")
 		}
 		// Validate the static URL without interpolating credentials into diagnostics.
-		endpoint, parseErr := url.Parse(variable.ReplaceAllString(cfg.URL, "placeholder"))
-		if parseErr != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
-			return errors.New("it needs an HTTP or HTTPS URL without embedded credentials")
+		if err := validateEndpoint(variable.ReplaceAllString(cfg.URL, "placeholder")); err != nil {
+			return err
 		}
-		if endpoint.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(endpoint.Hostname())) {
-			return errors.New("gx uses plain http only for localhost, 127.0.0.1 and [::1]; use https")
-		}
-		for h := range cfg.Headers {
-			if s.Source != "project" && strings.EqualFold(h, "Authorization") {
-				return errors.New(`gx won't send its Authorization header; put the token in "bearer_token_env", or sign in with login`)
+
+		seenHeaders := map[string]bool{}
+		for _, group := range []map[string]string{cfg.Headers, cfg.HeaderEnv} {
+			for h, v := range group {
+				k := strings.ToLower(h)
+				if seenHeaders[k] || !validHTTPHeader(h, v) {
+					return errors.New("invalid HTTP header")
+				}
+				seenHeaders[k] = true
+				if s.Source != "project" && strings.EqualFold(h, "Authorization") {
+					return errors.New(`gx won't send its Authorization header; put the token in "bearer_token_env", or sign in with login`)
+				}
 			}
 		}
+		if cfg.Bearer != "" && seenHeaders["authorization"] {
+			return errors.New("conflicting bearer token and Authorization header")
+		}
 		s.Transport = cfg.Type
+		if s.Transport == "streamable-http" {
+			s.Transport = "http"
+		}
 		s.target = cfg.URL
 	default:
 		return errors.New(`its "type" isn't valid`)
@@ -243,17 +281,47 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				}
 			}
 		}
-		if s.Transport == "stdio" {
-			expand := func(text string) string {
-				return variable.ReplaceAllStringFunc(text, func(token string) string {
-					parts := variable.FindStringSubmatch(token)
-					value, ok := os.LookupEnv(parts[1])
-					if (!ok || value == "") && parts[2] != "" {
-						return parts[3]
-					}
-					return value
-				})
+		expand := func(text string) string {
+			return variable.ReplaceAllStringFunc(text, func(token string) string {
+				parts := variable.FindStringSubmatch(token)
+				value, ok := os.LookupEnv(parts[1])
+				if (!ok || value == "") && parts[2] != "" {
+					return parts[3]
+				}
+				return value
+			})
+		}
+		s.timeout = cfg.Timeout
+		s.operationTimeout = cfg.OperationTimeout
+		if s.Transport == "http" {
+			s.endpoint = expand(cfg.URL)
+			if err := validateEndpoint(s.endpoint); err != nil {
+				return err
 			}
+			s.headers = map[string]string{}
+			for k, v := range cfg.Headers {
+				s.headers[k] = expand(v)
+			}
+			for k, key := range cfg.HeaderEnv {
+				v, ok := os.LookupEnv(key)
+				if !ok {
+					s.Status = "missing_env"
+					s.missing = key
+					return nil
+				}
+				s.headers[k] = v
+			}
+			if cfg.Bearer != "" {
+
+				s.headers["Authorization"] = "Bearer " + os.Getenv(cfg.Bearer)
+			}
+			for k, v := range s.headers {
+				if !validHTTPHeader(k, v) {
+					return errors.New("invalid expanded HTTP header")
+				}
+			}
+		}
+		if s.Transport == "stdio" {
 			s.argv = make([]string, len(args))
 			for i, arg := range args {
 				s.argv[i] = expand(arg)
@@ -267,8 +335,6 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				}
 				s.env[k] = expand(v)
 			}
-			s.timeout = cfg.Timeout
-			s.operationTimeout = cfg.OperationTimeout
 			if err := check(cfg.Cwd, "cwd"); err != nil {
 				return err
 			}

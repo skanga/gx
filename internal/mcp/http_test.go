@@ -1,0 +1,98 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestHTTPCallReleasesUnfinishedResponse(t *testing.T) {
+	for _, stall := range []bool{false, true} {
+		c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+		c.modern = true
+		closed := make(chan struct{})
+		c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			reader, writer := io.Pipe()
+			// Like net/http, unblock a pending read when the request is cancelled.
+			stop := context.AfterFunc(r.Context(), func() { reader.CloseWithError(context.Canceled) })
+			go func() {
+				defer close(closed)
+				defer stop()
+				defer writer.Close()
+				_, _ = io.WriteString(writer, ": keepalive\r\n\r\n")
+				if stall {
+					<-r.Context().Done()
+					return
+				}
+				_, _ = io.WriteString(writer, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\r\r")
+				// A write after the final response waits until gx closes the stream.
+				_, _ = io.WriteString(writer, strings.Repeat(" ", 8192))
+			}()
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: reader}, nil
+		})
+		timeout := 2 * time.Second
+		if stall {
+			timeout = 50 * time.Millisecond
+		}
+		err := c.withTimeout(context.Background(), timeout, func() error { _, err := c.call("tools/list", map[string]any{}); return err })
+		c.close()
+		if stall && !errors.Is(err, context.DeadlineExceeded) || !stall && err != nil {
+			t.Fatalf("stall %t: %v", stall, err)
+		}
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("response body remained open")
+		}
+	}
+}
+
+func TestProjectedHeaders(t *testing.T) {
+	schema := json.RawMessage(`{"properties":{"options":{"properties":{"region":{"type":"string","x-mcp-header":"Region"}}},"count":{"type":"integer","x-mcp-header":"Count"}}}`)
+	fields, err := toolProjections(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{}
+	if err := projectArguments(headers, fields, json.RawMessage(`{"options":{"region":" east "},"count":9007199254740993}`)); err != nil {
+		t.Fatal(err)
+	}
+	if headers.Get("Mcp-Param-Region") != "=?base64?IGVhc3Qg?=" || headers.Get("Mcp-Param-Count") != "9007199254740993" {
+		t.Fatal(headers)
+	}
+	for _, bad := range []string{`{"x-mcp-header":"Root"}`, `{"properties":{"x":{"type":"object","x-mcp-header":"X"}}}`, `{"allOf":[{"properties":{"x":{"type":"string","x-mcp-header":"X"}}}]}`} {
+		if _, err := toolProjections(json.RawMessage(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestDiscoveryHTTPFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		legacy bool
+		modern bool
+	}{
+		{404, `{"jsonrpc":"2.0","id":7,"error":{"code":-32601}}`, false, true},
+		{404, "", true, false},
+		{400, `{"error":401,"reason":"Unauthorized"}`, false, false},
+		{400, `{"jsonrpc":"2.0","id":9,"error":{"code":-32004}}`, false, false},
+		{400, `{"jsonrpc":"2.0","error":{"code":-32600,"message":"Missing Mcp-Session-Id header"}}`, true, false},
+	} {
+		err := discoveryFailure(tc.status, strings.NewReader(tc.body), 7)
+		var rpc *responseError
+		if (errors.As(err, &rpc) && rpc.Code == -32601) != tc.legacy || errors.Is(err, errModernWithoutDiscovery) != tc.modern {
+			t.Errorf("%d %s: %v", tc.status, tc.body, err)
+		}
+	}
+}

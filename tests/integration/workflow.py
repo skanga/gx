@@ -54,6 +54,9 @@ summary_requests = []
 summary_replies = []
 
 
+mcp_http_methods = []
+
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -74,8 +77,79 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def mcp_reply(self, status, body=b"", content_type="application/json", **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_DELETE(self):
+        assert self.path == "/mcp/legacy"
+        assert self.headers.get("Mcp-Session-Id") == "legacy-session"
+        mcp_http_methods.append("DELETE")
+        self.mcp_reply(204)
+
+    def handle_mcp(self, request):
+        mode = self.path.removeprefix("/mcp/")
+        method = request["method"]
+        mcp_http_methods.append(method)
+        assert self.headers.get("Authorization") == "Bearer fixture-private"
+        assert self.headers.get("X-Workspace") == "http-workspace"
+        assert self.headers.get("Accept") == "application/json, text/event-stream"
+        if mode == "redirect":
+            self.mcp_reply(307, Location="/mcp/redirect-target")
+            return
+        assert mode in ("json", "sse", "legacy"), mode
+        modern = mode != "legacy" or method == "server/discover"
+        if modern:
+            assert self.headers.get("Mcp-Method") == method
+            assert self.headers.get("Mcp-Protocol-Version") == "2026-07-28"
+            assert request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+        elif method != "initialize":
+            assert self.headers.get("Mcp-Session-Id") == "legacy-session"
+            assert self.headers.get("Mcp-Protocol-Version") == "2025-03-26"
+        extra = {}
+        if method == "server/discover" and mode == "legacy":
+            self.mcp_reply(400, b'{"jsonrpc":"2.0","error":{"code":-32600,"message":"Missing Mcp-Session-Id"}}')
+            return
+        if method == "server/discover":
+            result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
+        elif method == "initialize":
+            extra["Mcp-Session-Id"] = "legacy-session"
+            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+        elif method == "notifications/initialized":
+            self.mcp_reply(202)
+            return
+        elif method == "tools/list":
+            result = {"tools": []}
+            if "cursor" in request["params"]:
+                assert request["params"]["cursor"] == ""
+            else:
+                result = {"tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {
+                    "text": {"type": "string", "x-mcp-header": "Text"}}}}], "nextCursor": ""}
+        elif method == "tools/call":
+            assert request["params"]["arguments"]["text"] == "hello"
+            assert self.headers.get("Mcp-Param-Text") == ("hello" if modern else None)
+            assert self.headers.get("Mcp-Name") == ("echo" if modern else None)
+            result = {"content": [{"type": "text", "text": "HTTP_ECHO_OK"}]}
+        else:
+            raise AssertionError(method)
+        if modern:
+            result["resultType"] = "complete"
+        body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+        if mode == "sse":
+            self.mcp_reply(200, b": keepalive\r\nevent: message\rdata: " + body + b"\n\r", "text/event-stream")
+        else:
+            self.mcp_reply(200, body, **extra)
+
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path.startswith("/mcp/"):
+            self.handle_mcp(request)
+            return
         if request.get("messages", [{}])[-1].get("content") == "Stream until interrupted.":
             chunk = b'data: {"choices":[{"delta":{"content":"Streaming now"}}]}\n\n'
             self.send_response(200)
@@ -1250,6 +1324,44 @@ for writer in writers:
     assert writer.returncode == 0, (stdout, stderr)
 assert set(json.loads(mcp_file.read_text())["mcpServers"]) == {"a", "b", "c"}
 mcp_file.unlink()
+
+# Exercise the same HTTP transport through interactive discovery and an approved tool call.
+os.environ["GX_MCP_HTTP_TEST_BEARER"] = "fixture-private"
+os.environ["GX_MCP_HTTP_TEST_WORKSPACE"] = "http-workspace"
+port = server.server_port if server else 80
+for wire_mode in ("json", "sse", "legacy", "redirect"):
+    mcp_file.write_text(json.dumps({"mcpServers": {"web": {
+        "type": "http", "url": f"http://127.0.0.1:{port}/mcp/{wire_mode}",
+        "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
+    }}}))
+    requests.clear()
+    mcp_http_methods.clear()
+    t = Terminal(flags=("--ask",))
+    t.send(b"/mcp show web")
+    if wire_mode == "redirect":
+        t.expect(b"HTTP 307")
+        assert mcp_http_methods == ["server/discover"]
+    else:
+        t.expect(b"1 tool")
+        steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+        t.send(b"Call the web echo tool.")
+        t.expect(b"Allow? [y/N]")
+        assert "tools/call" not in mcp_http_methods
+        t.send(b"y")
+        t.expect(b"Session continued.")
+        assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+        assert mcp_http_methods.count("tools/call") == 1
+        assert mcp_http_methods.count("tools/list") == 4
+        if wire_mode == "legacy":
+            t.expect(b"gx> ")
+            deadline = time.monotonic() + 2
+            while mcp_http_methods.count("DELETE") < 2 and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert mcp_http_methods.count("DELETE") == 2, mcp_http_methods
+    assert b"fixture-private" not in t.output and "fixture-private" not in json.dumps(requests)
+    t.close(terminate=True)
+mcp_file.unlink()
+del os.environ["GX_MCP_HTTP_TEST_BEARER"], os.environ["GX_MCP_HTTP_TEST_WORKSPACE"]
 
 # Placement is fixed at launch. The workspace overrides global settings,
 # and the command line wins for an individual tool.

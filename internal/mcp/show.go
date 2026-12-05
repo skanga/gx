@@ -26,8 +26,8 @@ func show(ctx context.Context, cwd string, s Server, out io.Writer, asJSON bool)
 		result.URL = &s.target
 	}
 	if s.Status == "not_started" {
-		if s.Transport == "stdio" {
-			ver, err := inspectStdio(ctx, cwd, &result.Server)
+		if s.Transport == "stdio" || s.Transport == "http" {
+			ver, err := inspectServer(ctx, cwd, &result.Server)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
