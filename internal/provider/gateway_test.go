@@ -55,3 +55,33 @@ func TestGatewayCancelAfterVisibleText(t *testing.T) {
 		t.Fatal(msg, received, err)
 	}
 }
+
+func TestGatewaySummaryModelsRequireCurrentTeamCoverage(t *testing.T) {
+	const primary = "MOONSHOTAI/kimi-k3"
+	const alternate = "zai/glm-5.3"
+	const standard = "anthropic/claude-sonnet-5"
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "first-team")
+	c := Client{Protocol: "gateway", Model: primary}
+	setCatalog := func(primaryPaid, alternatePaid bool) {
+		c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), credential: c.catalogCredential(), models: map[string]Capabilities{
+			"moonshotai/kimi-k3": {TokenPass: primaryPaid}, "ZAI/GLM-5.3": {TokenPass: alternatePaid},
+		}})
+	}
+	check := func(want string) {
+		t.Helper()
+		p, f := c.SummaryModels()
+		if p != primary || f != want {
+			t.Fatalf("models = %q, %q; want %q, %q", p, f, primary, want)
+		}
+	}
+	check(standard)
+	setCatalog(true, false)
+	check(standard)
+	setCatalog(false, true)
+	check(standard)
+	setCatalog(true, true)
+	check(alternate)
+	t.Setenv("AI_GATEWAY_API_KEY", "second-team")
+	check(standard)
+}

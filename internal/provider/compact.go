@@ -21,6 +21,22 @@ func (c *Client) SummaryModels() (primary, fallback string) {
 	if c.Protocol != "gateway" || c.Model == "" {
 		return "", ""
 	}
+	if catalog := c.currentCatalog(); catalog != nil {
+		alternate := "zai/glm-5.3"
+		if strings.HasPrefix(strings.ToLower(c.Model), "zai/") {
+			alternate = "deepseek/deepseek-v4.1-flash"
+		}
+		var primaryPaid, alternatePaid bool
+		for id, caps := range catalog.models {
+			if caps.TokenPass {
+				primaryPaid = primaryPaid || strings.EqualFold(id, c.Model)
+				alternatePaid = alternatePaid || strings.EqualFold(id, alternate)
+			}
+		}
+		if primaryPaid && alternatePaid {
+			return c.Model, alternate
+		}
+	}
 	if strings.HasPrefix(c.Model, "anthropic/") {
 		return c.Model, "openai/gpt-6-sol"
 	}

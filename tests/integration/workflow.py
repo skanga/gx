@@ -95,7 +95,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/coding-agent/v1/models":
             assert self.headers.get("Authorization") == "Bearer native-fixture"
-            self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]}]}')
+            self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
         if self.path == "/coding-agent/v1/credits":
             credits_queries.append(self.headers.get("Authorization"))
@@ -191,6 +191,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/v4/ai/language-model":
             assert self.headers.get("ai-language-model-id") == "native-model"
             assert self.headers.get("Authorization") == "Bearer native-fixture"
+            assert request["providerOptions"]["gateway"]["speed"] == "fast"
             last = request["prompt"][-1]
             if last["role"] == "user":
                 assert any(t["name"] == "read_file" for t in request["tools"])
@@ -3018,6 +3019,13 @@ gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY":
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
 t.send(b"/provider gateway")
 t.expect(b"Provider: gateway")
+t.expect(b"gx> ")
+t.send(b"/model")
+t.expect(b"Token Pass")
+t.send(b"")
+t.expect(b"gx> ")
+t.send(b"/fast on")
+t.expect(b"Fast mode bills AI Gateway credits.")
 t.expect(b"gx> ")
 t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Read the native fixture.")

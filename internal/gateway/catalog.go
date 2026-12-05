@@ -20,6 +20,7 @@ import (
 type CatalogEntry struct {
 	ContextWindow uint32 `json:"-"`
 	MaxTokens     uint32 `json:"-"`
+	TokenPass     bool   `json:"-"`
 	Vision        bool   `json:"-"`
 
 	ID                     string   `json:"id"`
@@ -160,6 +161,7 @@ func parseCatalog(body []byte) ([]CatalogEntry, error) {
 			continue
 		}
 		e := CatalogEntry{ID: id, Name: strings.TrimSpace(text(m["name"])), Efforts: []string{}}
+		e.TokenPass, _ = m["token_pass"].(bool)
 		e.ContextWindow = catalogUint32(m["context_window"])
 		e.MaxTokens = catalogUint32(m["max_tokens"])
 		e.tier, e.provider, e.lineup = modelRank(id)

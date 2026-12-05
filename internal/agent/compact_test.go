@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -263,14 +264,19 @@ func TestCancelCompactionDuringFollowUp(t *testing.T) {
 }
 
 func TestGatewayFallbackCheckpointSurvivesResume(t *testing.T) {
+	t.Run("standard", func(t *testing.T) {
+		gatewayFallbackCheckpoint(t, "anthropic/claude-opus-5.5", "openai/gpt-6-sol", false)
+	})
+	t.Run("token-pass", func(t *testing.T) { gatewayFallbackCheckpoint(t, "zai/glm-5.3", "deepseek/deepseek-v4.1-flash", true) })
+}
+
+func gatewayFallbackCheckpoint(t *testing.T, primary, fallback string, paid bool) {
 	a, root := newTestAgent(t, "ask")
 	for _, m := range []model.Message{{Role: "user", Content: "remember this"}, {Role: "assistant", Content: "remembered"}, {Role: "user", Content: "next"}, {Role: "assistant", Content: "finished"}} {
 		if err := a.Session.Append(m); err != nil {
 			t.Fatal(err)
 		}
 	}
-	const primary = "anthropic/claude-opus-5.5"
-	const fallback = "openai/gpt-6-sol"
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
 	t.Setenv("AI_GATEWAY_API_KEY", "fixture-key")
 	previous := http.DefaultTransport
@@ -280,7 +286,7 @@ func TestGatewayFallbackCheckpointSurvivesResume(t *testing.T) {
 	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
 		body := ""
 		if r.URL.Path == "/coding-agent/v1/models" {
-			body = `{"data":[{"id":"anthropic/claude-opus-5.5","tags":["tool-use"]},{"id":"openai/gpt-6-sol","tags":["tool-use"]}]}`
+			body = fmt.Sprintf(`{"data":[{"id":%q,"token_pass":%t,"tags":["tool-use"]},{"id":%q,"token_pass":%t,"tags":["tool-use"]}]}`, primary, paid, fallback, paid)
 		} else {
 			name := r.Header.Get("ai-language-model-id")
 			asked = append(asked, name)

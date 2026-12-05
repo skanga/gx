@@ -531,10 +531,10 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	return nil
 }
 
-func (t *Terminal) setFast(enabled bool) {
+func (t *Terminal) setFast(enabled bool) bool {
 	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
 		t.print(err.Error() + "\n")
-		return
+		return false
 	}
 	t.saveFastDefault(enabled)
 	if enabled {
@@ -542,6 +542,7 @@ func (t *Terminal) setFast(enabled bool) {
 	} else {
 		t.print("Fast mode: off\n")
 	}
+	return true
 }
 
 func (t *Terminal) saveFastDefault(enabled bool) {
@@ -1114,7 +1115,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			case caps == nil:
 				t.print("Fast mode availability is unknown for " + t.Model + ".\n")
 			case caps.Fast:
-				t.setFast(true)
+				if t.setFast(true) && caps.TokenPass {
+					t.print("Fast mode bills AI Gateway credits. Run /fast off to use Token Pass credit.\n")
+				}
 			default:
 				t.print("This model does not offer fast mode.\n")
 			}
@@ -1810,7 +1813,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
 				t.hide()
-				if (client.Protocol == "codex" || client.Connection != nil) && catalog == nil {
+				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Connection != nil) && catalog == nil {
 					loadCatalog("Ctrl-T")
 				} else {
 					applyCatalog("Ctrl-T")
@@ -2197,7 +2200,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print("usage: /fast [on|off]\n")
 				case arg == "off" || (arg == "" && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
 					t.setFast(false)
-				case client == nil || client.Protocol != "codex":
+				case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
 					t.print("This model does not offer fast mode.\n")
 				case catalog == nil:
 					loadCatalog("/fast on")
@@ -2209,7 +2212,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			catalogEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && (client.Protocol == "codex" || client.Connection != nil)
+			catalogEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Connection != nil)
 			if catalogEffort && catalog != nil {
 				applyCatalog(line)
 				continue

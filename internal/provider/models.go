@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ type CatalogModel struct {
 	*Capabilities
 }
 type Capabilities struct {
+	TokenPass       bool     `json:"-"`
 	ImageInput      *bool    `json:"image_input,omitempty"`
 	ContextWindow   uint32   `json:"context_window,omitempty"`
 	MaxOutputTokens uint32   `json:"max_output_tokens,omitempty"`
@@ -33,7 +35,23 @@ type Capabilities struct {
 
 type capabilityCatalog struct {
 	connection string
+	credential [sha256.Size]byte
 	models     map[string]Capabilities
+}
+
+func (c *Client) catalogCredential() [sha256.Size]byte {
+	if c.Protocol == "gateway" {
+		return sha256.Sum256([]byte(gateway.Credential()))
+	}
+	return [sha256.Size]byte{}
+}
+
+func (c *Client) currentCatalog() *capabilityCatalog {
+	cached := c.capabilityCatalog.Load()
+	if cached == nil || cached.connection != c.ConnectionID() || cached.credential != c.catalogCredential() {
+		return nil
+	}
+	return cached
 }
 
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
@@ -45,14 +63,17 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 		}
 		return caps, nil
 	}
-	cached := c.capabilityCatalog.Load()
-	if cached == nil || cached.connection != c.ConnectionID() {
+	cached := c.currentCatalog()
+	if cached == nil {
 		if _, err := c.Models(ctx); err != nil {
 			// Without advertised levels the provider chooses its default.
 			// A later turn can retry the catalog independently.
 			return Capabilities{}, ctx.Err()
 		}
-		cached = c.capabilityCatalog.Load()
+		cached = c.currentCatalog()
+		if cached == nil {
+			return Capabilities{}, ctx.Err()
+		}
 	}
 	return cached.models[id], nil
 }
@@ -64,6 +85,7 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
+	credential := c.catalogCredential()
 	var rows []CatalogModel
 	var err error
 	if c.Connection != nil {
@@ -77,7 +99,7 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cached := &capabilityCatalog{connection: c.ConnectionID(), models: make(map[string]Capabilities, len(rows))}
+	cached := &capabilityCatalog{connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
 	for _, row := range rows {
 		if row.Capabilities != nil {
 			caps := *row.Capabilities
@@ -97,7 +119,7 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		}
 		rows := make([]CatalogModel, 0, len(cat.Entries))
 		for _, m := range cat.Entries {
-			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
+			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{TokenPass: m.TokenPass, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
 		}
 		return rows, nil
 	}
@@ -231,8 +253,8 @@ func (c *Client) ContextWindow() uint32 {
 	if c.Connection != nil {
 		return c.Connection.ModelMetadata(c.Model).ContextWindow
 	}
-	catalog := c.capabilityCatalog.Load()
-	if catalog == nil || catalog.connection != c.ConnectionID() {
+	catalog := c.currentCatalog()
+	if catalog == nil {
 		return 0
 	}
 	return catalog.models[c.Model].ContextWindow

@@ -197,7 +197,9 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 		if strings.HasSuffix(m.ID, "-fast") {
 			facts = append(facts, "Fast")
 		}
-		if m.Capabilities != nil && m.Fast {
+		if m.Capabilities != nil && m.TokenPass {
+			facts = append(facts, "Token Pass")
+		} else if m.Capabilities != nil && m.Fast {
 			facts = append(facts, "Fast mode")
 		}
 		if len(facts) > 0 {
@@ -293,7 +295,7 @@ func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.Catal
 		effort = choice
 	}
 	var fast *bool
-	if candidate.Capabilities != nil && candidate.Fast {
+	if candidate.Capabilities != nil && candidate.Fast && !candidate.TokenPass {
 		if p.label != "Speed" {
 			current := "normal"
 			if t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) {
