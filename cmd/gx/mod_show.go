@@ -92,20 +92,26 @@ func renderModShow(out io.Writer, s profile.ModShow) error {
 	field("commit", s.Commit, 64)
 	field("path", s.Path, 1024)
 	field("error", s.Error, 256)
+	writeModAssets(&b, s)
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func writeModAssets(b *strings.Builder, s profile.ModShow) {
 	if len(s.Providers) > 0 {
-		fmt.Fprintf(&b, "  providers    %d\n", len(s.Providers))
+		fmt.Fprintf(b, "  providers    %d\n", len(s.Providers))
 	}
 	for _, p := range s.Providers {
-		fmt.Fprintf(&b, "    %s  %s  %s\n", modCell(p.Name, 128), p.Protocol, modCell(p.BaseURL, 1024))
+		fmt.Fprintf(b, "    %s  %s  %s\n", modCell(p.Name, 128), p.Protocol, modCell(p.BaseURL, 1024))
 		if len(p.Command) > 0 {
 			b.WriteString("      runs")
 			for _, arg := range p.Command {
-				fmt.Fprintf(&b, " %s", modCell(arg, 1024))
+				fmt.Fprintf(b, " %s", modCell(arg, 1024))
 			}
 			b.WriteByte('\n')
 		}
 		for _, send := range p.Sends {
-			fmt.Fprintf(&b, "      sends $%s in header %s\n", modCell(send.Env, 128), modCell(send.Header, 128))
+			fmt.Fprintf(b, "      sends $%s in header %s\n", modCell(send.Env, 128), modCell(send.Header, 128))
 		}
 	}
 	names := func(label string, items []string, more int) {
@@ -113,13 +119,13 @@ func renderModShow(out io.Writer, s profile.ModShow) error {
 		if total == 0 {
 			return
 		}
-		fmt.Fprintf(&b, "  %-13s%d\n", label, total)
+		fmt.Fprintf(b, "  %-13s%d\n", label, total)
 		shown := min(32, len(items))
 		for _, name := range items[:shown] {
-			fmt.Fprintln(&b, "   ", name)
+			fmt.Fprintln(b, "   ", name)
 		}
 		if total > shown {
-			fmt.Fprintf(&b, "    and %d more\n", total-shown)
+			fmt.Fprintf(b, "    and %d more\n", total-shown)
 		}
 	}
 	labels := func(items []string) []string {
@@ -141,14 +147,14 @@ func renderModShow(out io.Writer, s profile.ModShow) error {
 	names("profiles", agents, s.ProfilesMore)
 	names("themes", labels(s.Themes), s.ThemesMore)
 	if len(s.MCP) > 0 {
-		fmt.Fprintf(&b, "  mcp          %d\n", len(s.MCP))
+		fmt.Fprintf(b, "  mcp          %d\n", len(s.MCP))
 	}
 	for _, server := range s.MCP {
-		fmt.Fprintf(&b, "    %s  %s  ", modCell(server.Name, 128), server.Transport)
+		fmt.Fprintf(b, "    %s  %s  ", modCell(server.Name, 128), server.Transport)
 		if server.Command != nil {
 			b.WriteString(modCell(*server.Command, 1024))
 			for _, arg := range server.Args {
-				fmt.Fprintf(&b, " %s", modCell(arg, 1024))
+				fmt.Fprintf(b, " %s", modCell(arg, 1024))
 			}
 		} else if server.URL != nil {
 			b.WriteString(modCell(*server.URL, 1024))
@@ -157,24 +163,22 @@ func renderModShow(out io.Writer, s profile.ModShow) error {
 		if len(server.Variables) > 0 {
 			v := labels(server.Variables)
 			shown := min(len(v), 32)
-			fmt.Fprintf(&b, "      uses $%s", strings.Join(v[:shown], ", $"))
+			fmt.Fprintf(b, "      uses $%s", strings.Join(v[:shown], ", $"))
 			if len(v) > shown {
-				fmt.Fprintf(&b, ", and %d more", len(v)-shown)
+				fmt.Fprintf(b, ", and %d more", len(v)-shown)
 			}
 			b.WriteByte('\n')
 		}
 		headers := server.Headers[:min(32, len(server.Headers))]
 		for _, h := range headers {
-			fmt.Fprintf(&b, "      header %s", modCell(h.Name, 128))
+			fmt.Fprintf(b, "      header %s", modCell(h.Name, 128))
 			if h.Env != nil {
-				fmt.Fprintf(&b, " from $%s", modCell(*h.Env, 128))
+				fmt.Fprintf(b, " from $%s", modCell(*h.Env, 128))
 			}
 			b.WriteByte('\n')
 		}
 		if len(server.Headers) > len(headers) {
-			fmt.Fprintf(&b, "      and %d more headers\n", len(server.Headers)-len(headers))
+			fmt.Fprintf(b, "      and %d more headers\n", len(server.Headers)-len(headers))
 		}
 	}
-	_, err := io.WriteString(out, b.String())
-	return err
 }
