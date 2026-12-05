@@ -38,6 +38,7 @@ const SummaryRequestRole = "summary_request"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
+	TurnSummary     *TurnSummary     `json:",omitempty"`
 	SentAtMS        int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
 	ModelCalls      []CallRecord     `json:",omitempty"`
 	GenerationID    string           `json:",omitempty"`
@@ -95,6 +96,10 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.TurnSummary != nil {
+		summary := *m.TurnSummary
+		m.TurnSummary = &summary
+	}
 	m.ModelCalls = slices.Clone(m.ModelCalls)
 	for i, r := range m.ModelCalls {
 		m.ModelCalls[i] = r.Clone()

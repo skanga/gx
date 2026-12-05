@@ -9,7 +9,7 @@ import (
 
 // Only requests made during a turn belong to its execution history. Storing
 // them on the user message includes them in the turn seal and fork boundary.
-func (s *Session) RecordModelCall(r model.CallRecord) error {
+func (s *Session) RecordModelCall(r model.CallRecord, progress *model.TurnSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -33,6 +33,10 @@ func (s *Session) RecordModelCall(r model.CallRecord) error {
 				r.Estimate.Checkpoints = len(next.Checkpoints)
 			}
 			next.Messages[i].ModelCalls = append(records, r)
+			if progress != nil {
+				v := *progress
+				next.PendingProgress = &v
+			}
 			return s.saveMetadata(next)
 		}
 	}

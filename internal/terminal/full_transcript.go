@@ -32,13 +32,9 @@ func tokenCount(n int64) string {
 
 const lastTimestamp = 253402300799999 // End of year 9999 UTC.
 
-func callLine(r model.CallRecord, previousMS int64) string {
-	var line strings.Builder
-	if r.Outcome == "failed" && r.NextTry == 0 {
-		line.WriteString("Error · ")
-	}
-	if r.AtMS > 0 && r.AtMS <= lastTimestamp {
-		at := time.UnixMilli(r.AtMS).Local()
+func transcriptClock(atMS, previousMS int64) string {
+	if atMS > 0 && atMS <= lastTimestamp {
+		at := time.UnixMilli(atMS).Local()
 		layout := "15:04:05"
 		if previousMS > 0 && previousMS <= lastTimestamp {
 			before := time.UnixMilli(previousMS).Local()
@@ -46,8 +42,46 @@ func callLine(r model.CallRecord, previousMS int64) string {
 				layout = "Jan 2 15:04:05"
 			}
 		}
-		line.WriteString(at.Format(layout) + " · ")
+		return at.Format(layout) + " · "
 	}
+	return ""
+}
+
+func compactTokenCount(n uint64) string {
+	if n < 1000 {
+		return strconv.FormatUint(n, 10)
+	}
+	whole, tenth := n/1000, n%1000/100
+	if whole < 10 && tenth > 0 {
+		return fmt.Sprintf("%d.%dk", whole, tenth)
+	}
+	return fmt.Sprintf("%dk", whole)
+}
+
+func turnTotalLine(summary model.TurnSummary, previousMS int64) string {
+	seconds := max(0, summary.DurationMS) / 1000
+	var duration string
+	switch {
+	case seconds < 60:
+		duration = fmt.Sprintf("%ds", seconds)
+	case seconds < 3600:
+		duration = fmt.Sprintf("%dm %ds", seconds/60, seconds%60)
+	default:
+		duration = fmt.Sprintf("%dh %02dm", seconds/3600, seconds%3600/60)
+	}
+	line := "Turn · " + transcriptClock(summary.CompletedMS, previousMS) + duration
+	if summary.Input != 0 || summary.Output != 0 {
+		line += fmt.Sprintf(" (↑%s ↓%s)", compactTokenCount(summary.Input), compactTokenCount(summary.Output))
+	}
+	return line
+}
+
+func callLine(r model.CallRecord, previousMS int64) string {
+	var line strings.Builder
+	if r.Outcome == "failed" && r.NextTry == 0 {
+		line.WriteString("Error · ")
+	}
+	line.WriteString(transcriptClock(r.AtMS, previousMS))
 	name := r.Model[strings.LastIndexByte(r.Model, '/')+1:]
 	if r.ServedModel != "" {
 		name += " via " + r.ServedModel
@@ -214,6 +248,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			if i+1 == len(messages) || messages[i+1].Role != "steering" {
 				add("[interrupted]")
 			}
+		}
+		if summary := m.TurnSummary; summary != nil {
+			flush("", false)
+			entries = append(entries, transcriptEntry{text: turnTotalLine(*summary, previousMS), metadata: true})
+			previousMS = summary.CompletedMS
 		}
 	}
 	flush("", false)

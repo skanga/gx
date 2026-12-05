@@ -65,7 +65,10 @@ type Agent struct {
 	Confirm             func(context.Context, ApprovalPrompt) (string, error)
 }
 
-func (a *Agent) appendReply(reply model.Message) error {
+func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
+	if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil {
+		reply.TurnSummary = progress.summaryAt(time.Now())
+	}
 	announce := reply.ServedModel != "" && !a.Session.HasServedModel(reply.RequestedModel, reply.ServedModel)
 	if err := a.Session.AppendReply(reply); err != nil {
 		return err
@@ -215,6 +218,7 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
+	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
 	basePrompt := a.SystemPrompt
 	if resume {
 		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue)
@@ -225,6 +229,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			a.Print("This turn crashed gx three times, so gx stopped it. Send a message to go on.\n")
 			return nil
 		}
+		saved := a.Session.PendingTurnProgress()
+		progress.priorMS, progress.input, progress.output = saved.DurationMS, saved.Input, saved.Output
 		basePrompt = system
 	}
 	var partial strings.Builder
@@ -236,9 +242,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		var saveErr error
 		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
-			saveErr = a.Session.SuspendRequest(savedSystem)
+			saveErr = a.Session.SuspendRequest(savedSystem, *progress.summaryAt(time.Now()))
 		} else {
-			saveErr = a.Session.MarkInterrupted(partial.String())
+			saveErr = a.Session.InterruptTurn(partial.String(), progress.summaryAt(time.Now()))
 		}
 		if saveErr != nil {
 			runErr = errors.Join(runErr, saveErr)
@@ -400,9 +406,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	var recovery model.OutputRecovery
 	if resume {
 		for _, m := range a.Session.Messages() {
+			if m.Role == "user" {
+				progress.input = model.TextTokens(m.Content)
+			}
 			recovery.Observe(m)
 			observe(m)
 		}
+	}
+	compact := func(ctx context.Context, keep int) (bool, error) {
+		start := time.Now()
+		defer func() { progress.compaction += time.Since(start) }()
+		return a.compact(ctx, keep, "")
 	}
 	var submitted, visionRequired bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
@@ -419,7 +433,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}()
 		partial.Reset()
 		if refold {
-			rebuilt, err = a.compact(requestCtx, 0, "")
+			rebuilt, err = compact(requestCtx, 0)
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -444,7 +458,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, err
 			}
 			if keep > 0 {
-				rebuilt, err = a.compact(requestCtx, keep, "")
+				rebuilt, err = compact(requestCtx, keep)
 				if err != nil {
 					return model.Message{}, err
 				}
@@ -494,7 +508,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					stream(text)
 				}
 			}
-			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, history, requestTools, delta)
+			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, history, requestTools, delta, progress)
 			if err == nil || errors.Is(err, model.ErrOutputLimit) {
 				restart()
 			}
@@ -507,7 +521,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		reply, err := request(false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {
-			if _, err := a.compact(ctx, 0, ""); err != nil {
+			if _, err := compact(ctx, 0); err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {
@@ -530,7 +544,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				reply.OutputCut = nil
 				reason := fmt.Sprintf("The reply reached its output limit (%d consecutive cut replies). gx stopped the turn.", recovery.Consecutive+1)
 				reply.Content = strings.TrimSpace(reply.Content + "\n" + reason)
-				if saveErr := a.appendReply(reply); errors.Is(saveErr, session.ErrSteered) {
+				if saveErr := a.appendReply(reply, progress); errors.Is(saveErr, session.ErrSteered) {
 					continue
 				} else if saveErr != nil {
 					return saveErr
@@ -561,7 +575,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				placeholder = true
 			}
 		}
-		if err = a.appendReply(reply); err != nil {
+		if err = a.appendReply(reply, progress); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
 			}
@@ -604,7 +618,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		step++
 		maps.Copy(seenInstructions, learned)
 	}
-	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error()}); err != nil {
+	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
 		return err
 	}
 	return ErrStepLimit

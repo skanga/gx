@@ -38,8 +38,9 @@ type modelPreference struct {
 }
 
 type snapshot struct {
-	RequestRetry *RequestRetry         `json:",omitempty"`
-	AgentProfile *profile.AgentProfile `json:",omitempty"`
+	PendingProgress *model.TurnSummary    `json:",omitempty"`
+	RequestRetry    *RequestRetry         `json:",omitempty"`
+	AgentProfile    *profile.AgentProfile `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
 	Workspace       string           `json:",omitempty"`
 	InteractiveAt   int64            `json:",omitempty"`
@@ -475,6 +476,9 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	if next.Summary != nil {
 		created = next.Summary.Created * int64(time.Millisecond)
 	}
+	if next.SuspendedSystem == nil {
+		next.PendingProgress = nil
+	}
 	next.sealFinishedTurns()
 	next.Language = next.conversationLanguage()
 	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
@@ -843,6 +847,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		next.PendingProgress = nil
 		next.Interrupted = false
 		if tag := promptLanguage(m.Content); tag != "" {
 			next.Language = tag
@@ -887,11 +892,21 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 	return *next.SuspendedSystem, false, s.save(next)
 }
 
-func (s *Session) SuspendRequest(system string) error {
+func (s *Session) PendingTurnProgress() model.TurnSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.PendingProgress == nil {
+		return model.TurnSummary{}
+	}
+	return *s.state.PendingProgress
+}
+
+func (s *Session) SuspendRequest(system string, progress model.TurnSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	next.TurnRunning = false
+	next.PendingProgress = &progress
 	next.SuspendedSystem = &system
 	return s.save(next)
 }
@@ -899,14 +914,25 @@ func (s *Session) SuspendRequest(system string) error {
 // MarkInterrupted closes the current turn for transcript readers while
 // preserving its provider messages for session recovery.
 func (s *Session) MarkInterrupted(partial string) error {
+	return s.InterruptTurn(partial, nil)
+}
+
+func (s *Session) InterruptTurn(partial string, summary *model.TurnSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	next.RequestRetry = nil
 	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
-	if partial != "" && len(next.Messages) > 0 && (len(next.TurnSeals) == 0 || next.TurnSeals[len(next.TurnSeals)-1].End < len(next.Messages)) {
+	if (partial != "" || summary != nil) && len(next.Messages) > 0 && (len(next.TurnSeals) == 0 || next.TurnSeals[len(next.TurnSeals)-1].End < len(next.Messages)) {
 		next.Messages = slices.Clone(next.Messages)
-		next.Messages[len(next.Messages)-1].InterruptedReply = partial
+		last := &next.Messages[len(next.Messages)-1]
+		if partial != "" {
+			last.InterruptedReply = partial
+		}
+		if summary != nil {
+			v := *summary
+			last.TurnSummary = &v
+		}
 	}
 	next.PendingSteering = nil
 	next.Interrupted = true

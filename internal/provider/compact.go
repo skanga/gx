@@ -160,17 +160,7 @@ func calibratedTokens(cost, last model.RequestEstimate, exact uint64) uint64 {
 }
 
 func estimateTokens(body []byte) uint64 {
-	var tokens, span uint64
-	for _, b := range body {
-		if b == ' ' || b >= '\t' && b <= '\r' {
-			tokens += (span + 3) / 4
-			span = 0
-		} else {
-			span++
-		}
-	}
-	tokens += (span + 3) / 4
-	return tokens
+	return model.TextTokens(body)
 }
 
 func isContextOverflow(detail string) bool {

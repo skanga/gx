@@ -111,3 +111,18 @@ func TestCallLineDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestFullTranscriptTurnTotals(t *testing.T) {
+	for _, tc := range []struct {
+		s    model.TurnSummary
+		want string
+	}{
+		{model.TurnSummary{DurationMS: 130000, Input: 10000, Output: 5000}, "Turn · 2m 10s (↑10k ↓5k)"},
+		{model.TurnSummary{DurationMS: 3600000}, "Turn · 1h 00m"},
+		{model.TurnSummary{DurationMS: 59999, Input: 9, Output: 1299}, "Turn · 59s (↑9 ↓1.2k)"},
+	} {
+		if got := turnTotalLine(tc.s, 0); got != tc.want {
+			t.Errorf("got %q want %q", got, tc.want)
+		}
+	}
+}

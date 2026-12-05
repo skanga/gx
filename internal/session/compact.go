@@ -85,6 +85,7 @@ func appendContext(history, messages []model.Message) []model.Message {
 	for _, m := range messages {
 		m.ModelCalls = nil
 		m.SentAtMS = 0
+		m.TurnSummary = nil
 		if m.Role == model.SummaryRequestRole {
 			if m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
 				replay := m.Clone()

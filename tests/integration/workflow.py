@@ -3088,6 +3088,8 @@ t.expect(b"chat")
 t.expect(b"assistant> Identity checked.")
 t.expect(b"recovered on try 2")
 t.expect(b"gen-1")
+t.expect("Turn · ".encode())
+t.expect("(↑7 ↓4)".encode())
 frame = t.output.rsplit(b"Full transcript", 1)[1]
 assert b"Error " not in frame and b"\x1b[2m" not in frame
 os.write(t.fd, b"\x1b")
@@ -3148,7 +3150,7 @@ t.expect(b"Full transcript")
 os.write(t.fd, b"\x1b")
 t.expect(b"\x1b[?1049l")
 t.expect(b"gx> keep draft")
-assert len(requests) == 2
+assert len(requests) == 2 and b"TurnSummary" not in json.dumps(requests).encode()
 os.write(t.fd, b"\x15")
 steps = []
 release_markdown.clear()

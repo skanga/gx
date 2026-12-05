@@ -70,6 +70,8 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 			state.sealFinishedTurns()
 			dst, _, err := copyPrefix(root, s.id, state, i)
 			m.ModelCalls = nil
+			m.TurnSummary = nil
+			m.SentAtMS = 0
 			return dst, m.Clone(), err
 		}
 		promptIndex--
