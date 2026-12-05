@@ -57,6 +57,7 @@ def stream(protocol, index, answer="Session continued."):
 
 
 stream_interrupted = threading.Event()
+release_markdown = threading.Event()
 chat_catalog = [{"id": "local-chat"}]
 overflow_at = None
 summary_requests = []
@@ -161,6 +162,20 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path.startswith("/mcp/"):
             self.handle_mcp(request)
+            return
+        if request.get("messages", [{}])[-1].get("content") == "Render a streamed Markdown fixture.":
+            def event(text, finish=None):
+                return ("data: " + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": finish}]}) + "\n\n").encode()
+            first = event("# Findings\nStreaming **bo") + event("ld words** and then more")
+            final = event(".\n\n| Name | Value |\n|---|---|\n| one | two |\n\n```go\nvar x = 42\n```\nDone.", "stop") + b"data: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(first) + len(final)))
+            self.end_headers()
+            self.wfile.write(first)
+            self.wfile.flush()
+            release_markdown.wait(15)
+            self.wfile.write(final)
             return
         if request.get("messages", [{}])[-1].get("content") == "Stream until interrupted.":
             chunk = b'data: {"choices":[{"delta":{"content":"Streaming now"}}]}\n\n'
@@ -558,6 +573,20 @@ t.send(b"y")
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 2 and "Tool result body." in requests[-1]["messages"][-1]["content"]
+t = Terminal(flags=("ask", "--no-color", "--no-save", "Render a streamed Markdown fixture."),
+             first_output=b"gx ask --help")
+try:
+    t.expect(b"Findings")
+    t.expect(b"Streaming bold words")
+finally:
+    release_markdown.set()
+t.expect("│ one  │ two   │".encode())
+t.expect("─ go ─".encode())
+t.expect(b"var x = 42")
+t.expect(b"Done.")
+t.close(finished=True)
+assert b"**" not in t.output and b"# Findings" not in t.output and b"```" not in t.output
+assert t.output.count(b"Streaming bold words") == t.output.count(b"Done.") == 1
 steps = []
 requests.clear()
 t = Terminal()

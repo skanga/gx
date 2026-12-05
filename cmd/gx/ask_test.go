@@ -122,6 +122,16 @@ func TestAskCLI(t *testing.T) {
 			t.Fatal(err, raw)
 		}
 	}
+	const markdown = "# Heading\nA **bold** word, `code`, and [docs](https://example.com).\n"
+	t.Setenv("GX_TEST_FINAL_REPLY", markdown)
+	if raw := invoke("", 0, "--no-save", "render"); raw != markdown {
+		t.Fatal(raw)
+	}
+	check(invoke("", 0, "--no-save", "--json", "render"))
+	if result.Output != markdown || result.Final != markdown {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_TEST_FINAL_REPLY", "")
 	check(invoke("inspect file", 0, "--no-save", "--json"))
 	if result.Final != "Verified." || result.Output != "Checking.\nVerified." || result.Session != "" || result.Steps != 1 || len(result.Calls) != 1 || result.Calls[0].Status != "success" || result.Usage.Input == nil || *result.Usage.Input != 8 || result.Usage.CacheRead == nil || *result.Usage.CacheRead != 3 || result.Usage.CacheWrite != nil {
 		t.Fatal(result)

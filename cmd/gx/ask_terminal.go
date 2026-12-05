@@ -3,21 +3,32 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strings"
 	"unicode"
+
+	"github.com/charmbracelet/x/term"
 )
 
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
-	out     io.Writer
-	label   string
-	count   int
-	partial bool
+	out      io.Writer
+	label    string
+	count    int
+	partial  bool
+	markdown markdownStream
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {
+	t.markdown = markdownStream{out: t.out, color: color, width: func() int {
+		if file, ok := t.out.(*os.File); ok {
+			w, _, _ := term.GetSize(file.Fd())
+			return w
+		}
+		return 0
+	}}
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"
@@ -36,6 +47,7 @@ func (t *askTerminal) header(model, effort string, fast, color bool) {
 }
 
 func (t *askTerminal) finishLine() {
+	t.markdown.finish()
 	if t.count > 1 {
 		fmt.Fprintf(t.out, " · %d calls", t.count)
 	}
@@ -52,17 +64,7 @@ func (t *askTerminal) text(text string) {
 	if t.count > 0 {
 		t.finishLine()
 	}
-	// The provider supplies this text. Only the presenter emits terminal controls.
-	text = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, text)
-	if text != "" {
-		fmt.Fprint(t.out, text)
-		t.partial = !strings.HasSuffix(text, "\n")
-	}
+	t.markdown.push(text)
 }
 
 func (t *askTerminal) tool(label, status string) {
