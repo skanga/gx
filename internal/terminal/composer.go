@@ -27,18 +27,22 @@ type boundSkill struct {
 }
 
 type composer struct {
-	bound   []boundSkill
-	inline  *inlineSkills
-	text    []rune
-	cursor  int
-	history []string
-	index   int
-	draft   string
+	bound            []boundSkill
+	inline           *inlineSkills
+	workspaceActions []string
+	workspaceAction  int
+	text             []rune
+	cursor           int
+	history          []string
+	index            int
+	draft            string
 }
 
 func (c *composer) set(text string) {
 	c.bound = nil
 	c.inline = nil
+	c.workspaceActions = nil
+	c.workspaceAction = 0
 	c.text = []rune(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '

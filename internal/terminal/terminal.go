@@ -178,6 +178,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	available := max(0, width-uniseg.StringWidth(prefix)-1)
 	hint := c.inline.hint(available / 2)
+	if len(c.workspaceActions) > 0 {
+		var row composer
+		row.set(fmt.Sprintf("  [%d/%d] %s", c.workspaceAction+1, len(c.workspaceActions), c.workspaceActions[c.workspaceAction]))
+		row.cursor = 0
+		hint, _ = row.viewport(available / 2)
+	}
 	hintWidth := uniseg.StringWidth(hint)
 	draft, back := c.viewport(available - hintWidth)
 	frame := prefix + draft
@@ -619,6 +625,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	prefix := "gx> "
+	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
 	if t.PickSession {
 		picker = t.openResumePicker()
@@ -651,6 +658,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}()
 	interrupt := func() {
+		workspacePicker = nil
 		t.hide()
 		if picker != nil {
 			picker = nil
@@ -763,6 +771,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		select {
 		case s := <-signals:
 			if resized(s) {
+				if workspacePicker != nil {
+					t.drawWorkspaceMenu(workspacePicker)
+					continue
+				}
 				if statusOffset >= 0 {
 					statusOffset = t.drawStatus(statusOffset)
 					continue
@@ -848,6 +860,31 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return ExitSignal(syscall.SIGHUP)
 				}
 				return ev.err
+			}
+			if workspacePicker != nil {
+				switch ev.key {
+				case up, 11:
+					workspacePicker.move(-1)
+				case down, 10:
+					workspacePicker.move(1)
+				case 3, 4, 27:
+					workspacePicker = nil
+				case '\r':
+					command := workspacePicker.rows[workspacePicker.selected].command
+					input.set(command)
+					if string(input.text) != command || strings.TrimRightFunc(command, unicode.IsSpace) != command && command != "/workspace add " {
+						input.clear()
+						t.print("Use gx workspace remove in your shell for paths with control characters or trailing whitespace.\n")
+					}
+					workspacePicker = nil
+				}
+				t.hide()
+				if workspacePicker != nil {
+					t.drawWorkspaceMenu(workspacePicker)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
 			}
 			if statusOffset >= 0 {
 				switch ev.key {
@@ -976,7 +1013,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				line = string(input.text)
 			}
 			if !ev.submit {
-				if waiting == nil && !ev.pasted && input.inlineKey(ev.key) {
+				if waiting == nil && !ev.pasted && (input.workspaceActionKey(ev.key) || input.inlineKey(ev.key)) {
 					t.draw(prefix, &input)
 					continue
 				}
@@ -995,6 +1032,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if !ev.submit {
 					input.edit(ev.key)
 					if t.raw && waiting == nil {
+						input.updateWorkspaceActions()
 						input.updateInline(t.Agent.Workspace)
 					}
 					t.draw(prefix, &input)
@@ -1103,6 +1141,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if (line == "/model" && client != nil) || codexEffort {
 				loadCatalog(line)
+				continue
+			}
+			if t.raw && line == "/workspace" {
+				menu, err := t.openWorkspaceMenu()
+				if err != nil {
+					t.print(err.Error() + "\n")
+					t.draw(prefix, &input)
+				} else {
+					workspacePicker = menu
+					t.drawWorkspaceMenu(menu)
+				}
 				continue
 			}
 			if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "/fork" || line == "/resume") {

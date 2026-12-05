@@ -113,7 +113,15 @@ func (t *Terminal) drawStatus(offset int) int {
 	if uniseg.StringWidth(hint) <= width {
 		lines = append(lines, hint)
 	}
-	frame := strings.Join(lines, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(lines)-1)
+	t.drawPanel(lines)
+	return offset
+}
+
+func (t *Terminal) drawPanel(lines []string) {
+	frame := strings.Join(lines, "\r\n") + "\r"
+	if len(lines) > 1 {
+		frame += fmt.Sprintf("\x1b[%dA", len(lines)-1)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.lineOpen {
@@ -122,5 +130,4 @@ func (t *Terminal) drawStatus(offset int) int {
 	}
 	t.frame = frame
 	fmt.Fprint(t.Out, "\r\x1b[J", frame)
-	return offset
 }
