@@ -454,7 +454,9 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         os.write(t.fd, b"\x03")
         t.expect(b"Interrupted.")
         t.expect(b"gx> ")
-        t.close()
+        os.write(t.fd, b"\x03")
+        t.expect(b"gx --resume " + initial_id.encode())
+        t.close(finished=True)
     t = Terminal(True)
     first_call = t.output.index(b"[shell]")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
@@ -473,12 +475,14 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.expect(b"Streaming now")
         os.write(t.fd, b"/hel")
         t.expect(b"gx> /hel")
+        os.write(t.fd, b"\x03")
+        t.expect(b"gx> ")
         cancel_started = time.monotonic()
         os.write(t.fd, b"\x03")
         t.expect(b"Interrupted.")
         assert time.monotonic() - cancel_started < 5, "slow provider blocked cancellation"
-        t.expect(b"gx> /hel")
-        t.send(b"p")
+        t.expect(b"gx> ")
+        t.send(b"/help")
         t.expect(b"Show commands and keys")
         stream_interrupted.set()
         t.close(terminate=True)
@@ -630,6 +634,25 @@ def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r
     return json.loads(r.stdout)
+
+# An idle Ctrl-C clears the draft and arms exit. Typing or waiting three
+# seconds disarms it, and a Ctrl-C used to dismiss a panel does not count.
+t = Terminal()
+t.send(b"/status")
+t.expect(b"Session  ")
+os.write(t.fd, b"\x03")
+t.expect(b"gx> ")
+os.write(t.fd, b"\x03")
+t.expect(b"press Ctrl+C again to exit")
+os.write(t.fd, b"draft")
+t.expect(b"gx> draft")
+os.write(t.fd, b"\x03")
+t.expect(b"press Ctrl+C again to exit")
+t.expect(b"gx> ")  # Expiry redraws the empty composer.
+os.write(t.fd, b"\x03")
+t.expect(b"press Ctrl+C again to exit")
+os.write(t.fd, b"\x03")
+t.close(finished=True)
 
 # A running shell finishes exactly once. Up takes back a pending steer so only
 # the edited text follows the tool result in the next model request.

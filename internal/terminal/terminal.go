@@ -59,7 +59,7 @@ const help = `/help                 Show commands and keys
 /quit                 Save and exit
 /exit                 Save and exit
 
-Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
+Enter sends input. Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
 Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
@@ -89,6 +89,7 @@ type Terminal struct {
 	questions      chan question
 	raw            bool
 	fd             uintptr
+	exitDeadline   time.Time
 	frame          string
 	tail           strings.Builder
 	lineOpen       bool
@@ -202,6 +203,10 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			hint = c.slash.suffix[:min(space, len(c.slash.suffix))]
 			c.slash.suffixVisible = true
 		}
+	}
+	if isDraft && !t.exitDeadline.IsZero() {
+		const exitHint = "press Ctrl+C again to exit"
+		hint = exitHint[:min(available, len(exitHint))]
 	}
 	hintWidth := uniseg.StringWidth(hint)
 	draft, back := c.viewport(available - hintWidth)
@@ -751,6 +756,47 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		}
 	}
+	var exitTimer *time.Timer
+	var exitExpired <-chan time.Time
+	disarmExit := func() {
+		if exitTimer != nil {
+			exitTimer.Stop()
+		}
+		exitExpired = nil
+		t.exitDeadline = time.Time{}
+	}
+	defer disarmExit()
+	pressCtrlC := func() bool {
+		if picker != nil || waiting != nil || shortcutModel {
+			disarmExit()
+			interrupt()
+			return false
+		}
+		if workingTurn && (len(input.text) > 0 || len(t.images) > 0) {
+			disarmExit()
+			input.clear()
+			t.images = nil
+			t.draw(prefix, &input)
+			return false
+		}
+		if time.Now().Before(t.exitDeadline) {
+			return true
+		}
+		disarmExit()
+		const window = 3 * time.Second
+		t.exitDeadline = time.Now().Add(window)
+		exitTimer = time.NewTimer(window)
+		exitExpired = exitTimer.C
+		t.images = nil
+		if !t.raw {
+			t.print("Press Ctrl+C again to exit.\n")
+		}
+		interrupt()
+		if t.raw && done != nil {
+			t.draw(prefix, &input)
+		}
+		return false
+	}
 	var switching *provider.Client
 	var switchCtx context.Context
 	startSwitch := func(protocol string) {
@@ -858,6 +904,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
+		case <-exitExpired:
+			disarmExit()
+			if t.raw && picker == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 {
+				t.draw(prefix, &input)
+			}
 		case files.sendScan <- files.scanning:
 			files.sendScan = nil
 		case catalog := <-files.scanned:
@@ -898,7 +949,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				interrupt()
+				if pressCtrlC() {
+					return nil
+				}
 			} else {
 				return nil
 			}
@@ -964,6 +1017,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.key != 3 && exitExpired != nil {
+				disarmExit()
+			}
 			if ev.eof {
 				if t.raw && (ev.err == nil || errors.Is(ev.err, syscall.EIO) && !term.IsTerminal(inputFile.Fd())) {
 					closeTurns(agent.ErrSessionClosing)
@@ -1190,7 +1246,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				switch ev.key {
 				case 3:
-					interrupt()
+					if pressCtrlC() {
+						return nil
+					}
 					continue
 				case 4:
 					if len(input.text) == 0 && done == nil {
