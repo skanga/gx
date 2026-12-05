@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
@@ -31,12 +33,45 @@ func listModels(ctx context.Context, client *provider.Client, connections []prof
 		}
 	}
 	warnProjectSettings("gx:")
-	rows, err := client.Models(ctx)
+	var ids []string
+	var details any
+	var rows []provider.CatalogModel
+	var err error
+	notice := ""
+	hidden := client.Connection != nil
+	if client.Protocol == "gateway" {
+		var catalog gateway.Catalog
+		catalog, err = gateway.FetchCatalog(ctx)
+		ids = make([]string, len(catalog.Entries))
+		for i, entry := range catalog.Entries {
+			ids[i] = entry.ID
+		}
+		if len(ids) > 0 {
+			details = catalog.Entries
+		}
+		notice = catalog.PublicNotice
+		hidden = notice != ""
+	} else {
+		rows, err = client.Models(ctx)
+		ids = make([]string, len(rows))
+		for i, m := range rows {
+			ids[i] = m.ID
+			if client.Connection != nil {
+				rows[i].Capabilities = nil
+			}
+		}
+		details = rows
+	}
 	if err != nil {
 		if !asJSON {
 			return err
 		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": err.Error(), "code": "ModelCatalogUnavailable"}); err != nil {
+		code := "ModelCatalogUnavailable"
+		var failure gateway.CatalogError
+		if errors.As(err, &failure) {
+			code = string(failure)
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": err.Error(), "code": code}); err != nil {
 			return err
 		}
 		return errReported
@@ -63,29 +98,34 @@ func listModels(ctx context.Context, client *provider.Client, connections []prof
 		other = append(other, section)
 	}
 	if asJSON {
-		ids := make([]string, len(rows))
-		for i, m := range rows {
-			ids[i] = m.ID
-			if client.Connection != nil {
-				rows[i].Capabilities = nil
-			}
+		snapshot := map[string]any{"kind": "models", "count": len(ids), "shown_count": len(ids), "more_count": 0, "private_models_hidden": hidden, "ids": ids}
+		if details != nil {
+			snapshot["models"] = details
 		}
-		snapshot := map[string]any{"kind": "models", "count": len(rows), "shown_count": len(rows), "more_count": 0, "private_models_hidden": client.Connection != nil, "ids": ids, "models": rows}
 		if len(other) > 0 {
 			snapshot["connections"] = other
 		}
 		return json.NewEncoder(out).Encode(snapshot)
 	}
-	if len(rows) == 0 {
+	if len(ids) == 0 {
 		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", client.Protocol)
 	} else {
-		_, err = fmt.Fprintf(out, "[models] %d available\n", len(rows))
+		_, err = fmt.Fprintf(out, "[models] %d available\n", len(ids))
 	}
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		if _, err = fmt.Fprintf(out, " - %s · %s\n", tableText(row.ID), row.Source); err != nil {
+	for i, id := range ids {
+		label := gateway.SafeLine(id)
+		if client.Protocol != "gateway" {
+			label += " · " + rows[i].Source
+		}
+		if _, err = fmt.Fprintf(out, " - %s\n", label); err != nil {
+			return err
+		}
+	}
+	if notice != "" {
+		if _, err := fmt.Fprintln(out, "[models] "+notice); err != nil {
 			return err
 		}
 	}

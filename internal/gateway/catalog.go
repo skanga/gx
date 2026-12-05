@@ -1,0 +1,229 @@
+package gateway
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/model"
+)
+
+type CatalogEntry struct {
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name,omitempty"`
+	Efforts                []string `json:"efforts"`
+	Fast                   bool     `json:"fast"`
+	Ultrafast              bool     `json:"ultrafast"`
+	toolUse                bool
+	tier, provider, lineup int
+	released               int64
+}
+type Catalog struct {
+	Entries      []CatalogEntry
+	PublicNotice string
+}
+
+type CatalogError string
+
+func (e CatalogError) Error() string {
+	detail := "Unavailable"
+	switch e {
+	case "MalformedResponse", "AuthenticationRejected":
+		detail = string(e)
+	case "TransportFailure":
+		detail = "couldn't connect to AI Gateway; check your network connection or firewall"
+	case "Cancelled":
+		detail = "the request was cancelled"
+	}
+	return "could not list models: " + detail
+}
+
+func FetchCatalog(ctx context.Context) (Catalog, error) {
+	origin, err := gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL"))
+	if err != nil {
+		return Catalog{}, err
+	}
+	key := credential()
+	notice := ""
+	if key == "" {
+		notice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+	}
+	client := gatewayHTTPClient()
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
+		if err != nil {
+			return Catalog{}, err
+		}
+		req.Header.Set("Accept", "application/json")
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := client.Do(req)
+		if ctx.Err() != nil {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return Catalog{}, CatalogError("Cancelled")
+		}
+		if err != nil {
+			return Catalog{}, CatalogError("TransportFailure")
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			switch {
+			case resp.StatusCode == 401 || resp.StatusCode == 403:
+				if key == "" {
+					return Catalog{}, CatalogError("AuthenticationRejected")
+				}
+				key = ""
+				notice = "Your Gateway credential was rejected; using the public model catalog."
+				continue
+			case resp.StatusCode == 429:
+				return Catalog{}, CatalogError("RateLimited")
+			case resp.StatusCode >= 500 && resp.StatusCode < 600:
+				return Catalog{}, CatalogError("GatewayUnavailable")
+			default:
+				return Catalog{}, CatalogError("Unavailable")
+			}
+		}
+		const limit = 16 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		if ctx.Err() != nil {
+			return Catalog{}, CatalogError("Cancelled")
+		}
+		if err != nil || len(body) > limit || !utf8.Valid(body) {
+			return Catalog{}, CatalogError("MalformedResponse")
+		}
+		entries, err := parseCatalog(body)
+		return Catalog{entries, notice}, err
+	}
+}
+
+func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func array(v any) []any           { a, _ := v.([]any); return a }
+func text(v any) string           { s, _ := v.(string); return s }
+func positive(v any) bool {
+	s := text(v)
+	if n, ok := v.(json.Number); ok {
+		s = n.String()
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	return err == nil && n > 0 && !math.IsInf(n, 0)
+}
+func parseCatalog(body []byte) ([]CatalogEntry, error) {
+	var doc map[string]any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if err := d.Decode(&doc); err != nil || array(doc["data"]) == nil || d.Decode(new(any)) != io.EOF {
+		return nil, CatalogError("MalformedResponse")
+	}
+	data := array(doc["data"])
+	entries := make([]CatalogEntry, 0, len(data))
+	for _, item := range data {
+		m := object(item)
+		id, ok := m["id"].(string)
+		kind, typed := m["type"].(string)
+		if !ok || typed && !strings.EqualFold(kind, "language") {
+			continue
+		}
+		e := CatalogEntry{ID: id, Name: strings.TrimSpace(text(m["name"])), Efforts: []string{}}
+		e.tier, e.provider, e.lineup = modelRank(id)
+		if n, ok := m["released"].(json.Number); ok {
+			e.released, _ = n.Int64()
+		}
+		for _, tag := range array(m["tags"]) {
+			if strings.EqualFold(text(tag), "tool-use") {
+				e.toolUse = true
+				break
+			}
+		}
+		for _, opt := range array(m["reasoning_options"]) {
+			o := object(opt)
+			if o["type"] != "effort" || array(o["values"]) == nil {
+				continue
+			}
+			for _, v := range array(o["values"]) {
+				if level, err := model.ParseEffort(text(v)); err == nil && level != "auto" {
+					e.Efforts = append(e.Efforts, level)
+					if len(e.Efforts) == 16 {
+						break
+					}
+				}
+			}
+			break
+		}
+		pricing := object(m["pricing"])
+		tiers := object(pricing["service_tiers"])
+		openai := strings.EqualFold(text(m["owned_by"]), "openai")
+		e.Fast = object(pricing["fast"]) != nil || openai && object(tiers["priority"]) != nil
+		for _, opt := range array(m["fast_options"]) {
+			if object(opt)["type"] == "toggle" {
+				e.Fast = true
+			}
+		}
+		ultra := object(tiers["ultrafast"])
+		_, cache := pricing["input_cache_read"]
+		e.Ultrafast = strings.HasPrefix(id, "openai/") && openai && positive(ultra["input"]) && positive(ultra["output"]) && (!cache || positive(ultra["input_cache_read"]))
+		entries = append(entries, e)
+	}
+	slices.SortStableFunc(entries, func(a, b CatalogEntry) int {
+		if a.toolUse != b.toolUse {
+			if a.toolUse {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lineup, b.lineup), cmp.Compare(b.released, a.released), strings.Compare(a.ID, b.ID))
+	})
+	return entries, nil
+}
+
+var providers = []string{"anthropic", "openai", "google", "xai", "deepseek", "meta", "mistral", "alibaba"}
+var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
+var majorVersion = regexp.MustCompile(`(gpt|grok)-([0-9]+)`)
+
+func modelRank(id string) (tier, provider, lineup int) {
+	prefix, _, hasPrefix := strings.Cut(id, "/")
+	provider = slices.Index(providers, prefix)
+	if provider < 0 || !hasPrefix {
+		provider = len(providers)
+	}
+	lineup = slices.Index(geminiLineup, strings.TrimPrefix(id, "google/"))
+	if lineup >= 0 {
+		return 0, provider, lineup
+	}
+	lineup = len(geminiLineup)
+	lower := strings.ToLower(id)
+	words := strings.FieldsFunc(lower, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+	switch {
+	case strings.Contains(lower, "preview") || slices.Contains(words, "beta"):
+		tier = 4
+	case strings.Contains(lower, "haiku") || slices.Contains(words, "mini") || slices.Contains(words, "lite"):
+		tier = 3
+	case strings.Contains(lower, "flash"):
+		tier = 2
+	case strings.Contains(lower, "opus") || strings.Contains(lower, "sonnet") || slices.Contains(words, "pro") || slices.Contains(words, "o1") || slices.Contains(words, "o3") || slices.Contains(words, "o4"):
+		tier = 0
+	default:
+		tier = 1
+		for _, m := range majorVersion.FindAllStringSubmatch(lower, -1) {
+			n, err := strconv.ParseUint(m[2], 10, 32)
+			if err == nil && (m[1] == "gpt" && n >= 5 || m[1] == "grok" && n >= 4) {
+				tier = 0
+				break
+			}
+		}
+	}
+	return
+}

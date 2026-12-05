@@ -21,6 +21,25 @@ import (
 type catalogFixture struct{}
 
 func (catalogFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/coding-agent/v1/models" {
+		if r.URL.Host != "localhost:9876" || r.Method != "GET" {
+			return nil, fmt.Errorf("unexpected gateway origin or method")
+		}
+		status := 200
+		body := `{"data":[{"id":"unused","type":"embedding"},{"id":"google/gemini-4-hydrogen","tags":["tool-use"]},{"id":"openai/astra","name":" Astra ","reasoning_options":[{"type":"effort","values":["auto","low","high"]}],"owned_by":"openai","pricing":{"service_tiers":{"priority":{},"ultrafast":{"input":"1","output":2}}}},{"id":"google/gemini-4-neon","tags":["tool-use"]}]}`
+		switch r.Header.Get("Authorization") {
+		case "Bearer rejected":
+			status = 403
+		case "Bearer unavailable":
+			status = 503
+		case "Bearer malformed":
+			body = `{"data":null}`
+		case "Bearer accepted", "":
+		default:
+			return nil, fmt.Errorf("unrelated credential sent")
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
 	if r.URL.Path == "/v1/responses" {
 		var req struct {
 			Reasoning   *struct{ Effort string }
@@ -314,5 +333,43 @@ func TestModelsListsInactiveConnections(t *testing.T) {
 	}
 	if string(result.Connections[0]) != `{"name":"remote","source":"settings","mod":null,"ids":[]}` || string(result.Connections[1]) != `{"name":"demo","source":"mod","mod":"pack","ids":["first","second"]}` {
 		t.Fatal(raw)
+	}
+}
+
+func TestGatewayModelsCLI(t *testing.T) {
+	for _, key := range []string{"accepted", "rejected", "", "unavailable", "malformed"} {
+		t.Run("credential-"+key, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "gateway", "models", "--json")
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_HOME="+t.TempDir(), "GX_GATEWAY_BASE_URL=http://localhost:9876", "GX_API_KEY=unrelated", "VERCEL_OIDC_TOKEN=", "AI_GATEWAY_API_KEY="+key)
+			raw, err := cmd.CombinedOutput()
+			var result struct {
+				IDs    []string
+				Models []struct {
+					ID, Name        string
+					Efforts         []string
+					Fast, Ultrafast bool
+				}
+				Hidden bool `json:"private_models_hidden"`
+				Code   string
+			}
+			if decodeErr := json.Unmarshal(raw, &result); decodeErr != nil {
+				t.Fatal(string(raw), decodeErr)
+			}
+			switch key {
+			case "unavailable", "malformed":
+				want := map[string]string{"unavailable": "GatewayUnavailable", "malformed": "MalformedResponse"}[key]
+				if err == nil || result.Code != want {
+					t.Fatal(string(raw), err)
+				}
+			default:
+				if err != nil || result.Hidden != (key != "accepted") || !slices.Equal(result.IDs, []string{"google/gemini-4-neon", "google/gemini-4-hydrogen", "openai/astra"}) || len(result.Models) != 3 {
+					t.Fatal(string(raw), err)
+				}
+				astra := result.Models[2]
+				if astra.Name != "Astra" || !astra.Fast || !astra.Ultrafast || !slices.Equal(astra.Efforts, []string{"low", "high"}) {
+					t.Fatal(string(raw))
+				}
+			}
+		})
 	}
 }
