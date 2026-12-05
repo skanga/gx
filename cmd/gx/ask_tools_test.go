@@ -55,3 +55,19 @@ func TestMixedToolHeaderOrdersWork(t *testing.T) {
 	add("search", "another pattern")
 	check("Edited files, read files, searched, and more")
 }
+
+func TestSavedOutputGroupKeepsDistinctSources(t *testing.T) {
+	g := askToolGroup{calls: []askToolRow{
+		{kind: "output read", key: "one", source: "SKILL.md", status: "completed", count: 1},
+		{kind: "output read", key: "two", source: "SKILL.md", status: "completed", count: 1},
+		{kind: "output read", key: "three", source: "rules.md", status: "started", count: 1},
+	}}
+	if got := g.text(80, false, false); got != "● Reading more output from SKILL.md, SKILL.md, rules.md" {
+		t.Fatal(got)
+	}
+	g.calls[2].status = "error"
+	g.calls[2].label = "Couldn't read more output"
+	if got := g.text(80, false, false); !strings.HasSuffix(got, "\n├ Read more output from SKILL.md, SKILL.md\n└ Couldn't read more output") {
+		t.Fatal(got)
+	}
+}

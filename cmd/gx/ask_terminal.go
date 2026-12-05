@@ -17,13 +17,14 @@ import (
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
-	out      io.Writer
-	group    askToolGroup
-	painted  string
-	programs map[string]string
-	thinking bool
-	color    bool
-	markdown *terminal.MarkdownStream
+	out           io.Writer
+	group         askToolGroup
+	painted       string
+	programs      map[string]string
+	outputSources map[string]string
+	thinking      bool
+	color         bool
+	markdown      *terminal.MarkdownStream
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {

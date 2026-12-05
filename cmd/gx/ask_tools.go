@@ -19,8 +19,8 @@ import (
 
 // Rows are grouped only until the next assistant text or approval prompt.
 type askToolRow struct {
-	key, kind, label, status      string
-	count, writes, added, removed int
+	key, kind, label, status, source string
+	count, writes, added, removed    int
 }
 type askToolGroup struct{ calls []askToolRow }
 
@@ -28,14 +28,15 @@ type askToolGroup struct{ calls []askToolRow }
 // successful call. Aggregate only for display.
 func (g *askToolGroup) rows() []askToolRow {
 	var rows []askToolRow
-	var paths []string
+	keys := make(map[string][]string)
+	names := make(map[[2]string]string)
 	for _, call := range g.calls {
 		merged := false
 		for i, r := range rows {
 			if r.kind != call.kind || r.status != "completed" || (call.status != "completed" && call.status != "started") {
 				continue
 			}
-			if r.key != call.key && r.kind != "read" {
+			if r.key != call.key && r.kind != "read" && !(r.kind == "output read" && r.source != "" && call.source != "") {
 				continue
 			}
 			if r.kind == "edit" && call.status == "started" {
@@ -54,25 +55,43 @@ func (g *askToolGroup) rows() []askToolRow {
 		if !merged {
 			rows = append(rows, call)
 		}
-		if call.kind == "read" && (call.status == "started" || call.status == "completed") {
-			if i := slices.Index(paths, call.key); i >= 0 {
-				paths = slices.Delete(paths, i, i+1)
+		if call.status != "started" && call.status != "completed" {
+			continue
+		}
+		source := call.source
+		if call.kind == "read" {
+			source = filepath.Base(call.key)
+		}
+		if source != "" {
+			ordered := keys[call.kind]
+			if i := slices.Index(ordered, call.key); i >= 0 {
+				ordered = slices.Delete(ordered, i, i+1)
 			}
-			paths = append(paths, call.key)
+			keys[call.kind] = append(ordered, call.key)
+			names[[2]string{call.kind, call.key}] = source
 		}
 	}
-	if len(paths) > 1 {
-		names := make([]string, 0, len(paths))
-		for _, path := range paths {
-			names = append(names, filepath.Base(path))
+	for i, row := range rows {
+		ordered := keys[row.kind]
+		if len(ordered) < 2 || (row.status != "started" && row.status != "completed") {
+			continue
 		}
-		for i, r := range rows {
-			if r.kind == "read" && (r.status == "started" || r.status == "completed") {
-				rows[i].label = "Reading " + strings.Join(names, ", ")
-				rows[i].count = 1
-				break
+		prefix := "Reading "
+		if row.kind == "output read" {
+			if row.source == "" {
+				continue
+			}
+			prefix = "Read more output from "
+			if row.status == "started" {
+				prefix = "Reading more output from "
 			}
 		}
+		labels := make([]string, 0, len(ordered))
+		for _, key := range ordered {
+			labels = append(labels, names[[2]string{row.kind, key}])
+		}
+		rows[i].label = prefix + strings.Join(labels, ", ")
+		rows[i].count = 1
 	}
 	return rows
 }
@@ -144,7 +163,7 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 	}
 	var added, removed int
 	// The initial order breaks ties between kinds of work, as in fx.
-	kinds := []string{"edit", "command", "session", "read", "search", "other"}
+	kinds := []string{"edit", "command", "session", "mcp", "tool open", "skill open", "toolbox search", "read", "output read", "search", "other"}
 	counts := map[string]int{}
 	seen := map[[2]string]bool{}
 	var writes, changes, runningChanges, runningCommands, failed int
@@ -213,6 +232,20 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 			verb, noun = "checked", "shell session"
 		case "read":
 			verb, noun = "read", "file"
+		case "toolbox search":
+			verb = "searched the toolbox"
+		case "tool open":
+			verb, noun = "opened", "tool"
+		case "skill open":
+			verb, noun = "opened", "skill"
+		case "mcp":
+			if counts[kind] == 1 {
+				verb = "used an MCP tool"
+			} else {
+				verb = "used MCP tools"
+			}
+		case "output read":
+			verb = "read more output"
 		case "search":
 			verb = "searched"
 		case "edit":
@@ -292,6 +325,23 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 	return out.String()
 }
 
+// Store only the display name. A recalled result may contain arbitrary output.
+func (t *askTerminal) rememberOutput(handle, source string) {
+	if handle == "" || source == "" {
+		return
+	}
+	if t.outputSources == nil {
+		t.outputSources = make(map[string]string)
+	}
+	t.outputSources[handle] = source
+}
+
+type askResultSelector struct {
+	Handle, Query string
+	Search        json.RawMessage
+	Request       *askResultSelector
+}
+
 func (t *askTerminal) tool(call model.Call, target, status, result string, edit *session.EditSummary) {
 	label := askToolLabel(call.Name, target)
 	kind, key := "other", call.Name+":"+label
@@ -315,8 +365,66 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 				label = "Stopping " + program
 			}
 		}
+	case "toolbox":
+		var args struct {
+			Open, Kind, Server string
+			Search             *string
+		}
+		if json.Unmarshal([]byte(call.Arguments), &args) == nil {
+			switch {
+			case args.Search != nil:
+				kind, key = "toolbox search", args.Server+":"+*args.Search
+				verb := "Searched"
+				if status == "started" {
+					verb = "Searching"
+				}
+				label = strings.TrimSpace(verb + " toolbox " + printableSetting(*args.Search))
+			case args.Open != "":
+				kind, key = "tool open", args.Open
+				if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || strings.HasPrefix(result, "<skill_content "))) {
+					kind = "skill open"
+				}
+				verb := "Opened"
+				if status == "started" {
+					verb = "Opening"
+				}
+				label = verb + " " + printableSetting(args.Open)
+			}
+		}
+	case "read_tool_result":
+		var args askResultSelector
+		if json.Unmarshal([]byte(call.Arguments), &args) == nil {
+			if args.Request != nil {
+				args = *args.Request
+			}
+			key = strings.TrimSpace(args.Handle)
+			if args.Query != "" || args.Search != nil {
+				kind, key = "search", call.Name+":"+call.Arguments
+				label = "Searched earlier conversation"
+				if args.Query != "" {
+					label = "Searched earlier output"
+					if source := t.outputSources[strings.TrimSpace(args.Handle)]; source != "" {
+						label = "Searched " + source + " output"
+					}
+				}
+				if args.Query != "" {
+					label += " for " + fmt.Sprintf("%q", printableSetting(args.Query))
+				}
+			} else {
+				kind, label = "output read", "Read more output"
+				if status == "started" {
+					label = "Reading more output"
+				}
+				if source := t.outputSources[key]; source != "" {
+					label += " from " + source
+				}
+			}
+		}
 	case "read_file":
 		kind, key = "read", printableSetting(target)
+		if status == "completed" && key != "" {
+			t.rememberOutput(session.ResultHandle(result), filepath.Base(key))
+		}
 	case "search", "grep_files", "glob_files", "list_files":
 		kind = "search"
 	case "write_file", "edit_file":
@@ -329,14 +437,26 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			}
 			label = verb + " " + printableSetting(filepath.Base(edit.Path))
 		}
+	default:
+		if strings.HasPrefix(call.Name, "mcp_") {
+			kind, key, label = "mcp", call.Name, "Ran MCP "+printableSetting(call.Name)
+		}
 	}
 	if status == "completed" && kind == "command" {
 		var shell struct {
-			State     string
-			SessionID string `json:"session_id"`
-			ExitCode  int    `json:"exit_code"`
+			State      string
+			FullOutput string `json:"full_output_handle"`
+			Output     *string
+			Truncated  bool
+			SessionID  string `json:"session_id"`
+			ExitCode   int    `json:"exit_code"`
 		}
 		if json.Unmarshal([]byte(result), &shell) == nil {
+			source := strings.TrimPrefix(label, "Running ")
+			t.rememberOutput(shell.FullOutput, source)
+			if shell.Output != nil && !shell.Truncated {
+				t.rememberOutput(session.ShellOutputHandle(*shell.Output), source)
+			}
 			if shell.State == "running" && shell.SessionID != "" {
 				if t.programs == nil {
 					t.programs = map[string]string{}
@@ -351,7 +471,9 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 		}
 	} else if status != "started" && status != "completed" {
 		label = "Failed: " + label
-		if call.Name == "read_file" && strings.HasSuffix(result, ": no such file or directory") {
+		if kind == "output read" {
+			label = "Couldn't read more output"
+		} else if call.Name == "read_file" && strings.HasSuffix(result, ": no such file or directory") {
 			label += ": Path not found: " + printableSetting(target)
 		} else if call.Name == "read_file" {
 			line, _, _ := strings.Cut(result, "\n")
@@ -369,7 +491,10 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 		t.group.calls = append(t.group.calls, askToolRow{kind: kind, count: 1})
 	}
 	row := &t.group.calls[len(t.group.calls)-1]
-	row.key, row.label, row.status = key, label, status
+	row.kind, row.key, row.label, row.status = kind, key, label, status
+	if kind == "output read" {
+		row.source = t.outputSources[key]
+	}
 	if edit != nil {
 		row.added, row.removed = edit.Added, edit.Removed
 	}

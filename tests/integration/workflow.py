@@ -2092,6 +2092,25 @@ t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 5 and b"Tool result body." not in t.output and b"Second hidden result." not in t.output
 
+# Read a saved range and search inside the same output through the public CLI.
+def saved_selector(request, **fields):
+    content = next(m["content"] for m in request["messages"] if m["role"] == "tool")
+    handle = "result-" + hashlib.sha256(content.encode()).hexdigest() + ".txt"
+    return {"request": {"handle": handle, **fields}}
+
+requests.clear()
+steps = [("read_file", {"path": "another.txt"}),
+         ("read_tool_result", lambda request: saved_selector(request, start_byte=2, byte_count=5)),
+         ("read_tool_result", lambda request: saved_selector(request, query="hidden"))]
+t = Terminal(flags=("ask", "--auto", "--no-save", "--no-color", "Recall a saved result."),
+             first_output=b"gx ask --help", extra_env={"TERM": "xterm-256color"})
+t.expect(b"Read more output from another.txt")
+t.expect(b"Read a file, read more output, searched")
+t.expect(b'Searched another.txt output for "hidden"')
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 4 and b"Second hidden result." not in t.output
+
 # The summary adds actual per-operation diffs, even when a later edit undoes a line.
 edit_path = "ask-group-lines.txt"
 empty_path = "ask-group-empty.txt"
@@ -3393,6 +3412,21 @@ for mode in ("modern", "legacy"):
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
+
+# Port the fx mixed toolbox header, including an open whose result identifies a skill.
+requests.clear()
+steps = [("toolbox", {"search": "echo", "server": "fixture"}),
+         ("toolbox", {"search": "gx-bounds"}),
+         ("toolbox", {"run": alias, "arguments": typed}),
+         ("toolbox", {"open": "gx-bounds"}),
+         ("read_file", {"path": "sample.txt"})]
+t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Exercise the toolbox group."),
+             first_output=b"gx ask --help", extra_env={"TERM": "xterm-256color"})
+t.expect(b"Searched the toolbox, used an MCP tool, opened a skill, and more")
+t.expect(b"Opened gx-bounds")
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 6 and b"STDIO_ECHO_OK" not in t.output
 
 # A private stdio process keeps its state across turns in this conversation.
 lifecycle = tmp / "server-lifecycle"
