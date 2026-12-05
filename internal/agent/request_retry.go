@@ -40,6 +40,22 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		}
 	}
 	show("", "")
+	awaitFilterChoice := func() error {
+		if a.ContinueFiltered == nil {
+			return errors.New("gateway output blocked by content filter")
+		}
+		if err := a.ContinueFiltered(ctx); err != nil {
+			return err
+		}
+		r.FilterResends = 0
+		r.AwaitFilterChoice = false
+		return nil
+	}
+	if r.AwaitFilterChoice {
+		if err := awaitFilterChoice(); err != nil {
+			return model.Message{}, err
+		}
+	}
 	if r.Attempt > 0 {
 		r.Attempt++
 		show("retrying", fmt.Sprintf("Resuming the interrupted request · attempt %d", r.Attempt))
@@ -87,6 +103,37 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 			}
 		} else {
 			r.ServerStreak = 0
+		}
+		if failure.Cause == "content_filter" {
+			const limit = 3
+			if r.FilterResends >= limit {
+				if a.ContinueFiltered == nil {
+					show("failed", failure.Label)
+					return reply, err
+				}
+				r.AwaitFilterChoice = true
+				if err := a.Session.SaveRequestRetry(r, false); err != nil {
+					return model.Message{}, err
+				}
+				if err := awaitFilterChoice(); err != nil {
+					return model.Message{}, err
+				}
+				automatic = false
+				r.Attempt++
+				show("retrying", fmt.Sprintf("Retrying (try %d)", r.Attempt))
+			} else {
+				r.FilterResends++
+				if err := a.Session.SaveRequestRetry(r, false); err != nil {
+					return model.Message{}, err
+				}
+				r.Attempt++
+				automatic = true
+				show("retrying", fmt.Sprintf("%s · retrying (%d/%d)", failure.Label, r.FilterResends, limit))
+			}
+			continue
+		}
+		if failure.Cause != "offline" {
+			r.FilterResends = 0
 		}
 		delay, cost := retryDelay(&r, failure)
 		if a.RetryBudget > 0 && cost > a.RetryBudget-time.Since(firstFailure) {

@@ -227,3 +227,23 @@ func TestGatewayStreamErrorPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayFilterBlockRequiresMatchingCodeMessageAndStatus(t *testing.T) {
+	const message = "Output blocked by content filtering policy"
+	for _, tc := range []struct {
+		raw     string
+		blocked bool
+	}{
+		{`{"error":{"error":{"type":"invalid_request_error","message":"` + message + `"}}}`, true},
+		{`{"providerError":{"code":"invalid_request_error","statusCode":400,"message":"` + message + `"}}`, true},
+		{`{"statusCode":"400","error":{"code":"invalid_request_error","message":"` + message + `"}}`, false},
+		{`{"providerError":{"param":{"statusCode":403},"code":"invalid_request_error","message":"` + message + `"}}`, false},
+		{`{"error":{"message":"` + message + `","error":{"type":"invalid_request_error"}}}`, false},
+	} {
+		var retry *model.RetryFailure
+		err := gatewayErrorEvent(tc.raw).err
+		if (errors.As(err, &retry) && retry.Cause == "content_filter") != tc.blocked {
+			t.Fatal(tc.raw, err)
+		}
+	}
+}

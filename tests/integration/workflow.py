@@ -276,6 +276,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     wire = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
                     self.mcp_reply(200, wire.encode(), "text/event-stream")
                     return
+                if 2 <= len(gateway_attempts) <= 5 or "Exercise filter interruption" in json.dumps(last["content"]):
+                    frame = ({"type":"error", "providerError":{"type":"invalid_request_error",
+                              "message":"Output blocked by content filtering policy","statusCode":400}}
+                             if len(gateway_attempts) % 2 else {"type":"finish","finishReason":{"unified":"content-filter"}})
+                    self.mcp_reply(200, ("data: " + json.dumps(frame) + "\n\n").encode(), "text/event-stream")
+                    return
                 assert any(t["name"] == "read_file" for t in request["tools"])
                 event = {"type":"tool-call", "toolCallId":"read-native", "toolName":"read_file",
                          "input":{"path":"gateway-fixture.txt"}}
@@ -3188,10 +3194,21 @@ t.expect(b"Fast mode bills AI Gateway credits.")
 t.expect(b"gx> ")
 t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Gateway stream timed out")
+for count in (1, 2, 3):
+    t.expect(f"retrying ({count}/3)".encode())
+t.expect(b"Enter to retry> ")
+assert len(gateway_attempts) == 5
+t.send(b"")
 t.expect(b"Read the native fixture.")
-assert len(gateway_attempts) == 2 and gateway_attempts[0]["prompt"] == gateway_attempts[1]["prompt"]
+assert len(gateway_attempts) == 6 and all(req["prompt"] == gateway_attempts[0]["prompt"] for req in gateway_attempts)
 assert not (repo / "gateway-discarded.txt").exists()
 t.expect(b"gx> ")
+t.send(b"Exercise filter interruption.")
+t.expect(b"Enter to retry> ")
+assert len(gateway_attempts) == 10
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+assert len(gateway_attempts) == 10
 if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()
     codex_marker = state.parent / "codex-auth.json"

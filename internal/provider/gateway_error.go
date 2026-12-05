@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"gx/internal/model"
 )
@@ -56,18 +57,38 @@ func gatewayTimeout() gatewayFailure {
 	return gatewayFailure{gatewayTimedOut, &model.RetryFailure{Cause: "gateway_stream_timeout", Label: "Gateway stream timed out", Err: errors.New("gateway stream timed out")}}
 }
 
+func gatewayFilterFailure() error {
+	return &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("gateway output blocked by content filter")}
+}
+
 func gatewayErrorEvent(data string) gatewayFailure {
 	var root gatewayObject
 	_ = json.Unmarshal([]byte(data), &root)
 	code := root.str("code")
+	source := root
 	wrapper := root.object("error")
-	for _, obj := range []gatewayObject{wrapper, root.object("providerError")} {
+	provider := root.object("providerError")
+	for _, obj := range []gatewayObject{wrapper, provider} {
 		if code != "" {
 			break
 		}
-		code = obj.code()
+		source = obj
+		code = source.code()
 		if code == "" {
-			code = obj.object("error").code()
+			source = obj.object("error")
+			code = source.code()
+		}
+	}
+	if code == "invalid_request_error" && strings.Contains(source.str("message"), "Output blocked by content filtering policy") {
+		blocked := true
+		for _, obj := range []gatewayObject{root, source, source.object("param"), wrapper, wrapper.object("param"), provider, provider.object("param")} {
+			if raw, ok := obj["statusCode"]; ok && string(raw) != "400" {
+				blocked = false
+				break
+			}
+		}
+		if blocked {
+			return gatewayFailure{gatewayClassified, gatewayFilterFailure()}
 		}
 	}
 	err := errors.New("gateway reported a stream error")
@@ -111,7 +132,7 @@ func gatewayErrorEvent(data string) gatewayFailure {
 
 func (failure gatewayFailure) finish(data, reason string) error {
 	if reason == "content-filter" {
-		return errors.New("gateway output blocked by content filter")
+		return gatewayFilterFailure()
 	}
 	var finish gatewayObject
 	_ = json.Unmarshal([]byte(data), &finish)

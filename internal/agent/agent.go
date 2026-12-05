@@ -41,6 +41,7 @@ type ApprovalPrompt struct {
 type Agent struct {
 	Notice              func(string)
 	RetryStatus         func(model.RetryStatus)
+	ContinueFiltered    func(context.Context) error
 	RetryBudget         time.Duration
 	ShowQuestionResult  func(status, result string) bool
 	AskQuestions        func(context.Context, []Question) ([]string, error)

@@ -5,11 +5,13 @@ import "slices"
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
 type RequestRetry struct {
-	ServerStreak     int
-	NoFast           bool
-	Attempt          int
-	Backoff, Offline int
-	Cause            string
+	ServerStreak      int
+	FilterResends     int
+	AwaitFilterChoice bool
+	NoFast            bool
+	Attempt           int
+	Backoff, Offline  int
+	Cause             string
 }
 
 func (s *Session) RequestRetry() RequestRetry {

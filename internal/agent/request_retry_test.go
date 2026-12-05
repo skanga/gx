@@ -131,3 +131,50 @@ func TestToolOnlyReplacementPreservesEarlierCommentary(t *testing.T) {
 		t.Fatal(err, attempt, output.String(), a.Session.Operations())
 	}
 }
+
+func TestContentFilterStopsWithoutInteractiveHost(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	attempts := 0
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		attempts++
+		return model.Message{}, &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("blocked")}
+	})
+	if err := a.Run(context.Background(), "hello"); err == nil || attempts != 4 {
+		t.Fatal(attempts, err)
+	}
+}
+
+func TestResumeWaitsForContentFilterChoice(t *testing.T) {
+	a, root := newTestAgent(t, "auto")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	attempts := 0
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		attempts++
+		return model.Message{}, &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("blocked")}
+	})
+	a.ContinueFiltered = func(ctx context.Context) error { cancel(ErrSessionClosing); return ctx.Err() }
+	if err := a.Run(ctx, "hello"); !errors.Is(err, context.Canceled) || attempts != 4 || !a.Session.RequestRetry().AwaitFilterChoice {
+		t.Fatal(attempts, err, a.Session.RequestRetry())
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued := false
+	a.ContinueFiltered = func(context.Context) error { continued = true; return nil }
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		if !continued {
+			t.Fatal("sent before user continued")
+		}
+		return model.Message{Role: "assistant", Content: "done"}, nil
+	})
+	if err := a.ResumeRequest(context.Background()); err != nil || !continued {
+		t.Fatal(continued, err)
+	}
+}

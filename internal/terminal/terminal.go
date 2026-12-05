@@ -77,6 +77,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
+	prefix   string
 	batch    *questionBatch
 	ctx      context.Context
 	text     string
@@ -790,6 +791,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
 	t.Agent.Confirm = t.confirm
+	t.Agent.ContinueFiltered = func(ctx context.Context) error {
+		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
+		return err
+	}
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
@@ -1554,7 +1559,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.drawQuestion(q.batch)
 				continue
 			}
-			prefix = "Allow? [y/N] "
+			prefix = q.prefix
+			if prefix == "" {
+				prefix = "Allow? [y/N] "
+			}
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
