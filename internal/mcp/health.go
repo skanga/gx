@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"sync"
+
+	"gx/internal/profile"
 )
 
 type HealthServer struct {
@@ -43,7 +45,11 @@ func healthSnapshot(servers []Server, issues []string, err error) Health {
 		if source == "project" {
 			source = "workspace"
 		}
-		h.Servers = append(h.Servers, HealthServer{Name: server.Name, Source: source, Scope: source, Admission: server.admission,
+		scope := source
+		if source == "mod" {
+			scope = "profile"
+		}
+		h.Servers = append(h.Servers, HealthServer{Name: server.Name, Source: source, Scope: scope, Admission: server.admission,
 			Required: server.required, Transport: server.Transport, Connection: "not_checked", Authentication: "not_checked"})
 	}
 	return h
@@ -54,7 +60,9 @@ type Probe struct{ Status, Detail, Fix string }
 // CheckHealth probes admitted servers with the same handshake and tool
 // discovery as mcp show. Keep report order stable as workers finish.
 func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
-	servers, issues, err := Inventory(storage, cwd)
+	mods, release := profile.PinMCPMods(storage)
+	defer release()
+	servers, issues, err := inventory(storage, cwd, mods)
 	health := healthSnapshot(servers, issues, err)
 	reports := make([]Probe, len(health.Servers))
 	if len(reports) == 0 {

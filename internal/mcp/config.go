@@ -32,8 +32,10 @@ type Server struct {
 	shared                 bool
 	operationTimeout       int64
 	identity               [32]byte
-	Name                   string     `json:"name"`
-	Source                 string     `json:"source"`
+	Name                   string `json:"name"`
+	Source                 string `json:"source"`
+	Mod                    string `json:"mod,omitempty"`
+	modDir                 string
 	File                   string     `json:"file"`
 	Transport              string     `json:"transport"`
 	Status                 string     `json:"status"`
@@ -217,6 +219,13 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		} else if json.Unmarshal(cfg.Command, &args) != nil || len(args) == 0 || args[0] == "" {
 			return errors.New(`it needs a "command", with any "args" as strings`)
 		}
+		if s.Mod != "" {
+			command, ok := profile.ResolveModProgram(args[0], s.modDir)
+			if !ok {
+				return errors.New("its command must stay inside the mod")
+			}
+			args[0] = command
+		}
 		s.Transport = "stdio"
 		display := make([]string, len(args))
 		for i, arg := range args {
@@ -364,6 +373,9 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				return err
 			}
 			s.cwd = expand(cfg.Cwd)
+			if s.Mod != "" {
+				s.cwd = s.modDir
+			}
 		}
 
 	}
@@ -379,7 +391,11 @@ func (s *Server) setIdentity(raw json.RawMessage) error {
 	if err := dec.Decode(&definition); err != nil {
 		return err
 	}
-	data, err := json.Marshal([]any{definition, s.argv, s.env, s.cwd, s.endpoint, s.headers})
+	values := []any{definition, s.argv, s.env, s.cwd, s.endpoint, s.headers}
+	if s.Mod != "" {
+		values = append(values, s.modDir)
+	}
+	data, err := json.Marshal(values)
 	if err != nil {
 		return err
 	}
@@ -388,6 +404,12 @@ func (s *Server) setIdentity(raw json.RawMessage) error {
 }
 
 func Inventory(storage, cwd string) ([]Server, []string, error) {
+	mods, release := profile.PinMCPMods(storage)
+	defer release()
+	return inventory(storage, cwd, mods)
+}
+
+func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []string, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, nil, err
@@ -406,6 +428,11 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 	var notes []string
 	seen := map[string]bool{}
 	for _, src := range []struct{ origin, path, label string }{{"profile", filepath.Join(storage, "mcp.json"), "$GX_HOME/mcp.json"}, {"project", filepath.Join(cwd, ".mcp.json"), ".mcp.json"}} {
+		if src.origin == "project" {
+			added, issues := modInventory(storage, mods, seen)
+			servers = append(servers, added...)
+			notes = append(notes, issues...)
+		}
 		items, err := readEntries(src.path, src.label)
 		if err != nil {
 			return nil, nil, err
@@ -437,6 +464,54 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 		}
 	}
 	return servers, notes, nil
+}
+
+func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool) ([]Server, []string) {
+	type candidate struct {
+		server Server
+		raw    json.RawMessage
+	}
+	var ordered []candidate
+	owners := make(map[string][]string)
+	for _, mod := range mods {
+		items, err := members(mod.MCP)
+		if err != nil {
+			continue
+		}
+		for _, item := range items {
+			if seen[item.name] {
+				continue
+			}
+			s := Server{Name: item.name, Mod: mod.Name, Source: "mod", File: filepath.Join(storage, "mods", mod.Name, "mod.json"), label: "mod " + mod.Name, modDir: mod.Path}
+			owners[s.Name] = append(owners[s.Name], mod.Name)
+			ordered = append(ordered, candidate{s, item.raw})
+		}
+	}
+	var servers []Server
+	var notes []string
+	for _, c := range ordered {
+		s := c.server
+		names := owners[s.Name]
+		if len(names) > 1 {
+			if names[0] == s.Mod {
+				notes = append(notes, fmt.Sprintf("MCP server '%s' is defined by multiple mods (%s), so neither loads.", safeText(s.Name), strings.Join(names, ", ")))
+			}
+			continue
+		}
+		if !validName.MatchString(s.Name) {
+			continue
+		}
+		seen[s.Name] = true
+		if err := loadServer(&s, c.raw, false, false); err != nil {
+			notes = append(notes, fmt.Sprintf("mods/%s/mod.json server '%s' %s.", s.Mod, s.Name, err))
+			continue
+		}
+		if err := s.setIdentity(c.raw); err != nil {
+			continue
+		}
+		servers = append(servers, s)
+	}
+	return servers, notes
 }
 
 func List(out io.Writer, servers []Server, asJSON bool) error {

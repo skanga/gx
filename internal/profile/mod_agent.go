@@ -104,7 +104,7 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 		return empty, false, err
 	}
 	for _, mod := range installed {
-		dir, pin := pinEnabledMod(root, mod)
+		dir, _, pin := pinEnabledMod(root, mod)
 		if pin == nil {
 			continue
 		}
@@ -138,61 +138,89 @@ type ModSkillRoot struct {
 
 // PinModSkillRoots keeps the installed versions available until release.
 func PinModSkillRoots(storage string) (roots []ModSkillRoot, release func()) {
+	release = pinModEntries(storage, func(mod PinnedMod) bool {
+		path := filepath.Join(mod.Path, "skills")
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		roots = append(roots, ModSkillRoot{Name: mod.Name, Path: path})
+		return true
+	})
+	return roots, release
+}
+
+type PinnedMod struct {
+	Name, Path string
+	MCP        json.RawMessage
+}
+
+func PinMCPMods(storage string) ([]PinnedMod, func()) {
+	var mods []PinnedMod
+	release := pinModEntries(storage, func(mod PinnedMod) bool {
+		if len(modServers(mod.MCP)) == 0 {
+			return false
+		}
+		mods = append(mods, mod)
+		return true
+	})
+	return mods, release
+}
+
+func pinModEntries(storage string, keep func(PinnedMod) bool) func() {
 	var pins []*os.File
-	release = func() {
+	release := func() {
 		for _, pin := range pins {
 			pin.Close()
 		}
 		pins = nil
 	}
 	if !ModsEnabled(storage) {
-		return
+		return release
 	}
 	root, err := filepath.EvalSymlinks(filepath.Join(storage, "mods"))
 	if err != nil {
-		return
+		return release
 	}
 	names, _, err := installedModNames(root)
 	if err != nil {
-		return
+		return release
 	}
 	for _, name := range names {
-		dir, pin := pinEnabledMod(root, name)
+		dir, manifest, pin := pinEnabledMod(root, name)
 		if pin == nil {
 			continue
 		}
-		path := filepath.Join(dir, "skills")
-		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() {
+		var fields struct{ MCP json.RawMessage }
+		if json.Unmarshal(manifest, &fields) == nil && keep(PinnedMod{name, dir, fields.MCP}) {
+			pins = append(pins, pin)
+		} else {
 			pin.Close()
-			continue
 		}
-		roots = append(roots, ModSkillRoot{Name: name, Path: path})
-		pins = append(pins, pin)
 	}
-	return
+	return release
 }
 
 // Re-resolve the live link if an update retired its version before we pinned it.
-func pinEnabledMod(root, mod string) (string, *os.File) {
+func pinEnabledMod(root, mod string) (string, []byte, *os.File) {
 	if !modName.MatchString(mod) {
-		return "", nil
+		return "", nil, nil
 	}
 	live := filepath.Join(root, mod)
 	for attempt := 0; attempt < 8; attempt++ {
 		if _, err := os.Lstat(live + ".off"); !errors.Is(err, os.ErrNotExist) {
-			return "", nil
+			return "", nil, nil
 		}
 		target, err := os.Readlink(live)
 		prefix := ".store/" + mod + "-"
 		token, ok := strings.CutPrefix(filepath.ToSlash(target), prefix)
 		if err != nil || !ok || !modToken.MatchString(token) {
-			return "", nil
+			return "", nil, nil
 		}
 		dir := filepath.Join(root, target)
 		pin, err := pinMod(root, filepath.Base(dir))
 		if err != nil {
-			return "", nil
+			return "", nil, nil
 		}
 		current, err := os.Readlink(live)
 		if err != nil || current != target {
@@ -202,11 +230,11 @@ func pinEnabledMod(root, mod string) (string, *os.File) {
 		manifest, err := readModManifest(dir)
 		if err != nil || !validModManifest(mod, manifest) {
 			pin.Close()
-			return "", nil
+			return "", nil, nil
 		}
-		return dir, pin
+		return dir, manifest, pin
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // Mod cleanup takes the exclusive lock on this same version file.

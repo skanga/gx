@@ -16,6 +16,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	releaseMods  func()
 	AgentServers profile.NameList
 	ctx          context.Context
 	storage, cwd string
@@ -47,8 +48,10 @@ func sameServer(s, v *Server) bool {
 // Refresh reconciles the inventory without starting a server. The context
 // governs this operation and later tool calls until the next refresh.
 func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
-	servers, notes, err := Inventory(storage, cwd)
+	mods, release := profile.PinMCPMods(storage)
+	servers, notes, err := inventory(storage, cwd, mods)
 	if err != nil {
+		release()
 		r.Close()
 		return notes, err
 	}
@@ -67,6 +70,10 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		}
 	}
 
+	if r.releaseMods != nil {
+		r.releaseMods()
+	}
+	r.releaseMods = release
 	r.ctx = ctx
 	r.storage = storage
 	r.cwd = cwd
@@ -91,6 +98,9 @@ func (r *Runtime) Close() {
 	if r != nil {
 		for _, c := range r.connections {
 			c.close()
+		}
+		if r.releaseMods != nil {
+			r.releaseMods()
 		}
 		*r = Runtime{AgentServers: r.AgentServers}
 	}

@@ -72,14 +72,15 @@ func modMembers(raw json.RawMessage) ([]modMember, error) {
 	return members, nil
 }
 
-func modProgram(cmd, dir string) (string, bool) {
+func ResolveModProgram(cmd, dir string) (string, bool) {
 	if cmd == "" || cmd == "." || cmd == ".." || strings.IndexByte(cmd, 0) >= 0 {
 		return "", false
 	}
-	if filepath.IsAbs(cmd) || !strings.Contains(cmd, "/") {
+	portable := filepath.ToSlash(cmd)
+	if filepath.IsAbs(cmd) || !strings.Contains(portable, "/") {
 		return cmd, true
 	}
-	if slices.Contains(strings.Split(cmd, "/"), "..") || strings.HasSuffix(cmd, "/") {
+	if slices.Contains(strings.Split(portable, "/"), "..") || strings.HasSuffix(portable, "/") {
 		return "", false
 	}
 	return filepath.Join(dir, cmd), true
@@ -156,7 +157,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			if len(cfg.Auth.Command) == 0 {
 				return fail(".auth.command", "this field is required; add it")
 			}
-			cmd, ok := modProgram(cfg.Auth.Command[0], dir)
+			cmd, ok := ResolveModProgram(cfg.Auth.Command[0], dir)
 			if !ok {
 				return fail(".auth.command", "a mod's program must stay inside the mod")
 			}
@@ -247,7 +248,7 @@ func modServers(raw json.RawMessage) []ModServer {
 				program = argv[0]
 				cfg.Args = argv[1:]
 			}
-			cmd, ok := modProgram(program, "")
+			cmd, ok := ResolveModProgram(program, "")
 			if !ok {
 				return empty
 			}
