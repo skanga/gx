@@ -31,12 +31,12 @@ func (s *Session) Rename(raw string) (title string, unchanged bool, err error) {
 	next := s.state
 	unchanged = next.Summary != nil && next.Summary.Title == title
 	next.Title = title
-	if err := s.save(next); err != nil {
+	if err := s.saveMetadata(next); err != nil {
 		return "", false, err
 	}
 	if s.liveLease != nil {
 		s.live.Title = title
-		s.live.Updated = time.Unix(0, s.state.ActiveAt).UnixMilli()
+		s.live.Updated = time.Now().UnixMilli()
 		if err := s.publishLive(); err != nil {
 			return title, unchanged, err
 		}

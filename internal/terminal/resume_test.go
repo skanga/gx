@@ -9,7 +9,7 @@ import (
 	"gx/internal/session"
 )
 
-func TestExplicitResumeThenQuitSelectsTheSameSession(t *testing.T) {
+func TestExplicitResumeThenQuitPreservesLatestActivity(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	conversation := func(text string) string {
 		t.Helper()
@@ -26,7 +26,7 @@ func TestExplicitResumeThenQuitSelectsTheSameSession(t *testing.T) {
 		return s.ID()
 	}
 	first := conversation("first")
-	conversation("second")
+	second := conversation("second")
 	placeholder, err := session.Open(root, repo, false)
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestExplicitResumeThenQuitSelectsTheSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resumed.Close()
-	if resumed.ID() != first {
-		t.Fatal("lost explicit selection", resumed.ID())
+	if resumed.ID() != second {
+		t.Fatal("browsing reordered sessions", resumed.ID())
 	}
 }

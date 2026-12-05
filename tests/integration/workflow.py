@@ -568,7 +568,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         assert b"Resume this session with:" not in fresh.output
         assert len(list(source.parent.glob("*.json"))) == 2
         previous = Terminal(True)
-        previous.close(resume_id=source.stem)
+        assert b"Check the fork." in previous.output
+        previous.close()
 
         other = repo.parent / "second-workspace"
         other.mkdir()

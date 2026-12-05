@@ -238,7 +238,7 @@ func TestConcurrentWriterAndListing(t *testing.T) {
 		}
 	}
 	requireOK(t, <-done)
-	requireOK(t, second.Select())
+	requireOK(t, second.Append(msg))
 	ids, err := List(root, repo)
 	requireOK(t, err)
 	if ids[0] != second.ID() {
@@ -349,5 +349,42 @@ func TestLegacyContinuationFollowsSessionWhenRebound(t *testing.T) {
 		if got != s.ID() {
 			t.Fatalf("got %s, want %s", got, s.ID())
 		}
+	}
+}
+
+func TestBrowsingKeepsSessionTimeAndOrder(t *testing.T) {
+	root, repo, other := t.TempDir(), t.TempDir(), t.TempDir()
+	older := newSession(t, root, repo)
+	requireOK(t, older.Append(model.Message{Role: "user", Content: "earlier"}))
+	when := older.state.ActiveAt
+	requireOK(t, older.Close())
+	newer := newSession(t, root, repo)
+	requireOK(t, newer.Append(model.Message{Role: "user", Content: "later"}))
+	requireOK(t, newer.Close())
+	for _, workspace := range []string{repo, other, repo} {
+		browsed, err := OpenID(root, workspace, older.ID())
+		requireOK(t, err)
+		_, _, err = browsed.Rename("title change")
+		requireOK(t, err)
+		requireOK(t, browsed.SetModel("chat", "updated-model"))
+		if browsed.state.ActiveAt != when {
+			t.Fatal("browsing changed the activity timestamp")
+		}
+		requireOK(t, browsed.Close())
+		resumed, err := Open(root, repo, true)
+		requireOK(t, err)
+		if resumed.ID() != newer.ID() {
+			t.Fatal("last selected the browsed session")
+		}
+		requireOK(t, resumed.Close())
+	}
+	worked, err := OpenID(root, repo, older.ID())
+	requireOK(t, err)
+	requireOK(t, worked.Append(model.Message{Role: "user", Content: "follow up"}))
+	requireOK(t, worked.Close())
+	last, err := LatestSummary(root, repo)
+	requireOK(t, err)
+	if last.ID != older.ID() {
+		t.Fatal(last)
 	}
 }

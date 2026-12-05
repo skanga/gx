@@ -291,8 +291,6 @@ func (t *Terminal) resume(id string) error {
 		if err := t.switchSession(next); err != nil {
 			return err
 		}
-	} else if err := t.Agent.Session.Select(); err != nil {
-		return err
 	}
 	t.print("Resumed " + id + "\n")
 	t.transcript()

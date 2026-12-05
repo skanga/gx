@@ -288,7 +288,15 @@ func (s *Session) load(repo string, rebind bool) error {
 	if !rebind && repo != saved.workspace() {
 		return os.ErrNotExist
 	}
-	if saved.InteractiveAt == 0 && repo != saved.workspace() {
+	moved := repo != saved.workspace()
+	if saved.ActiveAt == 0 && len(saved.Messages)+len(saved.Operations) > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		saved.ActiveAt = info.ModTime().UnixNano()
+	}
+	if saved.InteractiveAt == 0 && moved {
 		// Older gx versions only recorded one interactive ID per workspace.
 		id, worked, _ := legacyContinuation(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), saved.workspace())
 		if id == s.id {
@@ -301,20 +309,7 @@ func (s *Session) load(repo string, rebind bool) error {
 		saved.Workspace = repo
 	}
 	s.state = saved
-	return s.recover(true)
-}
-
-// Select promotes a nonempty, already open conversation for the next --resume.
-func (s *Session) Select() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.memory && s.lock == nil {
-		return os.ErrClosed
-	}
-	if len(s.state.Messages) == 0 && len(s.state.Operations) == 0 {
-		return nil
-	}
-	return s.save(s.state)
+	return s.recover(moved)
 }
 
 // RecoverPending reconciles a tool batch interrupted in the current process.
@@ -336,7 +331,7 @@ func (s *Session) RecoverPending() error {
 
 // Recover pending tool calls as results so providers receive a complete turn.
 // A call with a durable start may already have had a side effect.
-func (s *Session) recover(selected bool) error {
+func (s *Session) recover(moved bool) error {
 	next := s.state
 	next.Operations = slices.Clone(next.Operations)
 	next.Messages = slices.Clone(next.Messages)
@@ -382,18 +377,31 @@ func (s *Session) recover(selected bool) error {
 			resolve(op.Call)
 		}
 	}
-	if changed || selected && (len(next.Messages) > 0 || len(next.Operations) > 0) {
-		return s.save(next)
+	if changed || moved {
+		return s.saveMetadata(next)
 	}
 	return nil
 }
 
 func (s *Session) save(next snapshot) error {
+	return s.saveAt(next, time.Now().UnixNano())
+}
+
+// A setting, workspace move or crash repair preserves the last turn time.
+// For a new session (for example, one saved by /rename), use creation time.
+func (s *Session) saveMetadata(next snapshot) error {
+	if next.ActiveAt == 0 {
+		return s.save(next)
+	}
+	return s.saveAt(next, next.ActiveAt)
+}
+
+func (s *Session) saveAt(next snapshot, activity int64) error {
 	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
 	previousActivity := next.ActiveAt
-	next.ActiveAt = time.Now().UnixNano()
+	next.ActiveAt = activity
 	created := next.ActiveAt
 	if previousActivity != 0 {
 		created = previousActivity
@@ -473,7 +481,7 @@ func (s *Session) SetModelOptions(connection, id, effort string, fast *bool, bin
 		s.state = next
 		return nil
 	}
-	return s.save(next)
+	return s.saveMetadata(next)
 }
 
 func (s *Session) FastMode(override *bool, fallback bool) bool {
@@ -516,7 +524,7 @@ func (s *Session) SetFast(enabled bool, binding string) error {
 		s.state = next
 		return nil
 	}
-	return s.save(next)
+	return s.saveMetadata(next)
 }
 
 // ReasoningEffort is empty for older snapshots and sessions using provider defaults.
@@ -546,7 +554,7 @@ func (s *Session) SetEffort(raw string) error {
 		s.state = next
 		return nil
 	}
-	return s.save(next)
+	return s.saveMetadata(next)
 }
 
 func (s *Session) TurnCount() int {
@@ -687,7 +695,7 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 		if next.TurnCrashes >= 2 {
 			next.Interrupted = true
 			next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
-			return "", true, s.save(next)
+			return "", true, s.saveMetadata(next)
 		}
 		next.TurnCrashes++
 	}

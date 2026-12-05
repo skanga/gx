@@ -278,7 +278,7 @@ func (s *Session) SaveCheckpoint(start, end int, notes string, follow Compaction
 	if err := validateCheckpoints(next); err != nil {
 		return err
 	}
-	return s.save(next)
+	return s.saveMetadata(next)
 }
 
 // completedExchange checks that a checkpoint ends after all results of one
