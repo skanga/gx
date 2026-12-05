@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -280,6 +281,20 @@ class Terminal:
     def send(self, line):
         os.write(self.fd, line + b"\n")
 
+    def status(self, turns, saved):
+        self.send(b"/status")
+        self.expect(b"Status\r\n")
+        start = self.output.rfind(b"Status\r\n")
+        self.expect(b"esc close")
+        panel = self.output[start:]
+        match = re.search(rb"Session  ([0-9a-f]{32}) .*? (saved|not saved yet)\r\n", panel)
+        assert match and match[2] == (b"saved" if saved else b"not saved yet"), panel
+        assert b"Turns  " + str(turns).encode() + b"\r\n" in panel, panel
+        assert b"Auth  API key" in panel and b"Permissions  " in panel, panel
+        os.write(self.fd, b"\x1b")
+        self.expect(b"gx> ")
+        return match[1].decode()
+
     def close(self, kill=False, terminate=False, resume_id=None):
         if kill:
             os.kill(self.pid, signal.SIGKILL)
@@ -379,6 +394,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.expect(b"Reasoning effort: default")
     t.send(b"/effort minimal")
     t.expect(b"Reasoning effort: minimal")
+    initial_id = t.status(0, False)
     t.send(b"Fix the failing test and verify the change.")
     t.expect(b"want 5")
     t.expect(b"+\treturn a + b")
@@ -387,6 +403,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     while not (repo / "count").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert (repo / "count").read_text() == "invoked\n"
+    assert t.status(1, True) == initial_id
     if crash:
         t.close(kill=True)
     else:
@@ -485,11 +502,21 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         picker.send(b"")
         picker.expect(b"Resumed " + source.stem.encode())
         picker.expect(b"gx> ")
+        assert picker.status(3, True) == source.stem
         picker.close(resume_id=source.stem)
 
         fresh = Terminal(True)
         fresh.send(b"/clear")
         fresh.expect(b"Started a new session.")
+        fresh.expect(b"gx> ")
+        assert fresh.status(0, False) != source.stem
+        fcntl.ioctl(fresh.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 40, 0, 0))
+        fresh.send(b"/status")
+        fresh.expect(b"Session")
+        fresh.expect(b"esc close")
+        os.write(fresh.fd, b"\x1b[B" * 16)
+        fresh.expect(b"Build  ")
+        os.write(fresh.fd, b"\x1b")
         fresh.expect(b"gx> ")
         fresh.close()
         assert b"Resume this session with:" not in fresh.output

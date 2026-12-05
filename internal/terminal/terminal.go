@@ -27,6 +27,7 @@ import (
 )
 
 const help = `/help                 Show commands and keys
+/status               Show current session and connection details
 /compact              Compact earlier conversation turns
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
@@ -103,7 +104,7 @@ func (t *Terminal) print(s string) {
 		t.tail.Reset()
 		t.tail.WriteString(s[cut:])
 		s = line
-		fmt.Fprint(t.Out, "\r\x1b[2K")
+		fmt.Fprint(t.Out, "\r\x1b[J")
 	}
 	fmt.Fprint(t.Out, strings.ReplaceAll(s, "\n", "\r\n"), t.frame)
 	if s != "" {
@@ -196,7 +197,7 @@ func (t *Terminal) hide() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.frame != "" {
-		fmt.Fprint(t.Out, "\r\x1b[2K")
+		fmt.Fprint(t.Out, "\r\x1b[J")
 		t.frame = ""
 	}
 	if t.tail.Len() > 0 {
@@ -285,7 +286,7 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	previous := t.Agent.Session
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
-	t.Agent.Grants = nil
+	t.Agent.ClearGrants()
 	return previous.Close()
 }
 
@@ -299,7 +300,7 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	t.Model, t.Agent.Provider = id, next
 	t.launchModel, t.profileModel = "", id
 	t.FastOverride = nil
-	t.Agent.Grants = nil
+	t.Agent.ClearGrants()
 	if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
 		t.print("Could not save the default provider: " + err.Error() + "\n")
 	}
@@ -469,11 +470,12 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			if err := t.printRules("effective"); err != nil {
 				t.print(err.Error() + "\n")
 			}
-			if len(t.Agent.Grants) == 0 {
+			grants := t.Agent.SessionGrants()
+			if len(grants) == 0 {
 				t.print("Session grants: (none)\n")
 			} else {
 				t.print("Session grants:\n")
-				for _, g := range t.Agent.Grants {
+				for _, g := range grants {
 					t.print("  " + g.String() + "\n")
 				}
 			}
@@ -495,7 +497,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			break
 		}
 		if strings.EqualFold(fields[1], "reset") {
-			t.Agent.Grants = nil
+			t.Agent.ClearGrants()
 		}
 		t.Agent.Mode = selected
 		t.print("Permission mode: " + selected + " (saved)\n")
@@ -615,6 +617,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
 	var cancel context.CancelFunc
+	statusOffset := -1
 	var waiting *question
 	var savedDraft composer
 	defer func() {
@@ -729,6 +732,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		select {
 		case s := <-signals:
 			if resized(s) {
+				if statusOffset >= 0 {
+					statusOffset = t.drawStatus(statusOffset)
+					continue
+				}
 				if picker != nil {
 					t.drawPicker(picker, prefix)
 					continue
@@ -737,6 +744,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 				}
 			} else if s == os.Interrupt {
+				if statusOffset >= 0 {
+					statusOffset = -1
+					t.hide()
+					t.draw(prefix, &input)
+					continue
+				}
 				interrupt()
 			} else {
 				return nil
@@ -746,6 +759,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			t.hide()
+			statusOffset = -1
 			savedDraft = input
 			input = composer{}
 			waiting = &q
@@ -788,10 +802,29 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
-			t.draw(prefix, &input)
+			if statusOffset >= 0 {
+				statusOffset = t.drawStatus(statusOffset)
+			} else {
+				t.draw(prefix, &input)
+			}
 		case ev := <-source:
 			if ev.eof {
 				return ev.err
+			}
+			if statusOffset >= 0 {
+				switch ev.key {
+				case up, down:
+					delta := 1
+					if ev.key == up {
+						delta = -1
+					}
+					statusOffset = t.drawStatus(statusOffset + delta)
+				case 3, 27, '\n', '\r':
+					statusOffset = -1
+					t.hide()
+					t.draw(prefix, &input)
+				}
+				continue
 			}
 			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
 				t.hide()
@@ -929,6 +962,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+			}
+			if waiting == nil && strings.TrimSpace(line) == "/status" {
+				t.hide()
+				input.clear()
+				if t.raw {
+					statusOffset = t.drawStatus(0)
+				} else {
+					t.print("Status\n" + strings.Join(statusRows(t.statusFields(), 80), "\n") + "\n")
+					t.draw(prefix, &input)
+				}
+				continue
 			}
 			if done != nil && waiting == nil {
 				// The draft stays editable and can be sent after this turn.

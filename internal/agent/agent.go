@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"gx/internal/mcp"
@@ -39,8 +41,27 @@ type Agent struct {
 	AssistantText   func(string)
 	SystemPrompt    string
 	ShellTimeout    time.Duration
-	Grants          []permissions.Grant
+	grantMu         sync.Mutex
+	grants          []permissions.Grant
 	Confirm         func(context.Context, string) (string, error)
+}
+
+func (a *Agent) SessionGrants() []permissions.Grant {
+	a.grantMu.Lock()
+	defer a.grantMu.Unlock()
+	return slices.Clone(a.grants)
+}
+
+func (a *Agent) ClearGrants() {
+	a.grantMu.Lock()
+	defer a.grantMu.Unlock()
+	a.grants = nil
+}
+
+func (a *Agent) rememberGrant(grant permissions.Grant) {
+	a.grantMu.Lock()
+	defer a.grantMu.Unlock()
+	a.grants = append(a.grants, grant)
 }
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
@@ -109,7 +130,7 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		return false, err
 	}
 	if remember && strings.EqualFold(answer, "session") {
-		a.Grants = append(a.Grants, offer)
+		a.rememberGrant(offer)
 		return true, nil
 	}
 	return strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y"), nil
@@ -298,7 +319,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	allowed := false
 	reason := "Approved session grant"
 	if retry == "" && action.CanRemember() {
-		for _, g := range a.Grants {
+		for _, g := range a.SessionGrants() {
 			if g.Allows(action) {
 				allowed = true
 				break

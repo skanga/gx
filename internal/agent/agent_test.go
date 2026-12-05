@@ -192,7 +192,7 @@ func TestUncertainRepeatRequiresFreshDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Grants = append(a.Grants, permissions.Offer(a.Workspace.Root, prior))
+	a.rememberGrant(permissions.Offer(a.Workspace.Root, prior))
 	a.Provider = scripted(t, []model.Call{other, retry}, nil)
 	prompts := 0
 	a.Confirm = func(_ context.Context, s string) (string, error) {
@@ -365,7 +365,7 @@ func TestRememberedWorkspaceApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := a.Session.Operations()
-	if len(ops) != 4 || prompts != 3 || len(a.Grants) != 1 || ops[1].Approval != "Approved session grant" || ops[1].Status != "completed" || ops[2].Status != "denied" || ops[3].Status != "denied" {
+	if len(ops) != 4 || prompts != 3 || len(a.SessionGrants()) != 1 || ops[1].Approval != "Approved session grant" || ops[1].Status != "completed" || ops[2].Status != "denied" || ops[3].Status != "denied" {
 		t.Fatalf("%d prompts, operations %+v", prompts, ops)
 	}
 }
@@ -380,7 +380,7 @@ func TestShellGrantMatchesCommandAndDirectory(t *testing.T) {
 	}
 	a.Provider = scripted(t, commands, nil)
 	a.Confirm = func(_ context.Context, question string) (string, error) {
-		if len(a.Grants) == 0 {
+		if len(a.SessionGrants()) == 0 {
 			return "session", nil
 		}
 		return "no", nil

@@ -82,6 +82,27 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 	return err
 }
 
+// AuthDescription reports the local credential source without refreshing it.
+func (c *Client) AuthDescription() string {
+	if c.APIKey != "" {
+		return "API key"
+	}
+	if c.Protocol != "codex" {
+		return "none"
+	}
+	cred, err := c.load()
+	switch {
+	case errors.Is(err, ErrLoginRequired):
+		return "missing · run gx login"
+	case err != nil:
+		return "unavailable"
+	case !cred.ExpiresAt.After(time.Now()):
+		return "Codex subscription · expired · refreshable"
+	default:
+		return "Codex subscription · refreshable"
+	}
+}
+
 func (c *Client) load() (credentials, error) {
 	var cred credentials
 	info, err := os.Lstat(c.AuthPath)

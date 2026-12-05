@@ -496,6 +496,15 @@ func (s *Session) SetEffort(raw string) error {
 	return s.save(next)
 }
 
+func (s *Session) TurnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if summary := s.state.Summary; summary != nil {
+		return summary.Turns
+	}
+	return 0
+}
+
 // SavedID names the currently resumable snapshot, including an empty fork.
 func (s *Session) SavedID() string {
 	s.mu.Lock()
