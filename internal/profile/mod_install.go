@@ -148,7 +148,13 @@ func publishMod(ctx context.Context, storage, source string, old *installedVersi
 	if err != nil {
 		return preview, err
 	}
-	defer lock.Close()
+	published := false
+	defer func() {
+		lock.Close()
+		if published && old == nil {
+			collectModStore(root, m.Name)
+		}
+	}()
 	if old != nil {
 		live, err = old.currentLink(root)
 		if err != nil {
@@ -190,6 +196,7 @@ func publishMod(ctx context.Context, storage, source string, old *installedVersi
 		os.RemoveAll(version)
 		return preview, err
 	}
+	published = true
 	return preview, nil
 }
 

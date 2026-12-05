@@ -73,3 +73,55 @@ func TestUpdatePreservesReviewedVersion(t *testing.T) {
 		t.Fatal("left unused version", err)
 	}
 }
+
+func TestRemoveModUnlinksBeforeLastReaderReleases(t *testing.T) {
+	ctx := context.Background()
+	home, source := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(source, filepath.Join(home, "probe")); err != nil {
+		t.Skip(err)
+	}
+	install := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(source, "mod.json"), []byte(`{"name":"`+name+`","version":"1"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InstallMod(ctx, home, source, func(ModShow) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("demo")
+	root := filepath.Join(home, "mods")
+	target, err := os.Readlink(filepath.Join(root, "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := pinMod(root, filepath.Base(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	if err := SetModEnabled(home, "demo", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveMod(home, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "demo.off")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("disabled link remains", err)
+	}
+	version := filepath.Join(root, target)
+	if _, err := os.Stat(version); err != nil {
+		t.Fatal("pinned version lost", err)
+	}
+	pin.Close()
+	install("another")
+	if _, err := os.Lstat(version); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retired version remains", err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "mod.json")); err != nil {
+		t.Fatal("source lost", err)
+	}
+}

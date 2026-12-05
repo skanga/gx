@@ -274,51 +274,87 @@ func validModManifest(name string, data []byte) bool {
 	return seen["name"] && seen["version"]
 }
 
-// SetModEnabled moves the installed entry under the same per-name lock used by fx.
+// SetModEnabled moves an installed entry between its enabled and disabled names.
 func SetModEnabled(storage, name string, enabled bool) error {
+	return changeModLink(storage, name, func(path string, on bool, _ os.FileInfo) error {
+		if enabled == on {
+			return nil
+		}
+		target := path + ".off"
+		if enabled {
+			target = strings.TrimSuffix(path, ".off")
+		}
+		return os.Rename(path, target)
+	})
+}
+
+// RemoveMod unlinks the entry itself, including a dangling link.
+func RemoveMod(storage, name string) error {
+	return changeModLink(storage, name, func(path string, _ bool, entry os.FileInfo) error {
+		if entry.IsDir() {
+			return errors.New("mod entry is a directory")
+		}
+		return os.Remove(path)
+	})
+}
+
+func changeModLink(storage, name string, change func(string, bool, os.FileInfo) error) error {
 	if !modsEnabled(storage) {
 		return errors.New("enable experimental.mods in settings.json to manage mods")
 	}
 	if !modName.MatchString(name) {
 		return errors.New("mod name must use lowercase letters, digits, and hyphens only")
 	}
-	root := filepath.Join(storage, "mods")
 	missing := fmt.Errorf("mod '%s' is not installed", name)
-	if _, err := os.Stat(root); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return missing
-		}
+	root, err := filepath.Abs(filepath.Join(storage, "mods"))
+	if err != nil {
+		return err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return missing
+	}
+	if err != nil {
 		return err
 	}
 	locks := filepath.Join(root, ".locks")
-	if err := os.Mkdir(locks, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err = os.Mkdir(locks, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	dir, err := safepath.Open(locks, true)
+	if err != nil {
+		return err
+	}
+	dir.Close()
 	lock, err := filelock.Try(filepath.Join(locks, name))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	on := filepath.Join(root, name)
-	from, to := on, on+".off"
-	if enabled {
-		from, to = to, from
-	}
-	_, fromErr := os.Lstat(from)
-	_, toErr := os.Lstat(to)
-	for _, err := range []error{fromErr, toErr} {
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+	// Release the name lock before attempting any other mod's collection lock.
+	err = func() error {
+		defer lock.Close()
+		path := filepath.Join(root, name)
+		on, onErr := os.Lstat(path)
+		off, offErr := os.Lstat(path + ".off")
+		if onErr != nil && !errors.Is(onErr, os.ErrNotExist) {
+			return onErr
 		}
+		if offErr != nil && !errors.Is(offErr, os.ErrNotExist) {
+			return offErr
+		}
+		switch {
+		case on != nil && off != nil:
+			return errors.New("mod has both enabled and disabled links")
+		case on != nil:
+			return change(path, true, on)
+		case off != nil:
+			return change(path+".off", false, off)
+		default:
+			return missing
+		}
+	}()
+	if err == nil {
+		collectModStore(root, name)
 	}
-	switch {
-	case fromErr == nil && toErr == nil:
-		return errors.New("mod has both enabled and disabled links")
-	case toErr == nil:
-		return nil
-	case fromErr != nil:
-		return missing
-	default:
-		return os.Rename(from, to)
-	}
+	return err
 }

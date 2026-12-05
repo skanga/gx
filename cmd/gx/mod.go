@@ -15,7 +15,7 @@ import (
 	"gx/internal/profile"
 )
 
-const modUsage = "gx mod [list [--json]] | gx mod update [NAME] [--yes] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable> NAME (aliases: on, off)"
+const modUsage = "gx mod [list [--json]] | gx mod update [NAME] [--yes] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable|remove> NAME (aliases: on, off, rm)"
 
 func modCommand(storage string, args []string, out io.Writer) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -36,6 +36,19 @@ func modCommand(storage string, args []string, out io.Writer) error {
 	}
 	if args[0] == "list" || args[0] == "ls" {
 		return listModCommand(storage, args[1:], out)
+	}
+	if args[0] == "remove" || args[0] == "rm" {
+		if len(args) != 2 {
+			return &usageError{"gx mod remove needs one mod NAME.\nusage: gx mod remove NAME"}
+		}
+		if strings.HasPrefix(args[1], "-") {
+			return &usageError{"unknown flag " + transcriptLabel(args[1])}
+		}
+		if err := profile.RemoveMod(storage, args[1]); err != nil {
+			return fmt.Errorf("mod remove: %s", transcriptLabel(err.Error()))
+		}
+		_, err := fmt.Fprintf(out, "Removed %s.\n", args[1])
+		return err
 	}
 	if len(args) != 2 {
 		return &usageError{modUsage}

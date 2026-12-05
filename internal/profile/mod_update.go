@@ -128,8 +128,43 @@ func UpdateMod(ctx context.Context, storage, name string, confirm func(ModShow, 
 	}
 	pin.Close()
 	pin = nil
-	collectRetiredModVersions(root, name)
+	collectModStore(root, name)
 	return result, nil
+}
+
+// A later store change retries collection for a removed mod whose version
+// was still pinned when its live link disappeared.
+func collectModStore(root, name string) {
+	collectRetiredModVersions(root, name)
+	store, err := safepath.Open(filepath.Join(root, ".store"), true)
+	if err != nil {
+		return
+	}
+	defer store.Close()
+	seen := map[string]bool{name: true}
+	for {
+		entries, readErr := store.ReadDir(64)
+		for _, entry := range entries {
+			folder := entry.Name()
+			cut := strings.LastIndexByte(folder, '-')
+			if cut < 1 || !modToken.MatchString(folder[cut+1:]) {
+				continue
+			}
+			mod := folder[:cut]
+			if seen[mod] || !modName.MatchString(mod) {
+				continue
+			}
+			seen[mod] = true
+			_, on := os.Lstat(filepath.Join(root, mod))
+			_, off := os.Lstat(filepath.Join(root, mod+".off"))
+			if errors.Is(on, os.ErrNotExist) && errors.Is(off, os.ErrNotExist) {
+				collectRetiredModVersions(root, mod)
+			}
+		}
+		if readErr != nil {
+			return
+		}
+	}
 }
 
 // Retired copies remain available to pinned readers. Retry them on later updates.
@@ -157,6 +192,9 @@ func collectRetiredModVersions(root, name string) {
 	}
 	defer dir.Close()
 	pins := filepath.Join(root, ".locks", "pins")
+	if err = os.Mkdir(pins, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return
+	}
 	pd, err := safepath.Open(pins, true)
 	if err != nil {
 		return
@@ -171,8 +209,11 @@ func collectRetiredModVersions(root, name string) {
 			}
 			pin, err := filelock.Try(filepath.Join(pins, e.Name()))
 			if err == nil {
-				os.RemoveAll(filepath.Join(store, e.Name()))
+				removed := os.RemoveAll(filepath.Join(store, e.Name())) == nil
 				pin.Close()
+				if removed {
+					os.Remove(filepath.Join(pins, e.Name()))
+				}
 			}
 		}
 		if err != nil {
