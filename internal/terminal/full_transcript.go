@@ -30,9 +30,13 @@ func tokenCount(n int64) string {
 	return digits
 }
 
+const lastTimestamp = 253402300799999 // End of year 9999 UTC.
+
 func callLine(r model.CallRecord, previousMS int64) string {
 	var line strings.Builder
-	const lastTimestamp = 253402300799999 // End of year 9999 UTC.
+	if r.Outcome == "failed" && r.NextTry == 0 {
+		line.WriteString("Error · ")
+	}
 	if r.AtMS > 0 && r.AtMS <= lastTimestamp {
 		at := time.UnixMilli(r.AtMS).Local()
 		layout := "15:04:05"
@@ -91,6 +95,7 @@ func callLine(r model.CallRecord, previousMS int64) string {
 type transcriptEntry struct {
 	text      string
 	assistant bool
+	metadata  bool
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
@@ -105,7 +110,21 @@ func (e transcriptEntry) wrap(width int, complete bool) []string {
 		text = "assistant> " + out.String()
 	}
 	var rows []string
-	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if e.metadata {
+			indent := "    "
+			if width <= len(indent) {
+				indent = ""
+			}
+			first := indent
+			if i == 0 && width > 2 {
+				first = "  "
+			}
+			b := blockWriter{width: width, continuation: indent, indent: len(indent)}
+			b.writeCells(first + line)
+			rows = append(rows, strings.Split(b.out.String(), "\n")...)
+			continue
+		}
 		rows = append(rows, wrapRows(line, width)...)
 	}
 	return rows
@@ -142,7 +161,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				assistant(text)
 				text = ""
 			}
-			add(callLine(r, previousMS))
+			entries = append(entries, transcriptEntry{text: callLine(r, previousMS), metadata: true})
 			previousMS = r.AtMS
 		}
 		records = records[n:]
@@ -185,6 +204,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		for _, im := range m.Images {
 			add("[image] " + im.Name)
 		}
+		if (m.Role == "user" || m.Role == "steering") && m.SentAtMS > 0 && m.SentAtMS <= lastTimestamp {
+			stamp := time.UnixMilli(m.SentAtMS).Local().Format("Jan 2 15:04:05")
+			entries = append(entries, transcriptEntry{text: stamp, metadata: true})
+			previousMS = m.SentAtMS
+		}
 		if m.InterruptedReply != "" {
 			flush(m.InterruptedReply, false)
 			if i+1 == len(messages) || messages[i+1].Role != "steering" {
@@ -203,6 +227,7 @@ type transcriptPager struct {
 	top           transcriptPosition
 	width, height int
 	follow        bool
+	color         bool
 	lastFrame     string
 	liveText      string
 	liveRows      []string
@@ -219,7 +244,13 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	if rows := p.cache[index]; rows != nil {
 		return rows
 	}
-	rows := p.entries[index].wrap(p.width, true)
+	entry := p.entries[index]
+	rows := entry.wrap(p.width, true)
+	if entry.metadata && p.color {
+		for i := range rows {
+			rows[i] = "\x1b[2m" + rows[i] + "\x1b[0m"
+		}
+	}
 	p.cache[index] = rows
 	return rows
 }

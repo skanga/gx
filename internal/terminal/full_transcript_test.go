@@ -89,7 +89,7 @@ func TestCallLineDetails(t *testing.T) {
 		want   string
 	}{
 		{model.CallRecord{Outcome: "failed", Failure: "rate_limited", NextTry: 2, Provider: "gateway", Model: "openai/gpt", RetryAfter: 600}, "rate limited · retrying (try 2)\ngateway · gpt · server asked to wait 600 s · no gen ID returned"},
-		{model.CallRecord{Outcome: "failed", Provider: "chat", Model: "x", GenerationID: "g"}, "request failed\nchat · x · g"},
+		{model.CallRecord{Outcome: "failed", Provider: "chat", Model: "x", GenerationID: "g"}, "Error · request failed\nchat · x · g"},
 		{model.CallRecord{Model: "google/gemini", ElapsedMS: 38799, Input: &input, Output: &output, RecoveredOn: 3, GenerationID: "gen_01"}, "gemini · 38.7 s · in 11,396 · out 1,650 · recovered on try 3 · gen_01"},
 		{model.CallRecord{Model: "x", ServedModel: "y", Outcome: "cancelled", ElapsedMS: 164000, Purpose: "compaction"}, "x via y · 2m 44s · no gen ID returned · cancelled (compaction)"},
 		{model.CallRecord{Model: "x", ElapsedMS: 3780000}, "x · 1h 3m · no gen ID returned"},

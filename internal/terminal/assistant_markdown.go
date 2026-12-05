@@ -18,10 +18,14 @@ type replyStream struct {
 	source        strings.Builder
 }
 
+func (t *Terminal) colorEnabled() bool {
+	return t.raw && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+}
+
 func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
 	theme := os.Getenv("GX_THEME")
-	color := t.raw && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	color := t.colorEnabled()
 	s.renderer = NewMarkdownStream(&s.output, color, theme == "light" || theme == "fx-light", func() int {
 		w, _, _ := term.GetSize(t.markdownOutput.Fd())
 		return w

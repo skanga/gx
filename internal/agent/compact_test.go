@@ -22,6 +22,7 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 		}
 	}
 	original := a.Session.Messages()
+	originalContext := a.Session.ContextMessages()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
 		cancel()
@@ -30,7 +31,7 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 	if _, err := a.Compact(ctx, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
-	if !reflect.DeepEqual(original, a.Session.ContextMessages()) {
+	if !reflect.DeepEqual(originalContext, a.Session.ContextMessages()) {
 		t.Fatal("interrupted compaction changed context")
 	}
 	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
@@ -72,6 +73,7 @@ func TestSummaryOverflowRetriesSmallerExcerpts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	originalContext := a.Session.ContextMessages()
 	attempts, previous := 0, 0
 	a.Provider = turnFunc(func(_ context.Context, m []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		attempts++
@@ -91,7 +93,7 @@ func TestSummaryOverflowRetriesSmallerExcerpts(t *testing.T) {
 	if _, err := a.Compact(context.Background(), ""); !errors.Is(err, model.ErrContextOverflow) || attempts != 4 {
 		t.Fatalf("attempts = %d, error = %v", attempts, err)
 	}
-	if !reflect.DeepEqual(a.Session.ContextMessages(), a.Session.Messages()) {
+	if !reflect.DeepEqual(originalContext, a.Session.ContextMessages()) {
 		t.Fatal("failed compaction changed context")
 	}
 }

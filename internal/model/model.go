@@ -38,6 +38,7 @@ const SummaryRequestRole = "summary_request"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
+	SentAtMS        int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
 	ModelCalls      []CallRecord     `json:",omitempty"`
 	GenerationID    string           `json:",omitempty"`
 	RequestedModel  string           `json:",omitempty"`

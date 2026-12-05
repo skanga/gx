@@ -14,7 +14,7 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 	if status != "completed" {
 		return false
 	}
-	color := t.raw && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	color := t.colorEnabled()
 	if result == model.QuestionCancelled {
 		mark := "▪"
 		if color {

@@ -814,6 +814,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		s.pending[call.ID] = true
 	}
 	m = m.Clone()
+	if (m.Role == "user" || m.Role == "steering") && m.SentAtMS == 0 {
+		m.SentAtMS = time.Now().UnixMilli()
+	}
 	if m.Chat != nil {
 		m.Chat.Checkpoints = len(s.state.Checkpoints)
 	}

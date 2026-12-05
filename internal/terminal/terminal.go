@@ -1515,7 +1515,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				disarmEscape()
 				clipboard.stop()
 				wireClipboard.abandon()
-				pager = &transcriptPager{follow: true}
+				pager = &transcriptPager{follow: true, color: t.colorEnabled()}
 				t.openTranscript()
 				pager.render(t, 0)
 				if done != nil {

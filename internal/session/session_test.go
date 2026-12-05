@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,32 @@ func TestLatestByRepository(t *testing.T) {
 	}
 	if _, err = OpenID(root, repo, "../../escape"); err == nil {
 		t.Fatal("accepted path as id")
+	}
+}
+
+func TestPromptTimesSurviveResumeAndStayOutOfModelContext(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "start"}, "", true))
+	requireOK(t, s.QueueSteering("change direction", nil, ""))
+	queued := s.state.PendingSteering[0].SentAtMS
+	_, cancel, err := s.StartRequest(context.Background(), "")
+	requireOK(t, err)
+	cancel()
+	requireOK(t, s.AppendReply(model.Message{Role: "assistant", Content: "done"}))
+	before := s.Messages()
+	requireOK(t, s.Close())
+	resumed, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer resumed.Close()
+	got := resumed.Messages()
+	if len(got) != 3 || queued == 0 || got[0].SentAtMS == 0 || got[0].SentAtMS != before[0].SentAtMS || got[1].SentAtMS != queued || got[2].SentAtMS != 0 {
+		t.Fatalf("unexpected saved prompt times: %+v", got)
+	}
+	for _, msg := range resumed.ContextMessages() {
+		if msg.SentAtMS != 0 {
+			t.Errorf("provider received prompt time on %s", msg.Role)
+		}
 	}
 }
 
