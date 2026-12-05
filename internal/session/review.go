@@ -55,3 +55,17 @@ func (s *Session) Diff() string {
 	}
 	return out.String()
 }
+
+// PopUndo consumes one entry even if the filesystem can no longer restore it.
+// The recorded operation remains part of the session's historical diff.
+func (s *Session) PopUndo() (string, model.Edit, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last := len(s.undo) - 1
+	if last < 0 {
+		return "", model.Edit{}, false
+	}
+	op := s.state.Operations[s.undo[last]]
+	s.undo = s.undo[:last]
+	return op.Target, *op.Edit, true
+}

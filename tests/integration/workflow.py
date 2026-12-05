@@ -1036,6 +1036,45 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# /undo consumes only successful file operations from the open session.
+undo_file = repo / "undo-fixture.txt"
+undo_created = repo / "undo-created.txt"
+undo_replaced = repo / "undo-replaced.txt"
+undo_file.write_bytes(b"original without newline")
+undo_file.chmod(0o751)
+steps = [
+    ("edit_file", {"path": undo_file.name, "old_string": "original", "new_string": "edited"}),
+    ("write_file", {"path": undo_created.name, "content": "created"}),
+    ("write_file", {"path": undo_replaced.name, "content": "replaced externally"}),
+]
+requests.clear()
+t = Terminal(flags=("--mode", "full-access"))
+t.send(b"Make the fixture edits.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert undo_file.read_bytes() == b"edited without newline" and undo_created.is_file()
+undo_replaced.unlink()
+undo_replaced.mkdir()
+for message in [b"Could not undo ", b"Deleted ", b"Restored ", b"Nothing to undo."]:
+    t.send(b"/undo")
+    t.expect(message)
+    t.expect(b"gx> ")
+assert not undo_created.exists() and undo_file.read_bytes() == b"original without newline"
+assert undo_file.stat().st_mode & 0o777 == 0o751
+assert len(requests) == 4 and undo_replaced.is_dir()
+requests.clear()
+steps = [("write_file", {"path": undo_created.name, "content": "keep on resume"})]
+t.send(b"Create the next fixture.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.close(terminate=True)
+t = Terminal(True)
+t.send(b"/undo")
+t.expect(b"Nothing to undo.")
+t.expect(b"gx> ")
+assert undo_created.read_text() == "keep on resume"
+t.close()
+
 # An approval is cancelled by one Escape. The next turn remains usable.
 for esc in (b"\x1b", b"\x1b[27u"):
     steps = [("write_file", {"path": "escape-cancel.txt", "content": "unexpected"})]

@@ -604,30 +604,18 @@ func (a *Action) apply(ctx context.Context) error {
 	if err := ensureEditDir(dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".gx-edit-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	if _, err := tmp.WriteString(a.Edit.After); err != nil {
-		return err
-	}
+	var info os.FileInfo
 	if !a.Edit.Created {
-		info, err := os.Stat(a.Target)
+		info, err = os.Stat(a.Target)
 		if err != nil {
 			return err
 		}
-		if err := tmp.Chmod(info.Mode().Perm()); err != nil {
-			return err
-		}
 	}
-	if err := tmp.Sync(); err != nil {
+	tmp, err := stageFileEdit(dir, a.Edit.After, info)
+	if err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
+	defer os.Remove(tmp)
 	if err := a.checkTarget(); err != nil {
 		return err
 	}
@@ -645,13 +633,13 @@ func (a *Action) apply(ctx context.Context) error {
 	}
 	if a.Edit.Created {
 		// A hard link publishes the complete file only if the destination remains absent.
-		if err := os.Link(tmp.Name(), a.Target); err != nil {
+		if err := os.Link(tmp, a.Target); err != nil {
 			return err
 		}
-		if err := os.Remove(tmp.Name()); err != nil {
+		if err := os.Remove(tmp); err != nil {
 			return fmt.Errorf("%w: %v", ErrEditDurability, err)
 		}
-	} else if err := os.Rename(tmp.Name(), a.Target); err != nil {
+	} else if err := os.Rename(tmp, a.Target); err != nil {
 		return err
 	}
 	if err := filelock.SyncDir(dir); err != nil {

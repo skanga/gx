@@ -411,3 +411,32 @@ func TestFileEvidenceOnlySuccessfulMutationsInvalidateEarlierReads(t *testing.T)
 		t.Fatal(execution.Files)
 	}
 }
+
+func TestUndoHistoryLimitAndFailedCalls(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	for i := 0; i < 102; i++ {
+		path := filepath.Join(s.state.Repository, fmt.Sprint(i))
+		call := model.Call{ID: fmt.Sprint(i), Name: "edit_file"}
+		if err := s.StartAt(call, "allowed", path, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Finish(call.ID, "completed", "ok", &model.Edit{Before: call.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Start(model.Call{ID: "failed", Name: "write_file"}, "allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish("failed", "error", "permission denied", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 101; i >= 2; i-- {
+		path, edit, ok := s.PopUndo()
+		if !ok || filepath.Base(path) != fmt.Sprint(i) || edit.Before != fmt.Sprint(i) {
+			t.Fatalf("undo %d: %q %+v %t", i, path, edit, ok)
+		}
+	}
+	if _, _, ok := s.PopUndo(); ok {
+		t.Fatal("more than 100 entries")
+	}
+}

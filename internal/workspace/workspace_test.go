@@ -500,3 +500,52 @@ func TestImageReadAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoMissingPathsAndChangedTargets(t *testing.T) {
+	w := testWorkspace(t)
+	target := filepath.Join(w.Root, "target")
+	restore := model.Edit{Before: "previous"}
+	created := model.Edit{Created: true}
+	ctx := context.Background()
+	if err := w.UndoEdit(ctx, target, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.UndoEdit(ctx, target, restore); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "previous" {
+		t.Fatal(string(data), err)
+	}
+	put(t, w, "target", "later contents")
+	if err := w.UndoEdit(ctx, target, restore); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "previous" {
+		t.Fatal(string(data), err)
+	}
+	if err := w.UndoEdit(ctx, filepath.Join(w.Root, "vanished", "target"), restore); err == nil {
+		t.Fatal("missing parent recreated")
+	}
+	if err := os.Mkdir(filepath.Join(w.Root, "empty-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.UndoEdit(ctx, filepath.Join(w.Root, "empty-dir"), created); err == nil {
+		t.Fatal("removed directory")
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(outside, []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, target); err != nil {
+		t.Skip(err)
+	}
+	if err := w.UndoEdit(ctx, target, restore); err == nil {
+		t.Fatal("restored through changed link")
+	}
+	if data, err := os.ReadFile(outside); err != nil || string(data) != "external" {
+		t.Fatal(string(data), err)
+	}
+}

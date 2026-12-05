@@ -45,6 +45,7 @@ const help = `/help                 Show commands and keys
 /skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
 /diff                 Review this session's edits
+/undo                 Undo the latest tracked file operation
 /fork                 Fork before a prompt and edit it
 /new                  Start a fresh session
 /clear                Clear the screen and start a fresh session
@@ -1643,6 +1644,35 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			selectedSkills := input.selectedSkills()
 			rememberInput(line)
 			fields := strings.Fields(line)
+			if len(fields) > 0 && fields[0] == "/undo" {
+				if len(fields) != 1 {
+					t.print("usage: /undo\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				target, edit, ok := t.Agent.Session.PopUndo()
+				if !ok {
+					t.print("Nothing to undo.\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error) {
+					err := t.Agent.Workspace.UndoEdit(ctx, target, edit)
+					switch {
+					case err != nil:
+						t.print(fmt.Sprintf("Could not undo %s: %v\n", target, err))
+					case edit.Created:
+						t.print("Deleted " + target + " (was newly created)\n")
+					default:
+						t.print("Restored " + target + "\n")
+					}
+					result <- nil
+				}(done)
+				continue
+			}
 			if len(fields) > 0 && fields[0] == "/compact" {
 				if len(fields) != 1 {
 					t.print("usage: /compact\n")

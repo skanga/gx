@@ -74,6 +74,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	undo           []int // Indices of edits completed during this open session.
 	steeringQueued chan struct{}
 	cancelRequest  context.CancelCauseFunc
 	liveLease      *os.File
@@ -858,6 +859,12 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		next.Messages = append(slices.Clip(next.Messages), msg)
 		if err := s.save(next); err != nil {
 			return err
+		}
+		if status == "completed" && edit != nil {
+			if len(s.undo) == 100 {
+				s.undo = slices.Delete(s.undo, 0, 1)
+			}
+			s.undo = append(s.undo, i)
 		}
 		delete(s.pending, id)
 		return nil
