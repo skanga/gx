@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 )
 
@@ -23,15 +22,13 @@ func CurrentTeam() TeamLookup {
 	if err != nil {
 		return TeamLookup{}
 	}
-	oidc := os.Getenv("VERCEL_OIDC_TOKEN")
-	t := TeamLookup{origin: origin, key: oidc}
+	auth, err := resolveCredential(context.Background(), false)
+	if err != nil {
+		return TeamLookup{}
+	}
+	t := TeamLookup{origin: origin, key: auth.Key, loginID: auth.loginID, team: auth.Team}
 	kind, subject := "oidc", ""
-	if oidc == "" {
-		auth, err := resolveCredential(context.Background(), false)
-		if err != nil {
-			return TeamLookup{}
-		}
-		t.key, t.loginID, t.team = auth.Key, auth.loginID, auth.Team
+	if auth.Source != "Vercel OIDC" {
 		kind, subject = "api_key", auth.Key
 		if auth.loginID != "" {
 			kind, subject = "vercel_login", auth.loginID
@@ -40,8 +37,8 @@ func CurrentTeam() TeamLookup {
 			}
 		}
 
-	} else if len(oidc) <= 16<<10 {
-		parts := strings.Split(oidc, ".")
+	} else if len(auth.Key) <= 16<<10 {
+		parts := strings.Split(auth.Key, ".")
 		if len(parts) == 3 {
 			data, err := base64.RawURLEncoding.DecodeString(parts[1])
 			var claims struct {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -24,6 +25,7 @@ type sessionPicker struct {
 	localRows, globalRows []pickerItem
 	allWorkspaces         bool
 	loading               bool
+	login                 bool
 	label                 string
 	items                 []pickerItem
 	all                   []pickerItem // resume candidates, in last-active order
@@ -421,6 +423,21 @@ func (t *Terminal) providerPicker(current string) *sessionPicker {
 	}
 	p.items = p.all
 	t.print("Choose a provider for this conversation.\n")
+	p.showRows(t)
+	return p
+}
+
+func (t *Terminal) teamPicker(teams *gateway.TeamSelection) *sessionPicker {
+	p := &sessionPicker{label: "Team", selected: teams.Current}
+	for _, team := range teams.Teams {
+		label := team.Name + " (" + team.Slug + ")"
+		if team.Limited {
+			label += " · requires team sign-in"
+		}
+		p.all = append(p.all, pickerItem{id: team.ID, text: label, search: strings.ToLower(label + " " + team.ID)})
+	}
+	p.items = p.all
+	t.print("Select a Vercel team for AI Gateway.\n")
 	p.showRows(t)
 	return p
 }

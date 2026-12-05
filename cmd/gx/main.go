@@ -160,6 +160,13 @@ func run() error {
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
 	}
+	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
+		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")
+		return nil
+	}
+	if verb == "teams" && len(command) != 1 {
+		return &usageError{"usage: gx teams"}
+	}
 	if verb == "balance" {
 		verb = "credits"
 	}
@@ -237,7 +244,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex] | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex] | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -370,6 +377,36 @@ func run() error {
 		return client
 	}
 	client := newClient(*protocol)
+	if verb == "teams" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
+		defer stop()
+		teams, err := gateway.LoadTeams(ctx)
+		if err != nil {
+			return err
+		}
+		idx := teams.Current
+		if len(teams.Teams) > 1 {
+			idx, err = pickLoginTeam(ctx, teams.Teams, idx)
+			if err != nil {
+				return err
+			}
+		}
+		target := newClient("gateway")
+		preferred, err := profile.Model(storage, target.ConnectionID())
+		if err != nil {
+			return err
+		}
+		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
+		if err := profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model); err != nil {
+			return err
+		}
+		fmt.Printf("Provider set to gateway. Model: %s.\n", team.Model)
+		return nil
+	}
 	if verb == "doctor" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

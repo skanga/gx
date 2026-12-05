@@ -58,7 +58,7 @@ const help = `/help                 Show commands and keys
 /clear                Clear the screen and start a fresh session
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
-/login                Choose a model provider
+/login [provider]     Choose a provider or switch Vercel teams
 /provider [name]      Choose a model connection (/login also opens the picker)
 /fast [on|off]        Toggle priority service for supported models
 /effort [level]       Choose a reasoning level for the current model
@@ -1098,6 +1098,41 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			result <- err
 		}(done)
 	}
+	var teamChoices *gateway.TeamSelection
+	var teamAction string
+	var chosenTeam gateway.TeamSwitch
+	var teamTarget *provider.Client
+	startTeams := func(teamID string) {
+		ctx, stop := context.WithCancel(turns)
+		cancel = stop
+		done = make(chan error, 1)
+		teamAction = "list"
+		var preferred string
+		if teamID != "" {
+			teamAction = "apply"
+			teamTarget = t.NewProvider("gateway")
+			if client.Protocol == "gateway" {
+				preferred = t.Model
+			}
+			t.print("Checking Gateway access…\n")
+		} else {
+			t.print("Loading Vercel teams…\n")
+		}
+		go func(result chan error) {
+			var err error
+			if teamID == "" {
+				teamChoices, err = gateway.LoadTeams(ctx)
+			} else {
+				if preferred == "" {
+					preferred, err = profile.Model(t.Storage, teamTarget.ConnectionID())
+				}
+				if err == nil {
+					chosenTeam, err = teamChoices.Apply(ctx, teamID, preferred)
+				}
+			}
+			result <- err
+		}(done)
+	}
 	loadCatalog := func(command string) {
 		ctx, stop := context.WithCancel(turns)
 		cancel = stop
@@ -1565,6 +1600,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = savedDraft
 				waiting = nil
 			}
+			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
+				teamAction = ""
+				prefix = "gx> "
+				startSwitch("gateway")
+				continue
+			}
 			message := ""
 			var summaryErr agent.SummaryError
 			switch {
@@ -1598,6 +1639,31 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.print("Error: " + err.Error() + "\n")
 			}
 			prefix = "gx> "
+			if teamAction != "" {
+				action := teamAction
+				teamAction = ""
+				if err == nil {
+					if action == "list" {
+						picker = t.teamPicker(teamChoices)
+						prefix = picker.prefix()
+						t.drawPicker(picker, prefix)
+					} else {
+						t.print(fmt.Sprintf("Selected Vercel team: %s (%s).\n", chosenTeam.Name, chosenTeam.Slug))
+						catalog = nil
+						creditsReply = nil
+						teamTarget.Model = chosenTeam.Model
+						teamTarget.TrackGatewayProfile(t.Storage)
+						if e := t.activateProvider(teamTarget); e != nil {
+							t.print("Error: " + e.Error() + "\n")
+						} else {
+							client = teamTarget
+						}
+						teamTarget = nil
+						t.draw(prefix, &input)
+					}
+					continue
+				}
+			}
 			if catalogCommand != "" {
 				command := catalogCommand
 				if err == nil {
@@ -1891,11 +1957,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+				if picker.label == "Team" {
+					id := picker.items[picker.selected].id
+					picker = nil
+					prefix = "gx> "
+					startTeams(id)
+					continue
+				}
 				if picker.label == "Provider" {
+					login := picker.login
 					target := picker.items[picker.selected].id
 					picker = nil
 					prefix = "gx> "
-					startSwitch(target)
+					if login && target == "gateway" {
+						startTeams("")
+					} else {
+						startSwitch(target)
+					}
 					continue
 				}
 				if picker.label == "Effort" {
@@ -2203,8 +2281,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				switch {
 				case len(fields) == 1:
 					picker = t.providerPicker(client.Protocol)
+					picker.login = fields[0] == "/login"
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
+				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
+					startTeams("")
 				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
 					startSwitch(fields[1])
 				default:

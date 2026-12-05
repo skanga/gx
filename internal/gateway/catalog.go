@@ -58,15 +58,18 @@ func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ct
 func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, false) }
 
 func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
+	auth, err := RequestCredential(ctx)
+	if err != nil {
+		return Catalog{}, err
+	}
+	return catalogFor(ctx, auth, publicFallback)
+}
+func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Catalog, error) {
 	origin, err := Origin()
 	if err != nil {
 		return Catalog{}, err
 	}
-	auth, err := RequestCredential(ctx)
 	key := auth.Key
-	if err != nil {
-		return Catalog{}, err
-	}
 	notice := ""
 	if key == "" {
 		if !publicFallback {

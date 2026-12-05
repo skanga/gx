@@ -18,14 +18,15 @@ import (
 const LoginFile = "vercel-auth.json"
 
 type deviceSession struct {
-	TeamID   string `json:"team_id,omitempty"`
-	TeamSlug string `json:"team_slug,omitempty"`
-	ID       string `json:"login_id"`
-	Issuer   string `json:"issuer"`
-	Client   string `json:"client_id"`
-	Access   string `json:"access_token"`
-	Refresh  string `json:"refresh_token,omitempty"`
-	Expires  int64  `json:"expires_at"`
+	Preferred bool   `json:"prefer_login,omitempty"`
+	TeamID    string `json:"team_id,omitempty"`
+	TeamSlug  string `json:"team_slug,omitempty"`
+	ID        string `json:"login_id"`
+	Issuer    string `json:"issuer"`
+	Client    string `json:"client_id"`
+	Access    string `json:"access_token"`
+	Refresh   string `json:"refresh_token,omitempty"`
+	Expires   int64  `json:"expires_at"`
 }
 
 func (s *deviceSession) apply(g tokenGrant) error {

@@ -83,7 +83,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask login logout mcp mod mods models provider session sessions credits balance doctor status permissions completion config workspace",
+	"":      "help ask login logout mcp mod mods models provider session sessions teams credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"mcp":    "list show approve reject add remove",
@@ -101,7 +101,7 @@ var completionFlags = map[string]string{
 	"mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
 	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
-	"credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
+	"teams": "--help", "credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
 }
 
 var completionValues = map[string]string{

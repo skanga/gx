@@ -138,13 +138,18 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 
 func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }
 
-// PrepareSelection authenticates and resolves a usable model before changing any preferences.
-func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+// TrackGatewayProfile saves Token Pass observations for the active team.
+func (client *Client) TrackGatewayProfile(storage string) {
 	if client.Protocol == "gateway" {
 		client.gatewayMu.Lock()
 		client.gatewayProfile = storage
 		client.gatewayMu.Unlock()
 	}
+}
+
+// PrepareSelection authenticates and resolves a usable model before changing any preferences.
+func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+	client.TrackGatewayProfile(storage)
 	connection := client.ConnectionID()
 	saved, err := profile.Model(storage, connection)
 	if err != nil {

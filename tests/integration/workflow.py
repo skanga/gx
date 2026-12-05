@@ -107,7 +107,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
             if self.headers.get("Authorization") == "Bearer device-native":
-                assert self.path.endswith("?teamId=team_two")
+                assert self.path.partition("?")[2] in ("teamId=team_one", "teamId=team_two")
                 assert self.headers.get("x-vercel-ai-gateway-team") is None
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
                 return
@@ -117,7 +117,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert self.headers.get("Authorization") == "Bearer native-fixture"
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
-        if self.path == "/coding-agent/v1/credits?teamId=team_two":
+        if self.path in ("/coding-agent/v1/credits?teamId=team_two", "/coding-agent/v1/credits?teamId=team_one"):
             assert self.headers["Authorization"] == "Bearer device-native"
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
@@ -3092,10 +3092,27 @@ if sys.platform.startswith("linux"):
     assert (old["team_id"], old["team_slug"]) == ("team_two", "second")
     state.write_text(json.dumps(dict(old, expires_at=1)))
     (state.parent / "api-key").write_text("lower-priority-key")
+    choose = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output=b"Team [2]: second")
+    os.write(choose.fd,b"1")
+    choose.expect(b"Selected Vercel team: first (first).")
+    choose.close(finished=True)
+    assert json.loads(state.read_text())["team_id"] == "team_one"
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
 t.send(b"/provider gateway")
 t.expect(b"Provider: gateway")
 t.expect(b"gx> ")
+if sys.platform.startswith("linux"):
+    t.send(b"/login gateway")
+    t.expect(b"Team [1/2]> ")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"gx> ")
+    assert json.loads(state.read_text())["team_id"] == "team_one"
+    t.send(b"/login gateway")
+    t.expect(b"Team [1/2]> ")
+    t.send(b"second")
+    t.expect(b"Selected Vercel team: second (second).")
+    t.expect(b"Provider: gateway")
+    t.expect(b"gx> ")
 t.send(b"/model")
 t.expect(b"Token Pass")
 t.send(b"")
@@ -3112,7 +3129,7 @@ if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()
 
 saved_team_answers = json.loads((Path(gateway_env["GX_HOME"]) / "token-pass.json").read_text())
-assert list(saved_team_answers["teams"].values()) == ["has_pass"]
+assert set(saved_team_answers["teams"].values()) == {"has_pass"}
 
 startup_env = dict(gateway_env, GX_HOME=str(tmp / "gateway-start-state"), GX_PROVIDER="gateway",
                    GX_MODEL="", AI_GATEWAY_API_KEY="startup-fixture")

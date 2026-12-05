@@ -13,9 +13,10 @@ import (
 )
 
 type LoginTeam struct {
-	ID   string
-	Slug string
-	Name string
+	ID      string
+	Slug    string
+	Name    string
+	Limited bool
 }
 
 var teamIdentifier = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")

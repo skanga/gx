@@ -58,11 +58,16 @@ func LocalCredential() (key, source string, err error) {
 	return auth.Key, auth.Source, err
 }
 func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
-	if key := os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
-		return RequestAuth{Key: key, Source: "Vercel OIDC"}, nil
+	envKey, source := os.Getenv("VERCEL_OIDC_TOKEN"), "Vercel OIDC"
+	if envKey == "" {
+		envKey, source = os.Getenv("AI_GATEWAY_API_KEY"), "API key"
 	}
-	if key := os.Getenv("AI_GATEWAY_API_KEY"); key != "" {
-		return RequestAuth{Key: key, Source: "API key"}, nil
+	if envKey != "" {
+		// An explicit team switch selects the saved login even when an environment key exists.
+		s, ok, _ := savedLoginCredential(ctx, false)
+		if !ok || !s.Preferred {
+			return RequestAuth{Key: envKey, Source: source}, nil
+		}
 	}
 	if s, ok, err := savedLoginCredential(ctx, refresh); err != nil {
 		return RequestAuth{Source: "unavailable"}, err
