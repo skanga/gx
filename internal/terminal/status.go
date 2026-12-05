@@ -133,6 +133,7 @@ func (t *Terminal) drawPanelAt(lines []string, row, column int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.lineOpen {
+		t.display.append("\n", nil)
 		fmt.Fprint(t.Out, "\r\n")
 		t.lineOpen = false
 	}

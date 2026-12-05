@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
@@ -11,12 +10,11 @@ import (
 // Keep each provider delta's rendered bytes together when repainting the composer.
 // The agent retains the source Markdown for storage and future model requests.
 type replyStream struct {
-	generation    uint64
+	first, chunks int
 	terminal      *Terminal
 	renderer      *MarkdownStream
 	output        strings.Builder
-	source, shown strings.Builder
-	prefix        string
+	source        strings.Builder
 }
 
 func (t *Terminal) newReplyStream() *replyStream {
@@ -35,11 +33,11 @@ func (s *replyStream) flush() {
 		t := s.terminal
 		t.mu.Lock()
 		if t.raw {
-			if s.shown.Len() == 0 {
-				s.generation = t.outputGeneration
+			if s.chunks == 0 {
+				s.first = len(t.display.entries)
 			}
-			s.shown.WriteString(s.output.String())
-			t.lastReply = nil
+			t.display.append(s.output.String(), nil)
+			s.chunks++
 		}
 		t.printLocked(s.output.String())
 		t.mu.Unlock()
@@ -60,13 +58,27 @@ func (s *replyStream) finish() {
 	s.flush()
 	t := s.terminal
 	t.mu.Lock()
-	if s.generation == t.outputGeneration && s.shown.Len() > 0 {
-		width, _, _ := term.GetSize(t.fd)
-		t.lastReply = &displayedReply{source: s.source.String(), shown: s.prefix + s.shown.String(), prefix: s.prefix, width: width}
+	if s.chunks > 0 && len(t.display.entries) == s.first+s.chunks {
+		// Interleaved notices stay in their original positions as literal output.
+		var shown strings.Builder
+		for _, e := range t.display.entries[s.first:] {
+			shown.WriteString(e.shown)
+		}
+		source := s.source.String()
+		color, light := s.renderer.color, s.renderer.light
+		clear(t.display.entries[s.first:])
+		t.display.entries = t.display.entries[:s.first]
+		t.display.append(shown.String(), func(width int) string {
+			var out strings.Builder
+			renderer := NewMarkdownStream(&out, color, light, func() int { return width })
+			renderer.Push(source)
+			renderer.Finish()
+			return out.String()
+		})
 	}
 	t.mu.Unlock()
 	s.source.Reset()
-	s.shown.Reset()
+	s.chunks = 0
 }
 
 func (t *Terminal) replayAssistant(text string) {
@@ -76,56 +88,6 @@ func (t *Terminal) replayAssistant(text string) {
 	}
 	t.print("assistant> ")
 	s := t.newReplyStream()
-	s.prefix = "assistant> "
 	s.push(text)
 	s.finish()
-}
-
-// Retain the reply immediately above the composer. Terminal scrollback belongs
-// to the emulator, so redraw only the rows that are still on screen.
-type displayedReply struct {
-	source, shown, prefix string
-	width                 int
-}
-
-func replyRows(body string, width int) []string {
-	lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
-	var rows []string
-	for _, line := range lines {
-		b := blockWriter{width: width}
-		b.writeCells(line)
-		rows = append(rows, strings.Split(b.out.String(), "\n")...)
-	}
-	return rows
-}
-
-func (t *Terminal) resizeReply() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	r := t.lastReply
-	if !t.raw || r == nil || r.source == "" {
-		return
-	}
-	width, height, err := term.GetSize(t.fd)
-	if err != nil || width < 1 || height < 2 || width == r.width {
-		return
-	}
-	s := t.newReplyStream()
-	s.renderer.width = func() int { return width }
-	s.renderer.Push(r.source)
-	s.renderer.Finish()
-	body := r.prefix + s.output.String()
-	r.width = width
-	if body == r.shown {
-		return
-	}
-	oldRows := replyRows(r.shown, width)
-	rows := replyRows(body, width)
-	t.eraseFrame()
-	t.frameAbove = 0
-	t.frame = ""
-	fmt.Fprintf(t.Out, "\x1b[%dA\r\x1b[J", min(len(oldRows), height-1))
-	visible := rows[max(0, len(rows)-(height-1)):]
-	fmt.Fprint(t.Out, strings.Join(visible, "\r\n"), "\r\n")
-	r.shown = strings.Join(visible, "\n") + "\n"
 }

@@ -33,7 +33,8 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 			width = w
 		}
 	}
-	t.printRendered(questionTranscript(batch, width, color))
+	layout := func(w int) string { return questionTranscript(batch, w, color) }
+	t.printWithLayout(layout(width), layout)
 	return true
 }
 

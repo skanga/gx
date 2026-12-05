@@ -2091,6 +2091,23 @@ fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
 t.expect("│ │ lazy\r\n│ │ continuation".encode())
 t.expect(b"gx> ")
 assert all(path.read_bytes() == data for path, data in history_before_resize.items())
+# The first reply and a later tool call share the viewport with an unsent draft.
+requests.clear()
+steps = [("read_file", {"path": "sample.txt"})]
+t.send(b"Read sample.txt.")
+t.expect(b"Tool result body.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+os.write(t.fd, b"draft")
+t.expect(b"gx> draft")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
+t.expect("│ │ lazy continuation".encode())
+t.expect(b"gx> Read sample.txt.")
+t.expect(b"[read_file]")
+t.expect(b"Tool result body.")
+t.expect(b"Session continued.")
+t.expect(b"gx> draft")
+assert len(requests) == 2
 t.close(terminate=True)
 release_markdown.clear()
 
