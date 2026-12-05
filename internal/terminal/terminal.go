@@ -1006,9 +1006,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	var cancel context.CancelFunc
 	statusOffset := -1
+	var helpMenu *commandHelp
 	usage := usagePanel{index: 2}
 	defer usage.close()
 	drawStatus := func(offset int) int {
+		if helpMenu != nil {
+			t.drawHelp(helpMenu)
+			return 0
+		}
 		if usage.open {
 			t.drawUsage(&usage)
 			return 0
@@ -1578,6 +1583,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if s == os.Interrupt {
 				if statusOffset >= 0 {
 					statusOffset = -1
+					helpMenu = nil
 					usage.close()
 					t.hide()
 					t.draw(prefix, &input)
@@ -1602,6 +1608,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.hide()
 			statusOffset = -1
+			helpMenu = nil
 			usage.close()
 			savedDraft = input
 			input = composer{}
@@ -1671,6 +1678,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if usage.open && (teamAction != "" || client.UsageIdentity() != usage.identity) {
 				usage.close()
 				statusOffset = -1
+				helpMenu = nil
 			}
 			if waiting != nil {
 				input = savedDraft
@@ -2012,6 +2020,42 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.drawUsage(&usage)
 				}
 				continue
+			}
+			if helpMenu != nil {
+				switch ev.key {
+				case 3, 27:
+					helpMenu = nil
+					statusOffset = -1
+					t.hide()
+					t.draw(prefix, &input)
+					continue
+				case '\r', '\n':
+					p := helpMenu
+					name, stage := p.selection()
+					if !p.overDraft && name == "" {
+						continue
+					}
+					helpMenu = nil
+					statusOffset = -1
+					t.hide()
+					if p.overDraft {
+						t.print("Help kept your draft. Open help with an empty composer to run a command.\n")
+						t.draw(prefix, &input)
+						continue
+					}
+					if stage {
+						input.set(name + " ")
+						input.slash.update(&input)
+						input.updateWorkspaceActions()
+						t.draw(prefix, &input)
+						continue
+					}
+					ev = inputEvent{line: name, submit: true}
+				default:
+					helpMenu.edit(ev)
+					t.drawHelp(helpMenu)
+					continue
+				}
 			}
 			if statusOffset >= 0 {
 				switch ev.key {
@@ -2409,6 +2453,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			selectedSkills := input.selectedSkills()
 			if !shortcutCommand {
 				rememberInput(line)
+			}
+			if t.raw && line == "/help" {
+				overDraft := len(t.images) > 0 || shortcutCommand && (len(input.text) > 0 || input.draft.visible != "")
+				helpMenu = openCommandHelp(t.ModCommand != nil, overDraft)
+				statusOffset = 0
+				t.drawHelp(helpMenu)
+				continue
 			}
 			fields := strings.Fields(line)
 			if len(fields) > 0 && fields[0] == "/undo" {

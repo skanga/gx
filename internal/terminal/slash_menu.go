@@ -11,8 +11,8 @@ import (
 )
 
 type slashCommand struct {
-	name, description string
-	rank              int
+	name, description, usage string
+	rank                     int
 }
 
 var slashCommands = func() []slashCommand {
@@ -22,7 +22,7 @@ var slashCommands = func() []slashCommand {
 			break
 		}
 		usage, description, _ := strings.Cut(line, "  ")
-		commands = append(commands, slashCommand{name: strings.Fields(usage)[0], description: strings.TrimSpace(description)})
+		commands = append(commands, slashCommand{name: strings.Fields(usage)[0], usage: usage, description: strings.TrimSpace(description)})
 	}
 	return commands
 }()

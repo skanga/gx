@@ -31,6 +31,7 @@ const (
 	pageDown
 	wheelUp
 	wheelDown
+	backTab
 )
 
 type boundSkill struct {

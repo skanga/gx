@@ -298,6 +298,7 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 }
 
 var escapeKeys = map[string]key{
+	"\x1b[Z":      backTab,
 	"\x1b[111;5u": 15, "\x1b[27;5;111~": 15,
 	"\x1b[5~": pageUp, "\x1b[6~": pageDown,
 	"\x1b[122;9u": 31, "\x1b[27;9;122~": 31,

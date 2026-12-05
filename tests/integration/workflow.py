@@ -3049,6 +3049,43 @@ check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
 t.close(terminate=True)
 
+# Help owns its search and category while the underlying draft keeps its cursor.
+assert configure("set", "shortcuts.ctrl+f", "/help")["changed"]
+t = Terminal(model="fixture")
+t.send(b"/help")
+t.expect(b"Commands ")
+t.expect(b"[All]")
+os.write(t.fd, b"\t")
+t.expect(b"[General]")
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"[All]")
+os.write(t.fd, b"clipboard")
+t.expect(b"Commands 1 ")
+t.expect(b"/paste")
+os.write(t.fd, b"\x15no-command-matches")
+t.expect(b"No commands found.")
+os.write(t.fd, b"\x15additional directories\r")
+t.expect(b"gx> /workspace ")
+os.write(t.fd, b"\x15")
+t.send(b"/help")
+t.expect(b"Commands ")
+os.write(t.fd, b"/version\r")
+t.expect(b"gx " + subprocess.check_output([binary, "--version"]).strip())
+t.expect(b"gx> ")
+os.write(t.fd, b"keep draft\x1b[D\x06")
+t.expect(b"Commands ")
+os.write(t.fd, b"mo")
+t.expect(b"> mo")
+os.write(t.fd, b"\x03")
+t.expect(b"gx> keep draft")
+os.write(t.fd, b"X\x06")
+t.expect(b"Commands ")
+os.write(t.fd, b"/quit\r")
+t.expect(b"Help kept your draft.")
+t.expect(b"gx> keep drafXt")
+t.close(terminate=True)
+assert configure("unset", "shortcuts.ctrl+f")["changed"]
+
 # A profile chord opens the picker without consuming the draft. A preset
 # loaded at turn end changes all three model options on the next request.
 assert configure("set", "shortcuts.f8", "/credits")["changed"]

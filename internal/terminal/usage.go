@@ -232,19 +232,23 @@ func (p *usagePanel) lines(width, height int) []string {
 		help = "↑↓ navigate     ctrl+r refresh     esc back"
 	}
 	lines = append(lines[:min(len(lines), max(1, height-3))], help)
+	clipPanelLines(lines, width-1)
+	return lines
+}
+
+func clipPanelLines(lines []string, width int) {
 	for i, line := range lines {
 		g := uniseg.NewGraphemes(line)
 		cells, end := 0, 0
 		for g.Next() {
 			cells += g.Width()
-			if cells > width-1 {
+			if cells > width {
 				break
 			}
 			_, end = g.Positions()
 		}
 		lines[i] = line[:end]
 	}
-	return lines
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
