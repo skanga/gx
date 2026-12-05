@@ -1,4 +1,5 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
+import faulthandler
 import fcntl
 import hashlib
 import http.server
@@ -18,7 +19,11 @@ import termios
 import threading
 import time
 
-root, tmp = map(Path, sys.argv[1:])
+if sys.platform == "darwin":
+    # Preserve the Python stack before the Go test deadline kills the harness.
+    faulthandler.dump_traceback_later(420, exit=True)
+
+root, tmp = (Path(arg).resolve() for arg in sys.argv[1:])
 binary = tmp / "gx"
 steps = [
     ("shell", {"command": "go test ./..."}),
@@ -281,7 +286,17 @@ class Terminal:
             os.kill(self.pid, signal.SIGTERM)
         else:
             self.send(b"/quit")
-        _, status = os.waitpid(self.pid, 0)
+        deadline = time.monotonic() + 15
+        while True:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                break
+            if time.monotonic() >= deadline:
+                os.kill(self.pid, signal.SIGKILL)
+                os.waitpid(self.pid, 0)
+                os.close(self.fd)
+                raise AssertionError(("gx did not exit", self.output[-2000:]))
+            time.sleep(.01)
         if not kill:
             assert termios.tcgetattr(self.fd) == self.original_mode, "terminal modes were not restored"
         os.close(self.fd)
