@@ -17,7 +17,7 @@ type fileQuery struct {
 	prefix, name, parent string
 }
 
-func explicitFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
+func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 	if len(text) == 0 || text[0] == '/' {
 		return fileQuery{}, false
 	}
@@ -69,7 +69,7 @@ func explicitFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 		}
 		split := strings.LastIndexByte(path, '/') + 1
 		if split == 0 {
-			return fileQuery{}, false
+			return fileQuery{start: start, end: end, name: path, parent: root}, true
 		}
 		prefix := path[:split]
 		dir := filepath.FromSlash(prefix)
@@ -93,6 +93,7 @@ type fileMatch struct {
 	score      int
 }
 type filePicker struct {
+	catalog   *fileCatalog
 	query     fileQuery
 	matches   []fileMatch
 	selected  int
@@ -131,7 +132,27 @@ func fileNameScore(name, query string) int {
 	return 0
 }
 
+func safeFileName(name string) bool {
+	return utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) })
+}
+func (r *fileResult) add(m fileMatch) {
+	pos, _ := slices.BinarySearchFunc(r.matches, m, func(a, b fileMatch) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	if pos < 64 {
+		r.matches = slices.Insert(r.matches, pos, m)
+		if len(r.matches) > 64 {
+			r.matches = r.matches[:64]
+		}
+	}
+}
 func listFileMatches(job fileJob) fileResult {
+	if job.picker.catalog != nil {
+		return job.picker.catalog.search(job)
+	}
 	q := job.picker.query
 	result := fileResult{picker: job.picker, status: "no matching files"}
 	info, err := os.Stat(q.parent)
@@ -149,7 +170,7 @@ func listFileMatches(job fileJob) fileResult {
 		entries, err := dir.ReadDir(128)
 		for _, entry := range entries {
 			name := entry.Name()
-			if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) {
+			if !safeFileName(name) {
 				continue
 			}
 			score := fileNameScore(name, q.name)
@@ -173,18 +194,7 @@ func listFileMatches(job fileJob) fileResult {
 				path += "/"
 			}
 			m := fileMatch{path, disk, kind.IsDir(), score}
-			pos, _ := slices.BinarySearchFunc(result.matches, m, func(a, b fileMatch) int {
-				if a.score != b.score {
-					return b.score - a.score
-				}
-				return strings.Compare(a.path, b.path)
-			})
-			if pos < 64 {
-				result.matches = slices.Insert(result.matches, pos, m)
-				if len(result.matches) > 64 {
-					result.matches = result.matches[:64]
-				}
-			}
+			result.add(m)
 		}
 		if err == io.EOF {
 			break
@@ -285,8 +295,13 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 		p.selected = (p.selected + 1) % len(p.matches)
 	case '\t', '\r', '\n':
 		m := p.matches[p.selected]
-		info, err := os.Stat(m.disk)
-		if err != nil || info.IsDir() != m.dir || !info.IsDir() && !info.Mode().IsRegular() {
+		stat := os.Stat
+		if p.catalog != nil {
+			stat = os.Lstat
+		}
+		info, err := stat(m.disk)
+		if err != nil || info.IsDir() != m.dir || !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			c.files = nil
 			return true, true
 		}
 		browse := m.dir && k == '\t'

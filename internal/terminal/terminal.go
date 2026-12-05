@@ -622,8 +622,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var sendFileJob chan fileJob
 	var pendingFile fileJob
+	var cancelCatalog context.CancelFunc
 	var cancelFiles context.CancelFunc
 	defer func() {
+		if cancelCatalog != nil {
+			cancelCatalog()
+		}
 		if cancelFiles != nil {
 			cancelFiles()
 		}
@@ -634,9 +638,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			cancelFiles = nil
 		}
 		sendFileJob = nil
-		q, ok := explicitFileQuery(input.text, input.cursor, t.Agent.Workspace.Root)
+		q, ok := composerFileQuery(input.text, input.cursor, t.Agent.Workspace.Root)
 		if ok && input.files != nil && input.files.dismissed && q.start == input.files.query.start {
 			return
+		}
+		previous := input.files
+		reuseCatalog := ok && q.prefix == "" && previous != nil && previous.query.start == q.start && previous.catalog != nil && previous.catalog.ctx.Err() == nil
+		if !reuseCatalog && cancelCatalog != nil {
+			cancelCatalog()
+			cancelCatalog = nil
 		}
 		input.files = nil
 		if !ok {
@@ -645,6 +655,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancelFiles = cancel
 		input.files = &filePicker{query: q}
+		if q.prefix == "" {
+			if reuseCatalog {
+				input.files.catalog = previous.catalog
+			} else {
+				roots := append([]string{q.parent}, t.Agent.Workspace.AdditionalDirectories...)
+				catalogCtx, stop := context.WithCancel(context.Background())
+				cancelCatalog = stop
+				input.files.catalog = &fileCatalog{ctx: catalogCtx, roots: roots}
+			}
+		}
 		pendingFile = fileJob{ctx, input.files}
 		sendFileJob = fileJobs
 	}
@@ -782,6 +802,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var checkedSession *session.Session
 	for {
+		if cancelCatalog != nil && (input.files == nil || input.files.dismissed) {
+			cancelCatalog()
+			cancelCatalog = nil
+		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
 			if t.Agent.Session.HasPendingTurn() {
@@ -808,6 +832,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		select {
 		case sendFileJob <- pendingFile:
+			pendingFile = fileJob{}
 			sendFileJob = nil
 		case result := <-fileReplies:
 			if input.files == result.picker {

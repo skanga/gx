@@ -647,6 +647,23 @@ t.close()
 request = requests.pop()
 assert request["messages"][-1]["content"] == 'Review @"./notes folder/todo list.txt" please'
 assert "PRIVATE_FIXTURE_CONTENT" not in json.dumps(request)
+# A bare query searches all active roots. A second mention sees new files.
+t = Terminal()
+os.write(t.fd, b"Review @tdlst")
+t.expect("❯ notes folder/todo list.txt".encode())
+os.write(t.fd, b"\r")
+t.expect(b'gx> Review @"notes folder/todo list.txt" ')
+(extra / "new-reference.md").write_text("SECOND_ROOT_MENTION")
+os.write(t.fd, b"and @new-ref")
+t.expect(("❯ " + str(extra / "new-reference.md")).encode())
+os.write(t.fd, b"\r")
+t.send(b"together")
+t.expect(b"Session continued.")
+t.close()
+request = requests.pop()
+assert request["messages"][-1]["content"] == f'Review @"notes folder/todo list.txt" and @"{extra}/new-reference.md" together'
+assert "SECOND_ROOT_MENTION" not in json.dumps(request)
+
 # Launch-only directories work in a terminal and are discarded on resume.
 t = Terminal(flags=("--no-additional-dirs", "--add-dir", "launch-alias"))
 t.send(b"Identify this interactive workspace.")
