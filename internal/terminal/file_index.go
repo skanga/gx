@@ -37,6 +37,9 @@ func (c *fileCatalog) search(job fileJob) fileResult {
 					display := rel
 					if i != 0 {
 						display = filepath.ToSlash(disk)
+						if !safeFileName(display) {
+							return true
+						}
 					}
 					if dir {
 						display += "/"
@@ -54,21 +57,18 @@ func (c *fileCatalog) search(job fileJob) fileResult {
 		}
 		c.entries, c.ready = entries, true
 	}
-	query := job.picker.query.name
+	matcher := newFileMatcher(job.picker.query.name)
 	for _, entry := range c.entries {
 		if job.ctx.Err() != nil {
 			break
 		}
 		name := strings.TrimSuffix(entry.path, "/")
-		score := fileNameScore(name, query)
-		if base := fileNameScore(path.Base(name), query); base > 0 {
-			score = max(score, base+1)
-		}
-		if score > 0 {
+		if score, _, ok := matcher.score(name, false); ok {
 			entry.score = score
 			result.add(entry)
 		}
 	}
+	result.highlight(matcher, 0)
 	return result
 }
 

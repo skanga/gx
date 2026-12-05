@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 )
 
 // Source positions are rune offsets in the editable composer.
@@ -68,6 +70,9 @@ func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 			path += "/"
 		}
 		split := strings.LastIndexByte(path, '/') + 1
+		if !safeFileName(path) {
+			return fileQuery{}, false
+		}
 		if split == 0 {
 			return fileQuery{start: start, end: end, name: path, parent: root}, true
 		}
@@ -90,7 +95,8 @@ func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 type fileMatch struct {
 	path, disk string
 	dir        bool
-	score      int
+	score      fileScore
+	spans      []highlightSpan
 }
 type filePicker struct {
 	catalog   *fileCatalog
@@ -110,37 +116,19 @@ type fileResult struct {
 	status  string
 }
 
-func fileNameScore(name, query string) int {
-	name, query = strings.ToLower(name), strings.ToLower(query)
-	switch {
-	case name == query:
-		return 4
-	case strings.HasPrefix(name, query):
-		return 3
-	case strings.Contains(name, query):
-		return 2
-	}
-	for _, r := range name {
-		next, n := utf8.DecodeRuneInString(query)
-		if next == r {
-			query = query[n:]
-			if query == "" {
-				return 1
-			}
-		}
-	}
-	return 0
-}
-
 func safeFileName(name string) bool {
 	return utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) })
 }
 func (r *fileResult) add(m fileMatch) {
 	pos, _ := slices.BinarySearchFunc(r.matches, m, func(a, b fileMatch) int {
-		if a.score != b.score {
-			return b.score - a.score
+		if order := a.score.compare(b.score); order != 0 {
+			return order
 		}
-		return strings.Compare(a.path, b.path)
+		left, right := strings.TrimSuffix(a.path, "/"), strings.TrimSuffix(b.path, "/")
+		if r.picker.query.name != "" && len(left) != len(right) {
+			return len(left) - len(right)
+		}
+		return strings.Compare(left, right)
 	})
 	if pos < 64 {
 		r.matches = slices.Insert(r.matches, pos, m)
@@ -166,6 +154,7 @@ func listFileMatches(job fileJob) fileResult {
 		return result
 	}
 	defer dir.Close()
+	matcher := newFileMatcher(q.name)
 	for job.ctx.Err() == nil {
 		entries, err := dir.ReadDir(128)
 		for _, entry := range entries {
@@ -173,8 +162,8 @@ func listFileMatches(job fileJob) fileResult {
 			if !safeFileName(name) {
 				continue
 			}
-			score := fileNameScore(name, q.name)
-			if score == 0 {
+			score, _, matched := matcher.score(name, false)
+			if !matched {
 				continue
 			}
 			disk := filepath.Join(q.parent, name)
@@ -193,7 +182,7 @@ func listFileMatches(job fileJob) fileResult {
 			if kind.IsDir() {
 				path += "/"
 			}
-			m := fileMatch{path, disk, kind.IsDir(), score}
+			m := fileMatch{path: path, disk: disk, dir: kind.IsDir(), score: score}
 			result.add(m)
 		}
 		if err == io.EOF {
@@ -209,7 +198,23 @@ func listFileMatches(job fileJob) fileResult {
 		result.matches = append([]fileMatch{{path: q.prefix, disk: q.parent, dir: true}}, result.matches...)
 		result.matches = result.matches[:min(64, len(result.matches))]
 	}
+	result.highlight(matcher, len(q.prefix))
 	return result
+}
+
+func (r *fileResult) highlight(matcher *fileMatcher, prefix int) {
+	if len(matcher.query) == 0 {
+		return
+	}
+	for i := range r.matches {
+		match := &r.matches[i]
+		_, spans, _ := matcher.score(strings.TrimSuffix(match.path[prefix:], "/"), true)
+		for j := range spans {
+			spans[j].start += prefix
+			spans[j].end += prefix
+		}
+		match.spans = spans
+	}
 }
 
 // At most one filesystem scan runs at a time. The input loop can supersede a
@@ -236,13 +241,14 @@ func (p *filePicker) rows(width, height int) []string {
 		return nil
 	}
 	var lines []string
+	var start int
 	if len(p.matches) == 0 {
 		if p.status != "" {
 			lines = append(lines, p.status)
 		}
 	} else {
 		count := min(len(p.matches), height, 8)
-		start := max(0, p.selected-count+1)
+		start = max(0, p.selected-count+1)
 		for i := start; i < start+count; i++ {
 			marker := "  "
 			if i == p.selected {
@@ -252,10 +258,24 @@ func (p *filePicker) rows(width, height int) []string {
 		}
 	}
 	for i, line := range lines {
-		var row composer
-		row.set(line)
-		row.cursor = 0
-		lines[i], _ = row.viewport(width)
+		visible := line
+		graphemes := uniseg.NewGraphemes(line)
+		used := 0
+		for graphemes.Next() {
+			used += graphemes.Width()
+			if used > width {
+				end, _ := graphemes.Positions()
+				visible = line[:end]
+				break
+			}
+		}
+		if len(p.matches) > 0 {
+			markerBytes := len(line) - len(p.matches[start+i].path)
+			if len(visible) > markerBytes {
+				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], p.matches[start+i].spans)
+			}
+		}
+		lines[i] = visible
 	}
 	return lines
 }
