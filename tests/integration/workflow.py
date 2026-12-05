@@ -744,6 +744,20 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
+t = Terminal()
+for accept in (b"\t", b"\x1b[C", b""):
+    os.write(t.fd, b"explain /he")
+    t.expect(b"gx> explain /he\x1b[2mlp\x1b[0m")
+    if accept:
+        os.write(t.fd, accept)
+        t.expect(b"gx> explain /help")
+    os.write(t.fd, b"\r")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests.pop()["messages"][-1]["content"] == ("explain /help" if accept else "explain /he")
+t.close()
+
 # Choosing a required argument command leaves its argument in the composer.
 t = Terminal()
 for query, title in ((b"/ren", b"Menu title"), (b"/rename", b"Full command")):

@@ -157,7 +157,8 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if err != nil || width < 1 {
 		width, height = 80, 24
 	}
-	if prefix == "gx> " && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
+	isDraft := prefix == "gx> "
+	if isDraft && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
 		label := strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
 				return '�'
@@ -185,6 +186,16 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		row.set(fmt.Sprintf("  [%d/%d] %s", c.workspaceAction+1, len(c.workspaceActions), c.workspaceActions[c.workspaceAction]))
 		row.cursor = 0
 		hint, _ = row.viewport(available / 2)
+	}
+	c.slash.suffixVisible = false
+	if isDraft && hint == "" && c.files == nil && c.slash.suffix != "" {
+		visible, _ := c.viewport(available)
+		space := available - uniseg.StringWidth(visible)
+		if space > 0 {
+			// Built-in command names use ASCII, one cell per byte.
+			hint = c.slash.suffix[:min(space, len(c.slash.suffix))]
+			c.slash.suffixVisible = true
+		}
 	}
 	hintWidth := uniseg.StringWidth(hint)
 	draft, back := c.viewport(available - hintWidth)

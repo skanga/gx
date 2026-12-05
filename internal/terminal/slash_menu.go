@@ -33,6 +33,8 @@ type slashMenu struct {
 	dismissed       bool
 	command         string
 	moreArguments   bool
+	suffix          string
+	suffixVisible   bool
 	servers         []mcp.Server
 	loaded          time.Time
 }
@@ -44,7 +46,24 @@ func (m *slashMenu) update(c *composer) {
 	name, arg, hasArg := strings.Cut(query, " ")
 	m.command = ""
 	m.moreArguments = false
-	if !strings.HasPrefix(query, "/") || hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" {
+	m.suffix, m.suffixVisible = "", false
+	if !strings.HasPrefix(query, "/") {
+		prefix := query[strings.LastIndexAny(query, " \t\r\n")+1:]
+		if c.cursor != len(c.text) || len(prefix) < 2 || prefix[0] != '/' {
+			m.dismissed = false
+			return
+		}
+		if !m.dismissed {
+			for _, item := range slashCommands {
+				if suffix, ok := strings.CutPrefix(item.name, prefix); ok && suffix != "" {
+					m.suffix = suffix
+					break
+				}
+			}
+		}
+		return
+	}
+	if hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" {
 		m.dismissed = false
 		return
 	}
@@ -155,6 +174,20 @@ func (m *slashMenu) rows(width, height int) []string {
 
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
+	if m.suffixVisible {
+		switch k {
+		case 27:
+			m.dismissed = true
+			m.suffix, m.suffixVisible = "", false
+			return true
+		case right, '\t':
+			for _, r := range m.suffix {
+				c.edit(key(r))
+			}
+			m.update(c)
+			return true
+		}
+	}
 	if len(m.items) == 0 {
 		return m.dismissed && k == '\t'
 	}

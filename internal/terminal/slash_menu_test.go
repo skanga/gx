@@ -112,3 +112,40 @@ func TestAllowlistTabCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineSlashTrigger(t *testing.T) {
+	for _, draft := range []string{"/he", "  /he", "explain /", "explain/he", "explain /help ", "explain /HE"} {
+		var c composer
+		c.set(draft)
+		c.slash.update(&c)
+		if c.slash.suffix != "" {
+			t.Fatalf("%q suggested %q", draft, c.slash.suffix)
+		}
+	}
+	var c composer
+	c.set("explain /he later")
+	c.cursor = len("explain /he")
+	c.slash.update(&c)
+	if c.slash.suffix != "" {
+		t.Fatal("completion inside a draft")
+	}
+	c.set("explain /he")
+	c.slash.update(&c)
+	if c.slash.suffix != "lp" || c.slashKey(right) {
+		t.Fatal("unrendered suggestion accepted")
+	}
+	c.slash.suffixVisible = true
+	c.slashKey(27)
+	c.edit('l')
+	c.slash.update(&c)
+	if c.slash.suffix != "" {
+		t.Fatal("dismissed suggestion reopened")
+	}
+	for _, r := range " /he" {
+		c.edit(key(r))
+		c.slash.update(&c)
+	}
+	if c.slash.suffix != "lp" {
+		t.Fatal("new token did not suggest help")
+	}
+}
