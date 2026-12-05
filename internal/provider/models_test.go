@@ -91,3 +91,48 @@ func TestCatalogWindowDrivesCompaction(t *testing.T) {
 		}
 	}
 }
+
+func TestRebuiltRequestCapacity(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			calls := 0
+			c := Client{Protocol: protocol, Model: "fixture", BaseURL: "http://fixture", APIKey: "fixture", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if protocol == "chat" {
+					io.WriteString(w, events(chatStop, "[DONE]"))
+				} else {
+					io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[]}}`))
+				}
+			}))}
+			h := []model.Message{{Role: "user", Content: "retain this request", Images: []model.Image{{MediaType: "image/png", Base64: strings.Repeat("A", 4096)}}}}
+			tools := []model.Tool{{Name: "large_schema", Description: strings.Repeat("definition ", 100)}}
+			// The envelope includes tool definitions and image framing. Encoded
+			// pixels use transport bytes and do not enter the text estimate.
+			text := h[0].Clone()
+			text.Images[0].Base64 = ""
+			body, err := json.Marshal(requestBody(protocol == "codex", c.Model, c.endpointHash(), []model.Message{text}, tools))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens := uint32(estimateTokens(body))
+			const reserve = 80
+			for _, tc := range []struct {
+				window uint32
+				send   bool
+			}{
+				{tokens + reserve - 1, false}, {tokens + reserve, true}, {tokens + reserve + 1, true}, {0, true},
+			} {
+				c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), models: map[string]Capabilities{"fixture": {ContextWindow: tc.window, MaxOutputTokens: reserve}}})
+				before := calls
+				_, err := c.TurnAfterCompaction(context.Background(), h, tools, nil)
+				if tc.send {
+					if err != nil || calls != before+1 {
+						t.Fatalf("window %d: calls=%d err=%v", tc.window, calls-before, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "compacted request exceeds") || calls != before {
+					t.Fatalf("window %d: calls=%d err=%v", tc.window, calls-before, err)
+				}
+			}
+		})
+	}
+}

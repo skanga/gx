@@ -15,17 +15,21 @@ import (
 	"gx/internal/model"
 )
 
+func usableInputTokens(caps Capabilities) uint64 {
+	window := uint64(caps.ContextWindow)
+	reserve := uint64(caps.MaxOutputTokens)
+	if reserve >= window {
+		reserve = min(uint64(32768), window/8)
+	}
+	return window - reserve
+}
+
 // CompactionRetention returns zero below the threshold or with an unknown
 // model window. Otherwise it returns the number of recent whole turns to keep.
 func (c *Client) CompactionRetention(ctx context.Context, history []model.Message, tools []model.Tool, percent uint64) (int, error) {
 	caps, err := c.modelCapabilities(ctx, c.Model)
 	if err != nil || caps.ContextWindow == 0 {
 		return 0, err
-	}
-	window := uint64(caps.ContextWindow)
-	reserve := uint64(caps.MaxOutputTokens)
-	if reserve >= window {
-		reserve = min(uint64(32768), window/8)
 	}
 	connection := c.ConnectionID()
 	var baseline model.RequestEstimate
@@ -56,7 +60,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		}
 		return cost.TextTokens, err
 	}
-	usable := window - reserve
+	usable := usableInputTokens(caps)
 	threshold := usable * percent / 100
 	total, err := estimate(history, tools, true)
 	if err != nil || total < threshold {

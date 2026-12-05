@@ -159,14 +159,24 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 }
 
 func (c *Client) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
+	return c.conversationTurn(ctx, history, tools, emit, false)
+}
+
+// TurnAfterCompaction checks the rebuilt envelope against the usable window
+// before submitting it, even when compaction followed a provider refusal.
+func (c *Client) TurnAfterCompaction(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
+	return c.conversationTurn(ctx, history, tools, emit, true)
+}
+
+func (c *Client) conversationTurn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), rebuilt bool) (model.Message, error) {
 	effort := ""
 	if c.ReasoningEffort != nil {
 		effort = c.ReasoningEffort()
 	}
-	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode())
+	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode(), rebuilt)
 }
 
-func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast bool) (model.Message, error) {
+func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool) (model.Message, error) {
 	var zero model.Message
 	codex := c.Protocol == "codex"
 	if !codex && c.Protocol != "" && c.Protocol != "chat" {
@@ -181,10 +191,14 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
-	if hasToolImages(history) {
+	var usable uint64
+	if rebuilt || hasToolImages(history) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
+		}
+		if rebuilt {
+			usable = usableInputTokens(caps)
 		}
 		history = projectToolImages(history, caps.ImageInput)
 	}
@@ -219,6 +233,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	var body []byte
 	var view []model.Message
 	var err error
+	var cost model.RequestEstimate
 	lastRefused := -1
 	for {
 		body, view, err = fitImageRequest(ctx, history, limit, build)
@@ -228,6 +243,15 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		sent := imageCount(view)
 		if lastRefused >= 0 && sent >= lastRefused {
 			return zero, model.ErrContextOverflow
+		}
+		if usable > 0 {
+			cost, err = measureRequest(body, view, build)
+			if err != nil {
+				return zero, err
+			}
+			if cost.TextTokens > usable {
+				return zero, fmt.Errorf("compacted request exceeds the model context window (estimated %d input tokens, %d available)", cost.TextTokens, usable)
+			}
 		}
 		resp, err = c.request(ctx, http.MethodPost, suffix, "text/event-stream", body)
 		if err == nil {
@@ -249,9 +273,11 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		return zero, ctx.Err()
 	}
 	if err == nil && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
-		cost, measureErr := measureRequest(body, view, build)
-		if measureErr != nil {
-			return zero, measureErr
+		if cost.Bytes == 0 {
+			cost, err = measureRequest(body, view, build)
+			if err != nil {
+				return zero, err
+			}
 		}
 		cost.Connection, cost.Model = key.connection, name
 		msg.RequestEstimate = &cost
@@ -373,7 +399,7 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 	if c.Protocol == "codex" {
 		name = codexReviewer
 	}
-	return c.turn(ctx, history, nil, nil, name, "", false)
+	return c.turn(ctx, history, nil, nil, name, "", false, false)
 }
 
 func userContent(m model.Message, codex bool) []object {

@@ -2197,7 +2197,7 @@ assert configure("get", compact_key)["entries"][0]["value"] == 65
 env["GX_AUTO_COMPACT_PERCENT"] = "20"
 assert configure("get", compact_key)["entries"][0]["value"] == 20
 del env["GX_AUTO_COMPACT_PERCENT"]
-chat_catalog.append({"id": "fixture", "context_length": 2000, "max_output_tokens": 300})
+chat_catalog.append({"id": "fixture", "context_length": 5000, "max_output_tokens": 300})
 requests.clear()
 steps = [("read_file", {"path": "large.txt"})]
 t = Terminal()
@@ -2211,6 +2211,35 @@ messages = requests[-1]["messages"]
 assert messages[-1]["content"] == "Continue with earlier work."
 assert not any(m["role"] == "tool" for m in messages)
 assert any("Read the file before automatic compaction." in m["content"] and handle in m["content"] for m in messages)
+t.close(terminate=True)
+
+# Once the system prompt and tools alone exceed the usable window, even a
+# successful checkpoint cannot make the rebuilt request fit.
+chat_catalog[:] = [{"id": "fixture", "context_window": 100, "max_output_tokens": 50}]
+requests.clear()
+summary_requests.clear()
+steps = []
+t = Terminal()
+exchange(t, "Finish the first turn.")
+t.send(b"Continue in this small window.")
+t.expect(b"Conversation compacted.")
+t.expect(b"compacted request exceeds the model context window")
+t.expect(b"gx> ")
+assert len(requests) == 1 and len(summary_requests) == 1
+t.close(terminate=True)
+
+# A provider refusal inside the active turn takes the same capacity check.
+# The completed tool exchange becomes a checkpoint, with no second submission.
+requests.clear()
+summary_requests.clear()
+overflow_at = 2
+steps = [("read_file", {"path": "AGENTS.md"})]
+t = Terminal()
+t.send(b"Inspect the project instructions.")
+t.expect(b"Conversation compacted.")
+t.expect(b"compacted request exceeds the model context window")
+t.expect(b"gx> ")
+assert len(requests) == 2 and len(summary_requests) == 1
 t.close(terminate=True)
 
 # With no advertised context window, a refusal after a tool finishes must
@@ -2238,7 +2267,7 @@ t.close(terminate=True)
 
 # A small known window triggers a checkpoint between complete tool batches,
 # including when there is only one user prompt in the session.
-chat_catalog[:] = [{"id": "fixture", "context_window": 1800}]
+chat_catalog[:] = [{"id": "fixture", "context_window": 5000}]
 requests.clear()
 steps = [("read_file", {"path": "large.txt"}), ("read_file", {"path": "AGENTS.md"})]
 t = Terminal()

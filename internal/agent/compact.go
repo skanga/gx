@@ -11,17 +11,18 @@ import (
 )
 
 func (a *Agent) Compact(ctx context.Context) error {
-	return a.compact(ctx, 4)
+	_, err := a.compact(ctx, 4)
+	return err
 }
 
-func (a *Agent) compact(ctx context.Context, keep int) error {
+func (a *Agent) compact(ctx context.Context, keep int) (bool, error) {
 	start, end, older := a.Session.CompactionWindow(keep)
 	if len(older) == 0 {
 		if keep == 0 {
-			return model.ErrContextOverflow
+			return false, model.ErrContextOverflow
 		}
 		a.Print("Nothing to compact.\n")
-		return nil
+		return false, nil
 	}
 	a.Print("Compacting conversation…\n")
 	projectToolOutput(older, a.Workspace.MaxToolResultBytes)
@@ -34,7 +35,7 @@ func (a *Agent) compact(ctx context.Context, keep int) error {
 		records := summaryRecords(older)
 		for percent, attempt := 75, 0; errors.Is(err, model.ErrContextOverflow) && attempt < 3; attempt++ {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
 			request := []model.Message{history[0], {Role: "user", Content: summaryExcerpt(records, percent) + "\n" + history[len(history)-1].Content}}
 			reply, err = a.Provider.Turn(ctx, request, nil, func(string) {})
@@ -42,14 +43,14 @@ func (a *Agent) compact(ctx context.Context, keep int) error {
 		}
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err = ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	notes := strings.TrimSpace(reply.Content)
 	if notes == "" || len(reply.Calls) > 0 {
-		return errors.New("provider returned no usable compaction summary")
+		return false, errors.New("provider returned no usable compaction summary")
 	}
 	follow := a.Session.CompactionFollowUp(start, end, notes)
 	extra := ""
@@ -61,10 +62,14 @@ func (a *Agent) compact(ctx context.Context, keep int) error {
 		}
 	}
 	if err = a.Session.SaveCheckpoint(start, end, notes, follow, extra); err != nil {
-		return err
+		return false, err
 	}
 	a.Print("Conversation compacted.\n")
-	return nil
+	return true, nil
+}
+
+type rebuiltTurnProvider interface {
+	TurnAfterCompaction(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
 
 type compactionEstimator interface {

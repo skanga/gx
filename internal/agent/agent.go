@@ -278,7 +278,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return history
 	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
-	request := func(checkBudget bool) (answer model.Message, requestErr error) {
+	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
 			return model.Message{}, err
@@ -291,13 +291,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}()
 		partial.Reset()
 		history := requestHistory()
-		if estimator, ok := a.Provider.(compactionEstimator); checkBudget && ok && hasCompactableHistory(history) {
+		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, tools, a.Workspace.AutoCompactPercent)
 			if err != nil {
 				return model.Message{}, err
 			}
 			if keep > 0 {
-				if err := a.compact(requestCtx, keep); err != nil {
+				rebuilt, err = a.compact(requestCtx, keep)
+				if err != nil {
 					return model.Message{}, err
 				}
 				history = requestHistory()
@@ -307,21 +308,24 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
 			return model.Message{}, err
 		}
+		if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
+			return p.TurnAfterCompaction(requestCtx, history, tools, stream)
+		}
 		return a.Provider.Turn(requestCtx, history, tools, stream)
 	}
 	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		reply, err := request(true)
+		reply, err := request(false)
 		if errors.Is(err, model.ErrContextOverflow) {
-			if err := a.compact(ctx, 0); err != nil {
+			if _, err := a.compact(ctx, 0); err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			reply, err = request(false)
+			reply, err = request(true)
 		}
 		a.Print("\n")
 		if ctx.Err() != nil {
