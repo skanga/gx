@@ -780,6 +780,26 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "fresh prompt"
 t.close()
 
+# Undo and redo operate on the draft, including a cut in the middle.
+t = Terminal()
+os.write(t.fd, b"keep wrong tail\x1bb\x17")
+t.expect(b"gx> keep tail")
+os.write(t.fd, b"\x1f")
+t.expect(b"gx> keep wrong tail")
+os.write(t.fd, b"\x1b[122;10uright \r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "keep right tail"
+os.write(t.fd, b"draftX\x1b[27;9;122~Y\x1b[27;10;122~\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "draftY"
+os.write(t.fd, b"keep\x1b[200~ pasted\ntext\x1b[201~\x1f\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "keep"
+t.close()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal()
 for accept in (b"\t", b"\x1b[C", b""):

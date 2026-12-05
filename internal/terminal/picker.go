@@ -111,6 +111,12 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	t.draw(prefix, &selected)
 }
 func (p *sessionPicker) input(ev inputEvent) (bool, error) {
+	if ev.pasted {
+		if p.all != nil {
+			p.filter(p.query + ev.line)
+		}
+		return false, nil
+	}
 	if ev.submit {
 		if s := strings.TrimSpace(ev.line); s != "" {
 			n, err := strconv.Atoi(s)

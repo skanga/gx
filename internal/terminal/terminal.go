@@ -1105,7 +1105,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					line = string(input.text)
 				}
 				if !ev.submit {
-					input.edit(ev.key)
+					if ev.pasted {
+						input.autoSpaceCursor = 0
+						chars := []rune(ev.line)
+						input.replaceText(input.cursor, input.cursor, chars, input.cursor+len(chars))
+					} else {
+						input.edit(ev.key)
+					}
 					if t.raw && waiting == nil {
 						refreshFiles()
 						input.slash.update(&input)

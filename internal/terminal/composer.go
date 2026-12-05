@@ -26,6 +26,7 @@ const (
 	wordRight
 	deleteWordLeft
 	deleteWordRight
+	redoEdit
 )
 
 type boundSkill struct {
@@ -42,6 +43,7 @@ type killedText struct {
 }
 
 type composer struct {
+	edits            editHistory
 	killed           killedText
 	slash            slashMenu
 	loadServers      func() []mcp.Server
@@ -59,6 +61,7 @@ type composer struct {
 }
 
 func (c *composer) set(text string) {
+	c.edits = editHistory{}
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
 	c.bound = nil
@@ -104,14 +107,15 @@ func (c *composer) edit(k key) {
 			return
 		}
 	}
-	oldLen, oldCursor := len(c.text), c.cursor
+	oldCursor := c.cursor
 	switch k {
+	case 31, redoEdit:
+		c.replayEdit(k == redoEdit)
 	case wordLeft, wordRight:
 		c.cursor = c.wordBoundary(k)
 	case deleteWordLeft, deleteWordRight, 8, 127, del, 4:
 		start, end := c.editRange(k)
-		c.text = append(c.text[:start], c.text[end:]...)
-		c.cursor = start
+		c.replaceText(start, end, nil, start)
 	case left, 2:
 		c.cursor, _ = c.editRange(left)
 	case right, 6:
@@ -132,12 +136,10 @@ func (c *composer) edit(k key) {
 		}
 		if start < end {
 			c.captureKill(start, end)
-			c.text = slices.Delete(c.text, start, end)
-			c.cursor = start
+			c.replaceText(start, end, nil, start)
 		}
 	case 25:
-		c.text = slices.Insert(c.text, c.cursor, c.killed.text...)
-		c.cursor += len(c.killed.text)
+		c.replaceText(c.cursor, c.cursor, c.killed.text, c.cursor+len(c.killed.text))
 	case up, 16:
 		if c.index > 0 {
 			if c.index == len(c.history) {
@@ -161,35 +163,11 @@ func (c *composer) edit(k key) {
 			r = ' '
 		}
 		if k >= 0 && k <= unicode.MaxRune && !unicode.IsControl(r) {
-			c.text = append(c.text, 0)
-			copy(c.text[c.cursor+1:], c.text[c.cursor:])
-			c.text[c.cursor] = r
-			c.cursor++
+			c.replaceText(c.cursor, c.cursor, []rune{r}, c.cursor+1)
 		}
-	}
-	delta := len(c.text) - oldLen
-	if delta != 0 && len(c.bound) > 0 {
-		pos := min(oldCursor, c.cursor)
-		if delta > 0 {
-			pos = oldCursor
-		}
-		end := pos - min(delta, 0)
-		kept := c.bound[:0]
-		for _, binding := range c.bound {
-			tokenEnd := binding.end()
-			if (delta > 0 && pos == tokenEnd) || (delta < 0 && pos <= tokenEnd && tokenEnd < end) {
-				binding.ownsSpace = false
-			}
-			if end <= binding.start {
-				binding.start += delta
-			} else if pos < tokenEnd {
-				continue
-			}
-			kept = append(kept, binding)
-		}
-		c.bound = kept
 	}
 	if k == 25 && len(c.killed.bound) != 0 {
+		c.edits = editHistory{}
 		at := len(c.bound)
 		for i, b := range c.bound {
 			if b.start >= oldCursor {

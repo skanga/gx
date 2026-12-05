@@ -364,20 +364,14 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 			replacement += " "
 		}
 		chars := []rune(replacement)
-		c.text = slices.Replace(c.text, q.start, q.end, chars...)
-		delta := len(chars) - (q.end - q.start)
-		c.bound = slices.DeleteFunc(c.bound, func(b boundSkill) bool { return b.start >= q.start && b.start < q.end })
-		for i := range c.bound {
-			if c.bound[i].start >= q.end {
-				c.bound[i].start += delta
-			}
-		}
-		c.cursor = q.start + len(chars)
-		c.autoSpaceCursor = 0
+		cursor := q.start + len(chars)
 		if reuseSpace {
-			c.cursor++
-		} else if !browse {
-			c.autoSpaceCursor = c.cursor
+			cursor++
+		}
+		c.replaceText(q.start, q.end, chars, cursor)
+		c.autoSpaceCursor = 0
+		if !reuseSpace && !browse {
+			c.autoSpaceCursor = cursor
 		}
 		c.files = nil
 		return true, browse

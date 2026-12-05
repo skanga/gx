@@ -72,7 +72,15 @@ func TestBracketedPasteNeverSubmitsEmbeddedNewlines(t *testing.T) {
 		if ev.key == '\n' || ev.key == 3 {
 			t.Fatal("unescaped paste control")
 		}
-		c.edit(ev.key)
+		if ev.pasted {
+			if ev.line != "one two" {
+				t.Fatalf("paste %q", ev.line)
+			}
+			chars := []rune(ev.line)
+			c.replaceText(c.cursor, c.cursor, chars, c.cursor+len(chars))
+		} else {
+			c.edit(ev.key)
+		}
 	}
 	if string(c.text) != "one two" || c.cursor != 6 {
 		t.Fatal(c)
@@ -296,5 +304,64 @@ func TestKillYankSkillLocations(t *testing.T) {
 	}
 	if len(c.bound) != 3 || c.bound[0].start != 0 || c.bound[1].start != 11 || c.bound[2].start != 25 || c.bound[2].skill.Path != "second" || !c.bound[1].ownsSpace {
 		t.Fatal(c.bound)
+	}
+}
+
+func TestDraftEditReplay(t *testing.T) {
+	var c composer
+	c.set("one 二 three")
+	c.cursor = 5
+	c.edit(23)
+	c.edit(home)
+	c.edit(31)
+	if got := string(c.text); got != "one 二 three" || c.cursor != 5 {
+		t.Fatal(got, c.cursor)
+	}
+	c.edit(redoEdit)
+	if got := string(c.text); got != "one  three" || c.cursor != 4 {
+		t.Fatal(got, c.cursor)
+	}
+	c.edit(31)
+	c.edit('!')
+	c.edit(redoEdit)
+	if string(c.text) != "one 二! three" {
+		t.Fatal(string(c.text))
+	}
+	c.clear()
+	c.edit(31)
+	if len(c.text) != 0 {
+		t.Fatal("undo crossed drafts")
+	}
+}
+
+func TestDraftEditLimitsAndSkillBoundary(t *testing.T) {
+	var c composer
+	for i := 0; i < 101; i++ {
+		c.edit('a')
+	}
+	for i := 0; i < 101; i++ {
+		c.edit(31)
+	}
+	if string(c.text) != "a" {
+		t.Fatal(len(c.text))
+	}
+	c.replaceText(0, 1, []rune(strings.Repeat("界", 350000)), 350000)
+	c.edit(31)
+	if len(c.text) != 350000 || len(c.edits.entries) != 0 {
+		t.Fatal("oversized edit retained")
+	}
+	c.set("$rev")
+	c.inline = &inlineSkills{matches: []workspace.Skill{{Name: "review", Path: "specific"}}}
+	c.inlineKey('\r')
+	c.edit('!')
+	c.edit(31)
+	if len(c.selectedSkills()) != 1 {
+		t.Fatal(c.bound)
+	}
+	c.edit(home)
+	c.edit(del)
+	c.edit(31)
+	if len(c.text) != 0 || len(c.bound) != 0 {
+		t.Fatal("undo crossed a structured edit")
 	}
 }

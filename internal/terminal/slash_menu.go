@@ -181,9 +181,8 @@ func (c *composer) slashKey(k key) bool {
 			m.suffix, m.suffixVisible = "", false
 			return true
 		case right, '\t':
-			for _, r := range m.suffix {
-				c.edit(key(r))
-			}
+			suffix := []rune(m.suffix)
+			c.replaceText(c.cursor, c.cursor, suffix, c.cursor+len(suffix))
 			m.update(c)
 			return true
 		}

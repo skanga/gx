@@ -3,7 +3,9 @@ package terminal
 import (
 	"bufio"
 	"io"
+	"strings"
 	"time"
+	"unicode"
 )
 
 type inputEvent struct {
@@ -39,6 +41,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	reader := bufio.NewReader(in)
 	esc := ""
 	paste := false
+	var pasted strings.Builder
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
 	// A lone Escape cancels a picker. An escape sequence from an arrow
@@ -89,6 +92,10 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			case "\x1b[200~":
 				paste = true
 			case "\x1b[201~":
+				if paste && pasted.Len() > 0 && !send(inputEvent{pasted: true, line: pasted.String()}) {
+					return
+				}
+				pasted.Reset()
 				paste = false
 			default:
 				if k, ok := escapeKeys[esc]; ok && !paste && !send(inputEvent{key: k}) {
@@ -99,20 +106,26 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			continue
 		}
 		if paste {
-			if r == '\r' || r == '\n' {
-				r = ' '
+			switch r {
+			case '\r', '\n', '\t':
+				pasted.WriteByte(' ')
+			default:
+				if !unicode.IsControl(r) {
+					pasted.WriteRune(r)
+				}
 			}
-			if r < 32 && r != '\t' {
-				continue
-			}
+			continue
 		}
-		if !send(inputEvent{key: key(r), pasted: paste}) {
+		if !send(inputEvent{key: key(r)}) {
 			return
 		}
 	}
 }
 
 var escapeKeys = map[string]key{
+	"\x1b[122;9u": 31, "\x1b[27;9;122~": 31,
+	"\x1b[122;10u": redoEdit, "\x1b[27;10;122~": redoEdit,
+	"\x1b[95;5u": 31, "\x1b[27;5;95~": 31,
 	"\x1bd": deleteWordRight, "\x1b\x1bd": deleteWordRight,
 	"\x1b\x7f": deleteWordLeft, "\x1b\b": deleteWordLeft,
 	"\x1b[3;3~": deleteWordRight, "\x1b[3;5~": deleteWordRight,

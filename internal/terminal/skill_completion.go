@@ -171,6 +171,7 @@ func (c *composer) inlineKey(k key) bool {
 		if (k == right || k == '\t') && p.suffixVisible {
 			s = *p.completion
 		}
+		c.edits = editHistory{}
 		c.bound = slices.DeleteFunc(c.bound, func(b boundSkill) bool { return b.start >= p.start })
 		c.text = append(c.text[:p.start], []rune("$"+s.Name+" ")...)
 		c.cursor = len(c.text)
