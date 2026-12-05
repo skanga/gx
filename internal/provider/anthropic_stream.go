@@ -185,7 +185,7 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 			if v.Name != s.format.Name || s.calls != 0 {
 				return errInvalid
 			}
-		} else if !s.allowTools || s.calls == 128 || !anthropicToolName.MatchString(v.Name) {
+		} else if !s.allowTools || s.calls == 128 || !functionToolName.MatchString(v.Name) {
 			return errInvalid
 		}
 		s.calls++

@@ -16,7 +16,7 @@ type ResponseFormat struct {
 // StructuredTurn requests one document. It leaves validation of the document's
 // fields to the caller, which knows the expected records and their order.
 func (c *Client) StructuredTurn(ctx context.Context, name string, history []model.Message, format ResponseFormat) (model.Message, error) {
-	if !anthropicToolName.MatchString(format.Name) || format.Schema == nil {
+	if !functionToolName.MatchString(format.Name) || format.Schema == nil {
 		return model.Message{}, errors.New("invalid structured response format")
 	}
 	msg, err := c.turn(ctx, history, nil, nil, name, "", false, false, &format)

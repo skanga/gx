@@ -197,6 +197,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 body = stream("codex", len(steps), "Recovered Codex answer.")
             self.mcp_reply(200, body, "text/event-stream")
             return
+        if prompt == "Check the malformed tool batch.":
+            requests.append(request)
+            calls = [{"index": 0, "id": "first", "type": "function", "function": {
+                "name": "write_file", "arguments": json.dumps({"path": "invalid-batch.txt", "content": "wrong"})}},
+                {"index": 1, "id": "second", "type": "function", "function": {"name": "bad name", "arguments": "{}"}}]
+            choice = {"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
+            self.mcp_reply(200, ("data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n").encode(), "text/event-stream")
+            return
         if prompt == "Read the call ID fixtures.":
             requests.append(request)
             calls = []
@@ -2959,6 +2967,15 @@ t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"],
              first_output=b'"final_output":"Session continued."')
 t.close(finished=True)
 assert len(requests) == 3 and requests[-1]["messages"][:-2] == history
+
+requests.clear()
+t = Terminal(flags=("--yolo",))
+t.send(b"Check the malformed tool batch.")
+t.expect(b"invalid provider stream")
+t.expect(b"gx> ")
+assert len(requests) == 1 and not (repo / "invalid-batch.txt").exists()
+assert b"[write_file]" not in t.output
+t.close()
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

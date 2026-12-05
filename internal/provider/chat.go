@@ -4,9 +4,50 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
 
 	"gx/internal/model"
 )
+
+var functionToolName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,128}$")
+
+const maxChatToolCalls = 128
+const maxChatArguments = 1 << 20
+
+// Tool argument fragments can end in the middle of JSON. Count nesting on
+// the assembled text, including for a length-limited reply.
+func exceedsJSONDepth(raw string) bool {
+	depth := 0
+	var quoted, escaped bool
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if quoted {
+			switch {
+			case escaped:
+				escaped = false
+			case b == '\\':
+				escaped = true
+			case b == '"':
+				quoted = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			quoted = true
+		case '{', '[':
+			depth++
+			if depth > 64 {
+				return true
+			}
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false
+}
 
 type chatUsage struct {
 	Details json.RawMessage `json:"prompt_tokens_details"`
@@ -97,10 +138,14 @@ func (s *stream) chatFinish() error {
 	if s.finish == "" {
 		return incompleteStream()
 	}
-	if s.finish == "length" {
-		return nil
+	// A skipped index denotes a call with no name. Wait for the finish
+	// because later deltas can fill gaps or complete a fragmented name.
+	for i, c := range s.calls {
+		if i >= len(s.calls) || !functionToolName.MatchString(c.name) || exceedsJSONDepth(c.arguments.String()) {
+			return errInvalid
+		}
 	}
-	if (s.finish == "tool_calls") != (len(s.calls) > 0) {
+	if s.finish != "length" && (s.finish == "tool_calls") != (len(s.calls) > 0) {
 		return errInvalid
 	}
 	return nil
@@ -119,7 +164,7 @@ func (s *stream) chatEvent(data string) (bool, error) {
 			Delta  json.RawMessage
 		}
 	}
-	if json.Unmarshal([]byte(data), &e) != nil {
+	if exceedsJSONDepth(data) || json.Unmarshal([]byte(data), &e) != nil {
 		return false, errInvalid
 	}
 	if len(e.Error) > 0 && string(e.Error) != "null" && isContextOverflow(string(e.Error)) {
@@ -188,10 +233,16 @@ func (s *stream) chatEvent(data string) (bool, error) {
 	if delta.Refusal != "" {
 		return false, errInvalid
 	}
+	if s.text.Len()+len(delta.Content) > 8<<20 {
+		return false, errInvalid
+	}
 	s.appendText(delta.Content)
+	if len(delta.Calls) > maxChatToolCalls {
+		return false, errInvalid
+	}
 	indexes := make(map[int]bool, len(delta.Calls))
 	for _, part := range delta.Calls {
-		if indexes[part.Index] || part.Index < 0 || part.Type != "" && part.Type != "function" {
+		if indexes[part.Index] || part.Index < 0 || part.Index >= maxChatToolCalls || part.Type != "" && part.Type != "function" {
 			return false, errInvalid
 		}
 		indexes[part.Index] = true
@@ -201,6 +252,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 				return false, errInvalid
 			}
 			c.id = part.ID
+		}
+		if len(c.name)+len(part.Function.Name) > 128 || c.arguments.Len()+len(part.Function.Arguments) > maxChatArguments {
+			return false, errInvalid
 		}
 		c.name += part.Function.Name
 		c.arguments.WriteString(part.Function.Arguments)

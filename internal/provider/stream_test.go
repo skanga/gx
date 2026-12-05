@@ -344,3 +344,46 @@ func TestChatFragmentedCallIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestChatToolBatchAdmission(t *testing.T) {
+	call := func(i int, name, args string) string {
+		return fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":%d,"function":{"name":%q,"arguments":%q}}]}}]}`, i, name, args)
+	}
+	fullName := strings.Repeat("x", 127) + "."
+	fullArgs := `{"x":"` + strings.Repeat("a", (1<<20)-8) + `"}`
+	valid := call(0, "MCP.tool-1_x", "{}")
+	for _, tc := range []struct {
+		name   string
+		frames []string
+		want   int
+	}{
+		{"dotted", []string{valid}, 1},
+		{"split past gap", []string{call(1, "t", "{}"), valid}, 2},
+		{"empty", []string{valid, call(1, "", "{}")}, 0},
+		{"invalid sibling", []string{valid, call(1, "bad/name", "{}")}, 0},
+		{"non ascii", []string{call(0, "café", "{}")}, 0},
+		{"sparse", []string{valid, call(2, "valid", "{}")}, 0},
+		{"large index", []string{call(128, "read", "{}")}, 0},
+		{"exact limits", []string{call(0, fullName[:127], fullArgs[:500]), call(0, ".", fullArgs[500:])}, 1},
+		{"name too long", []string{call(0, fullName, "{"), call(0, "x", "}")}, 0},
+		{"arguments too long", []string{call(0, "read", fullArgs[:500]), call(0, "", fullArgs[500:]+" ")}, 0},
+		{"max depth", []string{call(0, "read", `{"x":`+strings.Repeat("[", 63)+"0"+strings.Repeat("]", 63)+"}")}, 1},
+		{"excess depth", []string{call(0, "read", `{"x":`+strings.Repeat("[", 64)+"0"+strings.Repeat("]", 64)+"}")}, 0},
+		{"quoted brackets", []string{call(0, "read", `{"x":"\"`+strings.Repeat("[", 100)+`"}`)}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply, err := readStream(strings.NewReader(events(append(tc.frames, chatTools)...)), false, nil)
+			if (err == nil) != (tc.want != 0) || len(reply.Calls) != tc.want {
+				t.Fatal(len(reply.Calls), err)
+			}
+		})
+	}
+	batch := make([]string, 128)
+	for i := range batch {
+		batch[i] = call(i, "read_file", "{}")
+	}
+	reply, err := readStream(strings.NewReader(events(append(batch, chatTools)...)), false, nil)
+	if err != nil || len(reply.Calls) != 128 {
+		t.Fatal(len(reply.Calls), err)
+	}
+}

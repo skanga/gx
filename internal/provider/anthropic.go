@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
 	"gx/internal/model"
@@ -15,8 +14,6 @@ import (
 func (c *Client) anthropic() bool {
 	return c.Connection != nil && c.Connection.Protocol == "anthropic-messages"
 }
-
-var anthropicToolName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,128}$")
 
 // Bind signed thinking to the configured route and credential slots without storing secrets.
 func (c *Client) anthropicBinding() string {
@@ -118,7 +115,7 @@ func (c *Client) anthropicBody(name string, history []model.Message, tools []mod
 			}
 			for _, call := range m.Calls {
 				args := strings.TrimSpace(call.Arguments)
-				if !anthropicToolName.MatchString(call.Name) || len(args) > 1<<20 || call.ID == "" || pending[call.ID] || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args) {
+				if !functionToolName.MatchString(call.Name) || len(args) > 1<<20 || call.ID == "" || pending[call.ID] || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args) {
 					return nil, errors.New("invalid Anthropic tool history")
 				}
 				pending[call.ID] = true

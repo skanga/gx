@@ -95,7 +95,10 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
 	s := stream{reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
-	for {
+	if !codex {
+		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
+	}
+	for count := 0; ; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
 			if codex {
@@ -113,6 +116,9 @@ func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, e
 		if codex {
 			done, err = s.responsesEvent(data)
 		} else {
+			if count >= 100000 {
+				return model.Message{}, errors.New("too many Chat Completions stream events")
+			}
 			done, err = s.chatEvent(data)
 		}
 		if err != nil {
