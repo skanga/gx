@@ -197,6 +197,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 body = stream("codex", len(steps), "Recovered Codex answer.")
             self.mcp_reply(200, body, "text/event-stream")
             return
+        if prompt == "Read the reasoning fixture.":
+            requests.append(request)
+            call = {"index": 0, "type": "function", "id": "functions/read:0", "function": {
+                "name": "read_file", "arguments": '{"path":"id-fixture-0.txt"}'}}
+            frames = [{"reasoning": "inspect ", "reasoning_content": None, "reasoning_details": [
+                {"signature": "opaque-signature", "extra": {"large": 18446744073709551616}}]},
+                {"reasoning": "fixture", "reasoning_details": [{"data": "opaque-second"}], "tool_calls": [call]}]
+            data = [json.dumps({"choices": [{"delta": delta, "finish_reason": "tool_calls" if i else None}]})
+                    for i, delta in enumerate(frames)]
+            self.mcp_reply(200, "".join("data: " + x + "\n\n" for x in data + ["[DONE]"]).encode(), "text/event-stream")
+            return
         if prompt == "Check the mixed argument batch.":
             requests.append(request)
             inputs = [("list_files", '{"never-log-argument":'), ("read_file", '{"path":"id-fixture-0.txt"}'),
@@ -3005,6 +3016,26 @@ assert outputs[1] == "result-0"
 assert "JSON object" in json.loads(outputs[2])["error"]["message"]
 assert json.loads(outputs[3])["error"]["details"]["failure"] == "rejected_value"
 t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the mixed batch."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert len(requests) == 3 and requests[-1]["messages"][:-2] == history
+
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--auto", "Read the reasoning fixture."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert result["tool_calls"] == [{"name": "read_file", "status": "success"}]
+assert b"opaque-signature" not in t.output
+history = requests[1]["messages"]
+assistant, tool = history[-2:]
+assert assistant["reasoning"] == "inspect fixture" and assistant["reasoning_content"] is None
+assert assistant["reasoning_details"] == [{"signature": "opaque-signature", "extra": {"large": 18446744073709551616}},
+                                         {"data": "opaque-second"}]
+assert "_tool_call_ids" not in assistant and assistant["content"] is None
+assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"] == "functions/read:0"
+assert tool["content"] == "result-0"
+t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the reasoning fixture."),
              first_output=b'"final_output":"Session continued."')
 t.close(finished=True)
 assert len(requests) == 3 and requests[-1]["messages"][:-2] == history

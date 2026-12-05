@@ -150,7 +150,10 @@ func TestRequestErrorProtectsCredentials(t *testing.T) {
 
 func TestCodexRequestIncludesDeveloperInstructions(t *testing.T) {
 	history := []model.Message{{Role: "system", Content: "first"}, {Role: "system", Content: "second"}, {Role: "user", Content: "prompt"}, {Role: "assistant", Content: "answer"}}
-	got := requestBody(true, "fixture", "http://server", history, nil)
+	got, err := requestBody(true, "fixture", "http://server", history, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	parts := got["input"].([]object)
 	want := []object{
 		{"role": "developer", "content": []object{{"type": "input_text", "text": "first\n\nsecond"}}},
@@ -247,7 +250,11 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 	im := model.Image{MediaType: "image/png", Base64: "cG5n", Width: 3420, Height: 2224}
 	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
 	h := []model.Message{{Role: "assistant", Calls: calls}, {Role: "tool", ToolCallID: "one", Content: "one", Images: []model.Image{im}}, {Role: "tool", ToolCallID: "two", Content: "two", Images: []model.Image{im}}}
-	messages := requestBody(false, "m", "", h, nil)["messages"].([]object)
+	body, err := requestBody(false, "m", "", h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := body["messages"].([]object)
 	if len(messages) != 4 || messages[1]["role"] != "tool" || messages[2]["role"] != "tool" || messages[3]["role"] != "user" || len(messages[3]["content"].([]object)) != 3 {
 		t.Fatal(messages)
 	}

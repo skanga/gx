@@ -84,7 +84,7 @@ func appendContext(history, messages []model.Message) []model.Message {
 	left := 0
 	for _, m := range messages {
 		if m.Role == model.SummaryRequestRole {
-			if m.Codex != nil || m.Anthropic != nil {
+			if m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
 				replay := m.Clone()
 				replay.Role, replay.InterruptedReply = "assistant", ""
 				history = append(history, replay)
@@ -261,6 +261,9 @@ func boundReplay(m model.Message) bool {
 }
 
 func boundReplayCheckpoint(m model.Message) (int, bool) {
+	if r := m.Chat; r != nil {
+		return r.Checkpoints, model.BindsReasoning(r.Model)
+	}
 	if r := m.Anthropic; r != nil && len(r.Blocks) > 0 {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}

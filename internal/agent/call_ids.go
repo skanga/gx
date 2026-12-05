@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -41,7 +40,7 @@ func projectCallIDs(reply model.Message, history []model.Message) (model.Message
 		}
 		batch[call.ID] = true
 	}
-	reply.Calls = slices.Clone(reply.Calls)
+	reply = reply.Clone()
 	next := 1
 	for i, call := range reply.Calls {
 		if !used[call.ID] && portableCallID(call.ID) {
@@ -52,6 +51,9 @@ func projectCallIDs(reply model.Message, history []model.Message) (model.Message
 			next++
 			if !used[candidate] && !batch[candidate] {
 				reply.Calls[i].ID = candidate
+				if reply.Chat != nil && len(reply.Chat.CallIDs) == len(reply.Calls) && reply.Chat.CallIDs[i] == call.ID {
+					reply.Chat.CallIDs[i] = candidate
+				}
 				break
 			}
 		}

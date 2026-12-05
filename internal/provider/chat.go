@@ -184,6 +184,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 	}
 	choice := e.Choices[0]
 	var delta struct {
+		Reasoning              json.RawMessage
+		ReasoningContent       json.RawMessage `json:"reasoning_content"`
+		ReasoningDetails       json.RawMessage `json:"reasoning_details"`
 		Role, Content, Refusal string
 		Legacy                 map[string]*string `json:"function_call"`
 		Audio                  json.RawMessage
@@ -229,6 +232,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 			}
 		}
 		return false, nil
+	}
+	if err := s.chatReasoning.accept([3]json.RawMessage{delta.Reasoning, delta.ReasoningContent, delta.ReasoningDetails}); err != nil {
+		return false, err
 	}
 	if delta.Refusal != "" {
 		return false, errInvalid

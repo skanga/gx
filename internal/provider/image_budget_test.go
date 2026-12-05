@@ -92,7 +92,11 @@ func TestImageBudgetMeasuresSerializedEnvelope(t *testing.T) {
 	data := strings.Repeat("A", 1024)
 	h := []model.Message{{Role: "user", Content: strings.Repeat("x", 1000), Images: []model.Image{{ID: 1, Base64: data}, {ID: 2, Base64: data}}}}
 	build := func(view []model.Message) ([]byte, error) {
-		return json.Marshal(requestBody(false, "fixture", "", view, nil))
+		request, err := requestBody(false, "fixture", "", view, nil)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(request)
 	}
 	body, view, err := fitImageRequest(context.Background(), h, 2800, build)
 	n := imageCount(view)

@@ -52,7 +52,7 @@ func (c *Client) httpClient() *http.Client {
 
 type object = map[string]any
 
-func requestBody(codex bool, name, endpointHash string, history []model.Message, tools []model.Tool) object {
+func requestBody(codex bool, name, endpointHash string, history []model.Message, tools []model.Tool) (object, error) {
 	result := object{"model": name, "stream": true}
 	if !codex {
 		result["stream_options"] = object{"include_usage": true}
@@ -76,6 +76,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	var batchCalls []model.Call
 	var imageTool string
 	imageResults := 0
+	wireIDs := map[string]string{}
 	for i, m := range history {
 		if codex {
 			switch m.Role {
@@ -110,17 +111,41 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 			}
 		} else {
 			item := object{"role": m.Role, "content": m.Content}
+			var protected []string
+			if m.Role == "assistant" && m.Chat != nil {
+				var retained bool
+				var err error
+				protected, retained, err = replayChat(item, m, endpointHash, name)
+				if err != nil {
+					return nil, err
+				}
+				if m.Content == "" && len(m.Calls) == 0 && !retained {
+					continue
+				}
+				if m.Content == "" {
+					item["content"] = nil
+				}
+			}
 			if m.Role == "user" && len(m.Images) > 0 {
 				item["content"] = userContent(m, false)
 			}
 			if m.Role == "tool" {
 				item["tool_call_id"] = m.ToolCallID
+				if id, ok := wireIDs[m.ToolCallID]; ok {
+					item["tool_call_id"] = id
+					delete(wireIDs, m.ToolCallID)
+				}
 			}
 			if len(m.Calls) > 0 {
 				batchCalls = m.Calls
 				calls := make([]object, 0, len(m.Calls))
-				for _, call := range m.Calls {
-					calls = append(calls, object{"type": "function", "id": call.ID, "function": object{"name": call.Name, "arguments": call.Arguments}})
+				for j, call := range m.Calls {
+					id := call.ID
+					if protected != nil {
+						id = protected[j]
+						wireIDs[call.ID] = id
+					}
+					calls = append(calls, object{"type": "function", "id": id, "function": object{"name": call.Name, "arguments": call.Arguments}})
 				}
 				item["tool_calls"] = calls
 			}
@@ -163,7 +188,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	} else {
 		result["messages"] = items
 	}
-	return result
+	return result, nil
 }
 
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
@@ -175,7 +200,14 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			return nil, err
 		}
 	} else {
-		body = requestBody(c.responses(), name, endpointHash, history, tools)
+		if !c.responses() && c.Connection != nil {
+			endpointHash = c.connectionBinding()
+		}
+		var err error
+		body, err = requestBody(c.responses(), name, endpointHash, history, tools)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if c.Connection == nil {
 		return body, nil
@@ -407,7 +439,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
-			msg.Anthropic.Connection = c.anthropicBinding()
+			msg.Anthropic.Connection = c.connectionBinding()
 		}
 	} else {
 		msg, err = readStream(resp.Body, codex, emit)
@@ -437,6 +469,13 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		}
 		cost.Connection, cost.Model = key.connection, name
 		msg.RequestEstimate = &cost
+	}
+	if msg.Chat != nil {
+		msg.Chat.Binding = endpointHash
+		if c.Connection != nil {
+			msg.Chat.Binding = c.connectionBinding()
+		}
+		msg.Chat.Model = name
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash

@@ -789,6 +789,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		s.pending[call.ID] = true
 	}
 	m = m.Clone()
+	if m.Chat != nil {
+		m.Chat.Checkpoints = len(s.state.Checkpoints)
+	}
 	if m.Anthropic != nil {
 		m.Anthropic.Checkpoints = len(s.state.Checkpoints)
 	}

@@ -40,10 +40,11 @@ type stream struct {
 	emit      func(string)
 	text      strings.Builder
 
-	callOrder []int
-	calls     map[int]*callParts
-	finish    string
-	usage     chatUsageState
+	callOrder     []int
+	calls         map[int]*callParts
+	finish        string
+	usage         chatUsageState
+	chatReasoning chatReasoning
 }
 
 func (s *stream) call(i int) *callParts {
@@ -162,6 +163,13 @@ func (s *stream) result() (model.Message, error) {
 		msg.Calls = append(msg.Calls, functionCall(c.id, c.name, c.arguments.String(), 256))
 	}
 	assignReplyCallIDs(msg.Calls)
+	if msg.OutputCut == nil || msg.OutputCut.Skipped == 0 {
+		var err error
+		msg.Chat, err = s.chatReasoning.replay(msg.Calls)
+		if err != nil {
+			return model.Message{}, err
+		}
+	}
 	if msg.OutputCut != nil {
 		return msg, model.ErrOutputLimit
 	}

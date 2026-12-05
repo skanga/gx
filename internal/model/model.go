@@ -52,7 +52,14 @@ type Message struct {
 	Content          string
 	ToolCallID       string
 	Calls            []Call
+	Chat             *ChatReplay  `json:",omitempty"`
 	Codex            *CodexReplay `json:",omitempty"`
+}
+
+type ChatReplay struct {
+	Binding, Model, Parts string
+	CallIDs               []string
+	Checkpoints           int `json:",omitempty"`
 }
 
 type AnthropicReplay struct {
@@ -102,6 +109,11 @@ func (m Message) Clone() Message {
 	if m.OutputCut != nil {
 		cut := *m.OutputCut
 		m.OutputCut = &cut
+	}
+	if m.Chat != nil {
+		r := *m.Chat
+		r.CallIDs = slices.Clone(r.CallIDs)
+		m.Chat = &r
 	}
 	if m.Anthropic != nil {
 		replay := *m.Anthropic

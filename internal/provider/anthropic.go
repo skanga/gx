@@ -16,7 +16,7 @@ func (c *Client) anthropic() bool {
 }
 
 // Bind signed thinking to the configured route and credential slots without storing secrets.
-func (c *Client) anthropicBinding() string {
+func (c *Client) connectionBinding() string {
 	p := c.Connection
 	data, _ := json.Marshal([]any{p.Name, p.Protocol, p.BaseURL, p.Sends, p.Command})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
@@ -105,7 +105,7 @@ func (c *Client) anthropicBody(name string, history []model.Message, tools []mod
 		case "user":
 			blocks = anthropicContent(m)
 		case "assistant":
-			if replay := m.Anthropic; replay != nil && replay.Model == name && replay.Connection == c.anthropicBinding() {
+			if replay := m.Anthropic; replay != nil && replay.Model == name && replay.Connection == c.connectionBinding() {
 				for _, b := range replay.Blocks {
 					if b.Redacted {
 						blocks = append(blocks, object{"type": "redacted_thinking", "data": b.Text})
