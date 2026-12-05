@@ -1244,6 +1244,21 @@ t = Terminal(True, extra_env=question_home)
 t.send(b"Recall my choices.")
 t.expect(b"Session continued.")
 assert any(m["role"] == "tool" and json.loads(m["content"]) == answers for m in requests[-1]["messages"])
+# Rules in a saved checkpoint may quote either answer but not the question.
+summary_replies[:] = ['Turn 1\nIn between: Asked for output preferences.\nT1: Collected two answers.\n'
+                     'Rules:\nR1 (T1): "Green"\nR2 (T1): "Which color?"\nR3 (turn 1): "Long"']
+t.send(b"/compact")
+t.expect(b"Conversation compacted.")
+t.expect(b"gx> ")
+t.close(terminate=True)
+requests.clear()
+t = Terminal(True, extra_env=question_home)
+t.send(b"Use the saved preferences.")
+t.expect(b"Session continued.")
+checkpoint = next(m["content"] for m in requests[-1]["messages"] if "Rules of the session:" in m.get("content", ""))
+assert 'R1 (T1): "Green"' in checkpoint.splitlines(), checkpoint
+assert """R2 (T1): "Which color?" [check: not the user's exact words]""" in checkpoint.splitlines(), checkpoint
+assert 'R3 (turn 1): "Long"' in checkpoint.splitlines(), checkpoint
 t.close(terminate=True)
 
 # Escape dismisses a toolbox-carried batch and lets the same turn continue.

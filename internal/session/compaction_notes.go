@@ -13,14 +13,19 @@ import (
 type noteSources struct {
 	firstTurn, lastTurn, firstTool, lastTool int
 	failed                                   map[int]bool
-	text                                     []string
+	text, users                              []string
 }
 
 func compactionSources(state snapshot, start, end int) noteSources {
 	src := noteSources{failed: map[int]bool{}}
 	failed := map[string]bool{}
+	questionResults := map[string]string{}
 	for _, op := range state.Operations {
 		unsuccessful := op.Status != "completed"
+		// Toolbox dispatch records the name of the operation that actually ran.
+		if !unsuccessful && op.Call.Name == "ask_user_question" {
+			questionResults[op.Call.ID] = op.Result
+		}
 		if !unsuccessful && op.Call.Name == "shell" {
 			var result struct {
 				ExitCode int `json:"exit_code"`
@@ -33,6 +38,20 @@ func compactionSources(state snapshot, start, end int) noteSources {
 		}
 		failed[op.Call.ID] = unsuccessful
 	}
+	// The initial prompt of an open turn stays live after the checkpoint.
+	openUser := -1
+	if end > 0 && state.Messages[end-1].Role == "tool" && (end == len(state.Messages) || state.Messages[end].Role != "user") {
+		for i := end - 1; i >= 0; i-- {
+			if state.Messages[i].Role == "user" {
+				openUser = i
+				break
+			}
+		}
+	}
+	addUser := func(text string) {
+		src.users = append(src.users, normalizeWords(text))
+		src.text = append(src.text, strings.ToLower(text))
+	}
 	turn, tool := 0, 0
 	for i, m := range state.Messages {
 		if m.Role == "user" {
@@ -42,8 +61,17 @@ func compactionSources(state snapshot, start, end int) noteSources {
 			src.firstTurn = turn
 			src.firstTool = tool + 1
 		}
-		if i >= start {
+		if i < end && i != openUser && (m.Role == "user" || m.Role == "steering") {
+			addUser(m.Content)
+		} else if i >= start {
 			src.text = append(src.text, strings.ToLower(m.Content))
+		}
+		if m.Role == "tool" && i < end {
+			if result, ok := questionResults[m.ToolCallID]; ok && result == m.Content {
+				for _, answer := range questionAnswerWords(result) {
+					addUser(answer)
+				}
+			}
 		}
 		for _, call := range m.Calls {
 			tool++
@@ -246,12 +274,19 @@ func (src noteSources) diagnostics(text string, call int) []string {
 
 func (src noteSources) checked(text string, call int) string {
 	issues := src.diagnostics(text, call)
-	for _, ref := range sourceID.FindAllStringSubmatch(text, -1) {
-		n, err := strconv.Atoi(ref[2])
-		if ref[1] == "M" && (err != nil || n < 1 || n > src.lastTurn) || ref[1] == "T" && (err != nil || n < 1 || n > src.lastTool) {
-			issues = append(issues, "unknown source "+ref[0])
+	for _, ref := range ledgerSources(text) {
+		limit := src.lastTurn
+		switch ref.kind {
+		case "T":
+			limit = src.lastTool
+		case "L":
+			continue
+		}
+		if issue := ref.diagnostic(limit); issue != "" {
+			issues = append(issues, issue)
 		}
 	}
+
 	if len(issues) > 0 {
 		return text + " [check: " + strings.Join(issues, "; ") + "]"
 	}
