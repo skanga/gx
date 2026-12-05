@@ -3,6 +3,7 @@ package terminal
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,20 +21,22 @@ type pickerItem struct {
 	skill            *workspace.Skill
 }
 type sessionPicker struct {
-	loading   bool
-	label     string
-	items     []pickerItem
-	all       []pickerItem // resume candidates, in last-active order
-	query     string
-	selected  int
-	previous  *sessionPicker
-	candidate provider.CatalogModel
-	effort    string
+	localRows, globalRows []pickerItem
+	allWorkspaces         bool
+	loading               bool
+	label                 string
+	items                 []pickerItem
+	all                   []pickerItem // resume candidates, in last-active order
+	query                 string
+	selected              int
+	previous              *sessionPicker
+	candidate             provider.CatalogModel
+	effort                string
 }
 
 func (t *Terminal) openResumePicker() *sessionPicker {
-	p := &sessionPicker{label: "Resume"}
-	rows, err := session.WorkspaceSummaries(t.Storage, t.Repo)
+	p := &sessionPicker{label: "Resume", localRows: []pickerItem{}}
+	rows, err := session.AllSummaries(t.Storage, t.Repo)
 	if err != nil {
 		t.print(err.Error() + "\n")
 		return nil
@@ -46,14 +49,20 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 		if s.Preview != nil {
 			item.search += " " + strings.ToLower(*s.Preview)
 		}
-		p.all = append(p.all, item)
+		if s.Workspace == t.Repo {
+			p.localRows = append(p.localRows, item)
+		}
+		item.text += "  [" + filepath.Base(s.Workspace) + "]"
+		item.search += " " + strings.ToLower(s.Workspace)
+		p.globalRows = append(p.globalRows, item)
 	}
-	if len(p.all) == 0 {
+	p.all = p.localRows
+	if len(p.globalRows) == 0 {
 		t.print("No earlier session in this repository.\n")
 		return nil
 	}
 	p.items = p.all
-	t.print("Resume a session. Type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
+	t.print("Resume a session. Current workspace. Tab for all workspaces, type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
 	p.showRows(t)
 	return p
 }
@@ -135,6 +144,15 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		}
 	} else {
 		switch ev.key {
+		case '\t':
+			if p.label == "Resume" {
+				p.allWorkspaces = !p.allWorkspaces
+				p.all = p.localRows
+				if p.allWorkspaces {
+					p.all = p.globalRows
+				}
+				p.filter(p.query)
+			}
 		case up:
 			p.selected = max(0, p.selected-1)
 		case down:

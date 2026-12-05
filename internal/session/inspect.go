@@ -91,7 +91,7 @@ func openSnapshot(root, repo, id string) (*os.File, error) {
 	path := filepath.Join(dir, id+".json")
 	f, err := openSnapshotFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		dirs, e := catalogDirs(dir, true)
+		dirs, e := catalogDirs(dir)
 		if e != nil {
 			return nil, e
 		}

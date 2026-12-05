@@ -51,7 +51,7 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 		return result, err
 	}
 	defer fork.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.Repository, Turns: turns, FilesComplete: true}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, FilesComplete: true}, nil
 }
 
 // ForkBefore copies the history preceding the selected user message. The

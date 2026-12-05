@@ -10,16 +10,21 @@ import (
 // reads the header. Inspect the arrays in older snapshots just far enough to
 // distinguish an empty placeholder from a saved turn. Keep damaged snapshots
 // visible; opening one reports its decoding error.
-func activity(path string, fallback time.Time) (time.Time, error) {
+func activity(path string, fallback time.Time, repo string, local bool) (time.Time, error) {
 	f, err := openForListing(path)
 	if err != nil {
 		return time.Time{}, err
 	}
 	defer f.Close()
-	return readActivity(f, fallback), nil
+	return readActivity(f, fallback, repo, local), nil
 }
 
-func readActivity(f *os.File, fallback time.Time) time.Time {
+func readActivity(f *os.File, fallback time.Time, repo string, local bool) time.Time {
+	// A rebinding writes Workspace first. Foreign legacy files belong to
+	// their physical bucket, even when their activity header is damaged.
+	if !local {
+		fallback = time.Time{}
+	}
 	d := json.NewDecoder(f)
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return fallback
@@ -30,7 +35,19 @@ func readActivity(f *os.File, fallback time.Time) time.Time {
 			return fallback
 		}
 		switch field {
+		case "Workspace":
+			var active string
+			if d.Decode(&active) != nil {
+				return fallback
+			}
+			if active != repo {
+				return time.Time{}
+			}
+			local = true
 		case "ActiveAt":
+			if !local {
+				return time.Time{}
+			}
 			var nanos int64
 			if d.Decode(&nanos) != nil {
 				return fallback

@@ -371,7 +371,9 @@ func run() error {
 		}
 	}
 	var s *session.Session
-	if resumeID != "" && resumeID != "last" {
+	if launch.remembered {
+		s, err = session.OpenWorkspaceID(storage, repo, resumeID)
+	} else if resumeID != "" && resumeID != "last" {
 		s, err = session.OpenID(storage, repo, resumeID)
 	} else {
 		s, err = session.Open(storage, repo, launch.resume && !launch.pick)

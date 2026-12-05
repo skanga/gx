@@ -114,6 +114,11 @@ func readSummary(path, id string) (Summary, error) {
 		case "ActiveAt":
 			err = d.Decode(&active)
 		case "Repository":
+			err = d.Decode(&s.Origin)
+			if s.Workspace == "" {
+				s.Workspace = s.Origin
+			}
+		case "Workspace":
 			err = d.Decode(&s.Workspace)
 		case "Version":
 			err = d.Decode(&version)
@@ -123,7 +128,6 @@ func readSummary(path, id string) (Summary, error) {
 			err = d.Decode(&s.displaySummary)
 			if err == nil && s.Language != "" && version == 1 && active != 0 && s.Workspace != "" && s.Title != "" {
 				s.Updated = time.Unix(0, active).UnixMilli()
-				s.Origin = s.Workspace
 				return s, nil
 			}
 		default:
@@ -157,7 +161,7 @@ legacy:
 	}
 	s.Updated = time.Unix(0, state.ActiveAt).UnixMilli()
 	s.displaySummary = *summarize(state, s.Updated)
-	s.Workspace, s.Origin = state.Repository, state.Repository
+	s.Workspace, s.Origin = state.workspace(), state.Repository
 	return s, nil
 }
 
@@ -205,9 +209,9 @@ func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, err
 	return p, nil
 }
 
-// WorkspaceSummaries reads the picker's searchable history in one pass.
-func WorkspaceSummaries(root, repo string) ([]Summary, error) {
-	p, err := readCatalog(root, repo, false, 0, "")
+// AllSummaries returns searchable picker rows from every workspace in activity order.
+func AllSummaries(root, repo string) ([]Summary, error) {
+	p, err := readCatalog(root, repo, true, 0, "")
 	return p.Sessions, err
 }
 
@@ -217,7 +221,7 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
-	dirs, err := catalogDirs(dir, all)
+	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return p, err
 	}
@@ -239,7 +243,9 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 				continue
 			}
 			if err != nil {
-				p.Skipped++
+				if all || bucket == dir {
+					p.Skipped++
+				}
 				continue
 			}
 			if s.Title == "" || (!all && s.Workspace != repo) {
@@ -261,25 +267,22 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	return p, nil
 }
 
-func catalogDirs(dir string, all bool) ([]string, error) {
-	dirs := []string{dir}
-	if all {
-		base := filepath.Dir(dir)
-		entries, err := os.ReadDir(base)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+func catalogDirs(dir string) ([]string, error) {
+	var dirs []string
+	base := filepath.Dir(dir)
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || len(e.Name()) != 64 {
+			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		dirs = nil
-		for _, e := range entries {
-			if !e.IsDir() || len(e.Name()) != 64 {
-				continue
-			}
-			if _, err := hex.DecodeString(e.Name()); err == nil {
-				dirs = append(dirs, filepath.Join(base, e.Name()))
-			}
+		if _, err := hex.DecodeString(e.Name()); err == nil {
+			dirs = append(dirs, filepath.Join(base, e.Name()))
 		}
 	}
 	return dirs, nil

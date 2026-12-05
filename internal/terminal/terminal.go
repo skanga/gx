@@ -1039,7 +1039,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(err.Error() + "\n")
 				}
 				if !choose {
-					if !t.raw && previousQuery != picker.query {
+					scopeChanged := picker.label == "Resume" && ev.key == '\t' && !ev.pasted
+					if scopeChanged {
+						scope := "Current workspace"
+						if picker.allWorkspaces {
+							scope = "All workspaces"
+						}
+						t.print(scope + "\n")
+					}
+					if !t.raw && (scopeChanged || previousQuery != picker.query) {
 						picker.showRows(t)
 					}
 					prefix = picker.prefix()

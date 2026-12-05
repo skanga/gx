@@ -73,7 +73,7 @@ func (s *Session) TrackLive(model string) error {
 		}
 	}
 	now := time.Now().UnixMilli()
-	row := LiveSession{ID: s.id, Title: "Untitled session", Workspace: s.state.Repository, State: "idle", PID: os.Getpid(), Created: now, Updated: now, Agents: []string{}}
+	row := LiveSession{ID: s.id, Title: "Untitled session", Workspace: s.state.workspace(), State: "idle", PID: os.Getpid(), Created: now, Updated: now, Agents: []string{}}
 	if model != "" {
 		row.Model = &model
 	}
@@ -128,11 +128,11 @@ func (s *Session) SetWorking(working bool) error {
 
 func LiveSessions(root, repo string, all bool) ([]LiveSession, error) {
 	rows := []LiveSession{}
-	dir, _, err := location(root, repo)
+	dir, repo, err := location(root, repo)
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := catalogDirs(dir, all)
+	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func LiveSessions(root, repo string, all bool) ([]LiveSession, error) {
 			if err != nil {
 				return nil, err
 			}
-			if held {
+			if held && (all || record.Workspace == repo) {
 				rows = append(rows, record.LiveSession)
 			}
 		}

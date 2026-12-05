@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,6 +34,8 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	// Workspace overrides the origin repository when resumed elsewhere.
+	Workspace       string           `json:",omitempty"`
 	Checkpoints     []Checkpoint     `json:",omitempty"`
 	Model           *modelPreference `json:",omitempty"`
 	ActiveAt        int64
@@ -51,6 +54,13 @@ type snapshot struct {
 	SuspendedSystem *string `json:",omitempty"`
 	TurnRunning     bool    `json:",omitempty"`
 	TurnCrashes     uint8   `json:",omitempty"`
+}
+
+func (s snapshot) workspace() string {
+	if s.Workspace != "" {
+		return s.Workspace
+	}
+	return s.Repository
 }
 
 // NewEphemeral keeps a no-save request entirely in memory.
@@ -129,14 +139,11 @@ func validID(id string) bool {
 
 // List orders sessions for this repository by the most recent saved activity.
 func List(root, repo string) ([]string, error) {
-	dir, _, err := location(root, repo)
+	dir, repo, err := location(root, repo)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -145,27 +152,36 @@ func List(root, repo string) ([]string, error) {
 		modified time.Time
 	}
 	var found []entry
-	for _, file := range entries {
-		id, ok := strings.CutSuffix(file.Name(), ".json")
-		if !ok || !validID(id) || !file.Type().IsRegular() {
-			continue
-		}
-		info, err := file.Info()
+	for _, bucket := range dirs {
+		entries, err := os.ReadDir(bucket)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		when, err := activity(filepath.Join(dir, file.Name()), info.ModTime())
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !when.IsZero() {
-			found = append(found, entry{id, when})
+		for _, file := range entries {
+			id, ok := strings.CutSuffix(file.Name(), ".json")
+			if !ok || !validID(id) || !file.Type().IsRegular() {
+				continue
+			}
+			info, err := file.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			when, err := activity(filepath.Join(bucket, file.Name()), info.ModTime(), repo, bucket == dir)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !when.IsZero() {
+				found = append(found, entry{id, when})
+			}
 		}
 	}
 	sort.SliceStable(found, func(i, j int) bool { return found[i].modified.After(found[j].modified) })
@@ -185,18 +201,23 @@ func Open(root, repo string, resumeLast bool) (*Session, error) {
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("no saved sessions for %s", repo)
 		}
-		return OpenID(root, repo, ids[0])
+		return OpenWorkspaceID(root, repo, ids[0])
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
 	}
-	return open(root, repo, hex.EncodeToString(random[:]), true)
+	return open(root, repo, hex.EncodeToString(random[:]), true, false)
 }
 
-func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, false) }
+func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, false, true) }
 
-func open(root, repo, id string, create bool) (*Session, error) {
+// OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
+func OpenWorkspaceID(root, repo, id string) (*Session, error) {
+	return open(root, repo, id, false, false)
+}
+
+func open(root, repo, id string, create, rebind bool) (*Session, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("invalid session ID")
 	}
@@ -208,6 +229,14 @@ func open(root, repo, id string, create bool) (*Session, error) {
 		if err := ensureDir(dir); err != nil {
 			return nil, err
 		}
+	}
+	if !create {
+		f, err := openSnapshot(root, repo, id)
+		if err != nil {
+			return nil, err
+		}
+		dir = filepath.Dir(f.Name())
+		f.Close()
 	}
 	path := filepath.Join(dir, id+".json")
 	lock, err := filelock.Try(filepath.Join(dir, id+".lock"))
@@ -223,7 +252,7 @@ func open(root, repo, id string, create bool) (*Session, error) {
 			err = errors.New("session ID already exists")
 		}
 	} else {
-		err = s.load(repo)
+		err = s.load(repo, rebind)
 	}
 	if err != nil {
 		lock.Close()
@@ -232,8 +261,13 @@ func open(root, repo, id string, create bool) (*Session, error) {
 	return s, nil
 }
 
-func (s *Session) load(repo string) error {
-	data, err := os.ReadFile(s.path)
+func (s *Session) load(repo string, rebind bool) error {
+	f, err := openSnapshotFile(s.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -241,7 +275,7 @@ func (s *Session) load(repo string) error {
 	if err = json.Unmarshal(data, &saved); err != nil {
 		return err
 	}
-	if saved.Version != 1 || saved.Repository != repo {
+	if saved.Version != 1 || repositoryKey(saved.Repository) != filepath.Base(filepath.Dir(s.path)) {
 		return errors.New("incompatible session or repository")
 	}
 	if n, _ := saved.verifiedTurns(); n != len(saved.TurnSeals) {
@@ -249,6 +283,14 @@ func (s *Session) load(repo string) error {
 	}
 	if err := validateCheckpoints(saved); err != nil {
 		return err
+	}
+	if !rebind && repo != saved.workspace() {
+		return os.ErrNotExist
+	}
+	if repo == saved.Repository {
+		saved.Workspace = ""
+	} else {
+		saved.Workspace = repo
 	}
 	s.state = saved
 	return s.recover(true)

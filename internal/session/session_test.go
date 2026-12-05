@@ -259,3 +259,38 @@ func TestRecoverPendingInProcess(t *testing.T) {
 		t.Fatal(ops)
 	}
 }
+
+func TestResumeFromAnotherWorkspace(t *testing.T) {
+	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	s := newSession(t, root, origin)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "first question"}))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "first answer"}))
+	if _, err := OpenID(root, destination, s.ID()); !errors.Is(err, filelock.ErrBusy) {
+		t.Fatalf("foreign resume while locked: %v", err)
+	}
+	requireOK(t, s.Close())
+	r, err := OpenID(root, destination, s.ID())
+	requireOK(t, err)
+	defer r.Close()
+	if got := r.Messages(); len(got) != 2 || got[1].Content != "first answer" {
+		t.Fatal(got)
+	}
+	old, err := List(root, origin)
+	requireOK(t, err)
+	if len(old) != 0 {
+		t.Fatal(old)
+	}
+	row, err := LatestSummary(root, destination)
+	requireOK(t, err)
+	if row.Workspace != destination || row.Origin != origin || row.ID != s.ID() {
+		t.Fatal(row)
+	}
+	requireOK(t, r.Append(model.Message{Role: "user", Content: "next question"}))
+	requireOK(t, r.Close())
+	continued, err := Open(root, destination, true)
+	requireOK(t, err)
+	defer continued.Close()
+	if continued.ID() != s.ID() || len(continued.Messages()) != 3 {
+		t.Fatal(continued.Messages())
+	}
+}

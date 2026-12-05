@@ -248,7 +248,7 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -276,7 +276,7 @@ class Terminal:
             for fd in (reply_read, request_write):
                 os.set_blocking(fd, False)
                 os.set_inheritable(fd, True)
-            os.chdir(repo)
+            os.chdir(workdir or repo)
             os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
         self.original_mode = termios.tcgetattr(self.fd)
@@ -569,6 +569,31 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         assert len(list(source.parent.glob("*.json"))) == 2
         previous = Terminal(True)
         previous.close(resume_id=source.stem)
+
+        other = repo.parent / "second-workspace"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+        moved = Terminal(pick=True, workdir=other, first_output=b"Resume [0/0]> ")
+        os.write(moved.fd, b"release\t")
+        moved.expect(b"All workspaces")
+        moved.expect(b"release ")
+        moved.send(b"")
+        moved.expect(b"Check the fork.")
+        moved.expect(b"gx> ")
+        original_steps = steps
+        del requests[len(steps):]
+        steps = steps + [("read_file", {"path": "marker.txt"})]
+        (other / "marker.txt").write_text("second workspace marker")
+        moved.send(b"Read marker.txt here.")
+        moved.expect(b"Session continued.")
+        moved.expect(b"gx> ")
+        assert any("second workspace marker" in str(m.get("content")) for m in requests[-1]["messages"] if m.get("role") == "tool"), (requests[-1]["messages"][-2:], moved.output[-1800:])
+        moved_id = moved.status(3, True)
+        moved.close()
+        again = Terminal(flags=("-c",), workdir=other)
+        assert again.status(3, True) == moved_id
+        again.close()
+        steps = original_steps
 
 # The recall store is workspace-scoped and independent of session transcripts.
 protocol = "chat"
