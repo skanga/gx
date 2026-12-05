@@ -18,6 +18,13 @@ import (
 type askFixture struct{ requests int }
 
 func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
+		if err := os.WriteFile(marker, nil, 0600); err != nil {
+			return nil, err
+		}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
 	var in struct {
 		Messages []struct{ Role, Content string }
 	}

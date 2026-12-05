@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+	"time"
 
 	"gx/internal/agent"
 	"gx/internal/mcp"
@@ -362,6 +363,16 @@ func run() error {
 }
 func main() {
 	if err := run(); err != nil {
+		if errors.Is(err, errAskInterrupted) {
+			// run has flushed the terminal and released the session. Restore
+			// the parent-visible signal now that cancellation is durable.
+			self, findErr := os.FindProcess(os.Getpid())
+			if findErr == nil && !signal.Ignored(os.Interrupt) && self.Signal(os.Interrupt) == nil {
+				// Signal delivery can race a direct os.Exit on another thread.
+				time.Sleep(time.Second)
+			}
+			os.Exit(130)
+		}
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, "gx:", err)
 		}

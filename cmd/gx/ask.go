@@ -65,6 +65,9 @@ type askResult struct {
 	Partial  bool        `json:"partial,omitempty"`
 	Notices  []string    `json:"notices"`
 }
+
+var errAskInterrupted = errors.New("ask interrupted")
+
 type askFailure struct {
 	code int
 	err  error
@@ -259,6 +262,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if writeErr != nil {
 		return writeErr
 	}
+	if ctx.Err() != nil {
+		return errAskInterrupted
+	}
 	result.Output = output.String()
 	for _, m := range s.Messages()[start:] {
 		if m.Role != "assistant" {
@@ -292,6 +298,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if err != nil {
 		return fail(1, "RequestFailed", err)
+	}
+	if ctx.Err() != nil {
+		return errAskInterrupted
 	}
 	return writeResult()
 }

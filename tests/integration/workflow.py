@@ -57,6 +57,7 @@ def stream(protocol, index, answer="Session continued."):
 
 
 stream_interrupted = threading.Event()
+ask_interrupted = threading.Event()
 release_markdown = threading.Event()
 chat_catalog = [{"id": "local-chat"}]
 overflow_at = None
@@ -177,15 +178,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             release_markdown.wait(15)
             self.wfile.write(final)
             return
-        if request.get("messages", [{}])[-1].get("content") == "Stream until interrupted.":
-            chunk = b'data: {"choices":[{"delta":{"content":"Streaming now"}}]}\n\n'
+        prompt = request.get("messages", [{}])[-1].get("content")
+        if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
+            partial = "Streaming now" if prompt == "Stream until interrupted." else "Partial **unfinished"
+            chunk = ("data: " + json.dumps({"choices": [{"delta": {"content": partial}}]}) + "\n\n").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(chunk) + 100))
             self.end_headers()
             self.wfile.write(chunk)
             self.wfile.flush()
-            stream_interrupted.wait(15)
+            gate = stream_interrupted if prompt == "Stream until interrupted." else ask_interrupted
+            gate.wait(15)
             self.close_connection = True
             return
         protocol = "codex" if self.path == "/v1/responses" else "chat"
@@ -312,7 +316,7 @@ class Terminal:
         self.expect(b"gx> ")
         return match[1].decode()
 
-    def close(self, kill=False, terminate=False, resume_id=None, finished=False):
+    def close(self, kill=False, terminate=False, resume_id=None, finished=False, expected_signal=None):
         if kill:
             os.kill(self.pid, signal.SIGKILL)
         elif terminate:
@@ -346,7 +350,10 @@ class Terminal:
         if not kill:
             assert termios.tcgetattr(self.fd) == self.original_mode, "terminal modes were not restored"
         os.close(self.fd)
-        assert kill or status == 0, status
+        if expected_signal is not None:
+            assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == expected_signal, status
+        else:
+            assert kill or status == 0, status
 
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
@@ -599,6 +606,17 @@ for theme, keyword, number in [("dark",252,250),("light",238,241)]:
     t.expect(f"\x1b[38;5;{keyword}mvar\x1b[39m x = \x1b[38;5;{number}m42\x1b[39m".encode())
     t.expect(b"Done.")
     t.close(finished=True)
+t = Terminal(flags=("ask", "--no-color", "--no-save", "Cancel the unfinished Markdown."),
+             first_output=b"gx ask --help")
+try:
+    t.expect(b"Partial ")
+    assert b"**unfinished" not in t.output
+    os.kill(t.pid, signal.SIGINT)
+    t.expect(b"**unfinished\r\n")
+    t.close(finished=True, expected_signal=signal.SIGINT)
+    assert t.output.count(b"Partial **unfinished") == 1 and b"gx: " not in t.output
+finally:
+    ask_interrupted.set()
 steps = []
 requests.clear()
 t = Terminal()
