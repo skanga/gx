@@ -279,6 +279,7 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	}
 	t.Model = modelID
 	previous := t.Agent.Session
+	t.Agent.MCP.Close()
 	t.Agent.Session = next
 	t.Agent.Grants = nil
 	return previous.Close()
@@ -358,7 +359,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			var args []string
 			args, err = commandArgs(line)
 			if err == nil {
-				err = mcp.Command(context.Background(), t.Agent.Profile, cwd, args[1:], &output, &output)
+				err = t.Agent.MCP.Command(context.Background(), t.Agent.Profile, cwd, args[1:], &output, &output)
 			}
 		}
 		if err != nil {
@@ -511,6 +512,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
+	t.Agent.MCP = new(mcp.Runtime)
+	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
 	t.Agent.Confirm = t.confirm
@@ -1048,7 +1051,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					var out strings.Builder
 					cwd, err := os.Getwd()
 					if err == nil {
-						err = mcp.Command(ctx, t.Agent.Profile, cwd, args, &out, &out)
+						err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, &out, &out)
 					}
 					t.print(out.String())
 					if errors.Is(err, mcp.ErrReported) {

@@ -27,6 +27,7 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
 
 type Agent struct {
+	MCP             *mcp.Runtime
 	Profile         string
 	ToolEvent       func(call model.Call, status string)
 	Provider        Provider
@@ -141,13 +142,21 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 	turnWorkspace := *a.Workspace
 	catalog, diagnostics := turnWorkspace.DiscoverSkills()
 	if a.Profile != "" {
-		runtime, notes, err := mcp.NewRuntime(ctx, a.Profile, turnWorkspace.LaunchDirectory)
+		runtime := a.MCP
+		if runtime == nil {
+			runtime = new(mcp.Runtime)
+			defer runtime.Close()
+		}
+		notes, err := runtime.Refresh(ctx, a.Profile, turnWorkspace.LaunchDirectory)
 		if err != nil {
 			diagnostics = append(diagnostics, "MCP configuration: "+err.Error())
 		}
 		diagnostics = append(diagnostics, notes...)
-		turnWorkspace.MCP = runtime
-		defer runtime.Close()
+		if runtime.Configured() {
+			turnWorkspace.MCP = runtime
+		} else {
+			turnWorkspace.MCP = nil
+		}
 	}
 	for _, message := range diagnostics {
 		if a.SkillDiagnostic != nil {

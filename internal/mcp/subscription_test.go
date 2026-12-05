@@ -77,7 +77,8 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 		resp.Body = io.NopCloser(strings.NewReader(string(body)))
 		return resp, err
 	})
-	r, _, err := NewRuntime(context.Background(), storage, cwd)
+	var r Runtime
+	_, err := r.Refresh(context.Background(), storage, cwd)
 	if err != nil {
 		t.Fatal(err)
 	}

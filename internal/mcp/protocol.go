@@ -33,6 +33,7 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	dead             atomic.Bool
 	expected         atomic.Int64
 	http             *httpWire
 	in               io.Writer
@@ -348,6 +349,7 @@ func (c *rpcClient) listPages(s *Server) error {
 }
 
 type connection struct {
+	catalog Server
 	*rpcClient
 	close     func()
 	interrupt func()
@@ -363,12 +365,15 @@ func startupTimeout(s *Server) time.Duration {
 }
 
 func startServer(parent context.Context, cwd string, s *Server) (*connection, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	var c *connection
 	var err error
 	if s.Transport == "http" {
-		c = openHTTP(parent, s)
+		c = openHTTP(context.WithoutCancel(parent), s)
 	} else {
-		c, err = openStdio(parent, cwd, s)
+		c, err = openStdio(context.WithoutCancel(parent), cwd, s)
 	}
 	if err != nil {
 		return nil, err
@@ -400,7 +405,7 @@ func (c *connection) withTimeout(parent context.Context, timeout time.Duration, 
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { c.interrupt(); close(done) })
+	stop := context.AfterFunc(ctx, func() { c.dead.Store(true); c.interrupt(); close(done) })
 	err := fn()
 	if !stop() {
 		<-done
@@ -409,13 +414,4 @@ func (c *connection) withTimeout(parent context.Context, timeout time.Duration, 
 		return ctx.Err()
 	}
 	return err
-}
-
-func inspectServer(ctx context.Context, cwd string, s *Server) (string, error) {
-	c, err := startServer(ctx, cwd, s)
-	if err != nil {
-		return "", err
-	}
-	defer c.close()
-	return c.version, nil
 }

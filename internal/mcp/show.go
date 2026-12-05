@@ -12,7 +12,7 @@ import (
 
 var ErrReported = errors.New("MCP server is not ready")
 
-func show(ctx context.Context, cwd string, s Server, out io.Writer, asJSON bool) error {
+func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool) error {
 	result := struct {
 		Server
 		Version *string `json:"version"`
@@ -27,7 +27,11 @@ func show(ctx context.Context, cwd string, s Server, out io.Writer, asJSON bool)
 	}
 	if s.Status == "not_started" {
 		if s.Transport == "stdio" || s.Transport == "http" {
-			ver, err := inspectServer(ctx, cwd, &result.Server)
+			err := r.load(&s)
+			var refused catalogRefusal
+			if errors.As(err, &refused) {
+				err = nil
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -36,8 +40,12 @@ func show(ctx context.Context, cwd string, s Server, out io.Writer, asJSON bool)
 				result.Status = "failed"
 				result.Error = &msg
 			} else {
+				result.Server = r.display(s)
 				result.Status = "ready"
-				result.Version = &ver
+				result.Version = &r.connections[s.Name].version
+				if result.Tools == nil {
+					result.Tools = []Tool{}
+				}
 			}
 		} else {
 			result.Status = "not_supported"

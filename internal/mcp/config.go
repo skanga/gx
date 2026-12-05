@@ -345,6 +345,23 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	return nil
 }
 
+// Bind reuse and approvals to both the definition and the values it resolved
+// to. Canonical JSON keeps an unrelated config edit from restarting a server.
+func (s *Server) setIdentity(raw json.RawMessage) error {
+	var definition any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&definition); err != nil {
+		return err
+	}
+	data, err := json.Marshal([]any{definition, s.argv, s.env, s.cwd, s.endpoint, s.headers})
+	if err != nil {
+		return err
+	}
+	s.identity = sha256.Sum256(data)
+	return nil
+}
+
 func Inventory(storage, cwd string) ([]Server, []string, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
@@ -376,7 +393,7 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 			if seen[e.name] {
 				continue
 			}
-			s := Server{identity: sha256.Sum256(e.raw), Name: e.name, Source: src.origin, File: src.path, label: src.label}
+			s := Server{Name: e.name, Source: src.origin, File: src.path, label: src.label}
 			project := src.origin == "project"
 			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name))
 			if err != nil {
@@ -386,6 +403,9 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 				}
 				notes = append(notes, fmt.Sprintf("%s server '%s' %s.", src.label, e.name, why))
 				continue
+			}
+			if err := s.setIdentity(e.raw); err != nil {
+				return nil, nil, err
 			}
 			seen[e.name] = true
 			servers = append(servers, s)
@@ -421,6 +441,12 @@ type UsageError struct{ Message string }
 func (e UsageError) Error() string { return e.Message }
 
 func Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
+	var runtime Runtime
+	defer runtime.Close()
+	return runtime.Command(ctx, storage, cwd, args, out, notesOut)
+}
+
+func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "add" || args[0] == "remove") {
 		options := args[1:]
 		if end := slices.Index(options, "--"); end >= 0 {
@@ -434,7 +460,11 @@ func Command(ctx context.Context, storage, cwd string, args []string, out, notes
 			_, err := fmt.Fprintln(out, usage)
 			return err
 		}
-		return editConfig(ctx, storage, cwd, args[0], args[1:], out)
+		if err := editConfig(ctx, storage, cwd, args[0], args[1:], out); err != nil {
+			return err
+		}
+		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
+		return nil
 	}
 	if len(args) == 0 || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		_, err := fmt.Fprintln(out, Usage)
@@ -472,7 +502,8 @@ func Command(ctx context.Context, storage, cwd string, args []string, out, notes
 	if err != nil {
 		return err
 	}
-	servers, notes, err := Inventory(storage, cwd)
+	notes, err := r.Refresh(ctx, storage, cwd)
+	servers := r.servers
 	if err != nil {
 		return err
 	}
@@ -480,12 +511,16 @@ func Command(ctx context.Context, storage, cwd string, args []string, out, notes
 		fmt.Fprintln(notesOut, "note:", safeText(n))
 	}
 	if op == "list" {
-		return List(out, servers, slices.Contains(args, "--json"))
+		display := slices.Clone(servers)
+		for i, s := range servers {
+			display[i] = r.display(s)
+		}
+		return List(out, display, slices.Contains(args, "--json"))
 	}
 	if op == "show" {
 		for _, server := range servers {
 			if server.Name == showName {
-				return show(ctx, cwd, server, out, slices.Contains(args, "--json"))
+				return r.show(ctx, server, out, slices.Contains(args, "--json"))
 			}
 		}
 		return fmt.Errorf("No MCP server named %s. gx mcp list shows them.", showName)
@@ -522,8 +557,19 @@ func Command(ctx context.Context, storage, cwd string, args []string, out, notes
 	if err := profile.DecideMCP(storage, cwd, names, op == "approve"); err != nil {
 		return err
 	}
+	r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return err
+}
+
+// The edit already succeeded; report any inventory error separately.
+func (r *Runtime) refreshAfterEdit(ctx context.Context, storage, cwd string, out io.Writer) {
+	if len(r.connections) == 0 {
+		return
+	}
+	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+		fmt.Fprintln(out, "note:", safeText(err.Error()))
+	}
 }
 
 func safeText(s string) string {

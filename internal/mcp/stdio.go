@@ -75,6 +75,7 @@ type wireReply struct {
 // Read notifications even while the user is considering an approval.
 func (c *rpcClient) readStdio(ctx context.Context, lines *bufio.Scanner) {
 	defer close(c.replies)
+	defer c.dead.Store(true)
 	deliver := func(reply wireReply) bool {
 		select {
 		case c.replies <- reply:

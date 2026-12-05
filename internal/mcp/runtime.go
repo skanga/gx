@@ -2,17 +2,16 @@ package mcp
 
 import (
 	"context"
-
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
 )
 
-// Runtime owns the lazily started servers for one sequential agent turn.
+// Runtime owns the servers used by one interactive session or one CLI command.
+// Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
 	ctx          context.Context
 	storage, cwd string
@@ -22,6 +21,10 @@ type Runtime struct {
 	reserved     map[string]toolIdentity
 	failures     map[string]error
 }
+
+type catalogRefusal string
+
+func (e catalogRefusal) Error() string { return string(e) }
 
 type toolIdentity struct{ server, name string }
 
@@ -33,28 +36,84 @@ type Match struct {
 	wireName    string
 }
 
-func NewRuntime(ctx context.Context, storage, cwd string) (*Runtime, []string, error) {
-	servers, notes, err := Inventory(storage, cwd)
-	if err != nil || len(servers) == 0 {
-		return nil, notes, err
-	}
-	return &Runtime{ctx: ctx, storage: storage, cwd: cwd, servers: servers, connections: map[string]*connection{}, aliases: map[string]Match{}, reserved: map[string]toolIdentity{}, failures: map[string]error{}}, notes, nil
+func sameServer(s, v *Server) bool {
+	return v != nil && v.Name == s.Name && v.Status == s.Status && v.Source == s.Source && v.File == s.File && v.identity == s.identity
 }
+
+// Refresh reconciles the inventory without starting a server. The context
+// governs this operation and later tool calls until the next refresh.
+func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
+	servers, notes, err := Inventory(storage, cwd)
+	if err != nil {
+		r.Close()
+		return notes, err
+	}
+	if r.cwd != cwd || r.storage != storage {
+		r.Close()
+	}
+	if r.connections == nil {
+		r.connections = map[string]*connection{}
+		r.aliases = map[string]Match{}
+		r.reserved = map[string]toolIdentity{}
+	}
+	r.servers = servers
+	for name, c := range r.connections {
+		if c.dead.Load() || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
+			r.dropServer(name)
+		}
+	}
+
+	r.ctx = ctx
+	r.storage = storage
+	r.cwd = cwd
+	r.failures = map[string]error{}
+	return notes, nil
+}
+
+func (r *Runtime) dropServer(name string) {
+	if c := r.connections[name]; c != nil {
+		c.close()
+		delete(r.connections, name)
+	}
+	for alias, id := range r.reserved {
+		if id.server == name {
+			delete(r.reserved, alias)
+			delete(r.aliases, alias)
+		}
+	}
+}
+
 func (r *Runtime) Close() {
 	if r != nil {
 		for _, c := range r.connections {
 			c.close()
 		}
+		*r = Runtime{}
 	}
 }
+func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
+
+func (r *Runtime) display(s Server) Server {
+	if c := r.connections[s.Name]; c != nil && !c.dead.Load() && r.failures[s.Name] == nil {
+		s.Status = "ready"
+		s.Tools = c.catalog.Tools
+		if s.Tools == nil {
+			s.Tools = []Tool{}
+		}
+		s.ToolsError = c.catalog.ToolsError
+		s.ToolsLeftOut = c.catalog.ToolsLeftOut
+	}
+	return s
+}
+
 func (r *Runtime) Menu() string {
-	if r == nil {
+	if r == nil || len(r.servers) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("\nMCP servers (use toolbox open, or search with server):\n")
 	for _, s := range r.servers {
-		fmt.Fprintf(&b, "- %s (%s)\n", s.Name, s.Status)
+		fmt.Fprintf(&b, "- %s (%s)\n", s.Name, r.display(s).Status)
 	}
 	return b.String()
 }
@@ -125,12 +184,13 @@ func (r *Runtime) load(s *Server) error {
 	}
 	valid := false
 	for _, v := range current {
-		if v.Name == s.Name && v.Status == s.Status && v.Source == s.Source && v.identity == s.identity && reflect.DeepEqual(v.argv, s.argv) && reflect.DeepEqual(v.env, s.env) && v.cwd == s.cwd && v.endpoint == s.endpoint && reflect.DeepEqual(v.headers, s.headers) {
+		if sameServer(s, &v) {
 			valid = true
 			break
 		}
 	}
 	if !valid {
+		r.dropServer(s.Name)
 		return fmt.Errorf("MCP server %q changed; start a new turn", s.Name)
 	}
 	if err := r.failures[s.Name]; err != nil {
@@ -146,14 +206,20 @@ func (r *Runtime) load(s *Server) error {
 		err := c.withTimeout(r.ctx, startupTimeout(s), func() error { return c.list(&copy) })
 		if err != nil {
 			// Keep the complete last good catalog. Retry on the next operation.
+			if c.dead.Load() {
+				r.dropServer(s.Name)
+				r.failures[s.Name] = err
+				return err
+			}
 			if r.ctx.Err() != nil {
 				return r.ctx.Err()
 			}
-			if c.firstListFailed || errors.Is(err, errListChanged) {
-				return err
+			if c.firstListFailed {
+				msg := err.Error()
+				c.catalog.ToolsError = &msg
+				return catalogRefusal(msg)
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				r.failures[s.Name] = err
+			if errors.Is(err, errListChanged) {
 				return err
 			}
 			return nil
@@ -166,8 +232,9 @@ func (r *Runtime) load(s *Server) error {
 		}
 		r.connections[s.Name] = c
 	}
+	c.catalog = copy
 	if copy.ToolsError != nil {
-		return errors.New(*copy.ToolsError)
+		return catalogRefusal(*copy.ToolsError)
 	}
 	for alias, m := range r.aliases {
 		if m.Server == s.Name {
@@ -331,6 +398,7 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 	if err != nil {
 		var rpc *responseError
 		if !errors.As(err, &rpc) {
+			r.dropServer(m.Server)
 			r.failures[m.Server] = err
 		}
 		return "", err

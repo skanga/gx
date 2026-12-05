@@ -1,10 +1,19 @@
 """Line-delimited MCP fixture used by the gx terminal workflow."""
+import atexit
 import json
 import os
 from pathlib import Path
 import sys
 import time
 import threading
+
+
+if "LIFECYCLE" in os.environ:
+    def record(event):
+        with Path(os.environ["LIFECYCLE"]).open("a") as log:
+            print(event, os.getpid(), file=log)
+    record("start")
+    atexit.register(record, "stop")
 
 
 def send(message):
@@ -61,6 +70,9 @@ for line in sys.stdin:
             result["tools"].append(dict(tool, name="second"))
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "stall-once" and not Path(os.environ["STARTED_CALL"]).exists():
+            Path(os.environ["STARTED_CALL"]).write_text(str(os.getpid()))
+            time.sleep(60)
         assert msg["params"]["name"] == ("fresh" if mode == "changing" else "echo")
         args = msg["params"]["arguments"]
         assert args == {"text": "hello", "count": 3, "items": ["x", 2]}

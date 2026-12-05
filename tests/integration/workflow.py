@@ -1237,6 +1237,77 @@ for mode in ("modern", "legacy"):
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
 
+# A private stdio process keeps its state across turns in this conversation.
+lifecycle = tmp / "server-lifecycle"
+cfg["shared"] = False
+cfg["env"].update(MODE="modern", LIFECYCLE=str(lifecycle))
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+requests.clear()
+wire.write_text("")
+t = Terminal(flags=("--full-access",))
+steps = [("toolbox", {"run": alias, "arguments": typed})]
+exchange(t, "Call the fixture.")
+first_start, = lifecycle.read_text().splitlines()
+first_pid = first_start.split()[1]
+# Editing another entry reformats the configuration file.
+mcp("add", "unrelated", "--", "true")
+mcp("remove", "unrelated")
+requests.clear()
+exchange(t, "Call it again.")
+assert lifecycle.read_text().splitlines() == [first_start]
+assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 2
+assert "fixture (ready)" in requests[0]["messages"][0]["content"]
+t.send(b"/mcp show fixture")
+t.expect(b"2 tools")
+assert wire.read_text().count("server/discover") == 1
+cfg["env"]["REVISION"] = "updated"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+requests.clear()
+exchange(t, "Call the reconfigured fixture.")
+started, stopped, replacement = lifecycle.read_text().splitlines()
+assert started == first_start and stopped == "stop " + first_pid and replacement != started
+assert wire.read_text().count("server/discover") == 2
+t.send(b"/new")
+t.expect(b"Started a new session.")
+assert lifecycle.read_text().splitlines()[-1] == "stop " + replacement.split()[1]
+requests.clear()
+exchange(t, "Call the fixture in the new session.")
+third_start = lifecycle.read_text().splitlines()[-1]
+assert third_start.startswith("start ") and third_start != replacement
+t.send(b"/mcp remove fixture")
+t.expect(b"Removed fixture")
+t.expect(b"gx> ")
+assert lifecycle.read_text().splitlines()[-1] == "stop " + third_start.split()[1]
+t.close(terminate=True)
+del cfg["env"]["LIFECYCLE"], cfg["env"]["REVISION"], cfg["shared"]
+
+# Interrupting an active call reaps its process and permits a fresh connection.
+started_call = tmp / "started-call"
+cfg["env"].update(MODE="stall-once", STARTED_CALL=str(started_call))
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+wire.write_text("")
+requests.clear()
+t = Terminal(flags=("--full-access",))
+t.send(b"Call the blocking fixture.")
+deadline = time.monotonic() + 5
+while not started_call.exists() or not started_call.read_text():
+    assert time.monotonic() < deadline, wire.read_text()
+    time.sleep(.01)
+os.write(t.fd, b"\x03")
+t.expect(b"Interrupted.")
+try:
+    os.kill(int(started_call.read_text()), 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError("interrupted MCP process survived the turn")
+requests.clear()
+exchange(t, "Call the fixture on a new connection.")
+assert wire.read_text().count("server/discover") == 2 and wire.read_text().count("tools/call") == 2
+assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+del cfg["env"]["STARTED_CALL"]
+
 # Change the tool catalog after gx has displayed the old tool's approval.
 trigger = tmp / "change-tool-list"
 cfg["env"].update(MODE="changing", CHANGE=str(trigger))
@@ -1386,15 +1457,13 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         t.expect(b"Session continued.")
         assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
         assert mcp_http_methods.count("tools/call") == 1
-        assert mcp_http_methods.count("tools/list") == 4
-        if wire_mode == "legacy":
-            t.expect(b"gx> ")
-            deadline = time.monotonic() + 2
-            while mcp_http_methods.count("DELETE") < 2 and time.monotonic() < deadline:
-                time.sleep(.01)
-            assert mcp_http_methods.count("DELETE") == 2, mcp_http_methods
+        assert mcp_http_methods.count("tools/list") == 2
+        assert mcp_http_methods.count("server/discover") == 1
+        assert "DELETE" not in mcp_http_methods
     assert b"fixture-private" not in t.output and "fixture-private" not in json.dumps(requests)
     t.close(terminate=True)
+    if wire_mode=="legacy":
+        assert mcp_http_methods.count("DELETE")==1, mcp_http_methods
 mcp_file.unlink()
 del os.environ["GX_MCP_HTTP_TEST_BEARER"], os.environ["GX_MCP_HTTP_TEST_WORKSPACE"]
 
