@@ -294,7 +294,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}()
 		partial.Reset()
 		if refold {
-			rebuilt, err = a.compact(requestCtx, 0)
+			rebuilt, err = a.compact(requestCtx, 0, "")
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -307,7 +307,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, err
 			}
 			if keep > 0 {
-				rebuilt, err = a.compact(requestCtx, keep)
+				rebuilt, err = a.compact(requestCtx, keep, "")
 				if err != nil {
 					return model.Message{}, err
 				}
@@ -330,7 +330,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		reply, err := request(false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {
-			if _, err := a.compact(ctx, 0); err != nil {
+			if _, err := a.compact(ctx, 0, ""); err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {

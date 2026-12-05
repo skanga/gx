@@ -216,6 +216,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
             summary_requests.append(request)
             answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
+            if isinstance(answer, tuple):
+                held, release = answer
+                held.set()
+                release.wait(15)
+                self.close_connection = True
+                return
             if answer is None:
                 self.send_response(503)
                 self.send_header("Content-Length", "0")
@@ -2379,6 +2385,37 @@ for follow_reply in ["Turn 1\nIn between: Recovered the missing work note.\nT1: 
     checkpoint = next(m["content"] for m in requests[-1]["messages"] if "Work summary: Primary summary survives." in (m["content"] or ""))
     assert ("Recovered the missing work note." in checkpoint) == (follow_reply is not None)
     t.close(terminate=True)
+
+# Esc cancels a manual summary after its notice and leaves both turns
+# available verbatim on resume. An empty session has nothing to warn about.
+requests.clear()
+steps = []
+t = Terminal(flags=("--model", "azure/gpt-5.4-mini"))
+t.send(b"/compact")
+t.expect(b"Nothing to compact.")
+t.expect(b"gx> ")
+assert b"saved thinking" not in t.output
+exchange(t, "First uncompacted turn.")
+exchange(t, "Second uncompacted turn.")
+held, release = threading.Event(), threading.Event()
+summary_replies[:] = [(held, release)]
+t.send(b"/compact")
+t.expect(b"Compaction can drop the saved thinking of azure/gpt-5.4-mini")
+t.expect(b"Press Esc to cancel.")
+try:
+    assert held.wait(10)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    assert t.output.count(b"saved thinking") == 1 and b"Conversation compacted." not in t.output
+finally:
+    release.set()
+t.close(terminate=True)
+t = Terminal(True)
+exchange(t, "Resume after the cancelled summary.")
+assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] == [
+    "First uncompacted turn.", "Second uncompacted turn.", "Resume after the cancelled summary."]
+t.close(terminate=True)
 
 # Repeated limits use the last value and truncate at a complete line.
 (repo / "AGENTS.md").write_text("KEEP RULE\nOMIT RULE\n")

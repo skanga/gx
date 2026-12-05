@@ -438,3 +438,18 @@ func TestDraftEditLimitsAndSkillBoundary(t *testing.T) {
 		t.Fatal("undo crossed a structured edit")
 	}
 }
+
+func TestManualCompactionNotice(t *testing.T) {
+	if got := manualCompactionNotice("google/gemini-3-flash", true); got != "" {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		raw bool
+		key string
+	}{{true, "Esc"}, {false, "Ctrl-C"}} {
+		got := manualCompactionNotice("gpt-5.4\nmini\x1b[2J", tc.raw)
+		if strings.ContainsAny(got, "\n\x1b") || !strings.HasSuffix(got, "Press "+tc.key+" to cancel.") {
+			t.Fatal(got)
+		}
+	}
+}

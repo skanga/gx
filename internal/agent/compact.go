@@ -10,12 +10,12 @@ import (
 	"gx/internal/model"
 )
 
-func (a *Agent) Compact(ctx context.Context) error {
-	_, err := a.compact(ctx, 4)
+func (a *Agent) Compact(ctx context.Context, notice string) error {
+	_, err := a.compact(ctx, 4, notice)
 	return err
 }
 
-func (a *Agent) compact(ctx context.Context, keep int) (bool, error) {
+func (a *Agent) compact(ctx context.Context, keep int, notice string) (bool, error) {
 	p, ok := a.Provider.(interface{ BindsReasoning() bool })
 	foldAll := ok && p.BindsReasoning() || a.Session.NeedsReasoningRefold()
 	start, end, older := a.Session.CompactionWindow(keep, foldAll)
@@ -25,6 +25,9 @@ func (a *Agent) compact(ctx context.Context, keep int) (bool, error) {
 		}
 		a.Print("Nothing to compact.\n")
 		return false, nil
+	}
+	if notice != "" {
+		a.Print(notice + "\n")
 	}
 	a.Print("Compacting conversation…\n")
 	// The summarizer receives its own instructions and excerpt, so its prefix
@@ -69,6 +72,9 @@ func (a *Agent) compact(ctx context.Context, keep int) (bool, error) {
 		if followErr == nil && ctx.Err() == nil && len(more.Calls) == 0 {
 			extra = strings.TrimSpace(more.Content)
 		}
+	}
+	if err = ctx.Err(); err != nil {
+		return false, err
 	}
 	if err = a.Session.SaveCheckpoint(start, end, notes, follow, extra); err != nil {
 		return false, err

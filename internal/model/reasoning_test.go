@@ -14,3 +14,16 @@ func TestBindsReasoningModelForms(t *testing.T) {
 		}
 	}
 }
+
+func TestFromOpenAIOrAnthropic(t *testing.T) {
+	for _, name := range []string{"anthropic/claude-3-haiku", "OPENAI/text-embedding-3-small", "Claude-Opus-4-6", "vertex/claude-opus-4@20260115", "bedrock/us.anthropic.claude-3", "openrouter/openai/gpt-6-luna", "azure/gpt-5.4-mini", "codex-mini-latest", "chatgpt-4o-latest", "o1", "O3-mini", "o4-mini"} {
+		if !FromOpenAIOrAnthropic(name) {
+			t.Fatal(name)
+		}
+	}
+	for _, name := range []string{"", "o", "oxygen-1", "local-model", "mistral/codestral", "google/gemini-3-flash", "xai/test-model", "gpt", "claud"} {
+		if FromOpenAIOrAnthropic(name) {
+			t.Fatal(name)
+		}
+	}
+}

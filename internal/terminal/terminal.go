@@ -105,6 +105,23 @@ func (t *Terminal) writeControl(s string) error {
 	return err
 }
 
+func manualCompactionNotice(name string, raw bool) string {
+	if !model.FromOpenAIOrAnthropic(name) {
+		return ""
+	}
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '�'
+		}
+		return r
+	}, name)
+	key := "Ctrl-C"
+	if raw {
+		key = "Esc"
+	}
+	return fmt.Sprintf("Compaction can drop the saved thinking of %s, so the next reply may miss some context. Press %s to cancel.", name, key)
+}
+
 func (t *Terminal) print(s string) {
 	s = clean(s)
 	t.mu.Lock()
@@ -763,6 +780,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
+	var manualCompaction bool
 	var workingTurn bool
 	turns, closeTurns := context.WithCancelCause(context.Background())
 	defer closeTurns(nil)
@@ -1094,6 +1112,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			manualCompaction = false
 			workingTurn = false
 			if switching != nil {
 				if err == nil {
@@ -1451,6 +1470,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				switch ev.key {
+				case 27:
+					if manualCompaction {
+						cancel()
+						continue
+					}
 				case 3:
 					if pressCtrlC() {
 						return nil
@@ -1576,7 +1600,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
-				go func(result chan error) { result <- t.Agent.Compact(ctx) }(done)
+				manualCompaction = true
+				notice := manualCompactionNotice(t.Model, t.raw)
+				go func(result chan error) { result <- t.Agent.Compact(ctx, notice) }(done)
 				continue
 			}
 			if len(fields) > 0 && (fields[0] == "/provider" || fields[0] == "/login") && t.NewProvider != nil {

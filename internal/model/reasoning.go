@@ -58,3 +58,18 @@ func reasoningVersion(s string) (major, minor uint64, valid bool) {
 	}
 	return major, minor, err == nil
 }
+
+// FromOpenAIOrAnthropic recognizes both model family names and routed IDs.
+func FromOpenAIOrAnthropic(id string) bool {
+	id = strings.ToLower(id)
+	if strings.HasPrefix(id, "openai/") || strings.HasPrefix(id, "anthropic/") {
+		return true
+	}
+	name := id[strings.LastIndexByte(id, '/')+1:]
+	for _, prefix := range []string{"gpt-", "claude", "chatgpt-", "codex-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(name, "anthropic.") || len(name) >= 2 && name[0] == 'o' && name[1] >= '0' && name[1] <= '9'
+}

@@ -27,7 +27,7 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 		cancel()
 		return model.Message{Role: "assistant", Content: "partial summary"}, nil
 	})
-	if err := a.Compact(ctx); !errors.Is(err, context.Canceled) {
+	if err := a.Compact(ctx, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
 	if !reflect.DeepEqual(original, a.Session.ContextMessages()) {
@@ -37,7 +37,7 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 		return model.Message{Role: "assistant", Content: "saved notes"}, nil
 	})
 	for i := 0; i < 2; i++ {
-		if err := a.Compact(context.Background()); err != nil {
+		if err := a.Compact(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestSummaryOverflowRetriesSmallerExcerpts(t *testing.T) {
 		previous = size
 		return model.Message{}, model.ErrContextOverflow
 	})
-	if err := a.Compact(context.Background()); !errors.Is(err, model.ErrContextOverflow) || attempts != 4 {
+	if err := a.Compact(context.Background(), ""); !errors.Is(err, model.ErrContextOverflow) || attempts != 4 {
 		t.Fatalf("attempts = %d, error = %v", attempts, err)
 	}
 	if !reflect.DeepEqual(a.Session.ContextMessages(), a.Session.Messages()) {
@@ -211,7 +211,7 @@ func TestManualCompactionFoldsBoundTurns(t *testing.T) {
 			if tc.callerBinds {
 				a.Provider = bindingProvider{fn}
 			}
-			if err := a.Compact(context.Background()); err != nil {
+			if err := a.Compact(context.Background(), ""); err != nil {
 				t.Fatal(err)
 			}
 			users := 0
@@ -224,5 +224,33 @@ func TestManualCompactionFoldsBoundTurns(t *testing.T) {
 				t.Fatalf("kept %d raw turns, want %d", users, tc.remaining)
 			}
 		})
+	}
+}
+
+func TestCancelCompactionDuringFollowUp(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	call := toolCall("read", "read_file", map[string]string{"path": "README.md"})
+	for _, m := range []model.Message{{Role: "user", Content: "inspect"}, {Role: "assistant", Calls: []model.Call{call}}, {Role: "tool", ToolCallID: call.ID, Content: "file"}, {Role: "assistant", Content: "done"}, {Role: "user", Content: "continue"}} {
+		if err := a.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := a.Session.ContextMessages()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		calls++
+		if calls == 2 {
+			cancel()
+			return model.Message{}, context.Canceled
+		}
+		return model.Message{Role: "assistant", Content: "Initial summary."}, nil
+	})
+	if err := a.Compact(ctx, ""); !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+	if !reflect.DeepEqual(original, a.Session.ContextMessages()) {
+		t.Fatal("cancelled follow-up saved a checkpoint")
 	}
 }
