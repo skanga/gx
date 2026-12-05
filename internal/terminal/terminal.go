@@ -74,6 +74,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	ProgramResume  *ProgramResume
 	NewProvider    func(string) *provider.Client
 	launchModel    string
 	profileModel   string
@@ -1006,7 +1007,28 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		clipboard.start(runtime.GOOS, imageOnly)
 	}
 
+	var observed *session.Session
+	var saved <-chan struct{}
+	if t.raw && t.ProgramResume != nil {
+		defer func() {
+			if runErr == nil {
+				if frame := t.ProgramResume.clear(resumeHeader()); frame != "" {
+					_ = t.writeControl(frame)
+				}
+			}
+		}()
+	}
 	for {
+		if t.raw && t.ProgramResume != nil && observed != t.Agent.Session {
+			observed = t.Agent.Session
+			saved = observed.WhenSaved()
+			select {
+			case <-saved:
+				saved = nil
+				t.reportResume()
+			default:
+			}
+		}
 		if input.limitRejected {
 			input.limitRejected = false
 			t.print(pasteLimitNotice + "\n")
@@ -1049,6 +1071,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
+		case <-saved:
+			saved = nil
+			t.reportResume()
 		case <-wireClipboard.timeout:
 			if notice := wireClipboard.expire(); notice != "" {
 				t.print(notice + "\n")

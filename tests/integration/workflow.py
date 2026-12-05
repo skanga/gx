@@ -1038,6 +1038,62 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# Verify the exact OSC 7577 bytes on the PTY while the resumed session is live.
+resume_token = "dummy-token-replace-me"
+resume_env = {"OSC7577_TOKEN": resume_token, "GX_HOME": str(tmp / "program-resume")}
+def resume_frame(t):
+    t.expect(b"\x1b]7577;")
+    t.expect(b"\x1b\\")
+    body, tag = re.findall(rb"\x1b\]7577;([^\x1b]+):mac=([0-9a-f]{64})\x1b\\", t.output)[-1]
+    assert hashlib.sha256(body + b":" + resume_token.encode()).hexdigest().encode() == tag
+    fields = dict(item.split("=", 1) for item in body.decode().split(":"))
+    assert int(fields["pid"]) == t.pid and int(fields["time"]) > 0
+    return fields
+
+t = Terminal(extra_env=resume_env, flags=("--full-access",))
+assert b"\x1b]7577;" not in t.output
+requests.clear()
+probe = repo / "resume-token-probe"
+steps = [("shell", {"command": 'if printenv OSC7577_TOKEN >/dev/null; then echo leaked; else echo absent; fi > resume-token-probe'})]
+t.send(b"Check the terminal environment.")
+frame = resume_frame(t)
+assert base64.b64decode(frame["cwd"]).decode() == str(repo.resolve())
+args = [base64.b64decode(value).decode() for value in frame["argv"].split(",")]
+assert args[:2] == [str(binary), "--resume"]
+folder = Path(args[2])
+assert folder.parent == Path(resume_env["GX_HOME"]).resolve() / "session-files" and folder.is_dir()
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert probe.read_text().strip() == "absent"
+steps = []
+t.send(b"/new")
+t.expect(b"gx> ")
+t.send(b"Start another saved conversation.")
+second = resume_frame(t)
+assert second["argv"] != frame["argv"]
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.send(b"/quit")
+assert resume_frame(t)["clear"] == "1"
+t.close(finished=True)
+assert t.output.count(b"\x1b]7577;") == 3 and resume_token.encode() not in t.output
+t = Terminal(extra_env=resume_env, flags=("--resume", str(folder)))
+assert resume_frame(t)["argv"] == frame["argv"]
+t.close(terminate=True)
+assert t.output.count(b"\x1b]7577;") == 1
+t = Terminal(extra_env=resume_env, flags=("--resume", str(folder)))
+assert resume_frame(t)["argv"] == frame["argv"]
+os.kill(t.pid, signal.SIGHUP)
+t.close(finished=True, expected_signal=signal.SIGHUP)
+assert t.output.count(b"\x1b]7577;") == 1
+for path in Path(resume_env["GX_HOME"]).rglob("*"):
+    if path.is_file():
+        assert resume_token.encode() not in path.read_bytes(), path
+t = Terminal(extra_env=dict(resume_env, OSC7577_TOKEN="bad"), flags=("--resume", str(folder)))
+t.close()
+assert b"\x1b]7577;" not in t.output
+requests.clear()
+
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":
     copy_bin = repo.parent / "copy-bin"

@@ -74,6 +74,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	firstSave      chan struct{}
 	undo           []int // Indices of edits completed during this open session.
 	steeringQueued chan struct{}
 	cancelRequest  context.CancelCauseFunc
@@ -499,6 +500,10 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 		return err
 	}
 	s.state = next
+	if s.firstSave != nil {
+		close(s.firstSave)
+		s.firstSave = nil
+	}
 	return filelock.SyncDir(dir)
 }
 
@@ -627,6 +632,26 @@ func (s *Session) TurnCount() int {
 		return summary.Turns
 	}
 	return 0
+}
+
+// WhenSaved returns a closed channel for an existing snapshot, or wakes the
+// terminal when the first save installs it. Ephemeral sessions never signal.
+func (s *Session) WhenSaved() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memory {
+		return nil
+	}
+	if s.firstSave != nil {
+		return s.firstSave
+	}
+	ready := make(chan struct{})
+	if info, err := os.Stat(s.path); err == nil && info.Mode().IsRegular() {
+		close(ready)
+	} else {
+		s.firstSave = ready
+	}
+	return ready
 }
 
 // SavedID names the currently resumable snapshot, including an empty fork.

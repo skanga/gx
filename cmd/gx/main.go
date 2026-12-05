@@ -54,6 +54,7 @@ func buildVersion() string {
 }
 
 func run() error {
+	programResume := terminal.TakeProgramResume()
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
 		return mcp.ServeOwner(os.Args[2])
 	}
@@ -387,7 +388,7 @@ func run() error {
 	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, InitialPrompt: launch.prompt}
+	term := terminal.Terminal{ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, InitialPrompt: launch.prompt}
 	return term.Run(os.Stdin, launch.resume && !launch.pick)
 }
 func main() {
