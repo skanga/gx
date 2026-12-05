@@ -1,0 +1,108 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+)
+
+type turnSeal struct {
+	End         int
+	Digest      string
+	Interrupted bool `json:",omitempty"`
+}
+
+// Hash messages and their tool ledger together, including edits and full
+// outputs. Checkpoints and session preferences can change between turns.
+func (s snapshot) turnDigest(start int, seal turnSeal, ops map[string]Operation) string {
+	hash := sha256.New()
+	encoder := json.NewEncoder(hash)
+	encoder.Encode(s.Repository)
+	encoder.Encode(start)
+	encoder.Encode(seal.End)
+	encoder.Encode(seal.Interrupted)
+	for _, m := range s.Messages[start:seal.End] {
+		encoder.Encode(m)
+		if m.Role == "tool" {
+			op, ok := ops[m.ToolCallID]
+			encoder.Encode(ok)
+			if ok {
+				encoder.Encode(op)
+			}
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (s snapshot) operationIndex() map[string]Operation {
+	ops := make(map[string]Operation, len(s.Operations))
+	for _, op := range s.Operations {
+		ops[op.Call.ID] = op
+	}
+	return ops
+}
+
+func (s *snapshot) sealFinishedTurns() {
+	start := 0
+	if n := len(s.TurnSeals); n > 0 {
+		last := s.TurnSeals[n-1]
+		start = last.End
+		// Resolving pending calls can append tool results after interruption.
+		// Extend that interrupted turn until the next user prompt starts.
+		if last.Interrupted && start < len(s.Messages) && s.Messages[start].Role != "user" {
+			s.TurnSeals = s.TurnSeals[:n-1]
+			start = 0
+			if n > 1 {
+				start = s.TurnSeals[n-2].End
+			}
+		}
+	}
+	var ops map[string]Operation
+	seal := func(end int, interrupted bool) {
+		if ops == nil {
+			ops = s.operationIndex()
+			s.TurnSeals = slices.Clip(s.TurnSeals)
+		}
+		item := turnSeal{End: end, Interrupted: interrupted}
+		item.Digest = s.turnDigest(start, item, ops)
+		s.TurnSeals = append(s.TurnSeals, item)
+		start = end
+	}
+	for i := start; i < len(s.Messages); i++ {
+		m := s.Messages[i]
+		if m.Role == "user" && i > start {
+			seal(i, true)
+		}
+		if m.Role == "assistant" && len(m.Calls) == 0 {
+			seal(i+1, false)
+		}
+	}
+	if s.Interrupted && len(s.Messages) > start {
+		seal(len(s.Messages), true)
+	}
+}
+
+func (s snapshot) verifiedTurns() (int, int) {
+	start := 0
+	if len(s.TurnSeals) == 0 {
+		return 0, 0
+	}
+	ops := s.operationIndex()
+	for i, seal := range s.TurnSeals {
+		if seal.End <= start || seal.End > len(s.Messages) || seal.Digest == "" || seal.Digest != s.turnDigest(start, seal, ops) {
+			return i, start
+		}
+		start = seal.End
+	}
+	return len(s.TurnSeals), start
+}
+
+func (s *snapshot) trimSeals(end int) {
+	for i, seal := range s.TurnSeals {
+		if seal.End > end {
+			s.TurnSeals = s.TurnSeals[:i]
+			return
+		}
+	}
+}

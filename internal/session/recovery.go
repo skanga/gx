@@ -1,0 +1,238 @@
+package session
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"gx/internal/model"
+)
+
+var (
+	ErrRecoveryBoundary   = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
+	ErrUnsafeRecoveryPath = errors.New("durable session storage is unsafe or does not support required private permissions")
+)
+
+type RecoveryResult struct {
+	Kind                   string `json:"kind"`
+	SourceID               string `json:"source_id"`
+	RecoveredID            string `json:"recovered_id"`
+	Status                 string `json:"status"`
+	Turns                  int    `json:"history_turns"`
+	PermissionRulesDropped bool   `json:"permission_rules_dropped"`
+}
+
+// Recover publishes a new session, reading one generation of the source
+// without taking over its writer or invoking its pending operations.
+func Recover(root, repo, id string) (RecoveryResult, error) {
+	var result RecoveryResult
+	f, err := openSnapshot(root, repo, id)
+	if err != nil {
+		return result, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return result, err
+	}
+	path := f.Name()
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return result, err
+	}
+	if !entry.Mode().IsRegular() || !os.SameFile(entry, info) {
+		return result, ErrUnsafeRecoveryPath
+	}
+	for _, name := range []string{path, filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
+		stat, err := os.Lstat(name)
+		if err != nil {
+			return result, err
+		}
+		if stat.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && stat.Mode().Perm()&0022 != 0 {
+			return result, ErrUnsafeRecoveryPath
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return result, err
+	}
+	state, complete, err := recoverySnapshot(data)
+	if err != nil || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
+		return result, ErrRecoveryBoundary
+	}
+
+	// New snapshots carry independent checksums for each finished turn.
+	// A readable but modified turn is damage, as is a missing tool ledger.
+	turns, _ := state.verifiedTurns()
+	if len(state.TurnSeals) > 0 {
+		state.TurnSeals = state.TurnSeals[:turns]
+	} else {
+		// Older snapshots have no checksum. Derive candidate boundaries
+		// from the readable messages and verify their saved tool results.
+		state.Interrupted = complete && state.Interrupted
+		state.sealFinishedTurns()
+	}
+	for len(state.TurnSeals) > 0 {
+		last := state.TurnSeals[len(state.TurnSeals)-1]
+		end := last.End
+		state.Messages = state.Messages[:end]
+		for len(state.Checkpoints) > 0 && state.Checkpoints[len(state.Checkpoints)-1].End > end {
+			state.Checkpoints = state.Checkpoints[:len(state.Checkpoints)-1]
+		}
+		if validateCheckpoints(state) == nil && recoveryLedger(&state) {
+			state.Interrupted = last.Interrupted
+			break
+		}
+		state.TurnSeals = state.TurnSeals[:len(state.TurnSeals)-1]
+	}
+	turns = len(state.TurnSeals)
+	if turns == 0 {
+		return result, ErrRecoveryBoundary
+	}
+	if state.Title == "" && state.Summary != nil {
+		state.Title = state.Summary.Title
+	}
+	state.Summary = nil
+	state.Language = ""
+	state.ActiveAt = 0
+	dst, err := Open(root, state.Repository, false)
+	if err != nil {
+		return result, err
+	}
+	defer dst.Close()
+	if err = dst.save(state); err != nil {
+		return result, err
+	}
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: "recovered", Turns: turns}, nil
+}
+
+// Decode finished array entries independently. A cut through the next entry
+// cannot contribute a partial message, result or edit to the recovered copy.
+func readRecoveryArray[T any](dec *json.Decoder, dst *[]T) error {
+	start, err := dec.Token()
+	if err != nil || start == nil {
+		return err
+	}
+	if start != json.Delim('[') {
+		return ErrRecoveryBoundary
+	}
+	for dec.More() {
+		var item T
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		*dst = append(*dst, item)
+	}
+	_, err = dec.Token()
+	return err
+}
+
+func recoverySnapshot(data []byte) (snapshot, bool, error) {
+	var s snapshot
+	d := json.NewDecoder(bytes.NewReader(data))
+	start, err := d.Token()
+	if err != nil || start != json.Delim('{') {
+		return s, false, ErrRecoveryBoundary
+	}
+	seen := map[string]bool{}
+	fields := map[string]any{"Version": &s.Version, "Repository": &s.Repository, "Summary": &s.Summary, "Title": &s.Title, "ActiveAt": &s.ActiveAt, "Model": &s.Model, "Interrupted": &s.Interrupted, "Fast": &s.Fast, "FastBinding": &s.FastBinding, "Effort": &s.Effort, "Language": &s.Language}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			break
+		}
+		name, ok := key.(string)
+		if !ok || seen[name] {
+			return s, false, ErrRecoveryBoundary
+		}
+		seen[name] = true
+		switch name {
+		case "TurnSeals":
+			err = readRecoveryArray(d, &s.TurnSeals)
+		case "Messages":
+			err = readRecoveryArray(d, &s.Messages)
+		case "Operations":
+			err = readRecoveryArray(d, &s.Operations)
+		case "Checkpoints":
+			err = readRecoveryArray(d, &s.Checkpoints)
+		default:
+			if dst := fields[name]; dst != nil {
+				err = d.Decode(dst)
+			} else {
+				var unused json.RawMessage
+				err = d.Decode(&unused)
+			}
+		}
+		if err != nil {
+			if name != "Messages" && name != "Operations" {
+				return s, false, ErrRecoveryBoundary
+			}
+			return s, false, nil
+		}
+	}
+	if token, err := d.Token(); err != nil || token != json.Delim('}') {
+		return s, false, nil
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return s, false, nil
+	}
+	return s, true, nil
+}
+
+// A retained tool response must match both the call and its saved operation.
+// This preserves output handles and edit history without inventing results.
+func recoveryLedger(s *snapshot) bool {
+	ops := map[string]Operation{}
+	for _, op := range s.Operations {
+		if _, dup := ops[op.Call.ID]; dup {
+			return false
+		}
+		ops[op.Call.ID] = op
+	}
+	calls := map[string]bool{}
+	pending := map[string]model.Call{}
+	var kept []Operation
+	inTurn := false
+	for _, m := range s.Messages {
+		switch m.Role {
+		case "user":
+			if len(pending) > 0 {
+				return false
+			}
+			inTurn = true
+		case "assistant":
+			if !inTurn || len(pending) > 0 {
+				return false
+			}
+			for _, c := range m.Calls {
+				if c.ID == "" || c.Name == "" || calls[c.ID] {
+					return false
+				}
+				calls[c.ID] = true
+				pending[c.ID] = c
+			}
+			if len(m.Calls) == 0 {
+				inTurn = false
+			}
+		case "tool":
+			c, found := pending[m.ToolCallID]
+			op, ok := ops[m.ToolCallID]
+			if !found || !ok || op.Call != c || op.Status == "" || op.Status == "started" || op.Result != m.Content {
+				return false
+			}
+			kept = append(kept, op)
+			delete(pending, c.ID)
+		default:
+			return false
+		}
+	}
+	if len(pending) != 0 {
+		return false
+	}
+	s.Operations = kept
+	return true
+}

@@ -67,44 +67,67 @@ func LatestSummary(root, repo string) (Summary, error) {
 	return page.Sessions[0], nil
 }
 
+func openSnapshotFile(path string) (*os.File, error) {
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, ErrUnsafeRecoveryPath
+	}
+	return openForListing(path)
+}
+
 // Explicit session IDs belong to the profile. Try this workspace first so
 // normal inspections and forks do not scan the whole profile.
-func readSnapshot(root, repo, id string) (snapshot, error) {
-	var state snapshot
+func openSnapshot(root, repo, id string) (*os.File, error) {
 	if !validID(id) {
-		return state, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	dir, _, err := location(root, repo)
 	if err != nil {
-		return state, err
+		return nil, err
 	}
 	path := filepath.Join(dir, id+".json")
-	f, err := openForListing(path)
+	f, err := openSnapshotFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		dirs, e := catalogDirs(dir, true)
 		if e != nil {
-			return state, e
+			return nil, e
 		}
 		for _, other := range dirs {
 			if other == dir {
 				continue
 			}
 			path = filepath.Join(other, id+".json")
-			f, err = openForListing(path)
+			f, err = openSnapshotFile(path)
 			if !errors.Is(err, os.ErrNotExist) {
 				break
 			}
 		}
 	}
 	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func readSnapshot(root, repo, id string) (snapshot, error) {
+	var state snapshot
+	f, err := openSnapshot(root, repo, id)
+	if err != nil {
 		return state, err
 	}
+	path := f.Name()
 	defer f.Close()
 	if err = json.NewDecoder(f).Decode(&state); err != nil {
 		return state, err
 	}
 	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
 		return state, errors.New("invalid saved session")
+	}
+	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
+		return state, errors.New("saved turn checksum mismatch; use gx session recover " + id)
 	}
 	if state.ActiveAt == 0 {
 		info, err := f.Stat()

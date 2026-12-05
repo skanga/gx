@@ -40,8 +40,9 @@ type snapshot struct {
 	Repository  string
 	Language    string          `json:",omitempty"`
 	Summary     *displaySummary `json:",omitempty"`
-	Messages    []model.Message
+	TurnSeals   []turnSeal      `json:",omitempty"`
 	Operations  []Operation
+	Messages    []model.Message
 	FastBinding string `json:",omitempty"`
 	Fast        *bool  `json:",omitempty"`
 	Effort      string `json:",omitempty"`
@@ -240,6 +241,9 @@ func (s *Session) load(repo string) error {
 	if saved.Version != 1 || saved.Repository != repo {
 		return errors.New("incompatible session or repository")
 	}
+	if n, _ := saved.verifiedTurns(); n != len(saved.TurnSeals) {
+		return errors.New("saved turn checksum mismatch; use gx session recover " + s.id)
+	}
 	if err := validateCheckpoints(saved); err != nil {
 		return err
 	}
@@ -344,6 +348,7 @@ func (s *Session) save(next snapshot) error {
 	if next.Summary != nil {
 		created = next.Summary.Created * int64(time.Millisecond)
 	}
+	next.sealFinishedTurns()
 	next.Language = next.conversationLanguage()
 	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
 	if s.memory {

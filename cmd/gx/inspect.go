@@ -15,7 +15,7 @@ import (
 
 var errReported = errors.New("command failed")
 
-const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]"
+const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
 
 type sessionTarget struct {
 	id               string
@@ -29,17 +29,20 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 		return err
 	}
 	forking := len(args) > 0 && args[0] == "fork"
-	if forking {
+	recovering := len(args) > 0 && args[0] == "recover"
+	if forking || recovering {
 		args = args[1:]
 	}
 	target, err := parseSessionTarget(args)
-	if err == nil && forking && target.tail != 0 {
+	if err == nil && (forking || recovering) && target.tail != 0 {
 		err = errors.New("invalid arguments")
 	}
 	if err != nil {
 		code := "InvalidSessionDetailArgs"
 		if forking {
 			code = "InvalidSessionForkArgs"
+		} else if recovering {
+			code = "InvalidSessionRecoveryArgs"
 		}
 		return sessionUsageFailure(out, target.asJSON, "session", code, sessionUsage, err)
 	}
@@ -48,6 +51,9 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 		return err
 	}
 	repo := repositoryRoot(dir)
+	if recovering {
+		return recoverSession(storage, repo, target, out)
+	}
 	if forking {
 		return forkSession(storage, repo, target, out)
 	}
@@ -247,6 +253,12 @@ func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 	if errors.Is(err, session.ErrNoSavedSessions) {
 		code = "NoSavedSessions"
 	}
+	if errors.Is(err, session.ErrRecoveryBoundary) {
+		code = "SessionRecoveryBoundaryInvalid"
+	}
+	if errors.Is(err, session.ErrUnsafeRecoveryPath) {
+		code = "DurablePathUnsafe"
+	}
 	if !asJSON {
 		return err
 	}
@@ -269,5 +281,17 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 		return json.NewEncoder(out).Encode(result)
 	}
 	_, err = fmt.Fprintf(out, "[session fork] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.ForkID, result.Turns, result.ForkID)
+	return err
+}
+
+func recoverSession(storage, repo string, target sessionTarget, out io.Writer) error {
+	result, err := session.Recover(storage, repo, target.id)
+	if err != nil {
+		return sessionLookupError(out, target.asJSON, err)
+	}
+	if target.asJSON {
+		return json.NewEncoder(out).Encode(result)
+	}
+	_, err = fmt.Fprintf(out, "[session recovery] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.RecoveredID, result.Turns, result.RecoveredID)
 	return err
 }

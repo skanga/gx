@@ -87,14 +87,14 @@ var completionCommands = map[string]string{
 	"mcp":    "list show approve reject add remove",
 	"config": "list get set unset", "config get": historyKey, "config set": historyKey, "config unset": historyKey, "config set " + historyKey: "true false",
 	"provider": "chat codex", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
-	"session": "last resume fork", "session resume": "last", "session fork": "last",
+	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
 var completionFlags = map[string]string{
 	"mcp add": "--env --global --header --help --no-login --project", "mcp remove": "--global --help --project",
 	"mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
-	"session fork": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
+	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
 	"models": "--help --json", "completion": "--help", "permissions": "--help --json",
 }
 
