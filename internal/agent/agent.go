@@ -30,6 +30,12 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
 
+type ApprovalPrompt struct {
+	Text         string
+	Label        string
+	SessionScope string
+}
+
 type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
@@ -46,7 +52,7 @@ type Agent struct {
 	ShellTimeout        time.Duration
 	grantMu             sync.Mutex
 	grants              []permissions.Grant
-	Confirm             func(context.Context, string) (string, error)
+	Confirm             func(context.Context, ApprovalPrompt) (string, error)
 }
 
 func (a *Agent) SessionGrants() []permissions.Grant {
@@ -116,16 +122,24 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 }
 
 func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason string, remember bool) (bool, error) {
-	text := fmt.Sprintf("%s\n%s %s", reason+"\nTarget: "+action.Target, action.Call.Name, action.Call.Arguments)
+	label := action.Target
+	if action.Call.Name == "shell" {
+		label = action.ShellCommand()
+	}
+	prompt := ApprovalPrompt{
+		Label: action.Call.Name + " " + label,
+		Text:  fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+	}
 	if action.Edit != nil {
-		text += "\n" + session.FormatEdit(*action.Edit)
+		prompt.Text += "\n" + session.FormatEdit(*action.Edit)
 	}
 	var offer permissions.Grant
 	if remember {
 		offer = permissions.Offer(a.Workspace.Root, action)
-		text += "\nType session to allow this scope for the open session: " + offer.String()
+		prompt.SessionScope = offer.String()
+		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
 	}
-	answer, err := a.Confirm(ctx, text)
+	answer, err := a.Confirm(ctx, prompt)
 	if err != nil {
 		return false, err
 	}

@@ -10,9 +10,8 @@ import (
 	"gx/internal/model"
 )
 
-func (a *Agent) Compact(ctx context.Context, notice string) error {
-	_, err := a.compact(ctx, 4, notice)
-	return err
+func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
+	return a.compact(ctx, 4, notice)
 }
 
 func (a *Agent) compact(ctx context.Context, keep int, notice string) (bool, error) {

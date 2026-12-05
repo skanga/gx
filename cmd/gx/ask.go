@@ -316,14 +316,14 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		defer display.finishLine()
 	}
 	in := bufio.NewReader(os.Stdin)
-	confirm := func(ctx context.Context, question string) (string, error) {
+	confirm := func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
 		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable
 		}
 		if display != nil {
 			display.finishLine()
 		}
-		fmt.Fprint(os.Stderr, question, "\nAllow? [y/N] ")
+		fmt.Fprint(os.Stderr, question.Text, "\nAllow? [y/N] ")
 		answer := make(chan string, 1)
 		go func() { line, _ := in.ReadString('\n'); answer <- strings.TrimSpace(line) }()
 		select {

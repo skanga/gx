@@ -73,6 +73,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 type question struct {
 	ctx      context.Context
 	text     string
+	status   string
 	response chan string
 }
 type Terminal struct {
@@ -332,8 +333,8 @@ func (t *Terminal) hide() {
 	}
 }
 
-func (t *Terminal) confirm(ctx context.Context, text string) (string, error) {
-	q := question{ctx, text, make(chan string, 1)}
+func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (string, error) {
+	q := question{ctx: ctx, text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)}
 	select {
 	case t.questions <- q:
 	case <-ctx.Done():
@@ -1043,7 +1044,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var tabTimer *time.Timer
 	var tabTick <-chan time.Time
 	var tabDeadline time.Time
-	var failedTurn bool
+	settledStatus := programIdle
+	var lastStatus string
+	var compacted bool
 	if t.raw {
 		fallbackTab = workspaceTab(t.Repo)
 		tab.progress = supportsTabProgress(os.Getenv)
@@ -1051,7 +1054,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if tabTimer != nil {
 				tabTimer.Stop()
 			}
-			end := clearTitle
+			end := clearTitle + clearProgramStatus
 			if tab.progress {
 				end += clearProgress
 			}
@@ -1071,7 +1074,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	for {
 		if t.raw && observed != t.Agent.Session {
-			failedTurn = false
+			settledStatus = programIdle
 			tab.base = tabBase("", fallbackTab)
 			lastTitle = ""
 			observed = t.Agent.Session
@@ -1135,15 +1138,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if t.raw {
 			state := tabIdle
+			status := settledStatus
 			switch {
 			case waiting != nil:
 				state = tabBlocked
+				status = waiting.status
 			case workingTurn || manualCompaction:
 				state = tabWorking
-			case failedTurn:
+				status = programWorking
+			case settledStatus == programError:
 				state = tabFailed
 			}
 			wire, wake := tab.update(time.Now(), state)
+			if status != lastStatus {
+				wire += status
+				lastStatus = status
+			}
 			if wire != "" {
 				_ = t.writeControl(wire)
 			}
@@ -1269,7 +1279,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		case err := <-done:
 			if workingTurn || manualCompaction {
-				failedTurn = err != nil && !errors.Is(err, context.Canceled)
+				switch {
+				case errors.Is(err, context.Canceled):
+					settledStatus = programIdle
+				case err != nil:
+					settledStatus = programError
+				case workingTurn || compacted:
+					settledStatus = programDone
+				default:
+					settledStatus = programIdle
+				}
 			}
 			disarmEscape()
 			manualCompaction = false
@@ -1813,8 +1832,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel = stop
 				done = make(chan error, 1)
 				manualCompaction = true
+				compacted = false
 				notice := manualCompactionNotice(t.Model, t.raw)
-				go func(result chan error) { result <- t.Agent.Compact(ctx, notice) }(done)
+				go func(result chan error) {
+					var err error
+					compacted, err = t.Agent.Compact(ctx, notice)
+					result <- err
+				}(done)
 				continue
 			}
 			if len(fields) > 0 && (fields[0] == "/provider" || fields[0] == "/login") && t.NewProvider != nil {

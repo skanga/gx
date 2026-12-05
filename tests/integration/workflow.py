@@ -1191,18 +1191,28 @@ requests.clear()
 steps = [("read_file", {"path": "README.md"})]
 t = Terminal(extra_env=tab_env, flags=("--ask",))
 t.expect(b"\x1b]0;gx v")
+t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
 t.send(b"Check tab activity.")
 t.expect(b"\x1b]9;4;3;0\x1b\\")
+t.expect(b"\x1b]7501;state=working:app=gx\x1b\\")
 t.expect(b"\x1b]0;? gx / Check tab activity.\x1b\\")
 t.expect(b"\x1b]9;4;4;100\x1b\\")
+t.expect(b"\x1b]7501;state=blocked:kind=permission:app=gx:msg=")
+t.expect(b"\x1b\\")
+encoded = t.output.split(b"state=blocked:kind=permission:app=gx:msg=", 1)[1].split(b"\x1b\\", 1)[0]
+message = base64.b64decode(encoded, validate=True).decode()
+assert message.startswith(f"read_file {repo}/README.md [1] Yes [2] "), message
+assert message.endswith(" [3] No"), message
 t.send(b"y")
 t.expect(b"Session continued.")
 t.expect(b"\x1b]0;gx / Check tab activity.\x1b\\")
 t.expect(b"\x1b]9;4;0;0\x1b\\")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 t.send(b"/rename A new tab title")
 t.expect(b"\x1b]0;gx / A new tab title\x1b\\")
 t.send(b"/quit")
 t.expect(b"\x1b]0;\x1b\\")
+t.expect(b"\x1b]7501;state=clear\x1b\\")
 t.close(finished=True)
 steps = []
 requests.clear()
@@ -2365,6 +2375,7 @@ t = Terminal()
 t.send(b"Read the project instructions.")
 t.expect(b"Agent step limit reached")
 t.expect("\x1b]0;✗ gx / Read the project instructions.\x1b\\".encode())
+t.expect(b"\x1b]7501;state=error:app=gx\x1b\\")
 assert len(requests) == 1
 t.close(terminate=True)
 steps = []
@@ -2494,6 +2505,7 @@ assert "2|end of complete result" in requests[-1]["messages"][-1]["content"]
 t.send(b"/compact")
 t.expect(b"Conversation compacted.")
 t.expect(b"gx> ")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 t.close(terminate=True)
 t = Terminal(True)
 requests.clear()
@@ -2715,6 +2727,7 @@ t = Terminal(flags=("--model", "azure/gpt-5.4-mini"))
 t.send(b"/compact")
 t.expect(b"Nothing to compact.")
 t.expect(b"gx> ")
+t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
 assert b"saved thinking" not in t.output
 exchange(t, "First uncompacted turn.")
 exchange(t, "Second uncompacted turn.")
@@ -2728,6 +2741,7 @@ try:
     os.write(t.fd, b"\x1b")
     t.expect(b"Interrupted.")
     t.expect(b"gx> ")
+    t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
     assert t.output.count(b"saved thinking") == 1 and b"Conversation compacted." not in t.output
 finally:
     release.set()

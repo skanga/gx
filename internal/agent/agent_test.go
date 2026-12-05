@@ -34,7 +34,10 @@ func newTestAgent(t *testing.T, mode string) (*Agent, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &Agent{Workspace: w, Session: s, Mode: mode, Print: func(string) {}, Confirm: func(context.Context, string) (string, error) { t.Fatal("unexpected user prompt"); return "", nil }}
+	a := &Agent{Workspace: w, Session: s, Mode: mode, Print: func(string) {}, Confirm: func(context.Context, ApprovalPrompt) (string, error) {
+		t.Fatal("unexpected user prompt")
+		return "", nil
+	}}
 	t.Cleanup(func() { a.Session.Close() })
 	return a, store
 }
@@ -72,7 +75,8 @@ func TestAskShowsDiffAndRejectsStaleApproval(t *testing.T) {
 	call := toolCall("edit", "edit_file", map[string]string{"path": "code", "old_string": "before", "new_string": "after"})
 	a.Provider = scripted(t, []model.Call{call}, nil)
 	prompted := false
-	a.Confirm = func(_ context.Context, question string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+		question := prompt.Text
 		prompted = true
 		for _, want := range []string{"edit_file", "-before", "+after"} {
 			if !strings.Contains(question, want) {
@@ -108,7 +112,8 @@ func TestUnavailableReviewRequiresUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompts := 0
-	a.Confirm = func(_ context.Context, s string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+		s := prompt.Text
 		prompts++
 		if !strings.Contains(s, "review service offline") || !strings.Contains(s, "Target: "+target) {
 			t.Fatal(s)
@@ -195,7 +200,8 @@ func TestUncertainRepeatRequiresFreshDecision(t *testing.T) {
 	a.rememberGrant(permissions.Offer(a.Workspace.Root, prior))
 	a.Provider = scripted(t, []model.Call{other, retry}, nil)
 	prompts := 0
-	a.Confirm = func(_ context.Context, s string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+		s := prompt.Text
 		prompts++
 		if !strings.Contains(s, "pwd") || strings.Contains(s, "Type session") {
 			t.Fatal(s)
@@ -303,7 +309,8 @@ func TestRepositorySkillDiscoveryAndApprovedLoad(t *testing.T) {
 		}
 	}
 	approved := false
-	a.Confirm = func(_ context.Context, question string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+		question := prompt.Text
 		approved = strings.Contains(question, "skill") && strings.Contains(question, "SKILL.md")
 		if approved {
 			return "yes", nil
@@ -351,7 +358,8 @@ func TestRememberedWorkspaceApproval(t *testing.T) {
 	}
 	a.Provider = scripted(t, calls, nil)
 	prompts := 0
-	a.Confirm = func(_ context.Context, question string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+		question := prompt.Text
 		prompts++
 		if prompts == 1 {
 			if !strings.Contains(question, "read, list, search and edit files under") {
@@ -379,7 +387,7 @@ func TestShellGrantMatchesCommandAndDirectory(t *testing.T) {
 		toolCall("d", "shell", map[string]string{"command": "pwd", "cwd": t.TempDir()}),
 	}
 	a.Provider = scripted(t, commands, nil)
-	a.Confirm = func(_ context.Context, question string) (string, error) {
+	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
 		if len(a.SessionGrants()) == 0 {
 			return "session", nil
 		}
@@ -409,7 +417,7 @@ func TestConfiguredShellRuleMatchesExactWorkspaceCommand(t *testing.T) {
 		toolCall("b", "shell", map[string]string{"command": "pwd -P"}),
 		toolCall("c", "shell", map[string]string{"command": "pwd", "cwd": t.TempDir()}),
 	}
-	a.Confirm = func(context.Context, string) (string, error) { return "no", nil }
+	a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { return "no", nil }
 	a.Provider = scripted(t, calls, nil)
 	if err := a.Run(context.Background(), "check rules"); err != nil {
 		t.Fatal(err)
@@ -436,7 +444,7 @@ func TestConfiguredCommandWildcardAdmission(t *testing.T) {
 		toolCall("external", "shell", map[string]string{"command": "pwd -P", "cwd": t.TempDir()}),
 	}
 	prompts := 0
-	a.Confirm = func(context.Context, string) (string, error) { prompts++; return "no", nil }
+	a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { prompts++; return "no", nil }
 	a.Provider = scripted(t, calls, nil)
 	if err := a.Run(context.Background(), "check wildcard"); err != nil {
 		t.Fatal(err)
