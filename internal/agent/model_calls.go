@@ -11,8 +11,9 @@ import (
 )
 
 type requestAttempt struct {
-	number    int
-	automatic bool
+	number          int
+	automatic       bool
+	summaryFallback bool
 }
 
 type turnProgress struct {
@@ -76,6 +77,15 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	if identified, ok := a.Provider.(interface{ CallIdentity() (string, string) }); ok {
 		provider, name = identified.CallIdentity()
 	}
+	var summaryModel string
+	summary, hasSummaryModels := a.Provider.(summaryModelProvider)
+	if purpose == "compaction" && hasSummaryModels {
+		primary, fallback := summary.SummaryModels()
+		summaryModel = primary
+		if attempt.summaryFallback {
+			summaryModel, name = fallback, fallback
+		}
+	}
 	start := time.Now()
 	r := model.CallRecord{Purpose: purpose, Provider: provider, Model: name}
 	var streamed model.TokenEstimator
@@ -112,6 +122,8 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	var err error
 	if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
 		reply, err = p.TurnAfterCompaction(ctx, history, tools, show)
+	} else if summaryModel != "" {
+		reply, err = summary.SummaryTurn(ctx, summaryModel, history, show)
 	} else {
 		reply, err = a.Provider.Turn(ctx, history, tools, show)
 	}

@@ -29,6 +29,11 @@ const (
 	CompactionEnded
 )
 
+type summaryModelProvider interface {
+	SummaryModels() (primary, fallback string)
+	SummaryTurn(context.Context, string, []model.Message, func(string)) (model.Message, error)
+}
+
 func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
 	return a.compact(ctx, 4, notice)
 }
@@ -63,18 +68,40 @@ func (a *Agent) compact(ctx context.Context, keep int, notice string) (compacted
 			report(CompactionWriting, n)
 		}
 	}
-	requestSummary := func(messages []model.Message) (model.Message, error) {
+	ask := func(messages []model.Message, fallback bool) (model.Message, error) {
 		var emit func(string)
 		if counter != nil {
 			report(CompactionRequested, 0)
 			emit = func(text string) { reportNotes(counter.Feed(text)) }
 		}
-		reply, err := a.recordedTurn(ctx, "compaction", requestAttempt{}, false, messages, nil, emit, nil)
+		reply, err := a.recordedTurn(ctx, "compaction", requestAttempt{summaryFallback: fallback}, false, messages, nil, emit, nil)
 		if counter != nil {
 			counter.EndLine()
 			reportNotes(counter.Percent())
 		}
 		return reply, err
+	}
+	requestSummary := func(messages []model.Message) (model.Message, error) {
+		var fallback string
+		if p, ok := a.Provider.(summaryModelProvider); ok {
+			_, fallback = p.SummaryModels()
+		}
+		reply, err := ask(messages, false)
+		if fallback == "" || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return reply, err
+		}
+		var failed SummaryError
+		if err != nil && !errors.As(err, &failed) {
+			return reply, err
+		}
+		if err == nil && len(reply.Calls) == 0 && strings.TrimSpace(reply.Content) != "" {
+			return reply, nil
+		}
+		retried, retryErr := ask(messages, true)
+		if errors.Is(err, model.ErrContextOverflow) && errors.As(retryErr, &failed) && ctx.Err() == nil && !errors.Is(retryErr, context.Canceled) {
+			return reply, err
+		}
+		return retried, retryErr
 	}
 	if notice != "" {
 		a.Print(notice + "\n")

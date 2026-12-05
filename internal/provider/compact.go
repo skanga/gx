@@ -15,6 +15,32 @@ import (
 	"gx/internal/model"
 )
 
+// SummaryModels chooses the session model first. Gateway credentials can also
+// submit the same excerpt to a different model family.
+func (c *Client) SummaryModels() (primary, fallback string) {
+	if c.Protocol != "gateway" || c.Model == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(c.Model, "anthropic/") {
+		return c.Model, "openai/gpt-6-sol"
+	}
+	return c.Model, "anthropic/claude-sonnet-5"
+}
+
+func (c *Client) SummaryTurn(ctx context.Context, name string, history []model.Message, emit func(string)) (model.Message, error) {
+	caps, err := c.modelCapabilities(ctx, name)
+	if err != nil {
+		return model.Message{}, err
+	}
+	effort := ""
+	if slices.Contains(caps.Efforts, "none") {
+		effort = "none"
+	} else if len(caps.Efforts) > 0 {
+		effort = caps.Efforts[0]
+	}
+	return c.turn(ctx, history, nil, emit, name, effort, false, false, nil)
+}
+
 func usableInputTokens(caps Capabilities) uint64 {
 	window := uint64(caps.ContextWindow)
 	reserve := uint64(caps.MaxOutputTokens)

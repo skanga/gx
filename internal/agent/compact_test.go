@@ -3,12 +3,17 @@ package agent
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -254,5 +259,125 @@ func TestCancelCompactionDuringFollowUp(t *testing.T) {
 	}
 	if !reflect.DeepEqual(original, a.Session.ContextMessages()) {
 		t.Fatal("cancelled follow-up saved a checkpoint")
+	}
+}
+
+func TestGatewayFallbackCheckpointSurvivesResume(t *testing.T) {
+	a, root := newTestAgent(t, "ask")
+	for _, m := range []model.Message{{Role: "user", Content: "remember this"}, {Role: "assistant", Content: "remembered"}, {Role: "user", Content: "next"}, {Role: "assistant", Content: "finished"}} {
+		if err := a.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const primary = "anthropic/claude-opus-5.5"
+	const fallback = "openai/gpt-6-sol"
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture-key")
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	resumed := false
+	var asked []string
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		body := ""
+		if r.URL.Path == "/coding-agent/v1/models" {
+			body = `{"data":[{"id":"anthropic/claude-opus-5.5","tags":["tool-use"]},{"id":"openai/gpt-6-sol","tags":["tool-use"]}]}`
+		} else {
+			name := r.Header.Get("ai-language-model-id")
+			asked = append(asked, name)
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case resumed:
+				if name != primary || !strings.Contains(string(raw), "checkpoint fixture") {
+					t.Fatalf("wrong resumed model or missing checkpoint: %s", name)
+				}
+				if !strings.Contains(string(raw), `"toolCallId":"after-resume"`) {
+					body = "data: " + `{"type":"tool-call","toolCallId":"after-resume","toolName":"read_file","input":{"path":"fixture.txt"}}` + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"tool-calls"}}` + "\n\n"
+					break
+				}
+				if !strings.Contains(string(raw), "saved file contents") {
+					t.Fatal("missing tool result")
+				}
+				body = "data: " + `{"type":"text-delta","delta":"done"}` + "\n\n"
+			case name == fallback:
+				body = "data: " + `{"type":"text-delta","delta":"checkpoint fixture"}` + "\n\n"
+			case name != primary:
+				t.Fatalf("unexpected summary model %s", name)
+			}
+			if !strings.Contains(body, `"type":"finish"`) {
+				body += "data: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+			}
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	a.Provider = &provider.Client{Protocol: "gateway", Model: primary}
+	if ok, err := a.Compact(context.Background(), ""); !ok || err != nil {
+		t.Fatalf("compact: %v, %v", ok, err)
+	}
+	if len(asked) < 2 || asked[0] != primary || asked[1] != fallback {
+		t.Fatal(asked)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed = true
+	a.Mode = "full-access"
+	if err := os.WriteFile(filepath.Join(a.Workspace.Root, "fixture.txt"), []byte("saved file contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(asked)
+	if err := a.Run(context.Background(), "Read fixture.txt"); err != nil || len(asked) != before+2 {
+		t.Fatalf("resume: %v calls=%v", err, asked)
+	}
+}
+
+type failingSummaryProvider struct {
+	turnFunc
+	names       []string
+	fallbackErr error
+}
+
+func (*failingSummaryProvider) SummaryModels() (string, string) { return "primary", "fallback" }
+func (p *failingSummaryProvider) SummaryTurn(_ context.Context, name string, _ []model.Message, _ func(string)) (model.Message, error) {
+	p.names = append(p.names, name)
+	if name == "primary" {
+		return model.Message{}, model.ErrContextOverflow
+	}
+	return model.Message{}, p.fallbackErr
+}
+
+func TestGatewaySummaryOverflowAndCancellation(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		a, _ := newTestAgent(t, "ask")
+		for _, prompt := range []string{"older", "newer"} {
+			if err := a.Session.Append(model.Message{Role: "user", Content: prompt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := &failingSummaryProvider{fallbackErr: errors.New("fallback failed")}
+		want := model.ErrContextOverflow
+		attempts := 8 // initial pair and three pairs with progressively smaller excerpts
+		if cancelled {
+			p.fallbackErr = context.Canceled
+			want = context.Canceled
+			attempts = 2
+		}
+		a.Provider = p
+		if ok, err := a.Compact(context.Background(), ""); ok || !errors.Is(err, want) || len(p.names) != attempts {
+			t.Fatalf("compact: %v, %v; requests %v", ok, err, p.names)
+		}
+		for i := 0; i < attempts; i += 2 {
+			if p.names[i] != "primary" || p.names[i+1] != "fallback" {
+				t.Fatal(p.names)
+			}
+		}
 	}
 }
