@@ -38,7 +38,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, fast_mode, rex_resume_rule, rex_session_rename, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, fast_mode, rex_resume_rule, rex_session_rename, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -109,6 +109,26 @@ func configCommand(root string, args []string, out io.Writer) error {
 		return schemas.Write(out, project)
 	}
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
+	shortcutKey := len(words) > 1 && (words[1] == "shortcuts" || strings.HasPrefix(words[1], "shortcuts."))
+	var chord, field string
+	if shortcutKey && words[1] != "shortcuts" {
+		raw := strings.TrimPrefix(words[1], "shortcuts.")
+		var err error
+		chord, err = profile.ShortcutChord(raw)
+		if err != nil && op == "get" {
+			if i := strings.LastIndexByte(raw, '.'); i > 0 {
+				chord, err = profile.ShortcutChord(raw[:i])
+				field = raw[i+1:]
+			}
+		}
+		if err != nil {
+			return fail("InvalidConfigValue", err.Error())
+		}
+		words[1] = "shortcuts." + chord
+		if field != "" {
+			words[1] += "." + field
+		}
+	}
 	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
 	if placementKey && words[1] != "tool_placement" {
 		words[1] = "tool_placement." + profile.CanonicalToolName(strings.TrimPrefix(words[1], "tool_placement."))
@@ -117,10 +137,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && settingFile(words[1]) == "" {
+	if len(words) > 1 && !limitKey && !shortcutKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "skill_symlink_authorities", "tool_placement"}
+			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "skill_symlink_authorities", "tool_placement"}
 			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
@@ -134,6 +154,29 @@ func configCommand(root string, args []string, out io.Writer) error {
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
+		if !workspace && (key == "" || shortcutKey) {
+			bindings, err := profile.Shortcuts(root)
+			if err != nil && shortcutKey {
+				return fail("InvalidConfigValue", err.Error())
+			}
+			for _, k := range slices.Sorted(maps.Keys(bindings)) {
+				if chord != "" && k != chord {
+					continue
+				}
+				v := bindings[k]
+				full := "shortcuts." + k
+				if field != "" {
+					preset, _ := v.(map[string]any)
+					var found bool
+					v, found = preset[field]
+					if !found {
+						continue
+					}
+					full += "." + field
+				}
+				entries = append(entries, configEntry{Key: full, Value: v, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
+			}
+		}
 		if !global && !workspace && (key == "" || key == "context" || profile.NumericSetting(key)) {
 			settings, file, err := profile.ProjectSettings(".")
 			if err != nil {
@@ -270,7 +313,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "fast_mode"
@@ -286,7 +329,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if key == "context_limits" || key == "tool_placement" {
+			if key == "shortcuts" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -330,11 +373,12 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "shortcuts" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
-			if values, ok := e.Value.([]string); ok {
+			switch values := e.Value.(type) {
+			case []string, map[string]any:
 				raw, err := json.Marshal(values)
 				if err != nil {
 					return err
@@ -364,7 +408,24 @@ func configCommand(root string, args []string, out io.Writer) error {
 	var value any
 	var changed bool
 	var err error
-	if key == "effort" {
+	if shortcutKey {
+		if chord == "" {
+			return fail("InvalidConfigValue", "select a shortcut with shortcuts.<chord>")
+		}
+		if op == "set" {
+			value = words[2]
+			if strings.HasPrefix(strings.TrimSpace(words[2]), "{") {
+				if e := json.Unmarshal([]byte(words[2]), &value); e != nil {
+					return fail("InvalidConfigValue", e.Error())
+				}
+			}
+			if e := profile.ValidateShortcut(value); e != nil {
+				return fail("InvalidConfigValue", e.Error())
+			}
+		}
+		file = filepath.Join(root, profile.SettingsFile)
+		changed, err = profile.SetShortcut(root, chord, value)
+	} else if key == "effort" {
 		raw := ""
 		if op == "set" {
 			raw = words[2]

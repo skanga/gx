@@ -11,6 +11,7 @@ import (
 )
 
 type inputEvent struct {
+	chord               string
 	wire                *clipboardWireEvent
 	key                 key
 	line                string
@@ -154,17 +155,33 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 						}
 					}
 				} else if k, ok := escapeKeys[esc]; ok {
-					if !send(inputEvent{key: k}) {
+					chord, _ := shortcutReport(esc)
+					if !send(inputEvent{key: k, chord: chord}) {
 						return
 					}
-				} else if ev, ok := escapeKeyReport(esc); ok && !send(ev) {
-					return
+				} else {
+					ev, ok := escapeKeyReport(esc)
+					chord, fallback := shortcutReport(esc)
+					ev.chord = chord
+					if fallback != 0 {
+						ev.key = fallback
+						ev.ignoredKey = false
+					} else if !ok && chord != "" {
+						ev.ignoredKey = true
+					}
+					if (ok || chord != "") && !send(ev) {
+						return
+					}
 				}
 			}
 			esc = ""
 			continue
 		}
-		if !send(inputEvent{key: key(r)}) {
+		ev := inputEvent{key: key(r)}
+		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
+			ev.chord = "ctrl+" + string('a'+r-1)
+		}
+		if !send(ev) {
 			return
 		}
 	}

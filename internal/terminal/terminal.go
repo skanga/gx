@@ -40,6 +40,7 @@ func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 const modHelp = "/mods                 List, inspect, install, update, enable, disable, or remove mods\n"
 
 const help = `/help                 Show commands and keys
+/version              Show the gx build version
 /status               Show current session and connection details
 /usage                Browse account usage by period and model
 /credits              Show Vercel AI Gateway credits
@@ -104,6 +105,7 @@ type Terminal struct {
 	images             []model.Image
 	Agent              *agent.Agent
 	Storage, Repo      string
+	Version            string
 	Out                io.Writer
 	mu                 sync.Mutex
 	questions          chan question
@@ -600,6 +602,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	switch fields[0] {
 	case "/quit", "/exit":
 		return true, true
+	case "/version":
+		t.print("gx " + t.Version + "\n")
 	case "/help":
 		if t.ModCommand != nil {
 			t.print(help)
@@ -948,6 +952,29 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var catalog []provider.CatalogModel
 	var catalogLoaded time.Time
 	catalogCommand := ""
+	var preset map[string]any
+	var shortcuts map[string]any
+	var lastShortcutIssue string
+	reloadShortcuts := func() {
+		m, err := profile.Shortcuts(t.Storage)
+		if err != nil {
+			if lastShortcutIssue == err.Error() {
+				return
+			}
+			lastShortcutIssue = err.Error()
+			outcome := "no shortcuts are active"
+			if len(shortcuts) > 0 {
+				outcome = "your previous shortcuts stay active"
+			}
+			t.print("invalid_shortcuts: " + gateway.SafeLine(err.Error()) + "; " + outcome + "\n")
+			return
+		}
+		lastShortcutIssue = ""
+		shortcuts = m
+	}
+	if t.raw {
+		reloadShortcuts()
+	}
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
 	var feedbackExpiry <-chan time.Time
@@ -1171,6 +1198,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	applyCatalog := func(command string) {
 		switch command {
+		case "preset":
+			t.applyShortcutPreset(client, catalog, preset)
 		case "/model", "Ctrl-P":
 			query := ""
 			if command == "Ctrl-P" && picker != nil {
@@ -1589,6 +1618,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if workingTurn && t.raw {
+				reloadShortcuts()
+			}
 			wasManual := manualCompaction
 			if progressTimer != nil {
 				progressTimer.Stop()
@@ -1813,6 +1845,62 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.key != 27 && t.escapeHint != "" {
 				disarmEscape()
 				t.draw(prefix, &input)
+			}
+			shortcutCommand := false
+			action := shortcuts[ev.chord]
+			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
+				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
+			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && action == "/version")
+			if action != nil && composerFocused && canDispatch {
+				disarmExit()
+				disarmEscape()
+				switch action := action.(type) {
+				case map[string]any:
+					if action["provider"] != client.Protocol || client.Connection != nil {
+						t.print("Shortcut requires provider " + action["provider"].(string) + ".\n")
+						t.draw(prefix, &input)
+						continue
+					}
+					preset = action
+					if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
+						loadCatalog("preset")
+					} else {
+						applyCatalog("preset")
+					}
+					continue
+				case string:
+					if action == "/version" {
+						t.command(action)
+						t.draw(prefix, &input)
+						continue
+					}
+					if action == "/model" {
+						ev = inputEvent{key: 16}
+					} else {
+						head, _, args := strings.Cut(action, " ")
+						switch head {
+						case "/fast", "/status", "/usage", "/help":
+							shortcutCommand = true
+						case "/effort":
+							shortcutCommand = args
+						}
+						if !shortcutCommand {
+							switch head {
+							case "/model", "/effort", "/credits", "/balance":
+								if len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != "" {
+									t.print("Clear the draft to use this shortcut.\n")
+								} else {
+									input.set(action)
+								}
+							default:
+								t.print("Shortcut command is unavailable in gx: " + head + "\n")
+							}
+							t.draw(prefix, &input)
+							continue
+						}
+						ev = inputEvent{line: action, submit: true}
+					}
+				}
 			}
 			if ev.ignoredKey {
 				if exitExpired != nil {
@@ -2239,7 +2327,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if waiting == nil && client != nil && strings.TrimSpace(line) == "/usage" {
 				t.hide()
-				input.clear()
+				if !shortcutCommand {
+					input.clear()
+				}
 				if t.raw {
 					statusOffset = 0
 					usage.refresh(turns, client, false)
@@ -2252,7 +2342,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if waiting == nil && strings.TrimSpace(line) == "/status" {
 				t.hide()
-				input.clear()
+				if !shortcutCommand {
+					input.clear()
+				}
 				if t.raw {
 					statusOffset = drawStatus(0)
 				} else {
@@ -2315,7 +2407,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			draftImages := input.draftImages()
 			selectedSkills := input.selectedSkills()
-			rememberInput(line)
+			if !shortcutCommand {
+				rememberInput(line)
+			}
 			fields := strings.Fields(line)
 			if len(fields) > 0 && fields[0] == "/undo" {
 				if len(fields) != 1 {

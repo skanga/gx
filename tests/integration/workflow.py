@@ -3049,6 +3049,48 @@ check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
 t.close(terminate=True)
 
+# A profile chord opens the picker without consuming the draft. A preset
+# loaded at turn end changes all three model options on the next request.
+assert configure("set", "shortcuts.f8", "/credits")["changed"]
+assert configure("set", "shortcuts.Alt+M", "/model")["changed"]
+assert configure("get", "shortcuts.ALT+m")["entries"][0]["value"] == "/model"
+t = Terminal(model="gpt-5.6-luna")
+os.write(t.fd, b"pending draft\x1bm")
+t.expect(b"Model [")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> pending draft")
+os.write(t.fd, b"\x1b[19~")
+t.expect(b"Clear the draft")
+t.expect(b"gx> pending draft")
+preset = {"provider":"codex","model":"fixture","effort":"high","fast_mode":True}
+assert configure("set", "shortcuts.ctrl+2", json.dumps(preset))["changed"]
+assert configure("set", "shortcuts.ctrl+3", json.dumps(dict(preset, effort="unavailable")))["changed"]
+assert configure("get", "shortcuts.CTRL+2.model")["entries"][0]["value"] == "fixture"
+t.send(b"")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["model"] == "gpt-5.6-luna"
+os.write(t.fd, b"checking refusal\x1b[51;5u")
+t.expect(b"does not offer effort unavailable")
+t.expect(b"gx> checking refusal")
+t.send(b"")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["model"] == "gpt-5.6-luna" and "service_tier" not in requests[-1]
+os.write(t.fd, b"test preset\x1b[50;5u")
+t.expect(b"Model: fixture")
+t.expect(b"gx> test preset")
+t.send(b"")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["model"] == "fixture" and requests[-1]["reasoning"]["effort"] == "high"
+assert requests[-1]["service_tier"] == "priority"
+t.close(terminate=True)
+assert configure("unset", "shortcuts.f8")["changed"]
+assert configure("unset", "shortcuts.ctrl+3")["changed"]
+assert configure("unset", "shortcuts.alt+m")["changed"]
+assert configure("unset", "shortcuts.ctrl+2")["changed"]
+
 t = Terminal(model="fixture", flags=["--fast"])
 assert "fixture · ⚡︎  gx> ".encode() in t.output
 t.close(terminate=True)

@@ -8,6 +8,28 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "shortcuts": {
+      "type": "object",
+      "maxProperties": 32,
+      "description": "Personal key chords that open a command or select a model preset.",
+      "propertyNames": {"type": "string", "maxLength": 64},
+      "additionalProperties": {
+        "oneOf": [
+          {"type": "string", "pattern": "^/", "maxLength": 1024},
+          {
+            "type": "object",
+            "required": ["provider", "model", "effort", "fast_mode"],
+            "additionalProperties": false,
+            "properties": {
+              "provider": {"enum": ["gateway", "codex", "google", "grok", "chat", "responses"]},
+              "model": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "effort": {"$ref": "#/$defs/effort"},
+              "fast_mode": {"type": "boolean"}
+            }
+          }
+        ]
+      }
+    },
     "rex_session_rename": {
       "type": "boolean",
       "default": true,

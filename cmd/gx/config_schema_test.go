@@ -56,6 +56,24 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
+	run(0, "config", "set", "shortcuts.Alt+Ctrl+K", "/model")
+	settingsPath := filepath.Join(home, "settings.json")
+	before, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(run(0, "config", "get", "shortcuts.ctrl+ALT+k")); got != "/model" {
+		t.Fatal(got)
+	}
+	run(1, "config", "set", "shortcuts.ctrl+alt+k", "/fast")
+	for _, c := range [][]string{{"ctrl+c", "/fast"}, {"q", "/model"}, {"ctrl++", "/permissions ask"}, {"up", `{"provider":"codex","model":"a","effort":"high"}`}} {
+		run(2, "config", "set", "shortcuts."+c[0], c[1])
+	}
+	after, err := os.ReadFile(settingsPath)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("rejected edit changed settings", err)
+	}
+	run(0, "config", "unset", "shortcuts.ctrl+alt+k")
 	if raw := run(0, "config", "get", "effort"); strings.TrimSpace(raw) != "auto" {
 		t.Fatal(raw)
 	}
