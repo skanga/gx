@@ -1187,6 +1187,70 @@ assert wire.read_text() == ""
 t.close(terminate=True)
 mcp_file.unlink()
 
+# Manage a project server through its complete CLI and agent lifecycle.
+project_file.write_text('{"note":1.50,"mcp":{"keep":true},"mcpServers":{}}')
+project_file.chmod(0o640)
+mcp("add", "--project", "--env", "MODE=modern", "--env", "WIRE=" + str(wire),
+    "--env", "EXPECTED_DIR=" + str(repo), "fixture-added", "--", sys.executable,
+    str(root / "tests/integration/mcp_stdio.py"), "-h", "two words")
+saved = project_file.read_bytes()
+assert b"1.50" in saved and project_file.stat().st_mode & 0o777 == 0o640
+added_server = json.loads(saved)["mcpServers"]["fixture-added"]
+assert added_server["args"][-2:] == ["-h", "two words"]
+assert json.loads(mcp("list", "--json").stdout)["servers"][0]["status"] == "waiting_for_approval"
+assert mcp("add", "--project", "fixture-added", "--", "false", check=False).returncode == 1
+assert project_file.read_bytes() == saved
+mcp("approve", "fixture-added")
+wire.write_text("")
+requests.clear()
+steps = [("toolbox", {"search": "echo", "server": "fixture-added", "limit": 1})]
+t = Terminal(flags=("--full-access",))
+exchange(t, "Find the newly added echo tool.")
+alias_added = json.loads(requests[-1]["messages"][-1]["content"])["mcp_tools"][0]["name"]
+requests.clear()
+steps = [("toolbox", {"run": alias_added, "arguments": typed})]
+exchange(t, "Call the newly added echo tool.")
+assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+mcp("add", "--no-login", "fixture-added", "https://example.invalid/mcp", "--header", "X-Key=${GX_FIXTURE_UNUSED}")
+assert mcp_file.stat().st_mode & 0o777 == 0o600
+assert mcp("remove", "fixture-added", check=False).returncode == 2
+assert project_file.read_bytes() == saved
+mcp("remove", "--global", "fixture-added")
+mcp("remove", "fixture-added")
+assert json.loads(mcp("list", "--json").stdout)["servers"] == []
+t = Terminal()
+t.send(b"""/mcp add --project 'quoted' -- echo "two words" '' -h""")
+t.expect(b"Added quoted")
+assert json.loads(project_file.read_text())["mcpServers"]["quoted"]["args"] == ["two words", "", "-h"]
+t.close(terminate=True)
+for text in ('{"mcpServers":{}, "mcpServers":{}}', '{"note":[{"a":2,"a":3}]}', '{'):
+    project_file.write_text(text)
+    assert mcp("add", "--project", "x", "--", "true", check=False).returncode == 1
+    assert project_file.read_text() == text
+project_file.unlink()
+shared = tmp / "shared-mcp.json"
+shared.write_bytes(saved)
+for link in (os.link, os.symlink):
+    link(shared, project_file)
+    assert mcp("remove", "--project", "fixture-added", check=False).returncode == 1
+    assert os.path.samefile(shared, project_file) and shared.read_bytes() == saved
+    project_file.unlink()
+mcp_file.write_text('{"mcp_servers":{"lost":{"command":"true"}}}')
+before = mcp_file.read_bytes()
+for args in (("add", "example", "--", "true"), ("remove", "lost")):
+    refused = mcp(*args, check=False)
+    assert refused.returncode == 1 and "mcp_servers" in refused.stderr
+    assert mcp_file.read_bytes() == before
+mcp_file.write_text("   ")
+writers = [subprocess.Popen([binary, "mcp", "add", name, "--", "true"], cwd=repo, env=mcp_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE) for name in ("a", "b", "c")]
+for writer in writers:
+    stdout, stderr = writer.communicate(timeout=10)
+    assert writer.returncode == 0, (stdout, stderr)
+assert set(json.loads(mcp_file.read_text())["mcpServers"]) == {"a", "b", "c"}
+mcp_file.unlink()
+
 # Placement is fixed at launch. The workspace overrides global settings,
 # and the command line wins for an individual tool.
 protocol = "chat"

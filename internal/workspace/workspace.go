@@ -485,7 +485,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 var ErrEditDurability = errors.New("edit published but durability is uncertain")
 
 func (a *Action) apply(ctx context.Context) error {
-	lock, err := lockEdit(ctx, a.Target)
+	lock, err := filelock.ForPath(ctx, a.Target)
 	if err != nil {
 		return err
 	}

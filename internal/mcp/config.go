@@ -118,7 +118,11 @@ func readEntries(path, label string) ([]entry, error) {
 	if err != nil || len(data) > 4<<20 {
 		return nil, fmt.Errorf("%s isn't valid JSON or repeats a key", label)
 	}
-	for _, key := range []string{"mcp", "mcpServers"} {
+	keys := []string{"mcp", "mcpServers"}
+	if label == ".mcp.json" {
+		keys = keys[1:]
+	}
+	for _, key := range keys {
 		for _, field := range fields {
 			if field.name == key {
 				items, err := members(field.raw)
@@ -184,7 +188,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			return errors.New("gx uses plain http only for localhost, 127.0.0.1 and [::1]; use https")
 		}
 		for h := range cfg.Headers {
-			if strings.EqualFold(h, "Authorization") {
+			if s.Source != "project" && strings.EqualFold(h, "Authorization") {
 				return errors.New(`gx won't send its Authorization header; put the token in "bearer_token_env", or sign in with login`)
 			}
 		}
@@ -344,13 +348,28 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME"
+const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME"
 
 type UsageError struct{ Message string }
 
 func (e UsageError) Error() string { return e.Message }
 
 func Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
+	if len(args) > 0 && (args[0] == "add" || args[0] == "remove") {
+		options := args[1:]
+		if end := slices.Index(options, "--"); end >= 0 {
+			options = options[:end]
+		}
+		if slices.Contains(options, "--help") || slices.Contains(options, "-h") {
+			usage := addUsage
+			if args[0] == "remove" {
+				usage = removeUsage
+			}
+			_, err := fmt.Fprintln(out, usage)
+			return err
+		}
+		return editConfig(ctx, storage, cwd, args[0], args[1:], out)
+	}
 	if len(args) == 0 || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		_, err := fmt.Fprintln(out, Usage)
 		return err

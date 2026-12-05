@@ -100,7 +100,7 @@ func (w *Workspace) installDirectory(ctx context.Context, src, store, base, name
 		return err
 	}
 	dest := filepath.Join(store, base)
-	lock, err := lockEdit(ctx, dest)
+	lock, err := filelock.ForPath(ctx, dest)
 	if err != nil {
 		return err
 	}
@@ -257,7 +257,7 @@ func (w *Workspace) CreateManagedSkill(ctx context.Context, name string) (string
 	}
 	store := w.ManagedSkillsDir()
 	dir := filepath.Join(store, name)
-	lock, err := lockEdit(ctx, dir)
+	lock, err := filelock.ForPath(ctx, dir)
 	if err != nil {
 		return "", err
 	}
@@ -295,7 +295,7 @@ func (w *Workspace) RemoveManagedSkill(ctx context.Context, name string) error {
 		if filepath.Dir(dir) != w.ManagedSkillsDir() || logical != filepath.Join(dir, "SKILL.md") {
 			return fmt.Errorf("skill %q is managed at %s; remove it there", name, skill.Path)
 		}
-		lock, err := lockEdit(ctx, dir)
+		lock, err := filelock.ForPath(ctx, dir)
 		if err != nil {
 			return err
 		}

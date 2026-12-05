@@ -1,4 +1,4 @@
-package workspace
+package filelock
 
 import (
 	"context"
@@ -10,13 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"gx/internal/filelock"
 )
 
 // These files keep a stable inode across independent sessions. Removing a
 // lock file while a process holds it would let a second writer lock a new inode.
-func lockEdit(ctx context.Context, target string) (*os.File, error) {
+func ForPath(ctx context.Context, target string) (*os.File, error) {
 	dir, err := lockDirectory()
 	if err != nil {
 		return nil, err
@@ -30,8 +28,8 @@ func lockEdit(ctx context.Context, target string) (*os.File, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		f, err := filelock.Try(path)
-		if !errors.Is(err, filelock.ErrBusy) {
+		f, err := Try(path)
+		if !errors.Is(err, ErrBusy) {
 			return f, err
 		}
 		select {

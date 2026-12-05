@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gx/internal/filelock"
 	"gx/internal/model"
 	"os"
 	"path/filepath"
@@ -386,7 +387,7 @@ func TestCancellationWhileWaitingForEditLock(t *testing.T) {
 	w := testWorkspace(t)
 	put(t, w, "blocked", "before")
 	a := prep(t, w, "write_file", map[string]string{"path": "blocked", "content": "after"})
-	lock, err := lockEdit(context.Background(), a.Target)
+	lock, err := filelock.ForPath(context.Background(), a.Target)
 	if err != nil {
 		t.Fatal(err)
 	}

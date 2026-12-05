@@ -1,22 +1,11 @@
 package workspace
 
 import (
-	"gx/internal/subprocess"
-	"os"
 	"os/exec"
-	"path/filepath"
-
 	"syscall"
-)
 
-func lockDirectory() (string, error) {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(cache, "gx", "edit-locks")
-	return dir, os.MkdirAll(dir, 0700)
-}
+	"gx/internal/subprocess"
+)
 
 func configureProcess(cmd *exec.Cmd) {
 	subprocess.Configure(cmd)

@@ -355,7 +355,11 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		var output strings.Builder
 		cwd, err := os.Getwd()
 		if err == nil {
-			err = mcp.Command(context.Background(), t.Agent.Profile, cwd, fields[1:], &output, &output)
+			var args []string
+			args, err = commandArgs(line)
+			if err == nil {
+				err = mcp.Command(context.Background(), t.Agent.Profile, cwd, args[1:], &output, &output)
+			}
 		}
 		if err != nil {
 			fmt.Fprintln(&output, err)
