@@ -1038,7 +1038,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			defer renamer.Close()
 		}
 	}
-	var lastTitle string
+	var lastTitle, fallbackTab string
+	var tab tabActivity
+	var tabTimer *time.Timer
+	var tabTick <-chan time.Time
+	var tabDeadline time.Time
+	var failedTurn bool
+	if t.raw {
+		fallbackTab = workspaceTab(t.Repo)
+		tab.progress = supportsTabProgress(os.Getenv)
+		defer func() {
+			if tabTimer != nil {
+				tabTimer.Stop()
+			}
+			end := clearTitle
+			if tab.progress {
+				end += clearProgress
+			}
+			_ = t.writeControl(end)
+		}()
+	}
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -1051,7 +1070,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	for {
-		if t.raw && (t.ProgramResume != nil || renamer != nil) && observed != t.Agent.Session {
+		if t.raw && observed != t.Agent.Session {
+			failedTurn = false
+			tab.base = tabBase("", fallbackTab)
 			lastTitle = ""
 			observed = t.Agent.Session
 			saved = observed.WhenSaved()
@@ -1062,10 +1083,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			default:
 			}
 		}
-		if renamer != nil {
+		if t.raw {
 			if title := observed.CurrentTitle(); title != lastTitle {
 				lastTitle = title
-				renamer.Request(title)
+				tab.base = tabBase(title, fallbackTab)
+				if renamer != nil {
+					renamer.Request(title)
+				}
 			}
 		}
 		if input.limitRejected {
@@ -1109,7 +1133,37 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if len(initialEvent) > 0 {
 			source = initialEvent
 		}
+		if t.raw {
+			state := tabIdle
+			switch {
+			case waiting != nil:
+				state = tabBlocked
+			case workingTurn || manualCompaction:
+				state = tabWorking
+			case failedTurn:
+				state = tabFailed
+			}
+			wire, wake := tab.update(time.Now(), state)
+			if wire != "" {
+				_ = t.writeControl(wire)
+			}
+			if wake != tabDeadline {
+				tabDeadline = wake
+				if wake.IsZero() {
+					tabTimer.Stop()
+					tabTick = nil
+				} else {
+					if tabTimer == nil {
+						tabTimer = time.NewTimer(time.Until(wake))
+					} else {
+						tabTimer.Reset(time.Until(wake))
+					}
+					tabTick = tabTimer.C
+				}
+			}
+		}
 		select {
+		case <-tabTick:
 		case added := <-rexResult:
 			rexResult = nil
 			if added {
@@ -1214,6 +1268,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if workingTurn || manualCompaction {
+				failedTurn = err != nil && !errors.Is(err, context.Canceled)
+			}
 			disarmEscape()
 			manualCompaction = false
 			workingTurn = false

@@ -38,13 +38,16 @@ func (t *Terminal) statusFields() []statusField {
 	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
 		limit = strconv.FormatUint(n, 10)
 	}
-	build := "(devel)"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		build = info.Main.Version
-	}
 	return append(fields, statusField{"Auth", auth}, statusField{"Permissions", t.Agent.Mode},
 		statusField{"Workspace", t.Repo}, statusField{"Turns", strconv.Itoa(s.TurnCount())},
-		statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Build", build})
+		statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Build", terminalBuild()})
+}
+
+func terminalBuild() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
 }
 
 func statusRows(fields []statusField, width int) []string {

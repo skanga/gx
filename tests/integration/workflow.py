@@ -1183,6 +1183,30 @@ esac
     assert title_log.read_text() == before and label.read_text() == "morning-atoll"
     requests.clear()
 
+# The terminal receives OSC 0 titles and (on this Ghostty version) OSC 9;4 progress.
+tab_env = {"GX_HOME": str(tmp / "tab-activity"), "TERM": "xterm-ghostty",
+           "TERM_PROGRAM": "ghostty", "TERM_PROGRAM_VERSION": "1.2.0",
+           "TMUX": "", "STY": "", "ZELLIJ": ""}
+requests.clear()
+steps = [("read_file", {"path": "README.md"})]
+t = Terminal(extra_env=tab_env, flags=("--ask",))
+t.expect(b"\x1b]0;gx v")
+t.send(b"Check tab activity.")
+t.expect(b"\x1b]9;4;3;0\x1b\\")
+t.expect(b"\x1b]0;? gx / Check tab activity.\x1b\\")
+t.expect(b"\x1b]9;4;4;100\x1b\\")
+t.send(b"y")
+t.expect(b"Session continued.")
+t.expect(b"\x1b]0;gx / Check tab activity.\x1b\\")
+t.expect(b"\x1b]9;4;0;0\x1b\\")
+t.send(b"/rename A new tab title")
+t.expect(b"\x1b]0;gx / A new tab title\x1b\\")
+t.send(b"/quit")
+t.expect(b"\x1b]0;\x1b\\")
+t.close(finished=True)
+steps = []
+requests.clear()
+
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":
     copy_bin = repo.parent / "copy-bin"
@@ -2340,7 +2364,7 @@ requests.clear()
 t = Terminal()
 t.send(b"Read the project instructions.")
 t.expect(b"Agent step limit reached")
-t.expect(b"gx> ")
+t.expect("\x1b]0;✗ gx / Read the project instructions.\x1b\\".encode())
 assert len(requests) == 1
 t.close(terminate=True)
 steps = []
