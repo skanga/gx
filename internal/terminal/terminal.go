@@ -483,8 +483,7 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 			return id
 		}
 		if t.profileModel == "" && c.Protocol == "gateway" {
-			id, _ := c.GatewayStartModel(context.Background(), true)
-			return id
+			return provider.GatewayDefaultModel
 		}
 		return t.profileModel
 	}
@@ -818,9 +817,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		var speed *bool
-		if c.Protocol == "gateway" && t.Model == "" {
+		if c.Protocol == "gateway" {
 			var paid bool
-			t.Model, paid = c.GatewayStartModel(context.Background(), resumed || t.PickSession)
+			if t.Model == "" && (resumed || t.PickSession) {
+				t.Model = provider.GatewayDefaultModel
+			}
+			lookupCtx, stopLookup := context.WithCancel(context.Background())
+			defer func() { stopLookup(); c.WaitGatewayCheck() }()
+			t.Model, paid = c.GatewayStartModel(lookupCtx, t.Storage, t.Model, true)
 			c.Model = t.Model
 			if paid && t.FastOverride == nil {
 				standard := false

@@ -21,7 +21,7 @@ func (c *Client) SummaryModels() (primary, fallback string) {
 	if c.Protocol != "gateway" || c.Model == "" {
 		return "", ""
 	}
-	if catalog := c.currentCatalog(); catalog != nil {
+	if catalog := c.currentCatalog(); catalog != nil && !c.teamHasNoPass() {
 		alternate := "zai/glm-5.3"
 		if strings.HasPrefix(strings.ToLower(c.Model), "zai/") {
 			alternate = "deepseek/deepseek-v4.1-flash"

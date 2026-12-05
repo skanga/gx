@@ -4,14 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"sync"
 	"time"
 
 	"gx/internal/gateway"
-
 	"gx/internal/profile"
 )
 
-const gatewayDefaultModel = "google/gemini-4-neon"
+const GatewayDefaultModel = "google/gemini-4-neon"
 const tokenPassDefaultModel = "deepseek/deepseek-v4.1-flash"
 
 // A credits reply explicitly reporting no pass overrides catalog marks for
@@ -21,38 +21,93 @@ type gatewayTeam struct {
 	credential [sha256.Size]byte
 }
 
-// GatewayStartModel is used only when the launch, session and profile have
-// supplied no model. A resumed conversation never triggers a Token Pass switch.
-func (client *Client) GatewayStartModel(ctx context.Context, resumed bool) (string, bool) {
-	if resumed || gateway.Credential() == "" {
-		return gatewayDefaultModel, false
-	}
-	check, cancel := context.WithTimeout(ctx, 2*time.Second)
-	team := gatewayTeam{client.ConnectionID(), client.catalogCredential()}
-	credits, err := gateway.FetchCredits(check)
-	cancel()
-	if err == nil {
-		if credits.TokenPass != nil {
-			client.noTokenPass.Store(nil)
-			return tokenPassDefaultModel, true
-		}
-		if credits.NoTokenPass {
-			client.noTokenPass.Store(&team)
-			return gatewayDefaultModel, false
-		}
-	}
-	if ctx.Err() == nil {
-		lookup, stop := context.WithTimeout(ctx, 2*time.Second)
-		defer stop()
-		rows, _ := client.Models(lookup)
-		for _, m := range rows {
-			if m.Capabilities != nil && m.TokenPass {
-				return tokenPassDefaultModel, true
-			}
-		}
-	}
-	return gatewayDefaultModel, false
+func (client *Client) teamHasNoPass() bool {
+	team := client.noTokenPass.Load()
+	return team != nil && team.connection == client.ConnectionID() && team.credential == client.catalogCredential()
 }
+
+// GatewayStartModel refreshes the team's answer. A chosen model takes
+// precedence. Only a new session without a model waits for an unknown answer.
+// Cancel ctx before waiting for the background lookup at shutdown.
+func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen string, save bool) (string, bool) {
+	if gateway.Credential() == "" {
+		if chosen != "" {
+			return chosen, false
+		}
+		return GatewayDefaultModel, false
+	}
+	lookup := gateway.CurrentTeam()
+	team := gatewayTeam{client.ConnectionID(), client.catalogCredential()}
+	remember := func(active bool) {
+		if save {
+			_ = profile.SaveTokenPass(storage, lookup.ID, active)
+		}
+	}
+	active, known := profile.TokenPass(storage, lookup.ID)
+	// Credits can settle while the catalog is loading. Serialize the two
+	// publications so a catalog mark never overwrites the team's direct answer.
+	var mu sync.Mutex
+	var answered, fresh bool
+	done := make(chan struct{})
+	client.gatewayChecks.Add(1)
+	go func() {
+		defer client.gatewayChecks.Done()
+		defer close(done)
+		credits, err := lookup.Credits(ctx)
+		if err != nil || credits.TokenPass == nil && !credits.NoTokenPass {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		fresh, answered = credits.TokenPass != nil, true
+		if fresh {
+			client.noTokenPass.Store(nil)
+		} else {
+			client.noTokenPass.Store(&team)
+		}
+		remember(fresh)
+	}()
+	if chosen != "" {
+		return chosen, false
+	}
+	if !known {
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return GatewayDefaultModel, false
+		case <-timer.C:
+		}
+		mu.Lock()
+		active, known = fresh, answered
+		mu.Unlock()
+		if !known && ctx.Err() == nil {
+			catalogCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			rows, _ := client.Models(catalogCtx)
+			mu.Lock()
+			if answered {
+				active = fresh
+			} else {
+				for _, m := range rows {
+					if m.Capabilities != nil && m.TokenPass {
+						active = true
+						remember(true)
+						break
+					}
+				}
+			}
+			mu.Unlock()
+		}
+	}
+	if active {
+		return tokenPassDefaultModel, true
+	}
+	return GatewayDefaultModel, false
+}
+
+func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }
 
 // PrepareSelection authenticates and resolves a usable model before changing any preferences.
 func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {

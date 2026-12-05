@@ -118,8 +118,7 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 			return nil, err
 		}
 		rows := make([]CatalogModel, 0, len(cat.Entries))
-		team := c.noTokenPass.Load()
-		denied := team != nil && team.connection == c.ConnectionID() && team.credential == c.catalogCredential()
+		denied := c.teamHasNoPass()
 		for _, m := range cat.Entries {
 			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
 		}

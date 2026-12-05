@@ -160,9 +160,8 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 					t.Fatalf("%s: %v", raw, err)
 				}
 				_, err = os.Stat(marker)
-				shouldCheck := resume == "" && tc.explicit == ""
-				if (err == nil) != shouldCheck {
-					t.Fatalf("credits lookup = %t, want %t", err == nil, shouldCheck)
+				if err != nil {
+					t.Fatal("missing credits refresh", err)
 				}
 				return result.Session
 			}

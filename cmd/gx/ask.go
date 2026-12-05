@@ -285,7 +285,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	ctx, stop := askContext()
-	defer stop()
+	defer func() { stop(); client.WaitGatewayCheck() }()
 	persistModel := client.Protocol == "gateway"
 	if client.Model == "" {
 		client.Model = s.SavedModel(client.ConnectionID())
@@ -298,9 +298,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	var speed *bool
-	if client.Protocol == "gateway" && client.Model == "" {
+	if client.Protocol == "gateway" {
 		var paid bool
-		client.Model, paid = client.GatewayStartModel(ctx, o.resume != "")
+		if o.resume != "" && client.Model == "" {
+			client.Model = provider.GatewayDefaultModel
+		}
+		client.Model, paid = client.GatewayStartModel(ctx, storage, client.Model, !o.noSave)
 		if paid && fast == nil {
 			standard := false
 			speed = &standard

@@ -7,6 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"gx/internal/gateway"
+	"gx/internal/profile"
 
 	"gx/internal/model"
 )
@@ -84,4 +88,53 @@ func TestGatewaySummaryModelsRequireCurrentTeamCoverage(t *testing.T) {
 	check(alternate)
 	t.Setenv("AI_GATEWAY_API_KEY", "second-team")
 	check(standard)
+}
+
+type heldPassCredits struct {
+	started, release chan struct{}
+}
+
+func (f heldPassCredits) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != "/coding-agent/v1/credits" {
+		return nil, errors.New("unexpected catalog request")
+	}
+	close(f.started)
+	select {
+	case <-f.release:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token_pass":null}`))}, nil
+}
+
+func TestRememberedGatewayPassStartsWhileCreditsPending(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8319")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "team-fixture")
+	for _, save := range []bool{true, false} {
+		root := t.TempDir()
+		id := gateway.CurrentTeam().ID
+		if err := profile.SaveTokenPass(root, id, true); err != nil {
+			t.Fatal(err)
+		}
+		f := heldPassCredits{make(chan struct{}), make(chan struct{})}
+		prev := http.DefaultTransport
+		http.DefaultTransport = f
+		c := Client{Protocol: "gateway"}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		name, paid := c.GatewayStartModel(ctx, root, "", save)
+		<-f.started
+		pending := ctx.Err() == nil
+		close(f.release)
+		c.WaitGatewayCheck()
+		cancel()
+		http.DefaultTransport = prev
+		if !pending || name != tokenPassDefaultModel || !paid {
+			t.Fatalf("cached selection: %s, paid=%t, pending=%t", name, paid, pending)
+		}
+		active, known := profile.TokenPass(root, id)
+		if !known || active == save || !c.teamHasNoPass() {
+			t.Fatalf("save=%t: stored %t, %t, denied=%t", save, active, known, c.teamHasNoPass())
+		}
+	}
 }

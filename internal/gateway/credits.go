@@ -104,12 +104,15 @@ func gatewayHTTPClient() *http.Client {
 }
 
 func FetchCredits(ctx context.Context) (Credits, error) {
-	var zero Credits
 	origin, err := Origin()
 	if err != nil {
-		return zero, err
+		return Credits{}, err
 	}
-	key := Credential()
+	return fetchCredits(ctx, origin, Credential())
+}
+
+func fetchCredits(ctx context.Context, origin, key string) (Credits, error) {
+	var zero Credits
 	client := gatewayHTTPClient()
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", origin+"/coding-agent/v1/credits", nil)
