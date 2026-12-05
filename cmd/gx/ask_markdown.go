@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gx/internal/syntax"
+
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -21,16 +23,20 @@ var askMarkdown = goldmark.New(goldmark.WithExtensions(extension.Table, extensio
 // Commit output once, so terminal scrollback survives resize and interruption.
 // Hold potential block markers and open inline spans until they can be parsed.
 type markdownStream struct {
-	out      io.Writer
-	color    bool
-	width    func() int
-	pending  strings.Builder
-	start    int
-	previous rune
-	fence    string
-	table    strings.Builder
-	prose    bool
-	partial  bool
+	out           io.Writer
+	color         bool
+	width         func() int
+	pending       strings.Builder
+	start         int
+	previous      rune
+	fence         string
+	code          syntax.Painter
+	unlabeled     bool
+	unlabeledCode strings.Builder
+	light         bool
+	table         strings.Builder
+	prose         bool
+	partial       bool
 }
 
 func (m *markdownStream) columns() int {
@@ -158,17 +164,24 @@ func (m *markdownStream) line() {
 	switch {
 	case m.fence != "":
 		if indent <= 3 && strings.HasPrefix(run, m.fence) && strings.TrimSpace(trim[len(run):]) == "" {
-			m.fence = ""
+			m.closeFence()
 			return
 		}
-		fmt.Fprint(m.out, line)
+		if m.unlabeled {
+			m.unlabeledCode.WriteString(line)
+			m.unlabeledCode.WriteByte('\n')
+			return
+		}
+		m.writeCode(line)
+		return
 	case !m.prose && indent <= 3 && run != "":
 		m.fence = run
-		label := "─"
-		if lang := strings.Fields(trim[len(run):]); len(lang) > 0 {
-			label += " " + lang[0] + " ─"
+		info := strings.Fields(trim[len(run):])
+		m.unlabeled = len(info) == 0
+		if !m.unlabeled {
+			m.openCode(info[0])
 		}
-		fmt.Fprint(m.out, label)
+		return
 	case m.prose:
 		fmt.Fprint(m.out, inlineAfter(line, m.color, m.previous))
 	default:
@@ -199,12 +212,44 @@ func (m *markdownStream) line() {
 	m.prose = false
 }
 
+func (m *markdownStream) openCode(language string) {
+	m.code = syntax.New(language, m.light)
+	if language == "" {
+		fmt.Fprintln(m.out, "─")
+	} else {
+		fmt.Fprintln(m.out, "─ "+language+" ─")
+	}
+}
+
+func (m *markdownStream) writeCode(line string) {
+	if m.color {
+		line = m.code.Line(line)
+	}
+	fmt.Fprintln(m.out, line)
+}
+
+func (m *markdownStream) closeFence() {
+	if m.unlabeled {
+		source := m.unlabeledCode.String()
+		m.openCode(syntax.Infer(source))
+		for source != "" {
+			var line string
+			line, source, _ = strings.Cut(source, "\n")
+			m.writeCode(line)
+		}
+		m.unlabeledCode.Reset()
+		m.unlabeled = false
+	}
+	m.fence = ""
+}
+
 func (m *markdownStream) finish() {
 	if m.pending.Len() > m.start {
 		m.line()
 	} else if m.partial {
 		fmt.Fprintln(m.out)
 	}
+	m.closeFence()
 	m.flushTable()
 	m.prose, m.partial, m.fence = false, false, ""
 	m.previous = 0

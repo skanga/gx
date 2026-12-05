@@ -236,13 +236,15 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
         env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
                    GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
+        if extra_env:
+            env.update(extra_env)
         ready, start = os.pipe()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -587,6 +589,13 @@ t.expect(b"Done.")
 t.close(finished=True)
 assert b"**" not in t.output and b"# Findings" not in t.output and b"```" not in t.output
 assert t.output.count(b"Streaming bold words") == t.output.count(b"Done.") == 1
+for theme, keyword, number in [("dark",252,250),("light",238,241)]:
+    t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."),
+                 first_output=b"gx ask --help",
+                 extra_env={"GX_THEME":theme, "TERM":"xterm-256color", "NO_COLOR":""})
+    t.expect(f"\x1b[38;5;{keyword}mvar\x1b[39m x = \x1b[38;5;{number}m42\x1b[39m".encode())
+    t.expect(b"Done.")
+    t.close(finished=True)
 steps = []
 requests.clear()
 t = Terminal()

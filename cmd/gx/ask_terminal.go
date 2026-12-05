@@ -22,7 +22,8 @@ type askTerminal struct {
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {
-	t.markdown = markdownStream{out: t.out, color: color, width: func() int {
+	theme := os.Getenv("GX_THEME")
+	t.markdown = markdownStream{out: t.out, color: color, light: theme == "light" || theme == "fx-light", width: func() int {
 		if file, ok := t.out.(*os.File); ok {
 			w, _, _ := term.GetSize(file.Fd())
 			return w

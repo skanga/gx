@@ -4,3 +4,5 @@ The executable includes the Go runtime and standard library. The anchored diff i
 
 Terminal support uses github.com/charmbracelet/x/term and golang.org/x/sys. Their notices are included in this directory.
 Terminal text width measurement uses github.com/rivo/uniseg. Its license is in uniseg-LICENSE.
+
+Terminal Markdown rendering uses github.com/yuin/goldmark. Its license is in goldmark-LICENSE. Fenced-code language profiles are ported from fx.

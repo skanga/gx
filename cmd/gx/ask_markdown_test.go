@@ -75,3 +75,16 @@ func TestAskTableFitsTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestUnlabeledFenceAtEndOfResponse(t *testing.T) {
+	for _, ending := range []string{"\n```\n", ""} {
+		var out strings.Builder
+		m := markdownStream{out: &out, color: true}
+		m.push("```\npackage main\n")
+		m.push("func main() {}" + ending)
+		m.finish()
+		if got := out.String(); !strings.HasPrefix(got, "─ go ─\n\x1b[38;5;252mpackage\x1b[39m") || strings.Count(got, "func") != 1 {
+			t.Fatal(got)
+		}
+	}
+}
