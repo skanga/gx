@@ -26,12 +26,12 @@ import (
 )
 
 type askOptions struct {
-	placement                                      workspace.ToolPlacement
-	contextLimits                                  workspace.ContextLimits
-	imagePaths                                     []string
-	json, events, quiet, noSave, promptPermissions bool
-	resume, system                                 string
-	timeout                                        uint
+	placement                                               workspace.ToolPlacement
+	contextLimits                                           workspace.ContextLimits
+	imagePaths                                              []string
+	json, events, quiet, noSave, promptPermissions, noColor bool
+	resume, system                                          string
+	timeout                                                 uint
 }
 
 func (o *askOptions) flags(f *flag.FlagSet) {
@@ -44,7 +44,7 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&o.resume, "resume", "", "continue last or a session ID")
 	f.StringVar(&o.system, "system", "", "replace the base system prompt")
 	f.UintVar(&o.timeout, "timeout", 0, "per-shell-command time limit in seconds")
-	f.Bool("no-color", false, "use plain text output")
+	f.BoolVar(&o.noColor, "no-color", false, "disable terminal colors")
 }
 
 type askCall struct {
@@ -179,10 +179,20 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	result.Model = client.Model
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	plain := !o.json && !o.events && !o.quiet
+	var display *askTerminal
+	if plain && term.IsTerminal(os.Stdout.Fd()) {
+		display = &askTerminal{out: os.Stdout}
+		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
+		defer display.finishLine()
+	}
 	in := bufio.NewReader(os.Stdin)
 	confirm := func(ctx context.Context, question string) (string, error) {
-		if !o.promptPermissions || !stdinTTY {
+		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable
+		}
+		if display != nil {
+			display.finishLine()
 		}
 		fmt.Fprint(os.Stderr, question, "\nAllow? [y/N] ")
 		answer := make(chan string, 1)
@@ -210,8 +220,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		} else if call.Name == "search" {
 			target = args.Query
 		}
-		if status == "started" {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", call.Name, target)
+		if display != nil {
+			display.tool(askToolLabel(call.Name, target), status)
+		} else if status == "started" {
+			fmt.Fprintf(os.Stderr, "[%s] %s\n", printableSetting(call.Name), printableSetting(target))
 		}
 		if !o.events || writeErr != nil {
 			return
@@ -232,7 +244,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var output strings.Builder
 	a.AssistantText = func(v string) {
 		output.WriteString(v)
-		if !o.json && !o.events && !o.quiet {
+		if display != nil {
+			display.text(v)
+		} else if plain {
 			fmt.Fprint(os.Stdout, v)
 		}
 	}

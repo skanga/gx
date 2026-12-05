@@ -45,6 +45,13 @@ func repositoryRoot(start string) string {
 	}
 }
 
+func buildVersion() string {
+	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
+		return build.Main.Version
+	}
+	return "(devel)"
+}
+
 func run() error {
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
 		return mcp.ServeOwner(os.Args[2])
@@ -53,11 +60,7 @@ func run() error {
 		if len(os.Args) != 2 {
 			return &usageError{"usage: gx --version"}
 		}
-		version := "(devel)"
-		if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
-			version = build.Main.Version
-		}
-		_, err := fmt.Fprintln(os.Stdout, version)
+		_, err := fmt.Fprintln(os.Stdout, buildVersion())
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)

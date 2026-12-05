@@ -221,7 +221,7 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=()):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -259,7 +259,7 @@ class Terminal:
         self.buf = b""
         self.output = b""
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
-        self.expect(b"Resume [1/2]> " if pick else b"gx> ")
+        self.expect(first_output or (b"Resume [1/2]> " if pick else b"gx> "))
 
     def expect(self, needle):
         deadline = time.monotonic() + 15
@@ -295,12 +295,12 @@ class Terminal:
         self.expect(b"gx> ")
         return match[1].decode()
 
-    def close(self, kill=False, terminate=False, resume_id=None):
+    def close(self, kill=False, terminate=False, resume_id=None, finished=False):
         if kill:
             os.kill(self.pid, signal.SIGKILL)
         elif terminate:
             os.kill(self.pid, signal.SIGTERM)
-        else:
+        elif not finished:
             self.send(b"/quit")
             if resume_id is not None:
                 self.expect(b"Resume this session with:\r\ngx --resume " + resume_id.encode() + b"\r\n")
@@ -537,6 +537,29 @@ def configure(*args):
 assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
 steps = []
 requests, reviews = [], []
+# One-shot asks share the terminal with their tool summaries, without a composer.
+(repo / "sample.txt").write_text("Tool result body.")
+steps = [("read_file", {"path": "sample.txt"}), ("read_file", {"path": "sample.txt"})]
+t = Terminal(flags=("ask", "--auto", "--no-save", "--no-color", "--effort", "high", "Hidden ask prompt."),
+             first_output=b"fixture")
+t.expect(" · high · gx ask --help".encode())
+t.expect("● Reading sample.txt · 2 calls".encode())
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert b"Hidden ask prompt." not in t.output and b"Tool result body." not in t.output
+assert b"\x1b[" not in t.output and b"[read_file]" not in t.output
+
+requests.clear()
+steps = [("read_file", {"path": "sample.txt"})]
+t = Terminal(flags=("ask", "--ask", "--no-save", "--no-color", "Approve a read."),
+             first_output=b"gx ask --help")
+t.expect(b"Allow? [y/N]")
+t.send(b"y")
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 2 and "Tool result body." in requests[-1]["messages"][-1]["content"]
+steps = []
+requests.clear()
 t = Terminal()
 t.send(b"Remember this conversation.")
 t.expect(b"Session continued.")
