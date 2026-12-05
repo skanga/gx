@@ -167,6 +167,10 @@ func run() error {
 	if verb == "teams" && len(command) != 1 {
 		return &usageError{"usage: gx teams"}
 	}
+	if verb == "help" && subcommand == "usage" || verb == "usage" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
+		fmt.Println("gx usage [--period today|7d|month] [--json]\nShow account usage over UTC days. The default period is month.")
+		return nil
+	}
 	if verb == "balance" {
 		verb = "credits"
 	}
@@ -244,7 +248,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -255,6 +259,11 @@ func run() error {
 			return err
 		}
 		storage = filepath.Join(config, "gx")
+	}
+	if verb == "usage" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return usageCommand(ctx, storage, *protocol, command[1:], os.Stdout)
 	}
 	if verb == "mcp" {
 		cwd, err := os.Getwd()

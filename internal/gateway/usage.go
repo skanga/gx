@@ -1,0 +1,403 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"gx/internal/filelock"
+)
+
+type UsageTotals struct {
+	Total     uint64  `json:"total_tokens"`
+	Input     uint64  `json:"input_tokens"`
+	Output    uint64  `json:"output_tokens"`
+	Read      uint64  `json:"cache_read_tokens"`
+	Write     uint64  `json:"cache_write_tokens"`
+	Reasoning uint64  `json:"reasoning_tokens"`
+	Requests  uint64  `json:"request_count"`
+	Spend     float64 `json:"spend"`
+}
+
+type ModelUsage struct {
+	Model  string      `json:"model"`
+	Totals UsageTotals `json:"totals"`
+}
+
+type UsageReport struct {
+	Kind    string       `json:"kind"`
+	Schema  int          `json:"schema_version"`
+	Source  string       `json:"source"`
+	Period  string       `json:"period"`
+	Status  string       `json:"status"`
+	Reason  *string      `json:"reason"`
+	Fetched *int64       `json:"fetched_at_ms"`
+	Budget  *UsageBudget `json:"budget"`
+	Totals  UsageTotals  `json:"totals"`
+	Models  []ModelUsage `json:"models"`
+	Codex   any          `json:"codex"`
+	Grok    any          `json:"grok"`
+}
+
+type UsageBudget struct {
+	Limit  float64 `json:"limit"`
+	Spent  float64 `json:"spent"`
+	Period string  `json:"period"`
+}
+
+func addCount(a, b uint64) uint64 {
+	if b > math.MaxUint64-a {
+		return math.MaxUint64
+	}
+	return a + b
+}
+func (t *UsageTotals) add(v UsageTotals) {
+	t.Input = addCount(t.Input, v.Input)
+	t.Output = addCount(t.Output, v.Output)
+	t.Read = addCount(t.Read, v.Read)
+	t.Write = addCount(t.Write, v.Write)
+	t.Total = addCount(addCount(t.Input, t.Output), addCount(t.Read, t.Write))
+	t.Requests = addCount(t.Requests, v.Requests)
+	t.Reasoning = addCount(t.Reasoning, v.Reasoning)
+	t.Spend += v.Spend
+}
+
+// Gateway counts can arrive as integer or decimal JSON numbers.
+type reportCount uint64
+
+func (c *reportCount) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*c = 0
+		return nil
+	}
+	if n, err := strconv.ParseUint(string(raw), 10, 63); err == nil {
+		*c = reportCount(n)
+		return nil
+	}
+	n, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil || n < 0 || n > 1e18 {
+		return errors.New("invalid report count")
+	}
+	*c = reportCount(n)
+	return nil
+}
+
+func parseUsageRows(body []byte) ([]ModelUsage, UsageTotals, error) {
+	var payload struct {
+		Results *[]struct {
+			Model     string
+			Cost      *float64    `json:"total_cost"`
+			Input     reportCount `json:"input_tokens"`
+			Output    reportCount `json:"output_tokens"`
+			Read      reportCount `json:"cached_input_tokens"`
+			Write     reportCount `json:"cache_creation_input_tokens"`
+			Reasoning reportCount `json:"reasoning_tokens"`
+			Requests  reportCount `json:"request_count"`
+		}
+	}
+	bad := errors.New("bad_response")
+	if json.Unmarshal(body, &payload) != nil || payload.Results == nil {
+		return nil, UsageTotals{}, bad
+	}
+	byModel := map[string]UsageTotals{}
+	var totals UsageTotals
+	for _, row := range *payload.Results {
+		if row.Model == "" || len(row.Model) > 1024 || row.Cost == nil || *row.Cost < 0 {
+			return nil, UsageTotals{}, bad
+		}
+		v := UsageTotals{Input: uint64(row.Input), Output: uint64(row.Output), Read: uint64(row.Read), Write: uint64(row.Write), Reasoning: uint64(row.Reasoning), Requests: uint64(row.Requests), Spend: *row.Cost}
+		perModel := byModel[row.Model]
+		perModel.add(v)
+		byModel[row.Model] = perModel
+		totals.add(v)
+		if len(byModel) > 256 || math.IsInf(totals.Spend, 0) {
+			return nil, UsageTotals{}, bad
+		}
+	}
+	rows := make([]ModelUsage, 0, len(byModel))
+	for name, t := range byModel {
+		rows = append(rows, ModelUsage{name, t})
+	}
+	sortUsage(rows)
+	return rows, totals, nil
+}
+
+func sortUsage(rows []ModelUsage) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Totals.Spend == rows[j].Totals.Spend {
+			return rows[i].Model < rows[j].Model
+		}
+		return rows[i].Totals.Spend > rows[j].Totals.Spend
+	})
+}
+
+func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "network"
+	}
+	req.Header.Set("Authorization", "Bearer "+auth.Key)
+	req.Header.Set("Accept", "application/json")
+	if auth.Team != "" {
+		req.Header.Set("x-vercel-ai-gateway-team", auth.Team)
+	}
+	resp, err := gatewayHTTPClient().Do(req)
+	if err != nil {
+		return nil, "network"
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 200:
+	case 401, 403:
+		return nil, "refused"
+	case 402, 404:
+		return nil, "not_available"
+	case 429:
+		return nil, "rate_limited"
+	default:
+		if resp.StatusCode >= 500 {
+			return nil, "server"
+		}
+		return nil, "bad_response"
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(body) > 1<<20 {
+		return nil, "bad_response"
+	}
+	return body, ""
+}
+
+func (r *UsageReport) problem(status, reason string) UsageReport {
+	r.Status, r.Reason = status, &reason
+	return *r
+}
+
+type usageDays struct {
+	Day    string
+	At     int64
+	Ranges map[string][]ModelUsage
+	Budget *UsageBudget
+}
+
+// Reports use today's live numbers plus the completed days of the selected period.
+func (cache usageDays) report(r UsageReport) UsageReport {
+	r.Models = []ModelUsage{}
+	r.Totals = UsageTotals{}
+	r.Budget = cache.Budget
+	if cache.At != 0 {
+		r.Fetched = &cache.At
+	}
+	rows := map[string]UsageTotals{}
+	periods := []string{"today"}
+	if r.Period != "today" {
+		periods = append(periods, r.Period)
+	}
+	for _, p := range periods {
+		for _, row := range cache.Ranges[p] {
+			v := rows[row.Model]
+			v.add(row.Totals)
+			rows[row.Model] = v
+			r.Totals.add(row.Totals)
+		}
+	}
+	for name, v := range rows {
+		r.Models = append(r.Models, ModelUsage{name, v})
+	}
+	sortUsage(r.Models)
+	return r
+}
+
+func FetchUsage(ctx context.Context, period, provider string) UsageReport {
+	return fetchUsageAt(ctx, period, provider, time.Now().UTC())
+}
+
+func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) UsageReport {
+	r := UsageReport{Kind: "usage", Schema: 2, Source: "ai_gateway", Period: period, Models: []ModelUsage{}}
+	if provider != "" && provider != "gateway" {
+		return r.problem("unavailable", "unsupported_provider")
+	}
+	auth, err := RequestCredential(ctx)
+	if err != nil {
+		return r.problem("unavailable", "refresh_needed")
+	}
+	if auth.Key == "" {
+		return r.problem("unavailable", "no_gateway_sign_in")
+	}
+	if auth.Source == "Vercel OIDC" {
+		return r.problem("unavailable", "unsupported_provider")
+	}
+	origin, err := Origin()
+	if err != nil {
+		return r.problem("failed", "network")
+	}
+
+	today := now.Format(time.DateOnly)
+	member := auth.Source == "Vercel login"
+	if member && auth.Team == "" {
+		return r.problem("unavailable", "no_team")
+	}
+	path, err := keyPath()
+	if err != nil {
+		return r.problem("failed", "cache")
+	}
+	identity := auth.Key
+	if member {
+		identity = auth.loginID
+	}
+	id := sha256.Sum256([]byte(origin + "\x00" + auth.Source + "\x00" + identity + "\x00" + auth.Team))
+	path = filepath.Join(filepath.Dir(path), "usage-cache", fmt.Sprintf("%x.json", id))
+	lock, err := filelock.ForPath(ctx, path)
+	if err != nil {
+		return r.problem("failed", "cache")
+	}
+	defer lock.Close()
+	var cache usageDays
+	if raw, err := readPrivateFile(path, 2<<20); err == nil {
+		if err := json.Unmarshal(raw, &cache); err != nil {
+			cache = usageDays{}
+		}
+	}
+	if cache.Day != today || cache.Ranges == nil {
+		cache = usageDays{Day: today, Ranges: map[string][]ModelUsage{}}
+	}
+	r = cache.report(r)
+	first := now.AddDate(0, 0, 1-now.Day())
+	starts := []time.Time{now, now.AddDate(0, 0, -6), first}
+	periods := []string{"today", "7d", "month"}
+	yesterday := now.AddDate(0, 0, -1)
+	for i, start := range starts {
+		name := periods[i]
+		end := yesterday
+		if name == "today" {
+			end = now
+		} else if _, ok := cache.Ranges[name]; ok {
+			continue
+		}
+		rows := []ModelUsage{}
+		if !start.After(end) {
+			q := url.Values{"start_date": {start.Format(time.DateOnly)}, "end_date": {end.Format(time.DateOnly)}, "group_by": {"model"}}
+			if member {
+				q.Set("metered_scope", "user")
+			} else {
+				q.Set("api_key_id", "self")
+			}
+			body, reason := usageGet(ctx, origin+"/v1/report?"+q.Encode(), auth)
+			if reason != "" {
+				return r.problem("failed", reason)
+			}
+			rows, _, err = parseUsageRows(body)
+			if err != nil {
+				return r.problem("failed", "bad_response")
+			}
+		}
+		cache.Ranges[name] = rows
+	}
+	at := now.UnixMilli()
+	cache.At = at
+	r = cache.report(r)
+	if math.IsInf(r.Totals.Spend, 0) {
+		r.Models = []ModelUsage{}
+		r.Totals = UsageTotals{}
+		return r.problem("failed", "bad_response")
+	}
+	if member {
+		if budget, ok := fetchUsageBudget(ctx, origin, auth, today); ok {
+			r.Budget = budget
+		}
+	}
+	cache.Budget = r.Budget
+	raw, err := json.Marshal(cache)
+	if err != nil || writePrivateFile(path, raw) != nil {
+		return r.problem("failed", "cache")
+	}
+	r.Status = "ready"
+	return r
+}
+
+func fetchUsageBudget(ctx context.Context, origin string, auth RequestAuth, today string) (*UsageBudget, bool) {
+	base := "https://api.vercel.com"
+	if origin != defaultOrigin {
+		base = origin
+	}
+	q := url.Values{"teamId": {auth.Team}, "scope": {"user"}, "start": {today}, "end": {today}}
+	// The Vercel API receives the team in its query, unlike Gateway report requests.
+	auth.Team = ""
+	body, reason := usageGet(ctx, base+"/ai-gateway/usage-report?"+q.Encode(), auth)
+	if reason != "" {
+		return nil, false
+	}
+	var budget struct {
+		Users []struct {
+			Budget *struct {
+				Limit  *float64 `json:"limitAmount"`
+				Spent  *float64 `json:"currentSpend"`
+				Period string   `json:"refreshPeriod"`
+			}
+		}
+	}
+	if json.Unmarshal(body, &budget) != nil {
+		return nil, false
+	}
+
+	if len(budget.Users) > 0 && budget.Users[0].Budget != nil {
+		b := budget.Users[0].Budget
+		if b.Limit == nil || b.Spent == nil || *b.Limit < 0 || *b.Spent < 0 {
+			return nil, false
+		}
+		switch b.Period {
+		case "daily", "weekly", "monthly", "none":
+		default:
+			return nil, false
+		}
+		return &UsageBudget{*b.Limit, *b.Spent, b.Period}, true
+	}
+	return nil, true
+}
+
+func (r UsageReport) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Usage (%s, UTC) from AI Gateway", r.Period)
+	if r.Fetched != nil {
+		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+	}
+	b.WriteByte('\n')
+	if r.Reason != nil {
+		msg := map[string]string{
+			"cache":                "Refresh failed: couldn't save the usage cache.",
+			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login vercel or set an API key.",
+			"no_team":              "Usage needs a team: run gx teams and pick one.",
+			"unsupported_provider": "Usage isn't shown for this provider yet; it reads AI Gateway.",
+			"refresh_needed":       "The sign-in needs a refresh: send a message in gx, then run gx usage again.",
+			"network":              "Refresh failed: couldn't reach AI Gateway.",
+			"refused":              "Refresh failed: AI Gateway refused this sign-in.",
+			"not_available":        "Refresh failed: usage reports aren't available for this team.",
+			"rate_limited":         "Refresh failed: rate limited, try again shortly.",
+			"server":               "Refresh failed: AI Gateway error.",
+			"bad_response":         "Refresh failed: unexpected AI Gateway response.",
+		}
+		fmt.Fprintln(&b, msg[*r.Reason])
+	}
+	if v := r.Budget; v != nil {
+		fmt.Fprintf(&b, "Budget        $%.2f of $%.2f%s\n", v.Spent, v.Limit, map[string]string{"daily": " today", "weekly": " this week", "monthly": " this month"}[v.Period])
+	}
+	t := r.Totals
+	fmt.Fprintf(&b, "Spend         $%.4f\nRequests      %d\nTokens        %d (input %d · output %d · cache read %d · cache write %d · reasoning %d)\n", t.Spend, t.Requests, t.Total, t.Input, t.Output, t.Read, t.Write, t.Reasoning)
+	if len(r.Models) > 0 {
+		b.WriteString("\nBy model\n")
+	}
+	for _, m := range r.Models {
+		fmt.Fprintf(&b, "- %s  $%.4f  %d requests  %d tokens\n", SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests, m.Totals.Total)
+	}
+	return b.String()
+}

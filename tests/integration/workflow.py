@@ -99,6 +99,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith(("/v1/report?", "/ai-gateway/usage-report?")):
+            assert self.headers.get("Authorization") == "Bearer team-grant"
+            query = parse_qs(self.path.partition("?")[2])
+            if self.path.startswith("/v1/report?"):
+                assert self.headers.get("x-vercel-ai-gateway-team") == "team_two"
+                assert query["metered_scope"] == ["user"] and query["group_by"] == ["model"]
+                payload = {"results":[{"model":"provider/a","request_count":2,"input_tokens":10,"total_cost":0.5}]}
+            else:
+                assert self.headers.get("x-vercel-ai-gateway-team") is None
+                assert query["teamId"] == ["team_two"] and query["scope"] == ["user"]
+                payload = {"users":[{"budget":{"limitAmount":50,"currentSpend":12,"refreshPeriod":"monthly"}}]}
+            self.mcp_reply(200, json.dumps(payload).encode())
+            return
         if self.path == "/.well-known/openid-configuration":
             origin = "http://" + self.headers["Host"]
             self.mcp_reply(200, json.dumps(dict(issuer=origin, device_authorization_endpoint=origin+"/device",
@@ -3211,6 +3224,11 @@ t.expect(b"gx> ")
 assert len(gateway_attempts) == 10
 if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()
+    usage = Terminal(extra_env=dict(gateway_env, GX_PROVIDER="gateway"), flags=("usage","--period=today","--json"), first_output=b'"kind":"usage"')
+    usage.close(finished=True)
+    report = json.loads(usage.output)
+    assert report["status"] == "ready" and report["totals"]["input_tokens"] == 10
+    assert report["budget"] == {"limit":50,"spent":12,"period":"monthly"}
     codex_marker = state.parent / "codex-auth.json"
     codex_marker.write_text("{}")
     revoke_status = 503
