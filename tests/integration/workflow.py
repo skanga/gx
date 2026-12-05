@@ -1345,6 +1345,37 @@ assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
 t.close(terminate=True)
 del cfg["env"]["STARTED_CALL"]
 
+# A lost tool reply is ambiguous. Only a new user turn calls the tool again.
+started_call.unlink()
+cfg["env"].update(MODE="lose-owner", STARTED_CALL=str(started_call))
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+wire.write_text("")
+requests.clear()
+t = Terminal(flags=("--full-access",))
+t.send(b"Call the fixture once.")
+deadline = time.monotonic() + 5
+while not started_call.exists() or not started_call.read_text():
+    assert time.monotonic() < deadline, wire.read_text()
+    time.sleep(.01)
+server_pid, parent_pid = map(int, started_call.read_text().split())
+if can_share:
+    args = subprocess.check_output(["ps", "-p", str(parent_pid), "-o", "args="], text=True)
+    assert "--gx-internal-mcp-owner" in args, args
+    os.kill(parent_pid, signal.SIGKILL)
+else:
+    assert parent_pid == t.pid
+    os.kill(server_pid, signal.SIGKILL)
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert "MCP server 'fixture' ended the call: the server went away. The tool may have run." in requests[-1]["messages"][-1]["content"]
+assert wire.read_text().count("tools/call") == 1
+requests.clear()
+exchange(t, "Call the fixture again.")
+assert wire.read_text().count("server/discover") == 2 and wire.read_text().count("tools/call") == 2
+assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+t.close()
+del cfg["env"]["STARTED_CALL"]
+
 # Change the tool catalog after gx has displayed the old tool's approval.
 trigger = tmp / "change-tool-list"
 cfg["env"].update(MODE="changing", CHANGE=str(trigger))

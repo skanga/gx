@@ -97,6 +97,11 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 	return c, nil
 }
 
+type lostToolCall struct{ cause error }
+
+func (e *lostToolCall) Error() string { return "The tool may have run." }
+func (e *lostToolCall) Unwrap() error { return e.cause }
+
 type wireReply struct {
 	msg map[string]json.RawMessage
 	err error
@@ -138,7 +143,7 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan
 	}
 	if reply.err != nil {
 		if method == "tools/call" {
-			return nil, fmt.Errorf("MCP connection ended before the reply. The tool may have run: %w", reply.err)
+			return nil, &lostToolCall{cause: reply.err}
 		}
 		return nil, reply.err
 	}

@@ -396,6 +396,10 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 		return e
 	})
 	if err != nil {
+		var lost *lostToolCall
+		if errors.As(err, &lost) {
+			err = fmt.Errorf("MCP server '%s' ended the call: the server went away. %w", m.Server, lost)
+		}
 		var rpc *responseError
 		if !errors.As(err, &rpc) {
 			r.dropServer(m.Server)

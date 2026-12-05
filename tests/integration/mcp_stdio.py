@@ -70,6 +70,10 @@ for line in sys.stdin:
             result["tools"].append(dict(tool, name="second"))
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "lose-owner" and not Path(os.environ["STARTED_CALL"]).exists():
+            Path(os.environ["STARTED_CALL"]).write_text(f"{os.getpid()} {os.getppid()}")
+            # Leave the request pending until the parent's stdin closes.
+            continue
         if mode == "stall-once" and not Path(os.environ["STARTED_CALL"]).exists():
             Path(os.environ["STARTED_CALL"]).write_text(str(os.getpid()))
             time.sleep(60)
