@@ -45,3 +45,12 @@ func Held(path string) (bool, error) {
 	}
 	return false, err
 }
+
+// TryShared pins an already opened file until the caller closes it.
+func TryShared(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if err == syscall.EWOULDBLOCK {
+		return ErrBusy
+	}
+	return err
+}

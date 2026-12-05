@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // Try acquires a nonblocking exclusive lock. Close the file to release it.
@@ -39,4 +41,13 @@ func Held(path string) (bool, error) {
 		return false, err
 	}
 	return false, syscall.CloseHandle(handle)
+}
+
+// TryShared pins an already opened file until the caller closes it.
+func TryShared(f *os.File) error {
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return ErrBusy
+	}
+	return err
 }

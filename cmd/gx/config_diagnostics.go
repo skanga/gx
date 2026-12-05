@@ -83,7 +83,7 @@ func projectSettingFix(key, file string) string {
 		return "set " + key + " with gx config set " + key + " <value>"
 	case "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers":
 		return "use gx mcp approve or gx mcp reject to manage workspace approvals"
-	case profile.RexResumeRule, profile.RexSessionRename, "effort", "workspaces", "context_limits", "tool_placement", "skill_symlink_authorities":
+	case "experimental", profile.RexResumeRule, profile.RexSessionRename, "effort", "workspaces", "context_limits", "tool_placement", "skill_symlink_authorities":
 		return "move " + key + " from " + file + " to the profile settings.json"
 	}
 	return ""
@@ -130,7 +130,7 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	raw, _ := profile.SettingsJSON(storage)
 	if json.Valid(raw) {
 		if !workspaceOnly {
-			scan(raw, file, nil, schemas.PropertyNames(false, ""))
+			scan(raw, file, nil, append(schemas.PropertyNames(false, ""), "experimental"))
 		}
 		if !globalOnly {
 			var layers struct{ Workspaces json.RawMessage }

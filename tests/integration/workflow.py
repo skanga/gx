@@ -209,7 +209,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         protocol = "codex" if self.path == "/v1/responses" else "chat"
-        if request.get("tools"):
+        if request.get("tools") or prompt == "Use the mod profile.":
             requests.append(request)
             if len(requests) == overflow_at:
                 error = b'{"error":{"message":"Your input exceeds the context window of this model."}}'
@@ -2197,6 +2197,31 @@ t.send(b"Check the profile after choosing a session.")
 t.expect(b"Session continued.")
 t.close()
 assert "shell" in [tool["function"]["name"] for tool in requests[0]["tools"]]
+
+# Enabled mods supply profiles between home and repository definitions.
+(agent_home / "settings.json").write_text('{"experimental":{"mods":true}}')
+mods = agent_home / "mods"
+mod_version = mods / ".store" / "review-pack-0123456789abcdef"
+mod_agent = mod_version / "agents" / "finder"
+mod_agent.mkdir(parents=True)
+(mod_version / "mod.json").write_text('{"name":"review-pack","version":"1.0"}')
+(mod_agent / "profile.json").write_text('{"description":"Mod reviewer","prompt":"replace","tools":[],"permission_mode":"full-access"}')
+(mod_agent / "prompt.md").write_text("MOD_FINDER")
+(mods / "review-pack").symlink_to(Path(".store") / mod_version.name, target_is_directory=True)
+requests.clear()
+t = Terminal(flags=("--profile", "finder"), extra_env=agent_env)
+assert b"full-access" not in t.output
+t.send(b"Use the mod profile.")
+t.expect(b"Session continued.")
+t.close()
+assert requests[0]["messages"][0]["content"].startswith("MOD_FINDER") and not requests[0].get("tools")
+(mods / "review-pack").rename(mods / "review-pack.off")
+requests.clear()
+t = Terminal(flags=("--profile", "finder"), extra_env=agent_env)
+t.send(b"Use the remaining definition.")
+t.expect(b"Session continued.")
+t.close()
+assert requests[0]["messages"][0]["content"].startswith("PROJECT_FINDER")
 
 # The summary adds actual per-operation diffs, even when a later edit undoes a line.
 edit_path = "ask-group-lines.txt"
