@@ -385,6 +385,10 @@ func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (st
 
 func (t *Terminal) awaitQuestion(q question) (string, error) {
 	ctx := q.ctx
+	if t.raw {
+		t.setPromptOpen(true)
+		defer t.setPromptOpen(false)
+	}
 	select {
 	case t.questions <- q:
 	case <-ctx.Done():
@@ -914,8 +918,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var progressTimer *time.Ticker
 	if t.raw {
 		t.Agent.TokenProgress = t.updateTurnProgress
+		t.Agent.CompactionActive = t.setCompacting
 		defer func() {
 			t.Agent.TokenProgress = nil
+			t.Agent.CompactionActive = nil
 			if progressTimer != nil {
 				progressTimer.Stop()
 			}
@@ -1259,6 +1265,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel = stop
 				done = make(chan error, 1)
 				workingTurn = true
+				if t.raw {
+					t.startTurnClock()
+				}
 				go func(result chan error) { result <- t.Agent.ResumeRequest(ctx) }(done)
 			}
 		}
@@ -1317,7 +1326,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 		}
-		if t.raw && workingTurn && progressTimer == nil {
+		if t.raw && (workingTurn || manualCompaction) && progressTimer == nil {
 			progressTimer = time.NewTicker(100 * time.Millisecond)
 			progressTick = progressTimer.C
 		}
@@ -2233,6 +2242,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			images := slices.Concat(t.images, draftImages)
 			t.images = nil
 			workingTurn = true
+			if t.raw {
+				t.startTurnClock()
+			}
 			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
 		}
 	}

@@ -324,7 +324,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(error)
                 return
             if (request.get("messages", [{}])[-1].get("role") == "tool" and
-                    any(m.get("content") == "Read the resize fixture." for m in request["messages"])):
+                    any(m.get("content") in ("Read the resize fixture.", "Read the sample.") for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
             if len(requests) == 3 and any(m.get("content") == "Read the instructions twice and summarize."
@@ -2467,14 +2467,22 @@ os.write(t.fd, b"\x1b")
 t.expect(b"gx> ")
 requests.clear()
 steps = [("read_file", {"path": "sample.txt"})]
+release_ask_reply.clear()
 t.send(b"Read the sample.")
 t.expect(b"Allow? [y/N] ")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 80, 0, 0))
 t.expect("│ alpha beta gamma delta epsilon".encode())
 t.expect(b"Allow? [y/N] ")
 assert len(requests) == 1
+# The next model request stays open until its live clock reaches one second.
+# Waiting longer than that for approval must not advance the clock.
+time.sleep(2.1)
 t.send(b"y")
-t.expect(b"Tool result body.")
+try:
+    t.expect(b"Tool result body.")
+    t.expect(b"Thinking (1s)")
+finally:
+    release_ask_reply.set()
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert len(requests) == 2
@@ -3123,7 +3131,9 @@ requests.clear()
 t = Terminal(flags=("--yolo",), extra_env={"NO_COLOR": "", "TERM": "xterm-256color"})
 t.send(b"Check a changed response ID.")
 try:
-    t.expect("• Generating (↑8 ↓15)".encode())
+    t.expect(b"Generating (")
+    t.expect("(↑8 ↓15)".encode())
+    t.expect("Generating (1s) (↑8 ↓15)".encode())
     assert not (repo / "wrong-generation.txt").exists()
 finally:
     release_argument_frame.set()
@@ -3173,7 +3183,8 @@ steps = []
 release_markdown.clear()
 t.send(b"Resize the active reply.")
 t.expect(b"Partial ")
-t.expect("• Generating (↑7 ↓13)".encode())
+t.expect(b"Generating (")
+t.expect("(↑7 ↓13)".encode())
 os.write(t.fd, b"\x1b[111;5u")
 try:
     t.expect(b"Full transcript")
@@ -3540,6 +3551,7 @@ t.expect(b"Compaction can drop the saved thinking of azure/gpt-5.4-mini")
 t.expect(b"Press Esc to cancel.")
 try:
     assert held.wait(10)
+    t.expect("• Compacting (1s)".encode())
     os.write(t.fd, b"\x1b")
     t.expect(b"Interrupted.")
     t.expect(b"gx> ")

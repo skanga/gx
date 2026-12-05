@@ -25,6 +25,10 @@ func (a *Agent) compact(ctx context.Context, keep int, notice string) (bool, err
 		a.Print("Nothing to compact.\n")
 		return false, nil
 	}
+	if a.CompactionActive != nil {
+		a.CompactionActive(true)
+		defer a.CompactionActive(false)
+	}
 	if notice != "" {
 		a.Print(notice + "\n")
 	}

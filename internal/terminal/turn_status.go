@@ -2,14 +2,67 @@ package terminal
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 )
 
+type turnClock struct {
+	started, paused time.Time
+}
+
+func (c *turnClock) wait(waiting bool, now time.Time) {
+	if c.started.IsZero() {
+		return
+	}
+	if waiting && c.paused.IsZero() {
+		c.paused = now
+	} else if !waiting && !c.paused.IsZero() {
+		c.started = c.started.Add(max(0, now.Sub(c.paused)))
+		c.paused = time.Time{}
+	}
+}
+
+func (c turnClock) elapsed(now time.Time) time.Duration {
+	if !c.paused.IsZero() && c.paused.Before(now) {
+		now = c.paused
+	}
+	return max(0, now.Sub(c.started))
+}
+
 type turnStatus struct {
+	clock         turnClock
+	compacting    time.Time
+	promptOpen    bool
 	phase         string
 	input, output uint64
 	painted       string
+}
+
+func (t *Terminal) startTurnClock() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.progress.clock.started = time.Now()
+	t.progress.phase = "Thinking"
+}
+
+func (t *Terminal) setCompacting(active bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if active {
+		t.progress.compacting = now
+	} else {
+		t.progress.compacting = time.Time{}
+	}
+	t.progress.clock.wait(active || t.progress.promptOpen, now)
+}
+
+func (t *Terminal) setPromptOpen(open bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.progress.promptOpen = open
+	t.progress.clock.wait(open || !t.progress.compacting.IsZero(), time.Now())
 }
 
 func (t *Terminal) updateTurnProgress(phase string, input, output uint64) {
@@ -23,23 +76,39 @@ func (t *Terminal) updateTurnProgress(phase string, input, output uint64) {
 func (t *Terminal) paintTurnProgress() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.frame != "" || t.viewerOpen || t.progress.phase == "" {
+	if t.frame != "" || t.viewerOpen || (t.progress.phase == "" && t.progress.compacting.IsZero()) {
 		return
 	}
 	w, h, err := term.GetSize(t.fd)
 	if err != nil || h < 2 || w < 2 {
 		return
 	}
-	label := "• " + t.progress.phase
-	if t.progress.input != 0 || t.progress.output != 0 {
-		label += fmt.Sprintf(" (↑%s ↓%s)", compactTokenCount(t.progress.input), compactTokenCount(t.progress.output))
-	}
+	label := t.progress.label(time.Now())
 	label = wrapRows(label, w-1)[0]
 	if label == t.progress.painted {
 		return
 	}
 	fmt.Fprint(t.Out, "\x1bD\x1b7\r\x1b[2K", label, "\x1b8\x1b[A")
 	t.progress.painted = label
+}
+
+func (p turnStatus) label(now time.Time) string {
+	if !p.compacting.IsZero() {
+		return fmt.Sprintf("• Compacting (%s)", max(0, now.Sub(p.compacting)).Truncate(time.Second))
+	}
+	marker := "•"
+	label := p.phase
+	if !p.clock.started.IsZero() && !now.Before(p.clock.started) {
+		elapsed := p.clock.elapsed(now)
+		if p.clock.paused.IsZero() && elapsed%(time.Second) >= 500*time.Millisecond {
+			marker = " "
+		}
+		label += fmt.Sprintf(" (%s)", elapsed.Truncate(time.Second))
+	}
+	if p.input != 0 || p.output != 0 {
+		label += fmt.Sprintf(" (↑%s ↓%s)", compactTokenCount(p.input), compactTokenCount(p.output))
+	}
+	return marker + " " + label
 }
 
 func (t *Terminal) clearProgressLocked() {
