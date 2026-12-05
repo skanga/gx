@@ -58,6 +58,7 @@ def stream(protocol, index, answer="Session continued."):
 
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
+suspended_requests = {}
 release_markdown = threading.Event()
 chat_catalog = [{"id": "local-chat"}]
 overflow_at = None
@@ -179,6 +180,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.wfile.write(final)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        if isinstance(prompt, str) and prompt in suspended_requests:
+            held, release = suspended_requests[prompt]
+            if not held.is_set():
+                held.set()
+                release.wait(15)
+                self.close_connection = True
+                return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
             partial = "Streaming now" if prompt == "Stream until interrupted." else "Partial **unfinished"
             chunk = ("data: " + json.dumps({"choices": [{"delta": {"content": partial}}]}) + "\n\n").encode()
@@ -618,6 +626,31 @@ try:
 finally:
     ask_interrupted.set()
 steps = []
+for close_signal in (signal.SIGTERM, signal.SIGHUP):
+    prompt = "Hold request for " + close_signal.name
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = (held, release)
+    t = Terminal(flags=("ask", "--stream-events", "--system", "Keep this system instruction", prompt),
+                 first_output=b'"turn_start"')
+    try:
+        assert held.wait(10), t.output
+        os.kill(t.pid, close_signal)
+        t.close(finished=True, expected_signal=close_signal)
+        assert b'"result"' not in t.output and b"gx: " not in t.output, t.output
+    finally:
+        release.set()
+    requests.clear()
+    t = Terminal(resume=True)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert len(requests) == 1, requests
+    history = requests[0]["messages"]
+    assert [m["content"] for m in history if m["role"] == "user"] == [prompt], history
+    assert "Keep this system instruction" in history[0]["content"], history
+    t.status(1, True)
+    t.close()
+    del suspended_requests[prompt]
+
 requests.clear()
 t = Terminal()
 t.send(b"Remember this conversation.")

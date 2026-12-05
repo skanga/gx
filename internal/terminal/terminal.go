@@ -722,14 +722,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		}
 	}
+	var checkedSession *session.Session
 	for {
+		if done == nil && picker == nil && checkedSession != t.Agent.Session {
+			checkedSession = t.Agent.Session
+			if suspended, _ := t.Agent.Session.SuspendedRequest(); suspended {
+				ctx, stop := context.WithCancel(context.Background())
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error) { result <- t.Agent.ResumeRequest(ctx) }(done)
+			}
+		}
 		if pendingEffort != "" && picker == nil {
 			if err := t.Agent.Session.SetEffort(pendingEffort); err != nil {
 				return err
 			}
 			pendingEffort = ""
 		}
-		if launchPrompt != "" && picker == nil {
+		if launchPrompt != "" && picker == nil && done == nil {
 			initialEvent <- inputEvent{line: launchPrompt, submit: true}
 			launchPrompt = ""
 		}

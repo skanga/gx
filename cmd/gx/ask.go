@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -66,7 +67,35 @@ type askResult struct {
 	Notices  []string    `json:"notices"`
 }
 
-var errAskInterrupted = errors.New("ask interrupted")
+type askSignal struct{ sig syscall.Signal }
+
+func (e askSignal) Error() string { return e.sig.String() }
+func (e askSignal) Unwrap() error {
+	if e.sig == syscall.SIGINT {
+		return context.Canceled
+	}
+	return agent.ErrSessionClosing
+}
+
+func askContext() (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	signals := make(chan os.Signal, 1)
+	watched := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		watched = append(watched, syscall.SIGHUP)
+	}
+	signal.Notify(signals, watched...)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case sig := <-signals:
+			cancel(askSignal{sig.(syscall.Signal)})
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { signal.Stop(signals); cancel(nil); <-done }
+}
 
 type askFailure struct {
 	code int
@@ -180,7 +209,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	result.Session = s.ID()
 	result.Model = client.Model
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := askContext()
 	defer stop()
 	plain := !o.json && !o.events && !o.quiet
 	var display *askTerminal
@@ -263,7 +292,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return writeErr
 	}
 	if ctx.Err() != nil {
-		return errAskInterrupted
+		return context.Cause(ctx)
 	}
 	result.Output = output.String()
 	for _, m := range s.Messages()[start:] {
@@ -300,7 +329,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "RequestFailed", err)
 	}
 	if ctx.Err() != nil {
-		return errAskInterrupted
+		return context.Cause(ctx)
 	}
 	return writeResult()
 }

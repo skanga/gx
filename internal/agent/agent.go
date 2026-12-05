@@ -24,6 +24,8 @@ type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
 
+var ErrSessionClosing = errors.New("session closing")
+
 var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
 
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
@@ -144,7 +146,15 @@ func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model
 	return a.RunWithSkills(ctx, prompt, images, nil)
 }
 
-func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill) (runErr error) {
+func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill) error {
+	return a.runTurn(ctx, prompt, images, selected, false)
+}
+
+func (a *Agent) ResumeRequest(ctx context.Context) error {
+	return a.runTurn(ctx, "", nil, nil, true)
+}
+
+func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
 	if err := a.Session.SetWorking(true); err != nil {
 		return err
 	}
@@ -186,21 +196,34 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 			a.Print(message + "\n")
 		}
 	}
-	skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
-	if err != nil {
-		return err
+	basePrompt := a.SystemPrompt
+	if resume {
+		suspended, system := a.Session.SuspendedRequest()
+		if !suspended {
+			return errors.New("no suspended request")
+		}
+		basePrompt = system
+	} else {
+		skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+		if err != nil {
+			return err
+		}
+		if err = a.Session.Append(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}); err != nil {
+			return err
+		}
 	}
-	if err = a.Session.Append(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}); err != nil {
-		return err
-	}
+	savedSystem := basePrompt
 	defer func() {
+		if runErr != nil && errors.Is(context.Cause(ctx), ErrSessionClosing) {
+			runErr = errors.Join(runErr, a.Session.SuspendRequest(savedSystem))
+			return
+		}
 		if runErr != nil && !errors.Is(runErr, ErrStepLimit) {
 			if saveErr := a.Session.MarkInterrupted(); saveErr != nil {
 				runErr = errors.Join(runErr, saveErr)
 			}
 		}
 	}()
-	basePrompt := a.SystemPrompt
 	if basePrompt == "" {
 		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
 	}
@@ -256,6 +279,9 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 			reply, err = a.Provider.Turn(ctx, requestHistory(), tools, emit)
 		}
 		a.Print("\n")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}

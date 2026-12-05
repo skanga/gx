@@ -33,21 +33,22 @@ type modelPreference struct {
 }
 
 type snapshot struct {
-	Checkpoints []Checkpoint     `json:",omitempty"`
-	Model       *modelPreference `json:",omitempty"`
-	ActiveAt    int64
-	Version     int
-	Repository  string
-	Language    string          `json:",omitempty"`
-	Summary     *displaySummary `json:",omitempty"`
-	TurnSeals   []turnSeal      `json:",omitempty"`
-	Operations  []Operation
-	Messages    []model.Message
-	FastBinding string `json:",omitempty"`
-	Fast        *bool  `json:",omitempty"`
-	Effort      string `json:",omitempty"`
-	Title       string `json:",omitempty"`
-	Interrupted bool   `json:",omitempty"`
+	Checkpoints     []Checkpoint     `json:",omitempty"`
+	Model           *modelPreference `json:",omitempty"`
+	ActiveAt        int64
+	Version         int
+	Repository      string
+	Language        string          `json:",omitempty"`
+	Summary         *displaySummary `json:",omitempty"`
+	TurnSeals       []turnSeal      `json:",omitempty"`
+	Operations      []Operation
+	Messages        []model.Message
+	FastBinding     string  `json:",omitempty"`
+	Fast            *bool   `json:",omitempty"`
+	Effort          string  `json:",omitempty"`
+	Title           string  `json:",omitempty"`
+	Interrupted     bool    `json:",omitempty"`
+	SuspendedSystem *string `json:",omitempty"`
 }
 
 // NewEphemeral keeps a no-save request entirely in memory.
@@ -587,6 +588,9 @@ func (s *Session) Append(m model.Message) error {
 	}
 	m = m.Clone()
 	next := s.state
+	if m.Role == "assistant" || m.Role == "user" {
+		next.SuspendedSystem = nil
+	}
 	if m.Role == "user" {
 		next.Interrupted = false
 		if tag := promptLanguage(m.Content); tag != "" {
@@ -597,12 +601,31 @@ func (s *Session) Append(m model.Message) error {
 	return s.save(next)
 }
 
+// SuspendedRequest identifies a turn left open by an orderly shutdown.
+func (s *Session) SuspendedRequest() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.SuspendedSystem == nil {
+		return false, ""
+	}
+	return true, *s.state.SuspendedSystem
+}
+
+func (s *Session) SuspendRequest(system string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.SuspendedSystem = &system
+	return s.save(next)
+}
+
 // MarkInterrupted closes the current turn for transcript readers while
 // preserving its provider messages for session recovery.
 func (s *Session) MarkInterrupted() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
+	next.SuspendedSystem = nil
 	next.Interrupted = true
 	return s.save(next)
 }
