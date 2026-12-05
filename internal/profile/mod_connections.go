@@ -1,0 +1,330 @@
+package profile
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type ModSend struct {
+	Env    string `json:"env"`
+	Header string `json:"header"`
+}
+type ModProvider struct {
+	Name     string    `json:"name"`
+	Protocol string    `json:"protocol"`
+	BaseURL  string    `json:"base_url"`
+	Command  []string  `json:"command"`
+	Sends    []ModSend `json:"sends"`
+}
+type ModHeader struct {
+	Name string  `json:"name"`
+	Env  *string `json:"env"`
+}
+type ModServer struct {
+	Name      string      `json:"name"`
+	Transport string      `json:"transport"`
+	Command   *string     `json:"command"`
+	Args      []string    `json:"args"`
+	URL       *string     `json:"url"`
+	Variables []string    `json:"variables"`
+	Headers   []ModHeader `json:"headers"`
+}
+
+type modMember struct {
+	name string
+	raw  json.RawMessage
+}
+
+// Providers, servers and headers are displayed in manifest order.
+func modMembers(raw json.RawMessage) ([]modMember, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, errors.New("expected an object")
+	}
+	seen := map[string]bool{}
+	var members []modMember
+	for d.More() {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		k := tok.(string)
+		var v json.RawMessage
+		if seen[k] {
+			return nil, errors.New("duplicate member")
+		}
+		seen[k] = true
+		if err = d.Decode(&v); err != nil {
+			return nil, err
+		}
+		members = append(members, modMember{k, v})
+	}
+	return members, nil
+}
+
+func modProgram(cmd, dir string) (string, bool) {
+	if cmd == "" || cmd == "." || cmd == ".." || strings.IndexByte(cmd, 0) >= 0 {
+		return "", false
+	}
+	if filepath.IsAbs(cmd) || !strings.Contains(cmd, "/") {
+		return cmd, true
+	}
+	if slices.Contains(strings.Split(cmd, "/"), "..") || strings.HasSuffix(cmd, "/") {
+		return "", false
+	}
+	return filepath.Join(dir, cmd), true
+}
+
+var modEnv = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var providerID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
+	empty := []ModProvider{}
+	result := empty
+	members, err := modMembers(raw)
+	if err != nil {
+		msg := "providers: this must be a JSON object."
+		return empty, &msg
+	}
+	for _, m := range members {
+		var cfg struct {
+			Protocol string
+			BaseURL  string `json:"base_url"`
+			Auth     struct {
+				Type, Env string
+				Command   []string
+			}
+			Headers json.RawMessage
+		}
+		fail := func(field, why string) ([]ModProvider, *string) {
+			s := fmt.Sprintf("providers.%s%s: %s.", m.name, field, why)
+			return empty, &s
+		}
+		if !providerID.MatchString(m.name) {
+			return fail("", "a connection's name starts with a letter and uses letters, digits, _, and -")
+		}
+		if slices.Contains([]string{"gateway", "google", "codex", "grok"}, strings.ToLower(m.name)) {
+			return fail("", "gateway, google, codex, and grok are fx's own providers; give the connection another name")
+		}
+		fields, err := modMembers(m.raw)
+		if err != nil {
+			return fail("", "this must be a JSON object")
+		}
+		for _, field := range fields {
+			if !slices.Contains([]string{"protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "title_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata"}, field.name) {
+				return fail("."+field.name, "gx doesn't know this field; check its spelling or remove it")
+			}
+		}
+		if json.Unmarshal(m.raw, &cfg) != nil {
+			return fail("", "this must be a JSON object")
+		}
+		if cfg.Protocol == "" {
+			return fail(".protocol", "this field is required; add it")
+		}
+		if !slices.Contains([]string{"openai-chat-completions", "openai-responses", "anthropic-messages"}, cfg.Protocol) {
+			return fail(".protocol", "the protocol is openai-chat-completions, openai-responses, or anthropic-messages")
+		}
+		if cfg.BaseURL == "" {
+			return fail(".base_url", "this field is required; add it")
+		}
+		u, err := url.Parse(cfg.BaseURL)
+		if err != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fail(".base_url", "base_url is an http or https URL with no user, query, or fragment")
+		}
+		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()) {
+			return fail(".base_url", "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]")
+		}
+		p := ModProvider{Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
+		switch cfg.Auth.Type {
+		case "none":
+		case "bearer":
+			if !modEnv.MatchString(cfg.Auth.Env) {
+				return fail(".auth.env", "a variable's name uses letters, digits, and _, and does not start with a digit")
+			}
+			p.Sends = append(p.Sends, ModSend{cfg.Auth.Env, "Authorization"})
+		case "command":
+			if len(cfg.Auth.Command) == 0 {
+				return fail(".auth.command", "this field is required; add it")
+			}
+			cmd, ok := modProgram(cfg.Auth.Command[0], dir)
+			if !ok {
+				return fail(".auth.command", "a mod's program must stay inside the mod")
+			}
+			p.Command = cfg.Auth.Command
+			p.Command[0] = cmd
+		default:
+			return fail(".auth", "this field is required; add it")
+		}
+		headers, err := modMembers(cfg.Headers)
+		if err != nil {
+			return fail(".headers", "this must be a JSON object")
+		}
+		for _, h := range headers {
+			if slices.Contains([]string{"authorization", "content-type", "content-length", "host", "accept", "accept-encoding", "user-agent", "connection", "transfer-encoding"}, strings.ToLower(h.name)) {
+				return fail(".headers."+h.name, "gx sets this header itself; remove it")
+			}
+			var value struct{ Env string }
+			if json.Unmarshal(h.raw, &value) != nil || !modEnv.MatchString(value.Env) {
+				return fail(".headers."+h.name, "a header's value is {\"env\": \"VARIABLE\"}, the environment variable that holds it")
+			}
+			p.Sends = append(p.Sends, ModSend{value.Env, h.name})
+		}
+		result = append(result, p)
+	}
+	return result, nil
+}
+
+func modTemplateVariables(v string, add func(string)) bool {
+	for {
+		i := strings.Index(v, "${")
+		if i < 0 {
+			return true
+		}
+		escaped := i > 0 && v[i-1] == '$'
+		v = v[i+2:]
+		if escaped {
+			continue
+		}
+		expr, rest, ok := strings.Cut(v, "}")
+		key, _, _ := strings.Cut(expr, ":-")
+		if !ok || !modEnv.MatchString(key) {
+			return false
+		}
+		add(key)
+		v = rest
+	}
+}
+
+func modServers(raw json.RawMessage) []ModServer {
+	empty := []ModServer{}
+	result := empty
+	members, err := modMembers(raw)
+	if err != nil {
+		return empty
+	}
+	for _, m := range members {
+		var cfg struct {
+			Type, URL                 string
+			Command                   json.RawMessage
+			Enabled, Shared, Required *bool
+			Environment               json.RawMessage
+			Args                      []string
+			Env, Headers              json.RawMessage
+			HeaderEnv                 json.RawMessage `json:"header_env"`
+			Bearer                    string          `json:"bearer_token_env"`
+			OAuth                     struct {
+				ClientID string `json:"client_id"`
+				Secret   string `json:"client_secret_env"`
+			}
+		}
+		if m.name == "" || json.Unmarshal(m.raw, &cfg) != nil {
+			return empty
+		}
+		s := ModServer{Name: m.name, Args: []string{}, Headers: []ModHeader{}, Variables: []string{}}
+		add := func(v string) {
+			if v != "" && !slices.Contains(s.Variables, v) {
+				s.Variables = append(s.Variables, v)
+			}
+		}
+		switch cfg.Type {
+		case "", "stdio", "local":
+			var program string
+			if json.Unmarshal(cfg.Command, &program) != nil {
+				var argv []string
+				if json.Unmarshal(cfg.Command, &argv) != nil || len(argv) == 0 {
+					return empty
+				}
+				program = argv[0]
+				cfg.Args = argv[1:]
+			}
+			cmd, ok := modProgram(program, "")
+			if !ok {
+				return empty
+			}
+			s.Transport = "stdio"
+			s.Command = &cmd
+			s.Args = append(s.Args, cfg.Args...)
+			if !modTemplateVariables(cmd, add) {
+				return empty
+			}
+			for _, arg := range s.Args {
+				if !modTemplateVariables(arg, add) {
+					return empty
+				}
+			}
+		case "http", "sse", "streamable-http":
+			u, err := url.Parse(cfg.URL)
+			if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsAny(cfg.URL, " \t\r\n") || u.Hostname() == "" || u.Scheme != "https" && !(u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())) {
+				return empty
+			}
+			s.Transport = cfg.Type
+			if s.Transport == "streamable-http" {
+				s.Transport = "http"
+			}
+			s.URL = &cfg.URL
+		default:
+			return empty
+		}
+		if cfg.Environment != nil {
+			cfg.Env = cfg.Environment
+		}
+		groups := []json.RawMessage{cfg.Env}
+		if s.Transport != "stdio" {
+			groups = append(groups, cfg.Headers, cfg.HeaderEnv)
+		}
+		for i, raw := range groups {
+			items, err := modMembers(raw)
+			if err != nil {
+				return empty
+			}
+			for _, item := range items {
+				var v string
+				if json.Unmarshal(item.raw, &v) != nil {
+					return empty
+				}
+				if i != 0 && strings.EqualFold(item.name, "Authorization") {
+					return empty
+				}
+				switch i {
+				case 0:
+					if !modTemplateVariables(v, add) {
+						return empty
+					}
+				case 1:
+					if !modTemplateVariables(v, add) {
+						return empty
+					}
+					s.Headers = append(s.Headers, ModHeader{Name: item.name})
+				case 2:
+					if !modEnv.MatchString(v) {
+						return empty
+					}
+					add(v)
+					s.Headers = append(s.Headers, ModHeader{item.name, &v})
+				}
+			}
+		}
+		if s.Transport != "stdio" {
+			if cfg.Bearer != "" && !modEnv.MatchString(cfg.Bearer) {
+				return empty
+			}
+			add(cfg.Bearer)
+			if cfg.OAuth.Secret != "" && (!modEnv.MatchString(cfg.OAuth.Secret) || cfg.OAuth.ClientID == "") {
+				return empty
+			}
+			add(cfg.OAuth.Secret)
+		}
+		result = append(result, s)
+	}
+	return result
+}

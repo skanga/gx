@@ -48,3 +48,46 @@ func TestModList(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 }
+
+func TestModShow(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "mods")
+	folder := "pack-0123456789abcdef"
+	dir := filepath.Join(root, ".store", folder)
+	files := map[string]string{
+		"settings.json":                                         `{"experimental":{"mods":true}}`,
+		"mods/.store/" + folder + "/mod.json":                   `{"name":"pack","version":"1","mcp":{"fs":{"command":["bin/fs","${TOKEN}"]},"web":{"type":"http","url":"https://example.test","headers":{"X-Team":"sensitive-value"}}},"providers":{"demo":{"protocol":"openai-responses","base_url":"https://example.test/v1/","auth":{"type":"bearer","env":"API_KEY"}}}}`,
+		"mods/.store/" + folder + "/agents/review/profile.json": `{"permission_mode":null}`,
+		"mods/.store/" + folder + "/skills/review/SKILL.md":     "review",
+	}
+	for name, content := range files {
+		p := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(".store", folder), filepath.Join(root, "pack")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "skills", "review"), filepath.Join(dir, "skills", "duplicate")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := modCommand(home, []string{"show", "pack", "--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var s profile.ModShow
+	if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Kind != "mod_show" || s.Status != "on" || len(s.Profiles) != 1 || !s.Profiles[0].Ignored || len(s.Skills) != 1 || len(s.MCP) != 2 || len(s.MCP[0].Variables) != 1 || s.MCP[0].Variables[0] != "TOKEN" || len(s.Providers) != 1 || s.Providers[0].BaseURL != "https://example.test/v1" || strings.Contains(out.String(), "sensitive-value") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	if err := modCommand(home, []string{"show", "missing", "--json"}, &out); err == nil || !strings.Contains(out.String(), "ModNotFound") {
+		t.Fatal(out.String(), err)
+	}
+}
