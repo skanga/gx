@@ -29,6 +29,8 @@ func (c fixtureConn) SetDeadline(t time.Time) error {
 func init() {
 	transport := http.DefaultTransport.(*http.Transport)
 	transport.Proxy = nil
+	// The fallback fixture provides one connection per child.
+	transport.MaxConnsPerHost = 1
 	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		r, err := strconv.Atoi(os.Getenv("GX_FIXTURE_READ"))
 		if err != nil {

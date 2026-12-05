@@ -12,12 +12,15 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
+	notice           func(map[string]json.RawMessage) bool
+	listener         sync.WaitGroup
 	projections      map[string][]projection
 	ctx              context.Context
 	client           *http.Client
@@ -28,8 +31,10 @@ type httpWire struct {
 func openHTTP(parent context.Context, s *Server) *connection {
 	ctx, cancel := context.WithCancel(parent)
 	w := &httpWire{projections: map[string][]projection{}, ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	return &connection{rpcClient: &rpcClient{http: w}, interrupt: cancel, close: func() {
-		defer cancel()
+	c := &rpcClient{http: w}
+	w.notice = c.observe
+	return &connection{rpcClient: c, interrupt: cancel, close: func() {
+		defer func() { cancel(); w.listener.Wait() }()
 		if w.session == "" || ctx.Err() != nil {
 			return
 		}
@@ -129,7 +134,7 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 			return nil, err
 		}
 	case "text/event-stream":
-		msg, err = readEventResponse(resp.Body, id)
+		msg, err = w.readEventResponse(resp.Body, id)
 		if err != nil {
 			return nil, err
 		}
@@ -189,15 +194,31 @@ func discoveryFailure(status int, r io.Reader, id int) error {
 
 // SSE accepts CR, LF and CRLF. Return as soon as the matching event finishes,
 // including when the server keeps its response body open.
-func readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, error) {
-	reader := bufio.NewReader(io.LimitReader(body, (4<<20)+1))
+func (w *httpWire) readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, error) {
+	var result map[string]json.RawMessage
+	err := readEvents(io.LimitReader(body, (4<<20)+1), func(msg map[string]json.RawMessage) bool {
+		if msg["method"] != nil {
+			w.notice(msg)
+			return false
+		}
+		if string(msg["id"]) != id {
+			return false
+		}
+		result = msg
+		return true
+	})
+	return result, err
+}
+
+func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
+	reader := bufio.NewReader(body)
 	var line, data bytes.Buffer
 	skipLF := false
 	event := ""
 	for n := 0; n <= 4<<20; n++ {
 		b, err := reader.ReadByte()
 		if err != nil {
-			return nil, io.ErrUnexpectedEOF
+			return io.ErrUnexpectedEOF
 		}
 		if skipLF {
 			skipLF = false
@@ -214,12 +235,13 @@ func readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, e
 			if data.Len() > 0 && (event == "" || event == "message") {
 				msg, err := object(data.Bytes())
 				if err != nil {
-					return nil, err
+					return err
 				}
-				if string(msg["id"]) == id && msg["method"] == nil {
-					return msg, nil
+				if visit(msg) {
+					return nil
 				}
 			}
+			n = 0
 			data.Reset()
 			event = ""
 			continue
@@ -235,5 +257,5 @@ func readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, e
 		}
 		line.Reset()
 	}
-	return nil, errors.New("MCP event stream exceeds 4 MiB")
+	return errors.New("MCP event stream exceeds 4 MiB")
 }

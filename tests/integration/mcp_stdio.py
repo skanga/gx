@@ -4,14 +4,28 @@ import os
 from pathlib import Path
 import sys
 import time
+import threading
 
 
 def send(message):
     print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
 
 
+def change_catalog(listen_id):
+    trigger = Path(os.environ["CHANGE"])
+    while not trigger.exists():
+        time.sleep(.01)
+    for _ in range(10):
+        send(dict(method="notifications/tools/list_changed",
+                  params={"_meta": {"io.modelcontextprotocol/subscriptionId": listen_id}}))
+    send(dict(id="observed-change", method="ping", params={}))
+
+
 for line in sys.stdin:
     msg = json.loads(line)
+    if msg.get("id") == "observed-change" and "result" in msg:
+        Path(os.environ["CHANGE"] + ".observed").touch()
+        continue
     method = msg["method"]
     with Path(os.environ["WIRE"]).open("a") as wire:
         print(method, file=wire)
@@ -26,6 +40,11 @@ for line in sys.stdin:
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
             send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}))
+    elif method == "subscriptions/listen" and mode == "changing":
+        send(dict(method="notifications/subscriptions/acknowledged",
+                  params={"_meta": {"io.modelcontextprotocol/subscriptionId": msg["id"]},
+                          "notifications": {"toolsListChanged": True}}))
+        threading.Thread(target=change_catalog, args=(msg["id"],), daemon=True).start()
     elif method == "initialize":
         send(dict(id=msg["id"], result={"protocolVersion": "2025-03-26", "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
     elif method == "tools/list":
@@ -33,14 +52,16 @@ for line in sys.stdin:
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue
         tool = {"name": "echo", "description": " Echo text.\nMore.", "inputSchema": {"type": "object"}}
-        result = {"resultType": "complete", "tools": [tool]}
+        if mode == "changing" and Path(os.environ["CHANGE"]).exists():
+            tool["name"] = "fresh"
+        result = {"resultType": "complete", "tools": [tool], "ttlMs": 60000}
         if "cursor" not in msg["params"]:
             result["nextCursor"] = "another"
         else:
             result["tools"].append(dict(tool, name="second"))
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
-        assert msg["params"]["name"] == "echo"
+        assert msg["params"]["name"] == ("fresh" if mode == "changing" else "echo")
         args = msg["params"]["arguments"]
         assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
         result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}]}

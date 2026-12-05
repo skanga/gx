@@ -112,6 +112,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert self.headers.get("Mcp-Session-Id") == "legacy-session"
             assert self.headers.get("Mcp-Protocol-Version") == "2025-03-26"
         extra = {}
+        if method == "subscriptions/listen":
+            self.mcp_reply(405)
+            return
         if method == "server/discover" and mode == "legacy":
             self.mcp_reply(400, b'{"jsonrpc":"2.0","error":{"code":-32600,"message":"Missing Mcp-Session-Id"}}')
             return
@@ -124,12 +127,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(202)
             return
         elif method == "tools/list":
-            result = {"tools": []}
+            result = {"tools": [], "ttlMs": 60000}
             if "cursor" in request["params"]:
                 assert request["params"]["cursor"] == ""
             else:
                 result = {"tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {
-                    "text": {"type": "string", "x-mcp-header": "Text"}}}}], "nextCursor": ""}
+                    "text": {"type": "string", "x-mcp-header": "Text"}}}}], "nextCursor": "", "ttlMs": 60000}
         elif method == "tools/call":
             assert request["params"]["arguments"]["text"] == "hello"
             assert self.headers.get("Mcp-Param-Text") == ("hello" if modern else None)
@@ -1233,6 +1236,38 @@ for mode in ("modern", "legacy"):
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
+
+# Change the tool catalog after gx has displayed the old tool's approval.
+trigger = tmp / "change-tool-list"
+cfg["env"].update(MODE="changing", CHANGE=str(trigger))
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+wire.write_text("")
+requests.clear()
+steps = [("toolbox", {"search": "echo", "server": "fixture"}),
+         ("toolbox", {"run": alias, "arguments": typed}),
+         ("toolbox", {"run": "mcp_fixture_fresh", "arguments": typed})]
+t = Terminal(flags=("--ask",))
+t.send(b"Find echo, call it, then call fresh.")
+t.expect(b"Allow? [y/N]")
+t.send(b"y")  # approve the initial toolbox search
+t.expect(b"[mcp_fixture_echo]")
+t.expect(b"Allow? [y/N]")
+trigger.touch()
+deadline = time.monotonic() + 5
+while not Path(str(trigger) + ".observed").exists():
+    assert time.monotonic() < deadline, wire.read_text()
+    time.sleep(.01)
+t.send(b"y")
+t.expect(b"[mcp_fixture_fresh]")
+t.expect(b"Allow? [y/N]")
+assert "no longer available" in requests[-1]["messages"][-1]["content"]
+assert "tools/call" not in wire.read_text()
+t.send(b"y")
+t.expect(b"Session continued.")
+assert wire.read_text().count("tools/list") == 4  # two complete two-page lists
+assert wire.read_text().count("tools/call") == 1
+assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
 
 # Denying a run, including one with no earlier open, starts no process.
 wire.write_text("")

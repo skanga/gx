@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,11 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const modernVersion = "2026-07-28"
 
+var errListChanged = errors.New("MCP tool list changed during discovery")
 var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
@@ -31,11 +33,18 @@ type omissions struct {
 }
 
 type rpcClient struct {
-	http   *httpWire
-	in     io.Writer
-	lines  *bufio.Scanner
-	id     int
-	modern bool
+	expected         atomic.Int64
+	http             *httpWire
+	in               io.Writer
+	writeMu          sync.Mutex
+	replies          chan wireReply
+	notices          subscription
+	generation       atomic.Uint64
+	firstListFailed  bool
+	listedGeneration uint64
+	expires          time.Time
+	id               int
+	modern           bool
 }
 
 func (c *rpcClient) send(value map[string]any) error {
@@ -43,6 +52,8 @@ func (c *rpcClient) send(value map[string]any) error {
 		_, err := c.http.exchange(value, c.modern)
 		return err
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	return json.NewEncoder(c.in).Encode(value)
 }
 func (c *rpcClient) request(method string, params map[string]any) map[string]any {
@@ -93,43 +104,19 @@ func (c *rpcClient) call(method string, params map[string]any) (map[string]json.
 		}
 		return rpcResult(msg)
 	}
+	c.expected.Store(int64(c.id))
+	defer c.expected.Store(0)
 	if err := c.send(req); err != nil {
 		return nil, err
 	}
 	id := c.id
-	for c.lines.Scan() {
-		line := c.lines.Bytes()
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
+	for reply := range c.replies {
+		if reply.err != nil {
+			return nil, reply.err
 		}
-		msg, err := object(line)
-		if err != nil {
-			return nil, err
+		if string(reply.msg["id"]) == strconv.Itoa(id) {
+			return rpcResult(reply.msg)
 		}
-		if string(msg["jsonrpc"]) != `"2.0"` {
-			return nil, errors.New("invalid JSON-RPC version")
-		}
-		if m := msg["method"]; m != nil {
-			if rid := msg["id"]; rid != nil {
-				reply := map[string]any{"id": rid, "jsonrpc": "2.0"}
-				if string(m) == `"ping"` {
-					reply["result"] = map[string]any{}
-				} else {
-					reply["error"] = map[string]any{"code": -32601, "message": "Method not found"}
-				}
-				if err = c.send(reply); err != nil {
-					return nil, err
-				}
-			}
-			continue
-		}
-		if string(msg["id"]) != strconv.Itoa(id) {
-			continue
-		}
-		return rpcResult(msg)
-	}
-	if err := c.lines.Err(); err != nil {
-		return nil, err
 	}
 	return nil, io.ErrUnexpectedEOF
 }
@@ -211,8 +198,14 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	if caps["tools"] == nil {
 		return version, false, nil
 	}
-	if c.modern && c.http == nil {
-		err = c.send(c.request("subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}}))
+	if c.modern {
+		req := c.request("subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}})
+		c.notices.start(c.id)
+		if c.http == nil {
+			err = c.send(req)
+		} else {
+			c.http.listen(req, c)
+		}
 	}
 	return version, true, err
 }
@@ -251,6 +244,16 @@ func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
 }
 
 func (c *rpcClient) list(s *Server) error {
+	err := c.listPages(s)
+	if errors.Is(err, errListChanged) {
+		return c.listPages(s)
+	}
+	return err
+}
+func (c *rpcClient) listPages(s *Server) error {
+	generation := c.generation.Load()
+	var expires time.Time
+	projections := map[string][]projection{}
 	var cursor string
 	totalBytes := 0
 	seenCursors := map[string]bool{}
@@ -276,6 +279,14 @@ func (c *rpcClient) list(s *Server) error {
 		if c.modern && string(result["resultType"]) != `"complete"` {
 			return errors.New("the server's answer was not a finished list")
 		}
+		if c.modern {
+			var ttl uint64
+			_ = json.Unmarshal(result["ttlMs"], &ttl)
+			due := time.Now().Add(time.Duration(min(ttl, uint64(86400000))) * time.Millisecond)
+			if expires.IsZero() || due.Before(expires) {
+				expires = due
+			}
+		}
 		var rows []json.RawMessage
 		if json.Unmarshal(result["tools"], &rows) != nil || rows == nil {
 			return errors.New(`"tools" is not a list`)
@@ -288,7 +299,7 @@ func (c *rpcClient) list(s *Server) error {
 					reason = errProjection.Error()
 					delete(names, t.Name)
 				} else {
-					c.http.projections[t.Name] = projected
+					projections[t.Name] = projected
 				}
 			}
 			if reason != "" {
@@ -312,7 +323,17 @@ func (c *rpcClient) list(s *Server) error {
 			return errListUnreadable
 		}
 		if result["nextCursor"] == nil || string(result["nextCursor"]) == "null" {
-			s.Tools = append(s.Tools, tools...)
+			if generation != c.generation.Load() {
+				return errListChanged
+			}
+			c.firstListFailed = false
+			c.expires = expires
+			c.listedGeneration = generation
+			if c.http != nil {
+				c.http.projections = projections
+			}
+			s.Tools = tools
+			s.ToolsLeftOut = nil
 			if omitted.Count > 0 {
 				s.ToolsLeftOut = &omitted
 			}
@@ -333,6 +354,14 @@ type connection struct {
 	version   string
 }
 
+func startupTimeout(s *Server) time.Duration {
+	timeout := 30 * time.Second
+	if s.timeout > 0 {
+		timeout = time.Duration(min(s.timeout, int64(1<<63-1)/int64(time.Millisecond))) * time.Millisecond
+	}
+	return timeout
+}
+
 func startServer(parent context.Context, cwd string, s *Server) (*connection, error) {
 	var c *connection
 	var err error
@@ -344,11 +373,7 @@ func startServer(parent context.Context, cwd string, s *Server) (*connection, er
 	if err != nil {
 		return nil, err
 	}
-	timeout := 30 * time.Second
-	if s.timeout > 0 {
-		timeout = time.Duration(min(s.timeout, int64(1<<63-1)/int64(time.Millisecond))) * time.Millisecond
-	}
-	err = c.withTimeout(parent, timeout, func() error {
+	err = c.withTimeout(parent, startupTimeout(s), func() error {
 		version, hasTools, err := c.discover()
 		if err != nil {
 			return err
@@ -356,6 +381,7 @@ func startServer(parent context.Context, cwd string, s *Server) (*connection, er
 		c.version = version
 		if hasTools {
 			if err = c.list(s); err != nil {
+				c.firstListFailed = true
 				msg := err.Error()
 				s.ToolsError = &msg
 			}

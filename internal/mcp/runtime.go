@@ -19,8 +19,11 @@ type Runtime struct {
 	servers      []Server
 	connections  map[string]*connection
 	aliases      map[string]Match
+	reserved     map[string]toolIdentity
 	failures     map[string]error
 }
+
+type toolIdentity struct{ server, name string }
 
 type Match struct {
 	Name        string          `json:"name"`
@@ -35,7 +38,7 @@ func NewRuntime(ctx context.Context, storage, cwd string) (*Runtime, []string, e
 	if err != nil || len(servers) == 0 {
 		return nil, notes, err
 	}
-	return &Runtime{ctx: ctx, storage: storage, cwd: cwd, servers: servers, connections: map[string]*connection{}, aliases: map[string]Match{}, failures: map[string]error{}}, notes, nil
+	return &Runtime{ctx: ctx, storage: storage, cwd: cwd, servers: servers, connections: map[string]*connection{}, aliases: map[string]Match{}, reserved: map[string]toolIdentity{}, failures: map[string]error{}}, notes, nil
 }
 func (r *Runtime) Close() {
 	if r != nil {
@@ -72,8 +75,8 @@ func prefix(s string) string {
 }
 func (r *Runtime) owner(alias string) (*Server, error) {
 	if r != nil {
-		if m, ok := r.aliases[alias]; ok {
-			return r.server(m.Server), nil
+		if id, ok := r.reserved[alias]; ok {
+			return r.server(id.server), nil
 		}
 	}
 	var owner *Server
@@ -133,20 +136,43 @@ func (r *Runtime) load(s *Server) error {
 	if err := r.failures[s.Name]; err != nil {
 		return err
 	}
-	if r.connections[s.Name] != nil {
-		return nil
-	}
 	copy := *s
-	c, err := startServer(r.ctx, r.cwd, &copy)
-	if err != nil {
-		r.failures[s.Name] = err
-		return err
+	c := r.connections[s.Name]
+	if c != nil {
+		expired := !c.expires.IsZero() && !time.Now().Before(c.expires)
+		if !c.firstListFailed && !expired && c.listedGeneration == c.generation.Load() {
+			return nil
+		}
+		err := c.withTimeout(r.ctx, startupTimeout(s), func() error { return c.list(&copy) })
+		if err != nil {
+			// Keep the complete last good catalog. Retry on the next operation.
+			if r.ctx.Err() != nil {
+				return r.ctx.Err()
+			}
+			if c.firstListFailed || errors.Is(err, errListChanged) {
+				return err
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				r.failures[s.Name] = err
+				return err
+			}
+			return nil
+		}
+	} else {
+		c, err = startServer(r.ctx, r.cwd, &copy)
+		if err != nil {
+			r.failures[s.Name] = err
+			return err
+		}
+		r.connections[s.Name] = c
 	}
-	r.connections[s.Name] = c
 	if copy.ToolsError != nil {
-		err = errors.New(*copy.ToolsError)
-		r.failures[s.Name] = err
-		return err
+		return errors.New(*copy.ToolsError)
+	}
+	for alias, m := range r.aliases {
+		if m.Server == s.Name {
+			delete(r.aliases, alias)
+		}
 	}
 	for _, t := range copy.Tools {
 		buf := []byte("mcp_" + s.Name + "_" + t.Name)
@@ -157,10 +183,12 @@ func (r *Runtime) load(s *Server) error {
 		}
 		base := string(buf[:min(64, len(buf))])
 		alias := base
-		for n := 2; r.aliases[alias].Name != ""; n++ {
+		identity := toolIdentity{s.Name, t.Name}
+		for n := 2; r.reserved[alias] != (toolIdentity{}) && r.reserved[alias] != identity; n++ {
 			suffix := fmt.Sprintf("_%d", n)
 			alias = base[:min(len(base), 64-len(suffix))] + suffix
 		}
+		r.reserved[alias] = identity
 		r.aliases[alias] = Match{Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, wireName: t.Name}
 	}
 	return nil
@@ -176,6 +204,9 @@ func (r *Runtime) find(alias string) (Match, error) {
 	}
 	m, ok := r.aliases[alias]
 	if !ok {
+		if _, wasKnown := r.reserved[alias]; wasKnown {
+			return Match{}, fmt.Errorf("%s is no longer available. Use toolbox search to find current tools.", alias)
+		}
 		return Match{}, fmt.Errorf("no tool named %q on MCP server %s", alias, s.Name)
 	}
 	return m, nil
