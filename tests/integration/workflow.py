@@ -674,7 +674,7 @@ requests.clear()
 
 # Follow a captured process from a second turn, then stop it in a third.
 steps = [("shell", {"command": "printf job-ready; sleep 60", "yield_time_ms": 0})]
-t = Terminal(extra_env={"GX_HOME": str(tmp / "jobs-state")}, flags=("-mode", "full-access"))
+t = Terminal(extra_env={"GX_HOME": str(tmp / "jobs-state"), "GX_TEST_SHELL_QUIET_NOTICE_MS":"300"}, flags=("-mode", "full-access"))
 t.send(b"Start the background job.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -688,12 +688,34 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 observed = json.loads(requests[-1]["messages"][-1]["content"])
 assert observed["state"] == "running" and started["output_delta"] + observed["output_delta"] == "job-ready", observed
+assert observed["running_ms"] >= observed["quiet_ms"] >= 300
+assert "still working or has hung" in observed["quiet_notice"] and observed["quiet_notice"].encode() in t.output
 requests.clear()
 steps = [("shell", {"action": "stop", "session_id": job_id})]
 t.send(b"Stop the job.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert json.loads(requests[-1]["messages"][-1]["content"])["state"] == "stopped"
+stopped = json.loads(requests[-1]["messages"][-1]["content"])
+assert "quiet_ms" not in stopped and "quiet_notice" not in stopped and "running_ms" not in stopped
+# Port the fx silent child CPU fixture, then exercise disk writes without output.
+for cmd, activity in [
+    ("while :; do python3 -c 'sum(range(2000000))'; done", "using CPU"),
+    ("""python3 -c 'import os,time; f=open("quiet-file","wb"); exec("while True:\\n f.seek(0); f.write(bytes(4096)); f.flush(); os.fsync(f.fileno()); time.sleep(.04)")'""", "writing files"),
+]:
+    requests.clear()
+    steps = [("shell", {"command":cmd, "yield_time_ms":1000, "timeout_ms":10000})]
+    t.send(b"Observe the silent process.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    active = json.loads(requests[-1]["messages"][-1]["content"])
+    assert active["state"] == "running" and active["running_ms"] == active["quiet_ms"] >= 1000, active
+    assert activity in active["quiet_notice"], active
+    requests.clear()
+    steps = [("shell", {"action":"stop","session_id":active["session_id"],"force":True})]
+    t.send(b"Stop the silent process.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
 t.close()
 steps = []
 requests.clear()
@@ -708,6 +730,7 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 started = json.loads(requests[-1]["messages"][-1]["content"])
 assert started["backend"] == "tty" and started["state"] == "running", started
+assert "quiet_ms" not in started and "running_ms" not in started and "quiet_notice" not in started
 for reply, approval in (("discard", b"n"), ("Ada", b"y")):
     requests.clear()
     steps = [("shell", {"session_id": started["session_id"], "chars": reply + "\n", "yield_time_ms": 2000})]

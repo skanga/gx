@@ -130,6 +130,8 @@ Supply the prompt as arguments or pipe up to 8 MiB of UTF-8 text into `gx ask`. 
 
 Shell commands return any new output and a session ID when they exceed the requested wait (30 seconds by default). Set `yield_time_ms` to zero to return immediately. The model can use `interact` to collect more output and `stop` to terminate a command. Captured commands can continue across turns in the same conversation. Switching conversations or quitting gx stops them. When you resume, gx identifies interactive terminals that ended with the previous session owner. A new shell run opens a fresh terminal.
 
+For a running captured command, gx reports how long it has run and how long it has been quiet. After two minutes without output, the next result includes a notice. On Linux and macOS, the notice can identify CPU or disk-write activity in the command’s process tree. New output resets the quiet time. A quiet command continues until it exits, reaches its deadline, or is stopped.
+
 On Linux, macOS, and supported BSD systems, a command can request a pseudoterminal with `tty: true`. To answer a prompt, the model sends `interact` with the session ID and `chars`, including a newline to submit a line. In ask mode you can review and decline the input before it reaches the program.
 
 A shell tool call can set `timeout_ms` to a positive integer. If the session also sets a shell deadline, the earlier deadline applies.

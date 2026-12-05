@@ -23,32 +23,39 @@ type shellJobs struct {
 	finished []*shellJob
 }
 type shellJob struct {
-	id, target string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	started    chan struct{}
-	process    *os.Process
-	stopped    bool
-	yielded    bool
-	tty        bool
-	input      *os.File
-	writeMu    sync.Mutex
-	mu         sync.Mutex
-	output     shellOutput
-	newReplay  func() (*os.File, error)
-	replay     *os.File
-	replayErr  error
-	delivered  bool
-	signal     int
-	launched   time.Time
-	duration   time.Duration
-	code       int
-	err        error
+	id, target            string
+	cancel                context.CancelFunc
+	done                  chan struct{}
+	started               chan struct{}
+	process               *os.Process
+	stopped               bool
+	yielded               bool
+	tty                   bool
+	input                 *os.File
+	writeMu               sync.Mutex
+	mu                    sync.Mutex
+	output                shellOutput
+	newReplay             func() (*os.File, error)
+	replay                *os.File
+	replayErr             error
+	delivered             bool
+	signal                int
+	launched              time.Time
+	lastOutput, sampledAt time.Time
+	quietLimit            time.Duration
+	baselineTimer         *time.Timer
+	activity              shellActivity
+	duration              time.Duration
+	code                  int
+	err                   error
 }
 
 func (j *shellJob) Write(p []byte) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if len(p) > 0 {
+		j.noteOutput(time.Now())
+	}
 	if j.newReplay != nil && j.replayErr == nil {
 		if j.replay == nil && j.output.total+int64(len(p)) > outputLimit {
 			j.beginReplay(j.output.text())
@@ -127,6 +134,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		child, cancel = context.WithCancel(parent)
 	}
 	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j.quietLimit = quietLimit()
 	s.mu.Lock()
 	if len(s.entries) >= 64 {
 		s.mu.Unlock()
@@ -136,6 +144,9 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	if s.entries == nil {
 		s.entries = make(map[string]*shellJob)
 	}
+	j.mu.Lock()
+	j.noteOutput(j.launched)
+	j.mu.Unlock()
 	s.entries[j.id] = j
 	s.mu.Unlock()
 	go func() {
@@ -143,6 +154,12 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
 		j.duration = time.Since(j.launched)
+		j.mu.Lock()
+		if j.baselineTimer != nil {
+			j.baselineTimer.Stop()
+			j.baselineTimer = nil
+		}
+		j.mu.Unlock()
 	}()
 	result, err := s.collect(ctx, j, a.shell.Yield, nil)
 	if ctx.Err() != nil {
@@ -272,6 +289,8 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		Advice          string  `json:"retry_guidance,omitempty"`
 		Accepted        *int    `json:"accepted_bytes"`
 		Duration        *int64  `json:"duration_ms,omitempty"`
+		Quiet           *int64  `json:"quiet_ms,omitempty"`
+		QuietNotice     string  `json:"quiet_notice,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
 	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
 	if safe, escaped := shellDisplay(result.Output); escaped {
@@ -309,8 +328,15 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 	default:
 		j.yielded = true
 		result.State = "running"
-		ms := time.Since(j.launched).Milliseconds()
-		result.Running = &ms
+		if !j.tty {
+			now := time.Now()
+			running, quiet := now.Sub(j.launched).Milliseconds(), now.Sub(j.lastOutput).Milliseconds()
+			result.Running, result.Quiet = &running, &quiet
+			if now.Sub(j.lastOutput) >= j.quietLimit {
+				previous := j.sampleActivity()
+				result.QuietNotice = quietNotice(now.Sub(j.lastOutput), previous, j.activity)
+			}
+		}
 	}
 	if j.yielded {
 		result.ID = &j.id
