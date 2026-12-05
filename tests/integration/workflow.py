@@ -3370,6 +3370,34 @@ assert not any(m["role"] == "tool" for m in messages)
 assert any("Read the file before automatic compaction." in m["content"] and handle in m["content"] for m in messages)
 t.close(terminate=True)
 
+# Cancelling an automatic summary records the interruption on the active turn.
+requests.clear()
+t = Terminal()
+exchange(t, "Read a file before cancelling compaction.")
+held, write_notes, release = (threading.Event() for _ in range(3))
+summary_replies[:] = [(held, write_notes, release)]
+t.send(b"Cancel this automatic summary.")
+try:
+    assert held.wait(10)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"esc again to interrupt")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Stopping compaction (")
+    t.expect(b"Compaction cancelled.")
+    t.expect(b"gx> ")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+finally:
+    write_notes.set()
+    release.set()
+cancelled_id = t.status(2, True)
+t.close()
+history = json.loads(subprocess.check_output([binary, "session", cancelled_id, "--json"], cwd=repo, env=env))["history"]
+assert history[-1]["kind"] == "interrupted" and history[-1]["cancellation_origin"] == "compaction"
+t = Terminal(flags=("--resume", cancelled_id))
+assert b"Compaction cancelled." not in t.output
+t.close()
+
 # Once the system prompt and tools alone exceed the usable window, even a
 # successful checkpoint cannot make the rebuilt request fit.
 chat_catalog[:] = [{"id": "fixture", "context_window": 100, "max_output_tokens": 50}]
@@ -3565,10 +3593,16 @@ try:
     write_notes.set()
     t.expect("• Compacting 99% (".encode())
     os.write(t.fd, b"\x1b")
-    t.expect(b"Interrupted.")
+    t.expect("• Stopping compaction (".encode())
+    t.expect(b"Compaction cancelled. Try /compact again when ready.")
     t.expect(b"gx> ")
     t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
     assert t.output.count(b"saved thinking") == 1 and b"Context compacted (" not in t.output
+    os.write(t.fd, b"kept draft")
+    t.expect(b"gx> kept draft")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> kept draft")
+    assert b"esc again to clear" not in t.output
 finally:
     write_notes.set()
     release.set()

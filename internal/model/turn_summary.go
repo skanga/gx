@@ -2,9 +2,10 @@ package model
 
 // TurnSummary is stored with the last message of a settled turn.
 type TurnSummary struct {
-	CompletedMS   int64
-	DurationMS    int64
-	Input, Output uint64
+	CancellationOrigin string `json:",omitempty"`
+	CompletedMS        int64
+	DurationMS         int64
+	Input, Output      uint64
 }
 
 // TokenEstimator counts four-byte groups within ASCII-whitespace-delimited

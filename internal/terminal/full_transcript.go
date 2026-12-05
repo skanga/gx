@@ -245,7 +245,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		}
 		if m.InterruptedReply != "" {
 			flush(m.InterruptedReply, false)
-			if i+1 == len(messages) || messages[i+1].Role != "steering" {
+			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
 				add("[interrupted]")
 			}
 		}

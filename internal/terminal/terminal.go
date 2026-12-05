@@ -81,36 +81,37 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
-	ModCommand     func(context.Context, string, []string, io.Writer) error
-	ProgramResume  *ProgramResume
-	ProviderNames  []string
-	NewProvider    func(string) *provider.Client
-	launchModel    string
-	profileModel   string
-	FastOverride   *bool
-	fastDefault    bool
-	defaultBinding string
-	overrideModel  string
-	LaunchEffort   string
-	PickSession    bool
-	PickProfile    bool
-	Model          string
-	InitialPrompt  string
-	images         []model.Image
-	Agent          *agent.Agent
-	Storage, Repo  string
-	Out            io.Writer
-	mu             sync.Mutex
-	questions      chan question
-	raw            bool
-	fd             uintptr
-	escapeHint     string
-	exitDeadline   time.Time
-	frameAbove     int
-	frame          string
-	tail           strings.Builder
-	lineOpen       bool
-	markdownOutput *os.File
+	ModCommand         func(context.Context, string, []string, io.Writer) error
+	ProgramResume      *ProgramResume
+	ProviderNames      []string
+	NewProvider        func(string) *provider.Client
+	launchModel        string
+	profileModel       string
+	FastOverride       *bool
+	fastDefault        bool
+	defaultBinding     string
+	overrideModel      string
+	LaunchEffort       string
+	PickSession        bool
+	PickProfile        bool
+	Model              string
+	InitialPrompt      string
+	images             []model.Image
+	Agent              *agent.Agent
+	Storage, Repo      string
+	Out                io.Writer
+	mu                 sync.Mutex
+	questions          chan question
+	raw                bool
+	fd                 uintptr
+	compactionFeedback string
+	escapeHint         string
+	exitDeadline       time.Time
+	frameAbove         int
+	frame              string
+	tail               strings.Builder
+	lineOpen           bool
+	markdownOutput     *os.File
 
 	display      transcriptDisplay
 	progress     turnStatus
@@ -296,6 +297,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	var above []string
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
+		var feedback []string
+		if t.compactionFeedback != "" && spare > 0 {
+			feedback = wrapRows(t.compactionFeedback, max(1, width-1))
+			feedback = feedback[:min(spare, len(feedback))]
+			spare -= len(feedback)
+		}
 		top, bottom := c.lineStart(c.cursor), c.lineEnd(c.cursor)
 		var below []string
 		for spare > 0 && (top > 0 || bottom < len(c.text)) {
@@ -316,8 +323,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 				spare--
 			}
 		}
+		slices.Reverse(above)
+		above = append(feedback, above...)
 		if len(above) > 0 {
-			slices.Reverse(above)
 			frame = strings.Join(above, "\r\n") + "\r\n" + frame
 		}
 		rows = append(below, rows...)
@@ -427,7 +435,7 @@ func (t *Terminal) transcript() {
 		}
 		if m.InterruptedReply != "" {
 			t.replayAssistant(m.InterruptedReply)
-			if i+1 == len(messages) || messages[i+1].Role != "steering" {
+			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
 				t.print("[interrupted]\n")
 			}
 		}
@@ -957,7 +965,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}()
 	shortcutModel := false
-	interrupt := func() {
+	interrupt := func() bool {
 		workspacePicker = nil
 		t.hide()
 		if shortcutModel {
@@ -969,7 +977,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel()
 			}
 			t.draw(prefix, &input)
-			return
+			return false
 		}
 		if picker != nil {
 			picker = nil
@@ -982,12 +990,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			waiting = nil
 		}
 		if cancel != nil {
+			stopping := t.raw && t.showCompactionStopping()
 			cancel()
+			return stopping
 		} else {
 			input.clear()
 			t.print("^C\n")
 			t.draw(prefix, &input)
 		}
+		return false
 	}
 	var exitTimer *time.Timer
 	var exitExpired <-chan time.Time
@@ -1043,8 +1054,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if !t.raw {
 			t.print("Press Ctrl+C again to exit.\n")
 		}
-		interrupt()
-		if t.raw && done != nil {
+		if stopping := interrupt(); t.raw && done != nil && !stopping {
 			t.draw(prefix, &input)
 		}
 		return false
@@ -1512,7 +1522,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = savedDraft
 				waiting = nil
 			}
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, agent.ErrCompactionCancelled) {
+				const message = "Compaction cancelled. Try /compact again when ready."
+				if t.raw {
+					t.compactionFeedback = message
+				} else {
+					t.print(message + "\n")
+				}
+			} else if errors.Is(err, context.Canceled) {
 				t.print("Interrupted.\n")
 			} else if err != nil {
 				t.print("Error: " + err.Error() + "\n")
@@ -1539,6 +1556,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
+				t.compactionFeedback = ""
+				t.draw(prefix, &input)
+				continue
+			}
 			if !ev.eof && pager != nil {
 				if ev.key == 15 || ev.key == 27 || ev.key == 3 {
 					closePager()
@@ -1909,6 +1931,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						interrupt()
 					case workingTurn:
 						if confirmEscape("esc again to interrupt", time.Second) {
+							t.hide()
+							if t.raw && t.showCompactionStopping() {
+								cancel()
+								continue
+							}
 							cancel()
 						}
 						t.draw(prefix, &input)
@@ -2018,6 +2045,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.hide()
 			if t.raw {
+				t.compactionFeedback = ""
 				t.print(prefix + line + "\n")
 			}
 			if waiting != nil {

@@ -35,6 +35,7 @@ type turnStatus struct {
 	clock         turnClock
 	compacting    time.Time
 	summary       compactionProgress
+	stopping      bool
 	promptOpen    bool
 	phase         string
 	input, output uint64
@@ -55,6 +56,7 @@ func (t *Terminal) updateCompaction(stage agent.CompactionStage, percent int) {
 	p := &t.progress
 	switch stage {
 	case agent.CompactionStarted:
+		p.stopping = false
 		p.compacting = now
 		p.summary = compactionProgress{}
 		p.clock.wait(true, now)
@@ -66,8 +68,22 @@ func (t *Terminal) updateCompaction(stage agent.CompactionStage, percent int) {
 		p.summary.saving = true
 	case agent.CompactionEnded:
 		p.compacting = time.Time{}
+		p.stopping = false
 		p.clock.wait(p.promptOpen, now)
 	}
+}
+
+// Paint before signalling cancellation so even a request that stops immediately
+// acknowledges the key. A saving checkpoint owns its commit outcome.
+func (t *Terminal) showCompactionStopping() bool {
+	t.mu.Lock()
+	active := !t.progress.compacting.IsZero() && !t.progress.summary.saving
+	t.progress.stopping = active
+	t.mu.Unlock()
+	if active {
+		t.paintTurnProgress()
+	}
+	return active
 }
 
 func (t *Terminal) setPromptOpen(open bool) {
@@ -108,7 +124,11 @@ func (t *Terminal) paintTurnProgress() {
 
 func (p turnStatus) label(now time.Time) string {
 	if !p.compacting.IsZero() {
-		return fmt.Sprintf("• Compacting %d%% (%s)", p.summary.percent(), max(0, now.Sub(p.compacting)).Truncate(time.Second))
+		elapsed := max(0, now.Sub(p.compacting)).Truncate(time.Second)
+		if p.stopping {
+			return fmt.Sprintf("• Stopping compaction (%s)", elapsed)
+		}
+		return fmt.Sprintf("• Compacting %d%% (%s)", p.summary.percent(), elapsed)
 	}
 	marker := "•"
 	label := p.phase

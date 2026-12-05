@@ -12,6 +12,8 @@ import (
 	"gx/internal/session"
 )
 
+var ErrCompactionCancelled = fmt.Errorf("compaction: %w", context.Canceled)
+
 type CompactionStage int
 
 const (
@@ -26,7 +28,12 @@ func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
 	return a.compact(ctx, 4, notice)
 }
 
-func (a *Agent) compact(ctx context.Context, keep int, notice string) (bool, error) {
+func (a *Agent) compact(ctx context.Context, keep int, notice string) (compacted bool, compactErr error) {
+	defer func() {
+		if errors.Is(compactErr, context.Canceled) {
+			compactErr = ErrCompactionCancelled
+		}
+	}()
 	p, ok := a.Provider.(interface{ BindsReasoning() bool })
 	foldAll := ok && p.BindsReasoning() || a.Session.NeedsReasoningRefold()
 	start, end, older := a.Session.CompactionWindow(keep, foldAll)

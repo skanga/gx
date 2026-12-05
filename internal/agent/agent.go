@@ -246,7 +246,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 			saveErr = a.Session.SuspendRequest(savedSystem, *progress.summaryAt(time.Now()))
 		} else {
-			saveErr = a.Session.InterruptTurn(partial.String(), progress.summaryAt(time.Now()))
+			summary := progress.summaryAt(time.Now())
+			if errors.Is(runErr, ErrCompactionCancelled) {
+				summary.CancellationOrigin = "compaction"
+			}
+			saveErr = a.Session.InterruptTurn(partial.String(), summary)
 		}
 		if saveErr != nil {
 			runErr = errors.Join(runErr, saveErr)
@@ -533,6 +537,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if a.AssistantTextDone == nil {
 			a.Print("\n")
+		}
+		if errors.Is(err, ErrCompactionCancelled) {
+			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

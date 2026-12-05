@@ -66,10 +66,11 @@ type InterruptedTools struct {
 }
 type InspectTurn struct {
 	*InterruptedTools
-	Kind      string         `json:"kind"`
-	User      TurnUser       `json:"user"`
-	Assistant *string        `json:"assistant"`
-	Execution *TurnExecution `json:"execution,omitempty"`
+	CancellationOrigin string         `json:"cancellation_origin,omitempty"`
+	Kind               string         `json:"kind"`
+	User               TurnUser       `json:"user"`
+	Assistant          *string        `json:"assistant"`
+	Execution          *TurnExecution `json:"execution,omitempty"`
 }
 type Detail struct {
 	Kind     string        `json:"kind"`
@@ -290,6 +291,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				}
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
+		}
+		if turn != nil && m.TurnSummary != nil {
+			turn.CancellationOrigin = m.TurnSummary.CancellationOrigin
 		}
 		if turn != nil && m.InterruptedReply != "" {
 			turn.Assistant = &m.InterruptedReply
