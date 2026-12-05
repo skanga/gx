@@ -6,3 +6,5 @@ Terminal support uses github.com/charmbracelet/x/term and golang.org/x/sys. Thei
 Terminal text width measurement uses github.com/rivo/uniseg. Its license is in uniseg-LICENSE.
 
 Terminal Markdown rendering uses github.com/yuin/goldmark. Its license is in goldmark-LICENSE. Fenced-code language profiles are ported from fx.
+
+Interactive shell jobs use github.com/creack/pty. Its license is in creack-pty-LICENSE.

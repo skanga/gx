@@ -362,6 +362,9 @@ func (a *Action) CanRemember() bool {
 
 func (a *Action) ShellCommand() string {
 	if a.shell.SessionID != "" {
+		if a.shell.Chars != "" {
+			return fmt.Sprintf("send %q to %s", a.shell.Chars, a.shell.SessionID)
+		}
 		return a.shell.Action + " " + a.shell.SessionID
 	}
 	return a.args["command"]
@@ -402,7 +405,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			if job == nil {
 				return nil, fmt.Errorf("unknown shell session %q", run.SessionID)
 			}
-			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact"}, nil
+			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact" && run.Chars == ""}, nil
 		}
 	} else {
 		var err error
@@ -448,9 +451,18 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if !info.IsDir() {
 			return nil, fmt.Errorf("shell cwd must be a directory: %s", target)
 		}
+		if run.TTY && !supportsShellTTY {
+			return nil, shellProblem("Interactive shell terminals are unavailable on this platform.", nil)
+		}
 		if skillInstallCommand(args["command"]) {
+			if run.TTY {
+				return nil, shellProblem("Skill installation does not accept terminal input.", nil)
+			}
 			a.install, err = w.prepareInstall(args["command"], "", target)
 			return a, err
+		}
+		if run.TTY {
+			break
 		}
 		a.direct = directCommand(args["command"], target)
 		if len(a.direct) > 0 && a.direct[0] == "/usr/bin/git" && !simpleGit(ctx, target) {

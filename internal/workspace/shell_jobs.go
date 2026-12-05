@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ type shellJob struct {
 	started    chan struct{}
 	process    *os.Process
 	stopped    bool
+	tty        bool
+	input      *os.File
+	writeMu    sync.Mutex
 	mu         sync.Mutex
 	output     limitedOutput
 	code       int
@@ -60,7 +64,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{id: "shell-" + hex.EncodeToString(key[:]), target: a.Target, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{id: "shell-" + hex.EncodeToString(key[:]), target: a.Target, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	s.mu.Lock()
 	if len(s.entries) >= 64 {
 		s.mu.Unlock()
@@ -77,7 +81,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
 	}()
-	result, err := s.collect(ctx, j, a.shell.Yield)
+	result, err := s.collect(ctx, j, a.shell.Yield, nil)
 	if ctx.Err() != nil {
 		cancel()
 		<-j.done
@@ -102,7 +106,7 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
 		case <-j.started:
 			select {
 			case <-j.done:
-				return s.collect(ctx, j, 0)
+				return s.collect(ctx, j, 0, nil)
 			default:
 			}
 			j.mu.Lock()
@@ -123,9 +127,27 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
 			return "", ctx.Err()
 		}
 	}
-	return s.collect(ctx, j, req.Yield)
+	var accepted *int
+	if req.Chars != "" {
+		if !j.tty {
+			return "", errors.New("shell input requires a tty session")
+		}
+		select {
+		case <-j.started:
+		case <-j.done:
+			return "", errors.New("terminal session has ended")
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		n, err := j.writeInput(ctx, req.Chars)
+		if err != nil {
+			return "", fmt.Errorf("shell input accepted %d bytes: %w", n, err)
+		}
+		accepted = &n
+	}
+	return s.collect(ctx, j, req.Yield, accepted)
 }
-func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration) (string, error) {
+func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration, accepted *int) (string, error) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -153,7 +175,11 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		id = &j.id
 	}
 	output := j.output.buf.String()
-	result, err := json.Marshal(map[string]any{"state": state, "session_id": id, "exit_code": code, "output": output, "output_delta": output, "output_truncated": j.output.truncated, "truncated": j.output.truncated, "backend": "captured", "persistence": "process"})
+	backend := "captured"
+	if j.tty {
+		backend = "tty"
+	}
+	result, err := json.Marshal(map[string]any{"state": state, "session_id": id, "exit_code": code, "output": output, "output_delta": output, "output_truncated": j.output.truncated, "truncated": j.output.truncated, "backend": backend, "accepted_bytes": accepted, "persistence": "process"})
 	j.output = limitedOutput{}
 	return string(result), err
 }
@@ -172,4 +198,26 @@ func (w *Workspace) CloseShellJobs() {
 	for _, j := range jobs {
 		<-j.done
 	}
+}
+
+func (j *shellJob) writeInput(ctx context.Context, chars string) (int, error) {
+	j.writeMu.Lock()
+	defer j.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	// A child can stop reading. Bound the write and wake it on interruption.
+	if err := j.input.SetWriteDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		return 0, err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { j.input.SetWriteDeadline(time.Now()); close(interrupted) })
+	n, err := j.input.WriteString(chars)
+	if !stop() {
+		<-interrupted
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return n, err
 }

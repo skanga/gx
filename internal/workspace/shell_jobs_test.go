@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +88,46 @@ func TestCapturedShellSession(t *testing.T) {
 	case <-job.done:
 	default:
 		t.Fatal("command survived workspace shutdown")
+	}
+}
+
+func TestInteractiveShellInput(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires a local PTY")
+	}
+	w := testWorkspace(t)
+	defer w.CloseShellJobs()
+	ctx := context.Background()
+	prepare := func(args map[string]any) *Action {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: string(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	var started struct {
+		SessionID string `json:"session_id"`
+		Backend   string
+		Output    string
+	}
+	a := prepare(map[string]any{"command": "test -t 0 && test -t 1 && test -t 2 && printf 'Name? ' && read -r name && printf 'Hello, %s' \"$name\"", "tty": true, "yield_time_ms": 0})
+	out, err := a.Execute(ctx)
+	if err != nil || json.Unmarshal([]byte(out), &started) != nil || started.SessionID == "" || started.Backend != "tty" {
+		t.Fatal(out, err)
+	}
+	reply := prepare(map[string]any{"session_id": started.SessionID, "chars": "Renée\n", "yield_time_ms": 2000})
+	if reply.Routine {
+		t.Fatal("terminal input was classified as a read-only poll")
+	}
+	out, err = reply.Execute(ctx)
+	var done struct {
+		State, Output string
+		Accepted      int  `json:"accepted_bytes"`
+		ExitCode      *int `json:"exit_code"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &done) != nil || done.Accepted != len("Renée\n") || done.State != "completed" || done.ExitCode == nil || *done.ExitCode != 0 || !strings.Contains(started.Output+done.Output, "Hello, Renée") {
+		t.Fatal(out, err)
 	}
 }

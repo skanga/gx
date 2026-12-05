@@ -82,13 +82,18 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	cmd.Dir = a.Target
 	configureProcess(cmd)
 	cmd.WaitDelay = time.Second
-	cmd.Stdout = job
-	cmd.Stderr = job
-	err := cmd.Start()
-	if err == nil {
-		job.process = cmd.Process
-		close(job.started)
-		err = cmd.Wait()
+	var err error
+	if a.shell.TTY {
+		err = runShellTTY(cmd, job)
+	} else {
+		cmd.Stdout = job
+		cmd.Stderr = job
+		err = cmd.Start()
+		if err == nil {
+			job.process = cmd.Process
+			close(job.started)
+			err = cmd.Wait()
+		}
 	}
 	if ctx.Err() != nil {
 		return -1, ctx.Err()

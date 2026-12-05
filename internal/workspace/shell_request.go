@@ -12,7 +12,8 @@ import (
 
 // ShellRun contains the execution inputs shared by planning and retry matching.
 type ShellRun struct {
-	Force                           bool
+	Force, TTY                      bool
+	Chars                           string
 	Command, Cwd, Action, SessionID string
 	Yield                           time.Duration
 	Timeout                         time.Duration
@@ -48,7 +49,7 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 		}
 	} else if fields["session_id"] != nil && fields["force"] != nil {
 		run.Action = "stop"
-	} else if fields["session_id"] != nil && fields["yield_time_ms"] != nil {
+	} else if fields["session_id"] != nil && (fields["yield_time_ms"] != nil || fields["chars"] != nil) {
 		run.Action = "interact"
 	}
 	switch run.Action {
@@ -75,6 +76,12 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			continue
 		}
 		if run.Action != "run" {
+			if run.Action == "interact" && name == "chars" {
+				if json.Unmarshal(raw, &run.Chars) != nil {
+					return run, shellProblem("chars must be text.", nil)
+				}
+				continue
+			}
 			if run.Action == "stop" && name == "force" {
 				if string(raw) != "true" && string(raw) != "false" {
 					return run, shellProblem("force must be a boolean.", nil)
@@ -88,6 +95,11 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)
 		}
 		switch name {
+		case "tty":
+			if string(raw) != "true" && string(raw) != "false" {
+				return run, shellProblem("tty must be a boolean.", nil)
+			}
+			run.TTY = string(raw) == "true"
 		case "command":
 			if json.Unmarshal(raw, &run.Command) != nil {
 				return run, shellProblem("command must be text.", nil)
@@ -101,7 +113,9 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for run.", name), nil)
 		}
 	}
-	if run.Action == "interact" {
+	if run.Chars != "" {
+		run.Yield = min(run.Yield, 30*time.Second)
+	} else if run.Action == "interact" {
 		run.Yield = max(run.Yield, 5*time.Second)
 	}
 	if run.Action != "run" {

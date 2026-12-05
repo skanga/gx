@@ -29,6 +29,10 @@ func Tools() []model.Tool {
 		props := map[string]any{}
 		if s.name == "shell" {
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
+			if supportsShellTTY {
+				props["tty"] = map[string]string{"type": "boolean", "description": "Run with a controlling terminal to support interactive programs."}
+				props["chars"] = map[string]string{"type": "string", "description": "Text to send to a tty session with interact. Include a newline to submit a line."}
+			}
 			props["force"] = map[string]string{"type": "boolean", "description": "For stop, immediately terminate the process tree."}
 			props["session_id"] = map[string]string{"type": "string"}
 			props["yield_time_ms"] = map[string]any{"type": "integer", "minimum": 0, "description": "Return a session ID if still running after this wait. Use interact to collect output or stop to terminate."}
