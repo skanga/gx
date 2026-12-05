@@ -91,8 +91,16 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(filepath.Join(mods, "alpha"), filepath.Join(mods, "alpha.off")); err != nil {
-		t.Fatal(err)
+	for _, enabled := range []bool{false, false, true, true, false} {
+		if err := SetModEnabled(home, "alpha", enabled); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(mods, "alpha")); (err == nil) != enabled {
+			t.Fatalf("enabled=%v, lstat error=%v", enabled, err)
+		}
+	}
+	if err := SetModEnabled(home, "../alpha", false); err == nil {
+		t.Fatal("accepted invalid mod name")
 	}
 	check("beta")
 	if err := os.Symlink(filepath.Join("..", "..", "..", "..", "..", "settings.json"), filepath.Join(mods, ".store", "beta-0123456789abcdef", "agents", "review", "prompt.md")); err != nil {

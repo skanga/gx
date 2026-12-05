@@ -262,3 +262,52 @@ func validModManifest(name string, data []byte) bool {
 	}
 	return seen["name"] && seen["version"]
 }
+
+// SetModEnabled moves the installed entry under the same per-name lock used by fx.
+func SetModEnabled(storage, name string, enabled bool) error {
+	if !modsEnabled(storage) {
+		return errors.New("enable experimental.mods in settings.json to manage mods")
+	}
+	if !modName.MatchString(name) {
+		return errors.New("mod name must use lowercase letters, digits, and hyphens only")
+	}
+	root := filepath.Join(storage, "mods")
+	missing := fmt.Errorf("mod '%s' is not installed", name)
+	if _, err := os.Stat(root); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return missing
+		}
+		return err
+	}
+	locks := filepath.Join(root, ".locks")
+	if err := os.Mkdir(locks, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	lock, err := filelock.Try(filepath.Join(locks, name))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	on := filepath.Join(root, name)
+	from, to := on, on+".off"
+	if enabled {
+		from, to = to, from
+	}
+	_, fromErr := os.Lstat(from)
+	_, toErr := os.Lstat(to)
+	for _, err := range []error{fromErr, toErr} {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	switch {
+	case fromErr == nil && toErr == nil:
+		return errors.New("mod has both enabled and disabled links")
+	case toErr == nil:
+		return nil
+	case fromErr != nil:
+		return missing
+	default:
+		return os.Rename(from, to)
+	}
+}

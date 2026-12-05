@@ -185,6 +185,10 @@ func run() error {
 		fmt.Println("gx provider <chat|codex>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
+	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
+		fmt.Println(modUsage)
+		return nil
+	}
 	if verb == "help" && subcommand == "workspace" {
 		fmt.Println(workspaceUsage)
 		return nil
@@ -201,7 +205,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod <enable|disable> NAME | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -235,6 +239,9 @@ func run() error {
 			return &usageError{problem.Error()}
 		}
 		return err
+	}
+	if verb == "mod" || verb == "mods" {
+		return modCommand(storage, command[1:], os.Stdout)
 	}
 	if verb == "workspace" {
 		return workspaceCommand(storage, command[1:], os.Stdout)

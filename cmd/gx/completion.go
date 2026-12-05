@@ -83,7 +83,8 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":       "help ask login logout mcp models provider session sessions doctor status permissions completion config workspace",
+	"":    "help ask login logout mcp mod mods models provider session sessions doctor status permissions completion config workspace",
+	"mod": "enable disable on off", "mods": "enable disable on off",
 	"mcp":    "list show approve reject add remove",
 	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
 	"workspace": "list add remove clear", "provider": "chat codex", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
