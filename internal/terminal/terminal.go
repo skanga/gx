@@ -57,7 +57,7 @@ const help = `/help                 Show commands and keys
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
 /login                Choose a model provider
-/provider [name]      Choose chat or Codex (/login also opens the picker)
+/provider [name]      Choose a model connection (/login also opens the picker)
 /fast [on|off]        Toggle priority service for supported models
 /effort [level]       Choose a reasoning level for the current model
 /allowlist             Inspect or change configured allow rules
@@ -82,6 +82,7 @@ type question struct {
 type Terminal struct {
 	ModCommand     func(context.Context, string, []string, io.Writer) error
 	ProgramResume  *ProgramResume
+	ProviderNames  []string
 	NewProvider    func(string) *provider.Client
 	launchModel    string
 	profileModel   string
@@ -1991,10 +1992,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					picker = t.providerPicker(client.Protocol)
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
-				case len(fields) == 2 && (fields[1] == "codex" || fields[1] == "chat"):
+				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
 					startSwitch(fields[1])
 				default:
-					t.print("usage: " + fields[0] + " [chat|codex]\n")
+					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
 					t.draw(prefix, &input)
 				}
 				continue

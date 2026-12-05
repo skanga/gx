@@ -16,7 +16,20 @@ type ModSend struct {
 	Env    string `json:"env"`
 	Header string `json:"header"`
 }
+type ConnectionModel struct {
+	ID              string
+	ContextWindow   uint32 `json:"context_window"`
+	MaxOutputTokens uint32 `json:"max_output_tokens"`
+	Vision          *bool  `json:"supports_vision"`
+}
 type ModProvider struct {
+	ToolChoice  string            `json:"-"`
+	WorkingDir  string            `json:"-"`
+	FetchModels bool              `json:"-"`
+	Models      []ConnectionModel `json:"-"`
+	Defaults    ConnectionModel   `json:"-"`
+	Reviewer    string            `json:"-"`
+
 	Name     string    `json:"name"`
 	Protocol string    `json:"protocol"`
 	BaseURL  string    `json:"base_url"`
@@ -86,6 +99,7 @@ func ResolveModProgram(cmd, dir string) (string, bool) {
 	return filepath.Join(dir, cmd), true
 }
 
+var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 var modEnv = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 var providerID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
@@ -99,9 +113,14 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 	}
 	for _, m := range members {
 		var cfg struct {
-			Protocol string
-			BaseURL  string `json:"base_url"`
-			Auth     struct {
+			ToolChoice  string          `json:"tool_choice_mode"`
+			FetchModels bool            `json:"fetch_models"`
+			Metadata    json.RawMessage `json:"model_metadata"`
+			Defaults    ConnectionModel `json:"model_defaults"`
+			Reviewer    string          `json:"reviewer_model"`
+			Protocol    string
+			BaseURL     string `json:"base_url"`
+			Auth        struct {
 				Type, Env string
 				Command   []string
 			}
@@ -145,7 +164,24 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()) {
 			return fail(".base_url", "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]")
 		}
-		p := ModProvider{Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
+		p := ModProvider{WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
+		if cfg.ToolChoice != "" && cfg.ToolChoice != "send" && cfg.ToolChoice != "omit" {
+			return fail(".tool_choice_mode", "expected send or omit")
+		}
+		p.ToolChoice = cfg.ToolChoice
+		p.FetchModels, p.Defaults, p.Reviewer = cfg.FetchModels, cfg.Defaults, cfg.Reviewer
+		models, err := modMembers(cfg.Metadata)
+		if err != nil {
+			return fail(".model_metadata", "this must be a JSON object")
+		}
+		for _, item := range models {
+			model := cfg.Defaults
+			if _, err := modMembers(item.raw); err != nil || json.Unmarshal(item.raw, &model) != nil || strings.TrimSpace(item.name) == "" {
+				return fail(".model_metadata", "invalid model metadata")
+			}
+			model.ID = item.name
+			p.Models = append(p.Models, model)
+		}
 		switch cfg.Auth.Type {
 		case "none":
 		case "bearer":
@@ -157,7 +193,11 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			if len(cfg.Auth.Command) == 0 {
 				return fail(".auth.command", "this field is required; add it")
 			}
-			cmd, ok := ResolveModProgram(cfg.Auth.Command[0], dir)
+			raw := cfg.Auth.Command[0]
+			if dir == "" && !filepath.IsAbs(raw) && strings.Contains(filepath.ToSlash(raw), "/") {
+				return fail(".auth.command", "a relative program path needs a mod directory")
+			}
+			cmd, ok := ResolveModProgram(raw, dir)
 			if !ok {
 				return fail(".auth.command", "a mod's program must stay inside the mod")
 			}
@@ -170,7 +210,13 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		if err != nil {
 			return fail(".headers", "this must be a JSON object")
 		}
+		seenHeaders := map[string]bool{}
 		for _, h := range headers {
+			key := strings.ToLower(h.name)
+			if !headerName.MatchString(h.name) || seenHeaders[key] {
+				return fail(".headers", "invalid or repeated header name")
+			}
+			seenHeaders[key] = true
 			if slices.Contains([]string{"authorization", "content-type", "content-length", "host", "accept", "accept-encoding", "user-agent", "connection", "transfer-encoding"}, strings.ToLower(h.name)) {
 				return fail(".headers."+h.name, "gx sets this header itself; remove it")
 			}
@@ -328,4 +374,54 @@ func modServers(raw json.RawMessage) []ModServer {
 		result = append(result, s)
 	}
 	return result
+}
+
+// ProviderConnections snapshots profile and enabled mod definitions at launch.
+func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
+	var settings struct{ Providers json.RawMessage }
+	data, _ := SettingsJSON(storage)
+	_ = json.Unmarshal(data, &settings)
+	connections, problem := modProviders(settings.Providers, "")
+	var notes []string
+	if problem != nil {
+		notes = append(notes, *problem)
+	}
+	fromSettings := make(map[string]bool)
+	for _, c := range connections {
+		fromSettings[c.Name] = true
+	}
+	type candidate struct {
+		connection ModProvider
+		mod        string
+	}
+	var candidates []candidate
+	owners := make(map[string][]string)
+	release := pinModEntries(storage, func(mod PinnedMod) bool {
+		defs, problem := modProviders(mod.Providers, mod.Path)
+		if problem != nil {
+			notes = append(notes, "mod "+mod.Name+": "+*problem)
+			return false
+		}
+		for _, c := range defs {
+			if fromSettings[c.Name] {
+				continue
+			}
+			owners[c.Name] = append(owners[c.Name], mod.Name)
+			candidates = append(candidates, candidate{c, mod.Name})
+		}
+		return len(defs) > 0
+	})
+	for _, item := range candidates {
+		name := item.connection.Name
+		if len(owners[name]) > 1 {
+			if item.mod == owners[name][0] {
+				notes = append(notes, fmt.Sprintf("provider %s is defined by multiple mods (%s)", name, strings.Join(owners[name], ", ")))
+			}
+			continue
+		}
+		if len(connections) < 32 {
+			connections = append(connections, item.connection)
+		}
+	}
+	return connections, notes, release
 }

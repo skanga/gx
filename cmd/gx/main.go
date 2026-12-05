@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,7 +67,7 @@ func run() error {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat or codex")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, or a configured connection name")
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast *bool
@@ -182,7 +183,7 @@ func run() error {
 		return nil
 	}
 	if (verb == "provider" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h")) || (verb == "help" && subcommand == "provider") {
-		fmt.Println("gx provider <chat|codex>\nChoose the default provider and its model for future launches.")
+		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
@@ -205,7 +206,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -287,9 +288,23 @@ func run() error {
 	if verb == "permissions" {
 		return showPermissions(command[1:], *mode, storage, os.Stdout)
 	}
+	connections, notes, release := profile.ProviderConnections(storage)
+	defer release()
+	for _, note := range notes {
+		fmt.Fprintln(os.Stderr, "gx:", tableText(note))
+	}
+	names := []string{"chat", "codex"}
+	configured := make(map[string]*profile.ModProvider)
+	for i := range connections {
+		c := &connections[i]
+		if !slices.Contains(names, c.Name) {
+			names = append(names, c.Name)
+			configured[c.Name] = c
+		}
+	}
 	if verb == "provider" {
-		if len(command) != 2 || (subcommand != "chat" && subcommand != "codex") {
-			return &usageError{"usage: gx provider <chat|codex>"}
+		if len(command) != 2 || !slices.Contains(names, subcommand) {
+			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
 		}
 		*protocol = subcommand
 	} else if *protocol == "" {
@@ -304,12 +319,17 @@ func run() error {
 			*protocol = "chat"
 		}
 	}
-	if *protocol != "chat" && *protocol != "codex" {
+	if !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 
 	newClient := func(protocol string) *provider.Client {
 		client := &provider.Client{Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		if connection := configured[protocol]; connection != nil {
+			client.Connection = connection
+			client.BaseURL = connection.BaseURL
+			return client
+		}
 		if protocol == "codex" && *base != "" {
 			client.APIKey = os.Getenv("GX_API_KEY")
 		}
@@ -357,7 +377,7 @@ func run() error {
 	switch {
 	case launch.resume:
 	case verb == "login" || verb == "logout":
-		client.Protocol = "codex"
+		client = newClient("codex")
 		if verb == "logout" {
 			return client.Logout()
 		}
@@ -433,7 +453,7 @@ func run() error {
 	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+	term := terminal.Terminal{ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {
 		term.ModCommand = sessionMods
 	}

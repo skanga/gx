@@ -51,6 +51,29 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	var rows []CatalogModel
+	var err error
+	if c.Connection != nil {
+		rows, err = c.connectionModels(ctx)
+	} else {
+		rows, err = c.fetchModels(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	cached := &capabilityCatalog{connection: c.ConnectionID(), models: make(map[string]Capabilities, len(rows))}
+	for _, row := range rows {
+		if row.Capabilities != nil {
+			caps := *row.Capabilities
+			caps.Efforts = slices.Clone(caps.Efforts)
+			cached.models[row.ID] = caps
+		}
+	}
+	c.capabilityCatalog.Store(cached)
+	return rows, nil
+}
+
+func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	path := "/models"
 	if c.Protocol == "codex" {
 		path += "?client_version=0.172.0"
@@ -77,15 +100,6 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	cached := &capabilityCatalog{connection: c.ConnectionID(), models: make(map[string]Capabilities, len(rows))}
-	for _, row := range rows {
-		if row.Capabilities != nil {
-			caps := *row.Capabilities
-			caps.Efforts = slices.Clone(caps.Efforts)
-			cached.models[row.ID] = caps
-		}
-	}
-	c.capabilityCatalog.Store(cached)
 	return rows, nil
 }
 

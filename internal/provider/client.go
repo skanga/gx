@@ -14,14 +14,19 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 type Client struct {
+	helperMu                                   sync.Mutex
+	helper                                     *helperCredential
+	Connection                                 *profile.ModProvider
 	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
 	FastMode                                   func() bool
@@ -158,6 +163,30 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result
 }
 
+func (c *Client) buildRequest(name, endpointHash string, history []model.Message, tools []model.Tool) object {
+	body := requestBody(c.responses(), name, endpointHash, history, tools)
+	if c.Connection == nil {
+		return body
+	}
+	if c.responses() {
+		delete(body, "include")
+		delete(body, "text")
+		delete(body, "parallel_tool_calls")
+		delete(body, "tool_choice")
+		items := body["input"].([]object)
+		hasSystem := slices.ContainsFunc(history, func(m model.Message) bool { return (m.Role == "system" || m.Role == "developer") && m.Content != "" })
+		if hasSystem {
+			items[0]["role"] = "system"
+		} else {
+			body["input"] = items[1:]
+		}
+	}
+	if len(tools) > 0 && c.Connection.ToolChoice == "send" {
+		body["tool_choice"] = "auto"
+	}
+	return body
+}
+
 // BindsReasoning reports whether a local summary must fold every completed turn.
 func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
 
@@ -181,8 +210,11 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool) (model.Message, error) {
 	var zero model.Message
-	codex := c.Protocol == "codex"
-	if !codex && c.Protocol != "" && c.Protocol != "chat" {
+	codex := c.responses()
+	if c.Connection != nil && !codex && c.Connection.Protocol != "openai-chat-completions" {
+		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
+	}
+	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" {
 		return zero, errors.New("unknown provider protocol")
 	}
 	if name == "" {
@@ -226,7 +258,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		options["reasoning_effort"] = effort
 	}
 	build := func(messages []model.Message) ([]byte, error) {
-		request := requestBody(codex, name, endpointHash, messages, tools)
+		request := c.buildRequest(name, endpointHash, messages, tools)
 		maps.Copy(request, options)
 		return json.Marshal(request)
 	}
@@ -311,7 +343,14 @@ func (c *Client) EndpointOrigin() string {
 	return u.Scheme + "://" + u.Host
 }
 
+func (c *Client) responses() bool {
+	return c.Protocol == "codex" || c.Connection != nil && c.Connection.Protocol == "openai-responses"
+}
+
 func (c *Client) baseURL() string {
+	if c.Connection != nil {
+		return c.Connection.BaseURL
+	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base
 	}
@@ -346,6 +385,11 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 		req.Header.Set("Accept", accept)
 		if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
+		}
+		if c.Connection != nil {
+			if err := c.connectionHeaders(req); err != nil {
+				return nil, err
+			}
 		}
 		if codex {
 			req.Header.Set("OpenAI-Beta", "responses=experimental")
@@ -384,9 +428,15 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				}
 				continue
 			}
+			if resp.StatusCode == 401 && c.Connection != nil && len(c.Connection.Command) > 0 {
+				c.rejectHelper(req.Header.Get("Authorization"))
+			}
 			if resp.StatusCode == 401 {
 				if subscription {
 					return nil, errors.New("Codex rejected the login; run gx login")
+				}
+				if c.Connection != nil {
+					return nil, fmt.Errorf("provider %s rejected its configured credentials", c.Protocol)
 				}
 				return nil, errors.New("provider returned HTTP 401; check GX_API_KEY")
 			}
@@ -401,6 +451,8 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 	name := c.Model
 	if c.Protocol == "codex" {
 		name = codexReviewer
+	} else if c.Connection != nil && c.Connection.Reviewer != "" {
+		name = c.Connection.Reviewer
 	}
 	return c.turn(ctx, history, nil, nil, name, "", false, false)
 }

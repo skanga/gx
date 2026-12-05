@@ -394,9 +394,16 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 	t.applyModel(client, id, effort, fast)
 }
 
+func (t *Terminal) providerNames() []string {
+	if len(t.ProviderNames) == 0 {
+		return []string{"chat", "codex"}
+	}
+	return t.ProviderNames
+}
+
 func (t *Terminal) providerPicker(current string) *sessionPicker {
 	p := &sessionPicker{label: "Provider"}
-	for i, id := range []string{"chat", "codex"} {
+	for i, id := range t.providerNames() {
 		text := id
 		if id == current {
 			text += " (current)"

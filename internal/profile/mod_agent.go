@@ -151,8 +151,8 @@ func PinModSkillRoots(storage string) (roots []ModSkillRoot, release func()) {
 }
 
 type PinnedMod struct {
-	Name, Path string
-	MCP        json.RawMessage
+	Name, Path     string
+	MCP, Providers json.RawMessage
 }
 
 func PinMCPMods(storage string) ([]PinnedMod, func()) {
@@ -191,8 +191,8 @@ func pinModEntries(storage string, keep func(PinnedMod) bool) func() {
 		if pin == nil {
 			continue
 		}
-		var fields struct{ MCP json.RawMessage }
-		if json.Unmarshal(manifest, &fields) == nil && keep(PinnedMod{name, dir, fields.MCP}) {
+		var fields struct{ MCP, Providers json.RawMessage }
+		if json.Unmarshal(manifest, &fields) == nil && keep(PinnedMod{Name: name, Path: dir, MCP: fields.MCP, Providers: fields.Providers}) {
 			pins = append(pins, pin)
 		} else {
 			pin.Close()

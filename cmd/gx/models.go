@@ -45,7 +45,7 @@ func listModels(ctx context.Context, client *provider.Client, args []string, out
 		for i, m := range rows {
 			ids[i] = m.ID
 		}
-		return json.NewEncoder(out).Encode(map[string]any{"kind": "models", "count": len(rows), "shown_count": len(rows), "more_count": 0, "private_models_hidden": false, "ids": ids, "models": rows})
+		return json.NewEncoder(out).Encode(map[string]any{"kind": "models", "count": len(rows), "shown_count": len(rows), "more_count": 0, "private_models_hidden": client.Connection != nil, "ids": ids, "models": rows})
 	}
 	if len(rows) == 0 {
 		_, err := fmt.Fprintf(out, "[models] no models returned by %s\n", client.Protocol)

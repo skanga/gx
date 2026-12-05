@@ -90,6 +90,20 @@ type AuthStatus struct {
 
 // LocalAuth reports the configured credential source without refreshing it.
 func (c *Client) LocalAuth() AuthStatus {
+	if c.Connection != nil {
+		if len(c.Connection.Command) > 0 {
+			return AuthStatus{Source: "command"}
+		}
+		for _, h := range c.Connection.Sends {
+			if os.Getenv(h.Env) == "" {
+				return AuthStatus{Source: "missing", Help: "set " + h.Env}
+			}
+		}
+		if len(c.Connection.Sends) > 0 {
+			return AuthStatus{Source: "API key"}
+		}
+		return AuthStatus{Source: "none"}
+	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}
 	}

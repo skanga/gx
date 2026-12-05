@@ -1,0 +1,111 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gx/internal/model"
+	"gx/internal/profile"
+)
+
+func TestModConnectionRequest(t *testing.T) {
+	ctx := context.Background()
+	storage, src := t.TempDir(), t.TempDir()
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(src, filepath.Join(storage, "probe")); err != nil {
+		t.Skip(err)
+	}
+	write(filepath.Join(storage, "settings.json"), `{"experimental":{"mods":true}}`)
+	write(filepath.Join(src, "mod.json"), `{"name":"pack","version":"1","providers":{"example":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:12345/v1","auth":{"type":"bearer","env":"FIXTURE_KEY"},"headers":{"X-Org":{"env":"FIXTURE_ORG"}},"fetch_models":true,"model_metadata":{"declared":{"supports_vision":false}}}}}`)
+	if _, err := profile.InstallMod(ctx, storage, src, func(profile.ModShow) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	defs, notes, release := profile.ProviderConnections(storage)
+	defer release()
+	if len(notes) != 0 || len(defs) != 1 {
+		t.Fatal(notes, defs)
+	}
+	t.Setenv("FIXTURE_KEY", "configured-token")
+	t.Setenv("FIXTURE_ORG", "configured-org")
+	t.Setenv("OPENAI_API_KEY", "unrelated-token")
+	httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "127.0.0.1:12345" || r.Header.Get("Authorization") != "Bearer configured-token" || r.Header.Get("X-Org") != "configured-org" {
+			t.Error("incorrect configured endpoint or authentication")
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"remote"},{"id":"declared"}]}`)
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(body), `"model":"declared"`) {
+				t.Error("model missing")
+			}
+			fmt.Fprint(w, events(`{"choices":[{"delta":{"content":"fixture reply"}}]}`, chatStop))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	client := Client{Protocol: defs[0].Name, Connection: &defs[0], Model: "declared", HTTP: httpClient}
+	rows, err := client.Models(ctx)
+	if err != nil || len(rows) != 2 || rows[0].ID != "declared" || rows[1].ID != "remote" {
+		t.Fatal(rows, err)
+	}
+	turn, err := client.Turn(ctx, []model.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil || turn.Content != "fixture reply" {
+		t.Fatal(turn, err)
+	}
+}
+
+func TestConfiguredHelperCacheAndRejection(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	c := Client{Connection: &profile.ModProvider{WorkingDir: dir, Command: []string{sh, "-c", `echo ran >> count; printf '{"token":"test","headers":{"X-Helper":"ok"}}'`}}}
+	request := func() {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://localhost", nil)
+		if err := c.connectionHeaders(req); err != nil || req.Header.Get("Authorization") != "Bearer test" || req.Header.Get("X-Helper") != "ok" {
+			t.Fatal(err)
+		}
+	}
+	request()
+	request()
+	c.rejectHelper("Bearer test")
+	request()
+	n, err := os.ReadFile(filepath.Join(dir, "count"))
+	if err != nil || string(n) != "ran\nran\n" {
+		t.Fatal(string(n), err)
+	}
+}
+
+func TestConfiguredResponses(t *testing.T) {
+	c := Client{Protocol: "local", Model: "responses-model", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-responses", BaseURL: "http://localhost/v1"}}
+	c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" || r.Header.Get("OpenAI-Beta") != "" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected subscription headers or URL")
+		}
+		data, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(data), `"role":"system"`) || strings.Contains(string(data), "verbosity") {
+			t.Error("wrong Responses instructions")
+		}
+		fmt.Fprint(w, events(`{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"configured response"}]}]}}`))
+	}))
+	turn, err := c.Turn(context.Background(), []model.Message{{Role: "system", Content: "instructions"}, {Role: "user", Content: "hello"}}, nil, nil)
+	if err != nil || turn.Content != "configured response" {
+		t.Fatal(turn, err)
+	}
+}
