@@ -19,22 +19,52 @@ import (
 )
 
 func openStdio(parent context.Context, cwd string, s *Server) (*connection, error) {
-	cmd := exec.CommandContext(parent, s.argv[0], s.argv[1:]...)
-	subprocess.Configure(cmd)
-	cmd.Dir = cwd
+	launch := stdioLaunch(cwd, s)
+	return launch.open(parent, nil)
+}
+
+type launchSpec struct {
+	Path string
+	Args []string
+	Dir  string
+	Env  map[string]string
+}
+
+func stdioLaunch(cwd string, s *Server) launchSpec {
+	launch := launchSpec{Args: s.argv, Dir: cwd, Env: map[string]string{}}
+	path, err := exec.LookPath(s.argv[0])
+	if strings.ContainsAny(s.argv[0], string(os.PathSeparator)) {
+		launch.Path = s.argv[0]
+	} else if err == nil {
+		launch.Path = path
+	}
 	if s.cwd != "" {
-		cmd.Dir = s.cwd
-		if !filepath.IsAbs(cmd.Dir) {
-			cmd.Dir = filepath.Join(cwd, cmd.Dir)
+		launch.Dir = s.cwd
+		if !filepath.IsAbs(launch.Dir) {
+			launch.Dir = filepath.Join(cwd, launch.Dir)
 		}
 	}
-	cmd.Env = []string{}
 	for _, k := range []string{"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER", "SystemRoot"} {
 		if v, ok := os.LookupEnv(k); ok && !strings.HasPrefix(v, "()") {
-			cmd.Env = append(cmd.Env, k+"="+v)
+			launch.Env[k] = v
 		}
 	}
 	for k, v := range s.env {
+		launch.Env[k] = v
+	}
+	return launch
+}
+
+func (launch launchSpec) open(parent context.Context, changed func()) (*connection, error) {
+	if launch.Path == "" {
+		return nil, fmt.Errorf("MCP executable %q was not found", launch.Args[0])
+	}
+	cmd := exec.CommandContext(parent, launch.Path, launch.Args[1:]...)
+	cmd.Args[0] = launch.Args[0]
+	subprocess.Configure(cmd)
+	cmd.Dir = launch.Dir
+	cmd.Env = []string{}
+	for k, v := range launch.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	input, err := cmd.StdinPipe()
@@ -62,7 +92,7 @@ func openStdio(parent context.Context, cwd string, s *Server) (*connection, erro
 	}
 	lines := bufio.NewScanner(output)
 	lines.Buffer(make([]byte, 4096), 4<<20)
-	c := &connection{rpcClient: &rpcClient{pending: make(map[string]chan wireReply), in: input}, close: closeConn, interrupt: interrupt}
+	c := &connection{rpcClient: &rpcClient{pending: make(map[string]chan wireReply), in: input, changed: changed}, close: closeConn, interrupt: interrupt}
 	go func() { defer close(readerDone); c.readStdio(lines) }()
 	return c, nil
 }
@@ -73,6 +103,14 @@ type wireReply struct {
 }
 
 func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
+	msg, err := c.exchangeStdio(req, method, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rpcResult(msg)
+}
+
+func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan struct{}) (map[string]json.RawMessage, error) {
 	id := strconv.Itoa(req["id"].(int))
 	ch := make(chan wireReply, 1)
 	c.pendingMu.Lock()
@@ -89,14 +127,22 @@ func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]jso
 		c.pendingMu.Unlock()
 		return nil, err
 	}
-	reply := <-ch
+	var reply wireReply
+	select {
+	case reply = <-ch:
+	case <-done:
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, context.Canceled
+	}
 	if reply.err != nil {
 		if method == "tools/call" {
 			return nil, fmt.Errorf("MCP connection ended before the reply. The tool may have run: %w", reply.err)
 		}
 		return nil, reply.err
 	}
-	return rpcResult(reply.msg)
+	return reply.msg, nil
 }
 
 // Read notifications even while the user is considering an approval.
@@ -138,7 +184,11 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 					return
 				}
 			} else {
+				before := c.generation.Load()
 				c.observe(msg)
+				if c.changed != nil && c.generation.Load() != before {
+					c.changed()
+				}
 			}
 			continue
 		}

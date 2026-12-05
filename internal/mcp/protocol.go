@@ -33,6 +33,7 @@ type omissions struct {
 
 type rpcClient struct {
 	dead             atomic.Bool
+	changed          func()
 	nextID           atomic.Int64
 	http             *httpWire
 	in               io.Writer
@@ -335,6 +336,7 @@ func (c *rpcClient) listPages(s *Server) error {
 }
 
 type connection struct {
+	attach  func() (string, bool, error)
 	catalog Server
 	*rpcClient
 	close     func()
@@ -350,7 +352,7 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
-func startServer(parent context.Context, cwd string, s *Server) (*connection, error) {
+func startServer(parent context.Context, storage, cwd string, s *Server) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -359,13 +361,26 @@ func startServer(parent context.Context, cwd string, s *Server) (*connection, er
 	if s.Transport == "http" {
 		c = openHTTP(context.WithoutCancel(parent), s)
 	} else {
-		c, err = openStdio(context.WithoutCancel(parent), cwd, s)
+		if s.shared {
+			c, err = openShared(parent, storage, cwd, s)
+		}
+		// Private stdio also supports platforms that cannot bind an owner socket.
+		if c == nil && err == nil {
+			c, err = openStdio(context.WithoutCancel(parent), cwd, s)
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	err = c.withTimeout(parent, startupTimeout(s), func() error {
-		version, hasTools, err := c.discover()
+		var version string
+		var hasTools bool
+		var err error
+		if c.attach != nil {
+			version, hasTools, err = c.attach()
+		} else {
+			version, hasTools, err = c.discover()
+		}
 		if err != nil {
 			return err
 		}

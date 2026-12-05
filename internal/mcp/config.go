@@ -27,6 +27,7 @@ import (
 type Server struct {
 	endpoint               string
 	headers                map[string]string
+	shared                 bool
 	operationTimeout       int64
 	identity               [32]byte
 	Name                   string     `json:"name"`
@@ -170,6 +171,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		Command                   json.RawMessage
 		Args                      []string
 		Enabled                   *bool
+		Shared                    json.RawMessage
 		Headers, Env, Environment map[string]string
 		HeaderEnv                 map[string]string `json:"header_env"`
 		Bearer                    string            `json:"bearer_token_env"`
@@ -179,6 +181,16 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return errors.New("invalid server definition")
+	}
+	s.shared = true
+	if cfg.Shared != nil {
+		switch string(cfg.Shared) {
+		case "false":
+			s.shared = false
+		case "true":
+		default:
+			return errors.New(`its "shared" isn't valid`)
+		}
 	}
 	var args []string
 	switch cfg.Type {

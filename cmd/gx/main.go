@@ -46,6 +46,9 @@ func repositoryRoot(start string) string {
 }
 
 func run() error {
+	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
+		return mcp.ServeOwner(os.Args[2])
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
 		if len(os.Args) != 2 {
 			return &usageError{"usage: gx --version"}

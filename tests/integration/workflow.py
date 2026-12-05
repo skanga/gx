@@ -9,9 +9,11 @@ import pty
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -1280,6 +1282,41 @@ t.expect(b"gx> ")
 assert lifecycle.read_text().splitlines()[-1] == "stop " + third_start.split()[1]
 t.close(terminate=True)
 del cfg["env"]["LIFECYCLE"], cfg["env"]["REVISION"], cfg["shared"]
+
+# Two terminal processes keep independent sessions while a shared server
+# survives the first detach. Socket-restricted hosts exercise private stdio.
+with tempfile.TemporaryDirectory(dir="/tmp") as probe_dir, socket.socket(socket.AF_UNIX) as probe:
+    try:
+        probe.bind(str(Path(probe_dir) / "probe"))
+        can_share = True
+    except PermissionError:
+        can_share = False
+if can_share:
+    for shared in (True, False):
+        lifecycle.write_text("")
+        wire.write_text("")
+        cfg["env"]["LIFECYCLE"] = str(lifecycle)
+        if shared:
+            cfg.pop("shared", None)
+        else:
+            cfg["shared"] = False
+        mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+        first = Terminal(flags=("--full-access",))
+        second = Terminal(flags=("--full-access",))
+        for session in (first, second):
+            requests.clear()
+            exchange(session, "Call the fixture.")
+            assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+        starts = lifecycle.read_text().splitlines()
+        assert len(starts) == (1 if shared else 2) and all(x.startswith("start ") for x in starts)
+        first.close()
+        requests.clear()
+        exchange(second, "Call the fixture again.")
+        assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+        second.close()
+        assert wire.read_text().count("tools/call") == 3
+        assert sorted(lifecycle.read_text().splitlines()) == sorted(starts + [x.replace("start", "stop") for x in starts])
+    del cfg["shared"], cfg["env"]["LIFECYCLE"]
 
 # Interrupting an active call reaps its process and permits a fresh connection.
 started_call = tmp / "started-call"

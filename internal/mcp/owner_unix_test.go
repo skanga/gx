@@ -1,0 +1,137 @@
+//go:build unix
+
+package mcp
+
+import (
+	"encoding/json"
+
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Inherited pipes exercise the owner in a separate process even when the
+// test host prohibits binding sockets.
+type pipeEnd struct {
+	*os.File
+	writer *os.File
+}
+
+func (p pipeEnd) Write(data []byte) (int, error)     { return p.writer.Write(data) }
+func (p pipeEnd) SetWriteDeadline(t time.Time) error { return p.writer.SetWriteDeadline(t) }
+func (p pipeEnd) CloseWrite() error                  { return p.writer.Close() }
+func (p pipeEnd) Close() error                       { p.writer.Close(); return p.File.Close() }
+
+func TestSharedOwnerHelper(t *testing.T) {
+	if os.Getenv("GX_TEST_OWNER") != "1" {
+		return
+	}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	var group sync.WaitGroup
+	for _, fd := range []uintptr{3, 5} {
+		syscall.CloseOnExec(int(fd))
+		syscall.CloseOnExec(int(fd + 1))
+		f := os.NewFile(fd, "peer")
+		peer := pipeEnd{f, os.NewFile(fd+1, "reply")}
+		group.Add(1)
+		go func() { defer group.Done(); owner.serve(peer) }()
+	}
+	group.Wait()
+}
+
+func TestSharedOwnerLifecycle(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	life := filepath.Join(dir, "life")
+	wire := filepath.Join(dir, "wire")
+	env := map[string]string{"MODE": "legacy", "WIRE": wire, "EXPECTED_DIR": dir, "LIFECYCLE": life}
+	if root := os.Getenv("SystemRoot"); root != "" {
+		env["SystemRoot"] = root
+	}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSharedOwnerHelper$")
+	cmd.Env = append(os.Environ(), "GX_TEST_OWNER=1")
+	cmd.Stderr = os.Stderr
+	var clients []pipeEnd
+	for range 2 {
+		input, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, output, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, pipeEnd{reader, writer})
+		cmd.ExtraFiles = append(cmd.ExtraFiles, input, output)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range cmd.ExtraFiles {
+		f.Close()
+	}
+	t.Cleanup(func() {
+		for _, c := range clients {
+			c.Close()
+		}
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	attach := func(peer pipeEnd) *connection {
+		c := sharedConnection(peer, a)
+		version, tools, err := c.attach()
+		if err != nil || version != "2025-03-26" || !tools {
+			t.Fatalf("attach: %s %v %v", version, tools, err)
+		}
+		return c
+	}
+	call := func(c *connection) {
+		args := json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`)
+		result, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": args})
+		if err != nil || !strings.Contains(string(result["content"]), "STDIO_ECHO_OK") {
+			t.Fatalf("call: %v %v", result, err)
+		}
+	}
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	first := attach(clients[0])
+	second := attach(clients[1])
+	call(first)
+	call(second)
+	first.close()
+	start := read(life)
+	if strings.Count(start, "start ") != 1 || strings.Contains(start, "stop ") {
+		t.Fatal(start)
+	}
+	call(second)
+	second.close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(life); got != start+strings.Replace(start, "start ", "stop ", 1) {
+		t.Fatal(got)
+	}
+	if got := read(wire); strings.Count(got, "server/discover") != 1 || strings.Count(got, "tools/call") != 3 {
+		t.Fatal(got)
+	}
+}

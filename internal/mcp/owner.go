@@ -1,0 +1,226 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"sync"
+	"time"
+)
+
+type attachment struct {
+	Launch                  launchSpec
+	Name, Source, Workspace string
+	Startup                 time.Duration
+}
+
+type sharedOwner struct {
+	mu      sync.Mutex
+	servers map[[32]byte]*ownedServer
+}
+
+type ownedServer struct {
+	cancel  context.CancelFunc
+	ready   chan struct{}
+	conn    *connection
+	version string
+	tools   bool
+	err     error
+	peers   map[chan struct{}]bool
+}
+
+func (o *sharedOwner) acquire(a attachment, peer chan struct{}) (*ownedServer, func()) {
+	data, _ := json.Marshal(a)
+	key := sha256.Sum256(data)
+	o.mu.Lock()
+	s := o.servers[key]
+	if s == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		s = &ownedServer{cancel: cancel, ready: make(chan struct{}), peers: map[chan struct{}]bool{}}
+		o.servers[key] = s
+		go func() {
+			defer close(s.ready)
+			s.conn, s.err = a.Launch.open(context.Background(), func() {
+				o.mu.Lock()
+				defer o.mu.Unlock()
+				for ch := range s.peers {
+					select {
+					case ch <- struct{}{}:
+					default:
+					}
+				}
+			})
+			if s.err == nil {
+				s.err = s.conn.withTimeout(ctx, a.Startup, func() error {
+					var err error
+					s.version, s.tools, err = s.conn.discover()
+					return err
+				})
+			}
+		}()
+	}
+	s.peers[peer] = true
+	o.mu.Unlock()
+	return s, func() {
+		o.mu.Lock()
+		delete(s.peers, peer)
+		last := len(s.peers) == 0
+		if last {
+			delete(o.servers, key)
+		}
+		o.mu.Unlock()
+		if last {
+			s.cancel()
+			<-s.ready
+			if s.conn != nil {
+				s.conn.close()
+			}
+		}
+	}
+}
+
+func wireScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4096), 4<<20)
+	return scanner
+}
+
+type ownerRequest struct {
+	ID     int
+	Method string
+	Params map[string]json.RawMessage
+}
+
+type ownerStream interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+func (o *sharedOwner) serve(peer ownerStream) {
+	defer peer.Close()
+	scan := wireScanner(peer)
+	var req ownerRequest
+	if !scan.Scan() || json.Unmarshal(scan.Bytes(), &req) != nil || req.Method != "gx/attach" {
+		return
+	}
+	var a attachment
+	if json.Unmarshal(req.Params["server"], &a) != nil || len(a.Launch.Args) == 0 || a.Startup <= 0 {
+		return
+	}
+	changes := make(chan struct{}, 1)
+	server, release := o.acquire(a, changes)
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(release)
+	done := make(chan struct{})
+	requests := make(chan ownerRequest, 1)
+	go func() {
+		defer releaseOnce.Do(release)
+		defer close(done)
+		for scan.Scan() {
+			var next ownerRequest
+			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call") {
+				return
+			}
+			select {
+			case requests <- next:
+			default:
+				return
+			}
+		}
+	}()
+	select {
+	case <-server.ready:
+	case <-done:
+		return
+	}
+
+	var writeMu sync.Mutex
+	send := func(msg map[string]any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		peer.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		msg["jsonrpc"] = "2.0"
+		return json.NewEncoder(peer).Encode(msg)
+	}
+	if server.err != nil {
+		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
+		return
+	}
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools}}) != nil {
+		return
+	}
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-changes:
+				if send(map[string]any{"method": "notifications/tools/list_changed"}) != nil {
+					peer.Close()
+					return
+				}
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		case next := <-requests:
+			params := make(map[string]any, len(next.Params))
+			for k, v := range next.Params {
+				params[k] = v
+			}
+			upstream := server.conn.request(next.Method, params)
+			response, err := server.conn.exchangeStdio(upstream, next.Method, done)
+			if err != nil {
+				return
+			}
+			reply := map[string]any{"id": next.ID}
+			for _, key := range []string{"error", "result"} {
+				if field := response[key]; field != nil {
+					reply[key] = field
+				}
+			}
+			if send(reply) != nil {
+				peer.Close()
+				return
+			}
+		}
+	}
+}
+
+func sharedConnection(peer ownerStream, a attachment) *connection {
+	client := &rpcClient{in: peer, pending: make(map[string]chan wireReply)}
+	done := make(chan struct{})
+	go func() { defer close(done); client.readStdio(wireScanner(peer)) }()
+	detach := func() {
+		if unix, ok := peer.(interface{ CloseWrite() error }); ok {
+			peer.SetReadDeadline(time.Now().Add(time.Second))
+			if unix.CloseWrite() == nil {
+				<-done
+			}
+		}
+		peer.Close()
+	}
+	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
+		result, err := client.call("gx/attach", map[string]any{"server": a})
+		if err != nil {
+			return "", false, err
+		}
+		var version, failure string
+		var tools bool
+		if json.Unmarshal(result["failure"], &failure) == nil && failure != "" {
+			return "", false, errors.New(failure)
+		}
+		if json.Unmarshal(result["version"], &version) != nil || json.Unmarshal(result["tools"], &tools) != nil {
+			return "", false, errors.New("invalid MCP owner response")
+		}
+		client.modern = version == modernVersion
+		return version, tools, nil
+	}}
+}

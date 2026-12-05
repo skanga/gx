@@ -225,7 +225,7 @@ func (r *Runtime) load(s *Server) error {
 			return nil
 		}
 	} else {
-		c, err = startServer(r.ctx, r.cwd, &copy)
+		c, err = startServer(r.ctx, r.storage, r.cwd, &copy)
 		if err != nil {
 			r.failures[s.Name] = err
 			return err
