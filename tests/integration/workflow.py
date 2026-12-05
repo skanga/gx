@@ -197,6 +197,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 body = stream("codex", len(steps), "Recovered Codex answer.")
             self.mcp_reply(200, body, "text/event-stream")
             return
+        if prompt == "Read the call ID fixtures.":
+            requests.append(request)
+            calls = []
+            for index, source in enumerate(["same", "same", None, "", "x" * 257, "gx_call_1"]):
+                call = {"index": index, "type": "function", "function": {"name": "read_file",
+                        "arguments": json.dumps({"path": f"id-fixture-{index}.txt"})}}
+                if source is not None:
+                    call["id"] = source
+                calls.append(call)
+            choice = {"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
+            body = ("data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n").encode()
+            self.mcp_reply(200, body, "text/event-stream")
+            return
         if prompt == "Recover the interrupted stream.":
             requests.append(request)
             if len(requests) == 1:
@@ -2926,6 +2939,26 @@ t = Terminal(flags=("--resume", result["session_id"]))
 assert b"Session continued." in t.output and b"summary_request>" not in t.output
 t.close()
 steps = []
+
+requests.clear()
+expected_ids = ["same", "gx_call_2", "gx_call_3", "gx_call_4", "gx_call_5", "gx_call_1"]
+for index in range(len(expected_ids)):
+    (repo / f"id-fixture-{index}.txt").write_text(f"result-{index}")
+t = Terminal(flags=("ask", "--json", "--auto", "Read the call ID fixtures."), first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert result["tool_calls"] == [{"name": "read_file", "status": "success"}] * len(expected_ids)
+assert len(requests) == 2
+history = requests[1]["messages"]
+calls = next(m["tool_calls"] for m in history if m["role"] == "assistant")
+assert [call["id"] for call in calls] == expected_ids
+assert [(m["tool_call_id"], m["content"]) for m in history if m["role"] == "tool"] == [
+    (call_id, f"result-{index}") for index, call_id in enumerate(expected_ids)
+]
+t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the call ID fixtures."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert len(requests) == 3 and requests[-1]["messages"][:-2] == history
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

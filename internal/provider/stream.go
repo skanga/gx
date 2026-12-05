@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gx/internal/model"
@@ -17,6 +18,7 @@ var errInvalid = errors.New("invalid provider stream")
 
 const maxEvent = 4 << 20
 const maxStream = 64 << 20
+const maxToolIDBytes = 256
 
 type callParts struct {
 	id, name, itemID string
@@ -138,27 +140,54 @@ func (s *stream) result() (model.Message, error) {
 		msg.OutputCut = &model.OutputCut{}
 		keys = s.callOrder
 	}
-	seen := map[string]bool{}
 	for _, k := range keys {
 		c := s.calls[k]
 		args := strings.TrimSpace(c.arguments.String())
-		if msg.OutputCut != nil && (k == keys[len(keys)-1] || c.id == "" || c.name == "" || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args)) {
+		if msg.OutputCut != nil && (k == keys[len(keys)-1] || c.name == "" || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args)) {
 			msg.OutputCut.Skipped++
 			if msg.OutputCut.FirstTool == "" {
 				msg.OutputCut.FirstTool = c.name
 			}
 			continue
 		}
-		if c.id == "" || seen[c.id] || c.name == "" || !strings.HasPrefix(args, "{") || !json.Valid([]byte(args)) {
+		if c.name == "" || !strings.HasPrefix(args, "{") || !json.Valid([]byte(args)) {
 			return model.Message{}, errInvalid
 		}
-		seen[c.id] = true
 		msg.Calls = append(msg.Calls, model.Call{ID: c.id, Name: c.name, Arguments: args})
 	}
+	assignReplyCallIDs(msg.Calls)
 	if msg.OutputCut != nil {
 		return msg, model.ErrOutputLimit
 	}
 	return msg, nil
+}
+
+// Stream indexes identify calls as they arrive. Once admitted, every call
+// needs its own ID in the assistant message and in the matching tool result.
+func assignReplyCallIDs(calls []model.Call) {
+	if len(calls) == 0 {
+		return
+	}
+	reserved := make(map[string]bool, len(calls))
+	for _, c := range calls {
+		reserved[c.ID] = true
+	}
+	used := make(map[string]bool, len(calls))
+	next := 1
+	for i, c := range calls {
+		if len(c.ID) <= maxToolIDBytes && strings.TrimSpace(c.ID) != "" && !used[c.ID] {
+			used[c.ID] = true
+			continue
+		}
+		for {
+			id := "gx_call_" + strconv.Itoa(next)
+			next++
+			if !reserved[id] {
+				calls[i].ID = id
+				break
+			}
+		}
+	}
 }
 
 type contentPart struct{ Type, Text, Refusal string }
@@ -215,14 +244,20 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		}
 		s.reasoning[i] = model.ReasoningItem{ID: item.ID, Encrypted: item.Encrypted, Summary: item.Summary}
 	case "function_call":
+		if len(item.CallID) > maxToolIDBytes {
+			item.CallID = ""
+		}
 		c := s.call(i)
-		if c.itemID != "" && item.ID != "" && c.itemID != item.ID || c.id != "" && c.id != item.CallID || c.name != "" && c.name != item.Name {
+		if c.itemID != "" && item.ID != "" && c.itemID != item.ID || c.id != "" && item.CallID != "" && c.id != item.CallID || c.name != "" && c.name != item.Name {
 			return errInvalid
 		}
 		if item.ID != "" {
 			c.itemID = item.ID
 		}
-		c.id, c.name = item.CallID, item.Name
+		if item.CallID != "" {
+			c.id = item.CallID
+		}
+		c.name = item.Name
 		if final && item.Status != "" && item.Status != "completed" {
 			return errIncomplete
 		}

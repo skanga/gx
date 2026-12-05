@@ -279,28 +279,9 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			}
 		}
 	}
-	used := make(map[string]bool)
-	reserved := make(map[string]bool)
-	for _, b := range s.blocks {
-		if b.kind == "tool_use" {
-			reserved[b.id] = true
-		}
-	}
-	next := 1
 	for i, b := range s.blocks {
 		switch b.kind {
 		case "tool_use":
-			id := b.id
-			if strings.TrimSpace(id) == "" || len(id) > 256 || used[id] {
-				for {
-					id = "gx_call_" + strconv.Itoa(next)
-					next++
-					if !reserved[id] && !used[id] {
-						break
-					}
-				}
-			}
-			used[id] = true
 			args := b.data.String()
 			if args == "" {
 				args = b.initial
@@ -319,7 +300,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 				}
 				continue
 			}
-			m.Calls = append(m.Calls, model.Call{ID: id, Name: b.name, Arguments: args})
+			m.Calls = append(m.Calls, model.Call{ID: b.id, Name: b.name, Arguments: args})
 		case "thinking", "redacted_thinking":
 			if m.Anthropic == nil {
 				m.Anthropic = &model.AnthropicReplay{}
@@ -327,6 +308,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			m.Anthropic.Blocks = append(m.Anthropic.Blocks, model.ThinkingBlock{Redacted: b.kind == "redacted_thinking", Text: b.data.String(), Signature: b.signature.String()})
 		}
 	}
+	assignReplyCallIDs(m.Calls)
 	u := s.usage
 	if u.Input != nil || u.CacheRead != nil || u.CacheWrite != nil {
 		total := int64(0)

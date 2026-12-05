@@ -300,3 +300,47 @@ func TestResponsesDoneTerminalStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesAssignsToolCallIDs(t *testing.T) {
+	var frames []string
+	for i, id := range []string{"same", "same", "", " ", strings.Repeat("i", 257), "gx_call_1"} {
+		item := object{"type": "function_call", "name": "read_file", "arguments": "{}"}
+		if i != 2 {
+			item["call_id"] = id
+		}
+		frame, err := json.Marshal(object{"type": "response.output_item.done", "output_index": i, "item": item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, string(frame))
+	}
+	msg, err := readStream(strings.NewReader(events(append(frames, responseEnd)...)), true, nil)
+	var ids []string
+	for _, c := range msg.Calls {
+		ids = append(ids, c.ID)
+	}
+	if err != nil || !reflect.DeepEqual(ids, []string{"same", "gx_call_2", "gx_call_3", "gx_call_4", "gx_call_5", "gx_call_1"}) {
+		t.Fatal(ids, err)
+	}
+}
+
+func TestChatFragmentedCallIdentity(t *testing.T) {
+	delta := func(id string) string {
+		return fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":%q}]}}]}`, id)
+	}
+	first := `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{}"}}]}}]}`
+	oversized := strings.Repeat("x", 257)
+	for _, parts := range [][]string{{oversized, "valid"}, {"valid", oversized}} {
+		msg, err := readStream(strings.NewReader(events(first, delta(parts[0]), delta(parts[1]), chatTools)), false, nil)
+		if err != nil || len(msg.Calls) != 1 || msg.Calls[0].ID != "valid" {
+			t.Fatal(msg, err)
+		}
+	}
+	conflictingIndex := `{"choices":[{"delta":{"tool_calls":[{"index":0},{"index":0}]}}]}`
+	for _, invalid := range []string{delta("changed"), conflictingIndex} {
+		msg, err := readStream(strings.NewReader(events(first, delta("valid"), invalid, chatTools)), false, nil)
+		if err == nil || len(msg.Calls) != 0 {
+			t.Fatal(msg, err)
+		}
+	}
+}

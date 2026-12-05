@@ -189,12 +189,14 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		return false, errInvalid
 	}
 	s.appendText(delta.Content)
+	indexes := make(map[int]bool, len(delta.Calls))
 	for _, part := range delta.Calls {
-		if part.Index < 0 || part.Type != "" && part.Type != "function" {
+		if indexes[part.Index] || part.Index < 0 || part.Type != "" && part.Type != "function" {
 			return false, errInvalid
 		}
+		indexes[part.Index] = true
 		c := s.call(part.Index)
-		if part.ID != "" {
+		if part.ID != "" && len(part.ID) <= maxToolIDBytes {
 			if c.id != "" && part.ID != c.id {
 				return false, errInvalid
 			}
