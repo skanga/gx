@@ -9,7 +9,6 @@ import (
 	"io"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,17 +33,18 @@ type omissions struct {
 
 type rpcClient struct {
 	dead             atomic.Bool
-	expected         atomic.Int64
+	nextID           atomic.Int64
 	http             *httpWire
 	in               io.Writer
 	writeMu          sync.Mutex
-	replies          chan wireReply
+	pendingMu        sync.Mutex
+	pending          map[string]chan wireReply
+	readErr          error
 	notices          subscription
 	generation       atomic.Uint64
 	firstListFailed  bool
 	listedGeneration uint64
 	expires          time.Time
-	id               int
 	modern           bool
 }
 
@@ -58,15 +58,15 @@ func (c *rpcClient) send(value map[string]any) error {
 	return json.NewEncoder(c.in).Encode(value)
 }
 func (c *rpcClient) request(method string, params map[string]any) map[string]any {
-	c.id++
-	meta := map[string]any{"progressToken": c.id}
+	id := int(c.nextID.Add(1))
+	meta := map[string]any{"progressToken": id}
 	if c.modern {
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
 		meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{}
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()
 	}
 	params["_meta"] = meta
-	return map[string]any{"jsonrpc": "2.0", "method": method, "params": params, "id": c.id}
+	return map[string]any{"jsonrpc": "2.0", "method": method, "params": params, "id": id}
 }
 func clientInfo() map[string]string {
 	version := "(devel)"
@@ -105,21 +105,7 @@ func (c *rpcClient) call(method string, params map[string]any) (map[string]json.
 		}
 		return rpcResult(msg)
 	}
-	c.expected.Store(int64(c.id))
-	defer c.expected.Store(0)
-	if err := c.send(req); err != nil {
-		return nil, err
-	}
-	id := c.id
-	for reply := range c.replies {
-		if reply.err != nil {
-			return nil, reply.err
-		}
-		if string(reply.msg["id"]) == strconv.Itoa(id) {
-			return rpcResult(reply.msg)
-		}
-	}
-	return nil, io.ErrUnexpectedEOF
+	return c.callStdio(req, method)
 }
 
 func rpcResult(msg map[string]json.RawMessage) (map[string]json.RawMessage, error) {
@@ -201,7 +187,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	}
 	if c.modern {
 		req := c.request("subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}})
-		c.notices.start(c.id)
+		c.notices.start(req["id"].(int))
 		if c.http == nil {
 			err = c.send(req)
 		} else {

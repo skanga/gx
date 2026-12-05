@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,10 +51,8 @@ func openStdio(parent context.Context, cwd string, s *Server) (*connection, erro
 		interrupt()
 		return nil, err
 	}
-	readCtx, stopReader := context.WithCancel(parent)
 	readerDone := make(chan struct{})
 	closeConn := func() {
-		stopReader()
 		defer func() { <-readerDone }()
 		input.Close()
 		timer := time.AfterFunc(250*time.Millisecond, func() { cmd.Cancel() })
@@ -62,8 +62,8 @@ func openStdio(parent context.Context, cwd string, s *Server) (*connection, erro
 	}
 	lines := bufio.NewScanner(output)
 	lines.Buffer(make([]byte, 4096), 4<<20)
-	c := &connection{rpcClient: &rpcClient{replies: make(chan wireReply), in: input}, close: closeConn, interrupt: interrupt}
-	go func() { defer close(readerDone); c.readStdio(readCtx, lines) }()
+	c := &connection{rpcClient: &rpcClient{pending: make(map[string]chan wireReply), in: input}, close: closeConn, interrupt: interrupt}
+	go func() { defer close(readerDone); c.readStdio(lines) }()
 	return c, nil
 }
 
@@ -72,18 +72,46 @@ type wireReply struct {
 	err error
 }
 
-// Read notifications even while the user is considering an approval.
-func (c *rpcClient) readStdio(ctx context.Context, lines *bufio.Scanner) {
-	defer close(c.replies)
-	defer c.dead.Store(true)
-	deliver := func(reply wireReply) bool {
-		select {
-		case c.replies <- reply:
-			return true
-		case <-ctx.Done():
-			return false
-		}
+func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
+	id := strconv.Itoa(req["id"].(int))
+	ch := make(chan wireReply, 1)
+	c.pendingMu.Lock()
+	if c.readErr != nil {
+		err := c.readErr
+		c.pendingMu.Unlock()
+		return nil, err
 	}
+	c.pending[id] = ch
+	c.pendingMu.Unlock()
+	if err := c.send(req); err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, err
+	}
+	reply := <-ch
+	if reply.err != nil {
+		if method == "tools/call" {
+			return nil, fmt.Errorf("MCP connection ended before the reply. The tool may have run: %w", reply.err)
+		}
+		return nil, reply.err
+	}
+	return rpcResult(reply.msg)
+}
+
+// Read notifications even while the user is considering an approval.
+func (c *rpcClient) readStdio(lines *bufio.Scanner) {
+	var terminalErr error
+	defer func() {
+		c.pendingMu.Lock()
+		defer c.pendingMu.Unlock()
+		c.dead.Store(true)
+		c.readErr = terminalErr
+		for id, ch := range c.pending {
+			ch <- wireReply{err: terminalErr}
+			delete(c.pending, id)
+		}
+	}()
 	for lines.Scan() {
 		line := lines.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -94,7 +122,7 @@ func (c *rpcClient) readStdio(ctx context.Context, lines *bufio.Scanner) {
 			err = errors.New("invalid JSON-RPC version")
 		}
 		if err != nil {
-			deliver(wireReply{err: err})
+			terminalErr = err
 			return
 		}
 		if method := msg["method"]; method != nil {
@@ -106,7 +134,7 @@ func (c *rpcClient) readStdio(ctx context.Context, lines *bufio.Scanner) {
 					reply["error"] = map[string]any{"code": -32601, "message": "Method not found"}
 				}
 				if err := c.send(reply); err != nil {
-					deliver(wireReply{err: err})
+					terminalErr = err
 					return
 				}
 			} else {
@@ -117,14 +145,16 @@ func (c *rpcClient) readStdio(ctx context.Context, lines *bufio.Scanner) {
 		if c.observe(msg) {
 			continue
 		}
-		if expected := c.expected.Load(); expected == 0 || string(msg["id"]) != strconv.FormatInt(expected, 10) {
-			continue
+		id := string(msg["id"])
+		c.pendingMu.Lock()
+		if ch := c.pending[id]; ch != nil {
+			delete(c.pending, id)
+			ch <- wireReply{msg: msg}
 		}
-		if !deliver(wireReply{msg: msg}) {
-			return
-		}
+		c.pendingMu.Unlock()
 	}
-	if err := lines.Err(); err != nil {
-		deliver(wireReply{err: err})
+	terminalErr = lines.Err()
+	if terminalErr == nil {
+		terminalErr = io.ErrUnexpectedEOF
 	}
 }
