@@ -10,16 +10,19 @@ import (
 	"fmt"
 	"io"
 
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"gx/internal/model"
 )
 
 type Client struct {
+	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
 	FastMode                                   func() bool
 	ReasoningEffort                            func() string
@@ -185,7 +188,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		}
 		history = projectToolImages(history, caps.ImageInput)
 	}
-	request := requestBody(codex, name, endpointHash, history, tools)
+	options := object{}
 	hasEffort := effort != "" && effort != "auto"
 	if codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
@@ -193,25 +196,48 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 			return zero, err
 		}
 		if fast && caps.Fast {
-			request["service_tier"] = "priority"
+			options["service_tier"] = "priority"
 		}
 		effort = model.EffectiveEffort(caps.Efforts, effort)
 		if effort == "minimal" {
 			effort = "low"
 		}
 		if effort != "auto" {
-			request["reasoning"] = object{"effort": effort, "summary": "auto"}
+			options["reasoning"] = object{"effort": effort, "summary": "auto"}
 		}
 	} else if !codex && hasEffort {
-		request["reasoning_effort"] = effort
+		options["reasoning_effort"] = effort
 	}
-	body, err := json.Marshal(request)
-	if err != nil {
-		return zero, err
+	build := func(messages []model.Message) ([]byte, error) {
+		request := requestBody(codex, name, endpointHash, messages, tools)
+		maps.Copy(request, options)
+		return json.Marshal(request)
 	}
-	resp, err := c.request(ctx, http.MethodPost, suffix, "text/event-stream", body)
-	if err != nil {
-		return zero, err
+	key := imageLimitKey{c.ConnectionID(), name}
+	limit := c.imageLimit(key)
+	var resp *http.Response
+	lastRefused := -1
+	for {
+		body, view, err := fitImageRequest(ctx, history, limit, build)
+		if err != nil {
+			return zero, err
+		}
+		sent := imageCount(view)
+		if lastRefused >= 0 && sent >= lastRefused {
+			return zero, model.ErrContextOverflow
+		}
+		resp, err = c.request(ctx, http.MethodPost, suffix, "text/event-stream", body)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errRequestTooLarge) {
+			return zero, err
+		}
+		if sent == 0 {
+			return zero, model.ErrContextOverflow
+		}
+		lastRefused = sent
+		limit = c.lowerImageLimit(key, len(body)/4*3)
 	}
 	defer resp.Body.Close()
 	msg, err := readStream(resp.Body, codex, emit)
@@ -296,12 +322,18 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 			return nil, errors.New("provider connection failed")
 		}
 		if resp.StatusCode != http.StatusOK {
-			overflow := resp.StatusCode == http.StatusRequestEntityTooLarge
+			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
+			overflow := false
 			if resp.StatusCode == http.StatusBadRequest {
 				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				overflow = isContextOverflow(string(detail))
+				msg := strings.ToLower(string(detail))
+				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
 			}
 			resp.Body.Close()
+			if tooLarge {
+				return nil, errRequestTooLarge
+			}
 			if overflow {
 				return nil, model.ErrContextOverflow
 			}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gx/internal/attachment"
@@ -40,7 +41,8 @@ func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) e
 		}
 		next := 1
 		var notes strings.Builder
-		for _, im := range m.Images {
+		history[i].Images = slices.Clone(m.Images)
+		for j, im := range m.Images {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -56,6 +58,8 @@ func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) e
 				id = next
 				next++
 			}
+			history[i].Images[j].ID = id
+			history[i].Images[j].SavedPath = path
 			quoted, err := json.Marshal(path)
 			if err != nil {
 				return err

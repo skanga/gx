@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"gx/internal/model"
@@ -22,7 +23,26 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	}
 	estimate := func(messages []model.Message, definitions []model.Tool) (uint64, error) {
 		messages = projectToolImages(messages, caps.ImageInput)
-		body, err := json.Marshal(requestBody(c.Protocol == "codex", c.Model, c.endpointHash(), messages, definitions))
+		build := func(view []model.Message) ([]byte, error) {
+			return json.Marshal(requestBody(c.Protocol == "codex", c.Model, c.endpointHash(), view, definitions))
+		}
+		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{c.ConnectionID(), c.Model}), build)
+		if err == nil && imageCount(view) > 0 {
+			// Encoded pixels consume transport bytes. Counting their base64 as
+			// prompt text would trigger compaction even for a single screenshot.
+			textView := slices.Clone(view)
+			for i, m := range textView {
+				if len(m.Images) == 0 {
+					continue
+				}
+				images := slices.Clone(m.Images)
+				for j := range images {
+					images[j].Base64 = ""
+				}
+				textView[i].Images = images
+			}
+			body, err = build(textView)
+		}
 		return estimateTokens(body), err
 	}
 	usable := window - reserve
