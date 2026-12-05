@@ -21,6 +21,7 @@ import tempfile
 import termios
 import threading
 import time
+from urllib.parse import parse_qs
 
 if sys.platform == "darwin":
     # Preserve the Python stack before the Go test deadline kills the harness.
@@ -93,6 +94,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/.well-known/openid-configuration":
+            origin = "http://" + self.headers["Host"]
+            self.mcp_reply(200, json.dumps(dict(issuer=origin, device_authorization_endpoint=origin+"/device",
+                                                token_endpoint=origin+"/token")).encode())
+            return
         if self.path == "/coding-agent/v1/models":
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"deepseek/deepseek-v4.1-flash","tags":["tool-use"]}]}')
@@ -193,6 +199,22 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path in ("/device", "/token"):
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form["client_id"] == ["gx-fixture"]
+            if self.path == "/device":
+                assert form["scope"] == ["openid offline_access"]
+                body = dict(user_code="ABCD-EFGH", device_code="device-fixture", interval=1, expires_in=30,
+                            verification_uri="http://"+self.headers["Host"]+"/verify")
+            else:
+                if form["grant_type"] == ["refresh_token"]:
+                    assert form["refresh_token"] == ["refresh-fixture"]
+                else:
+                    assert form["device_code"] == ["device-fixture"]
+                    assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
+                body = dict(access_token="native-fixture", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
+            self.mcp_reply(200,json.dumps(body).encode())
+            return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v4/ai/language-model":
             if self.headers.get("Authorization") == "Bearer startup-fixture":
@@ -3037,6 +3059,17 @@ if sys.platform.startswith("linux"):
     login.close(finished=True)
     assert b"native-fixture" not in login.output
     assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
+    gateway_env.update(GX_OAUTH_CLIENT_ID="gx-fixture", GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+    device = Terminal(extra_env=gateway_env, flags=("login", "vercel"), first_output=b"verify code ABCD-EFGH.")
+    device.expect(b"Signed in to Vercel.")
+    device.close(finished=True)
+    assert all(secret not in device.output for secret in (b"device-fixture", b"refresh-fixture", b"native-fixture"))
+    state = Path(gateway_env["GX_HOME"]) / "vercel-auth.json"
+    assert state.stat().st_mode & 0o777 == 0o600
+    assert b"Provider set to gateway" in device.output
+    old = json.loads(state.read_text())
+    state.write_text(json.dumps(dict(old, expires_at=1)))
+    (state.parent / "api-key").write_text("lower-priority-key")
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
 t.send(b"/provider gateway")
 t.expect(b"Provider: gateway")
@@ -3052,6 +3085,9 @@ t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Read the native fixture.")
 t.expect(b"gx> ")
 t.close(terminate=True)
+
+if sys.platform.startswith("linux"):
+    assert json.loads(state.read_text())["expires_at"] > time.time()
 
 saved_team_answers = json.loads((Path(gateway_env["GX_HOME"]) / "token-pass.json").read_text())
 assert list(saved_team_answers["teams"].values()) == ["has_pass"]

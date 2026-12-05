@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 )
@@ -14,6 +15,7 @@ import (
 type TeamLookup struct {
 	ID          string
 	origin, key string
+	loginID     string
 }
 
 func CurrentTeam() TeamLookup {
@@ -25,8 +27,21 @@ func CurrentTeam() TeamLookup {
 	t := TeamLookup{origin: origin, key: oidc}
 	kind, subject := "oidc", ""
 	if oidc == "" {
-		t.key = Credential()
+		var source string
+		t.key, source, _ = LocalCredential()
 		kind, subject = "api_key", t.key
+		if source == "Vercel login" {
+			path, err := loginPath()
+			if err != nil {
+				return TeamLookup{}
+			}
+			session, err := readLogin(path)
+			if err != nil || session.Access != t.key {
+				return TeamLookup{}
+			}
+			t.loginID = session.ID
+			kind, subject = "vercel_login", session.ID
+		}
 	} else if len(oidc) <= 16<<10 {
 		parts := strings.Split(oidc, ".")
 		if len(parts) == 3 {
@@ -52,5 +67,16 @@ func CurrentTeam() TeamLookup {
 }
 
 func (t TeamLookup) Credits(ctx context.Context) (Credits, error) {
-	return fetchCredits(ctx, t.origin, t.key)
+	if t.loginID == "" {
+		return fetchCredits(ctx, t.origin, t.key)
+	}
+	key, _, err := ResolveCredential(ctx)
+	if err != nil {
+		return Credits{}, err
+	}
+	current := CurrentTeam()
+	if current.loginID != t.loginID || current.key != key {
+		return Credits{}, errors.New("Gateway credential changed during team lookup")
+	}
+	return fetchCredits(ctx, t.origin, key)
 }

@@ -37,12 +37,25 @@ func storedDisabled() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
-func ResolveCredential() (key, source string, err error) {
+func ResolveCredential(ctx context.Context) (key, source string, err error) {
+	return resolveCredential(ctx, true)
+}
+
+// LocalCredential inspects the saved login without contacting its issuer.
+func LocalCredential() (key, source string, err error) {
+	return resolveCredential(context.Background(), false)
+}
+func resolveCredential(ctx context.Context, refresh bool) (key, source string, err error) {
 	if key = os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
 		return key, "Vercel OIDC", nil
 	}
 	if key = os.Getenv("AI_GATEWAY_API_KEY"); key != "" {
 		return key, "API key", nil
+	}
+	if key, ok, err := savedLoginCredential(ctx, refresh); err != nil {
+		return "", "unavailable", err
+	} else if ok {
+		return key, "Vercel login", nil
 	}
 	if storedDisabled() {
 		return "", "missing", nil
@@ -86,6 +99,10 @@ func readStoredKey(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return nil, err
 	}
+	return readPrivateFile(path, 2*MaxKeyBytes)
+}
+
+func readPrivateFile(path string, limit int64) ([]byte, error) {
 	f, err := safepath.Open(path, false)
 	if err != nil {
 		return nil, err
@@ -98,8 +115,8 @@ func readStoredKey(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("insecure key file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 2*MaxKeyBytes+1))
-	if err != nil || len(data) > 2*MaxKeyBytes {
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return nil, errors.New("invalid key file")
 	}
 	return decodeKey(data)
@@ -139,33 +156,37 @@ func StoreKey(prompt func() ([]byte, error)) (string, error) {
 	if err != nil || !validKey(key) {
 		return "", errors.New("API key was not saved")
 	}
+	return "profile file", writePrivateFile(path, key)
+}
+
+func writePrivateFile(path string, key []byte) error {
 	data, err := encodeKey(key)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer clear(data)
 	root := filepath.Dir(path)
 	if err = os.MkdirAll(root, 0700); err != nil {
-		return "", err
+		return err
 	}
 	dir, err := safepath.Open(root, true)
 	if err != nil {
-		return "", err
+		return err
 	}
 	dir.Close()
 	f, err := os.CreateTemp(root, ".gx-api-key-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.Remove(f.Name())
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return "", err
+		return err
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
-		return "", err
+		return err
 	}
-	return "profile file", filelock.SyncDir(root)
+	return filelock.SyncDir(root)
 }

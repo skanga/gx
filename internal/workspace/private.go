@@ -20,7 +20,7 @@ type credentialFile struct {
 
 func (w *Workspace) credential() (privateFile, error) {
 	var c privateFile
-	for _, raw := range []string{w.authPath, filepath.Join(filepath.Dir(w.authPath), gateway.KeyFile)} {
+	for _, raw := range []string{w.authPath, filepath.Join(filepath.Dir(w.authPath), gateway.KeyFile), filepath.Join(filepath.Dir(w.authPath), gateway.LoginFile)} {
 		target, err := w.resolve(raw)
 		if err != nil {
 			return nil, err

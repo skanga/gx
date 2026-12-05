@@ -111,7 +111,7 @@ func (c *Client) LocalAuth() AuthStatus {
 		return AuthStatus{Source: "none"}
 	}
 	if c.Protocol == "gateway" {
-		_, source, err := gateway.ResolveCredential()
+		_, source, err := gateway.LocalCredential()
 		if err != nil {
 			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}

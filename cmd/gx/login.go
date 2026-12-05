@@ -13,9 +13,9 @@ import (
 )
 
 // Bare login and logout keep their original Codex behavior.
-func gatewayLogin(command []string) (bool, error) {
+func gatewayLogin(command []string, activate func(context.Context) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [codex | vercel --api-key]"
+	usage := "gx login [codex | vercel [--api-key]]"
 	if verb == "logout" {
 		usage = "gx logout [codex]"
 	}
@@ -41,7 +41,16 @@ func gatewayLogin(command []string) (bool, error) {
 		}
 	}
 	if !apiKey {
-		return true, errors.New("use gx login vercel --api-key to save a Gateway API key")
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) })
+		if err == nil {
+			err = activate(ctx)
+		}
+		if err == nil {
+			fmt.Println("Signed in to Vercel.")
+		}
+		return true, err
 	}
 	if !term.IsTerminal(os.Stdin.Fd()) {
 		return true, errors.New("saving a Gateway API key requires an interactive terminal")

@@ -590,7 +590,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if err != nil {
 			return nil, err
 		}
-		cred.AccessToken, _, err = gateway.ResolveCredential()
+		cred.AccessToken, _, err = gateway.ResolveCredential(ctx)
 		if err != nil {
 			return nil, err
 		}
