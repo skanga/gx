@@ -103,10 +103,14 @@ func TestUnavailableReviewRequiresUser(t *testing.T) {
 		reviews++
 		return model.Message{}, errors.New("review service offline")
 	})
+	target, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
 	prompts := 0
 	a.Confirm = func(_ context.Context, s string) (string, error) {
 		prompts++
-		if !strings.Contains(s, "review service offline") || !strings.Contains(s, outside) {
+		if !strings.Contains(s, "review service offline") || !strings.Contains(s, "Target: "+target) {
 			t.Fatal(s)
 		}
 		return "", nil
