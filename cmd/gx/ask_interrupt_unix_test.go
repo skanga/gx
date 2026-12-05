@@ -90,3 +90,20 @@ func TestAskSIGINT(t *testing.T) {
 		})
 	}
 }
+
+func TestAskUnreadableStdin(t *testing.T) {
+	repo := t.TempDir()
+	dir, err := os.Open(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json")
+	cmd.Dir, cmd.Stdin = repo, dir
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+filepath.Join(repo, "state"), "GX_PROVIDER=chat", "GX_MODEL=fixture")
+	raw, err := cmd.CombinedOutput()
+	var result askResult
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &result) != nil || result.Error != "PromptInputReadFailed" {
+		t.Fatal(err, string(raw))
+	}
+}

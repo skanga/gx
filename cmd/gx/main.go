@@ -120,7 +120,7 @@ func run() error {
 	var parseErr error
 	var command []string
 	if isAsk {
-		parseErr = parseFlags(cli, args)
+		parseErr = ask.parseFlags(cli, args)
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}

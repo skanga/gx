@@ -31,6 +31,11 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return nil, err
 	}
+	if expected, ok := os.LookupEnv("GX_TEST_EXPECT_PROMPT"); ok && f.requests == 0 {
+		if len(in.Messages) == 0 || in.Messages[len(in.Messages)-1].Content != expected {
+			return nil, fmt.Errorf("provider received unexpected prompt")
+		}
+	}
 	f.requests++
 	var delta any
 	reason := "stop"
@@ -228,4 +233,52 @@ func TestAskCLI(t *testing.T) {
 		}
 	}
 
+}
+
+func TestAskPromptInput(t *testing.T) {
+	repo := t.TempDir()
+	storage := filepath.Join(t.TempDir(), "state")
+	for _, tc := range []struct {
+		name               string
+		args               []string
+		stdin, want, label string
+		code               int
+		diagnostic         bool
+	}{
+		{"trim", []string{"--json"}, " \t\r\nA\nB\t ", "A\nB", "", 0, false},
+		{"unicode space", []string{"--json"}, "\u00a0", "\u00a0", "", 0, false},
+		{"options among words", []string{"a", "--json", "b", "--", "--model", " c "}, "\xff", "a b --model  c ", "", 0, false},
+		{"blank operand", []string{"--json", "  "}, "piped", "  ", "", 0, false},
+		{"output option as value", []string{"--system", "--stream-events", "x", "--json"}, "", "x", "", 0, false},
+		{"exact limit", []string{"--json"}, strings.Repeat(" ", (8<<20)-1) + "z", "z", "", 0, false},
+		{"over limit", []string{"--json"}, strings.Repeat(" ", (8<<20)+1), "", "PromptResourceLimitExceeded", 1, false},
+		{"invalid UTF-8", []string{"--json"}, "\xff", "", "InvalidPromptText", 1, false},
+		{"NUL", []string{"--stream-events"}, "a\x00b", "", "InvalidPromptText", 1, true},
+		{"missing", []string{"--json"}, "\r\n", "", "MissingPrompt", 2, false},
+		{"unknown option", []string{"prompt", "--bogus", "--json"}, "", "", "InvalidAskArgs", 2, false},
+		{"conflict", []string{"prompt", "--resume", "last", "--json"}, "", "", "InvalidAskArgs", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestAskProcess$", "--", "ask", "--no-save"}, tc.args...)
+			cmd := exec.Command(os.Args[0], args...)
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_FINAL_REPLY=ok", "GX_TEST_EXPECT_PROMPT="+tc.want)
+			cmd.Stdin = strings.NewReader(tc.stdin)
+			var out, diag bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &diag
+			_ = cmd.Run()
+			var result struct {
+				askResult
+				Type string
+			}
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || json.Unmarshal(out.Bytes(), &result) != nil ||
+				result.Exit != tc.code || result.Error != tc.label || (diag.Len() > 0) != tc.diagnostic ||
+				(tc.code == 0 && result.Final != "ok") || (tc.diagnostic && result.Type != "result") {
+				t.Fatalf("status %v, stdout %.600s, stderr %.600s", cmd.ProcessState, out.String(), diag.String())
+			}
+		})
+	}
+	if _, err := os.Stat(storage); !os.IsNotExist(err) {
+		t.Fatal("unexpected saved profile", err)
+	}
 }

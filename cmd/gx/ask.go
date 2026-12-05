@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/term"
 	"gx/internal/agent"
@@ -47,6 +48,58 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&o.system, "system", "", "replace the base system prompt")
 	f.UintVar(&o.timeout, "timeout", 0, "per-shell-command time limit in seconds")
 	f.BoolVar(&o.noColor, "no-color", false, "disable terminal colors")
+}
+
+// Ask accepts options between prompt words. Consume each option's value before
+// looking for output flags, including when a value itself starts with a dash.
+func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
+	var prompt []string
+	var firstErr error
+	for i := 0; i < len(args); i++ {
+		word := args[i]
+		if word == "--" {
+			prompt = append(prompt, args[i+1:]...)
+			break
+		}
+		if word == "-" || !strings.HasPrefix(word, "-") {
+			prompt = append(prompt, word)
+			continue
+		}
+		key, value, attached := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
+		f := cli.Lookup(key)
+		if f == nil {
+			if firstErr == nil {
+				if key == "h" || key == "help" {
+					return cli.Parse([]string{"-h"})
+				}
+				firstErr = unknownFlag(word, registeredFlags(cli))
+			}
+			continue
+		}
+		if !attached {
+			b, ok := f.Value.(interface{ IsBoolFlag() bool })
+			if ok && b.IsBoolFlag() {
+				value = "true"
+			} else if i+1 < len(args) {
+				i++
+				value = args[i]
+			} else {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("flag needs an argument: %s", word)
+				}
+				break
+			}
+		}
+		if firstErr == nil || key == "json" || key == "stream-events" {
+			if err := cli.Set(key, value); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
+		return o.inputFailure(2, "InvalidAskArgs", firstErr.Error())
+	}
+	return cli.Parse(append([]string{"--"}, prompt...))
 }
 
 type askCall struct {
@@ -99,45 +152,69 @@ type askFailure struct {
 
 func (e *askFailure) Error() string { return e.err.Error() }
 
+func (o askOptions) writeResult(result askResult) error {
+	if o.events {
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Type string `json:"type"`
+			askResult
+		}{"result", result})
+	}
+	if o.json {
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	return nil
+}
+
+func (o askOptions) inputFailure(code int, label, message string) error {
+	if !o.json {
+		fmt.Fprintln(os.Stderr, "gx ask:", message)
+		if code == 2 {
+			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
+		}
+	}
+	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []string{}})
+	if err != nil {
+		return err
+	}
+	return errors.Join(errReported, &askFailure{code, errors.New(message)})
+}
+
 func (o askOptions) run(args []string, storage string, client *provider.Client, mode, effort string, fast *bool) error {
 	result := askResult{Calls: []askCall{}, Notices: []string{}}
-	writeResult := func() error {
-		if o.events {
-			return json.NewEncoder(os.Stdout).Encode(struct {
-				Type string `json:"type"`
-				askResult
-			}{"result", result})
-		}
-		if o.json {
-			return json.NewEncoder(os.Stdout).Encode(result)
-		}
-		return nil
-	}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
 		result.Partial = result.Output != "" && result.Final == ""
-		if e := writeResult(); e != nil {
+		if e := o.writeResult(result); e != nil {
 			return e
 		}
 		return &askFailure{code, err}
 	}
-	if o.noSave && o.resume != "" {
-		return fail(2, "InvalidArguments", errors.New("--no-save and --resume cannot be combined"))
-	}
 	if uint64(o.timeout) > uint64((1<<63-1)/int64(time.Second)) {
-		return fail(2, "InvalidArguments", errors.New("shell timeout out of range"))
+		return o.inputFailure(2, "InvalidAskArgs", "shell timeout out of range")
 	}
 	stdinTTY := term.IsTerminal(os.Stdin.Fd())
 	prompt := strings.Join(args, " ")
-	if len(args) == 0 && !stdinTTY {
-		data, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return fail(1, "ReadError", err)
+	if len(args) == 0 {
+		if !stdinTTY {
+			const limit = 8 << 20
+			data, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+			if err != nil {
+				return o.inputFailure(1, "PromptInputReadFailed", "failed to read prompt from stdin")
+			}
+			if len(data) > limit {
+				return o.inputFailure(1, "PromptResourceLimitExceeded", "prompt exceeds the local input safety limit")
+			}
+			prompt = strings.Trim(string(data), " \t\r\n")
 		}
-		prompt = string(data)
+		if prompt == "" {
+			return o.inputFailure(2, "MissingPrompt", "missing prompt")
+		}
 	}
-	if strings.TrimSpace(prompt) == "" {
-		return fail(2, "MissingPrompt", errors.New("ask requires a prompt argument or piped input"))
+	if !utf8.ValidString(prompt) || strings.IndexByte(prompt, 0) >= 0 {
+		return o.inputFailure(1, "InvalidPromptText", "prompt must be valid UTF-8 and contain no NUL bytes")
+	}
+	if o.noSave && o.resume != "" {
+		return o.inputFailure(2, "InvalidAskArgs", "--no-save cannot be used with --resume")
 	}
 	images, err := attachment.LoadImages(".", o.imagePaths)
 	if err != nil {
@@ -326,7 +403,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	return writeResult()
+	return o.writeResult(result)
 }
 func addCount(total **int64, count *int64) {
 	if count != nil {

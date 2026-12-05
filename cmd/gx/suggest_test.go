@@ -30,7 +30,11 @@ func TestTypoCLI(t *testing.T) {
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
 		output, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != "gx: "+tc.want+"\n" {
+		want := "gx: " + tc.want + "\n"
+		if tc.args[0] == "ask" {
+			want = "gx ask: " + tc.want + "\nusage: gx ask [options] [--] <prompt>\n"
+		}
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != want {
 			t.Fatalf("%q: %v %q", tc.args, err, output)
 		}
 	}

@@ -89,27 +89,3 @@ func registeredFlags(cli *flag.FlagSet) []string {
 	})
 	return names
 }
-
-// Let flag.Parse handle values, help and operands. Diagnose unrecognized flags
-// before flag.Parse prints its generic usage message.
-func parseFlags(cli *flag.FlagSet, args []string) error {
-	for i := 0; i < len(args); i++ {
-		word := args[i]
-		if word == "-" || word == "--" || !strings.HasPrefix(word, "-") {
-			break
-		}
-		key, _, attached := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
-		f := cli.Lookup(key)
-		if f == nil {
-			if key == "h" || key == "help" {
-				break
-			}
-			return unknownFlag(word, registeredFlags(cli))
-		}
-		b, ok := f.Value.(interface{ IsBoolFlag() bool })
-		if !attached && (!ok || !b.IsBoolFlag()) {
-			i++
-		}
-	}
-	return cli.Parse(args)
-}

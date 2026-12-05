@@ -114,6 +114,8 @@ printf '%s' 'Summarize the current changes' | gx ask --no-save
 
 Attach PNG, JPEG, GIF, or WebP files with repeated `--image PATH` flags. In the interactive terminal, use `/image PATH` before sending your message. Use `/images` to inspect pending attachments and `/images clear` to remove them. Saved sessions retain the submitted image bytes so you can resume after moving the original files.
 
+Supply the prompt as arguments or pipe up to 8 MiB of UTF-8 text into `gx ask`. Piped input is trimmed of surrounding spaces, tabs and line endings. Options may appear between prompt words. Use `--` before literal text that starts with a dash.
+
 The model, provider and permission settings are the same as in the terminal. On a terminal, `gx ask` shows the model and compact tool rows alongside streamed Markdown, including syntax-highlighted code fences and tables sized to the terminal. For light backgrounds, set `GX_THEME=light` to use the light syntax palette. Redirecting stdout sends assistant text to the pipe and tool progress to stderr. Use `--stream-events` for JSON Lines, `--resume last` to continue a saved session, or `--no-save` to keep the request in memory. Ctrl-C during a one-shot request ends it with shell status 130. JSON and event-stream consumers can detect interruption by the exit status and absence of a final result. A saved request can be continued with `gx ask --resume last`. On Unix, if SIGHUP or SIGTERM closes a saved ask during a model request, open that session with `gx --resume <id>` to retry the request automatically. Plain asks prompt for approval when stdin is a terminal. For JSON, event streams, and quiet mode, enable those prompts with `--prompt-permissions`.
 
 ## Verify a build
