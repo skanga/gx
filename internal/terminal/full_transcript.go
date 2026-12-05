@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,30 +12,80 @@ import (
 	"gx/internal/session"
 )
 
-func callLine(r model.CallRecord) string {
-	line := fmt.Sprintf("%s · %s · %.1f s · %s", time.UnixMilli(r.AtMS).Local().Format("15:04:05"), r.Model, float64(r.ElapsedMS)/1000, r.Outcome)
-	if r.Purpose == "compaction" {
-		line += " · compaction"
+func callDuration(ms int64) string {
+	if ms < 60000 {
+		return fmt.Sprintf("%d.%d s", ms/1000, ms%1000/100)
 	}
+	if ms < 3600000 {
+		return fmt.Sprintf("%dm %ds", ms/60000, ms/1000%60)
+	}
+	return fmt.Sprintf("%dh %dm", ms/3600000, ms/60000%60)
+}
+
+func tokenCount(n int64) string {
+	digits := strconv.FormatInt(n, 10)
+	for i := len(digits) - 3; i > 0 && digits[i-1] != '-'; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	return digits
+}
+
+func callLine(r model.CallRecord, previousMS int64) string {
+	var line strings.Builder
+	const lastTimestamp = 253402300799999 // End of year 9999 UTC.
+	if r.AtMS > 0 && r.AtMS <= lastTimestamp {
+		at := time.UnixMilli(r.AtMS).Local()
+		layout := "15:04:05"
+		if previousMS > 0 && previousMS <= lastTimestamp {
+			before := time.UnixMilli(previousMS).Local()
+			if before.Year() != at.Year() || before.YearDay() != at.YearDay() {
+				layout = "Jan 2 15:04:05"
+			}
+		}
+		line.WriteString(at.Format(layout) + " · ")
+	}
+	name := r.Model[strings.LastIndexByte(r.Model, '/')+1:]
 	if r.ServedModel != "" {
-		line += " · served by " + r.ServedModel
+		name += " via " + r.ServedModel
 	}
-	if r.Failure != "" {
-		line += " · " + r.Failure
+	id := r.GenerationID
+	if id == "" {
+		id = "no gen ID returned"
 	}
-	if r.NextTry > 0 {
-		line += fmt.Sprintf(" · retrying (try %d)", r.NextTry)
+	if r.Outcome == "failed" {
+		failure := strings.ReplaceAll(r.Failure, "_", " ")
+		if failure == "" {
+			failure = "request failed"
+		}
+		line.WriteString(failure)
+		if r.NextTry > 0 {
+			fmt.Fprintf(&line, " · retrying (try %d)", r.NextTry)
+		}
+		line.WriteString("\n" + r.Provider + " · " + name)
+		if r.RetryAfter > 0 {
+			fmt.Fprintf(&line, " · server asked to wait %d s", r.RetryAfter)
+		}
+		line.WriteString(" · " + id)
+		return line.String()
 	}
-	if r.RecoveredOn > 0 {
-		line += fmt.Sprintf(" · recovered on try %d", r.RecoveredOn)
-	}
+	line.WriteString(name + " · " + callDuration(r.ElapsedMS))
 	if r.Input != nil {
-		line += fmt.Sprintf(" · %d input tokens", *r.Input)
+		line.WriteString(" · in " + tokenCount(*r.Input))
 	}
 	if r.Output != nil {
-		line += fmt.Sprintf(" · %d output tokens", *r.Output)
+		line.WriteString(" · out " + tokenCount(*r.Output))
 	}
-	return line
+	if r.RecoveredOn > 0 {
+		fmt.Fprintf(&line, " · recovered on try %d", r.RecoveredOn)
+	}
+	line.WriteString(" · " + id)
+	if r.Outcome == "cancelled" {
+		line.WriteString(" · cancelled")
+	}
+	if r.Purpose != "" && r.Purpose != "turn" {
+		line.WriteString(" (" + r.Purpose + ")")
+	}
+	return line.String()
 }
 
 type transcriptEntry struct {
@@ -69,6 +120,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		ops[op.Call.ID] = op
 	}
 	var records []model.CallRecord
+	var previousMS int64
 	steps, steering := 0, 0
 	flush := func(text string, settledReply bool) {
 		n := 0
@@ -90,7 +142,8 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				assistant(text)
 				text = ""
 			}
-			add(callLine(r))
+			add(callLine(r, previousMS))
+			previousMS = r.AtMS
 		}
 		records = records[n:]
 		if text != "" {
