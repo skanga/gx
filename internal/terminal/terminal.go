@@ -40,6 +40,8 @@ func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 const modHelp = "/mods                 List, inspect, install, update, enable, disable, or remove mods\n"
 
 const help = `/help                 Show commands and keys
+/settings             Browse and change preferences
+/statusline [context|session|workspace]  Choose which status line items appear
 /version              Show the gx build version
 /status               Show current session and connection details
 /usage                Browse account usage by period and model
@@ -106,6 +108,9 @@ type Terminal struct {
 	Agent              *agent.Agent
 	Storage, Repo      string
 	Version            string
+	statusItems        map[string]bool
+	workspaceLabel     string
+	contextLabel       string
 	Out                io.Writer
 	mu                 sync.Mutex
 	questions          chan question
@@ -310,6 +315,14 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
 		}
+		if spare > 0 && len(t.statusItems) > 0 {
+			if line := t.statusSegments(width); line != "" {
+				segments := []string{line}
+				clipPanelLines(segments, width-1)
+				feedback = append(feedback, segments[0])
+				spare--
+			}
+		}
 		top, bottom := c.lineStart(c.cursor), c.lineEnd(c.cursor)
 		var below []string
 		for spare > 0 && (top > 0 || bottom < len(c.text)) {
@@ -508,6 +521,7 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	t.Agent.Workspace.CloseShellJobs()
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
+	t.refreshContextLabel()
 	if t.Agent.MCP != nil {
 		t.Agent.MCP.AgentServers = next.AgentProfile().Servers
 	}
@@ -526,6 +540,7 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
 	next.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 	t.Model, t.Agent.Provider = id, next
+	t.refreshContextLabel()
 	t.launchModel, t.profileModel = "", id
 	t.FastOverride = nil
 	t.Agent.ClearGrants()
@@ -905,11 +920,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	files := newFileCompletions(stopInput, t.raw)
 	defer files.close()
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
+	var err error
+	t.statusItems, err = profile.StatusLine(t.Storage, t.Repo)
+	if err != nil {
+		t.print("Status line: " + err.Error() + "\n")
+	}
+	t.refreshWorkspaceLabel()
+	t.refreshContextLabel()
 	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}
-	if historyEnabled {
+	loadHistory := func() {
 		rows, err := profile.RecentPrompts(t.Storage, t.Repo)
 		if err != nil {
 			t.print("Could not load prompt history: " + err.Error() + "\n")
@@ -918,6 +940,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.remember(row)
 			}
 		}
+	}
+	if historyEnabled {
+		loadHistory()
 	}
 	attachClipboardImage := func(img *model.Image) {
 		if input.insertImage(img) {
@@ -1007,9 +1032,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var cancel context.CancelFunc
 	statusOffset := -1
 	var helpMenu *commandHelp
+	var settingsMenu *settingsPanel
 	usage := usagePanel{index: 2}
 	defer usage.close()
 	drawStatus := func(offset int) int {
+		if settingsMenu != nil {
+			t.drawSettings(settingsMenu, historyEnabled)
+			return 0
+		}
 		if helpMenu != nil {
 			t.drawHelp(helpMenu)
 			return 0
@@ -1583,6 +1613,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if s == os.Interrupt {
 				if statusOffset >= 0 {
 					statusOffset = -1
+					settingsMenu = nil
 					helpMenu = nil
 					usage.close()
 					t.hide()
@@ -1608,6 +1639,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.hide()
 			statusOffset = -1
+			settingsMenu = nil
 			helpMenu = nil
 			usage.close()
 			savedDraft = input
@@ -1625,7 +1657,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if t.raw {
+				t.refreshContextLabel()
+			}
 			if workingTurn && t.raw {
+				t.refreshWorkspaceLabel()
 				reloadShortcuts()
 			}
 			wasManual := manualCompaction
@@ -1894,7 +1930,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						if !shortcutCommand {
 							switch head {
-							case "/model", "/effort", "/credits", "/balance":
+							case "/model", "/effort", "/credits", "/balance", "/statusline":
 								if len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != "" {
 									t.print("Clear the draft to use this shortcut.\n")
 								} else {
@@ -2019,6 +2055,40 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					t.drawUsage(&usage)
 				}
+				continue
+			}
+			if settingsMenu != nil {
+				close, key := settingsMenu.input(ev)
+				if close {
+					settingsMenu = nil
+					statusOffset = -1
+					t.hide()
+					t.draw(prefix, &input)
+					continue
+				}
+				if key != "" {
+					var err error
+					if key == "history" {
+						v := !historyEnabled
+						_, err = profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v)
+						if err == nil {
+							historyEnabled = v
+							input.history = nil
+							input.historyImageBytes = 0
+							input.index = 0
+							input.draft = draftSnapshot{}
+							if v {
+								loadHistory()
+							}
+						}
+					} else {
+						err = t.toggleStatusItem(key)
+					}
+					if err != nil {
+						t.print(err.Error() + "\n")
+					}
+				}
+				t.drawSettings(settingsMenu, historyEnabled)
 				continue
 			}
 			if helpMenu != nil {
@@ -2462,6 +2532,34 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			fields := strings.Fields(line)
+			if len(fields) > 0 && (fields[0] == "/settings" || fields[0] == "/statusline") {
+				compact := fields[0] == "/statusline"
+				switch {
+				case len(fields) == 1 && t.raw:
+					settingsMenu = &settingsPanel{statusOnly: compact}
+					statusOffset = 0
+					t.drawSettings(settingsMenu, historyEnabled)
+					continue
+				case len(fields) == 1:
+					for _, r := range (&settingsPanel{statusOnly: compact}).rows() {
+						v := t.statusItems[r.key]
+						if r.key == "history" {
+							v = historyEnabled
+						}
+						t.print(r.label + ": " + onOff(v) + "\n")
+					}
+				case compact && len(fields) == 2 && slices.Contains([]string{"context", "session", "workspace"}, fields[1]):
+					if err := t.toggleStatusItem(fields[1]); err != nil {
+						t.print(err.Error() + "\n")
+					} else {
+						t.print("statusline: " + fields[1] + ": " + onOff(t.statusItems[fields[1]]) + "\n")
+					}
+				default:
+					t.print("usage: /settings or /statusline [context|session|workspace]\n")
+				}
+				t.draw(prefix, &input)
+				continue
+			}
 			if len(fields) > 0 && fields[0] == "/undo" {
 				if len(fields) != 1 {
 					t.print("usage: /undo\n")

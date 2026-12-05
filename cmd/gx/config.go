@@ -129,6 +129,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			words[1] += "." + field
 		}
 	}
+	statusKey := len(words) > 1 && slices.Contains([]string{"status_line", "status_line.context", "status_line.session", "status_line.workspace"}, words[1])
 	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
 	if placementKey && words[1] != "tool_placement" {
 		words[1] = "tool_placement." + profile.CanonicalToolName(strings.TrimPrefix(words[1], "tool_placement."))
@@ -137,10 +138,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !shortcutKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && settingFile(words[1]) == "" {
+	if len(words) > 1 && !limitKey && !shortcutKey && !statusKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "skill_symlink_authorities", "tool_placement"}
+			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "status_line.context", "status_line.session", "status_line.workspace", "skill_symlink_authorities", "tool_placement"}
 			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
@@ -247,7 +248,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		if key == "" || key == "effort" || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == "effort" || statusKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -267,6 +268,13 @@ func configCommand(root string, args []string, out io.Writer) error {
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
+				}
+				for _, k := range slices.Sorted(maps.Keys(layer.StatusLine)) {
+					full := "status_line." + k
+					if key == "" || key == "status_line" || key == full {
+						entry.Key, entry.Value = full, layer.StatusLine[k]
+						entries = append(entries, entry)
+					}
 				}
 				if layer.Effort != "" && (key == "" || key == "effort") {
 					entry.Key, entry.Value = "effort", layer.Effort
@@ -313,10 +321,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
-				var v any = key != "fast_mode"
+				var v any = key != "fast_mode" && !statusKey
 				if key == "effort" {
 					v = "auto"
 				}
@@ -329,7 +337,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if key == "shortcuts" || key == "context_limits" || key == "tool_placement" {
+			if key == "shortcuts" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -373,7 +381,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "shortcuts" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "shortcuts" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -401,6 +409,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 	}
 	if limitKey {
 		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use --context-limit for one run, or edit "+filepath.Join(root, profile.SettingsFile))
+	}
+	if key == "status_line" {
+		return fail("RefusedConfigSetting", "set status_line.context, status_line.session, or status_line.workspace")
 	}
 	if key == "provider" {
 		return fail("RefusedConfigSetting", "can't change provider with gx config; use gx provider <name>")
@@ -494,7 +505,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			enabled = &v
 			value = v
 		}
-		if key == profile.RexResumeRule || key == profile.RexSessionRename {
+		if statusKey {
+			file = filepath.Join(root, profile.SettingsFile)
+			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
+		} else if key == profile.RexResumeRule || key == profile.RexSessionRename {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetRexSetting(root, key, enabled)
 		} else {

@@ -1067,3 +1067,16 @@ func (s *Session) checkNew(call model.Call) error {
 	}
 	return nil
 }
+
+// LastInputTokens reports the input size of the most recent assistant request with usage.
+func (s *Session) LastInputTokens() (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		m := &s.state.Messages[i]
+		if m.Role == "assistant" && m.Usage != nil && m.Usage.Input != nil {
+			return *m.Usage.Input, true
+		}
+	}
+	return 0, false
+}

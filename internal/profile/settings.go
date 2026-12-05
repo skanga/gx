@@ -162,6 +162,7 @@ func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
+	StatusLine              map[string]bool
 	EffortWarning           string
 	Effort                  string
 	EnabledMCP, DisabledMCP []string
@@ -173,6 +174,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	StatusLine  json.RawMessage `json:"status_line"`
 	Directories json.RawMessage `json:"additional_directories"`
 	Effort      json.RawMessage `json:"effort"`
 	EnabledMCP  []string        `json:"enabledMcpjsonServers"`
@@ -233,6 +235,10 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
 		entry := SettingsLayer{Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry.StatusLine, err = statusLineFields(layer.StatusLine, index == 0)
+		if err != nil {
+			return nil, err
+		}
 		if len(layer.Effort) > 0 && string(layer.Effort) != "null" {
 			var raw string
 			err := json.Unmarshal(layer.Effort, &raw)

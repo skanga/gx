@@ -2098,6 +2098,8 @@ t.expect(b"gx> fallback")
 os.write(t.fd,b"\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "fallback"
+# The reply can finish streaming before the turn releases the terminal.
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 assert b"status=" not in t.output and b"secret" not in t.output
 t.send(b"/quit")
 t.expect(b"\x1b[?5522l")
@@ -3048,6 +3050,65 @@ t.expect(b"gpt-5.6-luna  gx> ")
 check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
 t.close(terminate=True)
+
+# Interface settings apply immediately and survive a new process.
+settings_home = tmp / "menu-state"
+settings_home.mkdir()
+settings_file = settings_home / "settings.json"
+settings_file.write_text(json.dumps({"status_line":{"workspace":False,"sandbox":True},"effort":"high"}))
+menu_env = {"GX_HOME":str(settings_home)}
+t = Terminal(extra_env=menu_env)
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+t.expect(b"Status line context")
+os.write(t.fd, b"\t")
+t.expect(b"[Interface]")
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"[All]")
+os.write(t.fd,b"missing-setting")
+t.expect(b"No settings found.")
+os.write(t.fd, b"\x15\x1b[B\x1b[B")
+t.expect(b"> Status line workspace")
+os.write(t.fd, b"\x1b[C")
+t.expect(b"> Status line workspace   on")
+os.write(t.fd, b"\x1b")
+branch = subprocess.check_output(["git","symbolic-ref","--short","HEAD"],cwd=repo).strip()
+footer = os.fsencode(repo.name) + b" (" + branch + b")"
+t.expect(footer)
+t.close(terminate=True)
+assert json.loads(settings_file.read_text()) == {"status_line":{"workspace":True,"sandbox":True},"effort":"high"}
+t = Terminal(extra_env=menu_env)
+assert footer in t.output
+t.send(b"/statusline")
+t.expect(b"Status line")
+t.expect(b"Context")
+os.write(t.fd, b"\x1b[C\x1b[B\x1b[C")
+t.expect(b"> Session                 off  [on]")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+t.send(b"/statusline workspace")
+t.expect(b"statusline: workspace: off")
+t.expect(b"gx> ")
+assert json.loads(settings_file.read_text())["status_line"] == {"workspace":False,"context":True,"session":True,"sandbox":True}
+t.close(terminate=True)
+t = Terminal(extra_env=menu_env)
+assert footer not in t.output and b"context:" in t.output
+t.close(terminate=True)
+
+setting_env = dict(env, GX_HOME=str(settings_home))
+def status_config(*args):
+    return json.loads(subprocess.check_output([binary,"config",*args,"--json"],cwd=repo,env=setting_env))
+assert status_config("get","status_line.session")["entries"][0]["value"] is True
+saved = json.loads(settings_file.read_text())
+saved["workspaces"] = {str(repo):{"status_line":{"session":False,"context":True,"workspace":"ignored"}}}
+settings_file.write_text(json.dumps(saved))
+assert status_config("get","status_line.session")["entries"][0]["origin"] == "workspace"
+assert status_config("set","status_line.session","true")["changed"]
+assert status_config("get","status_line.session")["entries"][0]["origin"] == "global"
+assert not status_config("set","status_line.session","true")["changed"]
+assert status_config("unset","status_line.session")["changed"]
+assert status_config("get","status_line.session")["entries"][0]["value"] is False
+assert json.loads(settings_file.read_text())["workspaces"][str(repo)]["status_line"] == {"context":True,"workspace":"ignored"}
 
 # Help owns its search and category while the underlying draft keeps its cursor.
 assert configure("set", "shortcuts.ctrl+f", "/help")["changed"]

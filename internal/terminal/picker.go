@@ -319,6 +319,7 @@ func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *
 		return
 	}
 	client.Model, t.Model = id, id
+	t.refreshContextLabel()
 	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {
 		t.print("Could not save the default model: " + err.Error() + "\n")
 	} else {

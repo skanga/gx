@@ -8,6 +8,14 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "status_line": {
+      "type": "object",
+      "properties": {
+        "context": {"type": "boolean", "default": false},
+        "session": {"type": "boolean", "default": false},
+        "workspace": {"type": "boolean", "default": false}
+      }
+    },
     "shortcuts": {
       "type": "object",
       "maxProperties": 32,
@@ -65,6 +73,11 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "status_line": {
+          "type": "object",
+          "description": "Legacy overrides for context and session visibility.",
+          "properties": {"context": {"type": "boolean"}, "session": {"type": "boolean"}}
+        },
         "effort": {
           "$ref": "#/$defs/effort"
         },

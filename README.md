@@ -53,6 +53,8 @@ Up and Down recall recent interactive input from the current repository across l
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 
+Open `/settings` to change prompt history or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`.
+
 In the terminal, `/help` opens a searchable list of commands. Tab changes the category. Enter opens the selected command or puts it in the draft for arguments. Escape closes help.
 
 Use `gx config set shortcuts.alt+m /model` to bind the model picker. To select a model, effort, and speed together, bind a preset such as `gx config set shortcuts.ctrl+2 '{"provider":"codex","model":"gpt-6-astra","effort":"high","fast_mode":false}'`. The preset requires the active provider and a model that advertises the requested options. Remove a binding with `gx config unset shortcuts.ctrl+2`.
