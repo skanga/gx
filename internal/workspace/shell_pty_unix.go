@@ -7,6 +7,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+
 	"time"
 
 	"github.com/creack/pty"
@@ -41,6 +45,17 @@ func runShellTTY(cmd *exec.Cmd, job *shellJob) error {
 	cmd.SysProcAttr.Setpgid = false
 	cmd.SysProcAttr.Setsid = true
 	cmd.SysProcAttr.Setctty = true
+	// Interactive shells create a new process group for each job. Preserve
+	// group cancellation and include the other groups in our PTY session.
+	cancelGroup := cmd.Cancel
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		if err := cmd.Process.Signal(unix.SIGSTOP); err != nil {
+			return err
+		}
+		killPTYChildren(pid)
+		return cancelGroup()
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -51,6 +66,11 @@ func runShellTTY(cmd *exec.Cmd, job *shellJob) error {
 	drained := make(chan error, 1)
 	go func() { _, err := io.Copy(job, input); drained <- err }()
 	err = cmd.Wait()
+	// The session leader has been reaped. A descendant that ignored TERM
+	// or kept the slave open still belongs to this terminal session.
+	if _, lookupErr := unix.Getsid(job.process.Pid); errors.Is(lookupErr, unix.ESRCH) {
+		killPTYChildren(job.process.Pid)
+	}
 	// Descendants can retain the slave after the original command exits.
 	input.SetReadDeadline(time.Now().Add(time.Second))
 	readErr := <-drained
@@ -58,4 +78,48 @@ func runShellTTY(cmd *exec.Cmd, job *shellJob) error {
 		return readErr
 	}
 	return err
+}
+
+// killPTYChildren signals only current members of the session created by
+// Setsid above. Freeze each member before killing any of them so a shell
+// waiting for a foreground job cannot advance to its next command.
+func killPTYChildren(sessionID int) {
+	var pids []int
+	if runtime.GOOS == "linux" {
+		entries, err := os.ReadDir("/proc")
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if pid, err := strconv.Atoi(entry.Name()); err == nil && pid > 0 {
+				pids = append(pids, pid)
+			}
+		}
+	} else {
+		cmd := exec.Command("/bin/ps", "-ax", "-o", "pid=")
+		cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
+		out, err := cmd.Output()
+		if err != nil {
+			return
+		}
+		for _, field := range strings.Fields(string(out)) {
+			if pid, err := strconv.Atoi(field); err == nil && pid > 0 {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	members := pids[:0]
+	for _, pid := range pids {
+		if pid == sessionID {
+			continue
+		}
+		if sid, err := unix.Getsid(pid); err == nil && sid == sessionID && unix.Kill(pid, unix.SIGSTOP) == nil {
+			members = append(members, pid)
+		}
+	}
+	for _, pid := range members {
+		if sid, err := unix.Getsid(pid); err == nil && sid == sessionID {
+			unix.Kill(pid, unix.SIGKILL)
+		}
+	}
 }

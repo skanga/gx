@@ -45,7 +45,7 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if turns > 0 {
 		end = state.TurnSeals[turns-1].End
 	}
-	fork, err := copyPrefix(root, state, end)
+	fork, err := copyPrefix(root, id, state, end)
 	if err != nil {
 		return result, err
 	}
@@ -68,7 +68,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 		if promptIndex == 0 {
 			state := s.state
 			state.sealFinishedTurns()
-			dst, err := copyPrefix(root, state, i)
+			dst, err := copyPrefix(root, s.id, state, i)
 			return dst, m.Clone(), err
 		}
 		promptIndex--
@@ -76,7 +76,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 	return nil, model.Message{}, errors.New("fork prompt does not exist")
 }
 
-func copyPrefix(root string, state snapshot, end int) (*Session, error) {
+func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, error) {
 	state.PendingSteering = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {
@@ -99,6 +99,9 @@ func copyPrefix(root string, state snapshot, end int) (*Session, error) {
 	var ops []Operation
 	for _, op := range state.Operations {
 		if included[op.Call.ID] {
+			if op.Call.Name == "shell" && op.ShellOwner == "" {
+				op.ShellOwner = sourceID
+			}
 			ops = append(ops, op)
 		}
 	}

@@ -370,6 +370,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		if ctx.Err() != nil {
 			return a.recordSkipped(call, "cancelled", ctx.Err().Error())
 		}
+		var unknown *workspace.UnknownShellSession
+		if errors.As(err, &unknown) && slices.Contains(a.EndedTerminals(), unknown.ID) {
+			envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"tool": "shell", "code": "TerminalEnded", "session_id": unknown.ID, "retryable": false, "message": "This terminal ended with its gx session owner. Start a new terminal with shell action run and tty true."}})
+			return a.recordSkipped(call, "error", string(envelope))
+		}
 		return a.recordSkipped(call, "invalid", err.Error())
 	}
 	newInstructions := !seen[action.Instructions]
@@ -467,6 +472,8 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		var result struct {
 			Output    string
 			ExitCode  *int `json:"exit_code"`
+			Signal    int
+			Error     string
 			State     string
 			SessionID string `json:"session_id"`
 			Truncated bool
@@ -476,8 +483,13 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			if result.Truncated {
 				a.Print("\n[output truncated]")
 			}
+			if result.Error != "" {
+				a.Print("\n[" + result.Error + "]\n")
+			}
 			if result.ExitCode != nil {
 				a.Print(fmt.Sprintf("\n[exit %d]\n", *result.ExitCode))
+			} else if result.Signal != 0 {
+				a.Print(fmt.Sprintf("\n[signal %d]\n", result.Signal))
 			} else {
 				a.Print(fmt.Sprintf("\n[%s %s]\n", result.State, result.SessionID))
 			}

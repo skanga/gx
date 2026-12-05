@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gx/internal/session"
@@ -68,4 +69,43 @@ func repeatedAction(root string, op session.Operation, action *workspace.Action)
 	default:
 		return op.Call.Name == action.Call.Name && op.Call.Arguments == action.Call.Arguments
 	}
+}
+
+// EndedTerminals finds terminal IDs returned to this conversation that were
+// still running at the last observation and have lost their owning runtime.
+func (a *Agent) EndedTerminals() []string {
+	running := map[string]bool{}
+	for _, op := range a.Session.Operations() {
+		if op.Call.Name != "shell" || op.Status != "completed" || (op.ShellOwner != "" && op.ShellOwner != a.Session.ID()) {
+			continue
+		}
+		var result struct {
+			Backend, State string
+			ID             string `json:"session_id"`
+		}
+		// A tool result can be followed by applicable project instructions.
+		if json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) != nil || result.Backend != "tty" {
+			continue
+		}
+		request, err := workspace.ParseShellRun(op.Call.Arguments)
+		if err != nil {
+			continue
+		}
+		switch result.State {
+		case "running":
+			if request.Action == "run" && request.TTY && result.ID != "" {
+				running[result.ID] = true
+			}
+		case "completed", "stopped", "lost":
+			delete(running, request.SessionID)
+		}
+	}
+	var ended []string
+	for id := range running {
+		if !a.Workspace.HasShellJob(id) {
+			ended = append(ended, id)
+		}
+	}
+	slices.Sort(ended)
+	return ended
 }

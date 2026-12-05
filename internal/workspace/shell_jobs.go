@@ -3,7 +3,7 @@ package workspace
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +14,9 @@ import (
 
 // Jobs belong to the active conversation. Closing it reaps all captured commands.
 type shellJobs struct {
-	mu      sync.Mutex
-	entries map[string]*shellJob
+	mu       sync.Mutex
+	entries  map[string]*shellJob
+	finished []*shellJob
 }
 type shellJob struct {
 	id, target string
@@ -24,11 +25,15 @@ type shellJob struct {
 	started    chan struct{}
 	process    *os.Process
 	stopped    bool
+	yielded    bool
 	tty        bool
 	input      *os.File
 	writeMu    sync.Mutex
 	mu         sync.Mutex
 	output     limitedOutput
+	signal     int
+	launched   time.Time
+	duration   time.Duration
 	code       int
 	err        error
 }
@@ -41,7 +46,15 @@ func (j *shellJob) Write(p []byte) (int, error) {
 func (s *shellJobs) get(id string) *shellJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.entries[id]
+	if j := s.entries[id]; j != nil {
+		return j
+	}
+	for _, j := range s.finished {
+		if j.id == id {
+			return j
+		}
+	}
+	return nil
 }
 func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	var key [16]byte
@@ -64,7 +77,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{id: "shell-" + hex.EncodeToString(key[:]), target: a.Target, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	s.mu.Lock()
 	if len(s.entries) >= 64 {
 		s.mu.Unlock()
@@ -80,6 +93,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		defer close(j.done)
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
+		j.duration = time.Since(j.launched)
 	}()
 	result, err := s.collect(ctx, j, a.shell.Yield, nil)
 	if ctx.Err() != nil {
@@ -95,6 +109,33 @@ func (s *shellJobs) remove(id string) {
 	defer s.mu.Unlock()
 	delete(s.entries, id)
 }
+
+// Remember terminal outcomes for subsequent polls without consuming live job slots.
+func (s *shellJobs) retire(j *shellJob) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries[j.id] != j {
+		return
+	}
+	delete(s.entries, j.id)
+	if !j.yielded {
+		return
+	}
+	const retained = 32
+	if len(s.finished) == retained {
+		s.finished = s.finished[1:]
+	}
+	s.finished = append(s.finished, j)
+}
+
+func (w *Workspace) HasShellJob(id string) bool {
+	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
+}
+
+type UnknownShellSession struct{ ID string }
+
+func (e *UnknownShellSession) Error() string { return fmt.Sprintf("unknown shell session %q", e.ID) }
+
 func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
 	j := s.get(req.SessionID)
 	if j == nil {
@@ -139,6 +180,11 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+		select {
+		case <-j.done:
+			return "", errors.New("terminal session has ended")
+		default:
+		}
 		n, err := j.writeInput(ctx, req.Chars)
 		if err != nil {
 			return "", fmt.Errorf("shell input accepted %d bytes: %w", n, err)
@@ -158,30 +204,56 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	var code *int
-	var id *string
-	state := "running"
+	result := struct {
+		State           string  `json:"state"`
+		ID              *string `json:"session_id"`
+		Backend         string  `json:"backend"`
+		Persistence     string  `json:"persistence"`
+		Output          string  `json:"output"`
+		Delta           string  `json:"output_delta"`
+		Truncated       bool    `json:"truncated"`
+		OutputTruncated bool    `json:"output_truncated"`
+		Code            *int    `json:"exit_code"`
+		Signal          int     `json:"signal,omitempty"`
+		Error           string  `json:"error,omitempty"`
+		Accepted        *int    `json:"accepted_bytes"`
+		Duration        *int64  `json:"duration_ms,omitempty"`
+		Running         *int64  `json:"running_ms,omitempty"`
+	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.buf.String(), Truncated: j.output.truncated}
+	result.Delta, result.OutputTruncated = result.Output, result.Truncated
+	if j.tty {
+		result.Backend, result.Persistence = "tty", "session"
+	}
 	select {
 	case <-j.done:
-		s.remove(j.id)
-		state = "completed"
-		code = &j.code
-		if j.stopped || errors.Is(j.err, context.Canceled) {
-			state = "stopped"
-		} else if j.err != nil {
-			return j.output.buf.String(), j.err
+		s.retire(j)
+		result.State = "completed"
+		ms := j.duration.Milliseconds()
+		result.Duration = &ms
+		if j.code >= 0 {
+			result.Code = &j.code
+		}
+		result.Signal = j.signal
+		switch {
+		case j.stopped || errors.Is(j.err, context.Canceled):
+			result.State = "stopped"
+		case j.tty && errors.Is(j.err, context.DeadlineExceeded):
+			result.Error = "TimeoutExpired"
+		case j.err != nil:
+			return result.Output, j.err
 		}
 	default:
-		id = &j.id
+		j.yielded = true
+		result.State = "running"
+		ms := time.Since(j.launched).Milliseconds()
+		result.Running = &ms
 	}
-	output := j.output.buf.String()
-	backend := "captured"
-	if j.tty {
-		backend = "tty"
+	if j.yielded {
+		result.ID = &j.id
 	}
-	result, err := json.Marshal(map[string]any{"state": state, "session_id": id, "exit_code": code, "output": output, "output_delta": output, "output_truncated": j.output.truncated, "truncated": j.output.truncated, "backend": backend, "accepted_bytes": accepted, "persistence": "process"})
+	raw, err := json.Marshal(result)
 	j.output = limitedOutput{}
-	return string(result), err
+	return string(raw), err
 }
 func (w *Workspace) CloseShellJobs() {
 	if w == nil || w.jobs == nil {
@@ -191,6 +263,7 @@ func (w *Workspace) CloseShellJobs() {
 	s.mu.Lock()
 	jobs := s.entries
 	s.entries = nil
+	s.finished = nil
 	s.mu.Unlock()
 	for _, j := range jobs {
 		j.cancel()

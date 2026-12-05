@@ -403,7 +403,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if run.Action != "run" {
 			job := w.jobs.get(run.SessionID)
 			if job == nil {
-				return nil, fmt.Errorf("unknown shell session %q", run.SessionID)
+				return nil, &UnknownShellSession{ID: run.SessionID}
 			}
 			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact" && run.Chars == ""}, nil
 		}

@@ -722,6 +722,57 @@ t.close()
 steps = []
 requests.clear()
 
+# Port of fx's quit-and-resume managed TTY test.
+owner_home = {"GX_HOME": str(tmp / "tty-owner")}
+pid_file = repo / "terminal-owner.pid"
+steps = [("shell", {"command": "echo $$ > terminal-owner.pid; exec sleep 60", "tty": True, "yield_time_ms": 0})]
+t = Terminal(extra_env=owner_home, flags=("-mode", "full-access"))
+t.send(b"Start a terminal for the resume check.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+running = json.loads(requests[-1]["messages"][-1]["content"])
+owner_id = running["session_id"]
+assert re.fullmatch(r"shell-[A-Za-z0-9_-]{22}", owner_id) and running["persistence"] == "session", running
+deadline = time.monotonic() + 3
+while not pid_file.exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+pid = int(pid_file.read_text())
+os.kill(pid, 0)
+source_session = t.status(1, True)
+fork = json.loads(subprocess.check_output([binary, "session", "fork", source_session, "--json"], cwd=repo, env=dict(env, **owner_home)))
+requests.clear()
+steps = [("shell", {"action": "stop", "force": True, "session_id": owner_id})]
+other = Terminal(extra_env=owner_home, flags=("--resume", fork["fork_id"], "--ask"))
+assert f"[terminal {owner_id} ended".encode() not in other.output
+other.send(b"Stop the inherited terminal.")
+other.expect(b"Session continued.")
+other.expect(b"gx> ")
+assert "unknown shell session" in requests[-1]["messages"][-1]["content"]
+other.close()
+os.kill(pid, 0)
+t.close()
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError(f"TTY child {pid} survived gx exit")
+requests.clear()
+steps = [("shell", {"request": {"action": "interact", "session_id": owner_id, "chars": "x"}}),
+         ("shell", {"request": {"action": "stop", "session_id": owner_id, "force": True}})]
+t = Terminal(extra_env=owner_home, flags=("--resume", source_session, "--ask"))
+assert f"[terminal {owner_id} ended with its gx session]".encode() in t.output
+t.send(b"Try to use and stop the prior terminal.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+for request in requests[1:]:
+    failure = json.loads(request["messages"][-1]["content"])["error"]
+    assert failure["code"] == "TerminalEnded" and failure["session_id"] == owner_id and failure["retryable"] is False, failure
+assert len(requests) == 3
+t.close()
+steps = []
+requests.clear()
+
 extra = repo.parent / "second project"
 extra.mkdir()
 (extra / "file.txt").write_text("Contents of the second project.")

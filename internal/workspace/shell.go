@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -95,7 +96,15 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 			err = cmd.Wait()
 		}
 	}
+	if cmd.ProcessState != nil {
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			job.signal = int(status.Signal())
+		}
+	}
 	if ctx.Err() != nil {
+		if cmd.ProcessState != nil {
+			return cmd.ProcessState.ExitCode(), ctx.Err()
+		}
 		return -1, ctx.Err()
 	}
 	code := 0

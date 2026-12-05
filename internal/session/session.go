@@ -23,7 +23,8 @@ import (
 )
 
 type Operation struct {
-	FullFileView             bool `json:",omitempty"`
+	ShellOwner               string `json:",omitempty"`
+	FullFileView             bool   `json:",omitempty"`
 	Call                     model.Call
 	Approval, Status, Result string
 	Target, RepeatOf         string
@@ -819,6 +820,9 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 			return fmt.Errorf("tool call %s already finished", id)
 		}
 		op.Status, op.Result = status, result
+		if op.Call.Name == "shell" {
+			op.ShellOwner = s.id
+		}
 		op.FullFileView = fullFileView
 		if edit != nil {
 			copy := *edit
@@ -840,7 +844,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 func (s *Session) Skip(call model.Call, status, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if status != "denied" && status != "cancelled" && status != "invalid" {
+	if status != "denied" && status != "cancelled" && status != "invalid" && status != "error" {
 		return fmt.Errorf("invalid skipped tool status %q", status)
 	}
 	if err := s.checkNew(call); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -70,6 +71,12 @@ func TestCapturedShellSession(t *testing.T) {
 	if stop.State != "stopped" {
 		t.Fatal(stop)
 	}
+	for _, action := range []string{"interact", "stop"} {
+		again := call(map[string]any{"action": action, "session_id": start.SessionID})
+		if again.State != "stopped" || again.SessionID != start.SessionID || again.Delta != "" {
+			t.Fatal(again)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(w.Root, "complete")); !os.IsNotExist(err) {
 		t.Fatalf("command continued: %v", err)
 	}
@@ -129,5 +136,56 @@ func TestInteractiveShellInput(t *testing.T) {
 	}
 	if err != nil || json.Unmarshal([]byte(out), &done) != nil || done.Accepted != len("Renée\n") || done.State != "completed" || done.ExitCode == nil || *done.ExitCode != 0 || !strings.Contains(started.Output+done.Output, "Hello, Renée") {
 		t.Fatal(out, err)
+	}
+}
+
+func TestTTYTimeoutResult(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires a local PTY")
+	}
+	w := testWorkspace(t)
+	defer w.CloseShellJobs()
+	ctx := context.Background()
+	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"printf ready; exec sleep 30","tty":true,"timeout_ms":250}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.Execute(ctx)
+	var result struct {
+		State, Error, Output string
+		Signal               int
+		ExitCode             *int  `json:"exit_code"`
+		Duration             int64 `json:"duration_ms"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.State != "completed" || result.Error != "TimeoutExpired" || result.Signal == 0 || result.ExitCode != nil || result.Duration < 200 || result.Output != "ready" {
+		t.Fatal(out, err)
+	}
+}
+
+// Ports fx's timeout test for a shell that starts its own foreground job group.
+func TestNestedTTYDeadline(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires a local PTY")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("requires bash job control")
+	}
+	w := testWorkspace(t)
+	defer w.CloseShellJobs()
+	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"bash --norc --noprofile -i -c 'touch ready; sleep 1; touch finished'","tty":true,"timeout_ms":250}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.Execute(context.Background())
+	var result struct{ Error string }
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Error != "TimeoutExpired" {
+		t.Fatal(out, err)
+	}
+	if _, err := os.Stat(filepath.Join(w.Root, "ready")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(filepath.Join(w.Root, "finished")); !os.IsNotExist(err) {
+		t.Fatalf("nested shell continued after its deadline: %v", err)
 	}
 }

@@ -24,9 +24,11 @@ func compactionSources(state snapshot, start, end int) noteSources {
 		if !unsuccessful && op.Call.Name == "shell" {
 			var result struct {
 				ExitCode int `json:"exit_code"`
+				Signal   int
+				Error    string
 			}
 			if json.Unmarshal([]byte(op.Result), &result) == nil {
-				unsuccessful = result.ExitCode != 0
+				unsuccessful = result.ExitCode != 0 || result.Signal != 0 || result.Error != ""
 			}
 		}
 		failed[op.Call.ID] = unsuccessful

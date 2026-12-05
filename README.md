@@ -126,7 +126,7 @@ Attach PNG, JPEG, GIF, or WebP files with repeated `--image PATH` flags. In the 
 
 Supply the prompt as arguments or pipe up to 8 MiB of UTF-8 text into `gx ask`. Piped input is trimmed of surrounding spaces, tabs and line endings. Options may appear between prompt words. Use `--` before literal text that starts with a dash.
 
-Shell commands return any new output and a session ID when they exceed the requested wait (30 seconds by default). Set `yield_time_ms` to zero to return immediately. The model can use `interact` to collect more output and `stop` to terminate a command. Captured commands can continue across turns in the same conversation. Switching conversations or quitting gx stops them.
+Shell commands return any new output and a session ID when they exceed the requested wait (30 seconds by default). Set `yield_time_ms` to zero to return immediately. The model can use `interact` to collect more output and `stop` to terminate a command. Captured commands can continue across turns in the same conversation. Switching conversations or quitting gx stops them. When you resume, gx identifies interactive terminals that ended with the previous session owner. A new shell run opens a fresh terminal.
 
 On Linux, macOS, and supported BSD systems, a command can request a pseudoterminal with `tty: true`. To answer a prompt, the model sends `interact` with the session ID and `chars`, including a newline to submit a line. In ask mode you can review and decline the input before it reaches the program.
 

@@ -284,6 +284,9 @@ func (t *Terminal) transcript() {
 			t.print("Unknown outcome: " + op.Call.Name + " " + op.Call.Arguments + "\n")
 		}
 	}
+	for _, id := range t.Agent.EndedTerminals() {
+		t.print("[terminal " + id + " ended with its gx session]\n")
+	}
 }
 
 func (t *Terminal) resume(id string) error {
