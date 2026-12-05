@@ -1,0 +1,214 @@
+package provider
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func syntheticToken(sequence int32) string {
+	claims := fmt.Sprintf(`{"sequence":%d,"https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}`, sequence)
+	return "fixture." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".fixture"
+}
+
+// Exercises the pinned checkout's PKCE, 401 rotation, expiration and revocation
+// without opening a browser, listening on a host socket, or using an account.
+func TestSubscriptionLifecycle(t *testing.T) {
+	var requests, exchanges, revocations atomic.Int32
+	challenge := make(chan string, 1)
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			n := exchanges.Add(1)
+			if n == 1 {
+				r.ParseForm()
+				h := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+				if base64.RawURLEncoding.EncodeToString(h[:]) != <-challenge || r.Form.Get("code") != "accepted" || r.Form.Get("client_id") != clientID {
+					t.Error("incorrect authorization code exchange")
+				}
+			} else {
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["grant_type"] != "refresh_token" || body["refresh_token"] != fmt.Sprint("refresh", n-1) {
+					t.Error("incorrect rotation request")
+				}
+			}
+			json.NewEncoder(w).Encode(object{"access_token": syntheticToken(n), "expires_in": 3600, "refresh_token": fmt.Sprint("refresh", n)})
+		case "/responses":
+			n := requests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer "+syntheticToken(n) || r.Header.Get("ChatGPT-Account-ID") != "fixture-account" {
+				t.Error("incorrect request credentials")
+			}
+			if n == 1 {
+				w.WriteHeader(401)
+				return
+			}
+			io.WriteString(w, events(`{"type":"response.output_text.delta","delta":"ok"}`, responseEnd))
+		case "/oauth/revoke":
+			if r.FormValue("token") != "refresh3" || r.FormValue("token_type_hint") != "refresh_token" {
+				t.Error("incorrect revocation")
+			}
+			revocations.Add(1)
+		default:
+			t.Errorf("unexpected route %v", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	callback := newPipeListener()
+	browser := pipeClient(t, callback)
+	c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "gx", "auth.json"), listen: func(string, string) (net.Listener, error) { return callback, nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := c.Login(ctx, func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		if u.Path != "/oauth/authorize" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" {
+			t.Fatal("incorrect authorization URL")
+		}
+		challenge <- q.Get("code_challenge")
+		for _, state := range []string{"wrong", q.Get("state")} {
+			result, err := browser.Get(q.Get("redirect_uri") + "?" + url.Values{"state": {state}, "code": {"accepted"}}.Encode())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result.Body.Close()
+			if state == "wrong" && result.StatusCode != 400 || state != "wrong" && result.StatusCode != 200 {
+				t.Fatalf("callback returned %v", result.StatusCode)
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(c.AuthPath)
+	if err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
+		t.Fatal("credential privacy", err)
+	}
+	turn := func() {
+		t.Helper()
+		msg, err := c.Turn(ctx, nil, nil, nil)
+		if err != nil || msg.Content != "ok" {
+			t.Fatalf("turn failed %#v %v", msg, err)
+		}
+	}
+	turn()
+	cred, err := c.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.ExpiresAt = time.Now().Add(-time.Minute)
+	if err = c.save(cred); err != nil {
+		t.Fatal(err)
+	}
+	turn()
+	if err = c.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(c.AuthPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("credentials remain")
+	}
+	if exchanges.Load() != 3 || requests.Load() != 3 || revocations.Load() != 1 {
+		t.Fatal("unexpected endpoint call count")
+	}
+}
+
+func TestCancelLogin(t *testing.T) {
+	l := newPipeListener()
+	c := Client{AuthPath: filepath.Join(t.TempDir(), "auth.json"), issuer: "http://issuer", listen: func(string, string) (net.Listener, error) { return l, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := c.Login(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(c.AuthPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cancelled sign-in saved credentials")
+	}
+}
+
+func TestRefreshFailure(t *testing.T) {
+	for _, status := range []int{400, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/oauth/token" {
+					t.Error("sent turn after failed refresh")
+				}
+				w.WriteHeader(status)
+				io.WriteString(w, `{"error":"invalid_grant","detail":"secret-detail"}`)
+			}))
+			c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", AuthPath: filepath.Join(t.TempDir(), "auth.json"), HTTP: client}
+			if err := c.save(credentials{AccessToken: "expired", RefreshToken: "secret-refresh", AccountID: "account"}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.Turn(context.Background(), nil, nil, nil)
+			if err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("unexpected error %v", err)
+			}
+			_, err = os.Stat(c.AuthPath)
+			if (status == 400) != errors.Is(err, os.ErrNotExist) {
+				t.Fatal("only terminal refresh rejection should remove credentials")
+			}
+		})
+	}
+}
+
+// Two gx sessions can share one subscription. A concurrent 401 must reuse
+// the first caller's rotated token so that the refresh token is spent once.
+func TestConcurrentRejectedToken(t *testing.T) {
+	var exchanges atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if exchanges.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		json.NewEncoder(w).Encode(object{"access_token": syntheticToken(2), "refresh_token": "r2", "expires_in": 3600})
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := Client{AuthPath: filepath.Join(t.TempDir(), "auth.json"), issuer: "http://issuer", HTTP: client}
+	old := syntheticToken(1)
+	if err := c.save(credentials{AccessToken: old, RefreshToken: "r1", AccountID: "fixture-account", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	refresh := func() {
+		cred, err := c.access(ctx, old)
+		if err == nil && cred.AccessToken != syntheticToken(2) {
+			err = errors.New("wrong rotated token")
+		}
+		results <- err
+	}
+	go refresh()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		close(release)
+		t.Fatal("refresh never started")
+	}
+	go refresh()
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if exchanges.Load() != 1 {
+		t.Errorf("rotated %d times", exchanges.Load())
+	}
+}

@@ -1,0 +1,54 @@
+package terminal
+
+import (
+	"errors"
+	"io"
+	"os"
+	"syscall"
+	"unicode/utf16"
+
+	"github.com/charmbracelet/x/term"
+)
+
+// Keep Windows console line editing and echo enabled. Ctrl-C can complete a
+// pending ReadConsoleW with zero characters. os.File.Read maps this to EOF,
+// which would exit gx while the signal handler is cancelling the turn.
+func readNativeConsole(in io.Reader, send func(inputEvent) bool) bool {
+	f, ok := in.(*os.File)
+	if !ok || !term.IsTerminal(f.Fd()) {
+		return false
+	}
+	var chunk [4096]uint16
+	var line []uint16
+	for {
+		var n uint32
+		err := syscall.ReadConsole(syscall.Handle(f.Fd()), &chunk[0], uint32(len(chunk)), &n, nil)
+		if errors.Is(err, syscall.ERROR_OPERATION_ABORTED) {
+			line = line[:0]
+			continue
+		}
+		if err != nil {
+			send(inputEvent{eof: true, err: err})
+			return true
+		}
+		if n == 0 {
+			line = line[:0]
+			continue
+		}
+		for _, c := range chunk[:n] {
+			switch c {
+			case '\r':
+			case '\n':
+				if !send(inputEvent{submit: true, line: string(utf16.Decode(line))}) {
+					return true
+				}
+				line = line[:0]
+			case 26:
+				send(inputEvent{eof: true})
+				return true
+			default:
+				line = append(line, c)
+			}
+		}
+	}
+}

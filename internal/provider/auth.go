@@ -1,0 +1,335 @@
+package provider
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"gx/internal/filelock"
+)
+
+// The pinned fx checkout uses this public client ID for the Codex browser flow.
+const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
+
+var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login")
+
+type credentials struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	AccountID    string    `json:"account_id"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (c *Client) authURL(path string) string {
+	if c.issuer != "" {
+		return c.issuer + path
+	}
+	return "https://auth.openai.com" + path
+}
+
+// lock serializes token rotation across gx processes, including after a restart.
+func (c *Client) lock(ctx context.Context) (func(), error) {
+	if c.AuthPath == "" {
+		return nil, errors.New("credential path is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(c.AuthPath), 0700); err != nil {
+		return nil, err
+	}
+	for {
+		file, err := filelock.Try(c.AuthPath + ".lock")
+		if err == nil {
+			return func() { file.Close() }, nil
+		}
+		if !errors.Is(err, filelock.ErrBusy) {
+			return nil, fmt.Errorf("cannot lock Codex credential store: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+}
+
+func (c *Client) load() (credentials, error) {
+	var cred credentials
+	info, err := os.Lstat(c.AuthPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return cred, errors.New("Codex credentials are missing; run gx login")
+	}
+	if err != nil {
+		return cred, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return cred, errors.New("credential file must be a private regular file")
+	}
+	data, err := os.ReadFile(c.AuthPath)
+	if err != nil {
+		return cred, err
+	}
+	if json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
+		return credentials{}, errors.New("invalid Codex credential file")
+	}
+	return cred, nil
+}
+
+func (c *Client) save(cred credentials) error {
+	file, err := os.CreateTemp(filepath.Dir(c.AuthPath), ".gx-auth-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err = json.NewEncoder(file).Encode(cred); err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Rename(file.Name(), c.AuthPath); err != nil {
+		return err
+	}
+	return filelock.SyncDir(filepath.Dir(c.AuthPath))
+}
+func (c *Client) access(ctx context.Context, rejected string) (credentials, error) {
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return credentials{}, err
+	}
+	defer unlock()
+	cred, err := c.load()
+	if err != nil {
+		return credentials{}, err
+	}
+	if cred.AccessToken != rejected && time.Until(cred.ExpiresAt) > time.Minute {
+		return cred, nil
+	}
+	body, _ := json.Marshal(object{"grant_type": "refresh_token", "client_id": clientID, "refresh_token": cred.RefreshToken})
+	rotated, err := c.token(ctx, "application/json", string(body), cred)
+	if err != nil {
+		if errors.Is(err, errRefreshRejected) {
+			if removeErr := os.Remove(c.AuthPath); removeErr != nil {
+				return credentials{}, removeErr
+			}
+		}
+		return credentials{}, err
+	}
+	if err = c.save(rotated); err != nil {
+		return credentials{}, err
+	}
+	return rotated, nil
+}
+
+func (c *Client) token(ctx context.Context, contentType, body string, previous credentials) (credentials, error) {
+	var zero credentials
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", c.authURL("/oauth/token"), strings.NewReader(body))
+	if err != nil {
+		return zero, errors.New("invalid token endpoint")
+	}
+	req.Header.Set("Content-Type", contentType)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		return zero, errors.New("Codex token exchange failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		if previous.RefreshToken != "" && (resp.StatusCode == 400 || resp.StatusCode == 401) {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+			for _, code := range []string{"invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"} {
+				if strings.Contains(string(body), fmt.Sprintf("%q", code)) {
+					return zero, errRefreshRejected
+				}
+			}
+		}
+		return zero, fmt.Errorf("Codex token exchange returned HTTP %d", resp.StatusCode)
+	}
+	var tok struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+		Expires int64  `json:"expires_in"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok) != nil {
+		return zero, errors.New("invalid Codex token response")
+	}
+	parts := strings.Split(tok.Access, ".")
+	if len(parts) != 3 {
+		return zero, errors.New("invalid Codex access token")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		Auth struct {
+			Account string `json:"chatgpt_account_id"`
+		} `json:"https://api.openai.com/auth"`
+		Exp int64 `json:"exp"`
+	}
+	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Auth.Account == "" || strings.ContainsAny(claims.Auth.Account, "\r\n") {
+		return zero, errors.New("invalid Codex account claim")
+	}
+	if previous.AccountID != "" && previous.AccountID != claims.Auth.Account {
+		return zero, errors.New("Codex account changed during refresh")
+	}
+	expiry := time.Unix(claims.Exp, 0)
+	if tok.Expires > 0 && tok.Expires < 1<<32 {
+		expiry = time.Now().Add(time.Duration(tok.Expires) * time.Second)
+	}
+	if tok.Refresh == "" {
+		tok.Refresh = previous.RefreshToken
+	}
+	if tok.Refresh == "" || !expiry.After(time.Now()) {
+		return zero, errors.New("incomplete or expired Codex credentials")
+	}
+	return credentials{AccessToken: tok.Access, RefreshToken: tok.Refresh, AccountID: claims.Auth.Account, ExpiresAt: expiry}, nil
+}
+
+func randomSecret() (string, error) {
+	var b [32]byte
+	_, err := rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:]), err
+}
+
+// Login presents an authorization URL and waits for the loopback PKCE callback.
+func (c *Client) Login(ctx context.Context, present func(string)) error {
+	if c.AuthPath == "" || present == nil {
+		return errors.New("sign-in needs a credential path and a browser URL display")
+	}
+	verifier, err := randomSecret()
+	if err != nil {
+		return err
+	}
+	state, err := randomSecret()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	var ln net.Listener
+	ports := []string{"1455", "1457"}
+	if c.issuer != "" {
+		ports = []string{"0"}
+	}
+	listen := net.Listen
+	if c.listen != nil {
+		listen = c.listen
+	}
+	for _, port := range ports {
+		ln, err = listen("tcp4", "127.0.0.1:"+port)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return errors.New("Codex sign-in callback ports unavailable")
+	}
+	defer ln.Close()
+	redirect := fmt.Sprintf("http://localhost:%d/auth/callback", ln.Addr().(*net.TCPAddr).Port)
+	hash := sha256.Sum256([]byte(verifier))
+	query := url.Values{"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {redirect}, "scope": {"openid profile email offline_access api.connectors.read api.connectors.invoke"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}, "code_challenge_method": {"S256"}, "id_token_add_organizations": {"true"}, "codex_cli_simplified_flow": {"true"}, "state": {state}, "originator": {"gx"}}
+	type callback struct {
+		code   string
+		denied bool
+	}
+	result := make(chan callback, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		values := r.URL.Query()
+		if r.URL.Path != "/auth/callback" || r.Method != "GET" || subtle.ConstantTimeCompare([]byte(values.Get("state")), []byte(state)) != 1 {
+			http.Error(w, "Invalid callback.", 400)
+			return
+		}
+		value := callback{code: values.Get("code"), denied: values.Get("error") != ""}
+		if value.code == "" && !value.denied {
+			http.Error(w, "Missing code.", 400)
+			return
+		}
+		select {
+		case result <- value:
+			io.WriteString(w, "Return to gx to see the sign-in result.")
+		default:
+			http.Error(w, "Callback already received.", 409)
+		}
+	})
+	srv := http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Serve(ln) }()
+	defer srv.Close()
+	present(c.authURL("/oauth/authorize") + "?" + query.Encode())
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-stopped:
+		return errors.New("sign-in callback server stopped")
+	case value := <-result:
+		if value.denied {
+			return errors.New("Codex sign-in declined")
+		}
+		form := url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {value.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
+		unlock, err := c.lock(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		cred, err := c.token(ctx, "application/x-www-form-urlencoded", form.Encode(), credentials{})
+		if err != nil {
+			return err
+		}
+		return c.save(cred)
+	}
+}
+
+func (c *Client) Logout() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	unlock, err := c.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Lstat(c.AuthPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	cred, readErr := c.load()
+	if err := os.Remove(c.AuthPath); err != nil {
+		return err
+	}
+	if readErr != nil {
+		return errors.New("credentials removed locally; could not revoke the stored token")
+	}
+	form := url.Values{"client_id": {clientID}, "token": {cred.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.authURL("/oauth/revoke"), strings.NewReader(form.Encode()))
+	if err != nil {
+		return errors.New("credentials removed locally; invalid revocation endpoint")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return errors.New("credentials removed locally; revocation request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("credentials removed locally; revocation returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}

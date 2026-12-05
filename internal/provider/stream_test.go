@@ -1,0 +1,224 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/model"
+)
+
+func events(data ...string) string {
+	var out strings.Builder
+	for _, v := range data {
+		fmt.Fprintf(&out, "data: %s\n\n", v)
+	}
+	return out.String()
+}
+
+const chatStop = `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+const chatTools = `{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`
+const responseStart = `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read"}}`
+const responseDone = `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read","arguments":"{\"path\":\"ok\"}"}}`
+const responseEnd = `{"type":"response.completed","response":{"status":"completed"}}`
+
+// Port of "chat completions owns fragmented interleaved tools and results
+// independently" and the usage-trailer cases in chat_completions_protocol.zig.
+func TestFragmentedChatTools(t *testing.T) {
+	fixture := events(
+		`{"choices":[{"delta":{"content":"look","tool_calls":[{"index":1,"id":"two","function":{"name":"sh","arguments":"{"}},{"index":0,"id":"one","function":{"name":"re","arguments":"{\"path\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ad","arguments":"\"ok\"}"}},{"index":1,"function":{"name":"ell","arguments":"}"}}]}}]}`,
+		chatTools, `{"choices":[{"index":0,"delta":{}}],"usage":{"total_tokens":20}}`, "[DONE]")
+	var printed strings.Builder
+	msg, err := readStream(strings.NewReader(fixture), false, func(s string) { printed.WriteString(s) })
+	want := []model.Call{{ID: "one", Name: "read", Arguments: `{"path":"ok"}`}, {ID: "two", Name: "shell", Arguments: "{}"}}
+	if err != nil || msg.Content != "look" || printed.String() != "look" || !reflect.DeepEqual(msg.Calls, want) {
+		t.Fatalf("got %#v %v", msg, err)
+	}
+}
+
+// Port of "Responses completed item replaces progressive arguments" and
+// "Responses text finalization reads terminal-only messages".
+func TestResponsesCompletion(t *testing.T) {
+	fixture := events(responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{\"path\":"}`, responseDone,
+		`{"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"one","name":"read","arguments":"{\"path\":\"ok\"}"},{"type":"message","content":[{"type":"output_text","text":"Looking."}]}]}}`)
+	var printed strings.Builder
+	msg, err := readStream(strings.NewReader(fixture), true, func(s string) { printed.WriteString(s) })
+	if err != nil || msg.Content != "Looking." || printed.String() != msg.Content || len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{"path":"ok"}` {
+		t.Fatalf("got %#v %v", msg, err)
+	}
+}
+
+func TestStreamNeverReturnsUnfinishedCalls(t *testing.T) {
+	chatCall := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":"read","arguments":"{}"}}]}}]}`
+	for _, tc := range []struct {
+		name  string
+		codex bool
+		data  []string
+	}{
+		{"unfinished call at EOF", false, []string{chatCall}},
+		{"no finish", false, []string{chatCall, "[DONE]"}},
+		{"inconsistent finish", false, []string{chatCall, chatStop, "[DONE]"}},
+		{"output limit", false, []string{chatCall, `{"choices":[{"finish_reason":"length"}]}`, "[DONE]"}},
+		{"provider failure", false, []string{chatCall, `{"error":{"message":"secret-detail"}}`}},
+		{"codex no completion", true, []string{responseStart, responseDone}},
+		{"codex truncated arguments", true, []string{responseStart, responseEnd}},
+		{"codex failed", true, []string{responseStart, responseDone, `{"type":"response.failed"}`}},
+		{"codex conflicting call", true, []string{responseStart, responseDone, strings.Replace(responseDone, `"one"`, `"two"`, 1), responseEnd}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := readStream(strings.NewReader(events(tc.data...)), tc.codex, nil)
+			if err == nil || len(msg.Calls) > 0 || strings.Contains(err.Error(), "secret-detail") {
+				t.Fatalf("got %#v %v", msg, err)
+			}
+		})
+	}
+}
+
+func TestTurnHistoryAndCancellation(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			received := make(chan struct{})
+			client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body object
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				encoded, _ := json.Marshal(body)
+				for _, key := range []string{"old-call", "read", "read result", "instruction", "description"} {
+					if !strings.Contains(string(encoded), key) {
+						t.Errorf("missing %q in %s", key, encoded)
+					}
+				}
+				if body["stream"] != true || body["model"] != "fixture" || r.Header.Get("Authorization") != "Bearer synthetic" {
+					t.Error("incorrect request")
+				}
+				if protocol == "codex" && (r.URL.Path != "/responses" || body["store"] != false || body["input"] == nil) {
+					t.Error("invalid Responses request")
+				}
+				if protocol == "chat" && (r.URL.Path != "/chat/completions" || body["messages"] == nil) {
+					t.Error("invalid Chat request")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(200)
+				w.(http.Flusher).Flush()
+				close(received)
+				<-r.Context().Done()
+			}))
+
+			c := Client{BaseURL: "http://fixture", HTTP: client, Protocol: protocol, Model: "fixture", APIKey: "synthetic"}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Turn(ctx, []model.Message{{Role: "system", Content: "instruction"}, {Role: "assistant", Calls: []model.Call{{ID: "old-call", Name: "read", Arguments: "{}"}}}, {Role: "tool", ToolCallID: "old-call", Content: "read result"}}, []model.Tool{{Name: "read", Description: "description", Parameters: object{"type": "object"}}}, nil)
+				done <- err
+			}()
+			select {
+			case <-received:
+				cancel()
+			case <-ctx.Done():
+				t.Fatal("provider never received request")
+			}
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestRequestErrorProtectsCredentials(t *testing.T) {
+	const marker = "synthetic-secret-marker"
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(503)
+		io.WriteString(w, marker)
+	}))
+	c := Client{BaseURL: "http://fixture", HTTP: client, APIKey: marker, Model: "fixture"}
+	_, err := c.Turn(context.Background(), nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), marker) {
+		t.Fatalf("unexpected request error %v", err)
+	}
+}
+
+func TestCodexRequestIncludesDeveloperInstructions(t *testing.T) {
+	history := []model.Message{{Role: "system", Content: "first"}, {Role: "system", Content: "second"}, {Role: "user", Content: "prompt"}, {Role: "assistant", Content: "answer"}}
+	got := requestBody(true, "fixture", "http://server", history, nil)
+	parts := got["input"].([]object)
+	want := []object{
+		{"role": "developer", "content": []object{{"type": "input_text", "text": "first\n\nsecond"}}},
+		{"role": "user", "content": []object{{"type": "input_text", "text": "prompt"}}},
+		{"type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "answer", "annotations": []string{}}}},
+	}
+	if !reflect.DeepEqual(parts, want) || got["instructions"] != nil {
+		t.Fatalf("got %#v", got)
+	}
+}
+
+func TestCodexReplayAndReviewer(t *testing.T) {
+	const reasoning = `{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"opaque-fixture"}`
+	request := make(chan object, 5)
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body object
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		request <- body
+		if r.URL.Path == "/chat/completions" {
+			io.WriteString(w, events(chatStop, "[DONE]"))
+			return
+		}
+		io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[`+reasoning+`]}}`))
+	}))
+	c := Client{Protocol: "codex", BaseURL: "http://fixture", HTTP: client, APIKey: "synthetic", Model: "conversation"}
+	ctx := context.Background()
+	first, err := c.Turn(ctx, nil, nil, nil)
+	if err != nil || first.Codex == nil {
+		t.Fatalf("missing replay %v", err)
+	}
+	<-request
+	history := []model.Message{first}
+	expect := func(wantModel string, replay bool) {
+		t.Helper()
+		got := <-request
+		raw, _ := json.Marshal(got)
+		if got["model"] != wantModel || strings.Contains(string(raw), "opaque-fixture") != replay {
+			t.Fatalf("request %#v", got)
+		}
+	}
+	if _, err = c.Turn(ctx, history, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	expect("conversation", true)
+	if _, err = c.ReviewTurn(ctx, history); err != nil {
+		t.Fatal(err)
+	}
+	expect("gpt-5.6-luna", false)
+	c.Protocol = "chat"
+	if _, err = c.ReviewTurn(ctx, history); err != nil {
+		t.Fatal(err)
+	}
+	expect("conversation", false)
+}
+
+func TestResponsesMultiPart(t *testing.T) {
+	// The same text can appear in a delta, a part snapshot, an item snapshot,
+	// and again in the completed response.
+	fixture := events(
+		`{"type":"response.output_text.delta","item_id":"m","delta":"Hel"}`,
+		`{"type":"response.output_text.done","item_id":"m","text":"Hello"}`,
+		`{"type":"response.content_part.done","item_id":"m","content_index":1,"part":{"type":"refusal","refusal":"!"}}`,
+		`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"Hello"},{"type":"refusal","refusal":"!"}]},{"type":"message","content":[{"type":"output_text","text":"Next"}]}]}}`)
+	var printed strings.Builder
+	msg, err := readStream(strings.NewReader(fixture), true, func(s string) { printed.WriteString(s) })
+	if err != nil || msg.Content != "Hello!\n\nNext" || printed.String() != msg.Content {
+		t.Fatalf("got %q %v", msg.Content, err)
+	}
+}

@@ -1,0 +1,259 @@
+"""Drive gx through a private Win32 console with a local Chat Completions fixture."""
+
+import ctypes
+from ctypes import wintypes
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+class Coord(ctypes.Structure):
+    _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+
+class Rect(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_short) for name in ("Left", "Top", "Right", "Bottom")]
+
+
+class BufferInfo(ctypes.Structure):
+    _fields_ = [("size", Coord), ("cursor", Coord), ("attributes", wintypes.WORD),
+                ("window", Rect), ("maximum", Coord)]
+
+
+class KeyEvent(ctypes.Structure):
+    _fields_ = [("down", wintypes.BOOL), ("repeat", wintypes.WORD),
+                ("virtual", wintypes.WORD), ("scan", wintypes.WORD),
+                ("char", ctypes.c_wchar), ("state", wintypes.DWORD)]
+
+
+class InputRecord(ctypes.Structure):
+    _fields_ = [("kind", wintypes.WORD), ("key", KeyEvent)]
+
+
+def winfunc(name, restype, *argtypes):
+    func = getattr(ctypes.WinDLL("kernel32", use_last_error=True), name)
+    func.restype = restype
+    func.argtypes = argtypes
+    return func
+
+
+def checked(value):
+    if not value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return value
+
+
+class Console:
+    def __init__(self, source, sink):
+        import msvcrt
+        self.input = msvcrt.get_osfhandle(source)
+        self.output = msvcrt.get_osfhandle(sink)
+        handle, word, pointer = wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER
+        self.get_mode = winfunc("GetConsoleMode", wintypes.BOOL, handle, pointer(word))
+        self.write_input = winfunc("WriteConsoleInputW", wintypes.BOOL, handle,
+                                   pointer(InputRecord), word, pointer(word))
+        self.info = winfunc("GetConsoleScreenBufferInfo", wintypes.BOOL, handle, pointer(BufferInfo))
+        self.read = winfunc("ReadConsoleOutputCharacterW", wintypes.BOOL, handle,
+                            wintypes.LPWSTR, word, Coord, pointer(word))
+        self.interrupt = winfunc("GenerateConsoleCtrlEvent", wintypes.BOOL, word, word)
+
+    def modes(self):
+        result = []
+        for handle in (self.input, self.output):
+            value = wintypes.DWORD()
+            checked(self.get_mode(handle, ctypes.byref(value)))
+            result.append(value.value)
+        return result
+
+    def line(self, text):
+        records = []
+        for char in text + "\r":
+            for down in (True, False):
+                event = KeyEvent(down, 1, 13 if char == "\r" else 0, 0, char, 0)
+                records.append(InputRecord(1, event))
+        batch = (InputRecord * len(records))(*records)
+        count = wintypes.DWORD()
+        checked(self.write_input(self.input, batch, len(batch), ctypes.byref(count)))
+        assert count.value == len(batch)
+
+    def screen(self):
+        info = BufferInfo()
+        checked(self.info(self.output, ctypes.byref(info)))
+        width = info.size.X
+        start = max(0, info.cursor.Y - 100)
+        size = width * (info.cursor.Y - start + 1)
+        chars = ctypes.create_unicode_buffer(size)
+        count = wintypes.DWORD()
+        checked(self.read(self.output, chars, size, Coord(0, start), ctypes.byref(count)))
+        return "\n".join(chars[i:i + width].rstrip() for i in range(0, count.value, width))
+
+    def expect(self, text, process, after=None):
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            screen = self.screen()
+            visible = screen
+            if after is not None:
+                _, found, visible = screen.rpartition(after)
+                if not found:
+                    visible = ""
+            if text in visible:
+                return
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+        raise AssertionError(f"waiting for {text!r}, exit={process.poll()}\n{self.screen()}")
+
+
+def fixture(work):
+    calls = [
+        ("shell", {"command": "go test ./..."}),
+        ("read_file", {"path": "add.go"}),
+        ("edit_file", {"path": "add.go", "old_string": "return a - b", "new_string": "return a + b"}),
+        ("shell", {"command": "go test ./..."}),
+        ("shell", {"command": "python worker.py"}),
+    ]
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            index = len(requests)
+            requests.append(payload)
+            if index < len(calls):
+                name, args = calls[index]
+                delta = {"tool_calls": [{"index": 0, "id": f"w{index}", "type": "function",
+                         "function": {"name": name, "arguments": json.dumps(args)}}]}
+                reason = "tool_calls"
+            else:
+                delta, reason = {"content": "Windows session resumed."}, "stop"
+            chunk = {"choices": [{"delta": delta, "finish_reason": reason}]}
+            body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    # A separate group ensures a console interrupt alone cannot kill this child.
+    (work / "worker.py").write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        "if len(sys.argv) == 1:\n"
+        "    child = subprocess.Popen([sys.executable, __file__, 'child'], "
+        "creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)\n"
+        "    child.wait()\n"
+        "else:\n"
+        "    with open('effects', 'a') as f: f.write('once\\n')\n"
+        "    pathlib.Path('child.tmp').write_text(str(os.getpid()))\n"
+        "    os.replace('child.tmp', 'child.pid')\n"
+        "    time.sleep(90)\n"
+    )
+    return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests
+
+
+def exercise(tmp):
+    root = Path(__file__).resolve().parents[2]
+    repo = tmp / "repo"
+    shutil.copytree(root / "testdata/failing-test", repo)
+    note = repo / "README.md"
+    note.write_bytes(note.read_bytes() + b"Unrelated user edit\n")
+    original = note.read_bytes()
+    binary = tmp / "gx.exe"
+    subprocess.run(["go", "build", "-o", binary, "./cmd/gx"], check=True, cwd=root)
+    server, requests = fixture(repo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = dict(os.environ, GX_HOME=str(tmp / "storage"), GX_PROVIDER="chat", GX_MODEL="fixture",
+               GX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", GX_MODE="full-access",
+               GX_API_KEY="fixture")
+
+    with ExitStack() as files:
+        # Both APIs require access beyond that of redirected standard streams.
+        cin = os.open("CONIN$", os.O_RDWR | os.O_BINARY)
+        files.callback(os.close, cin)
+        cout = os.open("CONOUT$", os.O_RDWR | os.O_BINARY)
+        files.callback(os.close, cout)
+        console = Console(cin, cout)
+        before = console.modes()
+
+        def launch(*args):
+            return subprocess.Popen([binary, *args], cwd=repo, env=env,
+                                    stdin=cin, stdout=cout, stderr=cout)
+
+        process = launch()
+        handle = None
+        try:
+            console.expect("gx>", process)
+            console.line("Fix the failing test.")
+            deadline = time.monotonic() + 90
+            while not (repo / "child.pid").exists() and time.monotonic() < deadline:
+                if process.poll() is not None:
+                    break
+                time.sleep(0.05)
+            assert (repo / "child.pid").exists(), console.screen()
+            pid = int((repo / "child.pid").read_text())
+            open_process = winfunc("OpenProcess", wintypes.HANDLE, wintypes.DWORD,
+                                   wintypes.BOOL, wintypes.DWORD)
+            handle = checked(open_process(0x100000, False, pid))  # SYNCHRONIZE
+            wait = winfunc("WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+            assert wait(handle, 0) == 258, "worker exited before interrupt"
+            # Register after launching gx so the application inherits normal Ctrl-C handling.
+            signal.signal(signal.SIGINT, lambda *args: None)
+            checked(console.interrupt(0, 0))
+            console.expect("gx>", process, after="Interrupted.")
+            assert wait(handle, 5000) == 0, "shell descendant survived cancellation"
+            console.line("/quit")
+            assert process.wait(timeout=10) == 0
+            assert console.modes() == before, "console modes changed after exit"
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            process = launch("-resume")
+            console.expect("want 5", process)
+            console.line("/diff")
+            console.expect("Shell activity", process)
+            console.line("Summarize.")
+            console.expect("gx>", process, after="Windows session resumed.")
+            console.line("/quit")
+            assert process.wait(timeout=10) == 0
+            assert console.modes() == before, "resumed terminal changed console modes"
+        finally:
+            if process.poll() is None:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False)
+                process.wait(timeout=10)
+            if handle:
+                if wait(handle, 0) == 258:
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], check=False)
+                winfunc("CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
+            server.shutdown()
+            server.server_close()
+    assert note.read_bytes() == original
+    assert (repo / "effects").read_text().splitlines() == ["once"]
+    assert len(requests) == 6
+    results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+    assert len(results) == 5 and "want 5" in results[0] and "ok" in results[3], results
+
+
+if __name__ == "__main__":
+    if sys.platform != "win32":
+        raise SystemExit("Requires a native Windows console")
+    if len(sys.argv) == 1:
+        # Give this test its own console, even on a noninteractive Actions runner.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "console-test.log"
+            with log.open("wb") as output:
+                result = subprocess.run([sys.executable, __file__, tmp], timeout=240,
+                                        stdout=output, stderr=output,
+                                        creationflags=subprocess.CREATE_NEW_CONSOLE)
+            if result.returncode:
+                raise SystemExit(log.read_text(errors="replace") or f"Exit code {result.returncode}")
+    else:
+        exercise(Path(sys.argv[1]))

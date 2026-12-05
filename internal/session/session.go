@@ -1,0 +1,478 @@
+// Package session stores the transcript and tool ledger for a single gx conversation.
+package session
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"gx/internal/filelock"
+	"gx/internal/model"
+)
+
+type Operation struct {
+	Call                     model.Call
+	Approval, Status, Result string
+	Target, RepeatOf         string
+	Edit                     *model.Edit
+}
+
+type snapshot struct {
+	ActiveAt   int64
+	Version    int
+	Repository string
+	Messages   []model.Message
+	Operations []Operation
+}
+
+type Session struct {
+	mu       sync.Mutex
+	id, path string
+	lock     *os.File
+	state    snapshot
+	pending  map[string]bool
+}
+
+func location(root, repo string) (string, string, error) {
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		return "", "", err
+	}
+	repo, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", "", err
+	}
+	if root == "" {
+		root = os.Getenv("GX_HOME")
+	}
+	if root == "" {
+		cfg, err := os.UserConfigDir()
+		if err != nil {
+			return "", "", err
+		}
+		root = filepath.Join(cfg, "gx")
+	}
+	hash := sha256.Sum256([]byte(repo))
+	return filepath.Join(root, "sessions", hex.EncodeToString(hash[:])), repo, nil
+}
+
+// Make each new directory entry durable, including the first session in a
+// previously unused storage root. Concurrent creators may reach Mkdir together.
+func ensureDir(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", path)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if err := ensureDir(parent); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return filelock.SyncDir(parent)
+}
+
+func validID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+// List orders sessions for this repository by the most recent saved activity.
+func List(root, repo string) ([]string, error) {
+	dir, _, err := location(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		id       string
+		modified time.Time
+	}
+	var found []entry
+	for _, file := range entries {
+		id, ok := strings.CutSuffix(file.Name(), ".json")
+		if !ok || !validID(id) || !file.Type().IsRegular() {
+			continue
+		}
+		info, err := file.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		when, err := activity(filepath.Join(dir, file.Name()), info.ModTime())
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !when.IsZero() {
+			found = append(found, entry{id, when})
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].modified.After(found[j].modified) })
+	var ids []string
+	for _, x := range found {
+		ids = append(ids, x.id)
+	}
+	return ids, nil
+}
+
+func Open(root, repo string, resumeLast bool) (*Session, error) {
+	if resumeLast {
+		ids, err := List(root, repo)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return nil, fmt.Errorf("no saved sessions for %s", repo)
+		}
+		return OpenID(root, repo, ids[0])
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return nil, err
+	}
+	return open(root, repo, hex.EncodeToString(random[:]), true)
+}
+
+func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, false) }
+
+func open(root, repo, id string, create bool) (*Session, error) {
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid session ID")
+	}
+	dir, repo, err := location(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	if create {
+		if err := ensureDir(dir); err != nil {
+			return nil, err
+		}
+	}
+	path := filepath.Join(dir, id+".json")
+	lock, err := filelock.Try(filepath.Join(dir, id+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("lock session %s: %w", id, err)
+	}
+	s := &Session{path: path, id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}
+	if create {
+		if _, err = os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			// The session becomes resumable on its first durable turn or operation.
+			err = nil
+		} else if err == nil {
+			err = errors.New("session ID already exists")
+		}
+	} else {
+		err = s.load(repo)
+	}
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Session) load(repo string) error {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+	var saved snapshot
+	if err = json.Unmarshal(data, &saved); err != nil {
+		return err
+	}
+	if saved.Version != 1 || saved.Repository != repo {
+		return errors.New("incompatible session or repository")
+	}
+	s.state = saved
+	return s.recover(true)
+}
+
+// Select promotes a nonempty, already open conversation for the next --resume.
+func (s *Session) Select() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock == nil {
+		return os.ErrClosed
+	}
+	if len(s.state.Messages) == 0 && len(s.state.Operations) == 0 {
+		return nil
+	}
+	return s.save(s.state)
+}
+
+// RecoverPending reconciles a tool batch interrupted in the current process.
+func (s *Session) RecoverPending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock == nil {
+		return os.ErrClosed
+	}
+	if len(s.pending) == 0 {
+		return nil
+	}
+	if err := s.recover(false); err != nil {
+		return err
+	}
+	clear(s.pending)
+	return nil
+}
+
+// Recover pending tool calls as results so providers receive a complete turn.
+// A call with a durable start may already have had a side effect.
+func (s *Session) recover(selected bool) error {
+	next := s.state
+	next.Operations = slices.Clone(next.Operations)
+	next.Messages = slices.Clone(next.Messages)
+	pending := map[string]int{}
+	results := map[string]bool{}
+	for i, op := range next.Operations {
+		if op.Status == "started" {
+			pending[op.Call.ID] = i
+		}
+	}
+	for _, m := range next.Messages {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = true
+		}
+	}
+	changed := false
+	resolve := func(call model.Call) {
+		if results[call.ID] {
+			return
+		}
+		op := Operation{Call: call, Status: "cancelled", Result: "Interrupted before execution."}
+		if i, ok := pending[call.ID]; ok {
+			op = next.Operations[i]
+			op.Status = "uncertain"
+			op.Result = "Outcome uncertain after interruption. Requires a fresh decision before repeating."
+			next.Operations[i] = op
+		} else {
+			next.Operations = append(next.Operations, op)
+		}
+		next.Messages = append(next.Messages, model.Message{Role: "tool", ToolCallID: call.ID, Content: op.Result})
+		results[call.ID] = true
+		changed = true
+	}
+	for _, m := range s.state.Messages {
+		if m.Role == "assistant" {
+			for _, call := range m.Calls {
+				resolve(call)
+			}
+		}
+	}
+	for _, op := range s.state.Operations {
+		if op.Status == "started" {
+			resolve(op.Call)
+		}
+	}
+	if changed || selected && (len(next.Messages) > 0 || len(next.Operations) > 0) {
+		return s.save(next)
+	}
+	return nil
+}
+
+func (s *Session) save(next snapshot) error {
+	if s.lock == nil {
+		return os.ErrClosed
+	}
+	next.ActiveAt = time.Now().UnixNano()
+	dir := filepath.Dir(s.path)
+	f, err := os.CreateTemp(dir, ".saving-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = json.NewEncoder(f).Encode(next); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Rename(f.Name(), s.path); err != nil {
+		return err
+	}
+	s.state = next
+	return filelock.SyncDir(dir)
+}
+
+func (s *Session) ID() string { return s.id }
+func (s *Session) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock == nil {
+		return nil
+	}
+	err := s.lock.Close()
+	s.lock = nil
+	return err
+}
+func (s *Session) Messages() []model.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	messages := slices.Clone(s.state.Messages)
+	for i := range messages {
+		messages[i] = messages[i].Clone()
+	}
+	return messages
+}
+func (s *Session) Operations() []Operation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ops := slices.Clone(s.state.Operations)
+	for i := range ops {
+		if ops[i].Edit != nil {
+			edit := *ops[i].Edit
+			ops[i].Edit = &edit
+		}
+	}
+	return ops
+}
+
+func (s *Session) Append(m model.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.Role == "assistant" && len(m.Calls) > 0 {
+		// Reject malformed replies before saving them; otherwise a repeated call
+		// ID leaves a transcript that cannot be paired with unique tool results.
+		used := make(map[string]bool)
+		for _, prior := range s.state.Messages {
+			for _, call := range prior.Calls {
+				used[call.ID] = true
+			}
+		}
+		for _, op := range s.state.Operations {
+			used[op.Call.ID] = true
+		}
+		for _, call := range m.Calls {
+			if call.ID == "" || used[call.ID] {
+				return fmt.Errorf("missing or repeated tool call ID %q", call.ID)
+			}
+			used[call.ID] = true
+		}
+	}
+	for _, call := range m.Calls {
+		s.pending[call.ID] = true
+	}
+	m = m.Clone()
+	next := s.state
+	next.Messages = append(slices.Clip(next.Messages), m)
+	return s.save(next)
+}
+
+// Start must succeed before the caller executes the approved operation.
+func (s *Session) Start(call model.Call, approval string) error {
+	return s.StartAt(call, approval, "", "")
+}
+
+// StartAt also records the resolved execution target and a prior operation whose
+// uncertain outcome the user explicitly approved repeating.
+func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkNew(call); err != nil {
+		return err
+	}
+	s.pending[call.ID] = true
+	next := s.state
+	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: approval, Status: "started", Target: target, RepeatOf: repeatOf})
+	return s.save(next)
+}
+
+// Finish commits the operation outcome, transcript result and any edit together.
+func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if status == "" || status == "started" {
+		return errors.New("expected a final tool status")
+	}
+	next := s.state
+	for i, op := range next.Operations {
+		if op.Call.ID != id {
+			continue
+		}
+		if op.Status != "started" {
+			return fmt.Errorf("tool call %s already finished", id)
+		}
+		op.Status, op.Result = status, result
+		if edit != nil {
+			copy := *edit
+			op.Edit = &copy
+		}
+		next.Operations = slices.Clone(next.Operations)
+		next.Operations[i] = op
+		next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: id, Content: result})
+		if err := s.save(next); err != nil {
+			return err
+		}
+		delete(s.pending, id)
+		return nil
+	}
+	return fmt.Errorf("tool call %s was never started", id)
+}
+
+// Skip records a tool call that never executed.
+func (s *Session) Skip(call model.Call, status, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if status != "denied" && status != "cancelled" && status != "invalid" {
+		return fmt.Errorf("invalid skipped tool status %q", status)
+	}
+	if err := s.checkNew(call); err != nil {
+		return err
+	}
+	next := s.state
+	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: reason, Status: status, Result: reason})
+	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, Content: reason})
+	if err := s.save(next); err != nil {
+		return err
+	}
+	delete(s.pending, call.ID)
+	return nil
+}
+
+func (s *Session) checkNew(call model.Call) error {
+	if call.ID == "" {
+		return errors.New("empty tool call ID")
+	}
+	for _, op := range s.state.Operations {
+		if op.Call.ID == call.ID {
+			return fmt.Errorf("tool call %s already recorded", call.ID)
+		}
+	}
+	return nil
+}

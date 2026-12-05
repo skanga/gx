@@ -1,0 +1,307 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+
+	"gx/internal/model"
+)
+
+var errIncomplete = errors.New("incomplete provider stream")
+var errInvalid = errors.New("invalid provider stream")
+
+const maxEvent = 4 << 20
+const maxStream = 64 << 20
+
+type callParts struct {
+	id, name, itemID string
+	arguments        strings.Builder
+	complete         bool
+}
+type textKey struct{ item, part int }
+type textPart struct {
+	data strings.Builder
+	kind string
+	done bool
+}
+type stream struct {
+	parts     map[textKey]*textPart
+	itemIDs   map[int]string
+	kinds     map[int]string
+	visible   map[int]bool
+	reasoning map[int]model.ReasoningItem
+	emit      func(string)
+	text      strings.Builder
+
+	calls  map[int]*callParts
+	finish string
+	usage  chatUsageState
+}
+
+func (s *stream) call(i int) *callParts {
+	if s.calls[i] == nil {
+		s.calls[i] = &callParts{}
+	}
+	return s.calls[i]
+}
+func (s *stream) appendText(text string) {
+	s.text.WriteString(text)
+	if s.emit != nil && text != "" {
+		s.emit(text)
+	}
+}
+
+// Final snapshots can repeat earlier deltas at the part, item and response level.
+func (s *stream) content(key textKey, kind, text string, final bool) error {
+	part := s.parts[key]
+	if part == nil {
+		part = &textPart{kind: kind}
+		s.parts[key] = part
+	}
+	if part.kind != kind {
+		return errInvalid
+	}
+	if final {
+		rest, ok := strings.CutPrefix(text, part.data.String())
+		if !ok {
+			return errInvalid
+		}
+		text = rest
+	}
+	if part.done && text != "" {
+		return errInvalid
+	}
+	if text != "" {
+		if !s.visible[key.item] && len(s.visible) > 0 {
+			s.appendText("\n\n")
+		}
+		s.visible[key.item] = true
+		s.appendText(text)
+		part.data.WriteString(text)
+	}
+	part.done = part.done || final
+	return nil
+}
+
+func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
+	s := stream{reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
+	reader := newEventReader(body)
+	for {
+		data, err := reader.next()
+		if err == io.EOF {
+			if codex {
+				return model.Message{}, errIncomplete
+			}
+			if err := s.chatFinish(); err != nil {
+				return model.Message{}, err
+			}
+			return s.result()
+		}
+		if err != nil {
+			return model.Message{}, errors.New("provider stream read failed")
+		}
+		var done bool
+		if codex {
+			done, err = s.responsesEvent(data)
+		} else {
+			done, err = s.chatEvent(data)
+		}
+		if err != nil {
+			return model.Message{}, err
+		}
+		if done {
+			return s.result()
+		}
+	}
+}
+
+func (s *stream) result() (model.Message, error) {
+	msg := model.Message{Role: "assistant", Content: s.text.String()}
+	if len(s.reasoning) > 0 {
+		msg.Codex = &model.CodexReplay{}
+		for _, i := range slices.Sorted(maps.Keys(s.reasoning)) {
+			msg.Codex.Items = append(msg.Codex.Items, s.reasoning[i])
+		}
+	}
+	keys := slices.Sorted(maps.Keys(s.calls))
+	seen := map[string]bool{}
+	for _, k := range keys {
+		c := s.calls[k]
+		args := strings.TrimSpace(c.arguments.String())
+		if c.id == "" || seen[c.id] || c.name == "" || !strings.HasPrefix(args, "{") || !json.Valid([]byte(args)) {
+			return model.Message{}, errInvalid
+		}
+		seen[c.id] = true
+		msg.Calls = append(msg.Calls, model.Call{ID: c.id, Name: c.name, Arguments: args})
+	}
+	return msg, nil
+}
+
+type contentPart struct{ Type, Text, Refusal string }
+
+type responseItem struct {
+	Encrypted                         string `json:"encrypted_content"`
+	Summary                           []model.ReasoningSummary
+	Type, ID, Name, Arguments, Status string
+	CallID                            string `json:"call_id"`
+	Content                           []contentPart
+}
+
+func (s *stream) identify(index int, kind, id string) error {
+	if id != "" {
+		if prior := s.itemIDs[index]; prior != "" && prior != id {
+			return errInvalid
+		}
+		s.itemIDs[index] = id
+	}
+	if kind != "" {
+		if prior := s.kinds[index]; prior != "" && prior != kind {
+			return errInvalid
+		}
+		s.kinds[index] = kind
+	}
+	return nil
+}
+func (s *stream) finishPart(key textKey, part contentPart) error {
+	switch part.Type {
+	case "output_text":
+		return s.content(key, part.Type, part.Text, true)
+	case "refusal":
+		return s.content(key, part.Type, part.Refusal, true)
+	default:
+		return nil
+	}
+}
+
+func (s *stream) item(i int, item responseItem, final bool) error {
+	if err := s.identify(i, item.Type, item.ID); err != nil {
+		return err
+	}
+	switch item.Type {
+	case "reasoning":
+		if !final || item.Encrypted == "" {
+			return nil
+		}
+		if item.Summary == nil {
+			item.Summary = []model.ReasoningSummary{}
+		}
+		prior, ok := s.reasoning[i]
+		if ok && (prior.ID != "" && item.ID != "" && prior.ID != item.ID || prior.Encrypted != item.Encrypted) {
+			return errInvalid
+		}
+		s.reasoning[i] = model.ReasoningItem{ID: item.ID, Encrypted: item.Encrypted, Summary: item.Summary}
+	case "function_call":
+		c := s.call(i)
+		if c.itemID != "" && item.ID != "" && c.itemID != item.ID || c.id != "" && c.id != item.CallID || c.name != "" && c.name != item.Name {
+			return errInvalid
+		}
+		if item.ID != "" {
+			c.itemID = item.ID
+		}
+		c.id, c.name = item.CallID, item.Name
+		if final && item.Status != "" && item.Status != "completed" {
+			return errIncomplete
+		}
+		if c.complete && c.arguments.String() != item.Arguments {
+			return errInvalid
+		}
+		c.arguments.Reset()
+		c.arguments.WriteString(item.Arguments)
+		c.complete = final
+	case "message":
+		if !final || item.Content == nil {
+			return nil
+		}
+		for j, p := range item.Content {
+			if err := s.finishPart(textKey{i, j}, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+func (s *stream) responsesEvent(data string) (bool, error) {
+	var e struct {
+		Type, Delta, Text, Arguments, Refusal string
+		ContentIndex                          int `json:"content_index"`
+		Part                                  contentPart
+		Index                                 int    `json:"output_index"`
+		ItemID                                string `json:"item_id"`
+		Item                                  responseItem
+		Response                              struct {
+			Status string
+			Output []responseItem
+		}
+	}
+	if json.Unmarshal([]byte(data), &e) != nil || e.Type == "" || e.Index < 0 || e.ContentIndex < 0 {
+		return false, errInvalid
+	}
+	if err := s.identify(e.Index, "", e.ItemID); err != nil {
+		return false, err
+	}
+	key := textKey{e.Index, e.ContentIndex}
+	switch e.Type {
+	case "response.output_text.delta", "response.refusal.delta", "response.output_text.done", "response.refusal.done", "response.content_part.done":
+		if err := s.identify(e.Index, "message", e.ItemID); err != nil {
+			return false, err
+		}
+		switch e.Type {
+		case "response.content_part.done":
+			return false, s.finishPart(key, e.Part)
+		case "response.output_text.delta":
+			return false, s.content(key, "output_text", e.Delta, false)
+		case "response.refusal.delta":
+			return false, s.content(key, "refusal", e.Delta, false)
+		case "response.output_text.done":
+			return false, s.content(key, "output_text", e.Text, true)
+		default:
+			return false, s.content(key, "refusal", e.Refusal, true)
+		}
+	case "response.output_item.added", "response.output_item.done":
+		return false, s.item(e.Index, e.Item, e.Type == "response.output_item.done")
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+		if err := s.identify(e.Index, "function_call", e.ItemID); err != nil {
+			return false, err
+		}
+		c := s.call(e.Index)
+		if c.itemID != "" && e.ItemID != "" && c.itemID != e.ItemID {
+			return false, errInvalid
+		}
+		if e.Type == "response.function_call_arguments.done" {
+			if c.complete && c.arguments.String() != e.Arguments {
+				return false, errInvalid
+			}
+			c.arguments.Reset()
+			c.arguments.WriteString(e.Arguments)
+			c.complete = true
+		} else {
+			if c.complete {
+				return false, errInvalid
+			}
+			c.arguments.WriteString(e.Delta)
+		}
+	case "response.completed", "response.done":
+		if e.Type == "response.done" && e.Response.Status != "completed" || e.Response.Status != "" && e.Response.Status != "completed" {
+			return false, errIncomplete
+		}
+		for i, item := range e.Response.Output {
+			if err := s.item(i, item, true); err != nil {
+				return false, err
+			}
+		}
+		for _, c := range s.calls {
+			if !c.complete {
+				return false, errIncomplete
+			}
+		}
+		return true, nil
+	case "response.incomplete", "response.failed", "response.cancelled", "error":
+		return false, fmt.Errorf("provider stream ended with %s", e.Type)
+	}
+	return false, nil
+}

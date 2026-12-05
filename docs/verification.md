@@ -1,0 +1,47 @@
+# Verification record
+
+The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
+
+## Behavior covered by the port
+
+The upstream paths below are relative to the fx checkout's tests/e2e directory. Go tests exercise gx through its own CLI, tool schemas and state format.
+
+| Behavior | fx reference | gx coverage |
+| --- | --- | --- |
+| Configured connection, streaming, failure, fragmented calls and cancellation | configured-providers, gateway-stream-lifecycle, tui-gateway-stream-lifecycle | internal/provider/stream_test.go and tests/integration/workflow.py |
+| Subscription login, authorization callback, refresh and rejection | auth-refresh and fx/src/core/auth | internal/provider/auth_test.go, including concurrent refresh and cancelled login |
+| File paths, editing, scope and approval | file-tool-paths, file-tool-permissions, tui-command-permissions, tui-decision-prompts | internal/workspace/workspace_test.go, internal/permissions/permissions_test.go and internal/agent/agent_test.go |
+| Routine shell commands and reviewer availability | auto-mode-reliability, poisoned-repository | internal/workspace/workspace_test.go and internal/agent/agent_test.go. The supported command shapes are listed in [Tool permissions](permissions.md). |
+| Composer controls, streaming interruption and resize | tui-keybindings, tui-resize, tui-interrupt-recovery | tests/integration/workflow.py drives the compiled Go CLI in a controlling terminal |
+| Persistence and recovery | sessions, session-recovery, tui-resume, tui-program-resume | internal/session/session_test.go and tests/integration/workflow.py |
+| Nested project instructions and repeated tool-call IDs | fx/src/core agent and workspace behavior | internal/agent/agent_test.go and internal/agent/call_ids_test.go |
+| Full coding workflow | gx release acceptance scenario | tests/integration/workflow.py exercises both protocols and abrupt process death. tests/platform/windows_console.py exercises the native Windows console. |
+
+The terminal fixture copies a one-line bug into a temporary Git repository, stages the original files, and makes an unrelated user edit. A scripted provider observes the tool results. The CLI runs the failing test, reads the source, edits it, reruns the test, and starts a command with an observable side effect. The harness interrupts the command, restarts gx, requests the cumulative diff and continues the conversation. It checks the passing test result, the user's original edit, prior tool outputs and the count of side effects. The abrupt-exit variant checks that the command has an unknown outcome on restart.
+
+## Environment and limits
+
+The development host is Linux amd64 under WSL2 with Go 1.26.1. The sandbox prohibits listening on loopback TCP ports. On unrestricted hosts the POSIX terminal test runs an ordinary production build against a local HTTP server. Here it uses a Go build overlay that changes only the HTTP client's dial function to connect the child to its fixture through inherited pipes. HTTP framing, streaming protocols, terminal input, process cancellation and disk persistence run end to end. The distributed executable uses the production network transport.
+
+The hosted CI workflow runs vet and native tests on Linux, macOS and Windows. It includes a separate Linux race job and six cgo-free build targets. Cross-compilation does not exercise the target operating system's terminal and process APIs. Only Linux amd64 has been run locally. Account-backed tests are opt-in and exercise real tool calling through tests/live/provider_test.go. No live credentials were configured for this verification run.
+
+## Live provider checks
+
+On 2026-12-05 the user ran the Linux gx binary in WSL with the Codex provider, model `gpt-6-astra`, and ask mode. The model requested `read_file` for `go.mod`, gx displayed the resolved path and waited for approval, and the model returned the correct module name, `gx`, after the read. This manually verifies an authenticated subscription turn.
+
+On the same day the user ran `./dist/gx -provider chat -mode ask` in WSL. The endpoint answered a greeting, then requested `read_file` for `go.mod`. After the user approved the displayed path, the model correctly identified the module as `gx` from the tool result.
+
+## Local release checks
+
+The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. Native macOS and Windows runs await CI. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
+
+## Startup measurements
+
+Twenty warm runs per executable on the same Linux amd64 WSL2 host, after one discarded warm-up. The Go binary used `CGO_ENABLED=0`, `-trimpath` and stripped debug symbols. The pinned fx binary used Zig 0.17.1 ReleaseSafe. Each prompt measurement used a pseudoterminal with a synthetic fx key and an isolated profile. The pseudoterminal does not respond to fx's terminal capability probes, so its first-render timing includes any resulting wait.
+
+| Executable | Median help | Mean help | Median time to first prompt | Median RSS at prompt | Executable size |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| gx | 1.88 ms | 1.90 ms | 3.06 ms | 5.75 MiB | 7,176,354 bytes |
+| fx | 1.19 ms | 1.20 ms | 308.53 ms | 17.88 MiB | 17,497,128 bytes |
+
+The 2 ms target is within reach for gx help on this host. Keep it as a measurement target pending repeated results on a stable CI runner. Reproduce with `python3 benchmarks/startup.py /path/to/gx /path/to/fx` on Linux.

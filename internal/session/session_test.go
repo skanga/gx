@@ -1,0 +1,261 @@
+package session
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"gx/internal/filelock"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"gx/internal/model"
+)
+
+func newSession(t *testing.T, root, repo string) *Session {
+	t.Helper()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+func requireOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Port of the latest-session discovery and surviving transcript behavior in
+// fx/tests/e2e/session-recovery.test.ts. gx uses atomic snapshot replacement.
+func TestLatestByRepository(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	first := newSession(t, root, repo)
+	requireOK(t, first.Append(model.Message{Role: "user", Content: "previous conversation"}))
+	second := newSession(t, root, repo)
+	newSession(t, root, t.TempDir())
+	requireOK(t, second.Append(model.Message{Role: "user", Content: "日本語"}))
+	if _, err := OpenID(root, repo, second.ID()); !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("expected busy session", err)
+	}
+	if _, err := Open(root, repo, true); !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("last session already open", err)
+	}
+	ids, err := List(root, repo)
+	requireOK(t, err)
+	if !reflect.DeepEqual(ids, []string{second.ID(), first.ID()}) {
+		t.Fatal(ids)
+	}
+	requireOK(t, second.Close())
+	resumed, err := Open(root, repo, true)
+	requireOK(t, err)
+	defer resumed.Close()
+	if resumed.ID() != second.ID() || resumed.Messages()[0].Content != "日本語" {
+		t.Fatal("did not restore latest turn")
+	}
+	if _, err = OpenID(root, repo, "../../escape"); err == nil {
+		t.Fatal("accepted path as id")
+	}
+}
+
+func TestFinishAndSkipAreDurable(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	done := model.Call{ID: "done", Name: "read"}
+	held := model.Call{ID: "held", Name: "shell"}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{done, held}}))
+	requireOK(t, s.Start(done, "auto allowed"))
+	requireOK(t, s.Finish(done.ID, "completed", "yes", nil))
+	requireOK(t, s.Skip(held, "denied", "declined"))
+	if err := s.Start(done, "auto"); err == nil {
+		t.Fatal("accepted duplicate operation")
+	}
+	if err := s.Append(model.Message{Role: "assistant", Calls: []model.Call{done}}); err == nil {
+		t.Fatal("persisted an assistant message with a reused call ID")
+	}
+	requireOK(t, s.Close())
+	s, err := Open(root, repo, true)
+	requireOK(t, err)
+	defer s.Close()
+	ops := s.Operations()
+	if len(ops) != 2 || ops[0].Result != "yes" || ops[1].Approval != "declined" || ops[1].Status != "denied" {
+		t.Fatal(ops)
+	}
+	if got := s.Messages(); len(got) != 3 || got[2].ToolCallID != held.ID {
+		t.Fatal(got)
+	}
+}
+
+// An observable command side effect survives loss of the process, including
+// an incomplete next snapshot. Recovery never starts a child to replay it.
+func TestCrashDuringOperation(t *testing.T) {
+	if root := os.Getenv("GX_TEST_CRASH_STORAGE"); root != "" {
+		repo := os.Getenv("GX_TEST_CRASH_REPO")
+		s := newSession(t, root, repo)
+		started := model.Call{ID: "started", Name: "shell", Arguments: `{"command":"append x"}`}
+		unstarted := model.Call{ID: "unstarted", Name: "shell"}
+		requireOK(t, s.Append(model.Message{Role: "user", Content: "run a command"}))
+		requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{started, unstarted}}))
+		requireOK(t, s.Start(started, "user approved"))
+		f, err := os.OpenFile(filepath.Join(repo, "side-effect"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		requireOK(t, err)
+		_, err = f.WriteString("x")
+		requireOK(t, err)
+		requireOK(t, f.Close())
+		requireOK(t, os.WriteFile(filepath.Join(filepath.Dir(s.path), ".saving-partial"), []byte(`{"Messages":[`), 0600))
+		os.Exit(37)
+	}
+	root, repo := t.TempDir(), t.TempDir()
+	child := exec.Command(os.Args[0], "-test.run=^TestCrashDuringOperation$")
+	child.Env = append(os.Environ(), "GX_TEST_CRASH_STORAGE="+root, "GX_TEST_CRASH_REPO="+repo)
+	output, err := child.CombinedOutput()
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 37 {
+		t.Fatalf("child: %v %s", err, output)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		s, err := Open(root, repo, true)
+		requireOK(t, err)
+		got := s.Operations()
+		if len(got) != 2 || got[0].Status != "uncertain" || got[0].Approval != "user approved" || got[1].Status != "cancelled" {
+			t.Fatal(got)
+		}
+		if messages := s.Messages(); len(messages) != 4 || messages[2].ToolCallID != "started" || messages[3].ToolCallID != "unstarted" {
+			t.Fatal(messages)
+		}
+		requireOK(t, s.Close())
+	}
+	b, err := os.ReadFile(filepath.Join(repo, "side-effect"))
+	requireOK(t, err)
+	if string(b) != "x" {
+		t.Fatal("unexpected repeat", string(b))
+	}
+}
+
+func TestDiffFromDurableEdits(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	edits := []model.Edit{
+		{Path: "fix", Before: "bug\nmy note\n", After: "first\nmy note\n"},
+		{Path: "added", Created: true, After: "new\n"},
+		{Path: "fix", Before: "first\nmy note\n", After: "fixed\nmy note\n"},
+		{Path: "fix", Before: "fixed\nuser changed the note\n", After: "final\nuser changed the note\n"},
+	}
+	for i, e := range edits {
+		id := fmt.Sprint(i)
+		requireOK(t, s.Start(model.Call{ID: id, Name: "edit"}, "approved"))
+		requireOK(t, s.Finish(id, "completed", "ok", &e))
+	}
+	requireOK(t, s.Start(model.Call{ID: "last", Name: "shell", Arguments: "go test"}, "auto"))
+	requireOK(t, s.Finish("last", "cancelled", "interrupted", nil))
+	requireOK(t, s.Close())
+	s, err := Open(root, repo, true)
+	requireOK(t, err)
+	defer s.Close()
+	got := s.Diff()
+	for _, want := range []string{"-bug\n", "+fixed\n", "-fixed\n", "+final\n", "--- /dev/null\n", "+++ b/added\n", "+new\n", "Shell activity", "go test"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	for _, wrong := range []string{"first", "+my note", "-my note", "+user changed", "-user changed"} {
+		if strings.Contains(got, wrong) {
+			t.Errorf("misattributed %q in %s", wrong, got)
+		}
+	}
+}
+
+func TestUnusedAndLegacyEmptySessionsDoNotHideHistory(t *testing.T) {
+	parent, repo := t.TempDir(), t.TempDir()
+	root := filepath.Join(parent, "state")
+	ids, err := List(root, repo)
+	requireOK(t, err)
+	if len(ids) != 0 {
+		t.Fatal(ids)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("list created storage", err)
+	}
+	s := newSession(t, root, repo)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "keep this"}))
+	requireOK(t, s.Close())
+	empty := newSession(t, root, repo)
+	requireOK(t, empty.Close())
+	if _, err := os.Stat(empty.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("saved a blank snapshot", err)
+	}
+
+	// The original GX snapshot format predates activity timestamps.
+	dir, _, err := location(root, repo)
+	requireOK(t, err)
+	legacyPath := filepath.Join(dir, strings.Repeat("0", 32)+".json")
+	legacy, err := json.Marshal(map[string]any{"Version": 1, "Repository": repo, "Messages": []model.Message{}, "Operations": nil})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(legacyPath, legacy, 0600))
+	before, err := os.Stat(s.path)
+	requireOK(t, err)
+	ids, err = List(root, repo)
+	requireOK(t, err)
+	after, err := os.Stat(s.path)
+	requireOK(t, err)
+	if !reflect.DeepEqual(ids, []string{s.ID()}) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal(ids)
+	}
+	resumed, err := Open(root, repo, true)
+	requireOK(t, err)
+	defer resumed.Close()
+	if resumed.ID() != s.ID() {
+		t.Fatal(resumed.ID())
+	}
+}
+
+func TestConcurrentWriterAndListing(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	first := newSession(t, root, repo)
+	second := newSession(t, root, repo)
+	msg := model.Message{Role: "user", Content: "turn"}
+	requireOK(t, first.Append(msg))
+	requireOK(t, second.Append(msg))
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 10; i++ {
+			if err := first.Append(msg); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for i := 0; i < 10; i++ {
+		ids, err := List(root, repo)
+		requireOK(t, err)
+		if len(ids) != 2 || ids[0] == ids[1] {
+			t.Fatal(ids)
+		}
+	}
+	requireOK(t, <-done)
+	requireOK(t, second.Select())
+	ids, err := List(root, repo)
+	requireOK(t, err)
+	if ids[0] != second.ID() {
+		t.Fatal(ids)
+	}
+}
+
+func TestRecoverPendingInProcess(t *testing.T) {
+	s := newSession(t, t.TempDir(), t.TempDir())
+	call := model.Call{ID: "retry", Name: "shell"}
+	second := model.Call{ID: "unused", Name: "shell"}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{call, second}}))
+	requireOK(t, s.StartAt(call, "user confirmed", "/workspace", "first"))
+	requireOK(t, s.RecoverPending())
+	requireOK(t, s.RecoverPending())
+	ops := s.Operations()
+	if len(ops) != 2 || ops[0].Status != "uncertain" || ops[0].Target != "/workspace" || ops[0].RepeatOf != "first" || ops[1].Status != "cancelled" {
+		t.Fatal(ops)
+	}
+}

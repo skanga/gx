@@ -1,0 +1,403 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"gx/internal/model"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func prep(t *testing.T, w *Workspace, tool string, args map[string]string) *Action {
+	t.Helper()
+	b, _ := json.Marshal(args)
+	a, e := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(b)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return a
+}
+func testWorkspace(t *testing.T) *Workspace {
+	t.Helper()
+	w, e := Open(t.TempDir(), filepath.Join(t.TempDir(), "codex-auth.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	return w
+}
+func put(t *testing.T, w *Workspace, path, s string) {
+	t.Helper()
+	p := filepath.Join(w.Root, path)
+	if e := os.MkdirAll(filepath.Dir(p), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(p, []byte(s), 0644); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// Ports the canonical path and automatic file admission cases from fx file-tool-paths.test.ts.
+func TestExactEdit(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "src/code", "user changes\nbug\n")
+	a := prep(t, w, "edit_file", map[string]string{"path": "src/code", "old_string": "bug", "new_string": "fixed"})
+	if !a.Routine || a.Edit.Before != "user changes\nbug\n" || a.Edit.After != "user changes\nfixed\n" {
+		t.Fatal(a)
+	}
+	put(t, w, "src/code", "new user edit\n")
+	if _, e := a.Execute(context.Background()); e == nil {
+		t.Fatal("stale approval applied")
+	}
+	p, _ := os.ReadFile(filepath.Join(w.Root, "src/code"))
+	if string(p) != "new user edit\n" {
+		t.Fatal(string(p))
+	}
+}
+func TestNestedInstructions(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "AGENTS.md", "root rule")
+	put(t, w, "a/AGENTS.md", "alpha rule")
+	put(t, w, "b/AGENTS.md", "beta rule")
+	a := prep(t, w, "write_file", map[string]string{"path": "a/deeper/file", "content": "hello"})
+	if !strings.Contains(a.Instructions, "alpha rule") || !strings.Contains(a.Instructions, "root rule") || strings.Contains(a.Instructions, "beta rule") {
+		t.Fatal(a.Instructions)
+	}
+	if !a.Edit.Created {
+		t.Fatal(a.Edit)
+	}
+	if _, e := a.Execute(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := a.Execute(context.Background()); e == nil {
+		t.Fatal("repeated creation succeeded")
+	}
+}
+func TestRoutine(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{{"pwd", true}, {"git status --short --branch", runtime.GOOS != "windows"}, {"git reset --hard", false}, {"git status; echo side-effect", false}, {"go test ./...", false}} {
+		a := prep(t, w, "shell", map[string]string{"command": tc.s})
+		if a.Routine != tc.want {
+			t.Errorf("%s: %v", tc.s, a.Routine)
+		}
+	}
+	for _, p := range []string{".git/hooks/pre-commit", ".ssh/config", ".bashrc"} {
+		if prep(t, w, "write_file", map[string]string{"path": p, "content": "test"}).Routine {
+			t.Fatal(p)
+		}
+	}
+}
+func TestShellCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX command")
+	}
+	w := testWorkspace(t)
+	a := prep(t, w, "shell", map[string]string{"command": "(echo ready > ready; sleep 0.5; echo stale > orphan) & wait"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := a.Execute(ctx); done <- err }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(w.Root, "ready")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shell did not stop")
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(w.Root, "orphan")); !os.IsNotExist(err) {
+		t.Fatal("child survived cancellation", err)
+	}
+}
+
+func TestDiscoveryAndRead(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "src/a.txt", "test\nneedle text\n")
+	put(t, w, ".git/private", "needle secret")
+	for _, tc := range []struct {
+		name string
+		args map[string]string
+		want string
+	}{
+		{"list_files", map[string]string{}, "src/a.txt\n"},
+		{"search", map[string]string{"query": "needle", "path": ""}, "src/a.txt:2: needle text\n"},
+		{"read_file", map[string]string{"path": "src/a.txt"}, "test\nneedle text\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := prep(t, w, tc.name, tc.args)
+			got, err := a.Execute(context.Background())
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestSymlinkChangedAfterApproval(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "local/a", "same")
+	outside := testWorkspace(t)
+	put(t, outside, "a", "same")
+	alias := filepath.Join(w.Root, "alias")
+	if err := os.Symlink(filepath.Join(w.Root, "local"), alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	a := prep(t, w, "write_file", map[string]string{"path": "alias/a", "content": "replacement"})
+	if !a.Routine || a.Edit.Path != "local/a" {
+		t.Fatal(a)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside.Root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Execute(context.Background()); err == nil {
+		t.Fatal("approved retargeted symlink")
+	}
+	if current := prep(t, w, "write_file", map[string]string{"path": "alias/a", "content": "replacement"}); current.Routine || current.Target != filepath.Join(outside.Root, "a") {
+		t.Fatal(current)
+	}
+	data, err := os.ReadFile(filepath.Join(outside.Root, "a"))
+	if err != nil || string(data) != "same" {
+		t.Fatal(string(data), err)
+	}
+}
+
+// From auto-mode-reliability.test.ts: direct reads execute without resolving a
+// user-controlled PATH, and an action containing shell syntax needs review.
+func TestDirectCommandAvoidsShadowedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	w := testWorkspace(t)
+	put(t, w, "shadow/ls", "#!/bin/sh\nprintf wrong")
+	if err := os.Chmod(filepath.Join(w.Root, "shadow", "ls"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(w.Root, "shadow"))
+	put(t, w, "correct-file", "contents")
+	a := prep(t, w, "shell", map[string]string{"command": "ls correct-file"})
+	result, err := a.Execute(context.Background())
+	if err != nil || !a.Routine || !strings.Contains(result, "correct") {
+		t.Fatal(result, err)
+	}
+	for _, command := range []string{"cat file", "head -n 1 file", "wc -l file", "cat file; pwd", "cat file > copy", "git status\npwd", "cat $(pwd)", "git -c core.fsmonitor=extra status"} {
+		if prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Errorf("review was bypassed for %q", command)
+		}
+	}
+}
+
+func TestExternalRulesAndAliases(t *testing.T) {
+	w := testWorkspace(t)
+	outside := testWorkspace(t)
+	put(t, outside, "existing", "before")
+	put(t, outside, "AGENTS.md", "external instruction")
+	put(t, w, "AGENTS.md", "only in workspace")
+	put(t, outside, "child/note", "")
+	for _, tc := range []struct {
+		name, path string
+		routine    bool
+	}{{"read_file", "existing", true}, {"write_file", "new", true}, {"write_file", "existing", false}, {"write_file", ".profile", false}} {
+		args := map[string]string{"path": filepath.Join(outside.Root, tc.path)}
+		if tc.name == "write_file" {
+			args["content"] = "done"
+		}
+		a := prep(t, w, tc.name, args)
+		if a.Routine != tc.routine || a.Instructions != "" {
+			t.Fatal(tc, a)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside.Root, "child"), filepath.Join(w.Root, "alias")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	a := prep(t, w, "write_file", map[string]string{"path": "alias/../existing", "content": "changed"})
+	if a.Routine || a.Instructions != "" || a.Target != filepath.Join(outside.Root, "existing") {
+		t.Fatal(a)
+	}
+	put(t, w, "nested/file", "")
+	if err := os.Symlink(filepath.Join(outside.Root, "AGENTS.md"), filepath.Join(w.Root, "nested", "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if ins, err := w.Instructions("nested/deep/new"); err == nil || strings.Contains(ins, "external instruction") {
+		t.Fatal(ins, err)
+	}
+}
+
+func TestRoutineReadForms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell")
+	}
+	w := testWorkspace(t)
+	for _, command := range []string{"pwd -P", "ls -la", "ls 'with space'", "git status 2>&1", "git diff --stat", "git log -n 5", "cat", "wc -l", "head -n 5", "tail -n 20", "printf 'hello\\n'", "grep -F literal"} {
+		if !prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Errorf("expected routine: %s", command)
+		}
+	}
+	for _, command := range []string{"git status 2 >&1", "git status \\2>&1", "git log --ext-diff", "git diff --textconv", "tail -f", "ls --format=verbose", "cat credentials", "printf '%b' data", "git status \n2>&1"} {
+		if prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Errorf("unexpected routine: %s", command)
+		}
+	}
+}
+
+func TestRepositoryTestAndBuildAdmission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX runner")
+	}
+	if _, err := os.Stat("/usr/bin/npm"); err != nil {
+		t.Skip("system npm unavailable")
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	w := testWorkspace(t)
+	for _, command := range []string{"npm test", "npm run build", "npm run lint"} {
+		if prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Fatalf("no project manifest: %s", command)
+		}
+	}
+	put(t, w, "package.json", `{"scripts":{"test":"node -e \"console.log('SYSTEM_NPM_TEST_RAN')\""}}`)
+	for _, command := range []string{"npm test", "npm run build", "npm run lint", "npm test 2>&1"} {
+		if !prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Fatal(command)
+		}
+	}
+	run := prep(t, w, "shell", map[string]string{"command": "npm test"})
+	result, err := run.Execute(context.Background())
+	if err != nil || !strings.Contains(result, "SYSTEM_NPM_TEST_RAN") || !strings.Contains(result, `"exit_code":0`) {
+		t.Fatal(result, err)
+	}
+	for _, command := range []string{"npm test --global", "npm run publish", "npm install", "npm ci", "npm test && npm run build", "npm test '&&' npm run build", "./node_modules/.bin/npm test", "go test ./...", "git fetch"} {
+		if prep(t, w, "shell", map[string]string{"command": command}).Routine {
+			t.Fatal(command)
+		}
+	}
+	put(t, w, "shadow/npm", "#!/bin/sh\nexit 1")
+	if err := os.Chmod(filepath.Join(w.Root, "shadow", "npm"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(w.Root, "shadow")+":/usr/bin:/bin")
+	if prep(t, w, "shell", map[string]string{"command": "npm test"}).Routine {
+		t.Fatal("shadowed package manager bypassed review")
+	}
+}
+
+func TestPrivateAuthFileExcluded(t *testing.T) {
+	root := t.TempDir()
+	auth := filepath.Join(root, "state", "codex-auth.json")
+	w, err := Open(root, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, w, "state/codex-auth.json", "private-token-fixture")
+	put(t, w, "examples/codex-auth.json", "ordinary-token-fixture")
+	for _, tc := range []struct {
+		name string
+		args map[string]string
+	}{
+		{"read_file", map[string]string{"path": auth}}, {"search", map[string]string{"path": auth, "query": "token"}}, {"write_file", map[string]string{"path": auth, "content": "overwrite"}}, {"edit_file", map[string]string{"path": auth, "old_string": "private", "new_string": "x"}}} {
+		raw, _ := json.Marshal(tc.args)
+		a, err := w.Prepare(context.Background(), model.Call{Name: tc.name, Arguments: string(raw)})
+		if err == nil || a != nil || strings.Contains(err.Error(), "private-token-fixture") {
+			t.Fatalf("%s: %#v %v", tc.name, a, err)
+		}
+	}
+	if err := os.Link(auth, filepath.Join(root, "alias")); err != nil {
+		t.Skip("hard links unavailable")
+	}
+	if got, err := prep(t, w, "search", map[string]string{"query": "token"}).Execute(context.Background()); err != nil || strings.Contains(got, "private-token-fixture") || !strings.Contains(got, "ordinary-token-fixture") {
+		t.Fatal(got, err)
+	}
+	if got, err := prep(t, w, "list_files", map[string]string{}).Execute(context.Background()); err != nil || strings.Contains(got, "alias") || strings.Contains(got, "state/codex-auth.json") {
+		t.Fatal(got, err)
+	}
+	if err := os.Symlink(auth, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skip("symlink unavailable")
+	}
+	if s, err := w.Instructions("."); err == nil || strings.Contains(s, "private-token-fixture") {
+		t.Fatal(s, err)
+	}
+}
+func TestShellOmitsConnectionKeys(t *testing.T) {
+	t.Setenv("GX_API_KEY", "gx-connection-token")
+	t.Setenv("OPENAI_API_KEY", "openai-connection-token")
+	w := testWorkspace(t)
+	command := "printf '%s/%s' \"$GX_API_KEY\" \"$OPENAI_API_KEY\""
+	if runtime.GOOS == "windows" {
+		command = "set"
+	}
+	got, err := prep(t, w, "shell", map[string]string{"command": command}).Execute(context.Background())
+	if err != nil || strings.Contains(got, "connection-token") {
+		t.Fatal("shell inherited connection keys", err)
+	}
+}
+
+func TestConcurrentEditsRequireFreshPreviews(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "file", strings.Repeat("previous line\n", 100000))
+	const writers = 12
+	start := make(chan struct{})
+	results := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		other, err := Open(w.Root, filepath.Join(t.TempDir(), "codex-auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := prep(t, other, "write_file", map[string]string{"path": "file", "content": fmt.Sprint(i)})
+		go func() { <-start; _, err := a.Execute(context.Background()); results <- err }()
+	}
+	close(start)
+	successes := 0
+	for i := 0; i < writers; i++ {
+		err := <-results
+		if err == nil {
+			successes++
+			continue
+		}
+		if !strings.Contains(err.Error(), "changed after preview") {
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("%d edits used the same preimage", successes)
+	}
+}
+
+func TestCancellationWhileWaitingForEditLock(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "blocked", "before")
+	a := prep(t, w, "write_file", map[string]string{"path": "blocked", "content": "after"})
+	lock, err := lockEdit(context.Background(), a.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := a.Execute(ctx); err != context.DeadlineExceeded {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(a.Target)
+	if err != nil || string(got) != "before" {
+		t.Fatal(string(got), err)
+	}
+}

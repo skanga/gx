@@ -1,0 +1,122 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Git may invoke repository-defined clean filters even for status. Read the
+// effective option names using the same trusted binary and isolated environment.
+// Repositories using includes, filters or configured hooks go through review.
+func simpleGit(ctx context.Context, dir string) bool {
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", "--no-pager", "config", "--null", "--no-includes", "--name-only", "--list")
+	cmd.Dir = dir
+	cmd.Env = gitEnvironment()
+	var out limitedOutput
+	cmd.Stdout = &out
+	if cmd.Run() != nil || out.truncated {
+		return false
+	}
+	for _, key := range strings.Split(out.buf.String(), "\x00") {
+		switch key {
+		case "", "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase", "core.precomposeunicode", "user.name", "user.email", "remote.origin.url", "remote.origin.fetch":
+			continue
+		}
+		if strings.HasPrefix(key, "branch.") && (strings.HasSuffix(key, ".merge") || strings.HasSuffix(key, ".remote")) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+func gitEnvironment() []string {
+	return []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
+}
+
+type limitedOutput struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (o *limitedOutput) Write(p []byte) (int, error) {
+	n := min(outputLimit-o.buf.Len(), len(p))
+	o.buf.Write(p[:n])
+	o.truncated = o.truncated || n < len(p)
+	return len(p), nil
+}
+func (a *Action) run(ctx context.Context) (string, error) {
+	var cmd *exec.Cmd
+	if len(a.direct) > 0 {
+		if a.direct[0] == "pwd" {
+			return shellResult(a.Target+"\n", 0, false)
+		}
+		if a.direct[0] == "/usr/bin/git" && !simpleGit(ctx, a.Target) {
+			return "", errors.New("git configuration changed; request a new command")
+		}
+		cmd = exec.CommandContext(ctx, a.direct[0], a.direct[1:]...)
+		if a.direct[0] != "/usr/bin/which" {
+			cmd.Env = append(childEnvironment(), "PATH=/usr/local/bin:/usr/bin:/bin")
+		}
+		if a.direct[0] == "/usr/bin/git" {
+			cmd.Env = gitEnvironment()
+		}
+	} else if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/s", "/c", a.args["command"])
+	} else {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", a.args["command"])
+	}
+	if cmd.Env == nil {
+		cmd.Env = childEnvironment()
+	}
+	cmd.Dir = a.Target
+	configureProcess(cmd)
+	cmd.WaitDelay = time.Second
+	var output limitedOutput
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return "", fmt.Errorf("shell: %w", err)
+		}
+		code = exit.ExitCode()
+	}
+	return shellResult(output.buf.String(), code, output.truncated)
+}
+func shellResult(out string, code int, truncated bool) (string, error) {
+	b, err := json.Marshal(struct {
+		Output    string `json:"output"`
+		ExitCode  int    `json:"exit_code"`
+		Truncated bool   `json:"truncated,omitempty"`
+	}{out, code, truncated})
+	return string(b), err
+}
+
+func childEnvironment() []string {
+	env := os.Environ()
+	kept := env[:0]
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
+		if key != "GX_API_KEY" && key != "OPENAI_API_KEY" {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
