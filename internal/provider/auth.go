@@ -82,25 +82,42 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 	return err
 }
 
-// AuthDescription reports the local credential source without refreshing it.
-func (c *Client) AuthDescription() string {
+type AuthStatus struct {
+	Source               string
+	Refreshable, Expired bool
+	Help                 string
+}
+
+// LocalAuth reports the configured credential source without refreshing it.
+func (c *Client) LocalAuth() AuthStatus {
 	if c.APIKey != "" {
-		return "API key"
+		return AuthStatus{Source: "API key"}
 	}
 	if c.Protocol != "codex" {
-		return "none"
+		return AuthStatus{Source: "none"}
 	}
 	cred, err := c.load()
-	switch {
-	case errors.Is(err, ErrLoginRequired):
-		return "missing · run gx login"
-	case err != nil:
-		return "unavailable"
-	case !cred.ExpiresAt.After(time.Now()):
-		return "Codex subscription · expired · refreshable"
-	default:
-		return "Codex subscription · refreshable"
+	if errors.Is(err, ErrLoginRequired) {
+		return AuthStatus{Source: "missing", Help: "run gx login"}
 	}
+	if err != nil {
+		return AuthStatus{Source: "unavailable"}
+	}
+	return AuthStatus{Source: "Codex subscription", Refreshable: true, Expired: !cred.ExpiresAt.After(time.Now())}
+}
+
+func (a AuthStatus) String() string {
+	parts := []string{a.Source}
+	if a.Expired {
+		parts = append(parts, "expired")
+	}
+	if a.Refreshable {
+		parts = append(parts, "refreshable")
+	}
+	if a.Help != "" {
+		parts = append(parts, a.Help)
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (c *Client) load() (credentials, error) {

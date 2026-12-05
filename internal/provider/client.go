@@ -12,6 +12,7 @@ import (
 
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 
@@ -197,6 +198,15 @@ func (c *Client) endpointHash() string { return fmt.Sprintf("%x", sha256.Sum256(
 // ConnectionID scopes preferences without storing the configured URL.
 func (c *Client) ConnectionID() string {
 	return c.Protocol + ":" + c.endpointHash()
+}
+
+// EndpointOrigin omits userinfo, paths and queries that may contain credentials.
+func (c *Client) EndpointOrigin() string {
+	u, err := url.Parse(c.baseURL())
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func (c *Client) baseURL() string {

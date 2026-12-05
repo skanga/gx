@@ -76,9 +76,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				continue
 			}
 			switch word {
-			case "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider":
+			case "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status":
 				command = args[i:]
-			case "pr", "issue", "teams", "credits", "balance", "usage", "status", "doctor", "hook", "slack", "workspace", "upgrade", "update", "acp":
+			case "pr", "issue", "teams", "credits", "balance", "usage", "doctor", "hook", "slack", "workspace", "upgrade", "update", "acp":
 				return launch, nil, fmt.Errorf("gx command %q is not implemented", word)
 			}
 			if command != nil {

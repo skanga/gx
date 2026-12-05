@@ -138,6 +138,15 @@ func run() error {
 	if verb == "help" && subcommand == "completion" {
 		return shellCompletion(cli, []string{"--help"}, os.Stdout)
 	}
+	if verb == "help" && subcommand == "status" || verb == "status" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(statusUsage + "\nShow configuration and runtime information. Use --json for machine-readable output.")
+		return nil
+	}
+	if verb == "status" {
+		if err := validateStatusArgs(command[1:]); err != nil {
+			return err
+		}
+	}
 	if verb == "help" && subcommand == "permissions" || verb == "permissions" && len(command) == 2 && (subcommand == "-h" || subcommand == "--help") {
 		fmt.Fprintln(os.Stdout, "gx permissions [--json]\nShow the configured permission mode, rules and grants. Change the saved mode with /permissions in gx.")
 		return nil
@@ -155,7 +164,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -199,9 +208,11 @@ func run() error {
 	if verb == "session" && subcommand != "resume" {
 		return sessionCommand(storage, command[1:], os.Stdout)
 	}
-	var modeFlag bool
+	var modeFlag, modelFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "model":
+			modelFlag = true
 		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
 			modeFlag = true
 		}
@@ -211,7 +222,7 @@ func run() error {
 	}
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if verb == "" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
 			if err != nil {
 				return err
@@ -255,6 +266,9 @@ func run() error {
 		return client
 	}
 	client := newClient(*protocol)
+	if verb == "status" {
+		return showStatus(storage, *mode, effort, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
+	}
 	if verb == "provider" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()

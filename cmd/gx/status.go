@@ -1,0 +1,162 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"unicode"
+
+	"gx/internal/mcp"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/workspace"
+)
+
+const statusUsage = "gx status [--json]"
+
+func validateStatusArgs(args []string) error {
+	for _, arg := range args {
+		if arg == "--json" {
+			continue
+		}
+		reason := errors.New("invalid arguments")
+		if strings.HasPrefix(arg, "-") {
+			reason = unknownFlag(arg, []string{"--json", "--help"})
+		}
+		if slices.Contains(args, "--json") {
+			return sessionUsageFailure(os.Stdout, true, "status", "InvalidLocalSurfaceArgs", statusUsage, reason)
+		}
+		message := "usage: " + statusUsage
+		if strings.HasPrefix(arg, "-") {
+			message = "gx status: " + reason.Error() + "\n" + message
+		}
+		if _, err := fmt.Fprintln(os.Stderr, message); err != nil {
+			return err
+		}
+		return errors.Join(errReported, &usageError{message})
+	}
+	return nil
+}
+
+func statusText(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		switch {
+		case !unicode.IsControl(r):
+			b.WriteRune(r)
+		case r < 128:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		default:
+			fmt.Fprintf(&b, "\\u%04x", r)
+		}
+	}
+	return b.String()
+}
+
+func showStatus(storage, mode, effort string, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	w, err := workspace.OpenConfigured(repositoryRoot(cwd), client.AuthPath, storage, cwd)
+	if err != nil {
+		return err
+	}
+	model := client.Model
+	if model == "" {
+		model, err = profile.Model(storage, client.ConnectionID())
+		if err != nil {
+			return err
+		}
+	}
+	data := map[string]any{"kind": "status"}
+	var text strings.Builder
+	field := func(key string, value any) {
+		data[key] = value
+		fmt.Fprintf(&text, "[status] %s=%s\n", key, statusText(fmt.Sprint(value)))
+	}
+	field("model", model)
+	origin := "default"
+	switch {
+	case modelFlag && client.Model != "":
+		origin = "--model"
+	case client.Model != "":
+		origin = "GX_MODEL"
+	case model != "":
+		origin = "settings"
+	}
+	field("model_origin", origin)
+	if effort != "" {
+		field("effort", effort)
+	}
+	field("model_source", client.Protocol)
+	if endpoint := client.EndpointOrigin(); endpoint != "" {
+		field("provider_endpoint", endpoint)
+	}
+	revision := ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				revision = setting.Value[:min(12, len(setting.Value))]
+			}
+		}
+	}
+	field("build_revision", revision)
+	auth := client.LocalAuth()
+	field("auth", auth.Source)
+	var connected []string
+	for _, protocol := range []string{"chat", "codex"} {
+		state := auth
+		if protocol != client.Protocol {
+			state = newClient(protocol).LocalAuth()
+		}
+		if state.Source == "API key" || state.Refreshable {
+			connected = append(connected, protocol)
+		}
+	}
+	display := strings.Join(connected, ", ")
+	if display == "" {
+		display = "none"
+	}
+	field("connected_providers", display)
+	data["connected_providers"] = append([]string{}, connected...)
+	field("auth_refreshable", auth.Refreshable)
+	if auth.Expired {
+		field("auth_expired", true)
+	}
+	if auth.Help != "" {
+		field("auth_help", auth.Help)
+	}
+	field("permission_mode", mode)
+	field("workspace", w.Root)
+	field("gx_home", storage)
+	field("history_turns", 0)
+	field("session_permission_grants", 0)
+	field("agent_step_limit", w.MaxAgentSteps)
+	health := mcp.LocalHealth(storage, cwd)
+	data["mcp"] = health
+	if asJSON {
+		return json.NewEncoder(out).Encode(data)
+	}
+	fmt.Fprintf(&text, "[status] mcp_connection_check=%s\n[status] mcp_servers=%d mcp_configuration_issues=%d\n", health.ConnectionCheck, len(health.Servers), len(health.Issues))
+	for _, server := range health.Servers {
+		admission := "not_applicable"
+		if server.Admission != nil {
+			admission = *server.Admission
+		}
+		fmt.Fprintf(&text, "[status] mcp_server=%s source=%s scope=%s admission=%s transport=%s connection=%s authentication=%s\n", statusText(server.Name), server.Source, server.Scope, admission, server.Transport, server.Connection, server.Authentication)
+	}
+	for _, issue := range health.Issues {
+		fmt.Fprintf(&text, "[status] mcp_configuration_issue=%s\n", statusText(issue))
+	}
+	if health.InspectionError != nil {
+		fmt.Fprintf(&text, "[status] mcp_inspection_error=%s\n", statusText(*health.InspectionError))
+	}
+	_, err = io.WriteString(out, text.String())
+	return err
+}

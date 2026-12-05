@@ -25,6 +25,8 @@ import (
 )
 
 type Server struct {
+	required               bool
+	admission              *string
 	endpoint               string
 	headers                map[string]string
 	shared                 bool
@@ -165,6 +167,7 @@ func validateEndpoint(raw string) error {
 
 func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	var cfg struct {
+		Required                  bool  `json:"required"`
 		OperationTimeout          int64 `json:"operation_timeout_ms"`
 		Timeout                   int64 `json:"startup_timeout_ms"`
 		Type, URL, Cwd            string
@@ -181,6 +184,16 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return errors.New("invalid server definition")
+	}
+	s.required = cfg.Required
+	if s.Source == "project" {
+		admission := "pending"
+		if rejected {
+			admission = "rejected"
+		} else if approved {
+			admission = "approved"
+		}
+		s.admission = &admission
 	}
 	s.shared = true
 	if cfg.Shared != nil {

@@ -29,7 +29,10 @@ func (t *Terminal) statusFields() []statusField {
 	auth := "none"
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		fields = append(fields, statusField{"Provider", c.Protocol})
-		auth = c.AuthDescription()
+		if origin := c.EndpointOrigin(); origin != "" {
+			fields = append(fields, statusField{"Endpoint", origin})
+		}
+		auth = c.LocalAuth().String()
 	}
 	limit := "unlimited"
 	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
