@@ -25,7 +25,7 @@ func validateDiagnosticArgs(verb string, args []string) error {
 		usage = doctorUsage
 	}
 	for _, arg := range args {
-		if arg == "--json" || verb == "doctor" && arg == "--deep" {
+		if arg == "--json" || verb == "doctor" && (arg == "--deep" || arg == "--fix") {
 			continue
 		}
 		reason := errors.New("invalid arguments")

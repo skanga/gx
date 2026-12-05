@@ -21,7 +21,7 @@ import (
 	"gx/internal/workspace"
 )
 
-const doctorUsage = "gx doctor [--json] [--deep]"
+const doctorUsage = "gx doctor [--json] [--fix] [--deep]"
 
 type doctorCheck struct {
 	Group  string `json:"-"`
@@ -144,6 +144,20 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		scanCtx = parent
 	}
 	d.sessions(scanCtx, storage, deep)
+	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
+	if sweep.Removable > 0 {
+		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")
+	}
+	if sweep.Removed > 0 {
+		d.add("Sessions", "session", "ok", fmt.Sprintf("removed %d terminal or side folder(s) whose session is gone", sweep.Removed), "")
+	}
+	if sweep.Kept > 0 || sweepErr != nil {
+		detail := fmt.Sprintf("%d terminal or side folder(s) could not be inspected or removed", sweep.Kept)
+		if sweepErr != nil {
+			detail = "could not finish session cleanup: " + sweepErr.Error()
+		}
+		d.add("Sessions", "session", "warn", detail, "check the session folder permissions and rerun gx doctor")
+	}
 	for _, check := range (<-toolsDone).Checks {
 		d.add(check.Group, check.Name, check.Status, check.Detail, check.Fix)
 	}

@@ -144,7 +144,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts.")
+		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts and --fix to remove old orphaned session folders.")
 		return nil
 	}
 	if verb == "status" || verb == "doctor" {
@@ -169,7 +169,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx doctor [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}

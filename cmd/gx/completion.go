@@ -95,7 +95,7 @@ var completionFlags = map[string]string{
 	"mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
 	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
-	"doctor": "--deep --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
+	"doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
 }
 
 var completionValues = map[string]string{
