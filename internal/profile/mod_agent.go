@@ -41,14 +41,17 @@ func modsEnabled(storage string) bool {
 }
 
 // The store counts disabled and broken entries toward the 32 distinct names.
-func installedModNames(root string) []string {
+func installedModNames(root string) ([]string, bool, error) {
 	dir, err := os.Open(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
 	if err != nil {
-		return nil
+		return nil, false, err
 	}
 	defer dir.Close()
 	var names []string
-	for len(names) < 32 {
+	for {
 		entries, err := dir.ReadDir(32)
 		for _, entry := range entries {
 			name := entry.Name()
@@ -57,18 +60,22 @@ func installedModNames(root string) []string {
 			}
 			name = strings.TrimSuffix(name, ".off")
 			if !slices.Contains(names, name) {
-				names = append(names, name)
 				if len(names) == 32 {
-					break
+					slices.Sort(names)
+					return names, true, nil
 				}
+				names = append(names, name)
 			}
 		}
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			break
+		}
+		if err != nil {
+			return nil, false, err
 		}
 	}
 	slices.Sort(names)
-	return names
+	return names, false, nil
 }
 
 func loadModAgent(storage, name string) (AgentProfile, bool, error) {
@@ -92,7 +99,11 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 			f.Close()
 		}
 	}()
-	for _, mod := range installedModNames(root) {
+	installed, _, err := installedModNames(root)
+	if err != nil {
+		return empty, false, err
+	}
+	for _, mod := range installed {
 		dir, pin := findModAgent(root, mod, name)
 		if pin == nil {
 			continue
