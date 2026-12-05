@@ -396,9 +396,16 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred)
+		current, err := profile.SelectedProvider(storage)
 		if err != nil {
 			return err
+		}
+		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred, current == "gateway", nil)
+		if err != nil {
+			return err
+		}
+		if team.Warning != "" {
+			fmt.Fprintln(os.Stderr, team.Warning)
 		}
 		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
 		if err := profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model); err != nil {

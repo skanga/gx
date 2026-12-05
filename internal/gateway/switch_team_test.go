@@ -38,12 +38,12 @@ func TestSwitchTeamChecksBeforeSaving(t *testing.T) {
 		if r.URL.Path == "/v2/teams" {
 			body = `{"teams":[{"id":"old","slug":"old"},{"id":"new","slug":"new"}]}`
 		} else {
-			if r.URL.Query().Get("teamId") != "new" {
+			if r.URL.Query().Get("teamId") == "" {
 				t.Fatal("wrong team")
 			}
 			code = status
 			body = `{"data":[{"id":"first"},{"id":"retained"}]}`
-			if replace {
+			if replace && r.URL.Query().Get("teamId") == "new" {
 				if err := saveDeviceLogin(ctx, s); err != nil {
 					t.Fatal(err)
 				}
@@ -55,14 +55,18 @@ func TestSwitchTeamChecksBeforeSaving(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := list.Apply(ctx, "new", ""); !errors.Is(err, CatalogError("AuthenticationRejected")) {
+	if _, err := list.Apply(ctx, "new", "", false, nil); !errors.Is(err, CatalogError("AuthenticationRejected")) {
 		t.Fatalf("rejected catalog: %v", err)
 	}
 	if LocalRequestAuth().Source != "Vercel OIDC" {
 		t.Fatal("failed switch changed credential preference")
 	}
 	status, replace = 200, true
-	if _, err := list.Apply(ctx, "new", ""); err == nil {
+	list, err = LoadTeams(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := list.Apply(ctx, "new", "", false, nil); err == nil {
 		t.Fatal("overwrote concurrent login")
 	}
 	replace = false
@@ -70,14 +74,14 @@ func TestSwitchTeamChecksBeforeSaving(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := list.Apply(ctx, "new", "retained")
+	result, err := list.Apply(ctx, "new", "retained", false, nil)
 	if err != nil || result.Model != "retained" {
 		t.Fatal(result.Model, err)
 	}
 	if a := LocalRequestAuth(); a.Key != "saved" || a.Team != "new" {
 		t.Fatal("saved team not activated")
 	}
-	if _, err := list.Apply(ctx, "new", ""); err == nil {
+	if _, err := list.Apply(ctx, "new", "", false, nil); err == nil {
 		t.Fatal("accepted stale team list")
 	}
 }

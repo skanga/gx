@@ -52,6 +52,13 @@ func (e CatalogError) Error() string {
 	return "could not list models: " + detail
 }
 
+type catalogHTTPError struct {
+	CatalogError
+	status int
+}
+
+func (e catalogHTTPError) Unwrap() error { return e.CatalogError }
+
 func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, true) }
 
 // FetchPrivateCatalog verifies that the selected credential can access the gateway.
@@ -101,21 +108,23 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 			return Catalog{}, CatalogError("TransportFailure")
 		}
 		if resp.StatusCode != http.StatusOK {
+			// Reuse the connection across team probes with small error responses.
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
 			resp.Body.Close()
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				if key == "" || !publicFallback {
-					return Catalog{}, CatalogError("AuthenticationRejected")
+					return Catalog{}, catalogHTTPError{CatalogError("AuthenticationRejected"), resp.StatusCode}
 				}
 				key = ""
 				notice = "Your Gateway credential was rejected; using the public model catalog."
 				continue
 			case resp.StatusCode == 429:
-				return Catalog{}, CatalogError("RateLimited")
+				return Catalog{}, catalogHTTPError{CatalogError("RateLimited"), resp.StatusCode}
 			case resp.StatusCode >= 500 && resp.StatusCode < 600:
-				return Catalog{}, CatalogError("GatewayUnavailable")
+				return Catalog{}, catalogHTTPError{CatalogError("GatewayUnavailable"), resp.StatusCode}
 			default:
-				return Catalog{}, CatalogError("Unavailable")
+				return Catalog{}, catalogHTTPError{CatalogError("Unavailable"), resp.StatusCode}
 			}
 		}
 		const limit = 16 << 20

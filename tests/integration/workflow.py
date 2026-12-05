@@ -83,6 +83,8 @@ codex_recovery_endings = {
 
 
 
+team_step_up = False
+team_grant_limited = False
 credits_queries = []
 credits_release = threading.Event()
 
@@ -100,13 +102,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                                 token_endpoint=origin+"/token")).encode())
             return
         if self.path in ("/v2/teams", "/v2/teams?until=99"):
-            assert self.headers["Authorization"] == "Bearer device-native"
+            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
             result = (dict(teams=[dict(id="team_one", slug="first")], pagination=dict(next=99))
-                      if self.path == "/v2/teams" else dict(teams=[dict(id="team_two", slug="second")]))
+                      if self.path == "/v2/teams" else dict(teams=[
+                          dict(id="team_two", slug="second", limited=team_step_up and (team_grant_limited or self.headers["Authorization"] != "Bearer team-grant"), saml=dict(enforced=True)),
+                          dict(id="team_denied", slug="denied")]))
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
-            if self.headers.get("Authorization") == "Bearer device-native":
+            if self.headers.get("Authorization") in ("Bearer device-native","Bearer team-grant"):
+                if self.path.endswith("?teamId=team_denied"):
+                    self.mcp_reply(403, b"{}")
+                    return
                 assert self.path.partition("?")[2] in ("teamId=team_one", "teamId=team_two")
                 assert self.headers.get("x-vercel-ai-gateway-team") is None
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
@@ -118,7 +125,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
         if self.path in ("/coding-agent/v1/credits?teamId=team_two", "/coding-agent/v1/credits?teamId=team_one"):
-            assert self.headers["Authorization"] == "Bearer device-native"
+            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
@@ -228,7 +235,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 else:
                     assert form["device_code"] == ["device-fixture"]
                     assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
-                body = dict(access_token="device-native", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
+                body = dict(access_token="team-grant" if team_step_up else "device-native", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
             self.mcp_reply(200,json.dumps(body).encode())
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -239,8 +246,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Startup fixture answered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
                 return
             assert self.headers.get("ai-language-model-id") == "native-model"
-            assert self.headers.get("Authorization") in ("Bearer native-fixture", "Bearer device-native")
-            assert self.headers.get("x-vercel-ai-gateway-team") == ("team_two" if self.headers["Authorization"] == "Bearer device-native" else None)
+            assert self.headers.get("Authorization") in ("Bearer native-fixture", "Bearer team-grant")
+            assert self.headers.get("x-vercel-ai-gateway-team") == ("team_two" if self.headers["Authorization"] == "Bearer team-grant" else None)
             assert request["providerOptions"]["gateway"]["speed"] == "fast"
             last = request["prompt"][-1]
             if last["role"] == "user":
@@ -3102,14 +3109,35 @@ t.send(b"/provider gateway")
 t.expect(b"Provider: gateway")
 t.expect(b"gx> ")
 if sys.platform.startswith("linux"):
+    team_step_up = True
     t.send(b"/login gateway")
-    t.expect(b"Team [1/2]> ")
+    t.expect(b"needs SSO sign-in")
+    t.expect(b"no access")
+    t.expect(b"Team [1/3]> ")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
     assert json.loads(state.read_text())["team_id"] == "team_one"
     t.send(b"/login gateway")
-    t.expect(b"Team [1/2]> ")
+    t.expect(b"Team [1/3]> ")
+    t.send(b"denied")
+    t.expect(b"denied: no access")
+    t.expect(b"Team [1/1]> ")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    team_grant_limited = True
+    t.send(b"/login gateway")
+    t.expect(b"Team [1/3]> ")
     t.send(b"second")
+    t.expect(b"verify?team_id=team_two and verify code ABCD-EFGH.")
+    t.expect(b"new Vercel login does not grant access")
+    t.expect(b"gx> ")
+    prior_login = json.loads(state.read_text())
+    assert prior_login["access_token"] == "device-native" and prior_login["team_id"] == "team_one"
+    team_grant_limited = False
+    t.send(b"/login gateway")
+    t.expect(b"Team [1/3]> ")
+    t.send(b"second")
+    t.expect(b"verify?team_id=team_two and verify code ABCD-EFGH.")
     t.expect(b"Selected Vercel team: second (second).")
     t.expect(b"Provider: gateway")
     t.expect(b"gx> ")

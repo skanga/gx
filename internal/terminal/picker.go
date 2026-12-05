@@ -431,8 +431,8 @@ func (t *Terminal) teamPicker(teams *gateway.TeamSelection) *sessionPicker {
 	p := &sessionPicker{label: "Team", selected: teams.Current}
 	for _, team := range teams.Teams {
 		label := team.Name + " (" + team.Slug + ")"
-		if team.Limited {
-			label += " · requires team sign-in"
+		if mark := team.AccessLabel(); mark != "" {
+			label += " · " + mark
 		}
 		p.all = append(p.all, pickerItem{id: team.ID, text: label, search: strings.ToLower(label + " " + team.ID)})
 	}

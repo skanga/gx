@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+
 	"gx/internal/filelock"
 )
 
@@ -10,7 +12,7 @@ var ErrNoVercelLogin = errors.New("run gx login vercel first")
 
 type TeamSwitch struct {
 	LoginTeam
-	Model string
+	Model, Warning string
 }
 
 // TeamSelection pins the login and team shown to the user. A concurrent
@@ -19,6 +21,7 @@ type TeamSelection struct {
 	Teams                 []LoginTeam
 	Current               int
 	loginID, originalTeam string
+	credential            [sha256.Size]byte
 }
 
 func LoadTeams(ctx context.Context) (*TeamSelection, error) {
@@ -43,9 +46,14 @@ func LoadTeams(ctx context.Context) (*TeamSelection, error) {
 			break
 		}
 	}
+	p.checkTeams(ctx, s.Access)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.Current = defaultTeam(rows, p.Current)
 	return p, nil
 }
-func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string) (TeamSwitch, error) {
+func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, active bool, notify func(string, string)) (TeamSwitch, error) {
 	var selected LoginTeam
 	for _, team := range p.Teams {
 		if team.ID == id {
@@ -56,8 +64,8 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string) (T
 	if selected.ID == "" {
 		return TeamSwitch{}, errors.New("no Vercel team selected")
 	}
-	if selected.Limited {
-		return TeamSwitch{}, errors.New("the selected team requires its own Vercel sign-in")
+	if selected.Limited && notify == nil {
+		return TeamSwitch{}, errors.New("the selected team requires its own Vercel sign-in; choose it with /login gateway inside gx")
 	}
 	s, ok, err := savedLoginCredential(ctx, true)
 	if err != nil {
@@ -67,12 +75,40 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string) (T
 	if !ok || s.ID != p.loginID || s.TeamID != p.originalTeam {
 		return TeamSwitch{}, changed
 	}
-	catalog, err := catalogFor(ctx, RequestAuth{Key: s.Access, Team: id}, false)
-	if err != nil {
+	candidate := s
+	stepUp := selected.Limited
+	check := selected.check
+	if stepUp {
+		candidate, err = deviceGrant(ctx, s.Issuer, s.Client, id, notify)
+		if err != nil {
+			return TeamSwitch{}, err
+		}
+		rows, err := loginTeams(ctx, candidate.Issuer, candidate.Access)
+		if err != nil {
+			return TeamSwitch{}, err
+		}
+		found := false
+		for _, row := range rows {
+			if row.ID == id && !row.Limited {
+				selected = row
+				found = true
+				break
+			}
+		}
+		if !found {
+			return TeamSwitch{}, errors.New("new Vercel login does not grant access to the selected team")
+		}
+		check = teamCheck{}
+	}
+	if check.models == nil && check.err == nil || sha256.Sum256([]byte(candidate.Access)) != p.credential {
+		check = checkTeam(ctx, candidate.Access, id)
+	}
+	if err := ctx.Err(); err != nil {
 		return TeamSwitch{}, err
 	}
-	if len(catalog.Entries) == 0 {
-		return TeamSwitch{}, errors.New("the selected team has no Gateway models")
+	model, warning, err := check.pickModel(selected, preferredModel, active)
+	if err != nil {
+		return TeamSwitch{}, err
 	}
 	path, err := loginPath()
 	if err != nil {
@@ -90,16 +126,15 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string) (T
 	if err := ctx.Err(); err != nil {
 		return TeamSwitch{}, err
 	}
+	if stepUp {
+		if err := candidate.newID(); err != nil {
+			return TeamSwitch{}, err
+		}
+		latest = candidate
+	}
 	latest.TeamID, latest.TeamSlug, latest.Preferred = id, selected.Slug, true
 	if err := writeLogin(path, latest); err != nil {
 		return TeamSwitch{}, err
 	}
-	model := catalog.Entries[0].ID
-	for _, entry := range catalog.Entries {
-		if entry.ID == preferredModel {
-			model = entry.ID
-			break
-		}
-	}
-	return TeamSwitch{selected, model}, nil
+	return TeamSwitch{selected, model, warning}, nil
 }

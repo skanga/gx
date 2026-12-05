@@ -1127,7 +1127,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					preferred, err = profile.Model(t.Storage, teamTarget.ConnectionID())
 				}
 				if err == nil {
-					chosenTeam, err = teamChoices.Apply(ctx, teamID, preferred)
+					chosenTeam, err = teamChoices.Apply(ctx, teamID, preferred, client.Protocol == "gateway", func(page, code string) { t.print("Open " + page + " and verify code " + code + ".\n") })
 				}
 			}
 			result <- err
@@ -1648,6 +1648,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						prefix = picker.prefix()
 						t.drawPicker(picker, prefix)
 					} else {
+						if chosenTeam.Warning != "" {
+							t.print(chosenTeam.Warning + "\n")
+						}
 						t.print(fmt.Sprintf("Selected Vercel team: %s (%s).\n", chosenTeam.Name, chosenTeam.Slug))
 						catalog = nil
 						creditsReply = nil
@@ -1959,6 +1962,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if picker.label == "Team" {
 					id := picker.items[picker.selected].id
+					refused := false
+					for _, row := range teamChoices.Teams {
+						if row.ID == id && row.Refused() {
+							t.print(row.Slug + ": " + row.AccessLabel() + "\n")
+							refused = true
+							break
+						}
+					}
+					if refused {
+						t.drawPicker(picker, prefix)
+						continue
+					}
 					picker = nil
 					prefix = "gx> "
 					startTeams(id)

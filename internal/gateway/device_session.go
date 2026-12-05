@@ -53,12 +53,19 @@ func writeLogin(path string, s deviceSession) error {
 	defer clear(data)
 	return writePrivateFile(path, data)
 }
-func saveDeviceLogin(ctx context.Context, s deviceSession) error {
+func (s *deviceSession) newID() error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
 	s.ID = hex.EncodeToString(id[:])
+	return nil
+}
+
+func saveDeviceLogin(ctx context.Context, s deviceSession) error {
+	if err := s.newID(); err != nil {
+		return err
+	}
 	path, err := loginPath()
 	if err != nil {
 		return err

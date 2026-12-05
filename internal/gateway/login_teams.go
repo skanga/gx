@@ -17,6 +17,8 @@ type LoginTeam struct {
 	Slug    string
 	Name    string
 	Limited bool
+	SAML    struct{ Enforced bool }
+	check   teamCheck
 }
 
 var teamIdentifier = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")

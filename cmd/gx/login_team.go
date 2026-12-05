@@ -16,7 +16,11 @@ import (
 func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
 	fmt.Println("Select a Vercel team for AI Gateway:")
 	for i, t := range teams {
-		fmt.Printf("  %d. %s (%s)\n", i+1, t.Name, t.Slug)
+		label := t.Name + " (" + t.Slug + ")"
+		if mark := t.AccessLabel(); mark != "" {
+			label += " · " + mark
+		}
+		fmt.Printf("  %d. %s\n", i+1, label)
 	}
 	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 		return pickTeamKeys(ctx, teams, selected)

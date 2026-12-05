@@ -117,9 +117,19 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 	if id == "" {
 		id = defaultClientID
 	}
-	m, err := discoverIssuer(ctx, issuer)
+	session, err := deviceGrant(ctx, issuer, id, "", notify)
 	if err != nil {
 		return err
+	}
+	if err := session.selectTeam(ctx, choose); err != nil {
+		return err
+	}
+	return saveDeviceLogin(ctx, session)
+}
+func deviceGrant(ctx context.Context, issuer, id, teamID string, notify func(page, code string)) (deviceSession, error) {
+	m, err := discoverIssuer(ctx, issuer)
+	if err != nil {
+		return deviceSession{}, err
 	}
 	var d struct {
 		Device   string `json:"device_code"`
@@ -130,10 +140,10 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 		Interval int64  `json:"interval"`
 	}
 	if err := oauthJSON(ctx, m.Device, url.Values{"client_id": {id}, "scope": {"openid offline_access"}}, &d); err != nil {
-		return err
+		return deviceSession{}, err
 	}
 	if !validKey([]byte(d.Device)) || !validKey([]byte(d.Code)) || !issuerEndpoint(issuer, d.URI) || d.Complete != "" && !issuerEndpoint(issuer, d.Complete) || d.Expires <= 0 || d.Expires > 86400 || d.Interval < 0 || d.Interval > 86400 {
-		return errors.New("invalid Vercel device authorization")
+		return deviceSession{}, errors.New("invalid Vercel device authorization")
 	}
 	page := d.Complete
 	if page == "" {
@@ -141,6 +151,13 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, time.Duration(d.Expires)*time.Second)
 	defer cancel()
+	if teamID != "" {
+		u, _ := url.Parse(page)
+		q := u.Query()
+		q.Set("team_id", teamID)
+		u.RawQuery = q.Encode()
+		page = u.String()
+	}
 	notify(page, d.Code)
 	if d.Interval == 0 {
 		d.Interval = 5
@@ -148,7 +165,7 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 	for {
 		select {
 		case <-pollCtx.Done():
-			return pollCtx.Err()
+			return deviceSession{}, pollCtx.Err()
 		case <-time.After(time.Duration(d.Interval) * time.Second):
 		}
 		var grant tokenGrant
@@ -161,15 +178,12 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 			continue
 		}
 		if err != nil {
-			return err
+			return deviceSession{}, err
 		}
 		session := deviceSession{Issuer: issuer, Client: id}
 		if err := session.apply(grant); err != nil {
-			return err
+			return deviceSession{}, err
 		}
-		if err := session.selectTeam(ctx, choose); err != nil {
-			return err
-		}
-		return saveDeviceLogin(ctx, session)
+		return session, nil
 	}
 }
