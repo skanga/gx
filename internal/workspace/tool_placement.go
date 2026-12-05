@@ -33,7 +33,7 @@ func (p *ToolPlacement) Set(raw string) error {
 }
 
 func movableTool(name string) bool {
-	return name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+	return name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
 }
 
 func (p ToolPlacement) behind(name string) bool {

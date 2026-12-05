@@ -139,6 +139,7 @@
           "edit_file",
           "write_file",
           "shell",
+          "ask_user_question",
           "read_tool_result"
         ]
       },

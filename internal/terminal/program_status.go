@@ -29,7 +29,11 @@ func permissionStatus(prompt agent.ApprovalPrompt) string {
 		message += " "
 	}
 	message += choices
-	return programPrefix + "blocked:kind=permission:app=gx:msg=" + base64.StdEncoding.EncodeToString([]byte(message)) + "\x1b\\"
+	return blockedStatus("permission", message)
+}
+
+func blockedStatus(kind, message string) string {
+	return programPrefix + "blocked:kind=" + kind + ":app=gx:msg=" + base64.StdEncoding.EncodeToString([]byte(message)) + "\x1b\\"
 }
 
 // Keep each label on one line and truncate at a UTF-8 boundary.

@@ -62,6 +62,28 @@ func Tools() []model.Tool {
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{"search": map[string]any{"anyOf": []any{map[string]string{"type": "string"}, map[string]any{"type": "array", "minItems": 1, "maxItems": 3, "items": map[string]string{"type": "string"}}}}, "handle": map[string]string{"type": "string"}, "start_byte": map[string]any{"type": "integer", "minimum": 1}, "byte_count": map[string]any{"type": "integer", "minimum": 1}, "query": map[string]string{"type": "string"}},
 	}})
+	option := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []string{"label"},
+		"properties": map[string]any{
+			"label":       map[string]string{"type": "string", "description": "1 to 5 words of plain text."},
+			"description": map[string]string{"type": "string", "description": "Markdown, on one or more lines."},
+		},
+	}
+	question := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []string{"question", "options"},
+		"properties": map[string]any{
+			"question": map[string]string{"type": "string", "description": "Markdown, on one or more lines."},
+			"options":  map[string]any{"type": "array", "minItems": 2, "maxItems": 6, "items": option},
+		},
+	}
+	result = append(result, model.Tool{
+		Name:        "ask_user_question",
+		Description: "Ask 1 to 20 multiple-choice questions when a user decision is needed. The user can also type an answer. Omit the Other option.",
+		Parameters: map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"questions"},
+			"properties": map[string]any{"questions": map[string]any{"type": "array", "minItems": 1, "maxItems": 20, "items": question}},
+		},
+	})
 	return result
 }
 

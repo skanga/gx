@@ -71,6 +71,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
+	batch    *questionBatch
 	ctx      context.Context
 	text     string
 	status   string
@@ -334,7 +335,11 @@ func (t *Terminal) hide() {
 }
 
 func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (string, error) {
-	q := question{ctx: ctx, text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)}
+	return t.awaitQuestion(question{ctx: ctx, text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
+}
+
+func (t *Terminal) awaitQuestion(q question) (string, error) {
+	ctx := q.ctx
 	select {
 	case t.questions <- q:
 	case <-ctx.Done():
@@ -669,6 +674,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
 	t.Agent.Confirm = t.confirm
+	t.Agent.AskQuestions = t.askQuestions
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
 	defer t.Agent.Workspace.CloseShellJobs()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
@@ -1228,6 +1234,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
+				if waiting != nil && waiting.batch != nil {
+					t.drawQuestion(waiting.batch)
+					continue
+				}
 				if workspacePicker != nil {
 					t.drawWorkspaceMenu(workspacePicker)
 					continue
@@ -1274,6 +1284,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			savedDraft = input
 			input = composer{}
 			waiting = &q
+			if q.batch != nil {
+				waiting.status = q.batch.status()
+				t.drawQuestion(q.batch)
+				continue
+			}
 			prefix = "Allow? [y/N] "
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
@@ -1442,6 +1457,28 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return ExitSignal(syscall.SIGHUP)
 				}
 				return ev.err
+			}
+			if waiting != nil && waiting.batch != nil {
+				batch := waiting.batch
+				before := batch.current
+				complete, cancelled := batch.input(ev)
+				if complete {
+					t.hide()
+					if cancelled {
+						waiting.response <- ""
+					} else {
+						waiting.response <- "answered"
+					}
+					waiting = nil
+					input = savedDraft
+					prefix = "gx> "
+				} else {
+					if batch.current != before {
+						waiting.status = batch.status()
+					}
+					t.drawQuestion(batch)
+				}
+				continue
 			}
 			if workspacePicker != nil {
 				switch ev.key {

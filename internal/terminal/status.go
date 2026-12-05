@@ -120,10 +120,15 @@ func (t *Terminal) drawStatus(offset int) int {
 	return offset
 }
 
-func (t *Terminal) drawPanel(lines []string) {
+func (t *Terminal) drawPanel(lines []string) { t.drawPanelAt(lines, 0, 0) }
+
+func (t *Terminal) drawPanelAt(lines []string, row, column int) {
 	frame := strings.Join(lines, "\r\n") + "\r"
-	if len(lines) > 1 {
-		frame += fmt.Sprintf("\x1b[%dA", len(lines)-1)
+	if up := len(lines) - 1 - row; up > 0 {
+		frame += fmt.Sprintf("\x1b[%dA", up)
+	}
+	if column > 0 {
+		frame += fmt.Sprintf("\x1b[%dC", column)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -132,7 +137,7 @@ func (t *Terminal) drawPanel(lines []string) {
 		t.lineOpen = false
 	}
 	t.eraseFrame()
-	t.frameAbove = 0
+	t.frameAbove = row
 	t.frame = frame
 	fmt.Fprint(t.Out, frame)
 }

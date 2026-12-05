@@ -1,0 +1,193 @@
+package terminal
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/charmbracelet/x/term"
+	"github.com/rivo/uniseg"
+
+	"gx/internal/agent"
+)
+
+type questionBatch struct {
+	entries  []agent.Question
+	current  int
+	selected []int
+	drafts   []composer
+	answers  []string
+}
+
+func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
+	b := &questionBatch{entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
+	answer, err := t.awaitQuestion(question{ctx: ctx, batch: b, response: make(chan string, 1)})
+	if err != nil || answer == "" {
+		return nil, err
+	}
+	return b.answers, nil
+}
+
+func (b *questionBatch) status() string {
+	q := b.entries[b.current]
+	var choices strings.Builder
+	for i, opt := range q.Options {
+		fmt.Fprintf(&choices, " [%d] %s", i+1, statusLine(opt.Label, 160))
+	}
+	fmt.Fprintf(&choices, " [%d] Other (free text)", len(q.Options)+1)
+	head := fmt.Sprintf("Q%d of %d: ", b.current+1, len(b.entries))
+	message := head + statusLine(q.Text, 2048-len(head)-choices.Len()) + choices.String()
+	return blockedStatus("question", message)
+}
+
+// A numbered key confirms a listed choice. Other keeps its draft until Enter.
+func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
+	i := b.current
+	opts := b.entries[i].Options
+	draft := &b.drafts[i]
+	at := b.selected[i]
+	switch {
+	case ev.pasted:
+		if at == len(opts) {
+			draft.insertPaste(clean(ev.line), false)
+		}
+		return false, false
+	case ev.submit:
+		if ev.line != "" {
+			if n, err := strconv.Atoi(ev.line); err == nil && n >= 1 && n <= len(opts)+1 && at != len(opts) {
+				at = n - 1
+				b.selected[i] = at
+				if at == len(opts) {
+					return false, false
+				}
+			} else {
+				at = len(opts)
+				b.selected[i] = at
+				draft.set(ev.line)
+			}
+		}
+	case ev.key == 27 || ev.key == 3:
+		return true, true
+	case ev.key == '\t':
+		b.current = (i + 1) % len(b.entries)
+		return false, false
+	case ev.key == up || ev.key == down:
+		delta := 1
+		if ev.key == up {
+			delta = -1
+		}
+		b.selected[i] = (at + delta + len(opts) + 1) % (len(opts) + 1)
+		return false, false
+	case ev.key == '\n':
+		return false, false
+	case ev.key == '\r':
+	case at == len(opts):
+		draft.edit(ev.key)
+		return false, false
+	case ev.key >= '1' && ev.key <= '1'+key(len(opts)):
+		at = int(ev.key - '1')
+		b.selected[i] = at
+		if at == len(opts) {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+	if at == len(opts) {
+		answer := draft.expandedDraft()
+		if strings.TrimSpace(answer) == "" {
+			return false, false
+		}
+		b.answers[i] = answer
+	} else {
+		b.answers[i] = opts[at].Label
+	}
+	for step := 1; step <= len(b.entries); step++ {
+		next := (i + step) % len(b.entries)
+		if b.answers[next] == "" {
+			b.current = next
+			return false, false
+		}
+	}
+	return true, false
+}
+
+func (t *Terminal) drawQuestion(b *questionBatch) {
+	i := b.current
+	q := b.entries[i]
+	lines := strings.Split(fmt.Sprintf("Q%d of %d: %s", i+1, len(b.entries), q.Text), "\n")
+	selectedLine := 0
+	for n := 0; n <= len(q.Options); n++ {
+		label := "Other (free text)"
+		desc := ""
+		if n < len(q.Options) {
+			label = q.Options[n].Label
+			desc = q.Options[n].Description
+		}
+		marker := "  "
+		if n == b.selected[i] {
+			marker = "❯ "
+			selectedLine = len(lines)
+		}
+		lines = append(lines, fmt.Sprintf("%s[%d] %s", marker, n+1, label))
+		if desc != "" {
+			for _, line := range strings.Split(desc, "\n") {
+				lines = append(lines, "    "+line)
+			}
+		}
+	}
+	freeform := b.selected[i] == len(q.Options)
+	if !t.raw {
+		t.print(strings.Join(lines, "\n") + "\nChoose a number or enter an answer: ")
+		return
+	}
+	width, height, err := term.GetSize(t.fd)
+	if err != nil || width < 2 || height < 2 {
+		width, height = 80, 24
+	}
+	cursorColumn := 0
+	if freeform {
+		prefix := "Answer: "
+		if width <= len(prefix)+1 {
+			prefix = ""
+		}
+		text, back := b.drafts[i].viewport(width - 1 - len(prefix))
+		lines = append(lines, prefix+text)
+		selectedLine = len(lines) - 1
+		cursorColumn = len(prefix) + uniseg.StringWidth(text) - back
+	}
+	var rows []string
+	selectedRow := 0
+	for j, line := range lines {
+		if j == selectedLine {
+			selectedRow = len(rows)
+		}
+		g := uniseg.NewGraphemes(line)
+		var row strings.Builder
+		cols := 0
+		for g.Next() {
+			if cols > 0 && cols+g.Width() > width-1 {
+				rows = append(rows, row.String())
+				row.Reset()
+				cols = 0
+			}
+			row.WriteString(g.Str())
+			cols += g.Width()
+		}
+		rows = append(rows, row.String())
+	}
+	n := min(len(rows), height-1)
+	start := max(0, selectedRow-n+1)
+	rows = rows[start : start+n]
+	hint := "↑↓ choose · Enter confirm · Tab next question · Esc cancel"
+	var c composer
+	c.set(hint)
+	c.cursor = 0
+	hint, _ = c.viewport(width - 1)
+	cursorRow := 0
+	if freeform {
+		cursorRow = selectedRow - start
+	}
+	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn)
+}
