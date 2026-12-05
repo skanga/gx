@@ -765,6 +765,21 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "keep.tail"
 t.close()
 
+# Ctrl+Y repeats the last nonempty cut until a session switch.
+t = Terminal()
+os.write(t.fd, b"test one two\x17\x17\x19\x19done\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "test one one done"
+t.send(b"/new")
+t.expect(b"Started a new session.")
+t.expect(b"gx> ")
+os.write(t.fd, b"\x19fresh prompt\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "fresh prompt"
+t.close()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal()
 for accept in (b"\t", b"\x1b[C", b""):
@@ -2384,8 +2399,11 @@ os.write(t.fd, b" and $PICKER-tw")
 t.expect(b"and $PICKER-tw\x1b[2min")
 os.write(t.fd, b"\x1b[C")
 t.expect(b"and $picker-twin ")
+# Cut the entire draft, then restore both independently bound skill locations.
+os.write(t.fd, b"\x15\x19")
+t.expect(b"gx> Use $picker-twin and $picker-twin ")
 assert not requests
-exchange(t, " together.")
+exchange(t, "together.")
 picked = requests[0]["messages"][-1]["content"]
 assert picked.startswith("Use $picker-twin and $picker-twin together.")
 assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "Ambiguous skill" not in picked

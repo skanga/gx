@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,7 +36,13 @@ type boundSkill struct {
 
 func (b boundSkill) end() int { return b.start + 1 + utf8.RuneCountInString(b.skill.Name) }
 
+type killedText struct {
+	text  []rune
+	bound []boundSkill
+}
+
 type composer struct {
+	killed           killedText
 	slash            slashMenu
 	loadServers      func() []mcp.Server
 	bound            []boundSkill
@@ -113,21 +120,24 @@ func (c *composer) edit(k key) {
 		c.cursor = 0
 	case end, 5:
 		c.cursor = len(c.text)
-	case 21:
-		c.text = append(c.text[:0], c.text[c.cursor:]...)
-		c.cursor = 0
-	case 11:
-		c.text = c.text[:c.cursor]
-	case 23:
-		start := c.cursor
-		for start > 0 && unicode.IsSpace(c.text[start-1]) {
-			start--
+	case 21, 11, 23:
+		start, end := c.cursor, c.cursor
+		switch k {
+		case 21:
+			start = 0
+		case 11:
+			end = len(c.text)
+		case 23:
+			start = c.whitespaceWordStart()
 		}
-		for start > 0 && !unicode.IsSpace(c.text[start-1]) {
-			start--
+		if start < end {
+			c.captureKill(start, end)
+			c.text = slices.Delete(c.text, start, end)
+			c.cursor = start
 		}
-		c.text = append(c.text[:start], c.text[c.cursor:]...)
-		c.cursor = start
+	case 25:
+		c.text = slices.Insert(c.text, c.cursor, c.killed.text...)
+		c.cursor += len(c.killed.text)
 	case up, 16:
 		if c.index > 0 {
 			if c.index == len(c.history) {
@@ -179,6 +189,51 @@ func (c *composer) edit(k key) {
 		}
 		c.bound = kept
 	}
+	if k == 25 && len(c.killed.bound) != 0 {
+		at := len(c.bound)
+		for i, b := range c.bound {
+			if b.start >= oldCursor {
+				at = i
+				break
+			}
+		}
+		c.bound = slices.Insert(c.bound, at, c.killed.bound...)
+		for i := range c.killed.bound {
+			c.bound[at+i].start += oldCursor
+		}
+	}
+}
+
+func (c *composer) captureKill(start, end int) {
+	kill := killedText{text: slices.Clone(c.text[start:end])}
+	for _, b := range c.bound {
+		if b.start >= start && b.end() <= end {
+			b.ownsSpace = b.ownsSpace && b.end() < end && c.text[b.end()] == ' '
+			b.start -= start
+			kill.bound = append(kill.bound, b)
+		}
+	}
+	c.killed = kill
+}
+
+func (c *composer) whitespaceWordStart() int {
+	start := c.cursor
+	for start > 0 && c.text[start-1] == ' ' {
+		start--
+	}
+	wordEnd := start
+	for start > 0 && c.text[start-1] != ' ' {
+		start--
+	}
+	// A bound skill may contain spaces, or touch ordinary text on its left.
+	// The first skill encountered while moving left ends the cut.
+	for i := len(c.bound) - 1; i >= 0; i-- {
+		b := c.bound[i]
+		if end := b.end(); end >= start && end <= wordEnd {
+			return b.start
+		}
+	}
+	return start
 }
 
 func wordCharacter(r rune) bool {

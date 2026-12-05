@@ -60,7 +60,7 @@ const help = `/help                 Show commands and keys
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
 Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
-On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
+On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
 
 type question struct {
@@ -1035,6 +1035,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					continue
 				}
+				priorSession := t.Agent.Session
 				isFork := picker.label == "Fork"
 				var draft model.Message
 				if isFork {
@@ -1057,6 +1058,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(err.Error() + "\n")
 				} else {
 					input.clear()
+					if priorSession != t.Agent.Session {
+						input.killed = killedText{}
+					}
 					input.set(draft.Content)
 					t.images = draft.Images
 					if !t.raw && isFork {
@@ -1297,6 +1301,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if handled {
 					if priorID != t.Agent.Session.ID() {
+						input.killed = killedText{}
 						t.images = nil
 						input.clear()
 					}

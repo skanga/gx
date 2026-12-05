@@ -257,3 +257,44 @@ func TestCharacterMotionPreservesGraphemesAndBoundSkills(t *testing.T) {
 		}
 	}
 }
+
+func TestKillYankAtCursor(t *testing.T) {
+	var c composer
+	c.set("start 世界 end")
+	c.cursor = len([]rune("start 世界"))
+	c.edit(11)
+	c.edit(11) // Cutting nothing retains the last cut.
+	c.edit(home)
+	c.edit(25)
+	if got := string(c.text); got != " endstart 世界" || c.cursor != 4 {
+		t.Fatal(got, c.cursor)
+	}
+	c.edit(21)
+	c.edit(end)
+	c.edit(25)
+	if got := string(c.text); got != "start 世界 end" {
+		t.Fatal(got)
+	}
+}
+
+func TestKillYankSkillLocations(t *testing.T) {
+	var c composer
+	c.set("pre$two words $third")
+	first := boundSkill{start: 3, skill: workspace.Skill{Name: "two words", Path: "first"}, ownsSpace: true}
+	second := boundSkill{start: 14, skill: workspace.Skill{Name: "third", Path: "second"}}
+	c.bound = []boundSkill{first, second}
+	c.cursor = second.start
+	c.edit(23)
+	if got := string(c.text); got != "pre$third" {
+		t.Fatal(got)
+	}
+	c.edit(home)
+	c.edit(25)
+	c.edit(25)
+	if got := string(c.text); got != "$two words $two words pre$third" {
+		t.Fatal(got)
+	}
+	if len(c.bound) != 3 || c.bound[0].start != 0 || c.bound[1].start != 11 || c.bound[2].start != 25 || c.bound[2].skill.Path != "second" || !c.bound[1].ownsSpace {
+		t.Fatal(c.bound)
+	}
+}
