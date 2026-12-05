@@ -278,7 +278,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return history
 	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
+	refold := a.Session.NeedsReasoningRefold()
+	var submitted bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
+		submitted = false
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
 			return model.Message{}, err
@@ -290,6 +293,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}()
 		partial.Reset()
+		if refold {
+			rebuilt, err = a.compact(requestCtx, 0)
+			if err != nil {
+				return model.Message{}, err
+			}
+			refold = false
+		}
 		history := requestHistory()
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, tools, a.Workspace.AutoCompactPercent)
@@ -308,6 +318,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
 			return model.Message{}, err
 		}
+		submitted = true
 		if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
 			return p.TurnAfterCompaction(requestCtx, history, tools, stream)
 		}
@@ -318,7 +329,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		reply, err := request(false)
-		if errors.Is(err, model.ErrContextOverflow) {
+		if submitted && errors.Is(err, model.ErrContextOverflow) {
 			if _, err := a.compact(ctx, 0); err != nil {
 				return err
 			}

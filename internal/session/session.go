@@ -702,6 +702,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		s.pending[call.ID] = true
 	}
 	m = m.Clone()
+	if m.Codex != nil {
+		m.Codex.Checkpoints = len(s.state.Checkpoints)
+	}
 	if m.RequestEstimate != nil {
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}

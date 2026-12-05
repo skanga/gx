@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/session"
 )
 
 func TestCompactCancelRetryAndFork(t *testing.T) {
@@ -92,5 +93,136 @@ func TestSummaryOverflowRetriesSmallerExcerpts(t *testing.T) {
 	}
 	if !reflect.DeepEqual(a.Session.ContextMessages(), a.Session.Messages()) {
 		t.Fatal("failed compaction changed context")
+	}
+}
+
+func TestResumeRefoldsReasoningFromBeforeCheckpoint(t *testing.T) {
+	a, root := newTestAgent(t, "ask")
+	prior := &model.CodexReplay{Model: "gpt-6-astra", Items: []model.ReasoningItem{{Encrypted: "original"}}}
+	for _, m := range []model.Message{{Role: "user", Content: "old"}, {Role: "assistant", Content: "done"}, {Role: "user", Content: "retained"}, {Role: "assistant", Content: "saved answer", Codex: prior}} {
+		if err := a.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reproduce a checkpoint made by an older gx that retained the second turn.
+	if err := a.Session.SaveCheckpoint(0, 2, "first summary", session.CompactionFollowUp{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() {
+		t.Helper()
+		id := a.Session.ID()
+		if err := a.Session.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen()
+	// The failed summary must leave the checkpoint and its archive intact.
+	failures := 0
+	a.Provider = turnFunc(func(_ context.Context, _ []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+		if len(tools) > 0 {
+			t.Fatal("sent the conversation before repairing its checkpoint")
+		}
+		failures++
+		return model.Message{}, model.ErrContextOverflow
+	})
+	if err := a.Run(context.Background(), "retry this later"); !errors.Is(err, model.ErrContextOverflow) || failures != 4 || !a.Session.NeedsReasoningRefold() {
+		t.Fatalf("failed summary: attempts=%d err=%v", failures, err)
+	}
+	calls := 0
+	a.Provider = turnFunc(func(_ context.Context, h []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+		calls++
+		for _, m := range h {
+			if m.Codex != nil {
+				t.Fatal("replayed bound reasoning across a summary")
+			}
+		}
+		if len(tools) == 0 {
+			return model.Message{Role: "assistant", Content: "updated work notes"}, nil
+		}
+		if h[len(h)-1].Content != "continue" {
+			t.Fatal("lost current user prompt", h)
+		}
+		return model.Message{Role: "assistant", Content: "new answer", Codex: prior}, nil
+	})
+	if err := a.Run(context.Background(), "continue"); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 2 {
+		t.Fatal("sent conversation without first folding retained reasoning")
+	}
+	reopen()
+	if a.Session.NeedsReasoningRefold() {
+		t.Fatal("new reasoning should survive resume")
+	}
+	found := false
+	for _, m := range a.Session.ContextMessages() {
+		if m.Codex != nil {
+			if m.Content != "new answer" || m.Codex.Items[0].Encrypted != "original" {
+				t.Fatal(m)
+			}
+			found = true
+		}
+	}
+	if !found || a.Session.Messages()[3].Codex == nil {
+		t.Fatal("lost new replay or archived replay")
+	}
+}
+
+type bindingProvider struct{ turnFunc }
+
+func (bindingProvider) BindsReasoning() bool { return true }
+
+func TestManualCompactionFoldsBoundTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		callerBinds bool
+		replay      string
+		remaining   int
+	}{
+		{"active model binds", true, "", 0},
+		{"retained model binds", false, "gpt-6", 0},
+		{"retained model allows replay", false, "gpt-5", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestAgent(t, "ask")
+			assistant := model.Message{Role: "assistant", Content: "second answer"}
+			if tc.replay != "" {
+				assistant.Codex = &model.CodexReplay{Model: tc.replay, Items: []model.ReasoningItem{{Encrypted: "opaque"}}}
+			}
+			for _, m := range []model.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "first answer"}, {Role: "user", Content: "second"}, assistant} {
+				if err := a.Session.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fn := turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+				for _, m := range h {
+					if m.Codex != nil {
+						t.Fatal("opaque replay in summary request")
+					}
+				}
+				return model.Message{Role: "assistant", Content: "summary"}, nil
+			})
+			a.Provider = fn
+			if tc.callerBinds {
+				a.Provider = bindingProvider{fn}
+			}
+			if err := a.Compact(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			users := 0
+			for _, m := range a.Session.ContextMessages() {
+				if m.Role == "user" {
+					users++
+				}
+			}
+			if users != tc.remaining {
+				t.Fatalf("kept %d raw turns, want %d", users, tc.remaining)
+			}
+		})
 	}
 }

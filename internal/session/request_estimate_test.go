@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -37,5 +38,48 @@ func TestResumedCheckpointIgnoresEarlierRequestMeasurements(t *testing.T) {
 	h := s.ContextMessages()
 	if len(h) < 4 || h[len(h)-3].Content != "done" || h[len(h)-3].RequestEstimate != nil || h[len(h)-1].RequestEstimate == nil {
 		t.Fatalf("unexpected estimates after checkpoint: %+v", h)
+	}
+}
+
+func TestBoundReasoningCutKeepsOpenPromptAndSteering(t *testing.T) {
+	s, err := Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	call := model.Call{ID: "one", Name: "read_file", Arguments: `{"path":"README.md"}`}
+	msgs := []model.Message{
+		{Role: "user", Content: "inspect"},
+		{Role: "assistant", Calls: []model.Call{call}, Codex: &model.CodexReplay{Model: "gpt-6", Items: []model.ReasoningItem{{Encrypted: "old"}}}},
+		{Role: "tool", ToolCallID: "one", Content: "read complete"},
+		{Role: "steering", Content: "also explain the file"},
+	}
+	for _, m := range msgs {
+		if err := s.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start, end, _ := s.CompactionWindow(4, true)
+	if start != 0 || end != 3 {
+		t.Fatalf("cut [%d,%d)", start, end)
+	}
+	if err := s.SaveCheckpoint(start, end, "saved tool result", CompactionFollowUp{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.ContextMessages()
+	if len(h) != 3 || h[0].Content != "inspect" || h[1].Role != "assistant" || !strings.Contains(h[2].Content, "also explain the file") || s.NeedsReasoningRefold() {
+		t.Fatal(h)
+	}
+}
+
+func TestLegacyReplayWithCurrentUsageRecord(t *testing.T) {
+	m := model.Message{Role: "assistant", Codex: &model.CodexReplay{Model: "gpt-6", Items: []model.ReasoningItem{{Encrypted: "old format"}}}, RequestEstimate: &model.RequestEstimate{Checkpoints: 1}}
+	s := Session{state: snapshot{Messages: []model.Message{{Role: "user"}, m}, Checkpoints: []Checkpoint{{End: 1}}}}
+	if s.NeedsReasoningRefold() {
+		t.Fatal("current usage identifies a replay produced after the checkpoint")
+	}
+	s.state.Messages[1].RequestEstimate = nil
+	if !s.NeedsReasoningRefold() {
+		t.Fatal("legacy replay of unknown age needs a new summary")
 	}
 }

@@ -158,6 +158,9 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result
 }
 
+// BindsReasoning reports whether a local summary must fold every completed turn.
+func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
+
 func (c *Client) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
 	return c.conversationTurn(ctx, history, tools, emit, false)
 }

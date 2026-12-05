@@ -1,0 +1,60 @@
+package model
+
+import (
+	"strconv"
+	"strings"
+)
+
+// BindsReasoning matches the model families for which fx treats reasoning
+// replay as dependent on the exact preceding conversation.
+func BindsReasoning(name string) bool {
+	gpt := strings.TrimPrefix(name, "openai/")
+	if rest, ok := strings.CutPrefix(gpt, "gpt-"); ok {
+		major, _, valid := reasoningVersion(rest)
+		return valid && major >= 6
+	}
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(name, "anthropic/"), "claude-")
+	if !ok {
+		return false
+	}
+	for rest != "" {
+		part, next, _ := strings.Cut(rest, "-")
+		rest = next
+		digits := leadingDigits(part)
+		if digits == "" {
+			continue
+		}
+		major, minor, valid := reasoningVersion(part)
+		if !valid {
+			return false
+		}
+		if digits == part {
+			// Longer numeric suffixes on Claude model IDs are release dates.
+			if suffix := leadingDigits(rest); len(suffix) > 0 && len(suffix) <= 2 {
+				minor, _ = strconv.ParseUint(suffix, 10, 32)
+			}
+		}
+		return major > 4 || major == 4 && minor >= 6
+	}
+	return false
+}
+
+func leadingDigits(s string) string {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return s[:i]
+}
+
+func reasoningVersion(s string) (major, minor uint64, valid bool) {
+	digits := leadingDigits(s)
+	major, err := strconv.ParseUint(digits, 10, 32)
+	if err != nil {
+		return 0, 0, false
+	}
+	if rest, ok := strings.CutPrefix(s[len(digits):], "."); ok {
+		minor, err = strconv.ParseUint(leadingDigits(rest), 10, 32)
+	}
+	return major, minor, err == nil
+}

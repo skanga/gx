@@ -205,9 +205,30 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	return history
 }
 
+// NeedsReasoningRefold finds retained reasoning written before the current
+// summary. Older saves may identify its checkpoint only in the usage record.
+func (s *Session) NeedsReasoningRefold() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.state.Checkpoints)
+	if n == 0 {
+		return false
+	}
+	for _, m := range s.state.Messages[s.state.Checkpoints[n-1].End:] {
+		if boundReplay(m) && m.Codex.Checkpoints != n && (m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n) {
+			return true
+		}
+	}
+	return false
+}
+
+func boundReplay(m model.Message) bool {
+	return m.Codex != nil && len(m.Codex.Items) > 0 && model.BindsReasoning(m.Codex.Model)
+}
+
 // A zero retention forces the cut past the last completed exchange after a
 // provider overflow. Otherwise prefer whole turns, then keep the newest exchange.
-func (s *Session) CompactionWindow(keep int) (start, end int, older []model.Message) {
+func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, older []model.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.state.Checkpoints); n > 0 {
@@ -234,6 +255,22 @@ func (s *Session) CompactionWindow(keep int) (start, end int, older []model.Mess
 			if raw[i].Role == "assistant" && len(raw[i].Calls) > 0 && completedExchange(raw[:i]) {
 				end = i
 				break
+			}
+		}
+	}
+	// A local summary changes the prefix of every retained reply. Archive
+	// completed turns and tool exchanges together when any kept replay binds.
+	if foldAll || end > start && slices.ContainsFunc(raw[end:], boundReplay) {
+		end = len(raw)
+		// Steering queued after the last completed exchange belongs to the
+		// open turn. Leave that input available for the next request.
+		for end > start && raw[end-1].Role == "steering" {
+			end--
+		}
+		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0) && !completedExchange(raw[:end]) {
+			end = start
+			if len(turns) > 0 {
+				end = turns[len(turns)-1]
 			}
 		}
 	}
