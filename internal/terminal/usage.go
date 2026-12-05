@@ -67,7 +67,15 @@ func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool
 		ch := make(chan gateway.UsageReport, 1)
 		p.reply = ch
 		period := usagePeriods[p.index]
-		go func() { ch <- c.Usage(ctx, period) }()
+		go func() {
+			send := func(r gateway.UsageReport) {
+				select {
+				case ch <- r:
+				case <-ctx.Done():
+				}
+			}
+			send(c.Usage(ctx, period, send))
+		}()
 	}
 	if p.timer != nil {
 		p.timer.Stop()
@@ -160,7 +168,11 @@ func (p *usagePanel) lines(width, height int) []string {
 		}
 	}
 	if p.reply != nil {
-		label += " · fetching"
+		if r.Status == "fetching" {
+			label += " · updating…"
+		} else {
+			label += " · fetching"
+		}
 	} else if r.Fetched != nil {
 		age := time.Since(time.UnixMilli(*r.Fetched))
 		if age >= 0 && age < time.Minute {
@@ -172,6 +184,9 @@ func (p *usagePanel) lines(width, height int) []string {
 	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}
 	if !p.detail {
 		lines = append(lines, usageSummary(r)...)
+	}
+	if r.Status == "fetching" && !r.HasPeriod(period) {
+		lines = append(lines, "fetching "+period+" usage…")
 	}
 	if p.query != "" {
 		lines = append(lines, "┃ "+p.query)
@@ -248,6 +263,10 @@ func usageSummary(r gateway.UsageReport) []string {
 	} else if r.Status != "" {
 		lines = append(lines, "period       spend     requests     tokens")
 		for _, name := range usagePeriods {
+			if r.Status == "fetching" && !r.HasPeriod(name) {
+				lines = append(lines, fmt.Sprintf("%-7s   -          -     -", name))
+				continue
+			}
 			v := r.ForPeriod(name).Totals
 			lines = append(lines, fmt.Sprintf("%-7s   $%-10.4f %d     %d", name, v.Spend, v.Requests, v.Total))
 		}

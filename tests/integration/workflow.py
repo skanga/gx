@@ -87,6 +87,8 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 usage_queries = []
+usage_week_started = threading.Event()
+usage_week_release = threading.Event()
 team_step_up = False
 team_grant_limited = False
 credits_queries = []
@@ -106,6 +108,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.path.startswith("/v1/report?"):
                 assert self.headers.get("x-vercel-ai-gateway-team") == "team_two"
                 usage_queries.append(query)
+                if query["start_date"] != query["end_date"] and not usage_week_started.is_set():
+                    usage_week_started.set()
+                    assert usage_week_release.wait(15)
                 assert query["metered_scope"] == ["user"] and query["group_by"] == ["model"]
                 payload = {"results":[{"model":"provider/a","request_count":2,"input_tokens":10,"total_cost":0.5,"p90_ttft_ms":225,"cache_hit_pct":25}]}
             else:
@@ -3226,38 +3231,43 @@ t.expect(b"gx> ")
 assert len(gateway_attempts) == 10
 if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()
-    usage = Terminal(extra_env=dict(gateway_env, GX_PROVIDER="gateway"), flags=("usage","--period=today","--json"), first_output=b'"kind":"usage"')
-    usage.close(finished=True)
-    report = json.loads(usage.output)
-    assert report["status"] == "ready" and report["totals"]["input_tokens"] == 10
-    assert report["budget"] == {"limit":50,"spent":12,"period":"monthly"}
-    before = len(usage_queries)
     t.send(b"/usage")
-    t.expect(b"Usage 1  today  7d  [month]")
-    t.expect(b"provider/a")
-    assert len(usage_queries) == before + 1
-    os.write(t.fd, b"\t")
-    t.expect(b"Usage 1  [today]  7d  month")
-    os.write(t.fd, b"\t")
-    t.expect(b"Usage 1  today  [7d]  month")
+    assert usage_week_started.wait(10)
+    try:
+        t.expect("fetching month usage…".encode())
+        os.write(t.fd, b"\t")
+        t.expect(b"Usage 1  [today]  7d  month")
+        t.expect(b"provider/a")
+        os.write(t.fd, b"\t")
+        t.expect("fetching 7d usage…".encode())
+    finally:
+        usage_week_release.set()
+    t.expect(b"updated just now")
+    before = len(usage_queries)
+    assert before in (2, 3)
     os.write(t.fd, b"pa\r")
     t.expect(b"model 1 of 1")
     t.expect(b"input 20")
     t.expect(b"225.0ms")
-    assert len(usage_queries) == before + 1
+    assert len(usage_queries) == before
     os.write(t.fd, b"\x12")
     t.expect(b"fetching")
-    t.expect(b"updated")
-    assert len(usage_queries) == before + 2
+    t.expect(b"updated just now")
+    assert len(usage_queries) == before + 1
     os.write(t.fd, b"\x1b")
     t.expect(b"enter detail")
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
     t.send(b"/usage")
     t.expect(b"Usage 1  today  [7d]  month")
-    assert len(usage_queries) == before + 2
+    assert len(usage_queries) == before + 1
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
+    usage = Terminal(extra_env=dict(gateway_env, GX_PROVIDER="gateway"), flags=("usage","--period=today","--json"), first_output=b'"kind":"usage"')
+    usage.close(finished=True)
+    report = json.loads(usage.output)
+    assert report["status"] == "ready" and report["totals"]["input_tokens"] == 10
+    assert report["budget"] == {"limit":50,"spent":12,"period":"monthly"}
     codex_marker = state.parent / "codex-auth.json"
     codex_marker.write_text("{}")
     revoke_status = 503

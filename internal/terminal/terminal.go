@@ -1470,9 +1470,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.draw(prefix, &input)
 		case r := <-usage.reply:
-			usage.reply = nil
-			usage.cancel()
-			usage.cancel = nil
+			if r.Status != "fetching" {
+				usage.reply = nil
+				usage.cancel()
+				usage.cancel = nil
+			}
 			usage.report = r
 			t.drawUsage(&usage)
 		case <-usage.tick:
@@ -2243,7 +2245,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					usage.refresh(turns, client, false)
 					t.drawUsage(&usage)
 				} else {
-					t.print(client.Usage(turns, "month").Text())
+					t.print(client.Usage(turns, "month", nil).Text())
 					t.draw(prefix, &input)
 				}
 				continue

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -296,20 +297,59 @@ func (cache usageDays) report(r UsageReport) UsageReport {
 	return r
 }
 
+// UsageProgress receives snapshots that remain safe to read while the next request runs.
+type UsageProgress func(UsageReport)
+
+func (publish UsageProgress) snapshot(r UsageReport) {
+	if publish == nil {
+		return
+	}
+	r.Status = "fetching"
+	if r.Fetched != nil {
+		at := *r.Fetched
+		r.Fetched = &at
+	}
+	if r.days != nil {
+		d := *r.days
+		// Range slices and the inner metric maps are replaced, never mutated.
+		d.Ranges = maps.Clone(d.Ranges)
+		d.Performance = maps.Clone(d.Performance)
+		d.stale = maps.Clone(d.stale)
+		r.days = &d
+	}
+	if r.Codex != nil {
+		u := *r.Codex
+		r.Codex = &u
+	}
+	publish(r)
+}
+
+func (r UsageReport) HasPeriod(period string) bool {
+	if r.days == nil {
+		return r.Codex != nil
+	}
+	_, ok := r.days.Ranges[period]
+	return ok && !r.days.stale[period]
+}
+
 // ForPeriod selects a view of the same account snapshot without another request.
 func (r UsageReport) ForPeriod(period string) UsageReport {
 	r.Period = period
 	if r.days != nil {
+		if r.Status == "fetching" && !r.HasPeriod(period) {
+			r.Models, r.Totals, r.Fetched = []ModelUsage{}, UsageTotals{}, nil
+			return r
+		}
 		return r.days.report(r)
 	}
 	return r
 }
 
-func FetchUsage(ctx context.Context, period, provider string) UsageReport {
-	return fetchUsageAt(ctx, period, provider, time.Now().UTC())
+func FetchUsage(ctx context.Context, period, provider string, progress UsageProgress) UsageReport {
+	return fetchUsageAt(ctx, period, provider, time.Now().UTC(), progress)
 }
 
-func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) UsageReport {
+func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, progress UsageProgress) UsageReport {
 	r := UsageReport{Kind: "usage", Schema: 2, Source: "ai_gateway", Period: period, Models: []ModelUsage{}}
 	if provider != "" && provider != "gateway" {
 		return r.problem("unavailable", "unsupported_provider")
@@ -371,6 +411,9 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 	}
 	r.days = &cache
 	r = cache.report(r)
+	if cache.At != 0 || len(cache.Ranges) > 0 {
+		progress.snapshot(r)
+	}
 	first := now.AddDate(0, 0, 1-now.Day())
 	starts := []time.Time{now, now.AddDate(0, 0, -6), first}
 	periods := []string{"today", "7d", "month"}
@@ -408,6 +451,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time) U
 			cache.At = now.UnixMilli()
 		}
 		r = cache.report(r)
+		progress.snapshot(r)
 	}
 	at := now.UnixMilli()
 	cache.At = at

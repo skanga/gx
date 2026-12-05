@@ -421,7 +421,7 @@ func (c *Client) Logout() error {
 
 // SubscriptionUsage uses the selected account's saved token. Account usage must
 // only go to ChatGPT, independently of the model API base URL.
-func (c *Client) SubscriptionUsage(ctx context.Context, period string) gateway.UsageReport {
+func (c *Client) SubscriptionUsage(ctx context.Context, period string, progress gateway.UsageProgress) gateway.UsageReport {
 	cred, err := c.load()
 	if err == nil && !cred.ExpiresAt.After(time.Now()) {
 		cred, err = c.access(ctx, "")
@@ -433,11 +433,11 @@ func (c *Client) SubscriptionUsage(ctx context.Context, period string) gateway.U
 		}
 		return gateway.UsageReport{Kind: "usage", Schema: 2, Period: period, Source: "ai_gateway", Status: "unavailable", Reason: &reason, Models: []gateway.ModelUsage{}}
 	}
-	r := gateway.FetchCodexUsage(ctx, period, cred.AccessToken, cred.AccountID)
+	r := gateway.FetchCodexUsage(ctx, period, cred.AccessToken, cred.AccountID, progress)
 	if r.Reason != nil && *r.Reason == "refused" && ctx.Err() == nil {
 		updated, err := c.load()
 		if err == nil && updated.AccountID == cred.AccountID && updated.AccessToken != cred.AccessToken && updated.ExpiresAt.After(time.Now()) {
-			return gateway.FetchCodexUsage(ctx, period, updated.AccessToken, updated.AccountID)
+			return gateway.FetchCodexUsage(ctx, period, updated.AccessToken, updated.AccountID, progress)
 		}
 	}
 	return r
@@ -458,9 +458,9 @@ func (c *Client) UsageIdentity() [32]byte {
 	return sha256.Sum256([]byte(id))
 }
 
-func (c *Client) Usage(ctx context.Context, period string) gateway.UsageReport {
+func (c *Client) Usage(ctx context.Context, period string, progress gateway.UsageProgress) gateway.UsageReport {
 	if c.Protocol == "codex" {
-		return c.SubscriptionUsage(ctx, period)
+		return c.SubscriptionUsage(ctx, period, progress)
 	}
-	return gateway.FetchUsage(ctx, period, c.Protocol)
+	return gateway.FetchUsage(ctx, period, c.Protocol, progress)
 }

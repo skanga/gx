@@ -151,7 +151,7 @@ func parseCodexUsage(body []byte, now int64) (*CodexUsage, error) {
 
 const whamOrigin = "https://chatgpt.com/backend-api/wham"
 
-func FetchCodexUsage(ctx context.Context, period, token, account string) UsageReport {
+func FetchCodexUsage(ctx context.Context, period, token, account string, progress UsageProgress) UsageReport {
 	r := UsageReport{Kind: "usage", Schema: 2, Period: period, Source: "chatgpt", Models: []ModelUsage{}}
 	path, err := keyPath()
 	if err != nil {
@@ -172,6 +172,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string) UsageRe
 		r.Codex = cache.Usage
 		at := cache.At
 		r.Fetched = &at
+		progress.snapshot(r)
 	}
 	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, account, 256<<10)
 	if reason != "" {
@@ -185,12 +186,15 @@ func FetchCodexUsage(ctx context.Context, period, token, account string) UsageRe
 	if r.Codex != nil {
 		u.Profile, u.Breakdown = r.Codex.Profile, r.Codex.Breakdown
 	}
+	r.Codex, r.Fetched = u, &now
+	progress.snapshot(r)
 	get := func(path string) ([]byte, string) {
 		return accountUsageGet(ctx, whamOrigin+path, RequestAuth{Key: token}, account, 1<<20)
 	}
 	if body, reason := get("/profiles/me"); reason == "" {
 		if p := parseCodexProfile(body); p != nil {
 			u.Profile = p
+			progress.snapshot(r)
 		}
 	}
 	date := time.UnixMilli(now).UTC()
