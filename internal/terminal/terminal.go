@@ -108,6 +108,7 @@ type Terminal struct {
 	Agent              *agent.Agent
 	Storage, Repo      string
 	Version            string
+	rexSessionRename   bool
 	statusItems        map[string]bool
 	workspaceLabel     string
 	contextLabel       string
@@ -554,6 +555,13 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	return nil
 }
 
+func (t *Terminal) setSavedPermissionMode(selected string) error {
+	if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
+		return err
+	}
+	return t.Agent.SetPermissionMode(selected)
+}
+
 func (t *Terminal) setFast(enabled bool) bool {
 	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
 		t.print(err.Error() + "\n")
@@ -772,16 +780,12 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: /permissions [ask|auto|full-access|reset]\n")
 			break
 		}
-		if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
+		if err := t.setSavedPermissionMode(selected); err != nil {
 			t.print(err.Error() + "\n")
 			break
 		}
 		if strings.EqualFold(fields[1], "reset") {
 			t.Agent.ClearGrants()
-		}
-		if err := t.Agent.SetPermissionMode(selected); err != nil {
-			t.print(err.Error() + "\n")
-			break
 		}
 		t.print("Permission mode: " + selected + " (saved)\n")
 	case "/mode":
@@ -927,6 +931,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
+	t.rexSessionRename, _, err = profile.RexSetting(t.Storage, profile.RexSessionRename)
+	if err != nil {
+		t.print("Rex session naming disabled: " + err.Error() + "\n")
+		t.rexSessionRename = false
+	}
 	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
@@ -1350,7 +1359,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var renamer *rex.Renamer
 	if t.raw {
-		renamer = rex.StartRenamer(t.Storage, t.Repo)
+		renamer = rex.StartRenamer(t.Repo)
 		if renamer != nil {
 			defer renamer.Close()
 		}
@@ -1406,7 +1415,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if title := observed.CurrentTitle(); title != lastTitle {
 				lastTitle = title
 				tab.base = tabBase(title, fallbackTab)
-				if renamer != nil {
+				if renamer != nil && t.rexSessionRename {
 					renamer.Request(title)
 				}
 			}
@@ -2088,17 +2097,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				rows := settingsMenu.rows()
-				if len(rows) > 0 && rows[settingsMenu.selected].category == "Agent" && !settingsMenu.attempted && client != nil && done == nil {
+				if len(rows) > 0 && needsModelCatalog(rows[settingsMenu.selected].key) && !settingsMenu.attempted && client != nil && done == nil {
 					settingsMenu.attempted = true
 					loadCatalog("settings")
 				}
-				if key == "model" || key == "fast" || key == "effort" {
+				if needsModelCatalog(key) || key == "permission_mode" {
 					delta := 1
 					if ev.key == left {
 						delta = -1
 					}
 					change := settingChange{key, delta}
-					if catalogCommand == "settings" {
+					if needsModelCatalog(key) && catalogCommand == "settings" {
 						settingsMenu.pending = append(settingsMenu.pending, change)
 					} else if err := t.changeAgentSetting(settingsMenu, change); err != nil {
 						t.print(err.Error() + "\n")
@@ -2117,6 +2126,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							if v {
 								loadHistory()
 							}
+						}
+					} else if key == profile.RexSessionRename {
+						v := !t.rexSessionRename
+						_, err = profile.SetRexSetting(t.Storage, key, &v)
+						if err == nil {
+							t.rexSessionRename = v
 						}
 					} else {
 						err = t.toggleStatusItem(key)

@@ -26,7 +26,9 @@ var settingsRows = []settingRow{
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
+	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
+	{profile.RexSessionRename, "Rex session names", "Advanced", "In a Rex tab, name the Rex session after the chat title when Rex lets agents rename sessions"},
 }
 var settingsCategories = []string{"All", "Interface", "Agent", "Advanced"}
 
@@ -120,10 +122,18 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 			return "default"
 		}
 		return effort
+	case "permission_mode":
+		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.RexSessionRename:
+		return onOff(t.rexSessionRename)
 	case "history":
 		return onOff(history)
 	}
 	return onOff(t.statusItems[key])
+}
+
+func needsModelCatalog(key string) bool {
+	return key == "model" || key == "fast" || key == "effort"
 }
 
 func (p *settingsPanel) supportsFast(id string) bool {
@@ -137,6 +147,10 @@ func (p *settingsPanel) supportsFast(id string) bool {
 
 func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
 	switch change.key {
+	case "permission_mode":
+		modes := []string{"ask", "auto", "full-access"}
+		current := slices.Index(modes, t.Agent.PermissionMode())
+		return t.setSavedPermissionMode(modes[(current+len(modes)+change.delta)%len(modes)])
 	case "model":
 		p.picker = t.modelPicker(p.catalog)
 	case "effort":

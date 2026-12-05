@@ -1471,10 +1471,28 @@ esac
     wait_label("Review the test fixture.")
     t.send(b"/rename Release checklist")
     wait_label("Release checklist")
+    def toggle_rex_names(t, current, wanted):
+        t.send(b"/settings")
+        t.expect(b"Settings   [All]")
+        os.write(t.fd,b"rex session names")
+        t.expect(b"> Rex session names       "+current)
+        os.write(t.fd,b"\x1b[C")
+        t.expect(b"> Rex session names       "+wanted)
+        os.write(t.fd,b"\x1b")
+        t.expect(b"gx> ")
+    toggle_rex_names(t, b"on", b"off")
+    before = title_log.read_text()
+    t.send(b"/rename Personal notes")
+    t.expect(b'Personal notes"')
+    t.expect(b"gx> ")
+    toggle_rex_names(t, b"off", b"on")
+    assert title_log.read_text() == before and label.read_text() == "Release checklist"
+    t.send(b"/rename Team checklist")
+    wait_label("Team checklist")
     t.close()
     label.write_text("morning-atoll")
     t = Terminal(True, extra_env=title_env)
-    wait_label("Release checklist")
+    wait_label("Team checklist")
     t.close()
     before = title_log.read_text()
     subprocess.run([binary, "config", "set", "rex_session_rename", "false"], cwd=repo,
@@ -3092,6 +3110,26 @@ t.send(b"Check new model.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests[-1]["model"] == "gpt-5.6-luna" and "service_tier" not in requests[-1]
+t.close(terminate=True)
+
+# Permission mode changes take effect in the open session and on the next launch.
+mode_env = {"GX_HOME":str(tmp / "menu-mode"), "GX_MODE":""}
+t = Terminal(extra_env=mode_env)
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"permission")
+t.expect(b"> Permission mode         auto")
+for arrow, mode in [(b"D",b"ask"), (b"D",b"full access"), (b"C",b"ask")]:
+    os.write(t.fd,b"\x1b["+arrow)
+    t.expect(b"> Permission mode         "+mode)
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.send(b"/permissions")
+t.expect(b"Permission mode: ask")
+t.close(terminate=True)
+t = Terminal(extra_env=mode_env)
+t.send(b"/permissions")
+t.expect(b"Permission mode: ask")
 t.close(terminate=True)
 
 # Interface settings apply immediately and survive a new process.

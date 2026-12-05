@@ -6,4 +6,4 @@ import "context"
 
 func Install(context.Context, string, string, string) bool { return false }
 
-func StartRenamer(storage, workspace string) *Renamer { return nil }
+func StartRenamer(workspace string) *Renamer { return nil }

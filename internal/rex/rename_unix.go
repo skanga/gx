@@ -7,17 +7,11 @@ import (
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
-
-	"gx/internal/profile"
 )
 
-func StartRenamer(storage, workspace string) *Renamer {
+func StartRenamer(workspace string) *Renamer {
 	bin, block, ok := rexTarget()
 	if !ok || block[0] == '-' {
-		return nil
-	}
-	enabled, _, err := profile.RexSetting(storage, profile.RexSessionRename)
-	if !enabled || err != nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())

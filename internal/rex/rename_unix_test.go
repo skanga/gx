@@ -59,7 +59,7 @@ esac
 `
 
 func TestRenamerCoalescesAndReconcilesFailedWrite(t *testing.T) {
-	bin, work, storage := t.TempDir(), t.TempDir(), t.TempDir()
+	bin, work := t.TempDir(), t.TempDir()
 	t.Setenv("REX_BIN_DIR", bin)
 	t.Setenv("REX_BLOCK", "block:1")
 	t.Setenv("REX_SERVER", "unix:///fixture")
@@ -83,7 +83,7 @@ func TestRenamerCoalescesAndReconcilesFailedWrite(t *testing.T) {
 		}
 		t.Fatalf("timed out waiting for %s to contain %q", name, want)
 	}
-	r := StartRenamer(storage, work)
+	r := StartRenamer(work)
 	if r == nil {
 		t.Fatal("no renamer")
 	}
