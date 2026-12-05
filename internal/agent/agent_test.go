@@ -489,3 +489,28 @@ func TestSteeringReplacesInFlightRequestWithinTurn(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+func TestAssistantTextFinishesBeforeToolAndAfterProviderError(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	var output strings.Builder
+	a.AssistantText = func(text string) { output.WriteString(text) }
+	a.AssistantTextDone = func() { output.WriteString("[end]") }
+	a.ToolEvent = func(_ model.Call, status string) { output.WriteString("[" + status + "]") }
+	broken := errors.New("stream ended")
+	calls := 0
+	a.Provider = turnFunc(func(_ context.Context, _ []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {
+		calls++
+		if calls == 1 {
+			emit("Read **this")
+			return model.Message{Role: "assistant", Content: "Read **this", Calls: []model.Call{toolCall("list", "list_files", map[string]string{})}}, nil
+		}
+		emit("Partial **reply")
+		return model.Message{}, broken
+	})
+	if err := a.Run(context.Background(), "List the files"); !errors.Is(err, broken) {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "Read **this[end][started][completed]Partial **reply[end]" {
+		t.Fatal(got)
+	}
+}

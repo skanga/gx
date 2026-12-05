@@ -104,6 +104,7 @@ type Terminal struct {
 	frame          string
 	tail           strings.Builder
 	lineOpen       bool
+	markdownOutput *os.File
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -369,7 +370,9 @@ func (t *Terminal) transcript() {
 	for i, m := range messages {
 		if m.Content != "" {
 			op, question := questions[m.ToolCallID]
-			if m.Role != "tool" || !question || op.Result != m.Content || !t.showQuestionResult(op.Status, m.Content) {
+			if m.Role == "assistant" {
+				t.replayAssistant(m.Content)
+			} else if m.Role != "tool" || !question || op.Result != m.Content || !t.showQuestionResult(op.Status, m.Content) {
 				t.print(m.Role + "> " + m.Content + "\n")
 			}
 		}
@@ -379,7 +382,7 @@ func (t *Terminal) transcript() {
 			}
 		}
 		if m.InterruptedReply != "" {
-			t.print("assistant> " + m.InterruptedReply + "\n")
+			t.replayAssistant(m.InterruptedReply)
 			if i+1 == len(messages) || messages[i+1].Role != "steering" {
 				t.print("[interrupted]\n")
 			}
@@ -735,7 +738,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer signal.Stop(signals)
 	inputFile, inputOK := in.(*os.File)
 	outputFile, outputOK := t.Out.(*os.File)
-	if runtime.GOOS != "windows" && inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd()) {
+	interactiveTTY := inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
+	if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {
 			return err
@@ -746,6 +750,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
 		}()
+	}
+	if interactiveTTY {
+		t.markdownOutput = outputFile
+		stream := t.newReplyStream()
+		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
 	stopInput := make(chan struct{})
 	defer close(stopInput)

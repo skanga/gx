@@ -350,6 +350,10 @@ class Terminal:
             expected_signal = signal.SIGTERM
             os.kill(self.pid, signal.SIGTERM)
         elif not finished:
+            # A visible reply can precede the durable end of the turn.
+            states = re.findall(rb"\x1b\]7501;state=([a-z]+)", self.output)
+            if states and states[-1] == b"working":
+                self.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
             self.send(b"/quit")
             if resume_id is not None:
                 self.expect(b"Resume this session with:\r\ngx --resume " + resume_id.encode() + b"\r\n")
@@ -753,6 +757,7 @@ steps = [("shell", {"action": "interact", "session_id": detached["session_id"], 
          ("shell", {"action": "stop", "session_id": background["session_id"]})]
 t.send(b"Check both jobs and stop the background job.")
 t.expect(b"Session continued.")
+t.expect(b"gx> ")
 assert [json.loads(r["messages"][-1]["content"])["state"] for r in requests[1:]] == [
     "stopped", "running", "stopped"]
 t.close()
@@ -2054,6 +2059,43 @@ t.send(b"y")
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 2 and "Tool result body." in requests[-1]["messages"][-1]["content"]
+# The interactive renderer streams completed spans before the provider finishes.
+md_home = {"GX_HOME": str(tmp / "interactive-markdown"), "NO_COLOR": "1"}
+t = Terminal(extra_env=md_home)
+t.send(b"Render a streamed Markdown fixture.")
+try:
+    t.expect(b"Findings\r\n")
+    t.expect(b"Streaming bold words")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
+finally:
+    release_markdown.set()
+t.expect("│ one  │ two   │".encode())
+t.expect("─ go ─".encode())
+t.expect("  1. ✓ verified".encode())
+t.expect("│ │ quoted\r\n│ │ lazy\r\n│ │ continuation".encode())
+t.expect(b"Done.")
+t.expect(b"gx> ")
+assert b"# Findings" not in t.output and b"**bold words**" not in t.output
+t.close(terminate=True)
+t = Terminal(True, extra_env=md_home)
+assert b"assistant> Findings\r\nStreaming bold words" in t.output and b"**bold words**" not in t.output
+t.close(terminate=True)
+release_markdown.clear()
+
+# The end of an interrupted request flushes the pending inline span exactly once.
+t = Terminal(extra_env=md_home)
+t.send(b"Cancel the unfinished Markdown.")
+try:
+    t.expect(b"Partial ")
+    assert b"**unfinished" not in t.output
+    os.write(t.fd, b"\x03")
+    t.expect(b"**unfinished\r\n")
+    t.expect(b"Interrupted.")
+    assert t.output.count(b"**unfinished") == 1, t.output[-2000:]
+finally:
+    ask_interrupted.set()
+t.close(terminate=True)
+ask_interrupted.clear()
 t = Terminal(flags=("ask", "--no-color", "--no-save", "Render a streamed Markdown fixture."),
              first_output=b"gx ask --help")
 try:
@@ -2086,7 +2128,7 @@ try:
     os.kill(t.pid, signal.SIGINT)
     t.expect(b"**unfinished\r\n")
     t.close(finished=True, expected_signal=signal.SIGINT)
-    assert t.output.count(b"Partial **unfinished") == 1 and b"gx: " not in t.output
+    assert t.output.count(b"**unfinished") == 1, t.output[-2000:] and b"gx: " not in t.output
 finally:
     ask_interrupted.set()
 steps = []

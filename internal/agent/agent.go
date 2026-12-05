@@ -50,6 +50,7 @@ type Agent struct {
 	Print               func(string)
 	SkillDiagnostic     func(string)
 	AssistantText       func(string)
+	AssistantTextDone   func()
 	SystemPrompt        string
 	ShellTimeout        time.Duration
 	grantMu             sync.Mutex
@@ -335,6 +336,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return model.Message{}, err
 		}
 		submitted = true
+		if a.AssistantTextDone != nil {
+			defer a.AssistantTextDone()
+		}
 		if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
 			return p.TurnAfterCompaction(requestCtx, history, tools, stream)
 		}
@@ -354,7 +358,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			reply, err = request(true)
 		}
-		a.Print("\n")
+		if a.AssistantTextDone == nil {
+			a.Print("\n")
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
