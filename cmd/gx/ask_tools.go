@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -135,72 +136,150 @@ func (r askToolRow) text(width int, color bool) string {
 
 func (g *askToolGroup) text(width int, collapsed, color bool) string {
 	rows := g.rows()
+	if len(rows) == 0 {
+		return ""
+	}
 	if len(rows) == 1 {
 		return "● " + rows[0].text(width-2, color)
 	}
 	var added, removed int
-	var kinds []string
+	// The initial order breaks ties between kinds of work, as in fx.
+	kinds := []string{"edit", "command", "session", "read", "search", "other"}
 	counts := map[string]int{}
-	failed := 0
-	commandOK := false
+	seen := map[[2]string]bool{}
+	var writes, changes, runningChanges, runningCommands, failed int
+	commandMark := ""
 	for _, r := range g.calls {
-		if counts[r.kind] == 0 {
-			kinds = append(kinds, r.kind)
-		}
-		counts[r.kind]++
-		added += r.added
-		removed += r.removed
 		if r.status != "started" && r.status != "completed" {
 			failed++
+			if r.kind != "command" {
+				continue
+			}
 		}
-		if r.kind == "command" && r.status == "completed" {
-			commandOK = true
+		id := [2]string{r.kind, r.key}
+		switch r.kind {
+		case "edit", "read", "search", "session":
+			if r.key == "" || !seen[id] {
+				counts[r.kind]++
+				seen[id] = true
+			}
+		default:
+			counts[r.kind]++
+		}
+		if r.kind == "edit" {
+			changes++
+			writes += r.writes
+			if r.status == "started" {
+				runningChanges++
+			}
+		}
+		added += r.added
+		removed += r.removed
+		if r.kind == "command" {
+			switch r.status {
+			case "completed":
+				commandMark = " ✓"
+			case "error":
+				commandMark = " ✗"
+			case "started":
+				runningCommands++
+			}
 		}
 	}
+	if counts["command"] > 0 {
+		counts["session"] = 0
+	}
+	slices.SortStableFunc(kinds[1:], func(a, b string) int {
+		return cmp.Compare(counts[b], counts[a])
+	})
 	var names []string
+	commandIndex := -1
 	for _, kind := range kinds {
+		if counts[kind] == 0 {
+			continue
+		}
+		if len(names) == 3 {
+			names = append(names, "and more")
+			break
+		}
+		verb, noun := "", ""
 		switch kind {
 		case "command":
-			if counts[kind] == 1 {
-				names = append(names, "ran a command")
-			} else {
-				names = append(names, "ran commands")
+			verb, noun = "ran", "command"
+			if runningCommands == counts[kind] {
+				verb = "running"
 			}
-		case "session": // Interactions describe a command already counted by its launch.
-			if counts["command"] == 0 {
-				names = append(names, "used a shell session")
-			}
+		case "session":
+			verb, noun = "checked", "shell session"
 		case "read":
-			if counts[kind] == 1 {
-				names = append(names, "read a file")
-			} else {
-				names = append(names, "read files")
-			}
+			verb, noun = "read", "file"
 		case "search":
-			names = append(names, "searched")
+			verb = "searched"
 		case "edit":
-			name := "edited files"
-			if counts[kind] == 1 {
-				name = "edited a file"
+			verb, noun = "edited", "file"
+			switch {
+			case writes == changes && runningChanges > 0:
+				verb = "writing"
+			case writes == changes:
+				verb = "wrote"
+			case runningChanges > 0:
+				verb = "editing"
 			}
-			if collapsed {
-				if n := editCounts(added, removed, " ", false); n != "" {
-					name += " " + n
-				}
-			}
-			names = append(names, name)
 		default:
-			names = append(names, "used tools")
+			verb, noun = "used", "tool"
 		}
+		name := verb
+		if noun != "" {
+			if counts[kind] == 1 {
+				name += " a " + noun
+			} else {
+				name += " " + noun + "s"
+			}
+		}
+		if kind == "edit" && collapsed {
+			if n := editCounts(added, removed, " ", color); n != "" {
+				name += " " + n
+			}
+		}
+		if kind == "command" {
+			commandIndex = len(names)
+		}
+		names = append(names, name)
 	}
-	title := strings.Join(names, ", ")
-	var out strings.Builder
-	out.WriteString("● " + strings.ToUpper(title[:1]) + title[1:])
-	if commandOK {
-		out.WriteString(" ✓")
+	if len(names) == 0 {
+		names = append(names, fmt.Sprintf("%d calls failed", failed))
+		failed = 0
 	}
+	states := ""
 	if failed > 0 {
-		fmt.Fprintf(&out, " · %d failed", failed)
+		states = fmt.Sprintf(" · %d failed", failed)
+	}
+	if commandMark == " ✓" && runningCommands > 0 {
+		commandMark = ""
+	}
+	names[0] = "● " + strings.ToUpper(names[0][:1]) + names[0][1:]
+	var out strings.Builder
+	for kept := len(names); kept > 0; kept-- {
+		header := strings.Join(names[:kept], ", ")
+		if kept < len(names) {
+			header += " …"
+		}
+		tail := states
+		if commandIndex >= 0 && commandIndex < kept {
+			tail = commandMark + states
+		}
+		if uniseg.StringWidth(askPlainText.Replace(header+tail)) <= width {
+			out.WriteString(header + tail)
+			break
+		}
+		if kept == 1 {
+			tailWidth := uniseg.StringWidth(tail)
+			if 2*tailWidth <= width {
+				out.WriteString(clipToolText(askPlainText.Replace(names[0]), width-tailWidth) + tail)
+			} else {
+				out.WriteString(clipToolText(askPlainText.Replace(names[0])+tail, width))
+			}
+		}
 	}
 	for i, r := range rows {
 		if i == len(rows)-1 {

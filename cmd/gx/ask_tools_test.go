@@ -23,3 +23,35 @@ func TestEditRowKeepsCountsWhenClipped(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMixedToolHeaderOrdersWork(t *testing.T) {
+	var g askToolGroup
+	add := func(kind, key string) {
+		g.calls = append(g.calls, askToolRow{kind: kind, key: key, label: key, status: "completed", count: 1})
+	}
+	check := func(want string) {
+		t.Helper()
+		header, _, _ := strings.Cut(g.text(100, false, false), "\n")
+		if header != "● "+want {
+			t.Fatalf("got %q, want %q", header, want)
+		}
+	}
+	add("search", "pattern")
+	add("read", "a")
+	add("read", "a")
+	add("command", "test")
+	check("Ran a command, read a file, searched ✓")
+	add("read", "b")
+	check("Read files, ran a command, searched ✓")
+	add("edit", "a")
+	add("edit", "a")
+	check("Edited a file, read files, ran a command, and more ✓")
+	add("edit", "b")
+	check("Edited files, read files, ran a command, and more ✓")
+	header, _, _ := strings.Cut(g.text(30, false, false), "\n")
+	if header != "● Edited files, read files …" {
+		t.Fatal(header)
+	}
+	add("search", "another pattern")
+	check("Edited files, read files, searched, and more")
+}

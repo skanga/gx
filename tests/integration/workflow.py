@@ -2096,22 +2096,25 @@ assert len(requests) == 5 and b"Tool result body." not in t.output and b"Second 
 edit_path = "ask-group-lines.txt"
 empty_path = "ask-group-empty.txt"
 requests.clear()
-steps = [("write_file", {"path": edit_path, "content": "---first\n+++last"}),
+steps = [("read_file", {"path": "sample.txt"}),
+         ("write_file", {"path": edit_path, "content": "---first\n+++last"}),
          ("edit_file", {"path": edit_path, "old_string": "---first", "new_string": "middle\nsecond"}),
          ("edit_file", {"path": edit_path, "old_string": "middle\n", "new_string": ""}),
          ("write_file", {"path": empty_path, "content": ""}),
          ("edit_file", {"path": edit_path, "old_string": "absent", "new_string": "ignored"})]
 t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Apply the edit summary fixture."),
              first_output=b"gx ask --help", extra_env={"TERM": "xterm-256color"})
+t.expect(b"Wrote a file, read a file")
 t.expect(b"Wrote ask-group-lines.txt +2")
 t.expect(b"Edited ask-group-lines.txt +4/-1")
 t.expect(b"Edited ask-group-lines.txt +4/-2")
 t.expect(b"3 changes")
+t.expect(b"Edited files, read a file")
 t.expect(b"Wrote ask-group-empty.txt")
 t.expect(b"Failed: Editing ask-group-lines.txt")
 t.expect(b"Session continued.")
 t.close(finished=True)
-assert len(requests) == 6
+assert len(requests) == 7
 assert (repo / edit_path).read_bytes() == b"second\n+++last" and (repo / empty_path).read_bytes() == b""
 assert b"---first" not in t.output and b"+++last" not in t.output
 
