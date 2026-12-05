@@ -76,6 +76,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	configErr = errors.Join(configErr, err)
 	if w != nil {
 		d.Workspace, d.Limit = w.Root, w.MaxAgentSteps
+		for _, warning := range w.SettingsWarnings {
+			d.add("Config", "config", "warn", warning, "check the effort setting in settings.json")
+		}
 		_, notes := w.DiscoverSkills()
 		for _, note := range notes {
 			d.add("Config", "skill", "warn", note, "review the skill file")

@@ -85,13 +85,14 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 var completionCommands = map[string]string{
 	"":       "help ask login logout mcp models provider session sessions doctor status permissions completion config",
 	"mcp":    "list show approve reject add remove",
-	"config": "list get set unset", "config get": historyKey, "config set": historyKey, "config unset": historyKey, "config set " + historyKey: "true false",
+	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
 	"provider": "chat codex", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
 var completionFlags = map[string]string{
-	"mcp add": "--env --global --header --help --no-login --project", "mcp remove": "--global --help --project",
+	"config schema": "--project",
+	"mcp add":       "--env --global --header --help --no-login --project", "mcp remove": "--global --help --project",
 	"mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
 	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",

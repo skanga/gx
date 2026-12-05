@@ -575,6 +575,24 @@ os.write(t.fd, b"\x1b[A")
 t.expect(b"gx> /mode ask")
 t.close(terminate=True)
 
+# A launch override belongs to the open conversation. /new starts with
+# the configured effort, and both choices reach the chat request.
+assert configure("set", "effort", "high")["changed"]
+t = Terminal(flags=("--effort", "low"))
+t.send(b"Use the launch effort.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["reasoning_effort"] == "low"
+t.send(b"/new")
+t.expect(b"Started a new session.")
+t.expect(b"gx> ")
+t.send(b"Use the saved effort.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests[-1]["reasoning_effort"] == "high"
+t.close()
+assert configure("unset", "effort")["changed"]
+
 # Verify configuration precedence against the system message sent to the provider.
 marker = "Use the project instruction fixture."
 (repo / "AGENTS.md").write_text(marker)

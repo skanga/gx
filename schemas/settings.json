@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/skanga/gx/main/schemas/settings.json",
+  "title": "gx profile settings",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Schema used by editors to check this file."
+    },
+    "effort": {
+      "$ref": "#/$defs/effort"
+    },
+    "context_limits": {
+      "$ref": "#/$defs/context_limits"
+    },
+    "tool_placement": {
+      "$ref": "#/$defs/tool_placement"
+    },
+    "skill_symlink_authorities": {
+      "$ref": "#/$defs/skill_symlink_authorities"
+    },
+    "workspaces": {
+      "type": "object",
+      "description": "Overrides indexed by absolute workspace path.",
+      "additionalProperties": {
+        "$ref": "#/$defs/workspace"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "effort": {
+          "$ref": "#/$defs/effort"
+        },
+        "context_limits": {
+          "$ref": "#/$defs/context_limits"
+        },
+        "tool_placement": {
+          "$ref": "#/$defs/tool_placement"
+        },
+        "skill_symlink_authorities": {
+          "$ref": "#/$defs/skill_symlink_authorities"
+        },
+        "enabledMcpjsonServers": {
+          "$ref": "#/$defs/server_names"
+        },
+        "disabledMcpjsonServers": {
+          "$ref": "#/$defs/server_names"
+        },
+        "enableAllProjectMcpServers": {
+          "type": "boolean",
+          "description": "Approve all project MCP servers for this workspace."
+        }
+      },
+      "additionalProperties": false
+    },
+    "effort": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+      "description": "Reasoning effort for new sessions, such as auto, low, medium, high, or a provider-specific level."
+    },
+    "server_names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]+$"
+      }
+    },
+    "byte_limit": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        {
+          "type": "string",
+          "pattern": "^([0-9]+|[Oo][Ff][Ff])$"
+        }
+      ]
+    },
+    "context_limits": {
+      "type": "object",
+      "description": "Byte limits on project instructions and skills.",
+      "properties": {
+        "project_instruction_file_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "project_instructions_total_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "skill_description_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "skill_catalog_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "skill_chunk_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "skill_file_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool_placement": {
+      "type": "object",
+      "description": "Choose how a built-in tool is presented to the model.",
+      "propertyNames": {
+        "enum": [
+          "list_files",
+          "glob_files",
+          "search",
+          "grep_files",
+          "install_skill",
+          "read_file",
+          "edit_file",
+          "write_file",
+          "shell",
+          "read_tool_result"
+        ]
+      },
+      "additionalProperties": {
+        "enum": [
+          "direct",
+          "toolbox"
+        ]
+      }
+    },
+    "skill_symlink_authorities": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Absolute directories trusted for linked skills. Parent traversals are prohibited."
+    }
+  }
+}

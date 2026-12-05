@@ -71,6 +71,9 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	if err != nil {
 		return err
 	}
+	for _, warning := range w.SettingsWarnings {
+		fmt.Fprintln(os.Stderr, "gx:", warning)
+	}
 	model := client.Model
 	if model == "" {
 		model, err = profile.Model(storage, client.ConnectionID())
@@ -95,9 +98,13 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 		origin = "settings"
 	}
 	field("model_origin", origin)
-	if effort != "" {
-		field("effort", effort)
+	if effort == "" {
+		effort = w.DefaultEffort
 	}
+	if effort == "" {
+		effort = "auto"
+	}
+	field("effort", effort)
 	field("model_source", client.Protocol)
 	if endpoint := client.EndpointOrigin(); endpoint != "" {
 		field("provider_endpoint", endpoint)

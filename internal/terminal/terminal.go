@@ -427,6 +427,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
 				err = next.SetFast(*pref, binding)
 			}
+			if err == nil && t.Agent.Workspace.DefaultEffort != "" {
+				err = next.SetEffort(t.Agent.Workspace.DefaultEffort)
+			}
 			if err == nil {
 				err = t.activateSession(next, t.Model)
 			} else {
@@ -555,6 +558,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	t.overrideModel = t.Model
+	if (!resumed || t.PickSession) && t.Agent.Workspace.DefaultEffort != "" {
+		if err := t.Agent.Session.SetEffort(t.Agent.Workspace.DefaultEffort); err != nil {
+			return err
+		}
+	}
 	if err := t.Agent.Session.TrackLive(t.Model); err != nil {
 		return err
 	}

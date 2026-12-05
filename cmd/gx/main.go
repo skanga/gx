@@ -160,6 +160,9 @@ func run() error {
 		fmt.Println("gx provider <chat|codex>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
+	if verb == "help" && subcommand == "config" {
+		return configCommand("", []string{"--help"}, os.Stdout)
+	}
 	if verb == "help" && subcommand == "session" {
 		fmt.Println(sessionUsage)
 		return nil
@@ -333,6 +336,9 @@ func run() error {
 	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd)
 	if err != nil {
 		return err
+	}
+	for _, warning := range w.SettingsWarnings {
+		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}
 	maps.Copy(w.Placement, placement)
 	w.ContextLimits.Apply(limits)

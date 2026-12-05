@@ -21,6 +21,8 @@ import (
 type Workspace struct {
 	MCP                *mcp.Runtime
 	LaunchDirectory    string
+	DefaultEffort      string
+	SettingsWarnings   []string
 	Placement          ToolPlacement
 	ContextLimits      ContextLimits
 	Root               string
@@ -72,6 +74,12 @@ func OpenConfigured(root, authPath, storage, cwd string) (*Workspace, error) {
 	}
 	var paths []string
 	for _, layer := range layers {
+		if layer.EffortWarning != "" {
+			w.SettingsWarnings = append(w.SettingsWarnings, layer.EffortWarning)
+		}
+		if layer.Effort != "" {
+			w.DefaultEffort = layer.Effort
+		}
 		var placed ToolPlacement
 		for name, value := range layer.Placement {
 			if _, duplicate := placed[profile.CanonicalToolName(name)]; duplicate {

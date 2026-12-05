@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/skanga/gx/main/schemas/gx.json",
+  "title": "gx project settings",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Schema used by editors to check this file."
+    },
+    "context": {
+      "type": "boolean",
+      "description": "Load project instructions from AGENTS.md."
+    },
+    "max_agent_steps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807,
+      "description": "Maximum agent steps per turn. Zero allows an unlimited number."
+    },
+    "max_tool_result_bytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 9223372036854775807,
+      "description": "Byte budget for each tool result in model context."
+    }
+  },
+  "additionalProperties": false
+}

@@ -10,21 +10,25 @@ import (
 	"sort"
 	"strings"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	ws "gx/internal/workspace"
+	"gx/schemas"
 	"maps"
 	"slices"
 )
 
 const historyKey = "prompt_history.enabled"
-const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>] [--global|--workspace] [--json] [--show-origin]"
+const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|schema [--project]] [--global|--workspace] [--json] [--show-origin]"
 
 func configCommand(root string, args []string, out io.Writer) error {
 	var words []string
 	var unknownFlag string
-	var asJSON, origin, global, workspace bool
+	var asJSON, origin, global, workspace, project bool
 	for _, arg := range args {
 		switch arg {
+		case "--project":
+			project = true
 		case "--json":
 			asJSON = true
 		case "--global":
@@ -34,7 +38,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, fast_mode, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, fast_mode, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -82,15 +86,27 @@ func configCommand(root string, args []string, out io.Writer) error {
 		if len(words) != 3 {
 			invalid = "set needs a key and a value, as in gx config set " + historyKey + " true"
 		}
-	case op == "list":
+	case op == "list" || op == "schema":
 		if len(words) != 1 {
 			invalid = "list and schema take no key"
 		}
 	default:
-		invalid = "the first word is list, get, set, or unset"
+		invalid = "the first word is list, get, set, unset, or schema"
+	}
+	if invalid == "" && op == "schema" && (asJSON || origin || global || workspace) {
+		invalid = "schema takes only --project"
+	}
+	if invalid == "" && project && op != "schema" {
+		invalid = "--project goes with gx config schema"
 	}
 	if invalid != "" {
+		if !asJSON {
+			invalid += "\nusage: " + configUsage
+		}
 		return fail("InvalidConfigArgs", invalid)
+	}
+	if op == "schema" {
+		return schemas.Write(out, project)
 	}
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
 	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
@@ -101,7 +117,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && settingFile(words[1]) == "" {
+	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "effort" && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			msg += " " + words[1]
@@ -172,7 +188,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		if key == "" || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == "effort" || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -192,6 +208,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
+				}
+				if layer.Effort != "" && (key == "" || key == "effort") {
+					entry.Key, entry.Value = "effort", layer.Effort
+					entries = append(entries, entry)
 				}
 				if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {
 					entry.Key, entry.Value = "skill_symlink_authorities", layer.Authorities
@@ -238,6 +258,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "fast_mode"
+				if key == "effort" {
+					v = "auto"
+				}
 				if key == profile.StepSetting {
 					v = 0
 				} else if key == profile.ToolBytesSetting {
@@ -314,7 +337,18 @@ func configCommand(root string, args []string, out io.Writer) error {
 	var value any
 	var changed bool
 	var err error
-	if placementKey {
+	if key == "effort" {
+		raw := ""
+		if op == "set" {
+			raw = words[2]
+			if _, e := model.ParseEffort(raw); e != nil {
+				return fail("InvalidConfigValue", e.Error())
+			}
+			value = raw
+		}
+		changed, err = profile.SetEffort(root, raw)
+		file = filepath.Join(root, profile.SettingsFile)
+	} else if placementKey {
 		if key == "tool_placement" {
 			return fail("InvalidConfigValue", "select a tool with tool_placement.<name>")
 		}

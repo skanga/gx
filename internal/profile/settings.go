@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"gx/internal/filelock"
+	"gx/internal/model"
 )
 
 const HistorySetting = "prompt-history.enabled"
@@ -153,6 +154,8 @@ func ProjectSettings(dir string) (map[string]json.RawMessage, string, error) {
 const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
+	EffortWarning           string
+	Effort                  string
 	EnabledMCP, DisabledMCP []string
 	AllMCP                  bool
 	Placement               map[string]string
@@ -162,6 +165,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	Effort      json.RawMessage `json:"effort"`
 	EnabledMCP  []string        `json:"enabledMcpjsonServers"`
 	DisabledMCP []string        `json:"disabledMcpjsonServers"`
 	AllMCP      bool            `json:"enableAllProjectMcpServers"`
@@ -215,6 +219,16 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
 		entry := SettingsLayer{Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		if len(layer.Effort) > 0 && string(layer.Effort) != "null" {
+			var raw string
+			err := json.Unmarshal(layer.Effort, &raw)
+			if err == nil {
+				entry.Effort, err = model.ParseEffort(raw)
+			}
+			if err != nil {
+				entry.EffortWarning = fmt.Sprintf("ignoring invalid %s effort in %s", origin, SettingsFile)
+			}
+		}
 		if layer.Placement != nil && (json.Unmarshal(layer.Placement, &entry.Placement) != nil || entry.Placement == nil) {
 			return nil, fmt.Errorf("%s: %s tool_placement must be an object mapping tools to placements", SettingsFile, origin)
 		}
@@ -236,6 +250,28 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 		layers = append(layers, entry)
 	}
 	return layers, nil
+}
+
+// SetEffort changes the profile preference. An empty value removes it.
+func SetEffort(root, value string) (bool, error) {
+	return editSettings(root, nil, value != "", func(node map[string]any) (bool, error) {
+		old, exists := node["effort"]
+		if value == "" {
+			delete(node, "effort")
+			return exists, nil
+		}
+		level, err := model.ParseEffort(value)
+		if err != nil {
+			return false, err
+		}
+		if text, ok := old.(string); ok {
+			if previous, err := model.ParseEffort(text); err == nil && previous == level {
+				return false, nil
+			}
+		}
+		node["effort"] = level
+		return true, nil
+	})
 }
 
 // SetToolPlacement changes a single leaf while preserving other profile and

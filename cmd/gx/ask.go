@@ -125,6 +125,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if err != nil {
 		return fail(1, "WorkspaceError", err)
 	}
+	for _, warning := range w.SettingsWarnings {
+		fmt.Fprintln(os.Stderr, "gx:", warning)
+	}
 	maps.Copy(w.Placement, o.placement)
 	w.ContextLimits.Apply(o.contextLimits)
 	var s *session.Session
@@ -140,6 +143,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "SessionError", err)
 	}
 	defer s.Close()
+	if effort == "" && o.resume == "" {
+		effort = w.DefaultEffort
+	}
 	if effort != "" {
 		if err = s.SetEffort(effort); err != nil {
 			return fail(1, "SessionError", err)
