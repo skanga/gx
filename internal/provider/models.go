@@ -36,6 +36,9 @@ type capabilityCatalog struct {
 }
 
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
+	if c.Connection != nil {
+		return connectionCapabilities(c.Connection.ModelMetadata(id)), nil
+	}
 	cached := c.capabilityCatalog.Load()
 	if cached == nil || cached.connection != c.ConnectionID() {
 		if _, err := c.Models(ctx); err != nil {
@@ -201,6 +204,9 @@ func codexModels(b []byte) ([]CatalogModel, error) {
 
 // ContextWindow reports capacity already advertised for the active model.
 func (c *Client) ContextWindow() uint32 {
+	if c.Connection != nil {
+		return c.Connection.ModelMetadata(c.Model).ContextWindow
+	}
 	catalog := c.capabilityCatalog.Load()
 	if catalog == nil || catalog.connection != c.ConnectionID() {
 		return 0

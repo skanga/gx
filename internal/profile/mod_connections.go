@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type ModSend struct {
@@ -17,6 +18,10 @@ type ModSend struct {
 	Header string `json:"header"`
 }
 type ConnectionModel struct {
+	Request         map[string]json.RawMessage
+	Efforts         []ConnectionEffort
+	ToolUse         *bool
+	OutputField     string
 	ID              string
 	ContextWindow   uint32 `json:"context_window"`
 	MaxOutputTokens uint32 `json:"max_output_tokens"`
@@ -116,7 +121,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			ToolChoice  string          `json:"tool_choice_mode"`
 			FetchModels bool            `json:"fetch_models"`
 			Metadata    json.RawMessage `json:"model_metadata"`
-			Defaults    ConnectionModel `json:"model_defaults"`
+			Defaults    json.RawMessage `json:"model_defaults"`
 			Reviewer    string          `json:"reviewer_model"`
 			Protocol    string
 			BaseURL     string `json:"base_url"`
@@ -169,14 +174,24 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail(".tool_choice_mode", "expected send or omit")
 		}
 		p.ToolChoice = cfg.ToolChoice
-		p.FetchModels, p.Defaults, p.Reviewer = cfg.FetchModels, cfg.Defaults, cfg.Reviewer
+		p.FetchModels, p.Reviewer = cfg.FetchModels, cfg.Reviewer
+		p.Defaults, err = parseConnectionModel(cfg.Protocol, cfg.Defaults, ConnectionModel{})
+		if err != nil {
+			return fail(".model_defaults", err.Error())
+		}
 		models, err := modMembers(cfg.Metadata)
 		if err != nil {
 			return fail(".model_metadata", "this must be a JSON object")
 		}
+		if len(models) > 256 {
+			return fail(".model_metadata", "too many declared models")
+		}
 		for _, item := range models {
-			model := cfg.Defaults
-			if _, err := modMembers(item.raw); err != nil || json.Unmarshal(item.raw, &model) != nil || strings.TrimSpace(item.name) == "" {
+			model, err := parseConnectionModel(cfg.Protocol, item.raw, p.Defaults)
+			if err != nil {
+				return fail(".model_metadata."+item.name, err.Error())
+			}
+			if item.name == "" || len(item.name) > 1024 || strings.TrimSpace(item.name) != item.name || strings.IndexFunc(item.name, unicode.IsControl) >= 0 {
 				return fail(".model_metadata", "invalid model metadata")
 			}
 			model.ID = item.name

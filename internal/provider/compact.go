@@ -45,10 +45,14 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 			break
 		}
 	}
+	effort := ""
+	if c.ReasoningEffort != nil {
+		effort = c.ReasoningEffort()
+	}
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = projectToolImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {
-			return json.Marshal(c.buildRequest(c.Model, c.endpointHash(), view, definitions))
+			return json.Marshal(c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions))
 		}
 		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{connection, c.Model}), build)
 		if err != nil {

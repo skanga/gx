@@ -163,7 +163,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result
 }
 
-func (c *Client) buildRequest(name, endpointHash string, history []model.Message, tools []model.Tool) object {
+func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) object {
 	body := requestBody(c.responses(), name, endpointHash, history, tools)
 	if c.Connection == nil {
 		return body
@@ -179,6 +179,35 @@ func (c *Client) buildRequest(name, endpointHash string, history []model.Message
 			items[0]["role"] = "system"
 		} else {
 			body["input"] = items[1:]
+		}
+	}
+	meta := c.Connection.ModelMetadata(name)
+	if meta.MaxOutputTokens != 0 {
+		field := meta.OutputField
+		if c.responses() {
+			field = "max_output_tokens"
+		} else if field == "" {
+			field = "max_tokens"
+		}
+		limit := meta.MaxOutputTokens
+		if meta.ContextWindow != 0 && limit >= meta.ContextWindow {
+			limit = min(32768, meta.ContextWindow/8)
+		}
+		body[field] = limit
+	}
+	if c.responses() && len(meta.Efforts) > 0 {
+		body["include"] = []string{"reasoning.encrypted_content"}
+	}
+	for key, v := range meta.Request {
+		body[key] = v
+	}
+	effective := model.EffectiveEffort(meta.EffortNames(), effort)
+	for _, level := range meta.Efforts {
+		if level.Name == effective {
+			for key, v := range level.Fields {
+				body[key] = v
+			}
+			break
 		}
 	}
 	if len(tools) > 0 && c.Connection.ToolChoice == "send" {
@@ -239,7 +268,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	}
 	options := object{}
 	hasEffort := effort != "" && effort != "auto"
-	if codex && (hasEffort || fast) {
+	if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -254,11 +283,11 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		if effort != "auto" {
 			options["reasoning"] = object{"effort": effort, "summary": "auto"}
 		}
-	} else if !codex && hasEffort {
+	} else if c.Connection == nil && !codex && hasEffort {
 		options["reasoning_effort"] = effort
 	}
 	build := func(messages []model.Message) ([]byte, error) {
-		request := c.buildRequest(name, endpointHash, messages, tools)
+		request := c.buildRequest(name, endpointHash, effort, messages, tools)
 		maps.Copy(request, options)
 		return json.Marshal(request)
 	}

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,5 +108,50 @@ func TestConfiguredResponses(t *testing.T) {
 	turn, err := c.Turn(context.Background(), []model.Message{{Role: "system", Content: "instructions"}, {Role: "user", Content: "hello"}}, nil, nil)
 	if err != nil || turn.Content != "configured response" {
 		t.Fatal(turn, err)
+	}
+}
+
+func TestConfiguredModelRequestFields(t *testing.T) {
+	for _, protocol := range []string{"openai-chat-completions", "openai-responses"} {
+		t.Run(protocol, func(t *testing.T) {
+			settings := t.TempDir()
+			field := ""
+			limitKey := "max_output_tokens"
+			if protocol == "openai-chat-completions" {
+				field = `"output_limit_field":"max_completion_tokens",`
+				limitKey = "max_completion_tokens"
+			}
+			data := `{"providers":{"custom":{"base_url":"http://localhost/v1","protocol":"` + protocol + `","auth":{"type":"none"},"model_defaults":{"context_window":8192,"max_output_tokens":256,` + field + `"request":{"unused":1}},"model_metadata":{"example":{"request":{"temperature":0.2,"seed":9007199254740993},"reasoning_efforts":{"deep":{"temperature":0.7,"reasoning":{"effort":"high"}}}}}}}}`
+			if err := os.WriteFile(filepath.Join(settings, "settings.json"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			defs, notes, release := profile.ProviderConnections(settings)
+			defer release()
+			if len(defs) != 1 || len(notes) != 0 {
+				t.Fatal(notes)
+			}
+			c := Client{Protocol: "custom", Connection: &defs[0], Model: "example", ReasoningEffort: func() string { return "deep" }}
+			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				if string(body["temperature"]) != "0.7" || string(body["reasoning"]) != `{"effort":"high"}` || string(body[limitKey]) != "256" || body["unused"] != nil || body["reasoning_effort"] != nil || string(body["seed"]) != "9007199254740993" {
+					t.Error("unexpected request fields", body)
+				}
+				if protocol == "openai-responses" {
+					if string(body["include"]) != `["reasoning.encrypted_content"]` {
+						t.Error("missing reasoning include")
+					}
+					fmt.Fprint(w, events(responseEnd))
+				} else {
+					fmt.Fprint(w, events(chatStop))
+				}
+			}))
+			if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

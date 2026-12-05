@@ -218,6 +218,9 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 // effortPicker handles direct choices and builds the menu from the same list.
 func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, cycle bool) *sessionPicker {
 	levels := []string{"auto"}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && c.Connection != nil {
+		levels = append(levels, c.Connection.ModelMetadata(t.Model).EffortNames()...)
+	}
 	for _, entry := range catalog {
 		if entry.ID != t.Model || entry.Capabilities == nil {
 			continue
@@ -367,6 +370,9 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 		return
 	}
 	var caps provider.Capabilities
+	if client.Connection != nil {
+		caps.Efforts = client.Connection.ModelMetadata(id).EffortNames()
+	}
 	for _, entry := range catalog {
 		if entry.ID == id && entry.Capabilities != nil {
 			caps = *entry.Capabilities

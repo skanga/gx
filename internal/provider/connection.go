@@ -33,6 +33,10 @@ func (c *Client) connectionHeaders(req *http.Request) error {
 	return nil
 }
 
+func connectionCapabilities(meta profile.ConnectionModel) Capabilities {
+	return Capabilities{ContextWindow: meta.ContextWindow, MaxOutputTokens: meta.MaxOutputTokens, ImageInput: meta.Vision, Efforts: meta.EffortNames()}
+}
+
 func (c *Client) connectionModels(ctx context.Context) ([]CatalogModel, error) {
 	rows := []CatalogModel{}
 	seen := make(map[string]bool)
@@ -42,8 +46,9 @@ func (c *Client) connectionModels(ctx context.Context) ([]CatalogModel, error) {
 		}
 		seen[id] = true
 		row := CatalogModel{ID: id, Source: c.Protocol}
-		if meta.ContextWindow != 0 || meta.MaxOutputTokens != 0 || meta.Vision != nil {
-			row.Capabilities = &Capabilities{ContextWindow: meta.ContextWindow, MaxOutputTokens: meta.MaxOutputTokens, ImageInput: meta.Vision, Efforts: []string{}}
+		if meta.ContextWindow != 0 || meta.MaxOutputTokens != 0 || meta.Vision != nil || meta.Efforts != nil || meta.ToolUse != nil {
+			caps := connectionCapabilities(meta)
+			row.Capabilities = &caps
 		}
 		rows = append(rows, row)
 	}

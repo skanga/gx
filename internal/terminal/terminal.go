@@ -1648,7 +1648,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
 				t.hide()
-				if client.Protocol == "codex" && catalog == nil {
+				if (client.Protocol == "codex" || client.Connection != nil) && catalog == nil {
 					loadCatalog("Ctrl-T")
 				} else {
 					applyCatalog("Ctrl-T")
@@ -2019,8 +2019,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			codexEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && client.Protocol == "codex"
-			if codexEffort && catalog != nil {
+			catalogEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && (client.Protocol == "codex" || client.Connection != nil)
+			if catalogEffort && catalog != nil {
 				applyCatalog(line)
 				continue
 			}
@@ -2033,7 +2033,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if (line == "/model" && client != nil) || codexEffort {
+			if (line == "/model" && client != nil) || catalogEffort {
 				loadCatalog(line)
 				continue
 			}
