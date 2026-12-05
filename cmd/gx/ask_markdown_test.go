@@ -88,3 +88,28 @@ func TestUnlabeledFenceAtEndOfResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestAskMarkdownQuoteAndListBlocks(t *testing.T) {
+	const source = "# Title ###\n- [ ] pending **task**\n+ [X] completed\n  * [x]\n• [ ]\n- [x]literal\n1. [ ] first\n   12) [X] nested\n   continuation\n\n> > source\\\nlazy **second** line\n> ## Heading ##\noutside\n> - [ ] quoted\nplain\\\\\n> quote\n---\noutside\n- - -\n    ```text\n    - [x] literal\\\n  line two\n    ```\nEOF\\"
+	const want = "Title\n☐ pending task\n✓ completed\n  ✓\n☐\n• [x]literal\n  1. ☐ first\n      12) ✓ nested\n     continuation\n\n│ │ source\n│ │ lazy second line\n│ Heading\noutside\n│ ☐ quoted\nplain\\\n│ quote\n────────────\noutside\n────────────\n─ text ─\n- [x] literal\\\nline two\nEOF\\\n"
+	render := func(parts []string) string {
+		var out strings.Builder
+		m := markdownStream{out: &out, width: func() int { return 12 }}
+		for _, s := range parts {
+			m.push(s)
+		}
+		m.finish()
+		return out.String()
+	}
+	if got := render([]string{source}); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	for i := range source {
+		if got := render([]string{source[:i], source[i:]}); got != want {
+			t.Fatalf("split %d: %q", i, got)
+		}
+	}
+	if got := render(strings.Split(source, "")); got != want {
+		t.Fatal(got)
+	}
+}

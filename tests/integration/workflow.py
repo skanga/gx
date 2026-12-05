@@ -167,7 +167,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             def event(text, finish=None):
                 return ("data: " + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": finish}]}) + "\n\n").encode()
             first = event("# Findings\nStreaming **bo") + event("ld words** and then more")
-            final = event(".\n\n| Name | Value |\n|---|---|\n| one | two |\n\n```go\nvar x = 42\n```\nDone.", "stop") + b"data: [DONE]\n\n"
+            final = event(".\n\n| Name | Value |\n|---|---|\n| one | two |\n\n```go\nvar x = 42\n```\n1. [x] verified\n> > quoted\nlazy continuation\n\nDone.", "stop") + b"data: [DONE]\n\n"
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(first) + len(final)))
@@ -585,6 +585,8 @@ finally:
 t.expect("│ one  │ two   │".encode())
 t.expect("─ go ─".encode())
 t.expect(b"var x = 42")
+t.expect("  1. ✓ verified".encode())
+t.expect("│ │ quoted\r\n│ │ lazy continuation".encode())
 t.expect(b"Done.")
 t.close(finished=True)
 assert b"**" not in t.output and b"# Findings" not in t.output and b"```" not in t.output

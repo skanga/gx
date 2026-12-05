@@ -30,6 +30,9 @@ type markdownStream struct {
 	start         int
 	previous      rune
 	fence         string
+	fenceIndent   int
+	quote         string
+	ordered       []orderedIndent
 	code          syntax.Painter
 	unlabeled     bool
 	unlabeledCode strings.Builder
@@ -63,7 +66,7 @@ func (m *markdownStream) push(chunk string) {
 		head, tail, ended := strings.Cut(chunk, "\n")
 		m.pending.WriteString(head)
 		if ended {
-			m.line()
+			m.line(true)
 			chunk = tail
 		} else {
 			m.preview()
@@ -78,7 +81,7 @@ func (m *markdownStream) preview() {
 		return
 	}
 	if !m.prose {
-		if mayStartMarkdownBlock(rest) {
+		if m.quote != "" || len(m.ordered) > 0 || mayStartMarkdownBlock(rest) {
 			return
 		}
 		m.flushTable()
@@ -123,13 +126,16 @@ func (m *markdownStream) consume(src string) {
 }
 
 func mayStartMarkdownBlock(s string) bool {
+	if possibleOrdered.MatchString(s) || strings.HasPrefix(s, "•") || thematicRule(s) {
+		return true
+	}
 	switch s[0] {
-	case ' ', '\t', '#', '|':
+	case ' ', '\t', '#', '|', '>':
 		return true
 	case '+', '-', '*':
-		return len(s) == 1 || s[1] == ' ' || strings.Trim(s, s[:1]) == ""
+		return len(s) == 1 || s[1] == ' ' || s[1] == '\t' || strings.Trim(s, s[:1]+" \t") == ""
 	case '_', '~', '`':
-		return strings.Trim(s, s[:1]) == "" || fenceRun(s) != ""
+		return strings.Trim(s, s[:1]+" \t") == "" || fenceRun(s) != ""
 	}
 	return false
 }
@@ -148,14 +154,16 @@ func fenceRun(s string) string {
 	return s[:n]
 }
 
-func (m *markdownStream) line() {
+func (m *markdownStream) line(hasNewline bool) {
 	line := m.pending.String()[m.start:]
 	m.pending.Reset()
 	m.start = 0
-	trim := strings.TrimLeft(line, " ")
+	trim := strings.TrimLeft(line, " \t")
 	run := fenceRun(trim)
 	indent := len(line) - len(trim)
 	if !m.prose && m.fence == "" && strings.HasPrefix(trim, "|") {
+		m.quote = ""
+		m.listShift(line)
 		m.table.WriteString(line)
 		m.table.WriteByte('\n')
 		return
@@ -163,10 +171,11 @@ func (m *markdownStream) line() {
 	m.flushTable()
 	switch {
 	case m.fence != "":
-		if indent <= 3 && strings.HasPrefix(run, m.fence) && strings.TrimSpace(trim[len(run):]) == "" {
+		if strings.HasPrefix(run, m.fence) && strings.TrimSpace(trim[len(run):]) == "" {
 			m.closeFence()
 			return
 		}
+		line = line[min(indent, m.fenceIndent):]
 		if m.unlabeled {
 			m.unlabeledCode.WriteString(line)
 			m.unlabeledCode.WriteByte('\n')
@@ -174,7 +183,10 @@ func (m *markdownStream) line() {
 		}
 		m.writeCode(line)
 		return
-	case !m.prose && indent <= 3 && run != "":
+	case !m.prose && run != "":
+		m.quote = ""
+		m.listShift(line)
+		m.fenceIndent = indent
 		m.fence = run
 		info := strings.Fields(trim[len(run):])
 		m.unlabeled = len(info) == 0
@@ -182,29 +194,14 @@ func (m *markdownStream) line() {
 			m.openCode(info[0])
 		}
 		return
-	case m.prose:
+	}
+	if hasNewline && (len(line)-len(strings.TrimRight(line, "\\")))%2 == 1 {
+		line = line[:len(line)-1]
+	}
+	if m.prose {
 		fmt.Fprint(m.out, inlineAfter(line, m.color, m.previous))
-	default:
-		label := line
-		switch {
-		case indent <= 3 && strings.HasPrefix(trim, "#"):
-			hashes := len(trim) - len(strings.TrimLeft(trim, "#"))
-			if hashes <= 6 && len(trim) > hashes && trim[hashes] == ' ' {
-				label = inlineMarkdown(strings.TrimSpace(trim[hashes:]), m.color)
-				if m.color {
-					label = "\x1b[1m" + label + "\x1b[0m"
-				}
-			} else {
-				label = inlineMarkdown(label, m.color)
-			}
-			fmt.Fprint(m.out, label)
-		case indent <= 3 && (trim == "---" || trim == "***" || trim == "___"):
-			fmt.Fprint(m.out, strings.Repeat("─", min(m.columns(), 48)))
-		case strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "* ") || strings.HasPrefix(trim, "+ "):
-			fmt.Fprint(m.out, line[:indent], "• ", inlineMarkdown(trim[2:], m.color))
-		default:
-			fmt.Fprint(m.out, inlineMarkdown(line, m.color))
-		}
+	} else {
+		m.blockLine(line)
 	}
 	fmt.Fprintln(m.out)
 	m.previous = 0
@@ -245,13 +242,15 @@ func (m *markdownStream) closeFence() {
 
 func (m *markdownStream) finish() {
 	if m.pending.Len() > m.start {
-		m.line()
+		m.line(false)
 	} else if m.partial {
 		fmt.Fprintln(m.out)
 	}
 	m.closeFence()
 	m.flushTable()
 	m.prose, m.partial, m.fence = false, false, ""
+	m.quote = ""
+	m.ordered = nil
 	m.previous = 0
 }
 
