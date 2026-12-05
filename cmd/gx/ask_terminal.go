@@ -18,9 +18,9 @@ import (
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
 	out      io.Writer
-	label    string
-	count    int
-	partial  bool
+	group    askToolGroup
+	painted  string
+	programs map[string]string
 	thinking bool
 	markdown *terminal.MarkdownStream
 }
@@ -58,7 +58,7 @@ func (t *askTerminal) startRequest() {
 	if os.Getenv("TERM") == "dumb" || t.thinking {
 		return
 	}
-	if t.count > 0 {
+	if t.painted != "" {
 		fmt.Fprintln(t.out)
 	}
 	label := []rune("• Thinking")
@@ -74,11 +74,12 @@ func (t *askTerminal) clearThinking() {
 	// The cursor stays at the start of the activity row. Erase its
 	// continuation too if the emulator wrapped it after a resize.
 	fmt.Fprint(t.out, "\r\x1b[J")
-	if t.count > 0 {
+	if t.painted != "" {
 		// Restore the end of the open tool row, including delayed autowrap
 		// when its last grapheme occupies the right margin.
 		width := t.columns()
-		cells := uniseg.NewGraphemes("● " + t.label)
+		lastLine := t.painted[strings.LastIndexByte(t.painted, '\n')+1:]
+		cells := uniseg.NewGraphemes(lastLine)
 		col, lastWidth, last := 0, 0, ""
 		for cells.Next() {
 			n := cells.Width()
@@ -104,13 +105,11 @@ func (t *askTerminal) finishRequest() {
 
 func (t *askTerminal) finishLine() {
 	t.finishRequest()
-	if t.count > 1 {
-		fmt.Fprintf(t.out, " · %d calls", t.count)
-	}
-	if t.count > 0 || t.partial {
+	if t.painted != "" {
 		fmt.Fprintln(t.out)
 	}
-	t.label, t.count, t.partial = "", 0, false
+	t.group = askToolGroup{}
+	t.painted = ""
 }
 
 func (t *askTerminal) text(text string) {
@@ -118,32 +117,10 @@ func (t *askTerminal) text(text string) {
 		return
 	}
 	t.clearThinking()
-	if t.count > 0 {
+	if t.painted != "" {
 		t.finishLine()
 	}
 	t.markdown.Push(text)
-}
-
-func (t *askTerminal) tool(label, status string) {
-	if status == "started" {
-		if t.count > 0 && t.label == label {
-			t.count++
-			return
-		}
-		t.finishLine()
-		fmt.Fprint(t.out, "● ", label)
-		t.label, t.count = label, 1
-		return
-	}
-	if status == "completed" {
-		return
-	}
-	if t.count == 0 {
-		fmt.Fprint(t.out, "● ", label)
-		t.partial = true
-	}
-	fmt.Fprint(t.out, " · ", printableSetting(status))
-	t.finishLine()
 }
 
 func askToolLabel(name, target string) string {

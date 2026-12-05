@@ -344,7 +344,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if o.events {
 		writeErr = encoder.Encode(map[string]string{"type": "turn_start", "model": client.Model, "provider": client.Protocol, "session_id": s.ID()})
 	}
-	a.ToolEvent = func(call model.Call, status string) {
+	a.ToolEvent = func(call model.Call, status, result string) {
 		var args struct{ Path, Command, Query string }
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		target := args.Path
@@ -354,7 +354,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			target = args.Query
 		}
 		if display != nil {
-			display.tool(askToolLabel(call.Name, target), status)
+			display.tool(call, target, status, result)
 		} else if status == "started" {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", printableSetting(call.Name), printableSetting(target))
 		}

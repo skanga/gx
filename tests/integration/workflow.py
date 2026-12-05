@@ -40,6 +40,8 @@ steps = [
 def stream(protocol, index, answer="Session continued."):
     if index < len(steps):
         name, args = steps[index]
+        if callable(args):
+            args = args(requests[-1])
         call = dict(name=name, arguments=json.dumps(args))
         if protocol == "chat":
             delta = {"tool_calls": [dict(index=0, type="function", id=f"call{index}", function=call)]}
@@ -2058,6 +2060,37 @@ t.expect(b"Session continued.")
 t.close(finished=True)
 assert b"Hidden ask prompt." not in t.output and b"Tool result body." not in t.output
 assert b"\x1b[" not in t.output and b"[read_file]" not in t.output
+
+# Preserve the shell launch name across interact and stop, including strict-schema placeholders.
+def shell_followup(action, placeholder):
+    def arguments(request):
+        results = [json.loads(m["content"]) for m in request["messages"] if m["role"] == "tool"]
+        return {"action": action, "session_id": results[0]["session_id"], "command": placeholder}
+    return arguments
+
+requests.clear()
+steps = [("shell", {"action": "run", "command": "API_KEY=FAKEGROUPSECRET sleep 40", "yield_time_ms": 20}),
+         ("shell", shell_followup("interact", None)), ("shell", shell_followup("stop", "null"))]
+t = Terminal(flags=("ask", "--yolo", "--no-save", "Exercise the background command group."),
+             first_output=b"gx ask --help", extra_env={"TERM":"xterm-256color"})
+t.expect("● Ran a command ✓".encode())
+t.expect("├ Still running: Running sleep".encode())
+t.expect("└ Stopping sleep · 2 calls".encode())
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 4 and b"FAKEGROUPSECRET" not in t.output
+
+requests.clear()
+(repo / "another.txt").write_text("Second hidden result.")
+steps = [("read_file", {"path": name}) for name in
+         ("sample.txt", "another.txt", "sample.txt", "missing-group-file.txt")]
+t = Terminal(flags=("ask", "--auto", "--no-save", "Read both fixtures."),
+             first_output=b"gx ask --help", extra_env={"TERM":"xterm-256color"})
+t.expect("├ Reading another.txt, sample.txt".encode())
+t.expect("└ Failed: Reading missing-group-file.txt: Path not found: missing-group-file.txt".encode())
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 5 and b"Tool result body." not in t.output and b"Second hidden result." not in t.output
 
 # The activity row appears between calls and is erased below prior scrollback.
 requests.clear()

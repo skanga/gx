@@ -89,7 +89,7 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 				run.Force = string(raw) == "true"
 				continue
 			}
-			if name == "session_id" {
+			if name == "session_id" || name == "command" && (string(raw) == "null" || string(raw) == `""` || string(raw) == `"null"`) {
 				continue
 			}
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)

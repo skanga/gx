@@ -42,7 +42,7 @@ type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
 	Profile             string
-	ToolEvent           func(call model.Call, status string)
+	ToolEvent           func(call model.Call, status, result string)
 	Provider            Provider
 	Workspace           *workspace.Workspace
 	Session             *session.Session
@@ -407,7 +407,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, "started")
+		a.ToolEvent(call, "started", "")
 	}
 	if call.Name != "ask_user_question" || a.ShowQuestionResult == nil {
 		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
@@ -522,7 +522,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status)
+		a.ToolEvent(call, status, output)
 	}
 	if call.Name == "shell" && runErr == nil {
 		var result struct {
@@ -571,7 +571,7 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status)
+		a.ToolEvent(call, status, reason)
 	}
 	return nil
 }
