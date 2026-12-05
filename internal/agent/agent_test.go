@@ -6,10 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
+	"gx/internal/profile"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -31,7 +34,7 @@ func newTestAgent(t *testing.T, mode string) (*Agent, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &Agent{Workspace: w, Session: s, Mode: mode, Print: func(string) {}, Confirm: func(context.Context, string) (bool, error) { t.Fatal("unexpected user prompt"); return false, nil }}
+	a := &Agent{Workspace: w, Session: s, Mode: mode, Print: func(string) {}, Confirm: func(context.Context, string) (string, error) { t.Fatal("unexpected user prompt"); return "", nil }}
 	t.Cleanup(func() { a.Session.Close() })
 	return a, store
 }
@@ -69,14 +72,14 @@ func TestAskShowsDiffAndRejectsStaleApproval(t *testing.T) {
 	call := toolCall("edit", "edit_file", map[string]string{"path": "code", "old_string": "before", "new_string": "after"})
 	a.Provider = scripted(t, []model.Call{call}, nil)
 	prompted := false
-	a.Confirm = func(_ context.Context, question string) (bool, error) {
+	a.Confirm = func(_ context.Context, question string) (string, error) {
 		prompted = true
 		for _, want := range []string{"edit_file", "-before", "+after"} {
 			if !strings.Contains(question, want) {
 				t.Errorf("preview missing %q: %s", want, question)
 			}
 		}
-		return true, os.WriteFile(target, []byte("user edit\n"), 0644)
+		return "yes", os.WriteFile(target, []byte("user edit\n"), 0644)
 	}
 	if err := a.Run(context.Background(), "edit code"); err != nil {
 		t.Fatal(err)
@@ -101,12 +104,12 @@ func TestUnavailableReviewRequiresUser(t *testing.T) {
 		return model.Message{}, errors.New("review service offline")
 	})
 	prompts := 0
-	a.Confirm = func(_ context.Context, s string) (bool, error) {
+	a.Confirm = func(_ context.Context, s string) (string, error) {
 		prompts++
 		if !strings.Contains(s, "review service offline") || !strings.Contains(s, outside) {
 			t.Fatal(s)
 		}
-		return false, nil
+		return "", nil
 	}
 	if err := a.Run(context.Background(), "update external file"); err != nil {
 		t.Fatal(err)
@@ -181,14 +184,19 @@ func TestUncertainRepeatRequiresFreshDecision(t *testing.T) {
 	retry := first
 	retry.ID = "retry"
 	other := toolCall("unrelated", "shell", map[string]string{"command": "exit 0"})
+	prior, err := a.Workspace.Prepare(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Grants = append(a.Grants, permissions.Offer(a.Workspace.Root, prior))
 	a.Provider = scripted(t, []model.Call{other, retry}, nil)
 	prompts := 0
-	a.Confirm = func(_ context.Context, s string) (bool, error) {
+	a.Confirm = func(_ context.Context, s string) (string, error) {
 		prompts++
-		if !strings.Contains(s, "pwd") {
+		if !strings.Contains(s, "pwd") || strings.Contains(s, "Type session") {
 			t.Fatal(s)
 		}
-		return false, nil
+		return "", nil
 	}
 	if err := a.Run(context.Background(), "check again"); err != nil {
 		t.Fatal(err)
@@ -268,5 +276,169 @@ func TestBatchedReadAndEditWaitForNestedInstructions(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(dir, "file"))
 	if err != nil || string(contents) != "old" {
 		t.Fatal(string(contents), err)
+	}
+}
+
+func TestRepositorySkillDiscoveryAndApprovedLoad(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a, _ := newTestAgent(t, "ask")
+	const path = ".gx/skills/review/SKILL.md"
+	for index, skillPath := range []string{path, ".agents/skills/other/SKILL.md"} {
+		file := filepath.Join(a.Workspace.Root, skillPath)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		description := "Inspect changes"
+		if index == 1 {
+			description = "Inspect other changes"
+		}
+		if err := os.WriteFile(file, []byte("---\nname: review\ndescription: "+description+"\n---\nInspect the staged diff."), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := false
+	a.Confirm = func(_ context.Context, question string) (string, error) {
+		approved = strings.Contains(question, "skill") && strings.Contains(question, "SKILL.md")
+		if approved {
+			return "yes", nil
+		}
+		return "", nil
+	}
+	turns := 0
+	a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		turns++
+		system := history[0].Content
+		locations := regexp.MustCompile(`skill:[0-9a-f]{16}:[0-9]+/(review|other)`).FindAllString(system, -1)
+		if len(locations) != 2 || strings.Contains(system, path) || !strings.Contains(system, "Inspect changes") || strings.Contains(system, "staged diff") || strings.Contains(system, ".agents/skills/other/SKILL.md") {
+			t.Fatal(system)
+		}
+		if turns == 1 {
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall("load", "skill", map[string]string{"location": locations[1]})}}, nil
+		}
+		if !approved || !strings.Contains(history[len(history)-1].Content, "Inspect the staged diff.") {
+			t.Fatal(history)
+		}
+		return model.Message{Role: "assistant", Content: "done"}, nil
+	})
+	if err := a.Run(context.Background(), "use the review skill"); err != nil || turns != 2 {
+		t.Fatal(err, turns)
+	}
+}
+
+func TestRememberedWorkspaceApproval(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	root := a.Workspace.Root
+	for _, name := range []string{"one", "two"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("initial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(outside, []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := []model.Call{
+		toolCall("a", "read_file", map[string]string{"path": "one"}),
+		toolCall("b", "edit_file", map[string]string{"path": "two", "old_string": "initial", "new_string": "updated"}),
+		toolCall("c", "read_file", map[string]string{"path": outside}),
+		toolCall("d", "shell", map[string]string{"command": "pwd"}),
+	}
+	a.Provider = scripted(t, calls, nil)
+	prompts := 0
+	a.Confirm = func(_ context.Context, question string) (string, error) {
+		prompts++
+		if prompts == 1 {
+			if !strings.Contains(question, "read, list, search and edit files under") {
+				t.Fatal(question)
+			}
+			return "session", nil
+		}
+		return "", nil
+	}
+	if err := a.Run(context.Background(), "check scope"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 4 || prompts != 3 || len(a.Grants) != 1 || ops[1].Approval != "Approved session grant" || ops[1].Status != "completed" || ops[2].Status != "denied" || ops[3].Status != "denied" {
+		t.Fatalf("%d prompts, operations %+v", prompts, ops)
+	}
+}
+
+func TestShellGrantMatchesCommandAndDirectory(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	commands := []model.Call{
+		toolCall("a", "shell", map[string]string{"command": "pwd"}),
+		toolCall("b", "shell", map[string]string{"command": "pwd", "cwd": "."}),
+		toolCall("c", "shell", map[string]string{"command": "pwd -P"}),
+		toolCall("d", "shell", map[string]string{"command": "pwd", "cwd": t.TempDir()}),
+	}
+	a.Provider = scripted(t, commands, nil)
+	a.Confirm = func(_ context.Context, question string) (string, error) {
+		if len(a.Grants) == 0 {
+			return "session", nil
+		}
+		return "no", nil
+	}
+	if err := a.Run(context.Background(), "check shell approvals"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 4 || ops[1].Approval != "Approved session grant" || ops[2].Status != "denied" || ops[3].Status != "denied" {
+		t.Fatal(ops)
+	}
+}
+
+func TestConfiguredShellRuleMatchesExactWorkspaceCommand(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	a.Profile = t.TempDir()
+	rule, err := permissions.AllowRule("command", "pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.UpdateRules(a.Profile, a.Workspace.Root, "workspace", func(rules []profile.Rule) []profile.Rule { return append(rules, rule) }); err != nil {
+		t.Fatal(err)
+	}
+	calls := []model.Call{
+		toolCall("a", "shell", map[string]string{"command": "pwd"}),
+		toolCall("b", "shell", map[string]string{"command": "pwd -P"}),
+		toolCall("c", "shell", map[string]string{"command": "pwd", "cwd": t.TempDir()}),
+	}
+	a.Confirm = func(context.Context, string) (string, error) { return "no", nil }
+	a.Provider = scripted(t, calls, nil)
+	if err := a.Run(context.Background(), "check rules"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 3 || ops[0].Status != "completed" || !strings.Contains(ops[0].Approval, "Configured allow rule") || ops[1].Status != "denied" || ops[2].Status != "denied" {
+		t.Fatal(ops)
+	}
+}
+
+func TestConfiguredCommandWildcardAdmission(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	a.Profile = t.TempDir()
+	rule, err := permissions.AllowRule("command", "pwd -*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.UpdateRules(a.Profile, a.Workspace.Root, "workspace", func([]profile.Rule) []profile.Rule { return []profile.Rule{rule} }); err != nil {
+		t.Fatal(err)
+	}
+	calls := []model.Call{
+		toolCall("ok", "shell", map[string]string{"command": "pwd -P"}),
+		toolCall("chain", "shell", map[string]string{"command": "pwd -P && pwd"}),
+		toolCall("external", "shell", map[string]string{"command": "pwd -P", "cwd": t.TempDir()}),
+	}
+	prompts := 0
+	a.Confirm = func(context.Context, string) (string, error) { prompts++; return "no", nil }
+	a.Provider = scripted(t, calls, nil)
+	if err := a.Run(context.Background(), "check wildcard"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 3 || prompts != 2 || ops[0].Status != "completed" || ops[1].Status != "denied" || ops[2].Status != "denied" {
+		t.Fatal(prompts, ops)
 	}
 }

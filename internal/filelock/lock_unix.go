@@ -30,3 +30,18 @@ func SyncDir(path string) error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
+// Held observes an existing lease without creating a file. Readers share
+// their probe so they cannot make another observer report a live owner.
+func Held(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if err == syscall.EWOULDBLOCK {
+		return true, nil
+	}
+	return false, err
+}

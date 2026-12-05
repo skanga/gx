@@ -1,0 +1,271 @@
+package session
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type displaySummary struct {
+	Title   string  `json:"title"`
+	Preview *string `json:"preview"`
+	Created int64   `json:"created_at_ms"`
+	Turns   int     `json:"history_len"`
+}
+
+type Summary struct {
+	displaySummary
+	ID        string `json:"id"`
+	Workspace string `json:"workspace_root"`
+	Origin    string `json:"origin_workspace_root"`
+	Updated   int64  `json:"updated_at_ms"`
+	Language  string `json:"conversation_language"`
+}
+
+type Page struct {
+	Kind     string    `json:"kind"`
+	Count    int       `json:"count"`
+	More     bool      `json:"has_more,omitempty"`
+	Cursor   string    `json:"next_cursor,omitempty"`
+	Skipped  int       `json:"skipped_invalid,omitempty"`
+	Sessions []Summary `json:"sessions"`
+}
+
+func capped(s string) string {
+	if len(s) <= 240 {
+		return s
+	}
+	end := 240
+	for !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func summarize(s snapshot, created int64) *displaySummary {
+	d := &displaySummary{Title: "Untitled session", Created: created}
+	found := false
+	for _, m := range s.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		d.Turns++
+		if found {
+			continue
+		}
+		prompt := strings.TrimSpace(m.Content)
+		if prompt == "" || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
+			if len(m.Images) > 0 {
+				d.Title = "Image session"
+				found = true
+			}
+			continue
+		}
+		found = true
+		var lines []string
+		for len(prompt) > 0 && len(lines) < 2 {
+			var line string
+			line, prompt, _ = strings.Cut(prompt, "\n")
+			if line = strings.TrimSpace(line); line != "" {
+				lines = append(lines, capped(line))
+			}
+		}
+		words := strings.Fields(lines[0])
+		d.Title = capped(strings.Join(words[:min(8, len(words))], " "))
+		preview := capped(strings.Join(lines, "\n"))
+		d.Preview = &preview
+	}
+	if s.Title != "" {
+		d.Title = s.Title
+	}
+	return d
+}
+
+// Current files put the display summary before the transcript. Legacy files
+// derive the same metadata without taking a writer lock or rewriting history.
+func readSummary(path, id string) (Summary, error) {
+	f, err := openForListing(path)
+	if err != nil {
+		return Summary{}, err
+	}
+	defer f.Close()
+	s := Summary{ID: id, Language: "und"}
+	d := json.NewDecoder(f)
+	var active int64
+	var version int
+	if _, err = d.Token(); err != nil {
+		return s, err
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return s, err
+		}
+		switch key {
+		case "ActiveAt":
+			err = d.Decode(&active)
+		case "Repository":
+			err = d.Decode(&s.Workspace)
+		case "Version":
+			err = d.Decode(&version)
+		case "Summary":
+			err = d.Decode(&s.displaySummary)
+			if err == nil && version == 1 && active != 0 && s.Workspace != "" && s.Title != "" {
+				s.Updated = time.Unix(0, active).UnixMilli()
+				s.Origin = s.Workspace
+				return s, nil
+			}
+		default:
+			goto legacy
+		}
+		if err != nil {
+			return s, err
+		}
+	}
+legacy:
+	if _, err = f.Seek(0, 0); err != nil {
+		return s, err
+	}
+	var state snapshot
+	if err = json.NewDecoder(f).Decode(&state); err != nil {
+		return s, err
+	}
+	if state.Version != 1 || state.Repository == "" {
+		return s, errors.New("invalid saved session")
+	}
+	if state.ActiveAt == 0 {
+		if len(state.Messages)+len(state.Operations) == 0 {
+			return s, nil
+		}
+		info, err := f.Stat()
+		if err != nil {
+			return s, err
+		}
+		state.ActiveAt = info.ModTime().UnixNano()
+	}
+	s.Updated = time.Unix(0, state.ActiveAt).UnixMilli()
+	s.displaySummary = *summarize(state, s.Updated)
+	s.Workspace, s.Origin = state.Repository, state.Repository
+	return s, nil
+}
+
+func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
+	p := Page{Kind: "sessions", Sessions: []Summary{}}
+	if limit < 1 || limit > 100 {
+		return p, errors.New("--limit takes a whole number from 1 to 100")
+	}
+	var after int64
+	var afterID string
+	if cursor != "" {
+		parts := strings.Split(cursor, ":")
+		if len(parts) != 3 || parts[0] != "v1" || !validID(parts[2]) {
+			return p, errors.New("invalid sessions cursor")
+		}
+		var err error
+		after, err = strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			return p, errors.New("invalid sessions cursor")
+		}
+		afterID = parts[2]
+	}
+	p, err := readCatalog(root, repo, all, after, afterID)
+	if err != nil {
+		return p, err
+	}
+	if len(p.Sessions) > limit {
+		p.More = true
+		p.Sessions = p.Sessions[:limit]
+		last := p.Sessions[limit-1]
+		p.Cursor = fmt.Sprintf("v1:%d:%s", last.Updated, last.ID)
+	}
+	p.Count = len(p.Sessions)
+	return p, nil
+}
+
+// WorkspaceSummaries reads the picker's searchable history in one pass.
+func WorkspaceSummaries(root, repo string) ([]Summary, error) {
+	p, err := readCatalog(root, repo, false, 0, "")
+	return p.Sessions, err
+}
+
+func readCatalog(root, repo string, all bool, after int64, afterID string) (Page, error) {
+	p := Page{Kind: "sessions", Sessions: []Summary{}}
+	dir, repo, err := location(root, repo)
+	if err != nil {
+		return p, err
+	}
+	dirs, err := catalogDirs(dir, all)
+	if err != nil {
+		return p, err
+	}
+	for _, bucket := range dirs {
+		entries, err := os.ReadDir(bucket)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return p, err
+		}
+		for _, e := range entries {
+			id, ok := strings.CutSuffix(e.Name(), ".json")
+			if !ok || !validID(id) || !e.Type().IsRegular() {
+				continue
+			}
+			s, err := readSummary(filepath.Join(bucket, e.Name()), id)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				p.Skipped++
+				continue
+			}
+			if s.Title == "" || (!all && s.Workspace != repo) {
+				continue
+			}
+			if afterID != "" && (s.Updated > after || (s.Updated == after && s.ID >= afterID)) {
+				continue
+			}
+			p.Sessions = append(p.Sessions, s)
+		}
+	}
+	sort.Slice(p.Sessions, func(i, j int) bool {
+		a, b := p.Sessions[i], p.Sessions[j]
+		if a.Updated == b.Updated {
+			return a.ID > b.ID
+		}
+		return a.Updated > b.Updated
+	})
+	return p, nil
+}
+
+func catalogDirs(dir string, all bool) ([]string, error) {
+	dirs := []string{dir}
+	if all {
+		base := filepath.Dir(dir)
+		entries, err := os.ReadDir(base)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		dirs = nil
+		for _, e := range entries {
+			if !e.IsDir() || len(e.Name()) != 64 {
+				continue
+			}
+			if _, err := hex.DecodeString(e.Name()); err == nil {
+				dirs = append(dirs, filepath.Join(base, e.Name()))
+			}
+		}
+	}
+	return dirs, nil
+}

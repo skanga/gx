@@ -1,0 +1,139 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// Verify both the live request and a resumed request after deleting its files.
+type imageFixture struct{}
+
+func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == "GET" && r.URL.Path == "/models" {
+		body := `{"models":[{"slug":"image-fixture","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"high"}]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		return nil, err
+	}
+	codex := strings.HasSuffix(r.URL.Path, "/responses")
+	wantEffort := os.Getenv("GX_TEST_EXPECT_EFFORT")
+	if wantEffort != "" {
+		var effort string
+		if codex {
+			var reasoning struct {
+				Effort  string
+				Summary string
+			}
+			if err := json.Unmarshal(raw["reasoning"], &reasoning); err != nil || reasoning.Summary != "auto" {
+				return nil, fmt.Errorf("missing Codex reasoning settings")
+			}
+			effort = reasoning.Effort
+		} else if err := json.Unmarshal(raw["reasoning_effort"], &effort); err != nil {
+			return nil, err
+		}
+		if effort != wantEffort {
+			return nil, fmt.Errorf("unexpected effort %q", effort)
+		}
+	} else if raw["reasoning"] != nil || raw["reasoning_effort"] != nil {
+		return nil, fmt.Errorf("expected automatic effort")
+	}
+	key := "messages"
+	textType := "text"
+	imageType := "image_url"
+	if codex {
+		key = "input"
+		textType = "input_text"
+		imageType = "input_image"
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw[key], &items); err != nil {
+		return nil, err
+	}
+	want := []map[string]any{{"type": textType, "text": "compare"}}
+	for _, url := range []string{"data:image/png;base64,iVBORw0KGgo=", "data:image/gif;base64,R0lGODlh"} {
+		part := map[string]any{"type": imageType, "image_url": url}
+		if !codex {
+			part["image_url"] = map[string]any{"url": url}
+		}
+		want = append(want, part)
+	}
+	found := false
+	for _, item := range items {
+		var m struct {
+			Role    string
+			Content json.RawMessage
+		}
+		if err := json.Unmarshal(item, &m); err != nil {
+			return nil, err
+		}
+		if m.Role != "user" {
+			continue
+		}
+		var parts []map[string]any
+		if json.Unmarshal(m.Content, &parts) == nil && reflect.DeepEqual(parts, want) {
+			found = true
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("expected ordered snapshot image parts in %s", key)
+	}
+	data := "data: {\"choices\":[{\"delta\":{\"content\":\"Images received\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	if codex {
+		data = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":8,\"input_tokens_details\":{\"cached_tokens\":4,\"cache_write_tokens\":0}},\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Images received\"}]}]}}\n\n"
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: http.Header{}}, nil
+}
+
+func TestAskImageResume(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			repo := t.TempDir()
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for path, data := range map[string]string{"first.bin": "\x89PNG\r\n\x1a\n", "second": "GIF89a"} {
+				if err := os.WriteFile(filepath.Join(repo, path), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			profile := t.TempDir()
+			invoke := func(expectedEffort string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask", "--json"}, args...)...)
+				cmd.Dir = repo
+				cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_IMAGE_FIXTURE=1", "GX_TEST_EXPECT_EFFORT="+expectedEffort, "GX_HOME="+profile, "GX_PROVIDER="+protocol, "GX_MODEL=image-fixture", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture")
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				var result askResult
+				if err = json.Unmarshal(out, &result); err != nil || result.Final != "Images received" {
+					t.Fatal(string(out), err)
+				}
+				if protocol == "codex" && (result.Usage.CacheRead == nil || *result.Usage.CacheRead != 4 || result.Usage.CacheWrite == nil || *result.Usage.CacheWrite != 0) {
+					t.Fatal("incorrect per-invocation cache usage", string(out))
+				}
+				return result.Session
+			}
+			id := invoke("high", "--effort", "high", "--image", "first.bin", "--image", "second", "compare")
+			for _, path := range []string{"first.bin", "second"} {
+				if err := os.Remove(filepath.Join(repo, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if invoke("high", "--resume", id, "recall") != id || invoke("", "--resume", id, "--effort", "default", "recall") != id {
+				t.Fatal("session changed")
+			}
+		})
+	}
+}

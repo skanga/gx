@@ -1,0 +1,274 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/provider"
+)
+
+type catalogFixture struct{}
+
+func (catalogFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/v1/responses" {
+		var req struct {
+			Reasoning   *struct{ Effort string }
+			ServiceTier string `json:"service_tier"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		effort := "default"
+		if req.Reasoning != nil {
+			effort = req.Reasoning.Effort
+		}
+		if req.ServiceTier != "" {
+			effort += " " + req.ServiceTier
+		}
+		body := fmt.Sprintf(`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":%q}]}]}}`, effort) + "\n\n"
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	if r.URL.Path == "/v1/chat/completions" {
+		var req struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		if len(req.Messages) == 0 {
+			return nil, fmt.Errorf("empty history")
+		}
+		reply := req.Model
+		if req.Model == "local-model" {
+			found := false
+			for _, m := range req.Messages {
+				if m.Content == "first prompt" {
+					found = true
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("lost prior prompt")
+			}
+		}
+		body := fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "answered by "+reply)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	if r.Method != "GET" || r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("Accept") != "application/json" {
+		return nil, fmt.Errorf("unexpected catalog request")
+	}
+	body := `{"data":[{"id":"local-model"}]}`
+	if r.URL.Query().Has("client_version") {
+		if r.URL.Query().Get("client_version") != "0.172.0" {
+			return nil, fmt.Errorf("missing catalog client version")
+		}
+		body = `{"models":[{"slug":"hidden","visibility":"hide","supported_in_api":true},{"slug":"disabled","visibility":"list","supported_in_api":false},{"slug":"test-model","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true},{"slug":"medium-model","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}`
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+}
+
+func TestModelsCLI(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			profile := filepath.Join(t.TempDir(), "gx")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "models", "ls", "--json")
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER="+protocol, "GX_MODEL=", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+profile)
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatal(err, string(raw))
+			}
+			var result struct {
+				Kind   string
+				Count  int
+				IDs    []string
+				Models []provider.CatalogModel
+			}
+			if err = json.Unmarshal(raw, &result); err != nil {
+				t.Fatal(err, string(raw))
+			}
+			want := []string{"local-model"}
+			if protocol == "codex" {
+				want = []string{"test-model", "gpt-5.6-luna", "medium-model"}
+			}
+			if result.Kind != "models" || result.Count != len(want) || !slices.Equal(result.IDs, want) || len(result.Models) != len(want) {
+				t.Fatal(string(raw))
+			}
+			if protocol == "codex" && (!result.Models[0].Fast || !slices.Equal(result.Models[0].Efforts, []string{"low", "high"})) {
+				t.Fatal(string(raw))
+			}
+			if _, err = os.Stat(profile); !os.IsNotExist(err) {
+				t.Fatal("catalog lookup created profile", err)
+			}
+		})
+	}
+}
+
+func TestInteractiveModelSwitch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=chat", "GX_MODEL=initial", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+t.TempDir())
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(out)
+	expect := func(fragment string) {
+		t.Helper()
+		var buf strings.Builder
+		for !strings.HasSuffix(buf.String(), fragment) {
+			b, err := reader.ReadByte()
+			if err != nil {
+				t.Fatalf("waiting for %q: %v, output %q", fragment, err, buf.String())
+			}
+			buf.WriteByte(b)
+		}
+	}
+	send := func(s string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(in, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect("gx> ")
+	send("first prompt")
+	expect("answered by initial")
+	expect("gx> ")
+	send("/model")
+	expect("Model [1/1]> ")
+	send("1")
+	expect("Model: local-model")
+	expect("gx> ")
+	send("second prompt")
+	expect("answered by local-model")
+	expect("gx> ")
+	send("/quit")
+	if err = cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	// Fresh one-shot sessions also inherit the choice on this connection.
+	fresh := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "--no-save", "first prompt")
+	fresh.Dir = t.TempDir()
+	fresh.Env = append(append([]string{}, cmd.Env...), "GX_MODEL=")
+	data, err := fresh.CombinedOutput()
+	var result askResult
+	if err != nil || json.Unmarshal(data, &result) != nil || result.Final != "answered by local-model" {
+		t.Fatalf("fresh: %v %s", err, data)
+	}
+	// A process override wins for this launch and leaves the saved choice intact.
+	for _, tc := range []struct{ override, want string }{{"override", "override"}, {"", "local-model"}} {
+		resumed := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", "last", "--json", "continue the conversation")
+		resumed.Dir = cmd.Dir
+		resumed.Env = append(append([]string{}, cmd.Env...), "GX_MODEL="+tc.override)
+		raw, err := resumed.CombinedOutput()
+		var result askResult
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Model != tc.want || result.Final != "answered by "+tc.want {
+			t.Fatalf("resume with override %q: %v %s", tc.override, err, raw)
+		}
+	}
+
+	resumed := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "--continue", "interactive resume")
+	resumed.Dir = cmd.Dir
+	resumed.Env = append(append([]string{}, cmd.Env...), "GX_MODEL=")
+	in, err = resumed.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = resumed.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.Stderr = resumed.Stdout
+	if err = resumed.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader = bufio.NewReader(out)
+	// The printed transcript ends before the initial prompt is sent.
+	expect("gx> ")
+	expect("answered by local-model")
+	expect("gx> ")
+	send("/quit")
+	if err = resumed.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestResumedCodexEffortFollowsModel(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	for i, tc := range []struct{ model, want string }{{"test-model", "low"}, {"gpt-5.6-luna", "default"}, {"medium-model", "medium"}, {"test-model", "low"}} {
+		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json", "--model", tc.model}
+		if i == 0 {
+			args = append(args, "--effort", "medium")
+		} else {
+			args = append(args, "--resume", "last")
+		}
+		cmd := exec.Command(os.Args[0], append(args, "continue")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=codex", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+profile)
+		raw, err := cmd.CombinedOutput()
+		var result askResult
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != tc.want {
+			t.Fatalf("turn %d: %v %s", i, err, raw)
+		}
+	}
+}
+
+func TestFastLaunchOverrides(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	for i, tc := range []struct {
+		model, want string
+		flags       []string
+	}{
+		{"test-model", "default priority", []string{"--no-fast", "--fast"}},
+		{"test-model", "default", nil},
+		{"test-model", "default", []string{"--fast", "--no-fast"}},
+		{"medium-model", "default", []string{"--fast"}},
+		{"test-model", "default priority", nil},
+		{"test-model", "default", []string{"--no-fast"}},
+		{"medium-model", "default", nil},
+		{"test-model", "default priority", nil},
+	} {
+		if i == 4 {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "config", "set", "fast_mode", "true")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("config set: %v %s", err, out)
+			}
+		}
+		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json", "--model", tc.model}
+		if i != 0 {
+			args = append(args, "--resume", "last")
+		}
+		args = append(args, tc.flags...)
+		cmd := exec.Command(os.Args[0], append(args, "continue")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=codex", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+profile)
+		raw, err := cmd.CombinedOutput()
+		var result askResult
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != tc.want {
+			t.Fatalf("launch %d: %v %s", i, err, raw)
+		}
+	}
+}

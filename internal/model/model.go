@@ -1,14 +1,32 @@
 // Package model contains the provider-independent conversation and tool types.
 package model
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
+
+var ErrContextOverflow = errors.New("request exceeds the model context window")
+
+type Usage struct {
+	Input      *int64 `json:"input_tokens"`
+	Output     *int64 `json:"output_tokens"`
+	CacheRead  *int64 `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64 `json:"cache_write_tokens,omitempty"`
+}
+
+// Image holds a snapshot so resumed turns do not depend on the original file.
+type Image struct{ Name, MediaType, Base64 string }
 
 type Message struct {
-	Role       string
-	Content    string
-	ToolCallID string
-	Calls      []Call
-	Codex      *CodexReplay `json:",omitempty"`
+	SkillContext string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	Images       []Image `json:",omitempty"`
+	Usage        *Usage  `json:",omitempty"`
+	Role         string
+	Content      string
+	ToolCallID   string
+	Calls        []Call
+	Codex        *CodexReplay `json:",omitempty"`
 }
 
 // CodexReplay carries opaque reasoning only between turns on the same endpoint and model.
@@ -28,7 +46,18 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	m.Images = slices.Clone(m.Images)
 	m.Calls = slices.Clone(m.Calls)
+	if m.Usage != nil {
+		u := *m.Usage
+		for _, field := range []**int64{&u.Input, &u.Output, &u.CacheRead, &u.CacheWrite} {
+			if *field != nil {
+				v := **field
+				*field = &v
+			}
+		}
+		m.Usage = &u
+	}
 	if m.Codex != nil {
 		replay := *m.Codex
 		replay.Items = slices.Clone(replay.Items)

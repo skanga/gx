@@ -5,22 +5,12 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"gx/internal/subprocess"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 )
-
-func configureProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-}
 
 // Use one directory per uid, independent of the workspace, GX_HOME and
 // caller-selected TMPDIR so that separate sessions agree on each target.
@@ -38,4 +28,8 @@ func lockDirectory() (string, error) {
 		return "", fmt.Errorf("unsafe ownership or permissions on edit lock directory %s", dir)
 	}
 	return dir, nil
+}
+
+func configureProcess(cmd *exec.Cmd) {
+	subprocess.Configure(cmd)
 }

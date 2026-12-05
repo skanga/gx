@@ -2,13 +2,23 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
 
 	"gx/internal/agent"
+	"gx/internal/mcp"
+	"gx/internal/model"
+	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
 	"gx/internal/terminal"
@@ -36,27 +46,112 @@ func repositoryRoot(start string) string {
 }
 
 func run() error {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
+		if len(os.Args) != 2 {
+			return &usageError{"usage: gx --version"}
+		}
+		version := "(devel)"
+		if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
+			version = build.Main.Version
+		}
+		_, err := fmt.Fprintln(os.Stdout, version)
+		return err
+	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", env("GX_PROVIDER", "chat"), "chat or codex")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat or codex")
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
-	model := cli.String("model", os.Getenv("GX_MODEL"), "model name")
-	mode := cli.String("mode", env("GX_MODE", "auto"), "auto, ask or full-access")
-	resume := cli.Bool("resume", false, "resume the last session in this repository")
-	if err := cli.Parse(os.Args[1:]); err != nil {
+	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
+	var fast *bool
+	for _, name := range []string{"fast", "no-fast"} {
+		cli.BoolFunc(name, "override fast mode for this launch", func(raw string) error {
+			value, err := strconv.ParseBool(raw)
+			if err != nil {
+				return err
+			}
+			if name == "no-fast" {
+				value = !value
+			}
+			fast = &value
+			return nil
+		})
+	}
+	var effort string
+	cli.Func("effort", "reasoning effort level or default", func(value string) error {
+		level, err := model.ParseEffort(value)
+		if err == nil {
+			effort = level
+		}
+		return err
+	})
+	mode := cli.String("mode", os.Getenv("GX_MODE"), "auto, ask or full-access")
+	cli.StringVar(mode, "permission-mode", *mode, "permission mode for this session")
+	for _, option := range []string{"ask", "auto", "full-access", "yolo"} {
+		value := option
+		if value == "yolo" {
+			value = "full-access"
+		}
+		cli.BoolFunc(option, "select "+value+" permission mode", func(string) error { *mode = value; return nil })
+	}
+	var placement workspace.ToolPlacement
+	cli.Func("tool-placement", "offer a built-in directly or through toolbox: name=direct|toolbox (repeatable)", placement.Set)
+	var limits workspace.ContextLimits
+	cli.Func("context-limit", "override skill or project instruction limit name=bytes|off (repeatable)", limits.Set)
+	args := os.Args[1:]
+	askIndex := askCommandIndex(cli, args)
+	isAsk := askIndex >= 0
+	var ask askOptions
+	if isAsk {
+		args = append(append([]string(nil), args[:askIndex]...), args[askIndex+1:]...)
+		ask.flags(cli)
+	} else {
+		cli.Bool("resume", false, "resume a saved session (last or session ID)")
+		for _, alias := range []string{"r", "c", "continue"} {
+			cli.Bool(alias, false, "continue a saved session")
+		}
+	}
+	var launch launchOptions
+	var parseErr error
+	var command []string
+	if isAsk {
+		parseErr = parseFlags(cli, args)
+	} else {
+		launch, command, parseErr = parseLaunch(cli, args)
+	}
+	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
 			return nil
 		}
 		return err
 	}
-	if cli.Arg(0) == "help" {
-		cli.PrintDefaults()
+	var verb, subcommand string
+	if len(command) > 0 {
+		verb = command[0]
+	}
+	if len(command) > 1 {
+		subcommand = command[1]
+	}
+	if verb == "completion" {
+		return shellCompletion(cli, command[1:], os.Stdout)
+	}
+	if verb == "help" && subcommand == "completion" {
+		return shellCompletion(cli, []string{"--help"}, os.Stdout)
+	}
+	if verb == "help" && subcommand == "permissions" || verb == "permissions" && len(command) == 2 && (subcommand == "-h" || subcommand == "--help") {
+		fmt.Fprintln(os.Stdout, "gx permissions [--json]\nShow the configured permission mode, rules and grants. Change the saved mode with /permissions in gx.")
 		return nil
 	}
-	if *protocol != "chat" && *protocol != "codex" {
-		return fmt.Errorf("unknown provider %q", *protocol)
+	if (verb == "provider" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h")) || (verb == "help" && subcommand == "provider") {
+		fmt.Println("gx provider <chat|codex>\nChoose the default provider and its model for future launches.")
+		return nil
 	}
-	if *mode != "auto" && *mode != "ask" && *mode != "full-access" {
-		return fmt.Errorf("unknown permission mode %q", *mode)
+	if verb == "help" && subcommand == "mcp" {
+		fmt.Println(mcp.Usage)
+		return nil
+	}
+	if verb == "help" {
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx config | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		cli.PrintDefaults()
+		return nil
 	}
 	storage := os.Getenv("GX_HOME")
 	if storage == "" {
@@ -66,46 +161,215 @@ func run() error {
 		}
 		storage = filepath.Join(config, "gx")
 	}
-	client := &provider.Client{Protocol: *protocol, Model: *model, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
-	if *protocol == "codex" && *base != "" {
-		client.APIKey = os.Getenv("GX_API_KEY")
+	if verb == "mcp" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		if errors.Is(err, mcp.ErrReported) {
+			return errReported
+		}
+		var problem mcp.UsageError
+		if errors.As(err, &problem) {
+			if subcommand == "list" && slices.Contains(command[2:], "--json") {
+				if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "mcp_list", "error": problem.Error(), "code": "InvalidLocalSurfaceArgs"}); e != nil {
+					return e
+				}
+				return errors.Join(errReported, &usageError{problem.Error()})
+			}
+			return &usageError{problem.Error()}
+		}
+		return err
 	}
-	if *protocol == "chat" {
-		client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))
+	if verb == "config" {
+		return configCommand(storage, command[1:], os.Stdout)
 	}
-	switch cli.Arg(0) {
-	case "login", "logout":
+	if verb == "sessions" {
+		return listSessions(storage, command[1:], os.Stdout)
+	}
+	if verb == "session" && subcommand != "resume" && subcommand != "fork" {
+		return inspectSession(storage, command[1:], os.Stdout)
+	}
+	var modeFlag bool
+	cli.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
+			modeFlag = true
+		}
+	})
+	if verb == "permissions" && modeFlag {
+		return fmt.Errorf("permission mode flags apply to an agent run; use gx permissions to inspect the configured mode")
+	}
+	if *mode == "" && !modeFlag {
+		*mode = "auto"
+		if verb == "" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+			saved, err := profile.PermissionMode(storage)
+			if err != nil {
+				return err
+			}
+			*mode = saved
+		}
+	}
+	if !profile.ValidMode(*mode) {
+		return fmt.Errorf("unknown permission mode %q", *mode)
+	}
+	if verb == "permissions" {
+		return showPermissions(command[1:], *mode, storage, os.Stdout)
+	}
+	if verb == "provider" {
+		if len(command) != 2 || (subcommand != "chat" && subcommand != "codex") {
+			return &usageError{"usage: gx provider <chat|codex>"}
+		}
+		*protocol = subcommand
+	} else if *protocol == "" {
+		saved, err := profile.SelectedProvider(storage)
+		if err != nil {
+			return err
+		}
+		*protocol = saved
+		if *protocol == "" {
+			*protocol = "chat"
+		}
+	}
+	if *protocol != "chat" && *protocol != "codex" {
+		return fmt.Errorf("unknown provider %q", *protocol)
+	}
+
+	newClient := func(protocol string) *provider.Client {
+		client := &provider.Client{Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		if protocol == "codex" && *base != "" {
+			client.APIKey = os.Getenv("GX_API_KEY")
+		}
+		if protocol == "chat" {
+			client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))
+		}
+		return client
+	}
+	client := newClient(*protocol)
+	if verb == "provider" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return selectProvider(ctx, storage, client)
+	}
+	if verb == "models" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return listModels(ctx, client, command[1:], os.Stdout)
+	}
+	if isAsk {
+		ask.placement = placement
+		ask.contextLimits = limits
+		return ask.run(cli.Args(), storage, client, *mode, effort, fast)
+	}
+	resumeID := launch.resumeID
+	if verb == "session" && subcommand == "resume" {
+		args := command[2:]
+		if len(args) > 1 {
+			return fmt.Errorf("usage: gx session resume [last|id]")
+		}
+		if len(args) == 1 {
+			resumeID = args[0]
+		}
+		launch.resume = true
+	}
+	switch {
+	case verb == "session" && subcommand == "fork":
+		return forkSession(storage, command[2:])
+	case launch.resume:
+	case verb == "login" || verb == "logout":
 		client.Protocol = "codex"
-		if cli.Arg(0) == "logout" {
+		if verb == "logout" {
 			return client.Logout()
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		return client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) })
-	case "":
+	case verb == "":
 	default:
-		return fmt.Errorf("unknown command %q (use gx -h)", cli.Arg(0))
+		return fmt.Errorf("unknown command %q (use gx -h)", verb)
 	}
-	repo, err := os.Getwd()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	repo = repositoryRoot(repo)
-	w, err := workspace.Open(repo, client.AuthPath)
+	repo := repositoryRoot(cwd)
+	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd)
 	if err != nil {
 		return err
 	}
-	s, err := session.Open(storage, repo, *resume)
+	maps.Copy(w.Placement, placement)
+	w.ContextLimits.Apply(limits)
+	var s *session.Session
+	if resumeID != "" && resumeID != "last" {
+		s, err = session.OpenID(storage, repo, resumeID)
+	} else {
+		s, err = session.Open(storage, repo, launch.resume && !launch.pick)
+	}
 	if err != nil {
 		return err
 	}
-	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Mode: *mode}
-	term := terminal.Terminal{Agent: a, Storage: storage, Repo: repo, Out: os.Stdout}
-	return term.Run(os.Stdin, *resume)
+	a := &agent.Agent{Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
+	term := terminal.Terminal{NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, InitialPrompt: launch.prompt}
+	return term.Run(os.Stdin, launch.resume && !launch.pick)
 }
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "gx:", err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, "gx:", err)
+		}
+		var usage *usageError
+		if errors.As(err, &usage) {
+			os.Exit(2)
+		}
+		var failure *askFailure
+		if errors.As(err, &failure) {
+			os.Exit(failure.code)
+		}
 		os.Exit(1)
 	}
+}
+
+func forkSession(storage string, args []string) error {
+	var id string
+	asJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			asJSON = true
+		case "--id":
+			if i+1 == len(args) || id != "" {
+				return fmt.Errorf("expected one session ID")
+			}
+			i++
+			id = args[i]
+		default:
+			if strings.HasPrefix(args[i], "-") {
+				return unknownFlag(args[i], strings.Fields(completionFlags["session fork"]))
+			}
+			if id != "" {
+				return fmt.Errorf("expected one session ID")
+			}
+			id = args[i]
+		}
+	}
+	if id == "" {
+		return fmt.Errorf("usage: gx session fork <last|id> [--json]")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	result, err := session.Fork(storage, repositoryRoot(dir), id)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	fmt.Printf("Forked %s into %s\n", result.SourceID, result.ForkID)
+	return nil
 }

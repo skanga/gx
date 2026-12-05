@@ -1,0 +1,86 @@
+// Package attachment captures user-selected image files for a conversation.
+package attachment
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gx/internal/model"
+)
+
+const maxSourceImage = 20 << 20
+
+func LoadImages(root string, paths []string) ([]model.Image, error) {
+	var images []model.Image
+	for _, path := range paths {
+		img, err := LoadImage(root, path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = errors.New("FileNotFound")
+			}
+			return nil, fmt.Errorf("%w: %s", err, path)
+		}
+		images = append(images, img)
+	}
+	return images, nil
+}
+func LoadImage(root, path string) (model.Image, error) {
+	var img model.Image
+	path = strings.TrimSpace(path)
+	if len(path) >= 2 && (path[0] == '"' || path[0] == 39) && path[len(path)-1] == path[0] {
+		path = path[1 : len(path)-1]
+	}
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return img, err
+		}
+		path = filepath.Join(home, path[2:])
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return img, err
+	}
+	if !info.Mode().IsRegular() {
+		return img, errors.New("UnsupportedImageType")
+	}
+	if info.Size() > maxSourceImage {
+		return img, errors.New("ImageTooLarge")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return img, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSourceImage+1))
+	if err != nil {
+		return img, err
+	}
+	if len(data) > maxSourceImage {
+		return img, errors.New("ImageTooLarge")
+	}
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		img.MediaType = "image/png"
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		img.MediaType = "image/jpeg"
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		img.MediaType = "image/gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		img.MediaType = "image/webp"
+	default:
+		return img, errors.New("UnsupportedImageType")
+	}
+	img.Name = filepath.Base(path)
+	img.Base64 = base64.StdEncoding.EncodeToString(data)
+	return img, nil
+}

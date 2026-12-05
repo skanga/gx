@@ -122,6 +122,9 @@ func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, e
 
 func (s *stream) result() (model.Message, error) {
 	msg := model.Message{Role: "assistant", Content: s.text.String()}
+	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil {
+		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite}
+	}
 	if len(s.reasoning) > 0 {
 		msg.Codex = &model.CodexReplay{}
 		for _, i := range slices.Sorted(maps.Keys(s.reasoning)) {
@@ -228,6 +231,8 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 func (s *stream) responsesEvent(data string) (bool, error) {
 	var e struct {
 		Type, Delta, Text, Arguments, Refusal string
+		Code, Message                         string
+		Error                                 json.RawMessage
 		ContentIndex                          int `json:"content_index"`
 		Part                                  contentPart
 		Index                                 int    `json:"output_index"`
@@ -235,7 +240,13 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		Item                                  responseItem
 		Response                              struct {
 			Status string
+			Error  json.RawMessage
 			Output []responseItem
+			Usage  struct {
+				Input   *int64          `json:"input_tokens"`
+				Output  *int64          `json:"output_tokens"`
+				Details json.RawMessage `json:"input_tokens_details"`
+			}
 		}
 	}
 	if json.Unmarshal([]byte(data), &e) != nil || e.Type == "" || e.Index < 0 || e.ContentIndex < 0 {
@@ -289,6 +300,10 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		if e.Type == "response.done" && e.Response.Status != "completed" || e.Response.Status != "" && e.Response.Status != "completed" {
 			return false, errIncomplete
 		}
+		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {
+			return false, err
+		}
+		s.usage.cacheRead, s.usage.cacheWrite = cacheDetails(e.Response.Usage.Details)
 		for i, item := range e.Response.Output {
 			if err := s.item(i, item, true); err != nil {
 				return false, err
@@ -300,7 +315,12 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			}
 		}
 		return true, nil
-	case "response.incomplete", "response.failed", "response.cancelled", "error":
+	case "response.failed", "error":
+		if isContextOverflow(e.Code+" "+e.Message) || isContextOverflow(string(e.Error)) || isContextOverflow(string(e.Response.Error)) {
+			return false, model.ErrContextOverflow
+		}
+		return false, fmt.Errorf("provider stream ended with %s", e.Type)
+	case "response.incomplete", "response.cancelled":
 		return false, fmt.Errorf("provider stream ended with %s", e.Type)
 	}
 	return false, nil

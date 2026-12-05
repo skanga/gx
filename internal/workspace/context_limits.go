@@ -1,0 +1,215 @@
+package workspace
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/profile"
+)
+
+const emergencyContextBytes = 64 << 20
+const instructionFile = "project_instruction_file_bytes"
+const instructionTotal = "project_instructions_total_bytes"
+const skillDescription = "skill_description_bytes"
+const skillCatalog = "skill_catalog_bytes"
+const skillChunk = "skill_chunk_bytes"
+const skillFile = "skill_file_bytes"
+
+type contextLimit struct {
+	bytes  int
+	source string
+}
+
+type ContextLimits map[string]contextLimit
+
+// Apply overrides only the specified keys.
+func (limits *ContextLimits) Apply(overrides ContextLimits) {
+	if len(overrides) == 0 {
+		return
+	}
+	if *limits == nil {
+		*limits = ContextLimits{}
+	}
+	maps.Copy(*limits, overrides)
+}
+
+func (limits *ContextLimits) Set(spec string) error {
+	key, value, ok := strings.Cut(spec, "=")
+	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+	if !ok || key == "" || value == "" {
+		return errors.New("expected context limit name=bytes|off")
+	}
+	return limits.set(key, value, "command line")
+}
+
+func (limits *ContextLimits) set(key, value, source string) error {
+	switch key {
+	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile:
+	default:
+		return fmt.Errorf("unknown context limit %q", key)
+	}
+	n := uint64(emergencyContextBytes)
+	if !strings.EqualFold(value, "off") {
+		var err error
+		n, err = strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid context limit %q", value)
+		}
+	}
+	if *limits == nil {
+		*limits = ContextLimits{}
+	}
+	(*limits)[key] = contextLimit{int(min(n, emergencyContextBytes)), source}
+	return nil
+}
+
+func (limits ContextLimits) resolve(key string, defaultBytes int) (int, string) {
+	if n, ok := limits[key]; ok {
+		return n.bytes, n.source
+	}
+	return defaultBytes, "compiled default"
+}
+
+// Profile limits belong to the user. A repository cannot change them via .gx.json.
+func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
+	var limits ContextLimits
+	for _, layer := range layers {
+		for key, raw := range layer.Limits {
+			value := string(raw)
+			if raw[0] == '"' {
+				if err := json.Unmarshal(raw, &value); err != nil {
+					return nil, err
+				}
+			}
+			if err := limits.set(key, value, layer.Origin+" settings"); err != nil {
+				return nil, fmt.Errorf("%s: %s context_limits.%s: %w", profile.SettingsFile, layer.Origin, key, err)
+			}
+		}
+	}
+	return limits, nil
+}
+
+// Validate all input while retaining only the configured UTF-8 prefix.
+func (w *Workspace) instructionBlock(file, rel string) (string, error) {
+	limit, source := w.ContextLimits.resolve(instructionFile, 64<<10)
+	f, err := w.openTextFile(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	oversized := fmt.Sprintf("<context_omission source_file=\"%s\" reason=\"oversized\" />", html.EscapeString(rel))
+	if info.Size() > emergencyContextBytes {
+		return oversized, nil
+	}
+	content, err := boundedFileText(f, info, limit)
+	if err != nil {
+		return "", err
+	}
+	observed := int(info.Size())
+	marker := ""
+	if observed > limit {
+		marker = fmt.Sprintf("\n<context_limit name=\"%s\" action=\"truncated\" source_file=\"%s\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionFile, html.EscapeString(rel), observed, limit, source, instructionFile)
+	}
+	return fmt.Sprintf("\n[%s]\n%s\n%s", rel, content, marker), nil
+}
+
+func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
+	var files []string
+	for _, dir := range dirs {
+		file := filepath.Join(dir, "AGENTS.md")
+		_, err := os.Lstat(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		files = append(files, file)
+	}
+	blocks := make([]string, len(files))
+	total, source := w.ContextLimits.resolve(instructionTotal, 128<<10)
+	used, observed, omitted := 0, 0, 0
+	// Select the closest applicable source first. Emit the retained blocks in
+	// ancestor order so that child instructions keep their usual precedence.
+	for visit := range files {
+		i := visit - 1
+		if visit == 0 {
+			i = len(files) - 1
+		}
+		file := files[i]
+		resolved, err := w.resolve(file)
+		if err != nil {
+			return "", err
+		}
+		if _, in := w.relative(resolved); !in {
+			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
+		}
+		rel, _ := w.relative(file)
+		block, err := w.instructionBlock(resolved, rel)
+		if err != nil {
+			return "", err
+		}
+		observed += len(block)
+		if len(block) > total-used {
+			omitted++
+			continue
+		}
+		blocks[i] = block
+		used += len(block)
+	}
+	result := strings.TrimSpace(strings.Join(blocks, ""))
+	if omitted > 0 {
+		marker := fmt.Sprintf("<context_limit name=\"%s\" action=\"omitted\" omitted_count=\"%d\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionTotal, omitted, observed, total, source, instructionTotal)
+		result = strings.TrimSpace(result + "\n\n" + marker)
+	}
+	return result, nil
+}
+
+// Validate the resource through the safety ceiling and retain a line-safe
+// prefix. The lookahead completes a UTF-8 sequence crossing that ceiling.
+func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
+	reader := bufio.NewReader(io.LimitReader(f, emergencyContextBytes+utf8.UTFMax-1))
+	var body strings.Builder
+	observed := 0
+	for int64(observed) < info.Size() && observed < emergencyContextBytes {
+		r, size, err := reader.ReadRune()
+		if err != nil {
+			return "", err
+		}
+		if r == 0 || r == utf8.RuneError && size == 1 {
+			return "", fmt.Errorf("%s contains binary data", f.Name())
+		}
+		observed += size
+		if observed <= limit {
+			body.WriteRune(r)
+		}
+	}
+	final, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if final.Size() != info.Size() || !final.ModTime().Equal(info.ModTime()) {
+		return "", fmt.Errorf("%s changed during read", f.Name())
+	}
+	prefix := body.String()
+	if int64(len(prefix)) < info.Size() {
+		if newline := strings.LastIndexByte(prefix, '\n'); newline >= 0 {
+			prefix = prefix[:newline+1]
+		}
+	}
+	return prefix, nil
+}

@@ -1,0 +1,385 @@
+package profile
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gx/internal/filelock"
+)
+
+const HistorySetting = "prompt-history.enabled"
+const FastSetting = "fast-mode.enabled"
+const ContextSetting = "context.enabled"
+
+func BoolSetting(root, name string) (enabled, configured bool, err error) {
+	enabled, configured, _, err = readBoolSetting(root, name)
+	return
+}
+
+// FastBinding identifies the provider connection and model without storing the URL.
+func FastBinding(connection, id string) string {
+	if id == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(connection+"\x00"+id)))
+}
+
+func FastDefault(root string) (bool, string, error) {
+	enabled, _, binding, err := readBoolSetting(root, FastSetting)
+	return enabled, binding, err
+}
+
+func readBoolSetting(root, name string) (bool, bool, string, error) {
+	path := filepath.Join(root, name)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return name != FastSetting, false, "", nil
+	}
+	if err != nil {
+		return false, false, "", err
+	}
+	invalid := fmt.Errorf("invalid saved setting %s", name)
+	if !info.Mode().IsRegular() || info.Size() > 96 {
+		return false, false, "", invalid
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, false, "", err
+	}
+	raw, binding, bound := strings.Cut(strings.TrimSpace(string(data)), " ")
+	if bound {
+		if name != FastSetting || raw != "true" || len(binding) != sha256.Size*2 {
+			return false, false, "", invalid
+		}
+		if _, err := hex.DecodeString(binding); err != nil {
+			return false, false, "", invalid
+		}
+	}
+	switch raw {
+	case "true":
+		return true, true, binding, nil
+	case "false":
+		return false, true, "", nil
+	}
+	return false, false, "", invalid
+}
+
+func SetBoolSetting(root, name string, enabled *bool) (bool, error) {
+	return setBoolSetting(root, name, enabled, "")
+}
+
+func SaveFast(root string, enabled bool, binding string) error {
+	if !enabled {
+		binding = ""
+	}
+	_, err := setBoolSetting(root, FastSetting, &enabled, binding)
+	return err
+}
+
+func setBoolSetting(root, name string, enabled *bool, binding string) (bool, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return false, err
+	}
+	lock, err := filelock.Try(filepath.Join(root, name+".lock"))
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	old, exists, oldBinding, err := readBoolSetting(root, name)
+	if err != nil {
+		return false, err
+	}
+	path := filepath.Join(root, name)
+	if enabled == nil {
+		if !exists {
+			return false, nil
+		}
+		if err = os.Remove(path); err != nil {
+			return false, err
+		}
+		return true, filelock.SyncDir(root)
+	}
+	if exists && old == *enabled && oldBinding == binding {
+		return false, nil
+	}
+	raw := strconv.FormatBool(*enabled)
+	if binding != "" {
+		raw += " " + binding
+	}
+	err = replaceFile(path, []byte(raw+"\n"))
+	return err == nil, err
+}
+
+// ProjectSettings reads the defaults in the launch directory.
+func ProjectSettings(dir string) (map[string]json.RawMessage, string, error) {
+	for _, name := range []string{".gx.json", ".fx.json"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, name, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return nil, name, fmt.Errorf("invalid project settings file %s", name)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, name, err
+		}
+		var obj map[string]json.RawMessage
+		if !json.Valid(b) {
+			return nil, name, fmt.Errorf("%s isn't valid JSON", name)
+		}
+		if json.Unmarshal(b, &obj) == nil {
+			return obj, name, nil
+		}
+		break
+	}
+	return nil, "", nil
+}
+
+const SettingsFile = "settings.json"
+
+type SettingsLayer struct {
+	EnabledMCP, DisabledMCP []string
+	AllMCP                  bool
+	Placement               map[string]string
+	Origin                  string
+	Limits                  map[string]json.RawMessage
+	Authorities             []string
+}
+
+type settingsLayer struct {
+	EnabledMCP  []string        `json:"enabledMcpjsonServers"`
+	DisabledMCP []string        `json:"disabledMcpjsonServers"`
+	AllMCP      bool            `json:"enableAllProjectMcpServers"`
+	Placement   json.RawMessage `json:"tool_placement"`
+	Limits      json.RawMessage `json:"context_limits"`
+	Authorities json.RawMessage `json:"skill_symlink_authorities"`
+}
+
+func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
+	path := filepath.Join(storage, SettingsFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, fmt.Errorf("invalid settings file %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var settings struct {
+		settingsLayer
+		Workspaces map[string]json.RawMessage `json:"workspaces"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var local settingsLayer
+	if raw := settings.Workspaces[root]; raw != nil {
+		if err := json.Unmarshal(raw, &local); err != nil {
+			return nil, fmt.Errorf("%s: workspace settings: %w", path, err)
+		}
+	}
+	return []settingsLayer{settings.settingsLayer, local}, nil
+}
+
+func ValidAuthority(path string) bool {
+	return filepath.IsAbs(path) && !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../")
+}
+
+func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
+	settings, err := readSettingsLayers(storage, root)
+	if err != nil {
+		return nil, err
+	}
+	var layers []SettingsLayer
+	for index, layer := range settings {
+		origin := []string{"global", "workspace"}[index]
+		entry := SettingsLayer{Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		if layer.Placement != nil && (json.Unmarshal(layer.Placement, &entry.Placement) != nil || entry.Placement == nil) {
+			return nil, fmt.Errorf("%s: %s tool_placement must be an object mapping tools to placements", SettingsFile, origin)
+		}
+		if layer.Limits != nil {
+			if json.Unmarshal(layer.Limits, &entry.Limits) != nil || entry.Limits == nil {
+				return nil, fmt.Errorf("%s: %s context_limits must be an object", SettingsFile, origin)
+			}
+		}
+		if layer.Authorities != nil {
+			if err := json.Unmarshal(layer.Authorities, &entry.Authorities); err != nil || entry.Authorities == nil || len(entry.Authorities) > 32 {
+				return nil, errors.New("skill_symlink_authorities must be an array of at most 32 absolute directory paths")
+			}
+			for _, path := range entry.Authorities {
+				if !ValidAuthority(path) {
+					return nil, fmt.Errorf("invalid skill_symlink_authorities directory %q", path)
+				}
+			}
+		}
+		layers = append(layers, entry)
+	}
+	return layers, nil
+}
+
+// SetToolPlacement changes a single leaf while preserving other profile and
+// workspace settings, including settings this version does not interpret.
+func SetToolPlacement(root, repo, name, value string) (bool, error) {
+	keys := []string{"tool_placement"}
+	if repo != "" {
+		keys = []string{"workspaces", repo, "tool_placement"}
+	}
+	return editSettings(root, keys, value != "", func(node map[string]any) (bool, error) {
+		// Update the spelling already present in a profile imported from fx.
+		for existing := range node {
+			if existing != name && CanonicalToolName(existing) == name {
+				if _, conflict := node[name]; conflict {
+					return false, fmt.Errorf("duplicate tool_placement for %s", name)
+				}
+				name = existing
+				break
+			}
+		}
+		old, exists := node[name]
+		if value == "" {
+			if !exists {
+				return false, nil
+			}
+			delete(node, name)
+		} else {
+			if old == value {
+				return false, nil
+			}
+			node[name] = value
+		}
+		return true, nil
+	})
+}
+
+func editSettings(root string, keys []string, create bool, edit func(map[string]any) (bool, error)) (bool, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return false, err
+	}
+	path := filepath.Join(root, SettingsFile)
+	lock, err := filelock.Try(path + ".lock")
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	obj := map[string]any{}
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return false, fmt.Errorf("invalid settings file %s", path)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return false, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		f.Close()
+		if err != nil {
+			return false, err
+		}
+		if len(data) > 1<<20 || !json.Valid(data) {
+			return false, fmt.Errorf("invalid settings file %s", path)
+		}
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil || obj == nil {
+			return false, fmt.Errorf("invalid settings file %s", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	node := obj
+	for _, key := range keys {
+		raw, exists := node[key]
+		child, ok := raw.(map[string]any)
+		if exists && !ok {
+			return false, fmt.Errorf("expected object at %s in %s", key, path)
+		}
+		if !exists {
+			if !create {
+				return false, nil
+			}
+			child = map[string]any{}
+			node[key] = child
+		}
+		node = child
+	}
+	changed, err := edit(node)
+	if err != nil || !changed {
+		return false, err
+	}
+	data, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	if len(data)+1 > 1<<20 {
+		return false, errors.New("settings file exceeds size limit")
+	}
+	err = replaceFile(path, append(data, '\n'))
+	return err == nil, err
+}
+
+// CanonicalToolName maps fx placement names to gx's registered tools.
+func CanonicalToolName(name string) string {
+	switch name {
+	case "glob_files":
+		return "list_files"
+	case "grep_files":
+		return "search"
+	default:
+		return name
+	}
+}
+
+func DecideMCP(root, repo string, names []string, approve bool) error {
+	_, err := editSettings(root, []string{"workspaces", repo}, true, func(node map[string]any) (bool, error) {
+		for _, key := range []string{"enabledMcpjsonServers", "disabledMcpjsonServers"} {
+			var values []string
+			if raw, ok := node[key]; ok {
+				list, ok := raw.([]any)
+				if !ok {
+					return false, fmt.Errorf("invalid %s", key)
+				}
+				for _, item := range list {
+					name, ok := item.(string)
+					if !ok {
+						return false, fmt.Errorf("invalid %s", key)
+					}
+					if !slices.Contains(names, name) {
+						values = append(values, name)
+					}
+				}
+			}
+			if approve == (key == "enabledMcpjsonServers") {
+				values = append(values, names...)
+			}
+			if len(values) == 0 {
+				delete(node, key)
+			} else {
+				node[key] = values
+			}
+		}
+		return true, nil
+	})
+	return err
+}

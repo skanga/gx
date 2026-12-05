@@ -1,0 +1,289 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/model"
+)
+
+var negatedMention = regexp.MustCompile(`(?i)(^|[^a-z0-9])(without|(not|don't|never)( use( the)?| apply| invoke| run| activate)?)$`)
+var naturalInvocation = regexp.MustCompile(`^(use|apply|activate|invoke|run) (.+)$`)
+
+func alphanumeric(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+func normalizeSkillName(text string) string {
+	return strings.ToLower(strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return r > 127 || !alphanumeric(byte(r))
+	}), " "))
+}
+
+func naturalSkillRequest(prompt string) string {
+	if end := strings.IndexAny(prompt, "@$"); end >= 0 {
+		prompt = prompt[:end]
+	}
+	prompt = strings.TrimLeft(prompt, " \t\r\n")
+	if len(prompt) >= 6 && strings.EqualFold(prompt[:6], "please") && (len(prompt) == 6 || !alphanumeric(prompt[6])) {
+		prompt = strings.TrimLeft(prompt[6:], " \t\r\n,:")
+	}
+	first, _ := utf8.DecodeRuneInString(prompt)
+	if prompt == "" || strings.ContainsRune("\"'`“‘", first) {
+		return ""
+	}
+	m := naturalInvocation.FindStringSubmatch(normalizeSkillName(prompt))
+	if m == nil {
+		return ""
+	}
+	return m[2] + " "
+}
+
+func sigilMatches(rest, name string) bool {
+	if name == "" || len(rest) < len(name) || !strings.EqualFold(rest[:len(name)], name) {
+		return false
+	}
+	return len(rest) == len(name) || !(alphanumeric(rest[len(name)]) || rest[len(name)] == '-' || rest[len(name)] == '_')
+}
+
+// Skip one Markdown code span or fenced block, including an unclosed one.
+func skillCodeEnd(text string, start int) int {
+	mark := text[start]
+	runEnd := func(i int) int {
+		for i < len(text) && text[i] == mark {
+			i++
+		}
+		return i
+	}
+	lineStart := func(i int) bool {
+		j := i
+		for j > 0 && i-j < 3 && text[j-1] == ' ' {
+			j--
+		}
+		return j == 0 || text[j-1] == '\n'
+	}
+	lineTail := func(i int) string { line, _, _ := strings.Cut(text[i:], "\n"); return line }
+	end := runEnd(start)
+	width := end - start
+	fence := width >= 3 && lineStart(start) && (mark == '~' || !strings.ContainsRune(lineTail(end), '`'))
+	if !fence && mark == '~' {
+		return end
+	}
+	for i := end; i < len(text); {
+		delta := strings.IndexByte(text[i:], mark)
+		if delta < 0 {
+			break
+		}
+		i += delta
+		end = runEnd(i)
+		if (!fence && end-i == width) || (fence && end-i >= width && lineStart(i) && strings.TrimSpace(lineTail(end)) == "") {
+			return end
+		}
+		i = end
+	}
+	return len(text)
+}
+
+func quotedEnd(text string, start int, close string) int {
+	for i := start; i < len(text); i++ {
+		if text[i] == '\\' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(text[i:], close) {
+			return i + len(close)
+		}
+	}
+	return len(text)
+}
+
+func fileMentionAt(prompt string, i int) bool {
+	return prompt[i] == '@' && (i == 0 || strings.ContainsRune(" \t\r\n([{<'\"`", rune(prompt[i-1])))
+}
+
+func fileMentionEnd(prompt string, i int) int {
+	i++
+	if i < len(prompt) && (prompt[i] == '"' || prompt[i] == '\'') {
+		i = quotedEnd(prompt, i+1, prompt[i:i+1])
+	}
+	for i < len(prompt) && !strings.ContainsRune(" \t\r\n", rune(prompt[i])) {
+		if prompt[i] == '\\' && i+1 < len(prompt) {
+			i++
+		}
+		i++
+	}
+	return i
+}
+
+// InsideFileMention reports whether the byte offset belongs to an @file token.
+func InsideFileMention(prompt string, offset int) bool {
+	for i := 0; i <= offset && i < len(prompt); {
+		if fileMentionAt(prompt, i) {
+			i = fileMentionEnd(prompt, i)
+			if offset < i {
+				return true
+			}
+		} else {
+			i++
+		}
+	}
+	return false
+}
+
+// Return names in invocation order. The loader reports duplicate catalog names.
+func skillMentions(prompt string, skills []Skill) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		key := strings.ToLower(name)
+		if !seen[key] {
+			names = append(names, name)
+			seen[key] = true
+		}
+	}
+	natural := naturalSkillRequest(prompt)
+	trimmed := strings.TrimLeft(prompt, " \t\r\n")
+	for _, s := range skills {
+		if strings.HasPrefix(trimmed, "/") && sigilMatches(trimmed[1:], s.Name) {
+			add(s.Name)
+		}
+		if natural != "" {
+			ref := normalizeSkillName(s.Name) + " skill "
+			if strings.HasPrefix(natural, ref) || strings.HasPrefix(natural, "the "+ref) {
+				add(s.Name)
+			}
+		}
+	}
+	for i := 0; i < len(prompt); {
+		switch {
+		case prompt[i] == '\\':
+			i += 2
+		case prompt[i] == '`' || prompt[i] == '~':
+			i = skillCodeEnd(prompt, i)
+		case prompt[i] == '"' || prompt[i] == '\'' && (i == 0 || !alphanumeric(prompt[i-1])):
+			i = quotedEnd(prompt, i+1, prompt[i:i+1])
+		case strings.HasPrefix(prompt[i:], "“"):
+			i = quotedEnd(prompt, i+len("“"), "”")
+		case strings.HasPrefix(prompt[i:], "‘"):
+			i = quotedEnd(prompt, i+len("‘"), "’")
+		case fileMentionAt(prompt, i):
+			i = fileMentionEnd(prompt, i)
+		case prompt[i] == '$':
+			before := strings.TrimRight(prompt[:i], " \t\r\n,:")
+			i++
+			// The longest negating phrase fits in this suffix, with its boundary.
+			if negatedMention.MatchString(before[max(0, len(before)-24):]) {
+				continue
+			}
+			name := ""
+			for _, s := range skills {
+				if len(s.Name) > len(name) && sigilMatches(prompt[i:], s.Name) {
+					name = s.Name
+				}
+			}
+			if name != "" {
+				add(name)
+				i += len(name)
+			}
+		default:
+			i++
+		}
+	}
+	return names
+}
+
+func (w *Workspace) SlashSkill(prompt string) bool {
+	if !strings.HasPrefix(prompt, "/") {
+		return false
+	}
+	for _, s := range w.SkillCatalog() {
+		if sigilMatches(prompt[1:], s.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+var carriedTag = regexp.MustCompile(`(?i)<(/?(?:scoped-rules|fx-context-update|fx-skill-used))`)
+
+func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, catalog []Skill, selected []Skill, notice func(string)) (string, error) {
+	if !strings.ContainsAny(prompt, "$/") && naturalSkillRequest(prompt) == "" {
+		return "", nil
+	}
+	var requests []Skill
+	seenPath := map[string]bool{}
+	boundName := map[string]bool{}
+	for _, s := range selected {
+		if !seenPath[s.Path] {
+			requests = append(requests, s)
+			seenPath[s.Path] = true
+		}
+		boundName[strings.ToLower(s.Name)] = true
+	}
+	for _, name := range skillMentions(prompt, catalog) {
+		if !boundName[strings.ToLower(name)] {
+			requests = append(requests, Skill{Name: name})
+		}
+	}
+	if len(requests) == 0 {
+		return "", nil
+	}
+	loaded := 0
+	var out strings.Builder
+	out.WriteString("Explicitly invoked skill content for this query:\nUse every successfully loaded skill for this query. Report blocked or ambiguous requests. Follow each skill's complete instructions and required resources before substantive work.\n")
+	for _, request := range requests {
+		name := request.Name
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var matches []Skill
+		for _, s := range catalog {
+			if strings.EqualFold(name, s.Name) && (request.Path == "" || s.Path == request.Path) {
+				matches = append(matches, s)
+			}
+		}
+		if len(matches) == 0 {
+			fmt.Fprintf(&out, "Selected skill %q is unavailable at %q.\n", name, request.modelLocation())
+			continue
+		}
+		if len(matches) > 1 {
+			fmt.Fprintf(&out, "Ambiguous skill %q. Select one advertised location:", name)
+			for _, s := range matches {
+				fmt.Fprintf(&out, " %q", s.modelLocation())
+			}
+			out.WriteByte('\n')
+			continue
+		}
+		action, err := w.prepareSkillRead(model.Call{}, &skillRead{skill: matches[0], resource: "SKILL.md"})
+		var body string
+		if err == nil {
+			body, err = action.loadSkill(emergencyContextBytes)
+		}
+		if err == nil {
+			loaded++
+			body = carriedTag.ReplaceAllString(body, "&lt;$1")
+		} else {
+			body = fmt.Sprintf("Could not load skill %q: %v", name, err)
+		}
+		if len(body)+1 > emergencyContextBytes-out.Len() {
+			return "", errors.New("explicit skill context exceeds the emergency byte limit")
+		}
+		out.WriteString(body)
+		out.WriteByte('\n')
+	}
+	if notice != nil && ctx.Err() == nil {
+		switch {
+		case loaded < len(requests):
+			notice(fmt.Sprintf("Requested skills · %d loaded · %d failed\n", loaded, len(requests)-loaded))
+		case loaded == 1:
+			notice("1 requested skill loaded\n")
+		default:
+			notice(fmt.Sprintf("%d requested skills loaded\n", loaded))
+		}
+	}
+	return out.String(), ctx.Err()
+}

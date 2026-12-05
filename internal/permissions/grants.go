@@ -1,0 +1,72 @@
+package permissions
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gx/internal/workspace"
+)
+
+// Grant describes the scope shown to the user before a session approval.
+type Grant struct {
+	kind, target, command string
+}
+
+func fileKind(tool string) string {
+	switch tool {
+	case "read_file":
+		return "read"
+	case "write_file", "edit_file":
+		return "edit"
+	case "list_files":
+		return "list"
+	case "search":
+		return "search"
+	}
+	return ""
+}
+
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+func Offer(root string, a *workspace.Action) Grant {
+	if a.Call.Name == "shell" {
+		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand()}
+	}
+	if kind := fileKind(a.Call.Name); kind != "" {
+		if within(root, a.Target) {
+			return Grant{kind: "workspace files", target: root}
+		}
+		dir := a.Target
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+		return Grant{kind: kind, target: dir}
+	}
+	return Grant{kind: a.Call.Name, target: a.Target}
+}
+
+func (g Grant) Allows(a *workspace.Action) bool {
+	if g.kind == "shell" {
+		return a.Call.Name == "shell" && a.Target == g.target && a.ShellCommand() == g.command
+	}
+	if kind := fileKind(a.Call.Name); kind != "" {
+		return (g.kind == "workspace files" || g.kind == kind) && within(g.target, a.Target)
+	}
+	return g.kind == a.Call.Name && g.target == a.Target
+}
+
+func (g Grant) String() string {
+	switch g.kind {
+	case "workspace files":
+		return fmt.Sprintf("read, list, search and edit files under %q", g.target)
+	case "shell":
+		return fmt.Sprintf("run %q in %q", g.command, g.target)
+	case "read", "list", "edit", "search":
+		return fmt.Sprintf("%s files under %q", g.kind, g.target)
+	}
+	return fmt.Sprintf("%s at %q", g.kind, g.target)
+}

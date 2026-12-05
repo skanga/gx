@@ -32,10 +32,10 @@ func TestExplicitResumeThenQuitSelectsTheSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	term := &Terminal{Storage: root, Repo: repo, Agent: &agent.Agent{Session: placeholder}, Out: io.Discard}
-	if term.command("/resume "+first) || term.Agent.Session.ID() != first {
+	if quit, _ := term.command("/resume " + first); quit || term.Agent.Session.ID() != first {
 		t.Fatal("did not switch sessions")
 	}
-	if !term.command("/quit") {
+	if quit, _ := term.command("/quit"); !quit {
 		t.Fatal("quit ignored")
 	}
 	if err = term.Agent.Session.Close(); err != nil {

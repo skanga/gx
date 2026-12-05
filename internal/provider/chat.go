@@ -4,16 +4,40 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+
+	"gx/internal/model"
 )
 
 type chatUsage struct {
-	Input  *int64 `json:"prompt_tokens"`
-	Output *int64 `json:"completion_tokens"`
-	Total  *int64 `json:"total_tokens"`
+	Details json.RawMessage `json:"prompt_tokens_details"`
+	Input   *int64          `json:"prompt_tokens"`
+	Output  *int64          `json:"completion_tokens"`
+	Total   *int64          `json:"total_tokens"`
 }
 type chatUsageState struct {
-	counts [3]*int64
-	final  [3]bool
+	cacheRead, cacheWrite *int64
+	counts                [3]*int64
+	final                 [3]bool
+}
+
+// Cache counts are optional metadata. Ignore an invalid detail independently
+// so a compatible server can still return its answer and other usage fields.
+func cacheDetails(raw json.RawMessage) (read, written *int64) {
+	var fields struct {
+		Read  json.RawMessage `json:"cached_tokens"`
+		Write json.RawMessage `json:"cache_write_tokens"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
+		return nil, nil
+	}
+	decode := func(value json.RawMessage) *int64 {
+		var n *int64
+		if json.Unmarshal(value, &n) != nil || n == nil || *n < 0 {
+			return nil
+		}
+		return n
+	}
+	return decode(fields.Read), decode(fields.Write)
 }
 
 func (s *chatUsageState) observe(u chatUsage, final bool) error {
@@ -43,6 +67,9 @@ func (s *chatUsageState) observe(u chatUsage, final bool) error {
 		s.final[i] = s.final[i] || final
 	}
 	input, output, total := s.counts[0], s.counts[1], s.counts[2]
+	if read, _ := cacheDetails(u.Details); read != nil && input != nil && *read <= *input {
+		s.cacheRead = read
+	}
 	if total != nil {
 		var sum int64
 		if input != nil {
@@ -89,7 +116,13 @@ func (s *stream) chatEvent(data string) (bool, error) {
 			Delta  json.RawMessage
 		}
 	}
-	if json.Unmarshal([]byte(data), &e) != nil || len(e.Error) > 0 && string(e.Error) != "null" || e.Choices == nil {
+	if json.Unmarshal([]byte(data), &e) != nil {
+		return false, errInvalid
+	}
+	if len(e.Error) > 0 && string(e.Error) != "null" && isContextOverflow(string(e.Error)) {
+		return false, model.ErrContextOverflow
+	}
+	if len(e.Error) > 0 && string(e.Error) != "null" || e.Choices == nil {
 		return false, errInvalid
 	}
 	if len(e.Choices) == 0 {

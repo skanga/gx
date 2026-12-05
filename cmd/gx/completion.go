@@ -1,0 +1,200 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+const completionUsage = "gx completion bash|zsh|fish"
+
+// The adapters pass individual shell words as arguments. Only candidates from
+// the CLI vocabulary are returned. Looking up completions never opens a session.
+var completionScripts = map[string]string{
+	"bash": `_gx_complete() {
+    local candidate i current="${COMP_WORDS[COMP_CWORD]}"
+    local -a prior
+    prior=()
+    for (( i=1; i<COMP_CWORD; i++ )); do
+        [[ "${COMP_WORDS[i]}" == '=' ]] || prior+=("${COMP_WORDS[i]}")
+    done
+    [[ "$current" == '=' ]] && current=''
+    COMPREPLY=()
+    while IFS= read -r candidate; do
+        COMPREPLY+=("$candidate")
+    done < <(command gx completion --words "${prior[@]}" "$current")
+}
+complete -o default -F _gx_complete gx
+`,
+	"zsh": `_gx_complete() {
+    local -a prior candidates
+    if (( CURRENT > 2 )); then
+        prior=("${(@)words[2,CURRENT-1]}")
+    fi
+    candidates=("${(@f)$(command gx completion --words "${prior[@]}" "$PREFIX")}")
+    if [[ -n "$candidates[1]" ]]; then
+        compadd -- "${candidates[@]}"
+    else
+        _files
+    fi
+}
+compdef _gx_complete gx
+`,
+	"fish": `function __gx_complete
+    set -l prior (commandline -opc)
+    set -e prior[1]
+    set -l current (commandline -ct)
+    command gx completion --words $prior "$current"
+end
+complete -c gx -a '(__gx_complete)'
+`,
+}
+
+func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "--words" {
+		for _, candidate := range completionWords(cli, args[1:]) {
+			if _, err := fmt.Fprintln(out, candidate); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(args) == 1 {
+		if script, ok := completionScripts[args[0]]; ok {
+			_, err := io.WriteString(out, script)
+			return err
+		}
+		if args[0] == "-h" || args[0] == "--help" {
+			_, err := fmt.Fprintln(out, completionUsage+"\nBash: eval \"$(gx completion bash)\"\nZsh (after compinit): source <(gx completion zsh)\nFish: gx completion fish | source")
+			return err
+		}
+	}
+	if len(args) == 1 {
+		if strings.HasPrefix(args[0], "-") {
+			return unknownFlag(args[0], []string{"--help", "-h"})
+		}
+		if nearest := nearestName(args[0], strings.Fields(completionCommands["completion"]), 2); nearest != "" {
+			return unknownName("shell", args[0], nearest)
+		}
+	}
+	return fmt.Errorf("usage: %s", completionUsage)
+}
+
+var completionCommands = map[string]string{
+	"":       "help ask login logout mcp models provider session sessions permissions completion config",
+	"mcp":    "list show approve reject",
+	"config": "list get set unset", "config get": historyKey, "config set": historyKey, "config unset": historyKey, "config set " + historyKey: "true false",
+	"provider": "chat codex", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
+	"session": "last resume fork", "session resume": "last", "session fork": "last",
+}
+
+var completionFlags = map[string]string{
+	"mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
+	"session": "--help --id --json --tail", "session last": "--help --json --tail",
+	"session fork": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
+	"models": "--help --json", "completion": "--help", "permissions": "--help --json",
+}
+
+var completionValues = map[string]string{
+	"base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
+	"mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex",
+	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
+}
+
+// The last word is always the text under the cursor, including an empty word
+// after a space. Earlier words select the command and consume flag arguments.
+func completionWords(cli *flag.FlagSet, words []string) []string {
+	if len(words) == 0 {
+		return nil
+	}
+	path, pending := "", ""
+	positional := false
+	for i, word := range words[:len(words)-1] {
+		if pending != "" {
+			pending = ""
+			continue
+		}
+		if word == "--" {
+			return nil
+		}
+		if strings.HasPrefix(word, "-") {
+			name, _, attached := strings.Cut(strings.TrimLeft(word, "-"), "=")
+			if _, ok := completionValues[name]; ok && !attached {
+				pending = name
+			}
+			continue
+		}
+		if word == "ask" && i > 0 && path == "" {
+			positional = true
+		}
+		if !positional && slices.Contains(strings.Fields(completionCommands[path]), word) {
+			path = strings.TrimSpace(path + " " + word)
+		} else {
+			positional = true
+		}
+	}
+	if positional && path == "ask" {
+		return nil
+	}
+	current := words[len(words)-1]
+	var candidates []string
+	switch {
+	case pending != "":
+		candidates = strings.Fields(completionValues[pending])
+	case strings.HasPrefix(current, "-"):
+		if prefix, _, ok := strings.Cut(current, "="); ok {
+			for _, value := range strings.Fields(completionValues[strings.TrimLeft(prefix, "-")]) {
+				candidates = append(candidates, prefix+"="+value)
+			}
+			break
+		}
+		switch path {
+		case "", "session resume", "session resume last", "ask":
+			if path == "" && len(words) == 1 {
+				candidates = append(candidates, "--version", "-v")
+			}
+			cli.VisitAll(func(f *flag.Flag) {
+				if path == "ask" && (f.Name == "r" || f.Name == "c" || f.Name == "continue") {
+					return
+				}
+				name := "--" + f.Name
+				if len(f.Name) == 1 {
+					name = "-" + f.Name
+				}
+				candidates = append(candidates, name)
+			})
+			if path == "ask" {
+				ask := flag.NewFlagSet("ask", flag.ContinueOnError)
+				var opts askOptions
+				opts.flags(ask)
+				ask.VisitAll(func(f *flag.Flag) { candidates = append(candidates, "--"+f.Name) })
+			}
+			candidates = append(candidates, "--help")
+		default:
+			parent := strings.TrimSuffix(path, " ls")
+			if path == "session fork last" {
+				parent = "session fork"
+			}
+			if path == "config" || strings.HasPrefix(path, "config ") {
+				candidates = strings.Fields("--global --workspace --json --show-origin --help")
+			} else {
+				candidates = strings.Fields(completionFlags[parent])
+			}
+		}
+	case !positional:
+		candidates = strings.Fields(completionCommands[path])
+		if path == "" && len(words) > 1 {
+			candidates = slices.DeleteFunc(candidates, func(v string) bool { return v == "ask" })
+		}
+	}
+	var matches []string
+	for _, v := range candidates {
+		if strings.HasPrefix(v, current) {
+			matches = append(matches, v)
+		}
+	}
+	slices.Sort(matches)
+	return slices.Compact(matches)
+}

@@ -27,20 +27,41 @@ type Operation struct {
 	Edit                     *model.Edit
 }
 
+type modelPreference struct {
+	Connection string
+	ID         string
+}
+
 type snapshot struct {
-	ActiveAt   int64
-	Version    int
-	Repository string
-	Messages   []model.Message
-	Operations []Operation
+	Checkpoints []Checkpoint     `json:",omitempty"`
+	Model       *modelPreference `json:",omitempty"`
+	ActiveAt    int64
+	Version     int
+	Repository  string
+	Summary     *displaySummary `json:",omitempty"`
+	Messages    []model.Message
+	Operations  []Operation
+	FastBinding string `json:",omitempty"`
+	Fast        *bool  `json:",omitempty"`
+	Effort      string `json:",omitempty"`
+	Title       string `json:",omitempty"`
+	Interrupted bool   `json:",omitempty"`
+}
+
+// NewEphemeral keeps a no-save request entirely in memory.
+func NewEphemeral(repo string) *Session {
+	return &Session{memory: true, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}
 }
 
 type Session struct {
-	mu       sync.Mutex
-	id, path string
-	lock     *os.File
-	state    snapshot
-	pending  map[string]bool
+	liveLease *os.File
+	live      liveRecord
+	memory    bool
+	mu        sync.Mutex
+	id, path  string
+	lock      *os.File
+	state     snapshot
+	pending   map[string]bool
 }
 
 func location(root, repo string) (string, string, error) {
@@ -214,6 +235,9 @@ func (s *Session) load(repo string) error {
 	if saved.Version != 1 || saved.Repository != repo {
 		return errors.New("incompatible session or repository")
 	}
+	if err := validateCheckpoints(saved); err != nil {
+		return err
+	}
 	s.state = saved
 	return s.recover(true)
 }
@@ -222,7 +246,7 @@ func (s *Session) load(repo string) error {
 func (s *Session) Select() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lock == nil {
+	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
 	if len(s.state.Messages) == 0 && len(s.state.Operations) == 0 {
@@ -235,7 +259,7 @@ func (s *Session) Select() error {
 func (s *Session) RecoverPending() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lock == nil {
+	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
 	if len(s.pending) == 0 {
@@ -303,10 +327,23 @@ func (s *Session) recover(selected bool) error {
 }
 
 func (s *Session) save(next snapshot) error {
-	if s.lock == nil {
+	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
+	previousActivity := next.ActiveAt
 	next.ActiveAt = time.Now().UnixNano()
+	created := next.ActiveAt
+	if previousActivity != 0 {
+		created = previousActivity
+	}
+	if next.Summary != nil {
+		created = next.Summary.Created * int64(time.Millisecond)
+	}
+	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
+	if s.memory {
+		s.state = next
+		return nil
+	}
 	dir := filepath.Dir(s.path)
 	f, err := os.CreateTemp(dir, ".saving-*")
 	if err != nil {
@@ -330,14 +367,141 @@ func (s *Session) save(next snapshot) error {
 	return filelock.SyncDir(dir)
 }
 
+// SavedModel returns the user's choice for this provider connection.
+func (s *Session) SavedModel(connection string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.state.Model; m != nil && m.Connection == connection {
+		return m.ID
+	}
+	return ""
+}
+
+func (s *Session) SetModel(connection, id string) error {
+	return s.SetModelOptions(connection, id, "", nil, "")
+}
+
+// SetModelOptions commits a picker choice in one session snapshot.
+func (s *Session) SetModelOptions(connection, id, effort string, fast *bool, binding string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.memory && s.lock == nil {
+		return os.ErrClosed
+	}
+	pref := modelPreference{connection, id}
+	if old := s.state.Model; old != nil && *old == pref && effort == "" && fast == nil {
+		return nil
+	}
+	next := s.state
+	next.Model = &pref
+	if effort != "" {
+		next.Effort = effort
+	}
+	if fast != nil {
+		value := *fast
+		next.Fast = &value
+		next.FastBinding = ""
+		if value {
+			next.FastBinding = binding
+		}
+	}
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
+	return s.save(next)
+}
+
+func (s *Session) FastMode(override *bool, fallback bool) bool {
+	if override != nil {
+		return *override
+	}
+	if saved, _ := s.FastPreference(); saved != nil {
+		return *saved
+	}
+	return fallback
+}
+
+// FastPreference returns the immutable session override, if one was saved.
+func (s *Session) FastPreference() (*bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Fast == nil {
+		return nil, ""
+	}
+	value := *s.state.Fast
+	return &value, s.state.FastBinding
+}
+
+func (s *Session) SetFast(enabled bool, binding string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.memory && s.lock == nil {
+		return os.ErrClosed
+	}
+	if !enabled {
+		binding = ""
+	}
+	if s.state.Fast != nil && *s.state.Fast == enabled && binding == s.state.FastBinding {
+		return nil
+	}
+	next := s.state
+	next.FastBinding = binding
+	next.Fast = &enabled
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
+	return s.save(next)
+}
+
+// ReasoningEffort is empty for older snapshots and sessions using provider defaults.
+func (s *Session) ReasoningEffort() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Effort
+}
+
+func (s *Session) SetEffort(raw string) error {
+	effort, err := model.ParseEffort(raw)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.memory && s.lock == nil {
+		return os.ErrClosed
+	}
+	if effort == s.state.Effort {
+		return nil
+	}
+	next := s.state
+	next.Effort = effort
+	if next.ActiveAt == 0 {
+		// A launch flag alone does not make an empty conversation resumable.
+		s.state = next
+		return nil
+	}
+	return s.save(next)
+}
+
 func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lock == nil {
+	if !s.memory && s.lock == nil {
 		return nil
 	}
-	err := s.lock.Close()
+	if s.memory {
+		s.memory = false
+		return nil
+	}
+	var liveErr error
+	if s.liveLease != nil {
+		liveErr = errors.Join(os.Remove(s.path+".live"), s.liveLease.Close(), os.Remove(s.liveLease.Name()))
+		s.liveLease = nil
+	}
+	err := errors.Join(liveErr, s.lock.Close())
 	s.lock = nil
 	return err
 }
@@ -390,7 +554,20 @@ func (s *Session) Append(m model.Message) error {
 	}
 	m = m.Clone()
 	next := s.state
+	if m.Role == "user" {
+		next.Interrupted = false
+	}
 	next.Messages = append(slices.Clip(next.Messages), m)
+	return s.save(next)
+}
+
+// MarkInterrupted closes the current turn for transcript readers while
+// preserving its provider messages for session recovery.
+func (s *Session) MarkInterrupted() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Interrupted = true
 	return s.save(next)
 }
 

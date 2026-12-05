@@ -1,0 +1,416 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gx/internal/profile"
+	ws "gx/internal/workspace"
+	"maps"
+	"slices"
+)
+
+const historyKey = "prompt_history.enabled"
+const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>] [--global|--workspace] [--json] [--show-origin]"
+
+func configCommand(root string, args []string, out io.Writer) error {
+	var words []string
+	var unknownFlag string
+	var asJSON, origin, global, workspace bool
+	for _, arg := range args {
+		switch arg {
+		case "--json":
+			asJSON = true
+		case "--global":
+			global, workspace = true, false
+		case "--workspace":
+			global, workspace = false, true
+		case "--show-origin":
+			origin = true
+		case "-h", "--help":
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, fast_mode, max_agent_steps, max_tool_result_bytes, provider, "+historyKey)
+			return err
+		default:
+			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
+				if unknownFlag == "" {
+					unknownFlag = arg
+				}
+			} else {
+				words = append(words, arg)
+			}
+		}
+	}
+	if len(words) == 0 {
+		words = []string{"list"}
+	}
+	fail := func(code, msg string) error {
+		if asJSON {
+			if err := json.NewEncoder(out).Encode(map[string]string{"kind": "config", "error": msg, "code": code}); err != nil {
+				return err
+			}
+		}
+		if code == "ConfigKeyNotSet" {
+			return errReported
+		}
+		var failure error = &usageError{msg}
+		if asJSON {
+			return errors.Join(failure, errReported)
+		}
+		return failure
+	}
+	if unknownFlag != "" {
+		return fail("InvalidConfigArgs", "unknown flag "+unknownFlag)
+	}
+	op := words[0]
+	var invalid string
+	switch {
+	case len(words) > 3:
+		invalid = "takes at most a command, a key, and a value; quote a value with spaces"
+	case op == "get" || op == "unset":
+		if len(words) == 1 {
+			invalid = "get and unset need a key, as in gx config get " + historyKey
+		} else if len(words) > 2 {
+			invalid = "get and unset take one key"
+		}
+	case op == "set":
+		if len(words) != 3 {
+			invalid = "set needs a key and a value, as in gx config set " + historyKey + " true"
+		}
+	case op == "list":
+		if len(words) != 1 {
+			invalid = "list and schema take no key"
+		}
+	default:
+		invalid = "the first word is list, get, set, or unset"
+	}
+	if invalid != "" {
+		return fail("InvalidConfigArgs", invalid)
+	}
+	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
+	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
+	if placementKey && words[1] != "tool_placement" {
+		words[1] = "tool_placement." + profile.CanonicalToolName(strings.TrimPrefix(words[1], "tool_placement."))
+		var check ws.ToolPlacement
+		if err := check.Set(strings.TrimPrefix(words[1], "tool_placement.") + "=direct"); err != nil {
+			return fail("UnknownConfigSetting", err.Error())
+		}
+	}
+	if len(words) > 1 && !limitKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && settingFile(words[1]) == "" {
+		msg := "unknown setting"
+		if !asJSON {
+			msg += " " + words[1]
+		}
+		return fail("UnknownConfigSetting", msg)
+	}
+	key := ""
+	if len(words) > 1 {
+		key = words[1]
+	}
+	if op == "list" || op == "get" {
+		entries := []configEntry{}
+		if !global && !workspace && (key == "" || key == "context" || profile.NumericSetting(key)) {
+			settings, file, err := profile.ProjectSettings(".")
+			if err != nil {
+				return fail("InvalidProjectConfig", err.Error())
+			}
+			raw := string(settings["context"])
+			if (key == "" || key == "context") && (raw == "true" || raw == "false") {
+				entries = append(entries, configEntry{"context", raw == "true", "project", file, "", ""})
+			}
+			for _, k := range []string{profile.StepSetting, profile.ToolBytesSetting} {
+				if value, ok := profile.ParseLimit(k, string(settings[k])); ok && (key == "" || key == k) {
+					entries = append(entries, configEntry{k, value, "project", file, "", ""})
+				}
+			}
+		}
+		if !workspace {
+			for _, k := range []string{"context", "fast_mode", historyKey} {
+				if key != "" && key != k {
+					continue
+				}
+				name := settingFile(k)
+				value, set, err := profile.BoolSetting(root, name)
+				if err != nil {
+					return err
+				}
+				if set {
+					entries = append(entries, configEntry{k, value, "global", filepath.Join(root, name), "", ""})
+				}
+			}
+		}
+		if !workspace && (key == "" || key == "provider") {
+			selected, err := profile.SelectedProvider(root)
+			if err != nil {
+				return err
+			}
+			if selected != "" {
+				entries = append(entries, configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""})
+			} else if key == "provider" && !global {
+				entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
+			}
+		}
+		for _, k := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
+			if workspace || (key != "" && key != k) {
+				continue
+			}
+			n, set, err := profile.SavedLimit(root, k)
+			if err != nil {
+				return err
+			}
+			if set {
+				entries = append(entries, configEntry{k, n, "global", filepath.Join(root, k), "", ""})
+			}
+			if name := profile.LimitEnv(k); name != "" && !global {
+				if v, ok := profile.ParseLimit(k, strings.TrimSpace(os.Getenv(name))); ok {
+					entries = append(entries, configEntry{k, v, "env", "", name, ""})
+				}
+			}
+		}
+		if key == "" || limitKey || placementKey || key == "skill_symlink_authorities" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
+			if err != nil {
+				return err
+			}
+			layers, err := profile.SettingsLayers(root, repo)
+			if err != nil {
+				return err
+			}
+			for _, layer := range layers {
+				if (global && layer.Origin != "global") || (workspace && layer.Origin != "workspace") {
+					continue
+				}
+				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
+				if layer.Origin == "workspace" {
+					entry.Workspace = repo
+				}
+				if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {
+					entry.Key, entry.Value = "skill_symlink_authorities", layer.Authorities
+					entries = append(entries, entry)
+				}
+				for _, name := range slices.Sorted(maps.Keys(layer.Placement)) {
+					full := "tool_placement." + profile.CanonicalToolName(name)
+					if key == "" || key == "tool_placement" || key == full {
+						entry.Key, entry.Value = full, layer.Placement[name]
+						entries = append(entries, entry)
+					}
+				}
+				keys := make([]string, 0, len(layer.Limits))
+				for name := range layer.Limits {
+					keys = append(keys, name)
+				}
+				sort.Strings(keys)
+				for _, name := range keys {
+					full := "context_limits." + name
+					if key != "" && key != "context_limits" && key != full {
+						continue
+					}
+					var value any
+					decoder := json.NewDecoder(strings.NewReader(string(layer.Limits[name])))
+					decoder.UseNumber()
+					if err := decoder.Decode(&value); err != nil {
+						return err
+					}
+					entry.Key, entry.Value = full, value
+					entries = append(entries, entry)
+				}
+			}
+		}
+		if op == "get" && placementKey && key != "tool_placement" && !global && !workspace && len(entries) == 0 {
+			value := "direct"
+			if key == "tool_placement.install_skill" {
+				value = "toolbox"
+			}
+			entries = append(entries, configEntry{Key: key, Value: value, Origin: "default"})
+		}
+		if op == "get" {
+			if len(entries) == 0 {
+				if workspace || global || limitKey || placementKey || key == "skill_symlink_authorities" {
+					return fail("ConfigKeyNotSet", key+" isn't set")
+				}
+				var v any = key != "fast_mode"
+				if key == profile.StepSetting {
+					v = 0
+				} else if key == profile.ToolBytesSetting {
+					v = profile.DefaultToolBytes
+				} else if key == profile.CompactSetting {
+					v = profile.DefaultCompactPercent
+				}
+				entries = append(entries, configEntry{key, v, "default", "", "", ""})
+			}
+			if key == "context_limits" || key == "tool_placement" {
+				last := map[string]int{}
+				for i, e := range entries {
+					last[e.Key] = i
+				}
+				selected := entries[:0]
+				for i, e := range entries {
+					if last[e.Key] == i {
+						selected = append(selected, e)
+					}
+				}
+				entries = selected
+			} else {
+				entries = entries[len(entries)-1:]
+			}
+		}
+		if asJSON {
+			return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "entries": entries, "unknown": []string{}})
+		}
+		for _, e := range entries {
+			var line strings.Builder
+			if origin {
+				source := e.Origin
+				if e.Variable != "" {
+					source = "env:" + e.Variable
+				}
+				if e.Workspace != "" {
+					source = "workspace:" + e.Workspace
+				} else if e.File != "" {
+					source = "file:" + e.File
+				}
+				fmt.Fprintf(&line, "%s\t", source)
+			}
+			if op == "list" || key == "context_limits" || key == "tool_placement" {
+				fmt.Fprintf(&line, "%s=", e.Key)
+			}
+			display := fmt.Sprint(e.Value)
+			if values, ok := e.Value.([]string); ok {
+				raw, err := json.Marshal(values)
+				if err != nil {
+					return err
+				}
+				display = string(raw)
+			}
+			if _, err := fmt.Fprintln(out, line.String()+display); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	name := settingFile(key)
+	file := filepath.Join(root, name)
+	if workspace && !placementKey {
+		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
+	}
+	if key == "skill_symlink_authorities" {
+		return fail("RefusedConfigSetting", "edit "+filepath.Join(root, profile.SettingsFile)+" to change "+key)
+	}
+	if limitKey {
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use --context-limit for one run, or edit "+filepath.Join(root, profile.SettingsFile))
+	}
+	if key == "provider" {
+		return fail("RefusedConfigSetting", "can't change provider with gx config; use gx provider <name>")
+	}
+	var value any
+	var changed bool
+	var err error
+	if placementKey {
+		if key == "tool_placement" {
+			return fail("InvalidConfigValue", "select a tool with tool_placement.<name>")
+		}
+		tool := strings.TrimPrefix(key, "tool_placement.")
+		raw := ""
+		if op == "set" {
+			var check ws.ToolPlacement
+			if err := check.Set(tool + "=" + words[2]); err != nil {
+				return fail("InvalidConfigValue", err.Error())
+			}
+			raw = strings.ToLower(strings.TrimSpace(words[2]))
+			value = raw
+		}
+		var repo string
+		if workspace {
+			cwd, e := os.Getwd()
+			if e != nil {
+				return e
+			}
+			repo, e = filepath.EvalSymlinks(repositoryRoot(cwd))
+			if e != nil {
+				return e
+			}
+		}
+		changed, err = profile.SetToolPlacement(root, repo, tool, raw)
+		file = filepath.Join(root, profile.SettingsFile)
+	} else if profile.NumericSetting(key) {
+		var limit *uint64
+		if op == "set" {
+			n, ok := profile.ParseLimit(key, words[2])
+			if !ok {
+				hint := "use a whole number of steps; 0 means no limit"
+				if key == profile.ToolBytesSetting {
+					hint = "use a whole number of bytes, at least 1024"
+				} else if key == profile.CompactSetting {
+					hint = "use a whole percentage from 10 through 80"
+				}
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (%s)", key, words[2], hint))
+			}
+			limit = &n
+			value = n
+		}
+		changed, err = profile.SaveLimit(root, key, limit)
+	} else {
+		var enabled *bool
+		if op == "set" {
+			v := false
+			switch words[2] {
+			case "on", "true":
+				v = true
+			case "off", "false":
+			default:
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (use true or false)", key, words[2]))
+			}
+			enabled = &v
+			value = v
+		}
+		changed, err = profile.SetBoolSetting(root, name, enabled)
+	}
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "action": op, "key": key, "value": value, "changed": changed, "file": file})
+	}
+	if value == nil && !changed {
+		_, err = fmt.Fprintf(out, "%s isn't set in %s.\n", key, file)
+	} else if value != nil && !changed {
+		_, err = fmt.Fprintf(out, "%s is already %v.\n", key, value)
+	} else if value == nil {
+		_, err = fmt.Fprintf(out, "%s removed from %s.\n", key, file)
+	} else {
+		_, err = fmt.Fprintf(out, "%s set to %v in %s.\n", key, value, file)
+	}
+	return err
+}
+
+type configEntry struct {
+	Key       string `json:"key"`
+	Value     any    `json:"value"`
+	Origin    string `json:"origin"`
+	File      string `json:"file,omitempty"`
+	Variable  string `json:"variable,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+func settingFile(key string) string {
+	switch key {
+	case profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting:
+		return key
+	case "context":
+		return profile.ContextSetting
+	case "fast_mode":
+		return profile.FastSetting
+	case historyKey:
+		return profile.HistorySetting
+	}
+	return ""
+}

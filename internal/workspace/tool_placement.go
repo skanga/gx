@@ -1,0 +1,93 @@
+package workspace
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"gx/internal/model"
+	"gx/internal/profile"
+)
+
+// ToolPlacement holds explicit overrides. Only install_skill is in toolbox by default.
+type ToolPlacement map[string]bool
+
+func (p *ToolPlacement) Set(raw string) error {
+	name, value, ok := strings.Cut(raw, "=")
+	name = strings.TrimSpace(name)
+	name = profile.CanonicalToolName(name)
+	if !ok || !movableTool(name) {
+		return fmt.Errorf("expected a known tool in tool placement %q", raw)
+	}
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value != "direct" && value != "toolbox" {
+		return fmt.Errorf("tool placement for %s must be direct or toolbox", name)
+	}
+	if *p == nil {
+		*p = ToolPlacement{}
+	}
+	(*p)[name] = value == "toolbox"
+	return nil
+}
+
+func movableTool(name string) bool {
+	return name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+}
+
+func (p ToolPlacement) behind(name string) bool {
+	if v, ok := p[name]; ok {
+		return v
+	}
+	return name == "install_skill"
+}
+
+func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
+	for _, t := range Tools() {
+		if w.Placement.behind(t.Name) {
+			behind = append(behind, t)
+		} else {
+			direct = append(direct, t)
+		}
+	}
+	return
+}
+
+// Keep the provider's toolbox call in history. All execution and permission
+// checks use the carried operation, with the same provider call ID.
+func CarriedTool(call model.Call) model.Call {
+	if call.Name != "toolbox" {
+		return call
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(call.Arguments), &fields) != nil {
+		return call
+	}
+	var name string
+	if json.Unmarshal(fields["run"], &name) != nil || (!movableTool(name) && !strings.HasPrefix(name, "mcp_")) {
+		return call
+	}
+	for key := range fields {
+		if key != "run" && key != "arguments" {
+			return call
+		}
+	}
+	raw, ok := fields["arguments"]
+	if !ok {
+		raw = json.RawMessage("{}")
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return call
+		}
+		raw = []byte(s)
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return call
+	}
+	call.Name, call.Arguments = name, string(raw)
+	return call
+}

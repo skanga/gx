@@ -1,0 +1,305 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gx/internal/model"
+)
+
+// End indexes the first raw message after the checkpoint.
+type Checkpoint struct {
+	WorkNotes  map[int]string `json:",omitempty"`
+	ToolNotes  map[int]string `json:",omitempty"`
+	Entries    []ledgerEntry  `json:",omitempty"`
+	Folded     bool           `json:",omitempty"`
+	WithinTurn bool           `json:",omitempty"`
+	End        int
+	Notes      string
+}
+
+func validateCheckpoints(state snapshot) error {
+	prior := 0
+	for _, c := range state.Checkpoints {
+		if c.End <= prior || c.End > len(state.Messages) || (strings.TrimSpace(c.Notes) == "" && len(c.Entries) == 0 && len(c.WorkNotes) == 0 && len(c.ToolNotes) == 0) {
+			return errors.New("invalid compaction checkpoint")
+		}
+		for _, e := range c.Entries {
+			if !entryStart.MatchString(e.ID+e.Text) || entryID.FindString(e.ID) != e.ID || e.ID == "" {
+				return errors.New("invalid compaction entry")
+			}
+			if _, err := strconv.ParseUint(e.ID[1:], 10, 31); err != nil {
+				return errors.New("invalid compaction entry number")
+			}
+		}
+		if c.WithinTurn {
+			if !completedExchange(state.Messages[:c.End]) {
+				return errors.New("checkpoint splits a tool exchange")
+			}
+		} else if c.End < len(state.Messages) && state.Messages[c.End].Role != "user" {
+			return errors.New("checkpoint splits a turn")
+		}
+		prior = c.End
+	}
+	return nil
+}
+
+func (s *Session) ContextMessages() []model.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	history := checkpointHistory(s.state)
+	start := 0
+	if n := len(s.state.Checkpoints); n > 0 {
+		start = s.state.Checkpoints[n-1].End
+	}
+	for _, m := range s.state.Messages[start:] {
+		history = append(history, m.Clone())
+	}
+	attachSkillContext(history)
+	return history
+}
+
+func attachSkillContext(history []model.Message) {
+	for i := range history {
+		if note := history[i].SkillContext; note != "" {
+			history[i].Content += "\n\n" + note
+			history[i].SkillContext = ""
+		}
+	}
+}
+
+// checkpointHistory preserves the original projection of older sessions until
+// a newer checkpoint has explicitly summarized everything that preceded it.
+func checkpointHistory(state snapshot) []model.Message {
+	var history []model.Message
+	first := 0
+	for i := len(state.Checkpoints) - 1; i >= 0; i-- {
+		if state.Checkpoints[i].Folded {
+			first = i
+			break
+		}
+	}
+	for i := first; i < len(state.Checkpoints); i++ {
+		history = append(history, renderCheckpoint(state, i)...)
+	}
+	return history
+}
+
+func renderCheckpoint(state snapshot, index int) []model.Message {
+	var history []model.Message
+	c := state.Checkpoints[index]
+	start := 0
+	if index > 0 {
+		start = state.Checkpoints[index-1].End
+	}
+	var b strings.Builder
+	openUser := -1
+	if c.WithinTurn {
+		for i := c.End - 1; i >= 0; i-- {
+			if state.Messages[i].Role == "user" {
+				openUser = i
+				break
+			}
+		}
+	}
+	if c.Folded && openUser >= 0 && openUser < start {
+		history = append(history, state.Messages[openUser].Clone())
+	}
+	if c.Folded {
+		fmt.Fprintf(&b, "Earlier compactions L1 through L%d are available with read_tool_result. Search by text or open a record by ID.\n", index)
+	}
+	turns, tools := 0, 0
+	for _, m := range state.Messages[:c.End] {
+		if m.Role == "user" {
+			turns++
+		}
+		tools += len(m.Calls)
+	}
+	if turns > 0 {
+		fmt.Fprintf(&b, "Saved turns M1 through M%d", turns)
+		if tools > 0 {
+			fmt.Fprintf(&b, " and tool calls T1 through T%d", tools)
+		}
+		b.WriteString(" are available with read_tool_result. Search by text or open a record by ID.\n")
+	}
+	turn, tool := 0, 0
+	for _, m := range state.Messages[:start] {
+		if m.Role == "user" {
+			turn++
+		}
+		tool += len(m.Calls)
+	}
+	if start < c.End && state.Messages[start].Role != "user" && c.WorkNotes[turn] != "" {
+		fmt.Fprintf(&b, "Assistant %d, in between: %s\n", turn, c.WorkNotes[turn])
+	}
+	for i, m := range state.Messages[start:c.End] {
+		if m.Role == "user" {
+			turn++
+			if note := c.WorkNotes[turn]; note != "" {
+				fmt.Fprintf(&b, "Assistant %d, in between: %s\n", turn, note)
+			}
+		}
+		if start+i == openUser {
+			history = append(history, m.Clone())
+			continue
+		}
+		switch {
+		case m.Role == "user", m.Role == "assistant" && len(m.Calls) == 0:
+			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
+		case m.Role == "tool":
+			fmt.Fprintf(&b, "Tool result %s: %s\n", m.ToolCallID, ResultHandle(m.Content))
+		default:
+			for _, call := range m.Calls {
+				tool++
+				fmt.Fprintf(&b, "Tool call %s: %s", call.ID, call.Name)
+				if note := c.ToolNotes[tool]; note != "" {
+					fmt.Fprintf(&b, " (T%d): %s", tool, note)
+				}
+				b.WriteByte('\n')
+			}
+		}
+	}
+	entries := c.Entries
+	if c.Folded {
+		entries = visibleEntries(state.Checkpoints[:index+1])
+	}
+	writeEntries(&b, entries)
+	if c.Notes != "" {
+		b.WriteString("Work summary: " + c.Notes)
+	}
+	history = append(history, model.Message{Role: "assistant", Content: b.String()})
+
+	return history
+}
+
+// A zero retention forces the cut past the last completed exchange after a
+// provider overflow. Otherwise prefer whole turns, then keep the newest exchange.
+func (s *Session) CompactionWindow(keep int) (start, end int, older []model.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.state.Checkpoints); n > 0 {
+		start = s.state.Checkpoints[n-1].End
+	}
+	var turns []int
+	for i, m := range s.state.Messages[start:] {
+		if m.Role == "user" {
+			turns = append(turns, start+i)
+		}
+	}
+	raw := s.state.Messages
+	switch {
+	case keep == 0 && len(raw) > start && completedExchange(raw):
+		end = len(raw)
+	case keep == 0 && len(turns) > 0:
+		end = turns[len(turns)-1]
+	case len(turns) >= 2:
+		end = turns[max(1, len(turns)-max(1, keep))]
+	default:
+		// A cut immediately before the most recent tool batch keeps every
+		// request paired with its results in both provider conversations.
+		for i := len(raw) - 1; i > start; i-- {
+			if raw[i].Role == "assistant" && len(raw[i].Calls) > 0 && completedExchange(raw[:i]) {
+				end = i
+				break
+			}
+		}
+	}
+	if end <= start {
+		return start, start, nil
+	}
+	if raw[start].Role != "user" {
+		for i := start - 1; i >= 0; i-- {
+			if raw[i].Role == "user" {
+				older = append(older, raw[i].Clone())
+				break
+			}
+		}
+	}
+	if start > 0 && !s.memory {
+		older = append([]model.Message{{Role: "assistant", Content: fmt.Sprintf("Earlier compaction (saved as L%d). Include its outstanding goals, decisions and status in the new summary.\n%s", len(s.state.Checkpoints), ledgerText(s.state, len(s.state.Checkpoints)-1))}}, older...)
+	}
+	for _, m := range s.state.Messages[start:end] {
+		older = append(older, m.Clone())
+	}
+	attachSkillContext(older)
+	return start, end, older
+}
+
+func (s *Session) SaveCheckpoint(start, end int, notes string, follow CompactionFollowUp, extra string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	prior := 0
+	if n := len(next.Checkpoints); n > 0 {
+		prior = next.Checkpoints[n-1].End
+	}
+	if start != prior {
+		return errors.New("session compaction window changed")
+	}
+	if end <= start || end > len(next.Messages) {
+		return errors.New("invalid compaction range")
+	}
+	atTurnStart := end < len(next.Messages) && next.Messages[end].Role == "user"
+	sources := compactionSources(next, start, end)
+	rest, works, tools := splitWorkNotes(notes, sources)
+	summary, proposed := splitLedger(rest)
+	if extra != "" {
+		restMore, workMore, toolMore := splitWorkNotes(extra, sources)
+		for n, text := range workMore {
+			if follow.missing[n] && works[n] == "" {
+				works[n] = text
+			}
+		}
+		for n, text := range toolMore {
+			if tools[n] == "" {
+				tools[n] = text
+			}
+		}
+		moreSummary, moreEntries := splitLedger(restMore)
+		if earlier := earlierSummary(moreSummary); follow.earlier && earlier != "" {
+			summary = strings.TrimSpace(summary + "\nEarlier: " + earlier)
+		}
+		proposed = append(proposed, moreEntries...)
+	}
+	entries := numberEntries(next.Checkpoints, proposed)
+	checkLedgerEntries(next, end, entries, sources)
+	if summary == "" && len(entries) == 0 && len(works) == 0 && len(tools) == 0 {
+		if len(proposed) > 0 {
+			summary = "No new ledger entries."
+		} else {
+			summary = notes
+		}
+	}
+	checkpoint := Checkpoint{End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && !s.memory, WithinTurn: !atTurnStart && next.Messages[end-1].Role == "tool"}
+	next.Checkpoints = append(slices.Clone(next.Checkpoints), checkpoint)
+	if err := validateCheckpoints(next); err != nil {
+		return err
+	}
+	return s.save(next)
+}
+
+// completedExchange checks that a checkpoint ends after all results of one
+// assistant tool batch, including when the provider requested multiple tools.
+func completedExchange(messages []model.Message) bool {
+	end := len(messages)
+	i := end
+	for i > 0 && messages[i-1].Role == "tool" {
+		i--
+	}
+	if i == 0 || i == end {
+		return false
+	}
+	calls := messages[i-1].Calls
+	if messages[i-1].Role != "assistant" || len(calls) != end-i {
+		return false
+	}
+	for j, call := range calls {
+		if call.ID != messages[i+j].ToolCallID {
+			return false
+		}
+	}
+	return true
+}

@@ -222,3 +222,23 @@ func TestResponsesMultiPart(t *testing.T) {
 		t.Fatalf("got %q %v", msg.Content, err)
 	}
 }
+
+// Mirrors fx's optional Chat Completions usage-detail cases. Invalid or absent
+// details leave a prior observation intact and never invalidate the answer.
+func TestChatCachedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		details string
+		want    int64
+	}{
+		{`{"cached_tokens":0}`, 0}, {`{"cached_tokens":10}`, 10}, {`{"cached_tokens":11}`, 4},
+		{`{"cached_tokens":-1}`, 4}, {`{"cached_tokens":"3"}`, 4}, {`{"cached_tokens":1.5}`, 4},
+		{"null", 4}, {`[]`, 4},
+	} {
+		stream := events(chatStop, `{"choices":[],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":4}}}`,
+			`{"choices":[],"usage":{"prompt_tokens_details":`+tc.details+`}}`, "[DONE]")
+		msg, err := readStream(strings.NewReader(stream), false, nil)
+		if err != nil || msg.Usage == nil || msg.Usage.CacheRead == nil || *msg.Usage.CacheRead != tc.want {
+			t.Fatal(tc, err, msg.Usage)
+		}
+	}
+}

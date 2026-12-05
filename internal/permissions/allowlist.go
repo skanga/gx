@@ -1,0 +1,58 @@
+package permissions
+
+import (
+	"fmt"
+
+	"gx/internal/profile"
+	"gx/internal/workspace"
+)
+
+func toolPermission(name string) string {
+	switch name {
+	case "bash", "shell":
+		return "bash"
+	case "edit", "write_file", "edit_file":
+		return "edit"
+	case "read", "read_file":
+		return "read"
+	case "glob", "list_files":
+		return "glob"
+	case "grep", "search":
+		return "grep"
+	case "skill":
+		return "skill"
+	default:
+		return ""
+	}
+}
+
+func AllowRule(kind, pattern string) (profile.Rule, error) {
+	if len(pattern) >= 2 && (pattern[0] == '"' || pattern[0] == '\'') && pattern[len(pattern)-1] == pattern[0] {
+		pattern = pattern[1 : len(pattern)-1]
+	}
+	if pattern != "" {
+		switch kind {
+		case "command":
+			return profile.Rule{Permission: "bash", Pattern: pattern, Action: "allow"}, nil
+		case "tool":
+			if perm := toolPermission(pattern); perm != "" {
+				return profile.Rule{Permission: perm, Pattern: "*", Action: "allow"}, nil
+			}
+		}
+	}
+	return profile.Rule{}, fmt.Errorf("expected command <pattern> or tool <tool name>")
+}
+
+func RuleAllows(r profile.Rule, root string, a *workspace.Action) bool {
+	if r.Action != "allow" {
+		return false
+	}
+	if a.Call.Name == "shell" {
+		return within(root, a.Target) && r.Permission == "bash" && commandMatches(r.Pattern, a.ShellCommand())
+	}
+	return r.Permission != "" && r.Permission == toolPermission(a.PermissionTool()) && r.Pattern == "*"
+}
+
+func RuleText(r profile.Rule) string {
+	return fmt.Sprintf("%s %s %q", r.Action, r.Permission, r.Pattern)
+}

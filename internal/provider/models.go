@@ -1,0 +1,178 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"gx/internal/model"
+)
+
+type CatalogModel struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	*Capabilities
+}
+type Capabilities struct {
+	ContextWindow   uint32   `json:"context_window,omitempty"`
+	MaxOutputTokens uint32   `json:"max_output_tokens,omitempty"`
+	Efforts         []string `json:"efforts"`
+	Fast            bool     `json:"fast"`
+	Ultrafast       bool     `json:"ultrafast"`
+}
+
+type capabilityCatalog struct {
+	connection string
+	models     map[string]Capabilities
+}
+
+func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
+	cached := c.capabilityCatalog.Load()
+	if cached == nil || cached.connection != c.ConnectionID() {
+		if _, err := c.Models(ctx); err != nil {
+			// Without advertised levels the provider chooses its default.
+			// A later turn can retry the catalog independently.
+			return Capabilities{}, ctx.Err()
+		}
+		cached = c.capabilityCatalog.Load()
+	}
+	return cached.models[id], nil
+}
+
+func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	path := "/models"
+	if c.Protocol == "codex" {
+		path += "?client_version=0.172.0"
+	}
+	resp, err := c.request(ctx, http.MethodGet, path, "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	const limit = 4 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > limit || !utf8.Valid(b) {
+		return nil, errors.New("invalid provider model catalog")
+	}
+	var rows []CatalogModel
+	if c.Protocol == "codex" {
+		rows, err = codexModels(b)
+	} else {
+		rows, err = chatModels(b)
+	}
+	if err != nil {
+		return nil, err
+	}
+	cached := &capabilityCatalog{connection: c.ConnectionID(), models: make(map[string]Capabilities, len(rows))}
+	for _, row := range rows {
+		if row.Capabilities != nil {
+			caps := *row.Capabilities
+			caps.Efforts = slices.Clone(caps.Efforts)
+			cached.models[row.ID] = caps
+		}
+	}
+	c.capabilityCatalog.Store(cached)
+	return rows, nil
+}
+
+func chatModels(b []byte) ([]CatalogModel, error) {
+	var catalog struct {
+		Data []struct {
+			ID            string
+			ContextWindow uint32 `json:"context_window"`
+			ContextLength uint32 `json:"context_length"`
+			MaxOutput     uint32 `json:"max_output_tokens"`
+		}
+	}
+	if err := json.Unmarshal(b, &catalog); err != nil || catalog.Data == nil {
+		return nil, errors.New("expected a model catalog with a data array")
+	}
+	rows := make([]CatalogModel, 0, len(catalog.Data))
+	for _, m := range catalog.Data {
+		if !validModelID(m.ID) {
+			return nil, errors.New("invalid model ID in provider catalog")
+		}
+		row := CatalogModel{ID: m.ID, Source: "chat"}
+		window := m.ContextWindow
+		if window == 0 {
+			window = m.ContextLength
+		}
+		if window > 0 {
+			row.Capabilities = &Capabilities{ContextWindow: window, MaxOutputTokens: m.MaxOutput}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func validModelID(id string) bool {
+	return id != "" && len(id) <= 1024 && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
+}
+
+func codexModels(b []byte) ([]CatalogModel, error) {
+	var catalog struct {
+		Models []struct {
+			ContextWindow uint32 `json:"context_window"`
+			MaxOutput     uint32 `json:"max_output_tokens"`
+			Slug          string
+			Visibility    string
+			Supported     *bool                     `json:"supported_in_api"`
+			Levels        []struct{ Effort string } `json:"supported_reasoning_levels"`
+			Tiers         []string                  `json:"additional_speed_tiers"`
+		}
+	}
+	if err := json.Unmarshal(b, &catalog); err != nil || catalog.Models == nil || len(catalog.Models) > 128 {
+		return nil, errors.New("invalid Codex model catalog")
+	}
+	var rows []CatalogModel
+	hasReviewer := false
+	for _, m := range catalog.Models {
+		if m.Supported == nil || m.Visibility == "" {
+			return nil, errors.New("missing Codex model visibility or API support")
+		}
+		if !*m.Supported || m.Visibility != "list" {
+			continue
+		}
+		if !validModelID(m.Slug) || strings.Contains(m.Slug, " ") || len(m.Levels) > 16 || len(m.Tiers) > 32 {
+			return nil, errors.New("invalid Codex model entry")
+		}
+		caps := &Capabilities{ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: []string{}, Fast: slices.Contains(m.Tiers, "fast")}
+		for _, level := range m.Levels {
+			effort, err := model.ParseEffort(level.Effort)
+			if err != nil {
+				return nil, errors.New("invalid Codex model effort")
+			}
+			caps.Efforts = append(caps.Efforts, effort)
+		}
+		rows = append(rows, CatalogModel{ID: m.Slug, Source: "Codex", Capabilities: caps})
+		if m.Slug == codexReviewer {
+			hasReviewer = true
+		}
+	}
+	if !hasReviewer {
+		return nil, fmt.Errorf("Codex catalog is missing permission reviewer %s", codexReviewer)
+	}
+	return rows, nil
+}
+
+// ContextWindow reports capacity already advertised for the active model.
+func (c *Client) ContextWindow() uint32 {
+	catalog := c.capabilityCatalog.Load()
+	if catalog == nil || catalog.connection != c.ConnectionID() {
+		return 0
+	}
+	return catalog.models[c.Model].ContextWindow
+}

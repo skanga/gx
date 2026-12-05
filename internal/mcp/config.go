@@ -1,0 +1,451 @@
+// Package mcp reads the configured server inventory without contacting servers.
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"unicode"
+
+	"gx/internal/profile"
+)
+
+type Server struct {
+	operationTimeout       int64
+	identity               [32]byte
+	Name                   string     `json:"name"`
+	Source                 string     `json:"source"`
+	File                   string     `json:"file"`
+	Transport              string     `json:"transport"`
+	Status                 string     `json:"status"`
+	Error                  *string    `json:"error"`
+	ToolsError             *string    `json:"tools_error"`
+	ToolsLeftOut           *omissions `json:"tools_left_out"`
+	Tools                  []Tool     `json:"tools"`
+	label, target, missing string
+	cwd                    string
+	argv                   []string
+	env                    map[string]string
+	timeout                int64
+}
+
+type entry struct {
+	name string
+	raw  json.RawMessage
+}
+
+// JSON member order is the discovery order used in both list formats.
+func members(data []byte) ([]entry, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	t, err := dec.Token()
+	if err != nil || t != json.Delim('{') {
+		return nil, errors.New("expected object")
+	}
+	seen := map[string]bool{}
+	var result []entry
+	for dec.More() {
+		t, err = dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name := t.(string)
+		if seen[name] {
+			return nil, errDuplicate
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err = dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, entry{name, value})
+	}
+	if _, err = dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err = dec.Token(); err != io.EOF {
+		return nil, errors.New("unexpected trailing input")
+	}
+	return result, nil
+}
+
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
+var validName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var variable = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(:-([^}]*))?\}`)
+
+func readEntries(path, label string) ([]entry, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return nil, fmt.Errorf("invalid MCP file %s", label)
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return nil, fmt.Errorf("invalid MCP file %s", label)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	fields, err := members(data)
+	if err != nil || len(data) > 4<<20 {
+		return nil, fmt.Errorf("%s isn't valid JSON or repeats a key", label)
+	}
+	for _, key := range []string{"mcp", "mcpServers"} {
+		for _, field := range fields {
+			if field.name == key {
+				items, err := members(field.raw)
+				if err != nil {
+					return nil, fmt.Errorf("invalid %s in %s", key, label)
+				}
+				return items, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func loadServer(s *Server, data []byte, approved, rejected bool) error {
+	var cfg struct {
+		OperationTimeout          int64 `json:"operation_timeout_ms"`
+		Timeout                   int64 `json:"startup_timeout_ms"`
+		Type, URL, Cwd            string
+		Command                   json.RawMessage
+		Args                      []string
+		Enabled                   *bool
+		Headers, Env, Environment map[string]string
+		Bearer                    string `json:"bearer_token_env"`
+	}
+	if _, err := members(data); err != nil {
+		return errors.New("invalid server definition")
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return errors.New("invalid server definition")
+	}
+	var args []string
+	switch cfg.Type {
+	case "", "stdio", "local":
+		if cfg.URL != "" && cfg.Type == "" {
+			return errors.New(`it has a "url" but no "type"; add "type": "http"`)
+		}
+		var cmd string
+		if json.Unmarshal(cfg.Command, &cmd) == nil && cmd != "" {
+			args = append([]string{cmd}, cfg.Args...)
+		} else if json.Unmarshal(cfg.Command, &args) != nil || len(args) == 0 || args[0] == "" {
+			return errors.New(`it needs a "command", with any "args" as strings`)
+		}
+		s.Transport = "stdio"
+		display := make([]string, len(args))
+		for i, arg := range args {
+			if plainArg.MatchString(arg) {
+				display[i] = arg
+			} else {
+				display[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+			}
+		}
+		s.target = strings.Join(display, " ")
+	case "http", "sse":
+		if cfg.URL == "" {
+			return errors.New("it needs a URL")
+		}
+		// Validate the static URL without interpolating credentials into diagnostics.
+		endpoint, parseErr := url.Parse(variable.ReplaceAllString(cfg.URL, "placeholder"))
+		if parseErr != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
+			return errors.New("it needs an HTTP or HTTPS URL without embedded credentials")
+		}
+		if endpoint.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(endpoint.Hostname())) {
+			return errors.New("gx uses plain http only for localhost, 127.0.0.1 and [::1]; use https")
+		}
+		for h := range cfg.Headers {
+			if strings.EqualFold(h, "Authorization") {
+				return errors.New(`gx won't send its Authorization header; put the token in "bearer_token_env", or sign in with login`)
+			}
+		}
+		s.Transport = cfg.Type
+		s.target = cfg.URL
+	default:
+		return errors.New(`its "type" isn't valid`)
+	}
+	switch {
+	case cfg.Enabled != nil && !*cfg.Enabled:
+		s.Status = "disabled"
+	case rejected:
+		s.Status = "rejected"
+	case s.Source == "project" && !approved:
+		s.Status = "waiting_for_approval"
+	case s.Transport == "sse":
+		s.Status = "not_supported"
+	case cfg.Bearer != "" && os.Getenv(cfg.Bearer) == "":
+		s.Status = "missing_env"
+		s.missing = cfg.Bearer
+	default:
+		s.Status = "not_started"
+	}
+	if s.Status == "not_started" {
+		check := func(text, field string) error {
+			for _, match := range variable.FindAllStringSubmatch(text, -1) {
+				if _, ok := os.LookupEnv(match[1]); !ok && match[2] == "" {
+					return fmt.Errorf("field %s requires environment variable '%s'; set it or use ${%s:-default}", field, match[1], match[1])
+				}
+			}
+			return nil
+		}
+		for i, arg := range args {
+			field := "argument"
+			if i == 0 {
+				field = "command"
+			}
+			if err := check(arg, field); err != nil {
+				return err
+			}
+		}
+		if err := check(cfg.URL, "url"); err != nil {
+			return err
+		}
+		for _, group := range []struct {
+			field  string
+			values map[string]string
+		}{{"environment", cfg.Environment}, {"environment", cfg.Env}, {"header", cfg.Headers}} {
+			for _, v := range group.values {
+				if err := check(v, group.field); err != nil {
+					return err
+				}
+			}
+		}
+		if s.Transport == "stdio" {
+			expand := func(text string) string {
+				return variable.ReplaceAllStringFunc(text, func(token string) string {
+					parts := variable.FindStringSubmatch(token)
+					value, ok := os.LookupEnv(parts[1])
+					if (!ok || value == "") && parts[2] != "" {
+						return parts[3]
+					}
+					return value
+				})
+			}
+			s.argv = make([]string, len(args))
+			for i, arg := range args {
+				s.argv[i] = expand(arg)
+			}
+			s.env = map[string]string{}
+			maps.Copy(s.env, cfg.Environment)
+			maps.Copy(s.env, cfg.Env)
+			for k, v := range s.env {
+				if k == "" || strings.ContainsAny(k, "=\x00") {
+					return errors.New("invalid environment variable name")
+				}
+				s.env[k] = expand(v)
+			}
+			s.timeout = cfg.Timeout
+			s.operationTimeout = cfg.OperationTimeout
+			if err := check(cfg.Cwd, "cwd"); err != nil {
+				return err
+			}
+			s.cwd = expand(cfg.Cwd)
+		}
+
+	}
+	return nil
+}
+
+func Inventory(storage, cwd string) ([]Server, []string, error) {
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	layers, err := profile.SettingsLayers(storage, cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	var trust profile.SettingsLayer
+	for _, layer := range layers {
+		if layer.Origin == "workspace" {
+			trust = layer
+		}
+	}
+	servers := []Server{}
+	var notes []string
+	seen := map[string]bool{}
+	for _, src := range []struct{ origin, path, label string }{{"profile", filepath.Join(storage, "mcp.json"), "$GX_HOME/mcp.json"}, {"project", filepath.Join(cwd, ".mcp.json"), ".mcp.json"}} {
+		items, err := readEntries(src.path, src.label)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range items {
+			if !validName.MatchString(e.name) {
+				notes = append(notes, src.label+" contains an invalid server name")
+				continue
+			}
+			if seen[e.name] {
+				continue
+			}
+			s := Server{identity: sha256.Sum256(e.raw), Name: e.name, Source: src.origin, File: src.path, label: src.label}
+			project := src.origin == "project"
+			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name))
+			if err != nil {
+				why := err.Error()
+				if !strings.HasPrefix(why, "field ") {
+					why = "was skipped: " + why
+				}
+				notes = append(notes, fmt.Sprintf("%s server '%s' %s.", src.label, e.name, why))
+				continue
+			}
+			seen[e.name] = true
+			servers = append(servers, s)
+		}
+	}
+	return servers, notes, nil
+}
+
+func List(out io.Writer, servers []Server, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(map[string]any{"servers": servers})
+	}
+	if len(servers) == 0 {
+		_, err := fmt.Fprintln(out, "No MCP servers configured.")
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tSOURCE\tTRANSPORT\tSTATUS")
+	for _, s := range servers {
+		status := strings.ReplaceAll(s.Status, "_", " ")
+		if s.missing != "" {
+			status = "needs $" + safeText(s.missing)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.label, s.Transport, status)
+	}
+	return w.Flush()
+}
+
+const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME"
+
+type UsageError struct{ Message string }
+
+func (e UsageError) Error() string { return e.Message }
+
+func Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
+	if len(args) == 0 || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		_, err := fmt.Fprintln(out, Usage)
+		return err
+	}
+	var showName string
+	op := args[0]
+	args = args[1:]
+	switch op {
+	case "list":
+		for _, arg := range args {
+			if arg == "--json" {
+				continue
+			}
+			msg := "gx mcp list takes no server name."
+			if strings.HasPrefix(arg, "-") {
+				msg = "unknown flag " + arg
+			}
+			return UsageError{msg}
+		}
+	case "show":
+		names := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--json" })
+		if len(names) != 1 || !validName.MatchString(names[0]) || strings.HasPrefix(names[0], "--") {
+			return UsageError{"gx mcp show takes one server name"}
+		}
+		showName = names[0]
+	case "approve", "reject":
+		if len(args) != 1 || !(validName.MatchString(args[0]) && !strings.HasPrefix(args[0], "--") || op == "approve" && args[0] == "--all") {
+			return UsageError{Usage}
+		}
+	default:
+		return UsageError{Usage}
+	}
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return err
+	}
+	servers, notes, err := Inventory(storage, cwd)
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintln(notesOut, "note:", safeText(n))
+	}
+	if op == "list" {
+		return List(out, servers, slices.Contains(args, "--json"))
+	}
+	if op == "show" {
+		for _, server := range servers {
+			if server.Name == showName {
+				return show(ctx, cwd, server, out, slices.Contains(args, "--json"))
+			}
+		}
+		return fmt.Errorf("No MCP server named %s. gx mcp list shows them.", showName)
+	}
+	var names, lines []string
+	for _, s := range servers {
+		if s.Source != "project" {
+			continue
+		}
+		if args[0] == "--all" {
+			if s.Status == "rejected" {
+				continue
+			}
+		} else if s.Name != args[0] {
+			continue
+		}
+		names = append(names, s.Name)
+		line := "Rejected " + s.Name + ". gx won't start it in this project."
+		if op == "approve" {
+			what := "runs"
+			if s.Transport != "stdio" {
+				what = "connects to"
+			}
+			line = fmt.Sprintf("Approved %s, which %s: %s", s.Name, what, safeText(s.target))
+		}
+		lines = append(lines, line)
+	}
+	if len(names) == 0 {
+		if args[0] == "--all" {
+			return nil
+		}
+		return fmt.Errorf("No project server named %s in .mcp.json.", args[0])
+	}
+	if err := profile.DecideMCP(storage, cwd, names, op == "approve"); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
+}
+
+func safeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '�'
+		}
+		return r
+	}, s)
+}

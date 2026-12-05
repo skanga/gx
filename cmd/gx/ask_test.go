@@ -1,0 +1,190 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type askFixture struct{ requests int }
+
+func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	var in struct {
+		Messages []struct{ Role, Content string }
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return nil, err
+	}
+	f.requests++
+	var delta any
+	reason := "stop"
+	switch f.requests {
+	case 1:
+		if want := os.Getenv("GX_TEST_CONTEXT"); want != "" {
+			found := false
+			for _, m := range in.Messages {
+				if m.Role == "system" && strings.Contains(m.Content, "PROJECT_CONTEXT_FIXTURE") {
+					found = true
+				}
+			}
+			if found != (want == "on") {
+				return nil, fmt.Errorf("unexpected project instructions: present=%t", found)
+			}
+		}
+		if want := os.Getenv("GX_TEST_SKILL_TAIL"); want != "" {
+			last := in.Messages[len(in.Messages)-1]
+			if last.Role != "user" || !strings.HasPrefix(last.Content, "$ask-fixture test\n\nExplicitly invoked skill content") || !strings.Contains(last.Content, want) {
+				return nil, fmt.Errorf("missing explicit skill")
+			}
+			delta = map[string]string{"content": "Loaded."}
+			break
+		}
+		if in.Messages[len(in.Messages)-1].Content != "inspect file" {
+			return nil, fmt.Errorf("unexpected prompt")
+		}
+		reason = "tool_calls"
+		delta = map[string]any{"content": "Checking.\n", "tool_calls": []any{map[string]any{"id": "c1", "index": 0, "type": "function", "function": map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}}}}
+	case 2:
+		last := in.Messages[len(in.Messages)-1]
+		if last.Role != "tool" || last.Content != "from fixture" {
+			return nil, fmt.Errorf("missing read result")
+		}
+		delta = map[string]string{"content": "Verified."}
+	default:
+		return nil, fmt.Errorf("extra call")
+	}
+	data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": reason}}, "usage": map[string]any{"prompt_tokens": 4, "completion_tokens": 2, "prompt_tokens_details": map[string]int{"cached_tokens": f.requests}}})
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: [DONE]\n\n"))}, nil
+}
+
+// Re-execute the normal entry point with an offline HTTP transport so stdin,
+// stdout, stderr and process exit codes are exercised on every platform.
+func TestAskProcess(t *testing.T) {
+	if os.Getenv("GX_ASK_CHILD") != "1" {
+		return
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			os.Args = append([]string{"gx"}, os.Args[i+1:]...)
+			break
+		}
+	}
+	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_MODELS_FIXTURE") == "1" {
+		http.DefaultTransport = catalogFixture{}
+	}
+	if os.Getenv("GX_IMAGE_FIXTURE") == "1" {
+		http.DefaultTransport = imageFixture{}
+	}
+	main()
+	os.Exit(0)
+}
+func TestAskCLI(t *testing.T) {
+	repo, home := t.TempDir(), filepath.Join(t.TempDir(), "gx")
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("from fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(input string, code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_MODEL=fixture", "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODE=auto")
+		cmd.Stdin = strings.NewReader(input)
+		var out, diag bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &diag
+		_ = cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("expected exit %d, stdout %s stderr %s", code, &out, &diag)
+		}
+		return out.String()
+	}
+	var result askResult
+	check := func(raw string) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
+			t.Fatal(err, raw)
+		}
+	}
+	check(invoke("inspect file", 0, "--no-save", "--json"))
+	if result.Final != "Verified." || result.Output != "Checking.\nVerified." || result.Session != "" || result.Steps != 1 || len(result.Calls) != 1 || result.Calls[0].Status != "success" || result.Usage.Input == nil || *result.Usage.Input != 8 || result.Usage.CacheRead == nil || *result.Usage.CacheRead != 3 || result.Usage.CacheWrite != nil {
+		t.Fatal(result)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatal("no-save created profile", err)
+	}
+	dir := filepath.Join(repo, ".agents", "skills", "ask-fixture")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const tail = "ASK_SKILL_TAIL"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: ask-fixture\n---\n"+strings.Repeat("instruction line\n", 5000)+tail), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_TEST_SKILL_TAIL", tail)
+	check(invoke("", 0, "--no-save", "--json", "$ask-fixture test"))
+	if result.Final != "Loaded." || len(result.Calls) != 0 {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_TEST_SKILL_TAIL", "")
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"max_agent_steps":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_MAX_AGENT_STEPS", "invalid")
+	check(invoke("inspect file", 1, "--no-save", "--json"))
+	if result.Error != "StepLimit" || len(result.Calls) != 1 || result.Calls[0].Status != "success" || len(result.Notices) != 1 || !strings.Contains(result.Final, "step limit reached") {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_MAX_AGENT_STEPS", "0")
+	check(invoke("inspect file", 0, "--no-save", "--json"))
+	if result.Final != "Verified." {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_MAX_AGENT_STEPS", "")
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("PROJECT_CONTEXT_FIXTURE"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []struct{ value, want string }{{"false", "off"}, {"true", "on"}} {
+		if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"context":`+cfg.value+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GX_TEST_CONTEXT", cfg.want)
+		check(invoke("inspect file", 0, "--no-save", "--json"))
+	}
+	t.Setenv("GX_TEST_CONTEXT", "off")
+	check(invoke("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "--no-save", "--json"))
+	t.Setenv("GX_TEST_CONTEXT", "")
+	lines := strings.Split(strings.TrimSpace(invoke("", 0, "--stream-events", "--full-access", "inspect", "file")), "\n")
+	want := []string{"turn_start", "tool_start", "tool_end", "result"}
+	if len(lines) != len(want) {
+		t.Fatal(lines)
+	}
+	for i, line := range lines {
+		var e struct{ Type string }
+		if json.Unmarshal([]byte(line), &e) != nil || e.Type != want[i] {
+			t.Fatal(line)
+		}
+	}
+	result = askResult{}
+	check(invoke("", 1, "--json", "--no-save", "--ask", "inspect file"))
+	if result.Error != "NonInteractivePermissionRequired" || !result.Partial {
+		t.Fatal(result)
+	}
+	check(invoke("", 2, "--json", "--no-save"))
+	if result.Error != "MissingPrompt" {
+		t.Fatal(result)
+	}
+	if got := invoke("", 0, "--no-save", "inspect file"); got != "Checking.\nVerified." {
+		t.Fatal(got)
+	}
+}

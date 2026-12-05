@@ -5,6 +5,8 @@ import (
 	"unicode"
 
 	"github.com/rivo/uniseg"
+
+	"gx/internal/workspace"
 )
 
 type key int32
@@ -19,7 +21,14 @@ const (
 	del
 )
 
+type boundSkill struct {
+	start int
+	skill workspace.Skill
+}
+
 type composer struct {
+	bound   []boundSkill
+	inline  *inlineSkills
 	text    []rune
 	cursor  int
 	history []string
@@ -28,6 +37,8 @@ type composer struct {
 }
 
 func (c *composer) set(text string) {
+	c.bound = nil
+	c.inline = nil
 	c.text = []rune(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -46,11 +57,15 @@ func (c *composer) clear() {
 func (c *composer) remember(line string) {
 	if line != "" && (len(c.history) == 0 || line != c.history[len(c.history)-1]) {
 		c.history = append(c.history, line)
+		if len(c.history) > 100 {
+			c.history = c.history[len(c.history)-100:]
+		}
 	}
 	c.clear()
 }
 
 func (c *composer) edit(k key) {
+	oldLen, oldCursor := len(c.text), c.cursor
 	switch k {
 	case left, 2:
 		c.cursor = max(0, c.cursor-1)
@@ -112,6 +127,24 @@ func (c *composer) edit(k key) {
 			c.text[c.cursor] = r
 			c.cursor++
 		}
+	}
+	delta := len(c.text) - oldLen
+	if delta != 0 && len(c.bound) > 0 {
+		pos := min(oldCursor, c.cursor)
+		if delta > 0 {
+			pos = oldCursor
+		}
+		end := pos - min(delta, 0)
+		kept := c.bound[:0]
+		for _, binding := range c.bound {
+			if end <= binding.start {
+				binding.start += delta
+			} else if pos < binding.start+1+len([]rune(binding.skill.Name)) {
+				continue
+			}
+			kept = append(kept, binding)
+		}
+		c.bound = kept
 	}
 }
 

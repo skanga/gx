@@ -17,6 +17,7 @@ type toolSpec struct {
 var specs = []toolSpec{
 	{"list_files", "List files recursively under path (default: workspace).", nil, []string{"path"}},
 	{"search", "Search for literal text in files. Returns path, line number, and matching line.", []string{"query"}, []string{"path"}},
+	{"install_skill", "Install skills from a Git repository or local directory into the user profile when requested. Optionally select one skill by its name or directory.", []string{"source"}, []string{"skill"}},
 	{"read_file", "Read a UTF-8 text file.", []string{"path"}, nil},
 	{"edit_file", "Replace one exact, unique occurrence of old_string in a file.", []string{"path", "old_string", "new_string"}, nil},
 	{"write_file", "Create or replace a UTF-8 text file with content.", []string{"path", "content"}, nil},
@@ -32,8 +33,21 @@ func Tools() []model.Tool {
 				props[key] = map[string]any{"type": "string"}
 			}
 		}
+
 		result = append(result, model.Tool{Name: s.name, Description: s.description, Parameters: map[string]any{"type": "object", "properties": props, "required": append([]string{}, s.required...), "additionalProperties": false}})
 	}
+	props := map[string]any{}
+	for _, k := range []string{"open", "resource", "search", "kind", "run", "server", "cursor"} {
+		props[k] = map[string]string{"type": "string"}
+	}
+	props["arguments"] = map[string]string{"type": "object"}
+	props["offset"] = map[string]any{"type": "integer", "minimum": 0}
+	props["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 20}
+	result = append(result, model.Tool{Name: "toolbox", Description: "Search available skills and built-ins. Open a skill by name or location, open a tool for its schema, or run a tool with arguments. Supply resource to read a supporting file and offset to continue a chunked read.", Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": props}})
+	result = append(result, model.Tool{Name: "read_tool_result", Description: "Read saved output by handle, or open a compacted turn (M1), tool call (T1), or earlier compaction (L1) in this conversation. Use search without a handle to find saved records by one to three phrases. Supply a 1-based start_byte and byte_count for a range, or query for lines containing literal text.", Parameters: map[string]any{
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"search": map[string]any{"anyOf": []any{map[string]string{"type": "string"}, map[string]any{"type": "array", "minItems": 1, "maxItems": 3, "items": map[string]string{"type": "string"}}}}, "handle": map[string]string{"type": "string"}, "start_byte": map[string]any{"type": "integer", "minimum": 1}, "byte_count": map[string]any{"type": "integer", "minimum": 1}, "query": map[string]string{"type": "string"}},
+	}})
 	return result
 }
 

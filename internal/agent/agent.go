@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/profile"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -19,13 +21,25 @@ import (
 type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
+
+var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
+
+var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
+
 type Agent struct {
-	Provider  Provider
-	Workspace *workspace.Workspace
-	Session   *session.Session
-	Mode      string
-	Print     func(string)
-	Confirm   func(context.Context, string) (bool, error)
+	Profile         string
+	ToolEvent       func(call model.Call, status string)
+	Provider        Provider
+	Workspace       *workspace.Workspace
+	Session         *session.Session
+	Mode            string
+	Print           func(string)
+	SkillDiagnostic func(string)
+	AssistantText   func(string)
+	SystemPrompt    string
+	ShellTimeout    time.Duration
+	Grants          []permissions.Grant
+	Confirm         func(context.Context, string) (string, error)
 }
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
@@ -76,15 +90,47 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 	return *decision.Allow, decision.Reason, nil
 }
 
-func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason string, remember bool) (bool, error) {
 	text := fmt.Sprintf("%s\n%s %s", reason+"\nTarget: "+action.Target, action.Call.Name, action.Call.Arguments)
 	if action.Edit != nil {
 		text += "\n" + session.FormatEdit(*action.Edit)
 	}
-	return a.Confirm(ctx, text)
+	var offer permissions.Grant
+	if remember {
+		offer = permissions.Offer(a.Workspace.Root, action)
+		text += "\nType session to allow this scope for the open session: " + offer.String()
+	}
+	answer, err := a.Confirm(ctx, text)
+	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if remember && strings.EqualFold(answer, "session") {
+		a.Grants = append(a.Grants, offer)
+		return true, nil
+	}
+	return strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y"), nil
 }
 
 func (a *Agent) Run(ctx context.Context, prompt string) error {
+	return a.RunWithImages(ctx, prompt, nil)
+}
+
+func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model.Image) error {
+	return a.RunWithSkills(ctx, prompt, images, nil)
+}
+
+func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill) (runErr error) {
+	if err := a.Session.SetWorking(true); err != nil {
+		return err
+	}
+	defer func() {
+		if err := a.Session.SetWorking(false); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}()
 	if err := a.Session.RecoverPending(); err != nil {
 		return err
 	}
@@ -92,21 +138,100 @@ func (a *Agent) Run(ctx context.Context, prompt string) error {
 	if err != nil {
 		return err
 	}
-	if err = a.Session.Append(model.Message{Role: "user", Content: prompt}); err != nil {
+	turnWorkspace := *a.Workspace
+	catalog, diagnostics := turnWorkspace.DiscoverSkills()
+	if a.Profile != "" {
+		runtime, notes, err := mcp.NewRuntime(ctx, a.Profile, turnWorkspace.LaunchDirectory)
+		if err != nil {
+			diagnostics = append(diagnostics, "MCP configuration: "+err.Error())
+		}
+		diagnostics = append(diagnostics, notes...)
+		turnWorkspace.MCP = runtime
+		defer runtime.Close()
+	}
+	for _, message := range diagnostics {
+		if a.SkillDiagnostic != nil {
+			a.SkillDiagnostic(message + "\n")
+		} else if a.Print != nil {
+			a.Print(message + "\n")
+		}
+	}
+	skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+	if err != nil {
 		return err
 	}
+	if err = a.Session.Append(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}); err != nil {
+		return err
+	}
+	defer func() {
+		if runErr != nil && !errors.Is(runErr, ErrStepLimit) {
+			if saveErr := a.Session.MarkInterrupted(); saveErr != nil {
+				runErr = errors.Join(runErr, saveErr)
+			}
+		}
+	}()
+	basePrompt := a.SystemPrompt
+	if basePrompt == "" {
+		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+	}
+	var contextWindow uint32
+	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
+		contextWindow = p.ContextWindow()
+	}
+	basePrompt += a.Workspace.SkillInstructions(contextWindow, catalog)
+	emit := a.AssistantText
+	if emit == nil {
+		emit = a.Print
+	}
+	tools, behind := a.Workspace.ToolCatalog()
+	if len(behind) > 0 {
+		basePrompt += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
+		for _, tool := range behind {
+			basePrompt += "- " + tool.Name + ": " + tool.Description + "\n"
+		}
+		basePrompt += "</toolbox>"
+	}
+	basePrompt += turnWorkspace.MCP.Menu()
+	requestHistory := func() []model.Message {
+		history := append([]model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}, a.Session.ContextMessages()...)
+		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
+		return history
+	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
-	for {
+	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; step++ {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		history := append([]model.Message{{Role: "system", Content: "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions.\n" + instructions}}, a.Session.Messages()...)
-		reply, err := a.Provider.Turn(ctx, history, workspace.Tools(), a.Print)
+		history := requestHistory()
+		if estimator, ok := a.Provider.(compactionEstimator); ok && hasCompactableHistory(history) {
+			keep, err := estimator.CompactionRetention(ctx, history, tools, a.Workspace.AutoCompactPercent)
+			if err != nil {
+				return err
+			}
+			if keep > 0 {
+				if err := a.compact(ctx, keep); err != nil {
+					return err
+				}
+				history = requestHistory()
+			}
+		}
+		reply, err := a.Provider.Turn(ctx, history, tools, emit)
+		if errors.Is(err, model.ErrContextOverflow) {
+			if err := a.compact(ctx, 0); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			reply, err = a.Provider.Turn(ctx, requestHistory(), tools, emit)
+		}
 		a.Print("\n")
 		if err != nil {
 			return err
 		}
-		reply, err = projectCallIDs(reply, history)
+		if len(reply.Calls) > 0 {
+			reply, err = projectCallIDs(reply, a.Session.Messages())
+		}
 		if err != nil {
 			return err
 		}
@@ -118,20 +243,30 @@ func (a *Agent) Run(ctx context.Context, prompt string) error {
 		}
 		learned := make(map[string]bool)
 		for _, call := range reply.Calls {
-			if err = a.handle(ctx, call, seenInstructions, learned); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, workspace.CarriedTool(call), catalog, seenInstructions, learned); err != nil {
 				return err
 			}
 		}
 		maps.Copy(seenInstructions, learned)
 	}
+	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error()}); err != nil {
+		return err
+	}
+	return ErrStepLimit
 }
 
-func (a *Agent) handle(ctx context.Context, call model.Call, seen, learned map[string]bool) error {
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
+	if a.ToolEvent != nil {
+		a.ToolEvent(call, "started")
+	}
 	a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
 	if err := ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
 	}
-	action, err := a.Workspace.Prepare(ctx, call)
+	if call.Name == "read_tool_result" {
+		return a.readToolResult(call)
+	}
+	action, err := w.PrepareWithSkills(ctx, call, catalog)
 	if err != nil {
 		if ctx.Err() != nil {
 			return a.recordSkipped(call, "cancelled", ctx.Err().Error())
@@ -151,7 +286,37 @@ func (a *Agent) handle(ctx context.Context, call model.Call, seen, learned map[s
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	allowed, reason, err := permissions.Decide(ctx, mode, action, a.review, a.prompt)
+	allowed := false
+	reason := "Approved session grant"
+	if retry == "" && action.CanRemember() {
+		for _, g := range a.Grants {
+			if g.Allows(action) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" {
+		rules, err := profile.Rules(a.Profile, a.Workspace.Root, "effective")
+		if err != nil {
+			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
+		}
+		for _, r := range rules {
+			if permissions.RuleAllows(r, a.Workspace.Root, action) {
+				allowed = true
+				reason = "Configured allow rule: " + permissions.RuleText(r)
+				break
+			}
+		}
+	}
+	if !allowed {
+		allowed, reason, err = permissions.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
+		})
+	}
+	if errors.Is(err, ErrApprovalUnavailable) {
+		return errors.Join(err, a.recordSkipped(call, "denied", err.Error()))
+	}
 	if err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
 	}
@@ -164,7 +329,13 @@ func (a *Agent) handle(ctx context.Context, call model.Call, seen, learned map[s
 	if err = a.Session.StartAt(call, reason, action.Target, retry); err != nil {
 		return err
 	}
-	output, runErr := action.Execute(ctx)
+	execCtx := ctx
+	if call.Name == "shell" && a.ShellTimeout > 0 {
+		var stop context.CancelFunc
+		execCtx, stop = context.WithTimeout(ctx, a.ShellTimeout)
+		defer stop()
+	}
+	output, runErr := action.Execute(execCtx)
 	if newInstructions {
 		learned[action.Instructions] = true
 		output += "\nApplicable project instructions:\n" + action.Instructions
@@ -184,6 +355,9 @@ func (a *Agent) handle(ctx context.Context, call model.Call, seen, learned map[s
 	}
 	if err = a.Session.Finish(call.ID, status, output, edit); err != nil {
 		return err
+	}
+	if a.ToolEvent != nil {
+		a.ToolEvent(call, status)
 	}
 	if call.Name == "shell" && runErr == nil {
 		var result struct {
@@ -211,5 +385,11 @@ func (a *Agent) handle(ctx context.Context, call model.Call, seen, learned map[s
 
 func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 	a.Print(reason + "\n")
-	return a.Session.Skip(call, status, reason)
+	if err := a.Session.Skip(call, status, reason); err != nil {
+		return err
+	}
+	if a.ToolEvent != nil {
+		a.ToolEvent(call, status)
+	}
+	return nil
 }

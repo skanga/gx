@@ -401,3 +401,32 @@ func TestCancellationWhileWaitingForEditLock(t *testing.T) {
 		t.Fatal(string(got), err)
 	}
 }
+
+func TestProjectInstructionLimits(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "AGENTS.md", "root guidance\nsecond line")
+	put(t, w, "src/AGENTS.md", "closest")
+	if err := w.ContextLimits.Set("project_instructions_total_bytes=32"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := w.Instructions("src")
+	if err != nil || strings.Contains(text, "root guidance") || !strings.Contains(text, "closest") || !strings.Contains(text, `omitted_count="1"`) {
+		t.Fatalf("%s %v", text, err)
+	}
+	if err = w.ContextLimits.Set("project_instructions_total_bytes=off"); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.ContextLimits.Set("project_instruction_file_bytes=3"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, w, "AGENTS.md", "ééé")
+	text, err = w.Instructions(".")
+	if err != nil || !strings.Contains(text, "\né\n") || !strings.Contains(text, `observed_bytes="6"`) {
+		t.Fatalf("%s %v", text, err)
+	}
+	for _, invalid := range []string{"unknown=4", "project_instruction_file_bytes=-1", "project_instruction_file_bytes", "=42"} {
+		if err = w.ContextLimits.Set(invalid); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}

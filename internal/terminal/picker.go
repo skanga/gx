@@ -1,0 +1,380 @@
+package terminal
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+	"gx/internal/workspace"
+)
+
+type pickerItem struct {
+	text, id, search string
+	skill            *workspace.Skill
+}
+type sessionPicker struct {
+	label     string
+	items     []pickerItem
+	all       []pickerItem // resume candidates, in last-active order
+	query     string
+	selected  int
+	previous  *sessionPicker
+	candidate provider.CatalogModel
+	effort    string
+}
+
+func (t *Terminal) openResumePicker() *sessionPicker {
+	p := &sessionPicker{label: "Resume"}
+	rows, err := session.WorkspaceSummaries(t.Storage, t.Repo)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return nil
+	}
+	for _, s := range rows {
+		if s.ID == t.Agent.Session.ID() {
+			continue
+		}
+		item := pickerItem{text: s.Title, id: s.ID, search: strings.ToLower(s.Title + " " + s.ID)}
+		if s.Preview != nil {
+			item.search += " " + strings.ToLower(*s.Preview)
+		}
+		p.all = append(p.all, item)
+	}
+	if len(p.all) == 0 {
+		t.print("No earlier session in this repository.\n")
+		return nil
+	}
+	p.items = p.all
+	t.print("Resume a session. Type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
+	p.showRows(t)
+	return p
+}
+func (p *sessionPicker) showRows(t *Terminal) {
+	for i, item := range p.items {
+		c := composer{}
+		c.set(item.text)
+		c.cursor = 0
+		label, _ := c.viewport(70)
+		t.print(fmt.Sprintf("  %d  %s\n", i+1, label))
+	}
+}
+func (p *sessionPicker) filter(query string) {
+	p.query = query
+	p.selected = 0
+	p.items = nil
+	if p.label == "Model" {
+		var buckets [11][]pickerItem
+		for _, item := range p.all {
+			if score := modelMatch(item.id, query); score > 0 {
+				buckets[score] = append(buckets[score], item)
+			}
+		}
+		for i := len(buckets) - 1; i > 0; i-- {
+			p.items = append(p.items, buckets[i]...)
+		}
+		return
+	}
+	needle := strings.ToLower(query)
+	for _, item := range p.all {
+		if strings.Contains(item.search, needle) {
+			p.items = append(p.items, item)
+		}
+	}
+}
+func (p *sessionPicker) prefix() string {
+	index := 0
+	if len(p.items) > 0 {
+		index = p.selected + 1
+	}
+	return fmt.Sprintf("%s [%d/%d]> ", p.label, index, len(p.items))
+}
+func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
+	var selected composer
+	if t.raw {
+		text := "No matches"
+		if len(p.items) > 0 {
+			text = p.items[p.selected].text
+		}
+		if p.query != "" {
+			text = p.query + " → " + text
+		}
+		selected.set(text)
+		selected.cursor = 0
+	}
+	t.draw(prefix, &selected)
+}
+func (p *sessionPicker) input(ev inputEvent) (bool, error) {
+	if ev.submit {
+		if s := strings.TrimSpace(ev.line); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil && p.all != nil {
+				p.filter(s)
+				return false, nil
+			}
+			if err != nil || n < 1 || n > len(p.items) {
+				return false, fmt.Errorf("choose a number from 1 to %d", len(p.items))
+			}
+			p.selected = n - 1
+		}
+	} else {
+		switch ev.key {
+		case up:
+			p.selected = max(0, p.selected-1)
+		case down:
+			p.selected = max(0, min(len(p.items)-1, p.selected+1))
+		case home:
+			p.selected = 0
+		case end:
+			p.selected = max(0, len(p.items)-1)
+		case 8, 127:
+			q := []rune(p.query)
+			if len(q) > 0 {
+				p.filter(string(q[:len(q)-1]))
+			}
+		case '\n', '\r':
+		default:
+			if p.all != nil && unicode.IsPrint(rune(ev.key)) {
+				p.filter(p.query + string(rune(ev.key)))
+			}
+		}
+		if ev.key != '\n' && ev.key != '\r' {
+			return false, nil
+		}
+	}
+	if len(p.items) == 0 {
+		return false, errors.New("no matching entries")
+	}
+	return true, nil
+}
+
+func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
+	p := &sessionPicker{label: "Model"}
+	for i, m := range models {
+		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
+		if m.ID == t.Model {
+			item.text += " (current)"
+			p.selected = i
+		}
+		var facts []string
+		if strings.HasSuffix(m.ID, "-fast") {
+			facts = append(facts, "Fast")
+		}
+		if m.Capabilities != nil && m.Fast {
+			facts = append(facts, "Fast mode")
+		}
+		if len(facts) > 0 {
+			item.text += " · " + strings.Join(facts, ", ")
+		}
+		p.all = append(p.all, item)
+	}
+	if len(p.all) == 0 {
+		t.print("Provider returned no models.\n")
+		return nil
+	}
+	p.items = p.all
+	t.print("Choose a model. Type to filter, Enter to select, Ctrl-C to cancel.\n")
+	p.showRows(t)
+	return p
+}
+
+// effortPicker handles direct choices and builds the menu from the same list.
+func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, cycle bool) *sessionPicker {
+	levels := []string{"auto"}
+	for _, entry := range catalog {
+		if entry.ID != t.Model || entry.Capabilities == nil {
+			continue
+		}
+		for _, level := range entry.Efforts {
+			if !slices.Contains(levels, level) {
+				levels = append(levels, level)
+			}
+		}
+		break
+	}
+	if len(levels) == 1 {
+		t.print("Model " + t.Model + " has no reasoning effort levels to choose from.\n")
+		return nil
+	}
+	if len(args) > 0 {
+		level, err := model.ParseEffort(args[0])
+		if err != nil || !slices.Contains(levels, level) {
+			t.print("Reasoning effort levels for " + t.Model + ": default, " + strings.Join(levels[1:], ", ") + "\n")
+		} else {
+			t.showEffort(level)
+		}
+		return nil
+	}
+	p := &sessionPicker{label: "Effort"}
+	current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
+	for i, level := range levels {
+		label := level
+		if level == "auto" {
+			label = "default"
+		}
+		item := pickerItem{text: label, id: level, search: strings.ToLower(label)}
+		if current == level {
+			p.selected = i
+			item.text += " (current)"
+		}
+		p.all = append(p.all, item)
+	}
+	p.items = p.all
+	if cycle {
+		t.showEffort(levels[(p.selected+1)%len(levels)])
+		return nil
+	}
+	t.print("Choose reasoning effort for " + t.Model + ".\n")
+	p.showRows(t)
+	return p
+}
+
+// advanceModelPicker keeps the draft local until the last applicable stage.
+func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.CatalogModel, client *provider.Client) *sessionPicker {
+	choice := p.items[p.selected].id
+	candidate, effort := p.candidate, p.effort
+	if p.label == "Model" {
+		for _, entry := range catalog {
+			if entry.ID == choice {
+				candidate = entry
+				break
+			}
+		}
+		if candidate.Capabilities != nil && len(candidate.Efforts) > 0 {
+			levels := []string{"auto"}
+			for _, level := range candidate.Efforts {
+				if !slices.Contains(levels, level) {
+					levels = append(levels, level)
+				}
+			}
+			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort()), "")
+		}
+	} else if p.label == "Reasoning" {
+		effort = choice
+	}
+	var fast *bool
+	if candidate.Capabilities != nil && candidate.Fast {
+		if p.label != "Speed" {
+			current := "normal"
+			if t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) {
+				current = "fast"
+			}
+			return t.modelStage(p, candidate, "Speed", []string{"normal", "fast"}, current, effort)
+		}
+		enabled := choice == "fast"
+		fast = &enabled
+	}
+	t.applyModel(client, candidate.ID, effort, fast)
+	return nil
+}
+
+func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *bool) {
+	binding := profile.FastBinding(client.ConnectionID(), id)
+	if err := t.Agent.Session.SetModelOptions(client.ConnectionID(), id, effort, fast, binding); err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	client.Model, t.Model = id, id
+	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {
+		t.print("Could not save the default model: " + err.Error() + "\n")
+	} else {
+		t.profileModel = id
+	}
+	if fast != nil {
+		t.saveFastDefault(*fast)
+	}
+	if err := t.Agent.Session.TrackLive(id); err != nil {
+		t.print(err.Error() + "\n")
+	}
+	t.print("Model: " + id + "\n")
+}
+
+func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogModel, label string, choices []string, current, effort string) *sessionPicker {
+	p := &sessionPicker{previous: parent, label: label, candidate: candidate, effort: effort}
+	for i, id := range choices {
+		text := id
+		if id == "auto" {
+			text = "default"
+		}
+		item := pickerItem{id: id, text: text, search: text}
+		if label == "Speed" && id == "fast" {
+			item.text += " · ⚡︎"
+		}
+		if current == id {
+			p.selected = i
+		}
+		p.all = append(p.all, item)
+	}
+	p.items = p.all
+	t.print(label + " for " + candidate.ID + ". Left goes back, Ctrl-C cancels.\n")
+	p.showRows(t)
+	return p
+}
+
+func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, args []string) {
+	const usage = "usage: /model <id> <effort> [normal|fast]\n"
+	id := args[0]
+	if len(id) > 1024 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		t.print("Invalid model ID.\n")
+		return
+	}
+	if len(args) == 1 {
+		best := 0
+		for _, entry := range catalog {
+			if score := modelMatch(entry.ID, args[0]); score > best {
+				best = score
+				id = entry.ID
+			}
+		}
+		t.applyModel(client, id, "", nil)
+		return
+	}
+	var caps provider.Capabilities
+	for _, entry := range catalog {
+		if entry.ID == id && entry.Capabilities != nil {
+			caps = *entry.Capabilities
+			break
+		}
+	}
+	effort, err := model.ParseEffort(args[1])
+	if err != nil || (effort != "auto" && !slices.Contains(caps.Efforts, effort)) || len(args) > 3 {
+		t.print(usage)
+		return
+	}
+	var enabled bool
+	if len(args) == 3 {
+		speed := strings.ToLower(args[2])
+		if !caps.Fast || (speed != "fast" && speed != "normal") {
+			t.print(usage)
+			return
+		}
+		enabled = speed == "fast"
+	}
+	var fast *bool
+	if caps.Fast {
+		fast = &enabled
+	}
+	t.applyModel(client, id, effort, fast)
+}
+
+func (t *Terminal) providerPicker(current string) *sessionPicker {
+	p := &sessionPicker{label: "Provider"}
+	for i, id := range []string{"chat", "codex"} {
+		text := id
+		if id == current {
+			text += " (current)"
+			p.selected = i
+		}
+		p.all = append(p.all, pickerItem{id: id, text: text, search: id})
+	}
+	p.items = p.all
+	t.print("Choose a provider for this conversation.\n")
+	p.showRows(t)
+	return p
+}

@@ -8,15 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"gx/internal/model"
 )
 
 type Client struct {
+	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
+	FastMode                                   func() bool
+	ReasoningEffort                            func() string
 	Protocol, BaseURL, Model, APIKey, AuthPath string
 	HTTP                                       *http.Client
 	listen                                     func(string, string) (net.Listener, error) // Overridden by in-memory callback tests.
@@ -37,6 +42,9 @@ type object = map[string]any
 
 func requestBody(codex bool, name, endpointHash string, history []model.Message, tools []model.Tool) object {
 	result := object{"model": name, "stream": true}
+	if !codex {
+		result["stream_options"] = object{"include_usage": true}
+	}
 	schemas := make([]object, 0, len(tools))
 	for _, t := range tools {
 		def := object{"name": t.Name, "description": t.Description, "parameters": t.Parameters}
@@ -62,7 +70,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 			case "tool":
 				items = append(items, object{"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content})
 			case "user":
-				items = append(items, object{"role": "user", "content": []object{{"type": "input_text", "text": m.Content}}})
+				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
 				if replay := m.Codex; replay != nil && replay.Model == name && replay.EndpointHash == endpointHash {
 					for _, r := range replay.Items {
@@ -82,6 +90,9 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 			}
 		} else {
 			item := object{"role": m.Role, "content": m.Content}
+			if m.Role == "user" && len(m.Images) > 0 {
+				item["content"] = userContent(m, false)
+			}
 			if m.Role == "tool" {
 				item["tool_call_id"] = m.ToolCallID
 			}
@@ -115,47 +126,112 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 }
 
 func (c *Client) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
+	effort := ""
+	if c.ReasoningEffort != nil {
+		effort = c.ReasoningEffort()
+	}
+	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode())
+}
+
+func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast bool) (model.Message, error) {
 	var zero model.Message
 	codex := c.Protocol == "codex"
 	if !codex && c.Protocol != "" && c.Protocol != "chat" {
 		return zero, errors.New("unknown provider protocol")
 	}
-	if c.Model == "" {
+	if name == "" {
 		return zero, errors.New("select a provider model with -model or GX_MODEL")
 	}
-	base, suffix := strings.TrimRight(c.BaseURL, "/"), "/chat/completions"
+	suffix := "/chat/completions"
 	if codex {
 		suffix = "/responses"
-		if base == "" {
-			base = "https://chatgpt.com/backend-api/codex"
-		}
-	} else if base == "" {
-		base = "https://api.openai.com/v1"
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
-	endpointHash := fmt.Sprintf("%x", sha256.Sum256([]byte(base)))
-	body, err := json.Marshal(requestBody(codex, c.Model, endpointHash, history, tools))
-	if err != nil {
-		return zero, err
-	}
-	cred := credentials{AccessToken: c.APIKey}
-	subscription := codex && c.APIKey == ""
-	if subscription {
-		if base != "https://chatgpt.com/backend-api/codex" && c.issuer == "" {
-			return zero, errors.New("subscription credentials require the Codex endpoint")
-		}
-		cred, err = c.access(ctx, "")
+	endpointHash := c.endpointHash()
+	request := requestBody(codex, name, endpointHash, history, tools)
+	hasEffort := effort != "" && effort != "auto"
+	if codex && (hasEffort || fast) {
+		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
 		}
+		if fast && caps.Fast {
+			request["service_tier"] = "priority"
+		}
+		effort = model.EffectiveEffort(caps.Efforts, effort)
+		if effort == "minimal" {
+			effort = "low"
+		}
+		if effort != "auto" {
+			request["reasoning"] = object{"effort": effort, "summary": "auto"}
+		}
+	} else if !codex && hasEffort {
+		request["reasoning_effort"] = effort
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return zero, err
+	}
+	resp, err := c.request(ctx, http.MethodPost, suffix, "text/event-stream", body)
+	if err != nil {
+		return zero, err
+	}
+	defer resp.Body.Close()
+	msg, err := readStream(resp.Body, codex, emit)
+
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
+	if msg.Codex != nil {
+		msg.Codex.EndpointHash = endpointHash
+		msg.Codex.Model = name
+	}
+	return msg, err
+}
+
+const codexBase = "https://chatgpt.com/backend-api/codex"
+const codexReviewer = "gpt-5.6-luna"
+
+func (c *Client) endpointHash() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL()))) }
+
+// ConnectionID scopes preferences without storing the configured URL.
+func (c *Client) ConnectionID() string {
+	return c.Protocol + ":" + c.endpointHash()
+}
+
+func (c *Client) baseURL() string {
+	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
+		return base
+	}
+	if c.Protocol == "codex" {
+		return codexBase
+	}
+	return "https://api.openai.com/v1"
+}
+
+func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
+	codex := c.Protocol == "codex"
+	cred := credentials{AccessToken: c.APIKey}
+	subscription := codex && c.APIKey == ""
+	if subscription {
+		if c.baseURL() != codexBase && c.issuer == "" {
+			return nil, errors.New("subscription credentials require the Codex endpoint")
+		}
+		var err error
+		cred, err = c.access(ctx, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, "POST", base+suffix, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL()+suffix, bytes.NewReader(body))
 		if err != nil {
-			return zero, errors.New("invalid provider URL")
+			return nil, errors.New("invalid provider URL")
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "text/event-stream")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Accept", accept)
 		if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		}
@@ -169,45 +245,64 @@ func (c *Client) Turn(ctx context.Context, history []model.Message, tools []mode
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return zero, ctx.Err()
+				return nil, ctx.Err()
 			}
-			return zero, errors.New("provider connection failed")
+			return nil, errors.New("provider connection failed")
 		}
 		if resp.StatusCode != http.StatusOK {
+			overflow := resp.StatusCode == http.StatusRequestEntityTooLarge
+			if resp.StatusCode == http.StatusBadRequest {
+				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				overflow = isContextOverflow(string(detail))
+			}
 			resp.Body.Close()
+			if overflow {
+				return nil, model.ErrContextOverflow
+			}
 			if resp.StatusCode == 401 && subscription && attempt == 0 {
 				cred, err = c.access(ctx, cred.AccessToken)
 				if err != nil {
-					return zero, err
+					return nil, err
 				}
 				continue
 			}
 			if resp.StatusCode == 401 {
 				if subscription {
-					return zero, errors.New("Codex rejected the login; run gx login")
+					return nil, errors.New("Codex rejected the login; run gx login")
 				}
-				return zero, errors.New("provider returned HTTP 401; check GX_API_KEY")
+				return nil, errors.New("provider returned HTTP 401; check GX_API_KEY")
 			}
-			return zero, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
 		}
-		msg, err := readStream(resp.Body, codex, emit)
-		resp.Body.Close()
-		if ctx.Err() != nil {
-			return zero, ctx.Err()
-		}
-		if msg.Codex != nil {
-			msg.Codex.EndpointHash = endpointHash
-			msg.Codex.Model = c.Model
-		}
-		return msg, err
+		return resp, nil
 	}
 }
 
 // ReviewTurn uses the subscription catalog's dedicated permission reviewer.
 func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model.Message, error) {
-	reviewer := *c
-	if reviewer.Protocol == "codex" {
-		reviewer.Model = "gpt-5.6-luna"
+	name := c.Model
+	if c.Protocol == "codex" {
+		name = codexReviewer
 	}
-	return reviewer.Turn(ctx, history, nil, nil)
+	return c.turn(ctx, history, nil, nil, name, "", false)
+}
+
+func userContent(m model.Message, codex bool) []object {
+	textType := "text"
+	if codex {
+		textType = "input_text"
+	}
+	parts := make([]object, 0, 1+len(m.Images))
+	if m.Content != "" || len(m.Images) == 0 {
+		parts = append(parts, object{"type": textType, "text": m.Content})
+	}
+	for _, img := range m.Images {
+		url := "data:" + img.MediaType + ";base64," + img.Base64
+		if codex {
+			parts = append(parts, object{"type": "input_image", "image_url": url})
+		} else {
+			parts = append(parts, object{"type": "image_url", "image_url": object{"url": url}})
+		}
+	}
+	return parts
 }

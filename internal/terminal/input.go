@@ -3,13 +3,14 @@ package terminal
 import (
 	"bufio"
 	"io"
+	"time"
 )
 
 type inputEvent struct {
-	key         key
-	line        string
-	submit, eof bool
-	err         error
+	key                 key
+	line                string
+	submit, eof, pasted bool
+	err                 error
 }
 
 func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}) {
@@ -38,8 +39,26 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	reader := bufio.NewReader(in)
 	esc := ""
 	paste := false
+	var escapeTimer *time.Timer
+	var delivered chan struct{}
+	// A lone Escape cancels a picker. An escape sequence from an arrow
+	// key cancels the timer before any Escape event is delivered.
+	defer func() {
+		if escapeTimer != nil {
+			escapeTimer.Stop()
+		}
+	}()
 	for {
 		r, _, err := reader.ReadRune()
+		if escapeTimer != nil {
+			if !escapeTimer.Stop() {
+				<-delivered
+				esc = ""
+			} else if err == io.EOF {
+				send(inputEvent{key: 27})
+			}
+			escapeTimer = nil
+		}
 		if err != nil {
 			if err == io.EOF {
 				err = nil
@@ -49,6 +68,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		}
 		if r == 27 {
 			esc = "\x1b"
+			if !paste && reader.Buffered() == 0 {
+				complete := make(chan struct{})
+				delivered = complete
+				escapeTimer = time.AfterFunc(70*time.Millisecond, func() { defer close(complete); send(inputEvent{key: 27}) })
+			}
 			continue
 		}
 		if esc != "" {
@@ -81,7 +105,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 				continue
 			}
 		}
-		if !send(inputEvent{key: key(r)}) {
+		if !send(inputEvent{key: key(r), pasted: paste}) {
 			return
 		}
 	}

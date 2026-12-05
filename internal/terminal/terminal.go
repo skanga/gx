@@ -13,38 +13,72 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/rivo/uniseg"
+	"unicode"
 
 	"gx/internal/agent"
+	"gx/internal/attachment"
+	"gx/internal/filelock"
+	"gx/internal/mcp"
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
 const help = `/help                 Show commands and keys
+/compact              Compact earlier conversation turns
+/image <path>         Attach a file to your next message
+/images [clear]       List or clear pending images
+/mcp list             List MCP servers and project approval status
+/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /diff                 Review this session's edits
+/fork                 Fork before a prompt and edit it
+/new                  Start a fresh session
+/rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
+/provider [name]      Choose chat or Codex (/login also opens the picker)
+/model [id [effort [speed]]]  Pick a model or switch directly
+/fast [on|off]        Toggle priority service for supported models
+/effort [level]       Choose a reasoning level for the current model
+/allowlist             Inspect or change configured allow rules
+/permissions [mode]   Inspect permissions or save ask, auto, full-access or reset
 /mode [mode]          Show or change auto, ask, full-access
 /quit                 Save and exit
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
-Up/Down recall history. Left/Right move the cursor. Home/End jump to either end.
+Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Home/End jump to either end.
 On Unix, Ctrl-W erases a word and Ctrl-D exits at an empty prompt.
 `
 
 type question struct {
 	ctx      context.Context
 	text     string
-	response chan bool
+	response chan string
 }
 type Terminal struct {
-	Agent         *agent.Agent
-	Storage, Repo string
-	Out           io.Writer
-	mu            sync.Mutex
-	questions     chan question
-	raw           bool
-	fd            uintptr
-	frame         string
-	tail          strings.Builder
-	lineOpen      bool
+	NewProvider    func(string) *provider.Client
+	launchModel    string
+	profileModel   string
+	FastOverride   *bool
+	fastDefault    bool
+	defaultBinding string
+	overrideModel  string
+	LaunchEffort   string
+	PickSession    bool
+	Model          string
+	InitialPrompt  string
+	images         []model.Image
+	Agent          *agent.Agent
+	Storage, Repo  string
+	Out            io.Writer
+	mu             sync.Mutex
+	questions      chan question
+	raw            bool
+	fd             uintptr
+	frame          string
+	tail           strings.Builder
+	lineOpen       bool
 }
 
 func (t *Terminal) print(s string) {
@@ -76,6 +110,30 @@ func (t *Terminal) print(s string) {
 	}
 }
 
+func (t *Terminal) fastBinding() string {
+	c, ok := t.Agent.Provider.(*provider.Client)
+	if !ok {
+		return ""
+	}
+	return profile.FastBinding(c.ConnectionID(), t.Model)
+}
+
+func (t *Terminal) hasFastIndicator() bool {
+	if strings.HasSuffix(t.Model, "-fast") {
+		return true
+	}
+	if t.FastOverride != nil {
+		return *t.FastOverride && t.Model == t.overrideModel
+	}
+	enabled, binding := t.fastDefault, t.defaultBinding
+	if saved, model := t.Agent.Session.FastPreference(); saved != nil {
+		enabled, binding = *saved, model
+	} else if t.launchModel != "" {
+		return false
+	}
+	return enabled && binding != "" && binding == t.fastBinding()
+}
+
 func (t *Terminal) draw(prefix string, c *composer) {
 	if !t.raw {
 		t.mu.Lock()
@@ -87,11 +145,36 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if err != nil || width < 1 {
 		width = 80
 	}
-	if len(prefix) >= width {
+	if prefix == "gx> " && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
+		label := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return '�'
+			}
+			return r
+		}, t.Model)
+		if effort := t.Agent.Session.ReasoningEffort(); effort != "" && effort != "auto" {
+			label += " · " + effort
+		}
+		if t.hasFastIndicator() {
+			label += " · ⚡︎"
+		}
+		decorated := label + "  " + prefix
+		if uniseg.StringWidth(decorated)+12 < width {
+			prefix = decorated
+		}
+	}
+	if uniseg.StringWidth(prefix) >= width {
 		prefix = ">"
 	}
-	draft, back := c.viewport(max(0, width-len(prefix)-1))
+	available := max(0, width-uniseg.StringWidth(prefix)-1)
+	hint := c.inline.hint(available / 2)
+	hintWidth := uniseg.StringWidth(hint)
+	draft, back := c.viewport(available - hintWidth)
 	frame := prefix + draft
+	if hint != "" {
+		frame += "\x1b[2m" + hint + "\x1b[0m"
+		back += hintWidth
+	}
 	if back > 0 {
 		frame += fmt.Sprintf("\x1b[%dD", back)
 	}
@@ -121,18 +204,18 @@ func (t *Terminal) hide() {
 	}
 }
 
-func (t *Terminal) confirm(ctx context.Context, text string) (bool, error) {
-	q := question{ctx, text, make(chan bool, 1)}
+func (t *Terminal) confirm(ctx context.Context, text string) (string, error) {
+	q := question{ctx, text, make(chan string, 1)}
 	select {
 	case t.questions <- q:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return "", ctx.Err()
 	}
 	select {
 	case answer := <-q.response:
 		return answer, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return "", ctx.Err()
 	}
 }
 
@@ -150,18 +233,6 @@ func (t *Terminal) transcript() {
 }
 
 func (t *Terminal) resume(id string) error {
-	ids, err := session.List(t.Storage, t.Repo)
-	if err != nil {
-		return err
-	}
-	if id == "" {
-		for _, candidate := range ids {
-			if candidate != t.Agent.Session.ID() {
-				id = candidate
-				break
-			}
-		}
-	}
 	if id == "" {
 		return errors.New("no earlier session in this repository")
 	}
@@ -170,11 +241,9 @@ func (t *Terminal) resume(id string) error {
 		if err != nil {
 			return err
 		}
-		if err = t.Agent.Session.Close(); err != nil {
-			next.Close()
+		if err := t.switchSession(next); err != nil {
 			return err
 		}
-		t.Agent.Session = next
 	} else if err := t.Agent.Session.Select(); err != nil {
 		return err
 	}
@@ -183,15 +252,182 @@ func (t *Terminal) resume(id string) error {
 	return nil
 }
 
-func (t *Terminal) command(line string) bool {
+func (t *Terminal) switchSession(next *session.Session) error {
+	return t.activateSession(next, t.resumedModel(next))
+}
+
+func (t *Terminal) resumedModel(next *session.Session) string {
+	if t.launchModel != "" {
+		return t.launchModel
+	}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok {
+		if id := next.SavedModel(c.ConnectionID()); id != "" {
+			return id
+		}
+		return t.profileModel
+	}
+	return t.Model
+}
+
+func (t *Terminal) activateSession(next *session.Session, modelID string) error {
+	if err := next.TrackLive(modelID); err != nil {
+		next.Close()
+		return err
+	}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok {
+		c.Model = modelID
+	}
+	t.Model = modelID
+	previous := t.Agent.Session
+	t.Agent.Session = next
+	t.Agent.Grants = nil
+	return previous.Close()
+}
+
+func (t *Terminal) activateProvider(next *provider.Client) error {
+	connection, id := next.ConnectionID(), next.Model
+	if err := t.Agent.Session.SetModel(connection, id); err != nil {
+		return err
+	}
+	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
+	next.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
+	t.Model, t.Agent.Provider = id, next
+	t.launchModel, t.profileModel = "", id
+	t.FastOverride = nil
+	t.Agent.Grants = nil
+	if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
+		t.print("Could not save the default provider: " + err.Error() + "\n")
+	}
+	if err := t.Agent.Session.TrackLive(id); err != nil {
+		t.print(err.Error() + "\n")
+	}
+	t.print("Provider: " + next.Protocol + " · Model: " + id + "\n")
+	return nil
+}
+
+func (t *Terminal) setFast(enabled bool) {
+	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	t.saveFastDefault(enabled)
+	if enabled {
+		t.print("Fast mode: on\n")
+	} else {
+		t.print("Fast mode: off\n")
+	}
+}
+
+func (t *Terminal) saveFastDefault(enabled bool) {
+	t.FastOverride = nil
+	if t.Model != "" && t.Model != t.launchModel {
+		if err := profile.SaveFast(t.Storage, enabled, t.fastBinding()); err != nil {
+			t.print("Could not save the fast mode default: " + err.Error() + "\n")
+		} else {
+			t.fastDefault = enabled
+			t.defaultBinding = t.fastBinding()
+		}
+	}
+}
+
+func (t *Terminal) showEffort(choice string) {
+	if choice != "" {
+		if err := t.Agent.Session.SetEffort(choice); err != nil {
+			t.print(err.Error() + "\n")
+			return
+		}
+	}
+	level := t.Agent.Session.ReasoningEffort()
+	if level == "" || level == "auto" {
+		level = "default"
+	}
+	t.print("Reasoning effort: " + level + "\n")
+}
+
+func (t *Terminal) command(line string) (quit, handled bool) {
 	fields := strings.Fields(line)
 	switch fields[0] {
 	case "/quit", "/exit":
-		return true
+		return true, true
 	case "/help":
 		t.print(help)
+	case "/mcp":
+		var output strings.Builder
+		cwd, err := os.Getwd()
+		if err == nil {
+			err = mcp.Command(context.Background(), t.Agent.Profile, cwd, fields[1:], &output, &output)
+		}
+		if err != nil {
+			fmt.Fprintln(&output, err)
+		}
+		t.print(output.String())
+	case "/skills":
+		t.skillCommand(context.Background(), strings.TrimSpace(strings.TrimPrefix(line, "/skills")))
+	case "/image":
+		path := strings.TrimSpace(strings.TrimPrefix(line, "/image"))
+		if path == "" {
+			t.print("usage: /image <path>\n")
+			break
+		}
+		img, err := attachment.LoadImage(t.Repo, path)
+		if err != nil {
+			t.print("Could not attach image: " + err.Error() + "\n")
+			break
+		}
+		t.images = append(t.images, img)
+		t.print("attached image: " + img.Name + "\n")
+	case "/images":
+		switch {
+		case len(fields) == 2 && fields[1] == "clear":
+			t.images = nil
+			t.print("cleared pending images\n")
+		case len(fields) != 1:
+			t.print("usage: /images [clear]\n")
+		case len(t.images) == 0:
+			t.print("no pending images\n")
+		default:
+			t.print(fmt.Sprintf("%d pending\n", len(t.images)))
+			for _, img := range t.images {
+				t.print(" - " + img.Name + " (" + img.MediaType + ")\n")
+			}
+		}
 	case "/diff":
 		t.print(t.Agent.Session.Diff() + "\n")
+	case "/rename":
+		title, unchanged, err := t.Agent.Session.Rename(strings.TrimPrefix(line, "/rename"))
+		if err != nil {
+			t.print(err.Error() + "\n")
+		} else if unchanged {
+			t.print(fmt.Sprintf("already named %q\n", title))
+		} else {
+			t.print(fmt.Sprintf("renamed to %q\n", title))
+		}
+	case "/new":
+		if len(fields) != 1 {
+			t.print("usage: /new\n")
+			break
+		}
+		next, err := session.Open(t.Storage, t.Repo, false)
+		if err == nil {
+			if c, ok := t.Agent.Provider.(*provider.Client); ok {
+				if id := t.Agent.Session.SavedModel(c.ConnectionID()); id != "" {
+					err = next.SetModel(c.ConnectionID(), id)
+				}
+			}
+			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
+				err = next.SetFast(*pref, binding)
+			}
+			if err == nil {
+				err = t.activateSession(next, t.Model)
+			} else {
+				next.Close()
+			}
+		}
+		if err != nil {
+			t.print(err.Error() + "\n")
+			break
+		}
+		t.print("Started a new session.\n")
 	case "/resume":
 		id := ""
 		if len(fields) > 1 {
@@ -200,6 +436,57 @@ func (t *Terminal) command(line string) bool {
 		if err := t.resume(id); err != nil {
 			t.print(err.Error() + "\n")
 		}
+	case "/effort":
+		if len(fields) > 2 {
+			t.print("usage: /effort [level]\n")
+			break
+		}
+		level := ""
+		if len(fields) == 2 {
+			level = fields[1]
+		}
+		t.showEffort(level)
+	case "/allowlist":
+		_, args := nextWord(line)
+		if err := t.allowlist(args); err != nil {
+			t.print(err.Error() + "\n")
+		}
+	case "/permissions":
+		if len(fields) == 1 {
+			t.print("Permission mode: " + t.Agent.Mode + "\n")
+			if err := t.printRules("effective"); err != nil {
+				t.print(err.Error() + "\n")
+			}
+			if len(t.Agent.Grants) == 0 {
+				t.print("Session grants: (none)\n")
+			} else {
+				t.print("Session grants:\n")
+				for _, g := range t.Agent.Grants {
+					t.print("  " + g.String() + "\n")
+				}
+			}
+			break
+		}
+		selected := strings.ToLower(fields[1])
+		switch selected {
+		case "reset":
+			selected = "ask"
+		case "yolo":
+			selected = "full-access"
+		}
+		if len(fields) != 2 || !profile.ValidMode(selected) {
+			t.print("usage: /permissions [ask|auto|full-access|reset]\n")
+			break
+		}
+		if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
+			t.print(err.Error() + "\n")
+			break
+		}
+		if strings.EqualFold(fields[1], "reset") {
+			t.Agent.Grants = nil
+		}
+		t.Agent.Mode = selected
+		t.print("Permission mode: " + selected + " (saved)\n")
 	case "/mode":
 		if len(fields) > 1 {
 			switch fields[1] {
@@ -211,9 +498,12 @@ func (t *Terminal) command(line string) bool {
 		}
 		t.print("Permission mode: " + t.Agent.Mode + "\n")
 	default:
+		if t.Agent.Workspace.SlashSkill(line) {
+			return false, false
+		}
 		t.print("Unknown command. Type /help.\n")
 	}
-	return false
+	return false, true
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
@@ -221,6 +511,37 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.Agent.Print = t.print
 	t.Agent.Confirm = t.confirm
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
+	if client, ok := t.Agent.Provider.(*provider.Client); ok {
+		var err error
+		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage)
+		if err != nil {
+			return err
+		}
+		client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
+	}
+	t.launchModel = t.Model
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && t.launchModel == "" {
+		var err error
+		t.profileModel, err = profile.Model(t.Storage, c.ConnectionID())
+		if err != nil {
+			return err
+		}
+		t.Model = t.profileModel
+		c.Model = t.Model
+	}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && resumed {
+		t.Model = t.resumedModel(t.Agent.Session)
+		c.Model = t.Model
+	}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && t.launchModel == "" && t.Model != "" {
+		if err := t.Agent.Session.SetModel(c.ConnectionID(), t.Model); err != nil {
+			return err
+		}
+	}
+	t.overrideModel = t.Model
+	if err := t.Agent.Session.TrackLive(t.Model); err != nil {
+		return err
+	}
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, watchedSignals...)
 	defer signal.Stop(signals)
@@ -242,22 +563,42 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer close(stopInput)
 	events := make(chan inputEvent)
 	go readInput(in, t.raw, events, stopInput)
+	launchPrompt := t.InitialPrompt
+	initialEvent := make(chan inputEvent, 1)
 	t.print("gx · " + t.Agent.Mode + " · /help for commands\n")
 	if resumed {
 		t.transcript()
 	}
 	var input composer
-	loadHistory := func() {
-		input = composer{}
-		for _, m := range t.Agent.Session.Messages() {
-			if m.Role == "user" {
-				input.remember(m.Content)
+	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
+	if err != nil {
+		t.print("Prompt history disabled: " + err.Error() + "\n")
+	}
+	if historyEnabled {
+		rows, err := profile.RecentPrompts(t.Storage, t.Repo)
+		if err != nil {
+			t.print("Could not load prompt history: " + err.Error() + "\n")
+		} else {
+			for _, row := range rows {
+				input.remember(row)
 			}
 		}
 	}
-	loadHistory()
 	prefix := "gx> "
-	t.draw(prefix, &input)
+	var picker *sessionPicker
+	if t.PickSession {
+		picker = t.openResumePicker()
+	}
+	pendingEffort := t.LaunchEffort
+	if picker != nil {
+		prefix = picker.prefix()
+		t.drawPicker(picker, prefix)
+	} else {
+		t.draw(prefix, &input)
+	}
+	var catalog []provider.CatalogModel
+	catalogCommand := ""
+	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
 	var cancel context.CancelFunc
 	var waiting *question
@@ -271,6 +612,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	interrupt := func() {
 		t.hide()
+		if picker != nil {
+			picker = nil
+			launchPrompt = ""
+			prefix = "gx> "
+		}
 		if waiting != nil {
 			input = savedDraft
 			prefix = "gx> "
@@ -284,10 +630,92 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		}
 	}
+	var switching *provider.Client
+	var switchCtx context.Context
+	startSwitch := func(protocol string) {
+		target := t.NewProvider(protocol)
+		ctx, stop := context.WithCancel(context.Background())
+		cancel, switchCtx, switching = stop, ctx, target
+		done = make(chan error, 1)
+		t.print("Connecting to " + protocol + "…\n")
+		go func(result chan error) {
+			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })
+			target.Model = id
+			result <- err
+		}(done)
+	}
+	loadCatalog := func(command string) {
+		ctx, stop := context.WithCancel(context.Background())
+		cancel = stop
+		done = make(chan error, 1)
+		catalogCommand = command
+		t.print("Loading models…\n")
+		go func(result chan error) {
+			var err error
+			catalog, err = client.Models(ctx)
+			result <- err
+		}(done)
+	}
+	applyCatalog := func(command string) {
+		switch command {
+		case "/model":
+			picker = t.modelPicker(catalog)
+		case "/fast on":
+			var caps *provider.Capabilities
+			for _, entry := range catalog {
+				if entry.ID == t.Model {
+					caps = entry.Capabilities
+					break
+				}
+			}
+			switch {
+			case caps == nil:
+				t.print("Fast mode availability is unknown for " + t.Model + ".\n")
+			case caps.Fast:
+				t.setFast(true)
+			default:
+				t.print("This model does not offer fast mode.\n")
+			}
+		case "Ctrl-T":
+			picker = t.effortPicker(catalog, nil, true)
+		default:
+			fields := strings.Fields(command)
+			if fields[0] == "/model" {
+				t.typedModel(client, catalog, fields[1:])
+			} else {
+				picker = t.effortPicker(catalog, fields[1:], false)
+			}
+		}
+		if picker != nil {
+			prefix = picker.prefix()
+			t.drawPicker(picker, prefix)
+		} else {
+			prefix = "gx> "
+			t.draw(prefix, &input)
+		}
+	}
 	for {
+		if pendingEffort != "" && picker == nil {
+			if err := t.Agent.Session.SetEffort(pendingEffort); err != nil {
+				return err
+			}
+			pendingEffort = ""
+		}
+		if launchPrompt != "" && picker == nil {
+			initialEvent <- inputEvent{line: launchPrompt, submit: true}
+			launchPrompt = ""
+		}
+		source := events
+		if len(initialEvent) > 0 {
+			source = initialEvent
+		}
 		select {
 		case s := <-signals:
 			if resized(s) {
+				if picker != nil {
+					t.drawPicker(picker, prefix)
+					continue
+				}
 				if t.raw && (done == nil || waiting != nil || len(input.text) > 0) {
 					t.draw(prefix, &input)
 				}
@@ -308,6 +736,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if switching != nil {
+				if err == nil {
+					err = switchCtx.Err()
+				}
+				if err == nil {
+					err = t.activateProvider(switching)
+					if err == nil {
+						client = switching
+						catalog = nil
+					}
+				}
+				switching = nil
+			}
 			cancel()
 			cancel = nil
 			done = nil
@@ -322,13 +763,135 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.print("Error: " + err.Error() + "\n")
 			}
 			prefix = "gx> "
+			if catalogCommand != "" {
+				command := catalogCommand
+				catalogCommand = ""
+				if err == nil || (!errors.Is(err, context.Canceled) && strings.HasPrefix(command, "/model ")) {
+					applyCatalog(command)
+					continue
+				}
+			}
 			t.draw(prefix, &input)
-		case ev := <-events:
+		case ev := <-source:
 			if ev.eof {
 				return ev.err
 			}
+			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
+				t.hide()
+				if client.Protocol == "codex" && catalog == nil {
+					loadCatalog("Ctrl-T")
+				} else {
+					applyCatalog("Ctrl-T")
+				}
+				continue
+			}
+			if picker != nil {
+				if ev.key == 3 || ev.key == 4 || ev.key == 27 {
+					interrupt()
+					continue
+				}
+				if ev.key == left && picker.previous != nil {
+					t.hide()
+					picker = picker.previous
+					prefix = picker.prefix()
+					picker.showRows(t)
+					t.drawPicker(picker, prefix)
+					continue
+				}
+				if ev.key == right && (picker.label == "Model" || picker.previous != nil) {
+					ev.key = '\r'
+				}
+				previousQuery := picker.query
+				choose, err := picker.input(ev)
+				t.hide()
+				if err != nil {
+					t.print(err.Error() + "\n")
+				}
+				if !choose {
+					if !t.raw && previousQuery != picker.query {
+						picker.showRows(t)
+					}
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
+					continue
+				}
+				if picker.label == "Skills" {
+					selected := picker.items[picker.selected].skill
+					input.set("$" + selected.Name + " ")
+					input.bound = []boundSkill{{skill: *selected}}
+					picker = nil
+					prefix = "gx> "
+					if !t.raw {
+						t.print("Draft: " + string(input.text) + "\n")
+					}
+					t.draw(prefix, &input)
+					continue
+				}
+				if picker.label == "Provider" {
+					target := picker.items[picker.selected].id
+					picker = nil
+					prefix = "gx> "
+					startSwitch(target)
+					continue
+				}
+				if picker.label == "Effort" {
+					t.showEffort(picker.items[picker.selected].id)
+					picker = nil
+					prefix = "gx> "
+					t.draw(prefix, &input)
+					continue
+				}
+				if picker.label == "Model" || picker.previous != nil {
+					picker = t.advanceModelPicker(picker, catalog, client)
+					if picker != nil {
+						prefix = picker.prefix()
+						t.drawPicker(picker, prefix)
+					} else {
+						prefix = "gx> "
+						t.draw(prefix, &input)
+					}
+					continue
+				}
+				isFork := picker.label == "Fork"
+				var draft model.Message
+				if isFork {
+					draft, err = t.forkBefore(picker.selected)
+				} else {
+					err = t.resume(picker.items[picker.selected].id)
+					if err != nil {
+						if errors.Is(err, filelock.ErrBusy) {
+							t.print("This session is open in another gx. Close it there, then press Enter to retry.\n")
+						} else {
+							t.print(err.Error() + "\n")
+						}
+						t.drawPicker(picker, prefix)
+						continue
+					}
+				}
+				picker = nil
+				prefix = "gx> "
+				if err != nil {
+					t.print(err.Error() + "\n")
+				} else {
+					input.clear()
+					input.set(draft.Content)
+					t.images = draft.Images
+					if !t.raw && isFork {
+						t.print("Draft (Enter sends, or type a replacement): " + draft.Content + "\n")
+					}
+				}
+				t.draw(prefix, &input)
+				continue
+			}
 			line := ev.line
+			if ev.submit && line == "" && len(input.text) > 0 {
+				line = string(input.text)
+			}
 			if !ev.submit {
+				if waiting == nil && !ev.pasted && input.inlineKey(ev.key) {
+					t.draw(prefix, &input)
+					continue
+				}
 				switch ev.key {
 				case 3:
 					interrupt()
@@ -343,6 +906,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if !ev.submit {
 					input.edit(ev.key)
+					if t.raw && waiting == nil {
+						input.updateInline(t.Agent.Workspace)
+					}
 					t.draw(prefix, &input)
 					continue
 				}
@@ -358,7 +924,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			line = strings.TrimSpace(line)
 			if waiting != nil {
-				waiting.response <- strings.EqualFold(line, "y") || strings.EqualFold(line, "yes")
+				waiting.response <- line
 				waiting = nil
 				input = savedDraft
 				prefix = "gx> "
@@ -367,26 +933,166 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			input.remember(line)
-			if strings.HasPrefix(line, "/") {
-				priorID := t.Agent.Session.ID()
-				if t.command(line) {
-					return nil
+			selectedSkills := input.selectedSkills()
+			if historyEnabled {
+				input.remember(line)
+				if err := profile.RememberPrompt(t.Storage, t.Repo, line); err != nil {
+					t.print("Could not save prompt history: " + err.Error() + "\n")
 				}
-				if priorID != t.Agent.Session.ID() {
-					loadHistory()
+			} else {
+				input.clear()
+			}
+			fields := strings.Fields(line)
+			if len(fields) > 0 && fields[0] == "/compact" {
+				if len(fields) != 1 {
+					t.print("usage: /compact\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				ctx, stop := context.WithCancel(context.Background())
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error) { result <- t.Agent.Compact(ctx) }(done)
+				continue
+			}
+			if len(fields) > 0 && (fields[0] == "/provider" || fields[0] == "/login") && t.NewProvider != nil {
+				switch {
+				case len(fields) == 1:
+					picker = t.providerPicker(client.Protocol)
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
+				case len(fields) == 2 && (fields[1] == "codex" || fields[1] == "chat"):
+					startSwitch(fields[1])
+				default:
+					t.print("usage: " + fields[0] + " [chat|codex]\n")
+					t.draw(prefix, &input)
+				}
+				continue
+			}
+			if len(fields) > 0 && fields[0] == "/fast" {
+				arg := strings.ToLower(strings.Join(fields[1:], " "))
+				switch {
+				case arg != "" && arg != "on" && arg != "off":
+					t.print("usage: /fast [on|off]\n")
+				case arg == "off" || (arg == "" && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
+					t.setFast(false)
+				case client == nil || client.Protocol != "codex":
+					t.print("This model does not offer fast mode.\n")
+				case catalog == nil:
+					loadCatalog("/fast on")
+					continue
+				default:
+					applyCatalog("/fast on")
+					continue
 				}
 				t.draw(prefix, &input)
 				continue
 			}
-			if line == "" {
+			codexEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && client.Protocol == "codex"
+			if codexEffort && catalog != nil {
+				applyCatalog(line)
+				continue
+			}
+			if len(fields) > 1 && fields[0] == "/model" && client != nil {
+				command := strings.Join(fields, " ")
+				if catalog != nil {
+					applyCatalog(command)
+				} else {
+					loadCatalog(command)
+				}
+				continue
+			}
+			if (line == "/model" && client != nil) || codexEffort {
+				loadCatalog(line)
+				continue
+			}
+			if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "/fork" || line == "/resume") {
+				if line == "/resume" {
+					picker = t.openResumePicker()
+				} else if line != "/fork" {
+					t.print("usage: /fork\n")
+				} else {
+					picker = t.openForkPicker()
+				}
+				if picker != nil {
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
+			}
+			if len(fields) > 0 && fields[0] == "/skills" && (len(fields) == 1 || fields[1] == "list" || fields[1] == "show") {
+				focus := ""
+				if len(fields) > 1 && fields[1] == "show" {
+					focus = strings.TrimSpace(strings.TrimPrefix(line, "/skills show"))
+				}
+				picker = t.openSkillsPicker(focus)
+				if picker != nil {
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "show" {
+				ctx, stop := context.WithCancel(context.Background())
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, args []string) {
+					var out strings.Builder
+					cwd, err := os.Getwd()
+					if err == nil {
+						err = mcp.Command(ctx, t.Agent.Profile, cwd, args, &out, &out)
+					}
+					t.print(out.String())
+					if errors.Is(err, mcp.ErrReported) {
+						err = nil
+					}
+					result <- err
+				}(done, fields[1:])
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == "/skills" && (fields[1] == "add" || fields[1] == "install") {
+				ctx, stop := context.WithCancel(context.Background())
+				cancel = stop
+				done = make(chan error, 1)
+				arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, "/skills")), fields[1]))
+				go func(result chan error) {
+					message, err := t.installSkills(ctx, arg)
+					if err == nil {
+						t.print(strings.TrimSuffix(message, "\n") + "\n")
+					}
+					result <- err
+				}(done)
+				continue
+			}
+			if strings.HasPrefix(line, "/") {
+				priorID := t.Agent.Session.ID()
+				quit, handled := t.command(line)
+				if quit {
+					return nil
+				}
+				if handled {
+					if priorID != t.Agent.Session.ID() {
+						t.images = nil
+						input.clear()
+					}
+					t.draw(prefix, &input)
+					continue
+				}
+			}
+			if line == "" && len(t.images) == 0 {
 				t.draw(prefix, &input)
 				continue
 			}
 			ctx, stop := context.WithCancel(context.Background())
 			cancel = stop
 			done = make(chan error, 1)
-			go func(result chan error) { result <- t.Agent.Run(ctx, line) }(done)
+			images := t.images
+			t.images = nil
+			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
 		}
 	}
 }

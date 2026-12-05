@@ -1,5 +1,6 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
 import fcntl
+import hashlib
 import http.server
 import json
 import os
@@ -47,6 +48,10 @@ def stream(protocol, index, answer="Session continued."):
 
 
 stream_interrupted = threading.Event()
+chat_catalog = [{"id": "local-chat"}]
+overflow_at = None
+summary_requests = []
+summary_replies = []
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -54,6 +59,20 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+    def do_GET(self):
+        assert self.path == "/v1/models" or self.path.startswith("/v1/models?client_version="), self.path
+        models = [
+            dict(slug="fixture", visibility="list", supported_in_api=True, additional_speed_tiers=["fast"],
+                 supported_reasoning_levels=[{"effort": "minimal"}, {"effort": "high"}]),
+            dict(slug="gpt-5.6-luna", visibility="list", supported_in_api=True),
+        ]
+        body = json.dumps({"data": chat_catalog} if self.path == "/v1/models" else {"models": models}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -68,9 +87,27 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             stream_interrupted.wait(15)
             self.close_connection = True
             return
+        protocol = "codex" if self.path == "/v1/responses" else "chat"
         if request.get("tools"):
             requests.append(request)
+            if len(requests) == overflow_at:
+                error = b'{"error":{"message":"Your input exceeds the context window of this model."}}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(error)))
+                self.end_headers()
+                self.wfile.write(error)
+                return
             body = stream(protocol, len(requests) - 1)
+        elif "Summarize the work in the following archived conversation" in json.dumps(request):
+            summary_requests.append(request)
+            answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
+            if answer is None:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = stream(protocol, len(steps), answer)
         else:
             reviews.append(request)
             body = stream(protocol, len(steps), json.dumps({"allow": True, "reason": "Fixture-approved test command."}))
@@ -98,11 +135,11 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 
 class Terminal:
-    def __init__(self, resume=False):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=()):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
-        env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL="fixture",
+        env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
                    GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
         ready, start = os.pipe()
@@ -115,7 +152,7 @@ class Terminal:
                 os.set_blocking(fd, False)
                 os.set_inheritable(fd, True)
             os.chdir(repo)
-            os.execve(binary, [str(binary)] + (["-resume"] if resume else []), env)
+            os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
         self.original_mode = termios.tcgetattr(self.fd)
         os.write(start, b"1")
@@ -136,7 +173,7 @@ class Terminal:
         self.buf = b""
         self.output = b""
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
-        self.expect(b"gx> ")
+        self.expect(b"Resume [1/2]> " if pick else b"gx> ")
 
     def expect(self, needle):
         deadline = time.monotonic() + 15
@@ -193,6 +230,47 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.expect(b"Permission mode: ask")
         t.send(b"\x1b[A\x17auto")
         t.expect(b"Permission mode: auto")
+    if protocol == "codex":
+        t.send(b"/effort medium")
+        t.expect(b"Reasoning effort levels for fixture: default, minimal, high")
+        t.send(b"/effort")
+        t.expect(b"Effort [1/3]> ")
+        t.send(b"min")
+        t.expect(b"Reasoning effort: minimal")
+        t.send(b"/effort")
+        t.expect(b"Effort [2/3]> ")
+        os.write(t.fd, b"\x03")
+        t.expect(b"gx> ")
+        os.write(t.fd, b"\x14")
+        t.expect(b"Reasoning effort: high")
+        os.write(t.fd, b"\x14")
+        t.expect(b"Reasoning effort: default")
+        t.send(b"/model")
+        t.expect(b"Model [1/2]> ")
+        t.send(b"luna")
+        t.expect(b"Model: gpt-5.6-luna")
+        t.send(b"/fast on")
+        t.expect(b"This model does not offer fast mode")
+        t.send(b"/effort")
+        t.expect(b"has no reasoning effort levels to choose from")
+        t.send(b"/model")
+        t.expect(b"Model [2/2]> ")
+        t.send(b"fixture")
+        t.expect(b"Reasoning [1/3]> ")
+        t.send(b"")
+        t.expect(b"Speed [1/2]> ")
+        t.send(b"")
+        t.expect(b"Model: fixture")
+        t.send(b"/fast")
+        t.expect(b"Fast mode: on")
+        t.send(b"/fast OFF")
+        t.expect(b"Fast mode: off")
+        t.send(b"/fast on")
+        t.expect(b"Fast mode: on")
+        t.send(b"/effort adaptive")
+        t.expect(b"Reasoning effort: default")
+    t.send(b"/effort minimal")
+    t.expect(b"Reasoning effort: minimal")
     t.send(b"Fix the failing test and verify the change.")
     t.expect(b"want 5")
     t.expect(b"+\treturn a + b")
@@ -232,6 +310,13 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.close(terminate=True)
     else:
         t.close()
+    if protocol == "chat":
+        assert all(body.get("reasoning_effort") == "minimal" for body in requests)
+    else:
+        assert all(body.get("service_tier") == "priority" for body in requests)
+        assert all(body.get("reasoning") == {"effort": "low", "summary": "auto"} for body in requests)
+    assert all("service_tier" not in body for body in reviews)
+    assert all("reasoning" not in body and "reasoning_effort" not in body for body in reviews)
     assert reviews, "auto mode must review the nonroutine shell command"
     assert len(requests) == 6
     history = requests[-1].get("messages") or requests[-1]["input"]
@@ -241,3 +326,1074 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     assert "want 5" in results[0] and "ok" in results[3], results
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
     print(protocol, "crash" if crash else "interrupt", "passed")
+
+    if protocol == "chat" and not crash:
+        t = Terminal(True)
+        snapshots = list((repo.parent / "state" / "sessions").glob("*/*.json"))
+        assert len(snapshots) == 1
+        source = snapshots[0]
+        original_snapshot = source.read_bytes()
+        t.send(b"/fork")
+        t.expect(b"Fork [3/3]> ")
+        os.write(t.fd, b"\x1b[A")
+        t.expect(b"Fork [2/3]> ")
+        t.send(b"")
+        t.expect(b"Forked before prompt 2.")
+        t.expect(b"gx> Summarize the result.")
+        t.send(b"\x15Check the fork.")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        t.close()
+        sent = requests[-1]["messages"]
+        assert [m["content"] for m in sent if m["role"] == "user"] == [
+            "Fix the failing test and verify the change.", "Check the fork."
+        ]
+        assert len([m for m in sent if m["role"] == "tool"]) == 5
+        assert source.read_bytes() == original_snapshot
+        assert note.read_bytes() == original
+
+        owner = Terminal(True)
+        owner.send(b"/rename Release checklist")
+        owner.expect(b'renamed to "Release checklist"')
+        owner.expect(b"gx> ")
+        picker = Terminal(pick=True)
+        os.write(picker.fd, b"release")
+        picker.expect(b"release ")
+        picker.send(b"")
+        picker.expect(b"This session is open in another gx.")
+        owner.close()
+        picker.send(b"")
+        picker.expect(b"Resumed ")
+        picker.expect(b"Check the fork.")
+        picker.expect(b"gx> ")
+        picker.send(b"/resume")
+        picker.expect(b"Resume [1/1]> ")
+        os.write(picker.fd, b"\x1b")
+        picker.expect(b"gx> ")
+        picker.send(b"/resume")
+        picker.expect(b"Resume [1/1]> ")
+        picker.send(b"")
+        picker.expect(b"Resumed " + source.stem.encode())
+        picker.expect(b"gx> ")
+        picker.close()
+
+# The recall store is workspace-scoped and independent of session transcripts.
+protocol = "chat"
+repo = tmp / "history" / "repo"
+repo.mkdir(parents=True)
+subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+def configure(*args):
+    output = subprocess.check_output([binary, "config", *args, "--json"], cwd=repo, env=env)
+    return json.loads(output)
+
+assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
+steps = []
+requests, reviews = [], []
+t = Terminal()
+t.send(b"Remember this conversation.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.send(b"/mode ask")
+t.expect(b"Permission mode: ask")
+t.close(terminate=True)
+t = Terminal()
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> /mode ask")
+t.close(terminate=True)
+assert configure("set", "prompt_history.enabled", "false")["changed"]
+assert not configure("set", "prompt_history.enabled", "off")["changed"]
+key = "prompt_history.enabled"
+assert configure("get", key, "--workspace", "--global")["entries"][0]["origin"] == "global"
+for args, status, code in [
+    (["get", key, "--global", "--workspace"], 1, "ConfigKeyNotSet"),
+    (["set", key, "true", "--workspace"], 2, "WorkspaceConfigWrite"),
+    (["set", key, "TRUE"], 2, "InvalidConfigValue"),
+    (["list", "--all"], 2, "InvalidConfigArgs"),
+    (["get", key, "extra"], 2, "InvalidConfigArgs"),
+    (["get", "bogus"], 2, "UnknownConfigSetting"),
+]:
+    result = subprocess.run([binary, "config", *args, "--json"], cwd=repo, env=env, capture_output=True)
+    assert result.returncode == status and json.loads(result.stdout)["code"] == code, result
+    assert not result.stderr, result
+missing = subprocess.run([binary, "config", "get", key, "--workspace"], cwd=repo, env=env, capture_output=True)
+assert missing.returncode == 1 and not missing.stdout and not missing.stderr, missing
+t = Terminal(True)
+t.send(b"\x1b[A/mode full-access")
+t.expect(b"Permission mode: full-access")
+t.close(terminate=True)
+assert configure("unset", "prompt_history.enabled")["changed"]
+t = Terminal()
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> /mode ask")
+t.close(terminate=True)
+
+# Verify configuration precedence against the system message sent to the provider.
+marker = "Use the project instruction fixture."
+(repo / "AGENTS.md").write_text(marker)
+(repo / ".fx.json").write_text('{"context":false}')
+assert configure("get", "context")["entries"] == [
+    {"key": "context", "value": False, "origin": "project", "file": ".fx.json"}
+]
+def check_instructions(enabled):
+    t = Terminal()
+    t.send(b"Check instructions.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    t.close(terminate=True)
+    system = [m["content"] for m in requests[-1]["messages"] if m["role"] == "system"]
+    assert any(marker in s for s in system) == enabled, system
+
+check_instructions(False)
+assert configure("set", "context", "true")["changed"]
+assert configure("get", "context")["entries"][0]["origin"] == "global"
+assert [e["origin"] for e in configure("list")["entries"] if e["key"] == "context"] == ["project", "global"]
+check_instructions(True)
+assert configure("unset", "context")["changed"]
+check_instructions(False)
+(repo / ".gx.json").write_text('{"context":true}')
+check_instructions(True)
+
+# An explicit session preference survives resume, including an explicit "off".
+protocol = "codex"
+assert configure("get", "fast_mode")["entries"][0]["value"] is False
+assert configure("set", "fast_mode", "true")["changed"]
+def check_fast_turn(t, enabled):
+    t.send(b"Check priority.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests[-1].get("service_tier") == ("priority" if enabled else None)
+
+t = Terminal()
+assert b"fixture  gx> " in t.output
+check_fast_turn(t, True)
+t.send(b"/fast off")
+t.expect(b"Fast mode: off")
+t.expect(b"gx> ")
+check_fast_turn(t, False)
+t.close(terminate=True)
+t = Terminal(True)
+check_fast_turn(t, False)
+t.close(terminate=True)
+# GX_MODEL selects the launch model, so its slash change was session-only.
+assert configure("get", "fast_mode")["entries"][0]["value"] is True
+assert configure("unset", "fast_mode")["changed"]
+
+t = Terminal(model="")
+t.send(b"/model")
+t.expect(b"Model [1/2]> ")
+t.expect(b"fixture")
+t.send(b"fixture")
+t.expect(b"Reasoning [1/3]> ")
+t.send(b"high")
+t.expect(b"Speed [1/2]> ")
+os.write(t.fd, b"\x1b[D")
+t.expect(b"Reasoning [1/1]> ")
+os.write(t.fd, b"\x1b[C")
+t.expect(b"Speed [1/2]> ")
+t.send(b"fast")
+t.expect(b"Model: fixture")
+t.expect("fixture · high · ⚡︎  gx> ".encode())
+check_fast_turn(t, True)
+assert requests[-1]["reasoning"]["effort"] == "high"
+t.close(terminate=True)
+assert configure("get", "fast_mode")["entries"][0]["value"] is True
+t = Terminal(model="")
+assert "fixture · ⚡︎  gx> ".encode() in t.output
+check_fast_turn(t, True)
+assert requests[-1]["model"] == "fixture"
+t.send(b"/model")
+t.expect(b"Model [1/2]> ")
+t.send(b"luna")
+t.expect(b"Model: gpt-5.6-luna")
+t.expect(b"gx> ")
+check_fast_turn(t, False)
+t.close(terminate=True)
+t = Terminal(model="")
+assert b"gpt-5.6-luna  gx> " in t.output
+check_fast_turn(t, False)
+assert requests[-1]["model"] == "gpt-5.6-luna"
+t.send(b"/model")
+t.expect("fixture · Fast mode".encode())
+t.expect(b"Model [2/2]> ")
+t.send(b"fixture")
+t.expect(b"Reasoning [1/3]> ")
+t.send(b"high")
+t.expect(b"Speed [")
+os.write(t.fd, b"\x03")
+t.expect(b"gpt-5.6-luna  gx> ")
+check_fast_turn(t, False)
+assert requests[-1]["model"] == "gpt-5.6-luna"
+t.close(terminate=True)
+
+t = Terminal(model="fixture", flags=["--fast"])
+assert "fixture · ⚡︎  gx> ".encode() in t.output
+t.close(terminate=True)
+t = Terminal(model="fixture-fast", flags=["--no-fast"])
+assert "fixture-fast · ⚡︎  gx> ".encode() in t.output
+t.close(terminate=True)
+
+t = Terminal(model="")
+t.send(b"/model fixture high FAST")
+t.expect(b"Model: fixture")
+t.expect(b"gx> ")
+for invalid in [b"/model fixture invalid fast", b"/model gpt-5.6-luna default fast", b"/model fixture high extra"]:
+    t.send(invalid)
+    t.expect(b"usage: /model")
+    t.expect(b"gx> ")
+check_fast_turn(t, True)
+assert requests[-1]["reasoning"]["effort"] == "high" and requests[-1]["model"] == "fixture"
+t.send(b"/model fixture minimal normal")
+t.expect(b"Model: fixture")
+t.expect(b"gx> ")
+check_fast_turn(t, False)
+t.send(b"/model GLNA")
+t.expect(b"Model: gpt-5.6-luna")
+t.expect(b"gx> ")
+check_fast_turn(t, False)
+assert requests[-1]["model"] == "gpt-5.6-luna"
+t.send(b"/model unlisted-local")
+t.expect(b"Model: unlisted-local")
+t.expect(b"gx> ")
+check_fast_turn(t, False)
+assert requests[-1]["model"] == "unlisted-local"
+t.close(terminate=True)
+
+# Switch a live conversation, including picker cancellation and a failed catalog.
+protocol = "chat"
+t = Terminal()
+def exchange(t, prompt):
+    t.send(prompt.encode())
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+
+exchange(t, "First turn on chat.")
+t.send(b"/login")
+t.expect(b"Provider [1/2]> ")
+os.write(t.fd, b"\x03")
+t.expect(b"gx> ")
+t.send(b"/provider")
+t.expect(b"Provider [1/2]> ")
+t.send(b"codex")
+t.expect(b"Provider: codex")
+t.expect(b"gx> ")
+exchange(t, "Second turn on Codex.")
+assert "First turn on chat." in json.dumps(requests[-1]["input"])
+chat_catalog.clear()
+t.send(b"/provider chat")
+t.expect(b"target model catalog is empty")
+t.expect(b"gx> ")
+assert configure("get", "provider")["entries"][0]["value"] == "codex"
+exchange(t, "Still on Codex.")
+assert "input" in requests[-1]
+chat_catalog.append({"id": "local-chat"})
+t.send(b"/provider chat")
+t.expect(b"Provider: chat")
+t.expect(b"gx> ")
+exchange(t, "Back on chat.")
+assert requests[-1]["model"] == "local-chat"
+assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] == [
+    "First turn on chat.", "Second turn on Codex.", "Still on Codex.", "Back on chat."
+]
+assert configure("get", "provider")["entries"][0]["value"] == "chat"
+t.close(terminate=True)
+
+step_key = "max_agent_steps"
+(repo / ".gx.json").write_text('{"max_agent_steps":5}')
+assert configure("get", step_key)["entries"][0]["origin"] == "project"
+assert configure("set", step_key, "1")["changed"]
+os.environ["GX_MAX_AGENT_STEPS"] = "2"
+env["GX_MAX_AGENT_STEPS"] = "2"
+assert [entry["value"] for entry in configure("list")["entries"] if entry["key"] == step_key] == [5, 1, 2]
+assert configure("get", step_key)["entries"][0]["variable"] == "GX_MAX_AGENT_STEPS"
+assert configure("get", step_key, "--global")["entries"][0]["value"] == 1
+del os.environ["GX_MAX_AGENT_STEPS"]
+del env["GX_MAX_AGENT_STEPS"]
+steps = [("read_file", {"path": "AGENTS.md"})] * 3
+requests.clear()
+t = Terminal()
+t.send(b"Read the project instructions.")
+t.expect(b"Agent step limit reached")
+t.expect(b"gx> ")
+assert len(requests) == 1
+t.close(terminate=True)
+steps = []
+t = Terminal(True)
+exchange(t, "Continue from the last read.")
+messages = requests[-1]["messages"]
+assert any(m["role"] == "tool" and marker in m["content"] for m in messages)
+assert any(m["role"] == "assistant" and "step limit reached" in m["content"] for m in messages)
+t.close(terminate=True)
+assert configure("unset", step_key)["changed"]
+assert configure("get", step_key)["entries"][0]["value"] == 5
+
+budget = "max_tool_result_bytes"
+assert configure("get", budget)["entries"][0]["value"] == 65536
+(repo / ".gx.json").write_text('{"max_tool_result_bytes":2048}')
+assert configure("get", budget)["entries"][0]["origin"] == "project"
+assert configure("set", budget, "1_024")["changed"]
+invalid = subprocess.run([binary, "config", "set", budget, "1023", "--json"], cwd=repo, env=env, capture_output=True)
+assert invalid.returncode == 2 and json.loads(invalid.stdout)["code"] == "InvalidConfigValue"
+original = "αβγ" * 240 + "\nend of complete result"
+(repo / "large.txt").write_text(original)
+steps = [("read_file", {"path": "large.txt"})]
+requests.clear()
+t = Terminal()
+exchange(t, "Read large.txt.")
+projected = next(m["content"] for m in requests[-1]["messages"] if m["role"] == "tool")
+handle = "result-" + hashlib.sha256(original.encode()).hexdigest() + ".txt"
+assert f"<tool_result_handle>{handle}</tool_result_handle>" in projected
+assert len(projected.encode()) <= 1024 and "end of complete result" not in projected
+assert "\ufffd" not in projected
+requests.clear()
+steps = [
+    ("read_tool_result", {"handle": handle, "start_byte": 1442, "byte_count": 3}),
+    ("read_tool_result", {"request": {"handle": handle, "query": "complete result"}}),
+    ("read_tool_result", {"handle": "../large.txt"}),
+]
+exchange(t, "Read the omitted bytes and search the result.")
+retrieved = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert 'start_byte="1442" end_byte="1444"' in retrieved[-3] and "\nend\n" in retrieved[-3]
+assert "2|end of complete result" in retrieved[-2]
+assert "ResultHandleNotFound" in retrieved[-1]
+t.close(terminate=True)
+assert configure("unset", budget)["changed"]
+steps = []
+t = Terminal(True)
+exchange(t, "Recall the end of the tool result.")
+assert any(m["role"] == "tool" and m["content"] == original for m in requests[-1]["messages"])
+requests.clear()
+steps = [("read_tool_result", {"handle": handle, "query": "complete result"})]
+exchange(t, "Search again after resuming.")
+assert "2|end of complete result" in requests[-1]["messages"][-1]["content"]
+t.send(b"/compact")
+t.expect(b"Conversation compacted.")
+t.expect(b"gx> ")
+t.close(terminate=True)
+t = Terminal(True)
+requests.clear()
+steps = [("read_tool_result", {"handle": handle, "query": "complete result"})]
+exchange(t, "Retrieve archived output after compaction.")
+messages = requests[-1]["messages"]
+assert any(m["role"] == "assistant" and "Read large.txt and verified its contents." in m["content"]
+           and "Read large.txt." in m["content"] and handle in m["content"] for m in messages)
+assert all(m.get("content") != original for m in messages)
+assert any(m["role"] == "user" and m["content"] == "Search again after resuming." for m in messages)
+assert "2|end of complete result" in messages[-1]["content"]
+t.close(terminate=True)
+
+requests.clear()
+t = Terminal()
+t.send(b"/compact")
+t.expect(b"Nothing to compact.")
+t.expect(b"gx> ")
+exchange(t, "Try the same handle from a fresh session.")
+assert "ResultHandleNotFound" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+
+compact_key = "auto_compact_percent"
+assert configure("get", compact_key)["entries"][0]["value"] == 80
+assert configure("set", compact_key, "65")["changed"]
+env["GX_AUTO_COMPACT_PERCENT"] = "81"
+assert configure("get", compact_key)["entries"][0]["value"] == 65
+env["GX_AUTO_COMPACT_PERCENT"] = "20"
+assert configure("get", compact_key)["entries"][0]["value"] == 20
+del env["GX_AUTO_COMPACT_PERCENT"]
+chat_catalog.append({"id": "fixture", "context_length": 2000, "max_output_tokens": 300})
+requests.clear()
+steps = [("read_file", {"path": "large.txt"})]
+t = Terminal()
+exchange(t, "Read the file before automatic compaction.")
+assert any(m["role"] == "tool" for m in requests[-1]["messages"])
+t.send(b"Continue with earlier work.")
+t.expect(b"Conversation compacted.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+messages = requests[-1]["messages"]
+assert messages[-1]["content"] == "Continue with earlier work."
+assert not any(m["role"] == "tool" for m in messages)
+assert any("Read the file before automatic compaction." in m["content"] and handle in m["content"] for m in messages)
+t.close(terminate=True)
+
+# With no advertised context window, a refusal after a tool finishes must
+# compact the active turn and retry without repeating the shell command.
+chat_catalog[:] = [{"id": "fixture"}]
+requests.clear()
+overflow_at = 2
+steps = [("shell", {"command": "echo done >> overflow-count"})]
+t = Terminal()
+exchange(t, "Record one completion and report the result.")
+assert len(requests) == 3
+assert any(m["role"] == "tool" for m in requests[1]["messages"])
+retry = requests[2]["messages"]
+assert any(m["role"] == "user" and "Record one completion" in m["content"] for m in retry)
+assert any(m["role"] == "assistant" and "Tool call call0: shell" in m["content"] for m in retry)
+assert not any(m["role"] == "tool" for m in retry)
+assert (repo / "overflow-count").read_text() == "done\n"
+t.close(terminate=True)
+overflow_at = None
+t = Terminal(True)
+exchange(t, "Continue after the recovered request.")
+assert "Tool call call0: shell" in json.dumps(requests[-1]["messages"])
+assert (repo / "overflow-count").read_text() == "done\n"
+t.close(terminate=True)
+
+# A small known window triggers a checkpoint between complete tool batches,
+# including when there is only one user prompt in the session.
+chat_catalog[:] = [{"id": "fixture", "context_window": 1800}]
+requests.clear()
+steps = [("read_file", {"path": "large.txt"}), ("read_file", {"path": "AGENTS.md"})]
+t = Terminal()
+exchange(t, "Read both files in this turn.")
+messages = requests[-1]["messages"]
+assert len(requests) == 3
+assert any(m["role"] == "user" and m["content"] == "Read both files in this turn." for m in messages)
+assert any("Tool call call0: read_file" in (m.get("content") or "") for m in messages)
+assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["call1"]
+t.close(terminate=True)
+
+# Force two manual checkpoints. The second can fold the first while the
+# reopened session can still retrieve the earlier turn, call and ledger.
+chat_catalog[:] = [{"id": "fixture"}]
+requests.clear()
+steps = [("read_file", {"path": "large.txt"})]
+t = Terminal()
+exchange(t, "First archived turn: inspect the large file.")
+exchange(t, "Second archived turn: retain the decision.")
+exchange(t, "Keep this turn live.")
+summary_requests.clear()
+summary_replies[:] = [
+    'Inspected the file.\nTurn 1\nIn between: Read the large file.\nRules:\nR1 (M1): "inspect the large file."\nFacts:\nF1 (T1): original result is archived.\nOpen:\nO1 (M1): verify the contents.',
+    'Earlier: Inspected the file.\nDecision recorded.\nStatus:\nS1 (M2): verification finished; replaces O1.',
+]
+for _ in range(2):
+    t.send(b"/compact")
+    t.expect(b"Conversation compacted.")
+    t.expect(b"gx> ")
+t.close(terminate=True)
+requests.clear()
+assert len(summary_requests) == 2
+assert "Earlier compaction (saved as L1)" in json.dumps(summary_requests[1])
+assert "First archived turn" in json.dumps(summary_requests[1])
+steps = [("read_tool_result", {"request": {"search": ["end of complete result", "Second archived turn"]}}),
+         ("read_tool_result", {"handle": "l1"}),
+         ("read_tool_result", {"request": {"handle": "M1"}}),
+         ("read_tool_result", {"handle": "T1", "query": "end of complete result"})]
+t = Terminal(True)
+exchange(t, "Inspect the saved records.")
+sent = requests[0]["messages"]
+assert "First archived turn" not in json.dumps(sent)
+assert "Second archived turn" in json.dumps(sent) and "L1" in json.dumps(sent)
+checkpoint = next(m["content"] for m in sent if "Rules of the session:" in (m["content"] or ""))
+assert 'R1 (M1): "inspect the large file."' in checkpoint
+assert "O1 (M1): verify the contents. (replaced by S1)" in checkpoint
+assert "S1 (M2): verification finished; replaces O1." in checkpoint
+assert "F1 (T1):" not in checkpoint and "[check:" not in checkpoint
+assert "R2 F2 D1 S1 O2" in json.dumps(summary_requests[1])
+records = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+found = records.pop(0)
+assert "<saved_search" in found and "T1 read_file" in found and "M2 turn" in found
+assert "L1 earlier compaction" in records[0] and "First archived turn" in records[0]
+assert "F1 (T1): original result is archived." in records[0]
+assert "M1 turn" in records[1] and "[T1 read_file]" in records[1]
+assert "end of complete result" in records[2] and "(no matches)" not in records[2]
+t.close(terminate=True)
+
+requests.clear()
+steps = [("read_tool_result", {"search": "complete result"})]
+t = Terminal()
+exchange(t, "Search the new session.")
+assert "(no saved turns or tool calls match)" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+
+# A shell completing the tool protocol with a nonzero exit code is a failed
+# command. A model-written success claim must remain qualified after resume.
+requests.clear()
+steps = [("shell", {"command": "exit 7"})]
+t = Terminal()
+exchange(t, "Run the failing command.")
+exchange(t, "Keep this recent turn.")
+summary_replies[:] = [
+    "Turn 1\nIn between: Checked the command.\nT1 (shell): tests passed.\n"
+    "Facts:\nF1 (T1): logged the result in invented.txt."
+]
+t.send(b"/compact")
+t.expect(b"Conversation compacted.")
+t.expect(b"gx> ")
+t.close(terminate=True)
+t = Terminal(True)
+exchange(t, "Inspect the checkpoint after the failure.")
+checkpoint = next(m["content"] for m in requests[-1]["messages"] if "Facts of the session:" in (m["content"] or ""))
+assert "Assistant 1, in between: Checked the command." in checkpoint
+assert "(T1): tests passed. [check: T1 failed]" in checkpoint
+assert "[check: not in the saved turns or tool calls: invented.txt]" in checkpoint
+t.close(terminate=True)
+
+# A missing work note gets exactly one targeted follow-up. Transport failure
+# on this optional request must still leave the first checkpoint resumable.
+for follow_reply in ["Turn 1\nIn between: Recovered the missing work note.\nT1: read the input file.", None]:
+    requests.clear()
+    steps = [("read_file", {"path": "large.txt"})]
+    t = Terminal()
+    exchange(t, "Read the file to capture the source.")
+    exchange(t, "Retain this recent raw prompt.")
+    summary_requests.clear()
+    summary_replies[:] = ["Primary summary survives.", follow_reply]
+    t.send(b"/compact")
+    t.expect(b"Conversation compacted.")
+    t.expect(b"gx> ")
+    t.close(terminate=True)
+    assert len(summary_requests) == 2 and not summary_replies
+    follow_prompt = summary_requests[1]["messages"][-1]["content"]
+    assert "missing In between: note for Turn 1" in follow_prompt
+    assert "T1 read_file" in follow_prompt and "Retain this recent raw prompt." not in follow_prompt
+    t = Terminal(True)
+    exchange(t, "Inspect the saved first summary.")
+    checkpoint = next(m["content"] for m in requests[-1]["messages"] if "Work summary: Primary summary survives." in (m["content"] or ""))
+    assert ("Recovered the missing work note." in checkpoint) == (follow_reply is not None)
+    t.close(terminate=True)
+
+# Repeated limits use the last value and truncate at a complete line.
+(repo / "AGENTS.md").write_text("KEEP RULE\nOMIT RULE\n")
+requests.clear()
+steps = []
+t = Terminal(flags=("--context-limit", "project_instruction_file_bytes=off",
+                    "--context-limit=project_instruction_file_bytes=12"))
+exchange(t, "Inspect instruction limits.")
+system = requests[-1]["messages"][0]["content"]
+assert "KEEP RULE" in system and "OMIT RULE" not in system
+assert 'action="truncated"' in system and 'effective_bytes="12"' in system
+t.close(terminate=True)
+
+skill_dir = repo / ".gx" / "skills" / "gx-bounds"
+skill_dir.mkdir(parents=True)
+(skill_dir / "SKILL.md").write_text("---\nname: gx-bounds\ndescription: Reference details\n---\nRead reference.txt.")
+(skill_dir / "reference.txt").write_text("abé\nxyz\nlast line\n", encoding="utf-8")
+named = {"name": "gx-bounds", "resource": "reference.txt"}
+requests.clear()
+steps = [("skill", named), ("skill", dict(named, offset=5)),
+         ("skill", {"location": ".gx/skills/gx-bounds/SKILL.md", "resource": "reference.txt"})]
+t = Terminal(flags=("--context-limit", "skill_description_bytes=3",
+                    "--context-limit", "skill_catalog_bytes=8000",
+                    "--context-limit", "skill_chunk_bytes=6",
+                    "--context-limit", "skill_file_bytes=10"))
+exchange(t, "Read the bounded skill resource.")
+system = requests[-1]["messages"][0]["content"]
+assert '"description":"Ref"' in system and "Reference details" not in system
+parts = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert len(parts) == 3 and 'next_offset="5"' in parts[0] and "abé\n" in parts[0]
+assert 'next_offset="9"' in parts[1] and "xyz\n" in parts[1] and "blocked_remainder" in parts[1]
+assert "blocked_remainder" in parts[2] and "last line" not in "".join(parts)
+t.close(terminate=True)
+
+requests.clear()
+steps = []
+t = Terminal(flags=("--context-limit", "skill_catalog_bytes=0"))
+exchange(t, "Inspect the empty catalog.")
+assert "Available skills in discovery order" not in requests[-1]["messages"][0]["content"]
+t.close(terminate=True)
+
+# Port the fx global/workspace/CLI precedence fixture. Each source wins for
+# a different key and the model sees the origin of each truncated read.
+profile_settings = repo.parent / "state" / "settings.json"
+profile_settings.write_text(json.dumps({
+    "context_limits": {"project_instruction_file_bytes": "off", "skill_chunk_bytes": 6},
+    "workspaces": {
+        str(repo.resolve()): {"context_limits": {"project_instruction_file_bytes": 12, "skill_description_bytes": 1}},
+        str(repo.parent): {"context_limits": {"skill_catalog_bytes": 0}},
+    },
+}))
+requests.clear()
+steps = [("skill", named)]
+t = Terminal(flags=("--context-limit", "skill_description_bytes=3",))
+exchange(t, "Check saved context limits.")
+messages = requests[-1]["messages"]
+system = messages[0]["content"]
+assert "KEEP RULE" in system and "OMIT RULE" not in system
+assert 'source="workspace settings"' in system and '"description":"Ref"' in system
+chunk = next(m["content"] for m in messages if m["role"] == "tool")
+assert 'next_offset="5"' in chunk and 'source="global settings"' in chunk
+t.close(terminate=True)
+
+group = configure("get", "context_limits")["entries"]
+assert {e["key"]: e["value"] for e in group} == {
+    "context_limits.project_instruction_file_bytes": 12,
+    "context_limits.skill_chunk_bytes": 6,
+    "context_limits.skill_description_bytes": 1,
+}
+limit_key = "context_limits.project_instruction_file_bytes"
+assert configure("get", limit_key, "--global")["entries"][0]["value"] == "off"
+saved = configure("get", limit_key, "--workspace")["entries"][0]
+assert saved["origin"] == "workspace" and saved["workspace"] == str(repo.resolve())
+printed = subprocess.check_output([binary, "config", "get", limit_key, "--show-origin"], cwd=repo, env=env, text=True)
+assert printed.strip() == f"workspace:{repo.resolve()}\t12"
+all_limits = [e for e in configure("list")["entries"] if e["key"] == limit_key]
+assert [e["value"] for e in all_limits] == ["off", 12]
+refused = subprocess.run([binary, "config", "set", limit_key, "10", "--json"], cwd=repo, env=env, capture_output=True)
+assert refused.returncode == 2 and json.loads(refused.stdout)["code"] == "RefusedConfigSetting"
+
+profile_settings.write_text('{"context_limits":{"skill_chunk_bytes":false}}')
+invalid = subprocess.run([binary, "ask", "--no-save", "ping"], cwd=repo, env=env, capture_output=True)
+assert invalid.returncode and b"skill_chunk_bytes" in invalid.stderr
+
+profile_settings.unlink()
+skill_file = skill_dir / "SKILL.md"
+skill_file.write_text("---\nname: gx-bounds\ndescription: explicit fixture\n---\n" + "Instruction line.\n" * 1500 + "ORIGINAL_SKILL_TAIL\n")
+requests.clear()
+steps = []
+t = Terminal()
+exchange(t, "/gx-bounds inspect the test")
+first = requests[0]["messages"][-1]
+assert first["role"] == "user" and first["content"].startswith("/gx-bounds inspect the test\n\nExplicitly invoked")
+assert 'complete="true"' in first["content"] and "ORIGINAL_SKILL_TAIL" in first["content"]
+t.close(terminate=True)
+skill_file.write_text(skill_file.read_text().replace("ORIGINAL_SKILL_TAIL", "MODIFIED_SKILL_TAIL"))
+t = Terminal(True)
+exchange(t, "Do not use $gx-bounds this turn.")
+users = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
+assert users == [first["content"], "Do not use $gx-bounds this turn."]
+exchange(t, "Please use the gx bounds skill.")
+assert "MODIFIED_SKILL_TAIL" in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+
+requests.clear()
+t = Terminal(flags=("--context-limit", "skill_chunk_bytes=16"))
+exchange(t, "Use $gx-bounds.")
+blocked = requests[0]["messages"][-1]["content"]
+assert 'action="blocked"' in blocked and "MODIFIED_SKILL_TAIL" not in blocked
+t.close(terminate=True)
+duplicate = repo / ".agents" / "skills" / "duplicate" / "SKILL.md"
+duplicate.parent.mkdir(parents=True)
+duplicate.write_text("---\nname: gx-bounds\ndescription: duplicate fixture\n---\nDUPLICATE_SKILL_BODY")
+requests.clear()
+t = Terminal()
+exchange(t, "Apply $gx-bounds.")
+ambiguous = requests[0]["messages"][-1]["content"]
+assert 'Ambiguous skill "gx-bounds"' in ambiguous and "MODIFIED_SKILL_TAIL" not in ambiguous and "DUPLICATE_SKILL_BODY" not in ambiguous
+system = requests[0]["messages"][0]["content"]
+catalog, _ = json.JSONDecoder().raw_decode(system.split("with the selected location):\n", 1)[1])
+locations = [entry["location"] for entry in catalog if entry["name"] == "gx-bounds"]
+assert len(set(locations)) == 2 and all(loc.startswith("skill:") and loc in ambiguous for loc in locations)
+requests.clear()
+steps = [("toolbox", {"search": "gx-bounds duplicate fixture", "limit": 1})]
+exchange(t, "Find the duplicate fixture.")
+tools = [item["function"]["name"] for item in requests[0]["tools"]]
+assert "toolbox" in tools and "skill" not in tools and "capability_search" not in tools
+search = json.loads(requests[-1]["messages"][-1]["content"])
+assert search["counts"] == {"skills": 1, "mcp_tools": 0}
+assert search["total_matches"]["skills"] == 2 and search["mcp_state"] == "unavailable"
+assert search["skills"][0]["location"] == str(duplicate.parent)
+assert "DUPLICATE_SKILL_BODY" not in json.dumps(search)
+requests.clear()
+steps = [("toolbox", {"open": search["skills"][0]["location"]})]
+exchange(t, "Open the second advertised copy.")
+result = requests[-1]["messages"][-1]["content"]
+assert "DUPLICATE_SKILL_BODY" in result and "MODIFIED_SKILL_TAIL" not in result
+duplicate.unlink()
+requests.clear()
+steps = [("toolbox", {"open": locations[0]})]
+exchange(t, "Try the previous catalog location.")
+assert "stale skill location" in requests[-1]["messages"][-1]["content"]
+steps = []
+t.close(terminate=True)
+
+protocol = "codex"
+requests.clear()
+t = Terminal()
+exchange(t, "Use $gx-bounds twice: $gx-bounds.")
+assert len(requests) == 1
+user_items = [item for item in requests[0]["input"] if item.get("role") == "user"]
+assert len(user_items) == 1 and json.dumps(user_items[0]).count("MODIFIED_SKILL_TAIL") == 1
+t.close(terminate=True)
+
+protocol = "chat"
+store = tmp / "external-store"
+external = store / "external-workflow"
+external.mkdir(parents=True)
+(external / "SKILL.md").write_text("---\nname: external-workflow\n---\nEXTERNAL_WORKFLOW_BODY")
+external_link = repo / ".agents" / "skills" / "external-workflow"
+external_link.symlink_to(external, target_is_directory=True)
+for profile, allowed in [
+    ({"context_limits": {}}, False),
+    ({"skill_symlink_authorities": [str(store)]}, True),
+    ({"skill_symlink_authorities": [str(store)], "workspaces": {str(repo.resolve()): {"skill_symlink_authorities": []}}}, False),
+    ({"workspaces": {str(repo.resolve()): {"skill_symlink_authorities": [str(store)]}}}, True),
+]:
+    # A repository-controlled project setting cannot authorize the external store.
+    (repo / ".gx.json").write_text(json.dumps({"skill_symlink_authorities": [str(store)]}))
+    profile_settings.write_text(json.dumps(profile))
+    requests.clear()
+    t = Terminal()
+    exchange(t, "Use $external-workflow.")
+    user_message = requests[0]["messages"][-1]["content"]
+    assert ("EXTERNAL_WORKFLOW_BODY" in user_message) == allowed
+    assert (b"authorize its external location" in t.output) == (not allowed)
+    t.close(terminate=True)
+
+authority_key = "skill_symlink_authorities"
+setting = configure("get", authority_key)["entries"][0]
+assert setting["origin"] == "workspace" and setting["value"] == [str(store)]
+printed = subprocess.check_output([binary, "config", "get", authority_key], cwd=repo, env=env, text=True)
+assert json.loads(printed) == [str(store)]
+profile_settings.write_text(json.dumps({authority_key: ["relative/skill-store"]}))
+result = subprocess.run([binary, "ask", "--no-save", "ping"], cwd=repo, env=env, capture_output=True)
+assert result.returncode and b"invalid skill_symlink_authorities" in result.stderr
+profile_settings.write_text("{}")
+os.environ["GX_SKILL_SYMLINK_AUTHORITIES"] = os.pathsep.join(["relative/path", str(store)])
+requests.clear()
+t = Terminal()
+exchange(t, "Use $external-workflow.")
+assert "EXTERNAL_WORKFLOW_BODY" in requests[0]["messages"][-1]["content"]
+t.close(terminate=True)
+
+# Port fx's non-connecting MCP inventory and project approval fixtures.
+mcp_env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+mcp_file = Path(mcp_env["GX_HOME"]) / "mcp.json"
+project_file = repo / ".mcp.json"
+marker = repo / "mcp-process-started"
+mcp_file.write_text(json.dumps({"mcpServers": {
+    "local": {"command": "touch", "args": [str(marker)]},
+    "off": {"command": "false", "enabled": False},
+    "keyed": {"type": "http", "url": "https://example.invalid", "bearer_token_env": "GX_FIXTURE_MISSING_TOKEN"},
+    "old": {"type": "sse", "url": "https://example.invalid"},
+}}))
+project_file.write_text(json.dumps({"mcpServers": {
+    "local": {"command": "false"},
+    "project-docs": {"command": "touch", "args": [str(marker)]},
+    "missing": {"command": "sensitive-prefix-${GX_FIXTURE_UNSET}"},
+}}))
+def mcp(*args, check=True):
+    return subprocess.run([binary, "mcp", *args], cwd=repo, env=mcp_env, text=True,
+                          capture_output=True, check=check)
+listed = json.loads(mcp("list", "--json").stdout)["servers"]
+assert [(s["name"], s["status"]) for s in listed] == [
+    ("local", "not_started"), ("off", "disabled"), ("keyed", "missing_env"),
+    ("old", "not_supported"), ("project-docs", "waiting_for_approval"), ("missing", "waiting_for_approval")]
+assert listed[4]["file"] == str(project_file) and listed[4]["tools"] is None
+assert "needs $GX_FIXTURE_MISSING_TOKEN" in mcp("list").stdout
+bad = mcp("list", "extra", "--json", check=False)
+assert bad.returncode == 2 and not bad.stderr and json.loads(bad.stdout)["code"] == "InvalidLocalSurfaceArgs"
+mcp("reject", "project-docs")
+mcp("approve", "--all")
+after = mcp("list", "--json")
+assert "sensitive-prefix" not in after.stderr and "GX_FIXTURE_UNSET" in after.stderr
+assert [(s["name"], s["status"]) for s in json.loads(after.stdout)["servers"]][-1] == ("project-docs", "rejected")
+t = Terminal()
+t.send(b"/mcp approve project-docs")
+t.expect(b"Approved project-docs")
+t.send(b"/mcp list")
+t.expect(b"project-docs")
+t.close(terminate=True)
+assert json.loads(mcp("list", "--json").stdout)["servers"][-1]["status"] == "not_started"
+assert not marker.exists()
+project_file.unlink()
+held = mcp("show", "off", "--json", check=False)
+assert held.returncode == 1 and not held.stderr and json.loads(held.stdout)["status"] == "disabled"
+assert not marker.exists()
+wire = tmp / "mcp-wire"
+fixture_dir = tmp / "server cwd"
+fixture_dir.mkdir()
+mcp_env["GX_FIXTURE_PRIVATE"] = "private"
+mcp_env["GX_FIXTURE_SCRIPT"] = str(root / "tests/integration/mcp_stdio.py")
+for mode in ("modern", "legacy", "refuse", "stall"):
+    wire.write_text("")
+    cfg = {"command": sys.executable, "args": ["${GX_FIXTURE_SCRIPT}"], "cwd": str(fixture_dir),
+           "env": {"MODE": mode, "WIRE": str(wire), "EXPECTED_DIR": str(fixture_dir)}}
+    if mode == "stall":
+        cfg["startup_timeout_ms"] = 200
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    result = mcp("show", "fixture", "--json", check=False)
+    shown = json.loads(result.stdout)
+    assert not result.stderr
+    if mode == "stall":
+        assert result.returncode == 1 and shown["status"] == "failed" and "deadline" in shown["error"]
+        continue
+    assert result.returncode == 0 and shown["status"] == "ready"
+    assert shown["version"] == ("2025-03-26" if mode == "legacy" else "2026-07-28")
+    if mode == "refuse":
+        assert shown["tools_error"] == "a field is written twice" and not shown["tools"]
+        continue
+    assert shown["tools"] == [{"name": k, "description": "Echo text."} for k in ("echo", "second")]
+    assert shown["tools_left_out"] == {"count": 1, "reason": "a name is used by two tools"}
+    handshake = ["initialize", "notifications/initialized"] if mode == "legacy" else ["subscriptions/listen"]
+    assert wire.read_text().splitlines() == ["server/discover", *handshake, "tools/list", "tools/list"]
+# Interrupt a live discovery and return to the same terminal session.
+wire.write_text("")
+cfg["startup_timeout_ms"] = 30000
+cfg["args"] = [str(root / "tests/integration/mcp_stdio.py")]
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+t = Terminal()
+t.send(b"/mcp show fixture")
+deadline = time.monotonic() + 5
+while not wire.read_text() and time.monotonic() < deadline:
+    time.sleep(.02)
+assert wire.read_text().startswith("server/discover")
+os.write(t.fd, b"\x03")
+t.expect(b"Interrupted.")
+t.send(b"/mcp list")
+t.expect(b"not started")
+t.close(terminate=True)
+# Use the same negotiated process for toolbox discovery and execution.
+protocol = "chat"
+alias = "mcp_fixture_echo"
+typed = {"text": "hello", "count": 3, "items": ["x", 2]}
+for mode in ("modern", "legacy"):
+    wire.write_text("")
+    cfg["env"]["MODE"] = mode
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    requests.clear()
+    steps = [("toolbox", {"search": "echo", "server": "fixture", "limit": 1}),
+             ("toolbox", {"open": alias, "kind": "tool"}),
+             ("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("--full-access",))
+    exchange(t, "Find the fixture echo tool, inspect it, and call it.")
+    messages = requests[-1]["messages"]
+    outputs = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+    found = outputs[0]["mcp_tools"][0]
+    assert found["name"] == alias and found["arguments"]["type"] == "object"
+    assert outputs[0]["counts"]["mcp_tools"] == 1 and outputs[0]["next_cursor"]
+    assert outputs[1]["name"] == alias
+    assert outputs[2] == {"server": "fixture", "tool": alias,
+                          "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}]}}
+    assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 1
+    assert all(r["tools"] == requests[0]["tools"] for r in requests)
+    assert "fixture (not_started)" in messages[0]["content"]
+    t.close(terminate=True)
+
+# Denying a run, including one with no earlier open, starts no process.
+wire.write_text("")
+requests.clear()
+steps = [("toolbox", {"run": alias, "arguments": typed})]
+t = Terminal(flags=("--ask",))
+t.send(b"Try the fixture echo tool.")
+t.expect(b"[mcp_fixture_echo]")
+t.expect(b"Allow? [y/N]")
+t.send(b"n")
+t.expect(b"Session continued.")
+assert wire.read_text() == ""
+t.close(terminate=True)
+# A configuration change while the approval prompt is open invalidates the call.
+wire.write_text("")
+requests.clear()
+t = Terminal(flags=("--ask",))
+t.send(b"Try the fixture tool once more.")
+t.expect(b"Allow? [y/N]")
+cfg["env"]["CHANGED"] = "new configuration"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+t.send(b"y")
+t.expect(b"Session continued.")
+assert "changed; start a new turn" in requests[-1]["messages"][-1]["content"]
+assert wire.read_text() == ""
+t.close(terminate=True)
+mcp_file.unlink()
+
+# Placement is fixed at launch. The workspace overrides global settings,
+# and the command line wins for an individual tool.
+protocol = "chat"
+profile_settings.write_text('{"unknown":{"keep":9007199254740993}}')
+assert configure("set", "tool_placement.read_file", "direct", "--global")["changed"]
+assert configure("set", "tool_placement.shell", "toolbox", "--global")["changed"]
+assert configure("set", "tool_placement.read_file", "toolbox", "--workspace")["changed"]
+assert configure("get", "tool_placement.read_file")["entries"][0]["origin"] == "workspace"
+assert configure("get", "tool_placement.shell")["entries"][0]["value"] == "toolbox"
+assert json.loads(profile_settings.read_text())["unknown"]["keep"] == 9007199254740993
+requests.clear()
+(repo / "placed.txt").write_text("PLACED_READ_BODY")
+steps = [("toolbox", {"search": "read_file"}),
+         ("toolbox", {"open": "read_file", "kind": "tool"}),
+         ("toolbox", {"run": "read_file", "arguments": json.dumps({"path": "placed.txt"})})]
+t = Terminal(flags=("--tool-placement", "shell=direct"))
+exchange(t, "Find the read tool, inspect its arguments and read placed.txt.")
+functions = {tool["function"]["name"] for tool in requests[0]["tools"]}
+assert "shell" in functions and not {"read_file", "install_skill"} & functions
+assert all(r["tools"] == requests[0]["tools"] for r in requests)
+results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+found = json.loads(results[0])["tools"][0]
+assert found["name"] == "read_file" and "path" in found["arguments"]["required"]
+assert '"name":"read_file"' in results[1] and "PLACED_READ_BODY" in results[2], results
+assert b"[read_file]" in t.output
+t.close(terminate=True)
+assert configure("unset", "tool_placement.read_file", "--workspace")["changed"]
+assert configure("get", "tool_placement.read_file")["entries"][0]["value"] == "direct"
+assert not configure("unset", "tool_placement.read_file", "--workspace")["changed"]
+profile_settings.write_text("{}")
+
+# A carried write faces the same approval as a direct write. Denial leaves
+# the filesystem untouched and resolves the provider's original call ID.
+requests.clear()
+steps = [("toolbox", {"run": "write_file", "arguments": {"path": "denied.txt", "content": "blocked"}})]
+t = Terminal(flags=("--ask",))
+t.send(b"Try the write.")
+t.expect(b"[write_file]")
+t.expect(b"Allow? [y/N]")
+t.send(b"n")
+t.expect(b"Session continued.")
+messages = requests[-1]["messages"]
+call = next(m["tool_calls"][0] for m in messages if m.get("tool_calls"))
+assert call["function"]["name"] == "toolbox" and messages[-1]["tool_call_id"] == call["id"]
+assert not (repo / "denied.txt").exists()
+t.close(terminate=True)
+
+# A successful installation advertises names. Opening a skill is a separate call.
+protocol = "chat"
+pack = tmp / "local skill pack"
+selected = pack / "collection" / "installed-folder"
+(selected / "assets").mkdir(parents=True)
+body_marker = "INSTALLED_BODY_SENTINEL"
+asset_marker = "INSTALLED_ASSET_SENTINEL"
+(selected / "SKILL.md").write_text("---\nname: gx-installed-workflow\ndescription: installation fixture\n---\n" + body_marker)
+(selected / "assets" / "notes.txt").write_text(asset_marker)
+second = pack / "fallback-workflow"
+second.mkdir()
+(second / "SKILL.md").write_text("# Instructions without frontmatter")
+requests.clear()
+steps = [("install_skill", {"source": str(pack), "skill": "gx-installed-workflow"}),
+         ("toolbox", {"open": "gx-installed-workflow", "resource": "assets/notes.txt"})]
+t = Terminal()
+exchange(t, "Install the local fixture and open its reference.")
+installed = repo.parent / "state" / "skills"
+assert (installed / "installed-folder" / "SKILL.md").read_text().endswith(body_marker)
+assert not (installed / "fallback-workflow").exists()
+outputs = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert "Installed 1 skill(s) into gx.\n- gx-installed-workflow" in outputs[0]
+assert body_marker not in outputs[0] and asset_marker not in outputs[0] and asset_marker in outputs[1]
+t.send(f"/skills add {pack} --skill=fallback-workflow".encode())
+t.expect(b"Installed 1 skill(s) into gx.")
+t.expect(b"gx> ")
+requests.clear()
+steps = []
+exchange(t, "Use $fallback-workflow.")
+assert "# Instructions without frontmatter" in requests[0]["messages"][-1]["content"]
+(selected / "assets" / "notes.txt").unlink()
+(selected / "updated.txt").write_text("replacement")
+t.send(f"/skills install {pack} --skill installed-folder".encode())
+t.expect(b"Installed 1 skill(s) into gx.")
+t.expect(b"gx> ")
+assert (installed / "installed-folder" / "updated.txt").read_text() == "replacement"
+assert not (installed / "installed-folder" / "assets" / "notes.txt").exists()
+t.close(terminate=True)
+
+t = Terminal()
+t.send(b"/skills path")
+t.expect(str(installed).encode())
+t.expect(b"gx> ")
+t.send(b"/skills create temp-template")
+t.expect(b"Created ")
+t.expect(b"gx> ")
+template = installed / "temp-template" / "SKILL.md"
+assert template.read_text() == "---\nname: temp-template\ndescription: Describe when this skill should activate\n---\n\n# temp-template\n\nInstructions for this skill...\n"
+t.send(b"/skills show temp-template")
+t.expect(b"Skills [")
+os.write(t.fd,b"\x03")
+t.expect(b"gx> ")
+t.send(b"/skills remove gx-bounds")
+t.expect(b"remove it there")
+t.expect(b"gx> ")
+assert skill_file.is_file()
+t.send(b"/skills remove temp-template")
+t.expect(b'Removed skill "temp-template".')
+t.expect(b"gx> ")
+assert not template.parent.exists()
+t.close(terminate=True)
+
+# Real shallow Git clones via a fixture-only URL rewrite, including a root
+# skill named from the repository and a nested skill selected by metadata name.
+origin = tmp / "remote-origin"
+origin.mkdir()
+(origin / "SKILL.md").write_text("# Remote root fixture\n")
+nested = origin / "pack" / "fixture-remote-dir"
+nested.mkdir(parents=True)
+(nested / "SKILL.md").write_text("---\nname: fixture-remote-name\n---\nREMOTE_SKILL_BODY")
+git_env = dict(os.environ, GIT_CONFIG_GLOBAL=str(tmp / "installer.gitconfig"),
+               GIT_CONFIG_NOSYSTEM="1")
+def fixture_git(*args):
+    subprocess.run(["git", *args], cwd=origin, env=git_env, capture_output=True, check=True)
+fixture_git("init", "-q")
+fixture_git("add", ".")
+fixture_git("-c", "user.name=fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "skill fixture")
+fixture_git("config", "--global", "url." + origin.as_uri() + ".insteadOf", "https://github.com/demo/remote-fixture.git")
+os.environ.update({key: git_env[key] for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")})
+requests.clear()
+steps = [("install_skill", {"source": "https://skills.sh/demo/remote-fixture/fixture-remote-name"}),
+         ("skill", {"name": "fixture-remote-name"})]
+t = Terminal()
+exchange(t, "Install the remote skill and read its instructions.")
+outputs = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert "Installed 1 skill(s) into gx." in outputs[0] and "REMOTE_SKILL_BODY" not in outputs[0]
+assert "REMOTE_SKILL_BODY" in outputs[1]
+assert not (installed / "remote-fixture").exists()
+t.send(b"/skills install demo/remote-fixture@remote-fixture")
+t.expect(b"Installed 1 skill(s) into gx.")
+t.expect(b"gx> ")
+assert (installed / "remote-fixture" / "SKILL.md").read_bytes() == (origin / "SKILL.md").read_bytes()
+requests.clear()
+steps = [("shell", {"command": "bunx skills add demo/remote-fixture@fixture-remote-name --skill=fixture-remote-name -y -g"})]
+exchange(t, "Use the package-command form for the fixture.")
+assert "Installed 1 skill(s) into gx." in requests[-1]["messages"][-1]["content"]
+t.close(terminate=True)
+
+# A picker selection carries the exact location into an editable draft.
+for folder, marker in [("first-copy", "FIRST_PICKER_BODY"), ("second-copy", "SECOND_PICKER_BODY")]:
+    directory = repo / ".gx" / "skills" / folder
+    directory.mkdir()
+    (directory / "SKILL.md").write_text(f"---\nname: picker-twin\ndescription: {folder}\n---\n{marker}")
+requests.clear()
+steps = []
+t = Terminal()
+t.send(b"/skills")
+t.expect(b"Skills [")
+t.send(b"second-copy")
+t.expect(b"$picker-twin ")
+assert not requests
+exchange(t, "check the selected copy")
+picked = requests[0]["messages"][-1]["content"]
+assert picked.startswith("$picker-twin check the selected copy") and "SECOND_PICKER_BODY" in picked
+assert "FIRST_PICKER_BODY" not in picked and "Ambiguous skill" not in picked
+
+t.send(b"/skills show picker-twin")
+t.expect(b"Skills [")
+t.send(b"second-copy")
+t.expect(b"$picker-twin ")
+(repo / ".gx" / "skills" / "second-copy" / "SKILL.md").unlink()
+exchange(t, "check after removal")
+missing = requests[-1]["messages"][-1]["content"]
+assert "unavailable at" in missing and "FIRST_PICKER_BODY" not in missing
+t.close(terminate=True)
+
+# Bind two copies with the same name directly from an inline completion.
+(repo / ".gx" / "skills" / "second-copy" / "SKILL.md").write_text(
+    "---\nname: picker-twin\ndescription: second-copy\n---\nSECOND_PICKER_BODY")
+requests.clear()
+t = Terminal()
+os.write(t.fd, b"Use $picker-tw")
+t.expect(b"[1/2] picker-twin")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Use $picker-twin ")
+os.write(t.fd, b"and $picker-tw\t")
+t.expect(b"and $picker-twin ")
+assert not requests
+exchange(t, "together.")
+picked = requests[0]["messages"][-1]["content"]
+assert picked.startswith("Use $picker-twin and $picker-twin together.")
+assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "Ambiguous skill" not in picked
+t.close(terminate=True)
+
+# Interrupt an in-flight clone from the slash command and keep the composer usable.
+bin_dir = tmp / "held-git"
+bin_dir.mkdir()
+held_git = bin_dir / "git"
+started = tmp / "clone-started"
+held_git.write_text("#!/bin/sh\necho started > \"$GX_FIXTURE_CLONE_STARTED\"\nsleep 60\n")
+held_git.chmod(0o755)
+os.environ.update(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], GX_FIXTURE_CLONE_STARTED=str(started))
+t = Terminal()
+t.send(b"/skills add demo/held")
+deadline = time.monotonic() + 5
+while not started.exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert started.exists()
+os.write(t.fd, b"\x03")
+t.expect(b"Interrupted.")
+t.expect(b"gx> ")
+assert not (installed / "held").exists()
+t.close(terminate=True)

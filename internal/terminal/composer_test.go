@@ -3,6 +3,8 @@ package terminal
 import (
 	"strings"
 	"testing"
+
+	"gx/internal/workspace"
 )
 
 // Mirrors the cursor and history cases in fx/tests/e2e/tui-keybindings.test.ts.
@@ -74,5 +76,36 @@ func TestBracketedPasteNeverSubmitsEmbeddedNewlines(t *testing.T) {
 	}
 	if string(c.text) != "one two" || c.cursor != 6 {
 		t.Fatal(c)
+	}
+}
+
+func TestInlineSkillDraft(t *testing.T) {
+	var c composer
+	for _, text := range []string{`read @"two words/$file`, `read @two\ words/$file`, `/skills $name`, `ignore \$name`} {
+		c.set(text)
+		if c.inlineStart() != -1 {
+			t.Errorf("opened completion in %q", text)
+		}
+	}
+	c.set("α $rev")
+	start := c.inlineStart()
+	if start != 2 {
+		t.Fatalf("completion start %d", start)
+	}
+	c.inline = &inlineSkills{start: start, matches: []workspace.Skill{{Name: "review", Path: "first"}, {Name: "review", Path: "second"}}}
+	c.inlineKey(down)
+	c.inlineKey('\t')
+	c.edit(home)
+	c.edit('β')
+	if skills := c.selectedSkills(); len(skills) != 1 || skills[0].Path != "second" || c.bound[0].start != 3 {
+		t.Fatal(c.bound)
+	}
+	c.cursor = 5
+	if c.inlineStart() != -1 {
+		t.Fatal("completion in middle of draft")
+	}
+	c.edit(del)
+	if len(c.selectedSkills()) != 0 {
+		t.Fatal("edited token kept its binding")
 	}
 }

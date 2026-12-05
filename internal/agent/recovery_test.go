@@ -78,7 +78,7 @@ func TestCancelMultiCallSkipsAllUnstartedCalls(t *testing.T) {
 	a, _ := newTestAgent(t, "ask")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.Confirm = func(context.Context, string) (bool, error) { cancel(); return false, ctx.Err() }
+	a.Confirm = func(context.Context, string) (string, error) { cancel(); return "", ctx.Err() }
 	first := toolCall("a", "list_files", map[string]string{})
 	second := first
 	second.ID = "b"

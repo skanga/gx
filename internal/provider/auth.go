@@ -25,6 +25,8 @@ import (
 // The pinned fx checkout uses this public client ID for the Codex browser flow.
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
+var ErrLoginRequired = errors.New("Codex credentials are missing; run gx login")
+
 var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login")
 
 type credentials struct {
@@ -65,11 +67,26 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 	}
 }
 
+// CheckSelectionAuth prepares subscription credentials before reusing a saved selection.
+func (c *Client) CheckSelectionAuth(ctx context.Context) error {
+	if c.Protocol != "codex" || c.APIKey != "" {
+		return nil
+	}
+	if c.baseURL() != codexBase {
+		return errors.New("subscription credentials require the Codex endpoint")
+	}
+	_, err := c.access(ctx, "")
+	if errors.Is(err, errRefreshRejected) {
+		return ErrLoginRequired
+	}
+	return err
+}
+
 func (c *Client) load() (credentials, error) {
 	var cred credentials
 	info, err := os.Lstat(c.AuthPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return cred, errors.New("Codex credentials are missing; run gx login")
+		return cred, ErrLoginRequired
 	}
 	if err != nil {
 		return cred, err

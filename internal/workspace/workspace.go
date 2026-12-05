@@ -5,18 +5,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
+	"gx/internal/mcp"
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 type Workspace struct {
-	Root     string
-	authPath string
+	MCP                *mcp.Runtime
+	LaunchDirectory    string
+	Placement          ToolPlacement
+	ContextLimits      ContextLimits
+	Root               string
+	omitInstructions   bool
+	MaxAgentSteps      uint64
+	AutoCompactPercent uint64
+	MaxToolResultBytes uint64
+	skillAuthorities   []string
+	authPath           string
 }
 
 func Open(root, authPath string) (*Workspace, error) {
@@ -39,7 +52,86 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{Root: path, authPath: authPath}, nil
+	return &Workspace{LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: authPath, AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+}
+
+// OpenConfigured applies the profile and project defaults once at session startup.
+func OpenConfigured(root, authPath, storage, cwd string) (*Workspace, error) {
+	w, err := Open(root, authPath)
+	if err != nil {
+		return nil, err
+	}
+	w.LaunchDirectory = cwd
+	layers, err := profile.SettingsLayers(storage, w.Root)
+	if err != nil {
+		return nil, err
+	}
+	w.ContextLimits, err = loadProfileLimits(layers)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, layer := range layers {
+		var placed ToolPlacement
+		for name, value := range layer.Placement {
+			if _, duplicate := placed[profile.CanonicalToolName(name)]; duplicate {
+				return nil, fmt.Errorf("duplicate tool_placement for %s", profile.CanonicalToolName(name))
+			}
+			if err := placed.Set(name + "=" + value); err != nil {
+				return nil, err
+			}
+		}
+		maps.Copy(w.Placement, placed)
+		if layer.Authorities != nil {
+			paths = layer.Authorities
+		}
+	}
+	paths = append(paths, filepath.SplitList(os.Getenv("GX_SKILL_SYMLINK_AUTHORITIES"))...)
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if !profile.ValidAuthority(path) {
+			continue
+		}
+		if canonical, err := filepath.EvalSymlinks(path); err == nil {
+			path = canonical
+		}
+		w.skillAuthorities = append(w.skillAuthorities, filepath.Clean(path))
+	}
+	settings, _, err := profile.ProjectSettings(cwd)
+	if err != nil {
+		return nil, err
+	}
+	enabled, set, err := profile.BoolSetting(storage, profile.ContextSetting)
+	if err != nil {
+		return nil, err
+	}
+	w.omitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
+	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
+		n, set, err := profile.SavedLimit(storage, key)
+		if err != nil {
+			return nil, err
+		}
+		if !set && key != profile.CompactSetting {
+			n, set = profile.ParseLimit(key, string(settings[key]))
+		}
+		if name := profile.LimitEnv(key); name != "" {
+			if override, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(name))); ok {
+				n, set = override, true
+			}
+		}
+		if !set {
+			continue
+		}
+		switch key {
+		case profile.StepSetting:
+			w.MaxAgentSteps = n
+		case profile.CompactSetting:
+			w.AutoCompactPercent = n
+		case profile.ToolBytesSetting:
+			w.MaxToolResultBytes = n
+		}
+	}
+	return w, nil
 }
 
 // resolve canonicalizes the existing ancestor of a proposed new file as well.
@@ -78,7 +170,8 @@ func (w *Workspace) resolve(raw string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		// On Windows even an ordinary component may use an 8.3 alias.
+		if runtime.GOOS == "windows" || info.Mode()&os.ModeSymlink != 0 {
 			base, err = filepath.EvalSymlinks(base)
 			if err != nil {
 				return "", err
@@ -97,30 +190,45 @@ func (w *Workspace) relative(path string) (string, bool) {
 
 const maxFileBytes = 4 << 20
 
-func (w *Workspace) readText(path string) (string, error) {
+func (w *Workspace) openTextFile(path string) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	credential, err := w.credential()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if credential.matches(path, opened) {
+		f.Close()
+		return nil, errPrivateFile
+	}
+	return f, nil
+}
+func (w *Workspace) readText(path string) (string, error) {
+	f, err := w.openTextFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	credential, err := w.credential()
-	if err != nil {
-		return "", err
-	}
-	opened, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if credential.matches(path, opened) {
-		return "", errPrivateFile
-	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return "", err
@@ -137,6 +245,9 @@ func (w *Workspace) readText(path string) (string, error) {
 
 // Instructions returns the root and nested AGENTS.md files in precedence order.
 func (w *Workspace) Instructions(path string) (string, error) {
+	if w.omitInstructions {
+		return "", nil
+	}
 	target, err := w.resolve(path)
 	if err != nil {
 		return "", err
@@ -161,34 +272,16 @@ func (w *Workspace) Instructions(path string) (string, error) {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	var out strings.Builder
-	for _, dir := range dirs {
-		file := filepath.Join(dir, "AGENTS.md")
-		_, err := os.Lstat(file)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		resolved, err := w.resolve(file)
-		if err != nil {
-			return "", err
-		}
-		if _, in := w.relative(resolved); !in {
-			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
-		}
-		s, err := w.readText(resolved)
-		if err != nil {
-			return "", err
-		}
-		rel, _ := w.relative(file)
-		fmt.Fprintf(&out, "\n[%s]\n%s\n", rel, s)
-	}
-	return strings.TrimSpace(out.String()), nil
+	return w.instructionBlocks(dirs)
 }
 
 type Action struct {
+	mcpRun       bool
+	mcpOpen      string
+	definition   string
+	lookup       *toolboxSearch
+	install      *skillSource
+	skill        *skillRead
 	Call         model.Call
 	Edit         *model.Edit
 	Instructions string
@@ -201,13 +294,52 @@ type Action struct {
 	direct    []string
 }
 
+// PermissionTool names the operation covered by a saved tool rule.
+func (a *Action) PermissionTool() string {
+	if a.skill != nil {
+		return "skill"
+	}
+	return a.Call.Name
+}
+
+func (a *Action) CanRemember() bool {
+	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
+}
+
+func (a *Action) ShellCommand() string { return a.args["command"] }
+
 func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, error) {
+	return w.PrepareWithSkills(ctx, call, nil)
+}
+
+func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, catalog []Skill) (*Action, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if w.MCP != nil && strings.HasPrefix(call.Name, "mcp_") {
+		target, err := w.MCP.Target(call.Name)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, workspace: w, Target: target, mcpRun: true}, nil
+	}
+	if call.Name == "toolbox" {
+		return w.prepareToolbox(call, catalog)
+	}
+	if call.Name == "skill" {
+		return w.prepareSkill(call, catalog)
 	}
 	args, err := arguments(call)
 	if err != nil {
 		return nil, err
+	}
+	if call.Name == "install_skill" {
+		raw := args["source"]
+		install, err := w.prepareInstall(raw, args["skill"], w.Root)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, Target: install.target, install: install, workspace: w, args: args}, nil
 	}
 	raw := args["path"]
 	if call.Name == "shell" {
@@ -237,6 +369,10 @@ func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, erro
 		if !info.IsDir() {
 			return nil, fmt.Errorf("shell cwd must be a directory: %s", target)
 		}
+		if skillInstallCommand(args["command"]) {
+			a.install, err = w.prepareInstall(args["command"], "", target)
+			return a, err
+		}
 		a.direct = directCommand(args["command"], target)
 		if len(a.direct) > 0 && a.direct[0] == "/usr/bin/git" && !simpleGit(ctx, target) {
 			a.direct = nil
@@ -260,6 +396,15 @@ func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, erro
 			return nil, errors.New("result must fit the text file limit and contain no NUL bytes")
 		}
 		a.Edit = &model.Edit{Path: rel, Before: before, After: after, Created: created}
+		for _, name := range []string{profile.SettingsFile, profile.CompactSetting, profile.CompactSetting + ".lock", profile.ToolBytesSetting, profile.ToolBytesSetting + ".lock", profile.StepSetting, profile.StepSetting + ".lock", profile.ModelsFile, profile.ModelsFile + ".lock", profile.FastSetting, profile.FastSetting + ".lock", profile.ContextSetting, profile.ContextSetting + ".lock", profile.HistorySetting, profile.HistorySetting + ".lock", profile.ModeFile, profile.RulesFile, profile.RulesFile + ".lock"} {
+			protected, err := w.resolve(filepath.Join(filepath.Dir(w.authPath), name))
+			if err != nil {
+				return nil, err
+			}
+			if rel, err := filepath.Rel(protected, target); err == nil && rel == "." {
+				return nil, errors.New("use /permissions or /allowlist to change gx permissions")
+			}
+		}
 		a.Routine = (inside || created) && !sensitive(target)
 	default:
 		a.Routine = true
@@ -296,6 +441,21 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if a.mcpRun {
+		return a.workspace.MCP.Run(ctx, a.Call.Name, a.Call.Arguments)
+	}
+	if a.mcpOpen != "" {
+		return a.workspace.MCP.Open(a.mcpOpen)
+	}
+	if a.definition != "" {
+		return a.definition, nil
+	}
+	if a.lookup != nil {
+		return a.lookup.output(a.workspace)
+	}
+	if a.install != nil && a.Call.Name == "install_skill" {
+		return a.install.install(ctx, a.workspace)
+	}
 	if err := a.checkTarget(); err != nil {
 		return "", err
 	}
@@ -305,11 +465,16 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 			return "", err
 		}
 		return "edited " + a.Edit.Path, nil
+	case "skill", "toolbox":
+		return a.loadSkill(a.workspace.MaxToolResultBytes)
 	case "read_file":
 		return a.workspace.readText(a.Target)
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":
+		if a.install != nil {
+			return a.install.install(ctx, a.workspace)
+		}
 		return a.run(ctx)
 	}
 	return "", fmt.Errorf("unknown tool %q", a.Call.Name)

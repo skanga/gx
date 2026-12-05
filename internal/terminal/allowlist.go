@@ -1,0 +1,88 @@
+package terminal
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	"gx/internal/permissions"
+	"gx/internal/profile"
+)
+
+func nextWord(line string) (string, string) {
+	line = strings.TrimSpace(line)
+	i := strings.IndexFunc(line, unicode.IsSpace)
+	if i < 0 {
+		return line, ""
+	}
+	return line[:i], strings.TrimSpace(line[i:])
+}
+
+func (t *Terminal) printRules(scope string) error {
+	rules, err := profile.Rules(t.Storage, t.Repo, scope)
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 {
+		t.print("Configured rules: (none)\n")
+		return nil
+	}
+	t.print("Configured rules (" + scope + "):\n")
+	for _, r := range rules {
+		t.print("  " + permissions.RuleText(r) + "\n")
+	}
+	return nil
+}
+
+func (t *Terminal) allowlist(line string) error {
+	op, rest := nextWord(line)
+	if op == "" || op == "view" {
+		if rest == "" {
+			rest = "effective"
+		}
+		if rest != "effective" && rest != "workspace" && rest != "global" {
+			return fmt.Errorf("usage: /allowlist view [effective|workspace|global]")
+		}
+		return t.printRules(rest)
+	}
+	scope := "workspace"
+	if op == "workspace" || op == "global" {
+		scope = op
+		op, rest = nextWord(rest)
+	}
+	var edit func([]profile.Rule) []profile.Rule
+	switch op {
+	case "add", "remove":
+		kind, pattern := nextWord(rest)
+		rule, err := permissions.AllowRule(kind, pattern)
+		if err != nil {
+			return err
+		}
+		edit = func(rules []profile.Rule) []profile.Rule {
+			index := slices.Index(rules, rule)
+			if op == "add" && index < 0 {
+				return append(rules, rule)
+			}
+			if op == "remove" && index >= 0 {
+				return slices.Delete(rules, index, index+1)
+			}
+			return rules
+		}
+	case "reset":
+		if rest != "all" && rest != "tools" && rest != "commands" {
+			return fmt.Errorf("usage: /allowlist reset all|commands|tools")
+		}
+		edit = func(rules []profile.Rule) []profile.Rule {
+			return slices.DeleteFunc(rules, func(r profile.Rule) bool {
+				return r.Action == "allow" && (rest == "all" || (rest == "commands") == (r.Permission == "bash"))
+			})
+		}
+	default:
+		return fmt.Errorf("usage: /allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]")
+	}
+	if err := profile.UpdateRules(t.Storage, t.Repo, scope, edit); err != nil {
+		return err
+	}
+	return t.printRules(scope)
+}

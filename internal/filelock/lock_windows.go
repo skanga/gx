@@ -1,6 +1,7 @@
 package filelock
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -24,3 +25,18 @@ func Try(path string) (*os.File, error) {
 
 // Windows does not expose the POSIX directory fsync operation.
 func SyncDir(path string) error { return nil }
+
+func Held(path string) (bool, error) {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return false, err
+	}
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		if errors.Is(err, syscall.Errno(32)) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, syscall.CloseHandle(handle)
+}

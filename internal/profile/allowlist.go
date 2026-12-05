@@ -1,0 +1,122 @@
+package profile
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"gx/internal/filelock"
+)
+
+const RulesFile = "allowlist.json"
+
+type Rule struct {
+	Permission string `json:"permission"`
+	Pattern    string `json:"pattern"`
+	Action     string `json:"action"`
+}
+
+type ruleFile struct {
+	Global     []Rule            `json:"global,omitempty"`
+	Workspaces map[string][]Rule `json:"workspaces,omitempty"`
+}
+
+func readRuleFile(root string) (ruleFile, error) {
+	var file ruleFile
+	path := filepath.Join(root, RulesFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return file, nil
+	}
+	if err != nil {
+		return file, err
+	}
+	if !info.Mode().IsRegular() {
+		return file, fmt.Errorf("invalid allowlist file %s", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return file, err
+	}
+	err = json.Unmarshal(raw, &file)
+	return file, err
+}
+
+func Rules(root, repo, scope string) ([]Rule, error) {
+	file, err := readRuleFile(root)
+	if err != nil {
+		return nil, err
+	}
+	local := file.Workspaces[repo]
+	rules := file.Global
+	if scope == "workspace" || (scope == "effective" && len(local) > 0) {
+		rules = local
+	}
+	for _, r := range rules {
+		valid := false
+		switch r.Permission {
+		case "bash":
+			valid = r.Pattern != ""
+		case "read", "edit", "glob", "grep", "skill":
+			valid = r.Pattern == "*"
+		}
+		if !valid || r.Action != "allow" {
+			return nil, fmt.Errorf("unsupported permission rule in %s", RulesFile)
+		}
+	}
+	return rules, nil
+}
+
+// Serialize the read-modify-replace so concurrent clients cannot lose a rule.
+func UpdateRules(root, repo, scope string, edit func([]Rule) []Rule) error {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	lock, err := filelock.Try(filepath.Join(root, RulesFile+".lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	file, err := readRuleFile(root)
+	if err != nil {
+		return err
+	}
+	prev := file.Global
+	if scope == "workspace" {
+		prev = file.Workspaces[repo]
+	}
+	next := edit(slices.Clone(prev))
+	if slices.Equal(prev, next) {
+		return nil
+	}
+	if scope == "workspace" {
+		if file.Workspaces == nil {
+			file.Workspaces = make(map[string][]Rule)
+		}
+		if len(next) == 0 {
+			delete(file.Workspaces, repo)
+		} else {
+			file.Workspaces[repo] = next
+		}
+	} else {
+		file.Global = next
+	}
+	f, err := os.CreateTemp(root, ".allowlist-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = json.NewEncoder(f).Encode(file); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), filepath.Join(root, RulesFile)); err != nil {
+		return err
+	}
+	return filelock.SyncDir(root)
+}
