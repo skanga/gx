@@ -14,6 +14,11 @@ import (
 
 var ErrCompactionCancelled = fmt.Errorf("compaction: %w", context.Canceled)
 
+// SummaryError identifies a failed provider summary before checkpoint publication.
+type SummaryError struct{ error }
+
+func (e SummaryError) Unwrap() error { return e.error }
+
 type CompactionStage int
 
 const (
@@ -41,7 +46,6 @@ func (a *Agent) compact(ctx context.Context, keep int, notice string) (compacted
 		if keep == 0 {
 			return false, model.ErrContextOverflow
 		}
-		a.Print("Nothing to compact.\n")
 		return false, nil
 	}
 	started := time.Now()
@@ -114,7 +118,7 @@ func (a *Agent) compact(ctx context.Context, keep int, notice string) (compacted
 	}
 	notes := strings.TrimSpace(reply.Content)
 	if notes == "" || len(reply.Calls) > 0 {
-		return false, errors.New("provider returned no usable compaction summary")
+		return false, SummaryError{errors.New("provider returned no usable compaction summary")}
 	}
 	follow := a.Session.CompactionFollowUp(start, end, notes)
 	extra := ""

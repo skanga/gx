@@ -169,5 +169,8 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			return model.Message{}, saveErr
 		}
 	}
+	if purpose == "compaction" && err != nil {
+		err = SummaryError{err}
+	}
 	return reply, err
 }

@@ -349,6 +349,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 release.wait(15)
                 self.close_connection = True
                 return
+            if isinstance(answer, int):
+                detail = b"context_length_exceeded" if answer == 400 else b""
+                self.send_response(answer)
+                self.send_header("Content-Length", str(len(detail)))
+                self.end_headers()
+                self.wfile.write(detail)
+                return
             if answer is None:
                 self.send_response(503)
                 self.send_header("Content-Length", "0")
@@ -3340,7 +3347,13 @@ t.close(terminate=True)
 requests.clear()
 t = Terminal()
 t.send(b"/compact")
-t.expect(b"Nothing to compact.")
+t.expect(b"No context to compact.")
+t.expect(b"gx> ")
+os.write(t.fd, b"retained")
+t.expect(b"gx> retained")
+# When the notice expires, the terminal redraws the existing draft on its own.
+t.expect(b"gx> retained")
+os.write(t.fd, b"\x15")
 t.expect(b"gx> ")
 exchange(t, "Try the same handle from a fresh session.")
 assert "ResultHandleNotFound" in requests[-1]["messages"][-1]["content"]
@@ -3379,6 +3392,8 @@ summary_replies[:] = [(held, write_notes, release)]
 t.send(b"Cancel this automatic summary.")
 try:
     assert held.wait(10)
+    write_notes.set()
+    t.expect(b"Compacting 83% (")
     os.write(t.fd, b"\x1b")
     t.expect(b"esc again to interrupt")
     os.write(t.fd, b"\x1b")
@@ -3575,14 +3590,27 @@ requests.clear()
 steps = []
 t = Terminal(flags=("--model", "azure/gpt-5.4-mini"))
 t.send(b"/compact")
-t.expect(b"Nothing to compact.")
+t.expect(b"No context to compact.")
 t.expect(b"gx> ")
 t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
 assert b"saved thinking" not in t.output
 exchange(t, "First uncompacted turn.")
 exchange(t, "Second uncompacted turn.")
+for replies, message in [
+    ([401], b"Check authentication and try /compact again."),
+    ([400] * 4, b"Choose a model with a larger context window."),
+    ([""], b"Compaction failed. Try /compact again."),
+]:
+    summary_replies[:] = replies
+    t.send(b"/compact")
+    t.expect(message)
+    t.expect(b"gx> ")
+    assert not summary_replies
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
 held, release = threading.Event(), threading.Event()
 write_notes = threading.Event()
+prior_notices = t.output.count(b"saved thinking")
 summary_replies[:] = [(held, write_notes, release)]
 t.send(b"/compact")
 t.expect(b"Compaction can drop the saved thinking of azure/gpt-5.4-mini")
@@ -3597,7 +3625,7 @@ try:
     t.expect(b"Compaction cancelled. Try /compact again when ready.")
     t.expect(b"gx> ")
     t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
-    assert t.output.count(b"saved thinking") == 1 and b"Context compacted (" not in t.output
+    assert t.output.count(b"saved thinking") == prior_notices + 1 and b"Context compacted (" not in t.output
     os.write(t.fd, b"kept draft")
     t.expect(b"gx> kept draft")
     os.write(t.fd, b"\x1b")

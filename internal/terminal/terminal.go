@@ -920,6 +920,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
+	var feedbackExpiry <-chan time.Time
 	var manualCompaction bool
 	var workingTurn bool
 	var progressTick <-chan time.Time
@@ -1379,6 +1380,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.updateInline(t.Agent.Workspace)
 			}
 			t.draw(prefix, &input)
+		case <-feedbackExpiry:
+			feedbackExpiry = nil
+			t.compactionFeedback = ""
+			if done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 {
+				t.draw(prefix, &input)
+			}
 		case <-escapeExpired:
 			disarmEscape()
 			t.draw(prefix, &input)
@@ -1472,6 +1479,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			wasManual := manualCompaction
 			if progressTimer != nil {
 				progressTimer.Stop()
 				progressTimer = nil
@@ -1522,8 +1530,28 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = savedDraft
 				waiting = nil
 			}
-			if errors.Is(err, agent.ErrCompactionCancelled) {
-				const message = "Compaction cancelled. Try /compact again when ready."
+			message := ""
+			var summaryErr agent.SummaryError
+			switch {
+			case errors.Is(err, agent.ErrCompactionCancelled):
+				message = "Compaction cancelled. Try /compact again when ready."
+			case wasManual && err == nil && !compacted:
+				message = "No context to compact."
+				if t.raw {
+					feedbackExpiry = time.After(1500 * time.Millisecond)
+				}
+			case wasManual && errors.As(err, &summaryErr):
+				var classified interface{ FailureKind() string }
+				switch {
+				case errors.Is(err, model.ErrContextOverflow):
+					message = "Context is too large to compact. Choose a model with a larger context window."
+				case errors.As(err, &classified) && (classified.FailureKind() == "unauthorized" || classified.FailureKind() == "forbidden"):
+					message = "Compaction was not started. Check authentication and try /compact again."
+				default:
+					message = "Compaction failed. Try /compact again."
+				}
+			}
+			if message != "" {
 				if t.raw {
 					t.compactionFeedback = message
 				} else {
@@ -1557,6 +1585,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case ev := <-source:
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
+				feedbackExpiry = nil
 				t.compactionFeedback = ""
 				t.draw(prefix, &input)
 				continue
@@ -2045,6 +2074,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.hide()
 			if t.raw {
+				feedbackExpiry = nil
 				t.compactionFeedback = ""
 				t.print(prefix + line + "\n")
 			}
