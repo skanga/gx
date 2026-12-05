@@ -496,6 +496,19 @@ func (s *Session) SetEffort(raw string) error {
 	return s.save(next)
 }
 
+// SavedID names the currently resumable snapshot, including an empty fork.
+func (s *Session) SavedID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memory || s.path == "" {
+		return ""
+	}
+	if info, err := os.Stat(s.path); err == nil && info.Mode().IsRegular() {
+		return s.id
+	}
+	return ""
+}
+
 func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()

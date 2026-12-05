@@ -280,13 +280,15 @@ class Terminal:
     def send(self, line):
         os.write(self.fd, line + b"\n")
 
-    def close(self, kill=False, terminate=False):
+    def close(self, kill=False, terminate=False, resume_id=None):
         if kill:
             os.kill(self.pid, signal.SIGKILL)
         elif terminate:
             os.kill(self.pid, signal.SIGTERM)
         else:
             self.send(b"/quit")
+            if resume_id is not None:
+                self.expect(b"Resume this session with:\r\ngx --resume " + resume_id.encode() + b"\r\n")
         deadline = time.monotonic() + 15
         while True:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
@@ -393,6 +395,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.expect(b"gx> ")
         t.close()
     t = Terminal(True)
+    first_call = t.output.index(b"[shell]")
+    assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
     assert (b"Unknown outcome" in t.output) == crash
     t.send(b"/diff")
     t.expect(b"+\treturn a + b")
@@ -481,7 +485,17 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         picker.send(b"")
         picker.expect(b"Resumed " + source.stem.encode())
         picker.expect(b"gx> ")
-        picker.close()
+        picker.close(resume_id=source.stem)
+
+        fresh = Terminal(True)
+        fresh.send(b"/clear")
+        fresh.expect(b"Started a new session.")
+        fresh.expect(b"gx> ")
+        fresh.close()
+        assert b"Resume this session with:" not in fresh.output
+        assert len(list(source.parent.glob("*.json"))) == 2
+        previous = Terminal(True)
+        previous.close(resume_id=source.stem)
 
 # The recall store is workspace-scoped and independent of session transcripts.
 protocol = "chat"

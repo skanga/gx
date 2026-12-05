@@ -35,6 +35,7 @@ const help = `/help                 Show commands and keys
 /diff                 Review this session's edits
 /fork                 Fork before a prompt and edit it
 /new                  Start a fresh session
+/clear                Clear the screen and start a fresh session
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
 /provider [name]      Choose chat or Codex (/login also opens the picker)
@@ -224,6 +225,9 @@ func (t *Terminal) transcript() {
 		if m.Content != "" {
 			t.print(m.Role + "> " + m.Content + "\n")
 		}
+		for _, call := range m.Calls {
+			t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
+		}
 	}
 	for _, op := range t.Agent.Session.Operations() {
 		if op.Status == "uncertain" {
@@ -407,9 +411,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		} else {
 			t.print(fmt.Sprintf("renamed to %q\n", title))
 		}
-	case "/new":
+	case "/new", "/clear":
 		if len(fields) != 1 {
-			t.print("usage: /new\n")
+			t.print("usage: " + fields[0] + "\n")
 			break
 		}
 		next, err := session.Open(t.Storage, t.Repo, false)
@@ -431,6 +435,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if err != nil {
 			t.print(err.Error() + "\n")
 			break
+		}
+		if fields[0] == "/clear" && t.raw {
+			fmt.Fprint(t.Out, "\x1b[2J\x1b[H")
 		}
 		t.print("Started a new session.\n")
 	case "/resume":
@@ -616,6 +623,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			<-done
 		}
 		t.hide()
+		if id := t.Agent.Session.SavedID(); runErr == nil && id != "" {
+			t.print("Resume this session with:\ngx --resume " + id + "\n")
+		}
 	}()
 	interrupt := func() {
 		t.hide()
