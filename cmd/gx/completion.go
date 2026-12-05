@@ -83,7 +83,8 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":    "help ask login logout mcp mod mods models provider session sessions credits balance doctor status permissions completion config workspace",
+	"":      "help ask login logout mcp mod mods models provider session sessions credits balance doctor status permissions completion config workspace",
+	"login": "codex vercel", "logout": "codex",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"mcp":    "list show approve reject add remove",
 	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
@@ -92,6 +93,7 @@ var completionCommands = map[string]string{
 }
 
 var completionFlags = map[string]string{
+	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
 	"workspace": "--json --help", "workspace list": "--json", "workspace add": "--json", "workspace remove": "--json", "workspace clear": "--json", "config schema": "--project",

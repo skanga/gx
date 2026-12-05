@@ -3028,6 +3028,15 @@ t.close(terminate=True)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+if sys.platform.startswith("linux"):
+    gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
+    login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),
+                     first_output=b"Gateway API key (hidden): ")
+    login.send(b"native-fixture")
+    login.expect(b"Saved API key to profile file.")
+    login.close(finished=True)
+    assert b"native-fixture" not in login.output
+    assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
 t.send(b"/provider gateway")
 t.expect(b"Provider: gateway")

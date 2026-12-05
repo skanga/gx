@@ -81,7 +81,7 @@ Use `/fast on` to request priority service on a Codex model that advertises fast
 
 Start a Vercel AI Gateway session with `gx -provider gateway`. A new session with no selected model uses `deepseek/deepseek-v4.1-flash` at standard speed when the team has Token Pass and `google/gemini-4-neon` otherwise. Set `-model <model-id>` to choose a model explicitly, or select Gateway with `/provider` in a running session. Use `gx -provider gateway models --json` to list Gateway models with their reasoning efforts and speed tiers. With no gateway credential, gx lists public models.
 
-Use `gx credits --json` or `/credits` inside a session to check a Vercel AI Gateway balance, spend, and Token Pass credit. gx uses `VERCEL_OIDC_TOKEN` when set and otherwise reads `AI_GATEWAY_API_KEY`.
+Use `gx credits --json` or `/credits` inside a session to check a Vercel AI Gateway balance, spend, and Token Pass credit. gx checks `VERCEL_OIDC_TOKEN`, then `AI_GATEWAY_API_KEY`, then the key saved by `gx login vercel --api-key`. Run that command in a terminal to enter the key with echo disabled.
 
 ## Work on a repository
 

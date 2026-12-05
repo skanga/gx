@@ -1,0 +1,171 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"gx/internal/filelock"
+	"gx/internal/safepath"
+)
+
+const KeyFile = "api-key"
+const MaxKeyBytes = 8192
+
+func keyPath() (string, error) {
+	root := os.Getenv("GX_HOME")
+	if root == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(dir, "gx")
+	}
+	return filepath.Abs(filepath.Join(root, KeyFile))
+}
+
+func storedDisabled() bool {
+	v := os.Getenv("GX_DISABLE_KEYCHAIN")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func ResolveCredential() (key, source string, err error) {
+	if key = os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
+		return key, "Vercel OIDC", nil
+	}
+	if key = os.Getenv("AI_GATEWAY_API_KEY"); key != "" {
+		return key, "API key", nil
+	}
+	if storedDisabled() {
+		return "", "missing", nil
+	}
+	path, err := keyPath()
+	if err != nil {
+		return "", "unavailable", err
+	}
+	var raw []byte
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		raw, err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keyService(path), "-a", "gx", "-w").Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 44 {
+			return "", "missing", nil
+		}
+	} else {
+		raw, err = readStoredKey(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "missing", nil
+		}
+	}
+	if err != nil {
+		return "", "unavailable", errors.New("could not read the stored Gateway API key")
+	}
+	defer clear(raw)
+	key = strings.Trim(string(raw), "\r\n")
+	if key == "" {
+		return "", "missing", nil
+	}
+	if !validKey([]byte(key)) {
+		return "", "unavailable", errors.New("invalid stored Gateway API key")
+	}
+	return key, "stored API key", nil
+}
+
+func keyService(path string) string { return fmt.Sprintf("gx.gateway.%x", sha256.Sum256([]byte(path))) }
+
+func readStoredKey(path string) ([]byte, error) {
+	if _, err := os.Lstat(path); err != nil {
+		return nil, err
+	}
+	f, err := safepath.Open(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("insecure key file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 2*MaxKeyBytes+1))
+	if err != nil || len(data) > 2*MaxKeyBytes {
+		return nil, errors.New("invalid key file")
+	}
+	return decodeKey(data)
+}
+
+func validKey(key []byte) bool {
+	if len(key) == 0 || len(key) > MaxKeyBytes {
+		return false
+	}
+	for _, b := range key {
+		if b < 0x21 || b > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// StoreKey delegates masked input to the native Keychain on macOS.
+func StoreKey(prompt func() ([]byte, error)) (string, error) {
+	if storedDisabled() {
+		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
+	}
+	path, err := keyPath()
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "darwin" {
+		cmd := exec.Command("/usr/bin/security", "add-generic-password", "-a", "gx", "-s", keyService(path), "-U", "-w")
+		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
+		if cmd.Run() != nil {
+			return "", errors.New("API key was not saved")
+		}
+		return "macOS Keychain", nil
+	}
+	key, err := prompt()
+	defer clear(key)
+	if err != nil || !validKey(key) {
+		return "", errors.New("API key was not saved")
+	}
+	data, err := encodeKey(key)
+	if err != nil {
+		return "", err
+	}
+	defer clear(data)
+	root := filepath.Dir(path)
+	if err = os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+	dir, err := safepath.Open(root, true)
+	if err != nil {
+		return "", err
+	}
+	dir.Close()
+	f, err := os.CreateTemp(root, ".gx-api-key-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return "", err
+	}
+	return "profile file", filelock.SyncDir(root)
+}

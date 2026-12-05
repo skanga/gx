@@ -25,7 +25,7 @@ func CurrentTeam() TeamLookup {
 	t := TeamLookup{origin: origin, key: oidc}
 	kind, subject := "oidc", ""
 	if oidc == "" {
-		t.key = os.Getenv("AI_GATEWAY_API_KEY")
+		t.key = Credential()
 		kind, subject = "api_key", t.key
 	} else if len(oidc) <= 16<<10 {
 		parts := strings.Split(oidc, ".")

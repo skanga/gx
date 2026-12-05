@@ -590,7 +590,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if err != nil {
 			return nil, err
 		}
-		cred.AccessToken = gateway.Credential()
+		cred.AccessToken, _, err = gateway.ResolveCredential()
+		if err != nil {
+			return nil, err
+		}
 		requestTeam = gatewayTeam{c.ConnectionID(), sha256.Sum256([]byte(cred.AccessToken))}
 		if cred.AccessToken == "" {
 			return nil, errors.New("set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN to use gateway chat")

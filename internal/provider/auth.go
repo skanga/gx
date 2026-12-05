@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gx/internal/gateway"
 	"io"
 	"net"
 	"net/http"
@@ -69,8 +70,10 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 
 // CheckSelectionAuth prepares subscription credentials before reusing a saved selection.
 func (c *Client) CheckSelectionAuth(ctx context.Context) error {
-	if c.Protocol == "gateway" && c.LocalAuth().Source == "missing" {
-		return errors.New(c.LocalAuth().Help)
+	if c.Protocol == "gateway" {
+		if status := c.LocalAuth(); status.Help != "" {
+			return errors.New(status.Help)
+		}
 	}
 	if c.Protocol != "codex" || c.APIKey != "" {
 		return nil
@@ -108,13 +111,14 @@ func (c *Client) LocalAuth() AuthStatus {
 		return AuthStatus{Source: "none"}
 	}
 	if c.Protocol == "gateway" {
-		if os.Getenv("VERCEL_OIDC_TOKEN") != "" {
-			return AuthStatus{Source: "Vercel OIDC"}
+		_, source, err := gateway.ResolveCredential()
+		if err != nil {
+			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}
-		if os.Getenv("AI_GATEWAY_API_KEY") != "" {
-			return AuthStatus{Source: "API key"}
+		if source != "missing" {
+			return AuthStatus{Source: source}
 		}
-		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
+		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN, or run gx login vercel --api-key"}
 	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}

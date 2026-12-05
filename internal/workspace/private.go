@@ -2,34 +2,48 @@ package workspace
 
 import (
 	"errors"
+	"gx/internal/gateway"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// Check the one credential path selected by the CLI, including a symlink in
-// any of its parent directories and other hard links to the credential inode.
+// File tools also reject aliases of credentials.
 var errPrivateFile = errors.New("gx's private credential file is unavailable to file tools")
 
-type privateFile struct {
+type privateFile []credentialFile
+
+type credentialFile struct {
 	path string
 	info os.FileInfo
 }
 
 func (w *Workspace) credential() (privateFile, error) {
 	var c privateFile
-	target, err := w.resolve(w.authPath)
-	if err != nil {
-		return c, err
+	for _, raw := range []string{w.authPath, filepath.Join(filepath.Dir(w.authPath), gateway.KeyFile)} {
+		target, err := w.resolve(raw)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(target)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		c = append(c, credentialFile{target, info})
 	}
-	info, err := os.Stat(target)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return c, err
-	}
-	return privateFile{path: target, info: info}, nil
+	return c, nil
 }
 func (c privateFile) matches(path string, info os.FileInfo) bool {
-	rel, err := filepath.Rel(c.path, path)
-	return (err == nil && rel == ".") || (info != nil && c.info != nil && os.SameFile(info, c.info))
+	for _, file := range c {
+		rel, err := filepath.Rel(file.path, path)
+		if err == nil && rel == "." || info != nil && file.info != nil && os.SameFile(info, file.info) {
+			return true
+		}
+		if dir, err := filepath.Rel(filepath.Dir(file.path), filepath.Dir(path)); err == nil && dir == "." && strings.HasPrefix(filepath.Base(path), ".gx-api-key-") {
+			return true
+		}
+	}
+	return false
 }
 func (w *Workspace) checkFile(path string) error {
 	credential, err := w.credential()

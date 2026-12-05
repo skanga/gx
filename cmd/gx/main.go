@@ -237,7 +237,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel --api-key] | gx logout [codex] | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -408,6 +408,10 @@ func run() error {
 	switch {
 	case launch.resume:
 	case verb == "login" || verb == "logout":
+		handled, err := gatewayLogin(command)
+		if handled || err != nil {
+			return err
+		}
 		client = newClient("codex")
 		if verb == "logout" {
 			return client.Logout()

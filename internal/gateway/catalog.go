@@ -62,7 +62,10 @@ func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	if err != nil {
 		return Catalog{}, err
 	}
-	key := Credential()
+	key, _, err := ResolveCredential()
+	if err != nil {
+		return Catalog{}, err
+	}
 	notice := ""
 	if key == "" {
 		if !publicFallback {

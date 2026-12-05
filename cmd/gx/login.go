@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/charmbracelet/x/term"
+	"gx/internal/gateway"
+)
+
+// Bare login and logout keep their original Codex behavior.
+func gatewayLogin(command []string) (bool, error) {
+	verb, args := command[0], command[1:]
+	usage := "gx login [codex | vercel --api-key]"
+	if verb == "logout" {
+		usage = "gx logout [codex]"
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Println(usage)
+		return true, nil
+	}
+	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
+		return false, nil
+	}
+	if verb != "login" {
+		return true, fmt.Errorf("usage: %s", usage)
+	}
+	apiKey, vercel := false, false
+	for _, arg := range args {
+		switch {
+		case arg == "--api-key" && !apiKey:
+			apiKey = true
+		case arg == "vercel" && !vercel:
+			vercel = true
+		default:
+			return true, fmt.Errorf("usage: %s", usage)
+		}
+	}
+	if !apiKey {
+		return true, errors.New("use gx login vercel --api-key to save a Gateway API key")
+	}
+	if !term.IsTerminal(os.Stdin.Fd()) {
+		return true, errors.New("saving a Gateway API key requires an interactive terminal")
+	}
+	dest, err := gateway.StoreKey(promptGatewayKey)
+	if err == nil {
+		fmt.Printf("Saved API key to %s.\n", dest)
+	}
+	return true, err
+}
+
+func promptGatewayKey() ([]byte, error) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
+	defer cancel()
+	fd := os.Stdin.Fd()
+	old, err := term.MakeRaw(fd)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { term.Restore(fd, old); fmt.Fprintln(os.Stderr) }()
+	fmt.Fprint(os.Stderr, "Gateway API key (hidden): ")
+	// This reader belongs to the login command, which exits on cancellation.
+	type result struct {
+		key []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		key := make([]byte, 0, gateway.MaxKeyBytes)
+		overflow := false
+		var buf [1]byte
+		for {
+			if _, err := os.Stdin.Read(buf[:]); err != nil {
+				clear(key)
+				done <- result{nil, err}
+				return
+			}
+			switch buf[0] {
+			case 3, 4, 27:
+				clear(key)
+				done <- result{nil, context.Canceled}
+				return
+			case '\r', '\n':
+				if overflow {
+					clear(key)
+					key = nil
+				}
+				done <- result{key, nil}
+				return
+			case 8, 127:
+				if len(key) > 0 {
+					key[len(key)-1] = 0
+					key = key[:len(key)-1]
+				}
+			default:
+				if len(key) < cap(key) {
+					key = append(key, buf[0])
+				} else {
+					overflow = true
+				}
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		return r.key, r.err
+	}
+}

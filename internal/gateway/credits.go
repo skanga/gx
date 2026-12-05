@@ -93,10 +93,8 @@ var resetTime = regexp.MustCompile(`^[0-9TZ:.+-]{1,40}$`)
 func Origin() (string, error) { return gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL")) }
 
 func Credential() string {
-	if key := os.Getenv("VERCEL_OIDC_TOKEN"); key != "" {
-		return key
-	}
-	return os.Getenv("AI_GATEWAY_API_KEY")
+	key, _, _ := ResolveCredential()
+	return key
 }
 
 func gatewayHTTPClient() *http.Client {
@@ -108,7 +106,11 @@ func FetchCredits(ctx context.Context) (Credits, error) {
 	if err != nil {
 		return Credits{}, err
 	}
-	return fetchCredits(ctx, origin, Credential())
+	key, _, err := ResolveCredential()
+	if err != nil {
+		return Credits{}, err
+	}
+	return fetchCredits(ctx, origin, key)
 }
 
 func fetchCredits(ctx context.Context, origin, key string) (Credits, error) {
