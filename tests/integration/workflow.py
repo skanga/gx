@@ -744,6 +744,16 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# Modified arrows and Meta-b/f move over words within a draft.
+t = Terminal()
+os.write(t.fd, "héllo.a_b tail".encode())
+os.write(t.fd, b"\x1b[1;5Dnow \x1bb\x1bb\x1bf!\x1b[1;3C?")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "héllo.a_b! now? tail"
+t.close()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal()
 for accept in (b"\t", b"\x1b[C", b""):

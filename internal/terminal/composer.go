@@ -3,6 +3,7 @@ package terminal
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
@@ -20,6 +21,8 @@ const (
 	home
 	end
 	del
+	wordLeft
+	wordRight
 )
 
 type boundSkill struct {
@@ -86,6 +89,8 @@ func (c *composer) edit(k key) {
 	}
 	oldLen, oldCursor := len(c.text), c.cursor
 	switch k {
+	case wordLeft, wordRight:
+		c.cursor = c.wordBoundary(k)
 	case left, 2:
 		c.cursor = max(0, c.cursor-1)
 	case right, 6:
@@ -165,6 +170,44 @@ func (c *composer) edit(k key) {
 		}
 		c.bound = kept
 	}
+}
+
+// Word motion uses fx's character classes and treats a bound skill as one
+// editable token. Cursor and binding offsets are measured in runes.
+func (c *composer) wordBoundary(direction key) int {
+	start, stop := 0, c.cursor
+	fallback := 0
+	if direction == wordRight {
+		start, stop, fallback = c.cursor, len(c.text), len(c.text)
+	}
+	for _, binding := range c.bound {
+		end := binding.start + 1 + len([]rune(binding.skill.Name))
+		if direction == wordLeft && end <= c.cursor && end > start {
+			start, fallback = end, binding.start
+		}
+		if direction == wordRight && binding.start >= c.cursor && binding.start < stop {
+			stop, fallback = binding.start, end
+		}
+	}
+	inWord := false
+	offset := start
+	clusters := uniseg.NewGraphemes(string(c.text[start:stop]))
+	for clusters.Next() {
+		r := c.text[offset]
+		word := r >= 0xc0 || r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if direction == wordRight && inWord && !word {
+			return offset
+		}
+		if direction == wordLeft && word && !inWord && offset != start {
+			fallback = offset
+		}
+		offset += utf8.RuneCountInString(clusters.Str())
+		inWord = word
+	}
+	if direction == wordRight && inWord {
+		return stop
+	}
+	return fallback
 }
 
 // Keep the cursor visible without wrapping into scrollback. Measure visible

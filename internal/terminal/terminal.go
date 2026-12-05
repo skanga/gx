@@ -59,7 +59,7 @@ const help = `/help                 Show commands and keys
 /exit                 Save and exit
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
-Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Home/End jump to either end.
+Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Ctrl-W erases a word and Ctrl-D exits at an empty prompt.
 `
 

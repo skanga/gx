@@ -67,7 +67,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			return
 		}
 		if r == 27 {
-			esc = "\x1b"
+			if esc == "\x1b" && !paste {
+				esc += "\x1b"
+			} else {
+				esc = "\x1b"
+			}
 			if !paste && reader.Buffered() == 0 {
 				complete := make(chan struct{})
 				delivered = complete
@@ -76,12 +80,9 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			continue
 		}
 		if esc != "" {
-			if esc == "\x1b" && r != '[' && r != 'O' {
-				esc = ""
-				continue
-			}
+			introducer := esc == "\x1b" || esc == "\x1b\x1b"
 			esc += string(r)
-			if len(esc) == 2 || (r < 0x40 && len(esc) < 32) {
+			if introducer && (r == '[' || r == 'O') || !introducer && r < 0x40 && len(esc) < 32 {
 				continue
 			}
 			switch esc {
@@ -112,6 +113,15 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 }
 
 var escapeKeys = map[string]key{
+	"\x1b\x1b[D": wordLeft, "\x1b\x1b[C": wordRight,
+	"\x1b\x1bb": wordLeft, "\x1b\x1bf": wordRight,
+	"\x1bb": wordLeft, "\x1bf": wordRight,
+	"\x1b[1;3D": wordLeft, "\x1b[1;3C": wordRight,
+	"\x1b[1;5D": wordLeft, "\x1b[1;5C": wordRight,
+	"\x1b[98;3u": wordLeft, "\x1b[102;3u": wordRight,
+	"\x1b[27;3;98~": wordLeft, "\x1b[27;3;102~": wordRight,
+	"\x1b[57417;3u": wordLeft, "\x1b[57418;3u": wordRight,
+	"\x1b[57417;5u": wordLeft, "\x1b[57418;5u": wordRight,
 	"\x1b[A": up, "\x1b[B": down, "\x1b[C": right, "\x1b[D": left,
 	"\x1b[H": home, "\x1b[F": end, "\x1bOH": home, "\x1bOF": end,
 	"\x1b[1~": home, "\x1b[4~": end, "\x1b[3~": del,

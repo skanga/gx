@@ -145,3 +145,37 @@ func TestInlineSkillSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestWordMotionAcrossPunctuationAndBoundSkill(t *testing.T) {
+	var c composer
+	c.set("e\u0301lan.a_b $code-review  🇺🇸 tail")
+	c.bound = []boundSkill{{start: len([]rune("e\u0301lan.a_b ")), skill: workspace.Skill{Name: "code-review"}}}
+	c.edit(home)
+	for _, want := range []string{"e\u0301lan", "e\u0301lan.a_b", "e\u0301lan.a_b $code-review", "e\u0301lan.a_b $code-review  🇺🇸", string(c.text)} {
+		c.edit(wordRight)
+		if string(c.text[:c.cursor]) != want {
+			t.Fatalf("right: got %q, want %q", c.text[:c.cursor], want)
+		}
+	}
+	for _, want := range []string{"e\u0301lan.a_b $code-review  🇺🇸 ", "e\u0301lan.a_b $code-review  ", "e\u0301lan.a_b ", "e\u0301lan.", ""} {
+		c.edit(wordLeft)
+		if string(c.text[:c.cursor]) != want {
+			t.Fatalf("left: got %q, want %q", c.text[:c.cursor], want)
+		}
+	}
+}
+
+func TestWordKeyReports(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"\x1bb", "\x1bf"}, {"\x1b[1;3D", "\x1b[1;3C"}, {"\x1b[1;5D", "\x1b[1;5C"},
+		{"\x1b[98;3u", "\x1b[102;3u"}, {"\x1b\x1b[D", "\x1b\x1b[C"},
+		{"\x1b[57417;5u", "\x1b[57418;5u"}, {"\x1b[27;3;98~", "\x1b[27;3;102~"},
+	} {
+		queue := make(chan inputEvent, 16)
+		readInput(strings.NewReader(pair[0]+pair[1]), true, queue, nil)
+		close(queue)
+		if a, b := <-queue, <-queue; a.key != wordLeft || b.key != wordRight {
+			t.Fatalf("%q: %v %v", pair, a, b)
+		}
+	}
+}

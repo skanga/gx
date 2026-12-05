@@ -31,6 +31,8 @@ gx -base-url http://localhost:11434/v1 -model "your-installed-model"
 
 Replace the placeholder with your model name. The endpoint must support streaming Chat Completions and function tools. For an authenticated endpoint set `GX_API_KEY` in the environment. The default base URL is `https://api.openai.com/v1`. The chat connection also accepts `OPENAI_API_KEY`.
 
+In the raw terminal composer, Ctrl+Left and Ctrl+Right move by word. Alt+Left/Right and Alt+B/F do the same. A selected `$skill` moves as one token.
+
 Type `/` in the interactive composer to see available commands. Type part of a command name to narrow the list. Use the arrow keys to select a command, Tab to fill in its name, or Enter to use it. Choosing `/rename` or `/image` leaves room to type its argument. Escape dismisses the list. In an ordinary prompt, typing a partial command such as `explain /he` shows the suggested ending. Tab or Right Arrow inserts it into the message. Type a space after `/permissions` or `/mcp` to see accepted arguments. For example, `/mcp show ` lists configured servers, and `/mcp approve ` lists project servers.
 
 In the interactive composer, type `@main` to find matching files and directories across the primary workspace and active additional directories. The picker highlights the matching characters and gives exact filenames and filename stems priority. To browse one directory, type an explicit file mention such as `@./docs/`, `@../`, or `@~/`. Use the arrows to select a match. Tab opens a folder or completes a filename. Enter completes either selection. Completing a path places the cursor after the following space, adding one if needed. The model receives the path as text.
