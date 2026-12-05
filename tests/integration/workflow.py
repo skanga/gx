@@ -85,6 +85,7 @@ codex_recovery_endings = {
 
 revoke_status = 200
 revoked_tokens = []
+gateway_attempts = []
 team_step_up = False
 team_grant_limited = False
 credits_queries = []
@@ -264,6 +265,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert request["providerOptions"]["gateway"]["speed"] == "fast"
             last = request["prompt"][-1]
             if last["role"] == "user":
+                gateway_attempts.append(request)
+                if len(gateway_attempts) == 1:
+                    frames = [
+                        {"type":"tool-call", "toolCallId":"discard", "toolName":"write_file",
+                         "input":{"path":"gateway-discarded.txt","content":"discard"}},
+                        {"type":"error", "error":{"code":"provider_error"}},
+                        {"type":"finish", "finishReason":{"unified":"error","raw":"gateway_stream_timeout"}},
+                    ]
+                    wire = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
+                    self.mcp_reply(200, wire.encode(), "text/event-stream")
+                    return
                 assert any(t["name"] == "read_file" for t in request["tools"])
                 event = {"type":"tool-call", "toolCallId":"read-native", "toolName":"read_file",
                          "input":{"path":"gateway-fixture.txt"}}
@@ -3175,7 +3187,10 @@ t.send(b"/fast on")
 t.expect(b"Fast mode bills AI Gateway credits.")
 t.expect(b"gx> ")
 t.send(b"Read gateway-fixture.txt.")
+t.expect(b"Gateway stream timed out")
 t.expect(b"Read the native fixture.")
+assert len(gateway_attempts) == 2 and gateway_attempts[0]["prompt"] == gateway_attempts[1]["prompt"]
+assert not (repo / "gateway-discarded.txt").exists()
 t.expect(b"gx> ")
 if sys.platform.startswith("linux"):
     assert json.loads(state.read_text())["expires_at"] > time.time()

@@ -1,0 +1,134 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+
+	"gx/internal/model"
+)
+
+// Higher ranks carry more information. Equally decisive events keep the first failure.
+const (
+	gatewayUncoded = iota + 1
+	gatewayTransient
+	gatewayTimedOut
+	gatewayClassified
+)
+
+type gatewayFailure struct {
+	rank int
+	err  error
+}
+
+func (f *gatewayFailure) observe(next gatewayFailure) {
+	if next.rank > f.rank {
+		*f = next
+	}
+}
+
+type gatewayObject map[string]json.RawMessage
+
+func (o gatewayObject) object(key string) gatewayObject {
+	var child gatewayObject
+	_ = json.Unmarshal(o[key], &child)
+	return child
+}
+
+func (o gatewayObject) str(key string) string {
+	var value string
+	_ = json.Unmarshal(o[key], &value)
+	return value
+}
+
+func (o gatewayObject) code() string {
+	if code := o.str("code"); code != "" {
+		return code
+	}
+	switch kind := o.str("type"); kind {
+	case "error", "AI_APICallError":
+		return ""
+	default:
+		return kind
+	}
+}
+
+func gatewayTimeout() gatewayFailure {
+	return gatewayFailure{gatewayTimedOut, &model.RetryFailure{Cause: "gateway_stream_timeout", Label: "Gateway stream timed out", Err: errors.New("gateway stream timed out")}}
+}
+
+func gatewayErrorEvent(data string) gatewayFailure {
+	var root gatewayObject
+	_ = json.Unmarshal([]byte(data), &root)
+	code := root.str("code")
+	wrapper := root.object("error")
+	for _, obj := range []gatewayObject{wrapper, root.object("providerError")} {
+		if code != "" {
+			break
+		}
+		code = obj.code()
+		if code == "" {
+			code = obj.object("error").code()
+		}
+	}
+	err := errors.New("gateway reported a stream error")
+	switch code {
+	case "gateway_stream_timeout":
+		return gatewayTimeout()
+	case "server_error", "internal_server_error", "api_error", "provider_error", "provider_down", "provider_unavailable", "no_available_providers", "service_unavailable", "bad_gateway", "overloaded", "overloaded_error", "timeout_error", "gateway_timeout", "gateway_stream_terminated":
+		return gatewayFailure{gatewayTransient, serverFailure(err)}
+	case "rate_limit_exceeded", "rate_limit_error", "rate_limited", "too_many_requests":
+		return gatewayFailure{gatewayClassified, rateLimitFailure(err)}
+	case "insufficient_quota":
+		return gatewayFailure{gatewayClassified, httpFailure{status: 429, quota: true, detail: "gateway quota exhausted"}}
+	}
+	if isContextOverflow(data) {
+		return gatewayFailure{gatewayClassified, model.ErrContextOverflow}
+	}
+	switch code {
+	case "invalid_request_error", "invalid_prompt", "authentication_error", "permission_error", "model_not_found", "api_key_required", "credit_card_required", "RestrictedProvidersError", "no_providers_available":
+		return gatewayFailure{gatewayClassified, errors.New("gateway reported " + code)}
+	}
+	for _, obj := range []gatewayObject{root, wrapper, wrapper.object("param")} {
+		var status int
+		if json.Unmarshal(obj["statusCode"], &status) != nil || status < 100 || status > 599 {
+			continue
+		}
+		switch {
+		case status == 429:
+			return gatewayFailure{gatewayClassified, rateLimitFailure(httpFailure{status: status})}
+		case status >= 500 && status != 501 && status != 505:
+			return gatewayFailure{gatewayTransient, serverFailure(httpFailure{status: status})}
+		case status >= 400:
+			return gatewayFailure{gatewayClassified, httpFailure{status: status}}
+		}
+		break
+	}
+	if code != "" {
+		return gatewayFailure{gatewayClassified, err}
+	}
+	return gatewayFailure{gatewayUncoded, serverFailure(err)}
+}
+
+func (failure gatewayFailure) finish(data, reason string) error {
+	if reason == "content-filter" {
+		return errors.New("gateway output blocked by content filter")
+	}
+	var finish gatewayObject
+	_ = json.Unmarshal([]byte(data), &finish)
+	timeout := finish.str("code") == "gateway_stream_timeout" || finish.object("finishReason").str("raw") == "gateway_stream_timeout"
+	for _, key := range []string{"error", "providerError"} {
+		obj := finish.object(key)
+		timeout = timeout || obj.str("code") == "gateway_stream_timeout" || obj.str("type") == "gateway_stream_timeout"
+	}
+	if reason == "error" {
+		failure.observe(gatewayFailure{gatewayUncoded, serverFailure(errors.New("gateway reported an error finish"))})
+		if timeout {
+			failure.observe(gatewayTimeout())
+		}
+		return failure.err
+	}
+	if timeout || failure.rank == gatewayTimedOut {
+		return gatewayTimeout().err
+	}
+	return nil
+}

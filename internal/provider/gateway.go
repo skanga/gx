@@ -3,7 +3,6 @@ package provider
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -85,9 +84,13 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 		invalid bool
 	}
 	inputs := map[string]*pending{}
+	var failure gatewayFailure
 	for {
 		data, err := reader.next()
-		if err == io.EOF {
+		if err == io.EOF || err == nil && data == "[DONE]" {
+			if failure.rank > gatewayUncoded {
+				return zero, failure.err
+			}
 			return zero, incompleteStream()
 		}
 		if err != nil {
@@ -159,11 +162,11 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			}
 			calls = append(calls, functionCall(event.ToolCallID, event.ToolName, raw, 256))
 		case "error":
-			if isContextOverflow(data) {
-				return zero, model.ErrContextOverflow
-			}
-			return zero, errors.New("gateway reported a stream error")
+			failure.observe(gatewayErrorEvent(data))
 		case "finish":
+			if err := failure.finish(data, event.FinishReason.Unified); err != nil {
+				return zero, err
+			}
 			msg := assistantReply(text.String(), generation, name, served)
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
 			in, out := event.Usage.InputTokens, event.Usage.OutputTokens

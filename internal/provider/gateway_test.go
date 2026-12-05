@@ -195,3 +195,35 @@ func TestGatewayModelReplyOutlastsPendingCredits(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayStreamErrorPrecedence(t *testing.T) {
+	const transient = `{"type":"error","error":{"type":"error","error":{"type":"overloaded_error"}}}`
+	const timeout = `{"type":"finish","finishReason":{"unified":"error","raw":"gateway_stream_timeout"}}`
+	const limited = `{"type":"error","providerError":{"code":"rate_limit_error"}}`
+	const denied = `{"type":"error","code":"invalid_request_error","statusCode":503}`
+	const stop = `{"type":"finish","finishReason":{"unified":"stop"}}`
+	for _, tc := range []struct {
+		events  []string
+		cause   string
+		success bool
+	}{
+		{[]string{transient}, "server", false},
+		{[]string{transient, timeout}, "gateway_stream_timeout", false},
+		{[]string{transient, limited, timeout}, "rate_limited", false},
+		{[]string{denied, limited, timeout}, "", false},
+		{[]string{limited, denied, "[DONE]"}, "rate_limited", false},
+		{[]string{limited, stop}, "", true},
+		{[]string{`{"type":"error","error":{"code":"insufficient_quota","statusCode":429}}`}, "", false},
+		{[]string{`{"type":"error","error":{"param":{"statusCode":503},"type":"AI_APICallError"}}`}, "server", false},
+		{[]string{`{"type":"error","error":{"code":"unknown","statusCode":"503"}}`}, "", false},
+		{[]string{`{"type":"error","error":"arbitrary provider message"}`, `{"type":"finish","finishReason":{"unified":"error"}}`}, "server", false},
+		{[]string{`{"type":"finish","code":"gateway_stream_timeout","finishReason":{"unified":"stop"}}`}, "gateway_stream_timeout", false},
+	} {
+		wire := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\n"
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		var retry *model.RetryFailure
+		if (err == nil) != tc.success || errors.As(err, &retry) != (tc.cause != "") || retry != nil && retry.Cause != tc.cause {
+			t.Errorf("%s: got %v, want retry cause %q, success %t", wire, err, tc.cause, tc.success)
+		}
+	}
+}
