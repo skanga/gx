@@ -19,7 +19,7 @@ func readNativeConsole(io.Reader, func(inputEvent) bool) bool { return false }
 
 // Poll the descriptor before the next blocking read. An interrupted poll
 // retains its deadline, and queued bytes take priority even after SIGCONT.
-func waitPasteInput(f *os.File) error {
+func waitTerminalInput(f *os.File) error {
 	fd := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
 	deadline := time.Now().Add(time.Second)
 	for {

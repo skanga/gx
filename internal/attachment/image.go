@@ -14,7 +14,7 @@ import (
 	"gx/internal/model"
 )
 
-const maxSourceImage = 20 << 20
+const MaxImageBytes = 20 << 20
 
 func LoadImages(root string, paths []string) ([]model.Image, error) {
 	var images []model.Image
@@ -53,7 +53,7 @@ func LoadImage(root, path string) (model.Image, error) {
 	if !info.Mode().IsRegular() {
 		return img, errors.New("UnsupportedImageType")
 	}
-	if info.Size() > maxSourceImage {
+	if info.Size() > MaxImageBytes {
 		return img, errors.New("ImageTooLarge")
 	}
 	f, err := os.Open(path)
@@ -61,11 +61,16 @@ func LoadImage(root, path string) (model.Image, error) {
 		return img, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxSourceImage+1))
+	data, err := io.ReadAll(io.LimitReader(f, MaxImageBytes+1))
 	if err != nil {
 		return img, err
 	}
-	if len(data) > maxSourceImage {
+	return ImageFromBytes(filepath.Base(path), data)
+}
+
+func ImageFromBytes(name string, data []byte) (model.Image, error) {
+	var img model.Image
+	if len(data) > MaxImageBytes {
 		return img, errors.New("ImageTooLarge")
 	}
 	switch {
@@ -80,7 +85,7 @@ func LoadImage(root, path string) (model.Image, error) {
 	default:
 		return img, errors.New("UnsupportedImageType")
 	}
-	img.Name = filepath.Base(path)
+	img.Name = name
 	img.Base64 = base64.StdEncoding.EncodeToString(data)
 	return img, nil
 }

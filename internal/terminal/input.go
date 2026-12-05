@@ -10,6 +10,7 @@ import (
 )
 
 type inputEvent struct {
+	wire                *clipboardWireEvent
 	key                 key
 	line                string
 	submit, eof, pasted bool
@@ -44,6 +45,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	}
 	source := &terminalInputReader{Reader: in}
 	reader := bufio.NewReader(source)
+	remote := remoteClipboard()
 	esc := ""
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
@@ -55,7 +57,20 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		}
 	}()
 	for {
+		modePrefix := remote && strings.HasPrefix(esc, "\x1b[?55") && (strings.HasPrefix("\x1b[?5522;", esc) || strings.HasPrefix(esc, "\x1b[?5522;"))
+		source.timed = modePrefix
 		r, _, err := reader.ReadRune()
+		source.timed = false
+		if modePrefix && err == os.ErrDeadlineExceeded {
+			if !send(inputEvent{wire: &clipboardWireEvent{failure: clipboardTimeout}}) {
+				return
+			}
+			esc = ""
+			err = discardClipboardSuffix(reader)
+			if err == nil {
+				continue
+			}
+		}
 		if escapeTimer != nil {
 			if !escapeTimer.Stop() {
 				<-delivered
@@ -88,14 +103,25 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		if esc != "" {
 			introducer := esc == "\x1b" || esc == "\x1b\x1b"
 			esc += string(r)
+			if remote && esc == "\x1b]" {
+				if err := readClipboardOSC(reader, source, send); err != nil {
+					if err == io.EOF {
+						err = nil
+					}
+					send(inputEvent{eof: true, err: err})
+					return
+				}
+				esc = ""
+				continue
+			}
 			if introducer && (r == '[' || r == 'O') || !introducer && r < 0x40 && len(esc) < 32 {
 				continue
 			}
 			switch esc {
 			case "\x1b[200~":
-				source.paste = true
+				source.timed = true
 				event, err := readPaste(reader)
-				source.paste = false
+				source.timed = false
 				if err != nil {
 					if err == io.EOF {
 						err = nil
@@ -107,7 +133,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					return
 				}
 			default:
-				if k, ok := escapeKeys[esc]; ok && !send(inputEvent{key: k}) {
+				if rest, ok := strings.CutPrefix(esc, "\x1b[?5522;"); ok && len(rest) == 3 && rest[1:] == "$y" {
+					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
+						return
+					}
+				} else if k, ok := escapeKeys[esc]; ok && !send(inputEvent{key: k}) {
 					return
 				}
 			}
@@ -120,15 +150,15 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	}
 }
 
-// Wait for paste progress only when bufio needs more bytes from the terminal.
+// Apply an inactivity timeout while reading a framed paste or terminal reply.
 type terminalInputReader struct {
 	io.Reader
-	paste bool
+	timed bool
 }
 
 func (r *terminalInputReader) Read(data []byte) (int, error) {
-	if file, ok := r.Reader.(*os.File); ok && r.paste {
-		if err := waitPasteInput(file); err != nil {
+	if file, ok := r.Reader.(*os.File); ok && r.timed {
+		if err := waitTerminalInput(file); err != nil {
 			return 0, err
 		}
 	}

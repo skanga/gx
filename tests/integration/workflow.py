@@ -1199,6 +1199,49 @@ if sys.platform == "darwin":
         assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
 t.close()
 
+# A remote session asks the user's terminal for a PNG, including via /paste.
+# Split the bytes across two DATA packets and verify the model receives the image.
+t = Terminal(extra_env=dict(clip_env, SSH_CONNECTION="client 22 server 22"))
+remote_request = b"\x1b[?5522$p\x1b]5522;type=read;aW1hZ2UvcG5n\x1b\\"
+def clip_packet(status, payload=b""):
+    return b"\x1b]5522;type=read:status=" + status + payload + b"\x1b\\"
+os.write(t.fd, b"\x16")
+t.expect(remote_request)
+raw_image = base64.b64decode(pixel)
+reply = b"\x1b[?5522;2$y" + clip_packet(b"OK")
+# A separate MIME listing must not close the transfer already in progress.
+reply += clip_packet(b"OK:loc=clipboard") + clip_packet(b"DATA:mime=Lg==", b";aW1hZ2UvcG5n") + clip_packet(b"DONE")
+for part in (raw_image[:16], raw_image[16:]):
+    reply += clip_packet(b"DATA:mime=aW1hZ2UvcG5n", b";" + base64.b64encode(part))
+os.write(t.fd, reply + clip_packet(b"DONE"))
+t.expect(b"attached image: clipboard.png")
+t.send(b"Describe the remote image.")
+t.expect(b"Session continued.")
+parts = requests.pop()["messages"][-1]["content"]
+assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+t.expect(b"gx> ")
+os.write(t.fd, b"/paste\r")
+t.expect(remote_request)
+os.write(t.fd, clip_packet(b"EPERM"))
+t.expect(b"clipboard access denied")
+os.write(t.fd, b"keep\x16")
+t.expect(remote_request)
+os.write(t.fd, b"\x1b[?5522;2$y\x1b]5")
+t.expect(b"terminal didn't send the clipboard image")
+os.write(t.fd, b"522;type=read:status=OK\x1b\\" + clip_packet(b"DONE") + b" editing\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "keep editing"
+assert b"status=" not in t.output and pixel[:16].encode() not in t.output
+os.write(t.fd, b"\x16")
+t.expect(remote_request)
+os.write(t.fd, b"\x1b[?5522;0$y")
+t.expect(b"this terminal can't send clipboard images")
+# A late packet after a refused request must never attach anything.
+os.write(t.fd, reply + clip_packet(b"DONE") + b"plain prompt\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == "plain prompt"
+t.close()
+
 # A missing terminator drops only the incomplete paste, including a partial
 # end marker. New keys and a subsequent paste go into the existing draft.
 t = Terminal(extra_env=paste_home)

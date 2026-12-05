@@ -915,11 +915,28 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var checkedSession *session.Session
+	var remoteImage remoteImageRead
+	defer remoteImage.reset()
 	var clipboard clipboardRead
 	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
 	clipboardKeys := make(chan inputEvent, 64)
 	defer clipboard.stop()
 	startClipboard := func(imageOnly bool) {
+		if t.raw && remoteClipboard() {
+			if remoteImage.timer != nil {
+				t.print("still waiting for the clipboard image from the terminal\n")
+				return
+			}
+			remoteImage.start()
+			t.mu.Lock()
+			_, err := io.WriteString(t.Out, clipboardImageRequest)
+			t.mu.Unlock()
+			if err != nil {
+				remoteImage.reset()
+				t.print("could not request the clipboard image\n")
+			}
+			return
+		}
 		if imageOnly && runtime.GOOS != "darwin" && !remoteClipboard() {
 			t.print("Local clipboard image capture requires macOS. Use /image to attach a file.\n")
 			return
@@ -973,6 +990,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		select {
+		case <-remoteImage.timeout:
+			if notice := remoteImage.expire(); notice != "" {
+				t.print(notice + "\n")
+			}
 		case result := <-clipboard.result:
 			clipboard.stop()
 			if result.notice != "" {
@@ -1046,6 +1067,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
+			remoteImage.abandon()
 			clipboard.stop()
 			if len(clipboardKeys) > 0 {
 				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
@@ -1108,6 +1130,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.wire != nil {
+				result := remoteImage.receive(*ev.wire)
+				if result.notice != "" {
+					t.print(result.notice + "\n")
+				}
+				if result.image != nil {
+					t.images = append(t.images, *result.image)
+					t.print("attached image: " + result.image.Name + "\n")
+				}
+				continue
+			}
+			if remoteImage.timer != nil && !remoteImage.discarding && (ev.submit || ev.key == 3 || ev.key == 4 || ev.key == 16 || ev.key == '\r' || ev.key == '\n') {
+				remoteImage.abandon()
+			}
 			if clipboard.result != nil {
 				if ev.eof || ev.key == 3 {
 					clipboard.stop()

@@ -16,7 +16,7 @@ func TestInvalidImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Truncate(maxSourceImage + 1); err != nil {
+	if err = f.Truncate(MaxImageBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
