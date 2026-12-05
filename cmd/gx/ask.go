@@ -309,9 +309,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	ctx, stop := askContext()
 	defer stop()
 	plain := !o.json && !o.events && !o.quiet
+	ops := s.Operations()
+	opStart := len(ops)
 	var display *askTerminal
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
 		display = &askTerminal{out: os.Stdout}
+		display.restoreOutputSources(ops)
 		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 		defer display.finishLine()
 	}
@@ -384,7 +387,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	start := len(s.Messages())
-	opStart := len(s.Operations())
 	if writeErr != nil {
 		return writeErr
 	}

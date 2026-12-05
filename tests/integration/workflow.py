@@ -2111,6 +2111,34 @@ t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 4 and b"Second hidden result." not in t.output
 
+# Resume in a fresh process and recall both handles advertised by the provider.
+recall_env = {"TERM": "xterm-256color", "GX_HOME": str(tmp / "ask-recall-profile")}
+recall_name = "before-restart.txt"
+(repo / recall_name).write_text("FILE_RECALL_BODY" * 2000)
+requests.clear()
+steps = [("read_file", {"path": recall_name}),
+         ("shell", {"command": "GX_RECALL_SECRET=fixture python3 -c 'print(42000 * chr(120))'"})]
+t = Terminal(flags=("ask", "--yolo", "--no-color", "Save outputs for a later turn."),
+             first_output=b"gx ask --help", extra_env=recall_env)
+t.expect(b"Session continued.")
+t.close(finished=True)
+file_preview, shell_preview = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+file_handle = re.search(r'<tool_result_handle>([^<]+)', file_preview).group(1)
+shell_handle = json.loads(shell_preview)["full_output_handle"]
+(repo / recall_name).unlink()
+requests.clear()
+steps = [("read_tool_result", {"handle": file_handle, "start_byte": 2, "byte_count": 8}),
+         ("read_tool_result", {"request": {"handle": shell_handle, "query": "xxx"}})]
+t = Terminal(flags=("ask", "--auto", "--resume", "last", "--no-color", "Recall both saved outputs."),
+             first_output=b"gx ask --help", extra_env=recall_env)
+t.expect(b"Read more output from before-restart.txt")
+t.expect(b'Searched python3 output for "xxx"')
+t.expect(b"Session continued.")
+t.close(finished=True)
+results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
+assert "ILE_RECA" in results[0] and "xxx" in results[1]
+assert b"GX_RECALL_SECRET" not in t.output and b"FILE_RECALL_BODY" not in t.output
+
 # The summary adds actual per-operation diffs, even when a later edit undoes a line.
 edit_path = "ask-group-lines.txt"
 empty_path = "ask-group-empty.txt"

@@ -336,6 +336,63 @@ func (t *askTerminal) rememberOutput(handle, source string) {
 	t.outputSources[handle] = source
 }
 
+// Rebuild the display index in operation order so repeated handles have the
+// same source after a restart as they had in the originating terminal.
+func (t *askTerminal) restoreOutputSources(ops []session.Operation) {
+	for _, op := range ops {
+		if op.Status != "completed" {
+			continue
+		}
+		switch op.Call.Name {
+		case "read_file":
+			var args struct{ Path string }
+			_ = json.Unmarshal([]byte(op.Call.Arguments), &args)
+			path := args.Path
+			if path == "" {
+				path = op.Target
+			}
+			if path != "" {
+				t.rememberOutput(session.ResultHandle(op.Result), printableSetting(filepath.Base(path)))
+			}
+		case "shell":
+			t.rememberShellOutput(op.Call, op.Result)
+		}
+	}
+}
+
+type askShellResult struct {
+	State      string
+	FullOutput string `json:"full_output_handle"`
+	Output     *string
+	Truncated  bool
+	SessionID  string `json:"session_id"`
+	ExitCode   int    `json:"exit_code"`
+}
+
+func (t *askTerminal) rememberShellOutput(call model.Call, result string) (shell askShellResult, ok bool) {
+	sh, err := workspace.ParseShellRun(call.Arguments)
+	if err != nil || json.Unmarshal([]byte(result), &shell) != nil {
+		return shell, false
+	}
+	source := t.programs[sh.SessionID]
+	if sh.Action == "run" {
+		source = strings.TrimPrefix(askToolLabel("shell", sh.Command), "Running ")
+		if shell.SessionID != "" {
+			if t.programs == nil {
+				t.programs = make(map[string]string)
+			}
+			t.programs[shell.SessionID] = source
+		}
+	}
+	t.rememberOutput(shell.FullOutput, source)
+	if shell.Output != nil && !shell.Truncated {
+		t.rememberOutput(session.ShellOutputHandle(*shell.Output), source)
+	} else if shell.Truncated && shell.FullOutput == "" {
+		t.rememberOutput(session.ResultHandle(result), source)
+	}
+	return shell, true
+}
+
 type askResultSelector struct {
 	Handle, Query string
 	Search        json.RawMessage
@@ -442,26 +499,9 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			kind, key, label = "mcp", call.Name, "Ran MCP "+printableSetting(call.Name)
 		}
 	}
-	if status == "completed" && kind == "command" {
-		var shell struct {
-			State      string
-			FullOutput string `json:"full_output_handle"`
-			Output     *string
-			Truncated  bool
-			SessionID  string `json:"session_id"`
-			ExitCode   int    `json:"exit_code"`
-		}
-		if json.Unmarshal([]byte(result), &shell) == nil {
-			source := strings.TrimPrefix(label, "Running ")
-			t.rememberOutput(shell.FullOutput, source)
-			if shell.Output != nil && !shell.Truncated {
-				t.rememberOutput(session.ShellOutputHandle(*shell.Output), source)
-			}
+	if status == "completed" && call.Name == "shell" {
+		if shell, ok := t.rememberShellOutput(call, result); ok && kind == "command" {
 			if shell.State == "running" && shell.SessionID != "" {
-				if t.programs == nil {
-					t.programs = map[string]string{}
-				}
-				t.programs[shell.SessionID] = strings.TrimPrefix(label, "Running ")
 				key = shell.SessionID
 				label = "Still running: " + label
 			} else if shell.ExitCode != 0 {
