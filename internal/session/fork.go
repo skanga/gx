@@ -76,7 +76,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 }
 
 func copyPrefix(root string, state snapshot, end int) (*Session, error) {
-	state.SuspendedSystem = nil
+	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {
 		if checkpoint.End > end {
 			state.Checkpoints = state.Checkpoints[:i]

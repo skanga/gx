@@ -49,6 +49,8 @@ type snapshot struct {
 	Title           string  `json:",omitempty"`
 	Interrupted     bool    `json:",omitempty"`
 	SuspendedSystem *string `json:",omitempty"`
+	TurnRunning     bool    `json:",omitempty"`
+	TurnCrashes     uint8   `json:",omitempty"`
 }
 
 // NewEphemeral keeps a no-save request entirely in memory.
@@ -561,7 +563,17 @@ func (s *Session) Operations() []Operation {
 	return ops
 }
 
-func (s *Session) Append(m model.Message) error {
+// BeginTurn saves the recovery record with the prompt before the agent can send it.
+func (s *Session) BeginTurn(m model.Message, system string) error {
+	if m.Role != "user" {
+		return errors.New("turn must start with a user message")
+	}
+	return s.appendMessage(m, &system)
+}
+
+func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil) }
+
+func (s *Session) appendMessage(m model.Message, system *string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.Role == "assistant" && len(m.Calls) > 0 {
@@ -588,8 +600,10 @@ func (s *Session) Append(m model.Message) error {
 	}
 	m = m.Clone()
 	next := s.state
-	if m.Role == "assistant" || m.Role == "user" {
-		next.SuspendedSystem = nil
+	if m.Role == "assistant" && len(m.Calls) == 0 || m.Role == "user" {
+		next.SuspendedSystem = system
+		next.TurnRunning = system != nil
+		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
 		next.Interrupted = false
@@ -601,20 +615,38 @@ func (s *Session) Append(m model.Message) error {
 	return s.save(next)
 }
 
-// SuspendedRequest identifies a turn left open by an orderly shutdown.
-func (s *Session) SuspendedRequest() (bool, string) {
+func (s *Session) HasPendingTurn() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.SuspendedSystem == nil {
-		return false, ""
+	return s.state.SuspendedSystem != nil
+}
+
+// ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
+// Looking at a transcript or opening the session does not consume a retry.
+func (s *Session) ClaimPendingTurn() (system string, stopped bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if next.SuspendedSystem == nil {
+		return "", false, errors.New("no pending turn")
 	}
-	return true, *s.state.SuspendedSystem
+	if next.TurnRunning {
+		if next.TurnCrashes >= 2 {
+			next.Interrupted = true
+			next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
+			return "", true, s.save(next)
+		}
+		next.TurnCrashes++
+	}
+	next.TurnRunning = true
+	return *next.SuspendedSystem, false, s.save(next)
 }
 
 func (s *Session) SuspendRequest(system string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
+	next.TurnRunning = false
 	next.SuspendedSystem = &system
 	return s.save(next)
 }
@@ -625,7 +657,7 @@ func (s *Session) MarkInterrupted() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	next.SuspendedSystem = nil
+	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
 	next.Interrupted = true
 	return s.save(next)
 }

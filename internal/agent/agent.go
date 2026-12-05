@@ -155,6 +155,34 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
+	basePrompt := a.SystemPrompt
+	if resume {
+		system, stopped, err := a.Session.ClaimPendingTurn()
+		if err != nil {
+			return err
+		}
+		if stopped {
+			a.Print("This turn crashed gx three times, so gx stopped it. Send a message to go on.\n")
+			return nil
+		}
+		basePrompt = system
+	}
+	ownsTurn := resume
+	savedSystem := basePrompt
+	defer func() {
+		if runErr == nil || !ownsTurn || !a.Session.HasPendingTurn() {
+			return
+		}
+		var saveErr error
+		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
+			saveErr = a.Session.SuspendRequest(savedSystem)
+		} else {
+			saveErr = a.Session.MarkInterrupted()
+		}
+		if saveErr != nil {
+			runErr = errors.Join(runErr, saveErr)
+		}
+	}()
 	if err := a.Session.SetWorking(true); err != nil {
 		return err
 	}
@@ -196,34 +224,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			a.Print(message + "\n")
 		}
 	}
-	basePrompt := a.SystemPrompt
-	if resume {
-		suspended, system := a.Session.SuspendedRequest()
-		if !suspended {
-			return errors.New("no suspended request")
-		}
-		basePrompt = system
-	} else {
+	if !resume {
 		skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
 		if err != nil {
 			return err
 		}
-		if err = a.Session.Append(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}); err != nil {
+		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt); err != nil {
 			return err
 		}
+		ownsTurn = true
 	}
-	savedSystem := basePrompt
-	defer func() {
-		if runErr != nil && errors.Is(context.Cause(ctx), ErrSessionClosing) {
-			runErr = errors.Join(runErr, a.Session.SuspendRequest(savedSystem))
-			return
-		}
-		if runErr != nil && !errors.Is(runErr, ErrStepLimit) {
-			if saveErr := a.Session.MarkInterrupted(); saveErr != nil {
-				runErr = errors.Join(runErr, saveErr)
-			}
-		}
-	}()
 	if basePrompt == "" {
 		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
 	}

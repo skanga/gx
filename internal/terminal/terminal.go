@@ -734,7 +734,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	for {
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
-			if suspended, _ := t.Agent.Session.SuspendedRequest(); suspended {
+			if t.Agent.Session.HasPendingTurn() {
+				t.hide()
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)

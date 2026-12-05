@@ -458,6 +458,9 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     first_call = t.output.index(b"[shell]")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
     assert (b"Unknown outcome" in t.output) == crash
+    if crash:
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
     t.send(b"/diff")
     t.expect(b"+\treturn a + b")
     t.expect(b"gx> ")
@@ -488,7 +491,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     assert all("service_tier" not in body for body in reviews)
     assert all("reasoning" not in body and "reasoning_effort" not in body for body in reviews)
     assert reviews, "auto mode must review the nonroutine shell command"
-    assert len(requests) == 6
+    assert len(requests) == (7 if crash else 6)
     history = requests[-1].get("messages") or requests[-1]["input"]
     results = [m.get("content", m.get("output")) for m in history
                if m.get("role") == "tool" or m.get("type") == "function_call_output"]
@@ -698,6 +701,41 @@ for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
     t.status(1, True)
     t.close()
     del suspended_requests[prompt]
+
+# A closed terminal between crashes preserves the count without adding a death.
+prompt = "Check the repeated crash guard."
+for attempt, sig in enumerate((signal.SIGKILL, signal.SIGHUP, signal.SIGKILL, signal.SIGKILL)):
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = held, release
+    if attempt == 0:
+        t = Terminal(flags=("ask", "--stream-events", prompt), first_output=b'"turn_start"')
+    else:
+        t = Terminal(resume=True)
+    try:
+        assert held.wait(10), t.output
+        if sig == signal.SIGKILL:
+            t.close(kill=True)
+        else:
+            os.kill(t.pid, sig)
+            t.close(finished=True, expected_signal=sig)
+    finally:
+        release.set()
+del suspended_requests[prompt]
+requests.clear()
+t = Terminal(resume=True)
+t.expect(b"This turn crashed gx three times")
+t.expect(b"gx> ")
+assert not requests, requests
+t.close()
+t = Terminal(resume=True)
+t.send(b"Continue after the guard.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert len(requests) == 1, requests
+assert [m["content"] for m in requests[0]["messages"] if m["role"] == "user"] == [
+    prompt, "Continue after the guard."]
+t.status(2, True)
+t.close()
 
 requests.clear()
 t = Terminal()
