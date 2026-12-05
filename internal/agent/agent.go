@@ -201,6 +201,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	turnWorkspace := *a.Workspace
+	turnWorkspace.ShellSteering = &workspace.ShellSteering{Watch: a.Session.WatchSteering}
+	defer func() {
+		if ctx.Err() != nil {
+			turnWorkspace.ShellSteering.StopDetached()
+		}
+	}()
 	turnWorkspace.NewShellReplay = a.Session.NewShellReplay
 	catalog, diagnostics := turnWorkspace.DiscoverSkills()
 	if a.Profile != "" {

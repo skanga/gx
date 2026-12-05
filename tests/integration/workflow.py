@@ -672,6 +672,61 @@ assert json.loads(detail)["history"][0]["execution"]["steering"] == [
 steps = []
 requests.clear()
 
+# Steering returns a still-live command to the model before the requested wait.
+steps = [("shell", {"command": "touch long-steer-start; sleep 60", "yield_time_ms": 30000})]
+t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
+t.send(b"Start a long command.")
+t.expect(b"[shell]")
+deadline = time.monotonic() + 10
+while not (repo / "long-steer-start").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert (repo / "long-steer-start").exists()
+t.send(b"Read this before waiting again.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+tool, steer = requests[-1]["messages"][-2:]
+snapshot = json.loads(tool["content"])
+assert snapshot["state"] == "running" and snapshot["steering_notice"], snapshot
+assert steer["role"] == "user" and "Read this before waiting again." in str(steer["content"]), steer
+steps = [("shell", {"action": "stop", "session_id": snapshot["session_id"]})]
+requests.clear()
+t.send(b"Stop that command.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert json.loads(requests[-1]["messages"][-1]["content"])["state"] == "stopped"
+t.close()
+requests.clear()
+
+# Interrupt after steering. Only the job detached by that steer belongs to
+# the interrupted turn. An explicitly backgrounded job remains available.
+steps = [("shell", {"command": "sleep 60", "yield_time_ms": 0}),
+         ("shell", {"command": "touch before-steer; sleep 60", "yield_time_ms": 30000}),
+         ("shell", {"command": "touch after-steer; sleep 60", "yield_time_ms": 30000})]
+t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
+t.send(b"Run the jobs.")
+for marker in ("before-steer", "after-steer"):
+    deadline = time.monotonic() + 10
+    while not (repo / marker).exists():
+        assert time.monotonic() < deadline, marker
+        time.sleep(0.02)
+    if marker == "before-steer":
+        t.send(b"Continue with the next command.")
+os.write(t.fd, b"\x03")
+t.expect(b"Interrupted.")
+background = json.loads(requests[1]["messages"][-1]["content"])
+detached = json.loads(requests[2]["messages"][-2]["content"])
+assert "steering_notice" not in background and detached["steering_notice"]
+requests.clear()
+steps = [("shell", {"action": "interact", "session_id": detached["session_id"], "yield_time_ms": 0}),
+         ("shell", {"action": "interact", "session_id": background["session_id"], "yield_time_ms": 0}),
+         ("shell", {"action": "stop", "session_id": background["session_id"]})]
+t.send(b"Check both jobs and stop the background job.")
+t.expect(b"Session continued.")
+assert [json.loads(r["messages"][-1]["content"])["state"] for r in requests[1:]] == [
+    "stopped", "running", "stopped"]
+t.close()
+requests.clear()
+
 # Follow a captured process from a second turn, then stop it in a third.
 steps = [("shell", {"command": "printf job-ready; sleep 60", "yield_time_ms": 0})]
 t = Terminal(extra_env={"GX_HOME": str(tmp / "jobs-state"), "GX_TEST_SHELL_QUIET_NOTICE_MS":"300"}, flags=("-mode", "full-access"))

@@ -74,16 +74,17 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
-	cancelRequest context.CancelCauseFunc
-	liveLease     *os.File
-	live          liveRecord
-	memory        bool
-	mu            sync.Mutex
-	id, path      string
-	tempReplays   string
-	lock          *os.File
-	state         snapshot
-	pending       map[string]bool
+	steeringQueued chan struct{}
+	cancelRequest  context.CancelCauseFunc
+	liveLease      *os.File
+	live           liveRecord
+	memory         bool
+	mu             sync.Mutex
+	id, path       string
+	tempReplays    string
+	lock           *os.File
+	state          snapshot
+	pending        map[string]bool
 }
 
 func location(root, repo string) (string, string, error) {

@@ -19,6 +19,7 @@ import (
 )
 
 type Workspace struct {
+	ShellSteering         *ShellSteering
 	NewShellReplay        func() (*os.File, error)
 	jobs                  *shellJobs
 	DirectoryLaunch       profile.DirectoryLaunch
@@ -549,7 +550,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.install.install(ctx, a.workspace)
 	}
 	if a.shell.SessionID != "" {
-		return a.workspace.jobs.control(ctx, a.shell)
+		return a.workspace.jobs.control(ctx, a.shell, a.workspace.ShellSteering)
 	}
 	if err := a.checkTarget(); err != nil {
 		return "", err

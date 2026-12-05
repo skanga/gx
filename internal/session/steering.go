@@ -23,10 +23,27 @@ func (s *Session) QueueSteering(text string, images []model.Image, skills string
 	if err := s.save(next); err != nil {
 		return err
 	}
+	if s.steeringQueued != nil {
+		close(s.steeringQueued)
+		s.steeringQueued = nil
+	}
 	if s.cancelRequest != nil {
 		s.cancelRequest(ErrSteered)
 	}
 	return nil
+}
+
+// WatchSteering reports queued input or signals when new input arrives.
+func (s *Session) WatchSteering() (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.PendingSteering) > 0 {
+		return true, nil
+	}
+	if s.steeringQueued == nil {
+		s.steeringQueued = make(chan struct{})
+	}
+	return false, s.steeringQueued
 }
 
 // StartRequest delivers any pending steering after the preceding tool batch.

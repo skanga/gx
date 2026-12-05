@@ -16,6 +16,25 @@ import (
 	"gx/internal/filelock"
 )
 
+// ShellSteering belongs to a single turn. Only newly started jobs that yield
+// for steering follow that turn's cancellation.
+type ShellSteering struct {
+	Watch    func() (bool, <-chan struct{})
+	detached []*shellJob
+}
+
+func (s *ShellSteering) StopDetached() {
+	var stopped sync.WaitGroup
+	for _, job := range s.detached {
+		stopped.Add(1)
+		go func() {
+			defer stopped.Done()
+			job.stop(context.Background(), false)
+		}()
+	}
+	stopped.Wait()
+}
+
 // Jobs belong to the active conversation. Closing it reaps all captured commands.
 type shellJobs struct {
 	mu       sync.Mutex
@@ -161,7 +180,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		}
 		j.mu.Unlock()
 	}()
-	result, err := s.collect(ctx, j, a.shell.Yield, nil)
+	result, err := s.collect(ctx, j, a.shell.Yield, nil, a.workspace.ShellSteering, true)
 	if ctx.Err() != nil {
 		cancel()
 		<-j.done
@@ -203,36 +222,43 @@ type UnknownShellSession struct{ ID string }
 
 func (e *UnknownShellSession) Error() string { return fmt.Sprintf("unknown shell session %q", e.ID) }
 
-func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
+func (j *shellJob) stop(ctx context.Context, force bool) error {
+	select {
+	case <-j.done:
+	case <-j.started:
+		select {
+		case <-j.done:
+			return nil
+		default:
+		}
+		j.mu.Lock()
+		j.stopped = true
+		j.mu.Unlock()
+		if !force && terminateShell(j.process) == nil {
+			timer := time.NewTimer(700 * time.Millisecond)
+			select {
+			case <-j.done:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			timer.Stop()
+		}
+		j.cancel()
+		<-j.done
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *shellJobs) control(ctx context.Context, req ShellRun, steering *ShellSteering) (string, error) {
 	j := s.get(req.SessionID)
 	if j == nil {
 		return "", errors.New("shell session no longer exists")
 	}
 	if req.Action == "stop" {
-		select {
-		case <-j.done:
-		case <-j.started:
-			select {
-			case <-j.done:
-				return s.collect(ctx, j, 0, nil)
-			default:
-			}
-			j.mu.Lock()
-			j.stopped = true
-			j.mu.Unlock()
-			if !req.Force && terminateShell(j.process) == nil {
-				timer := time.NewTimer(700 * time.Millisecond)
-				select {
-				case <-j.done:
-				case <-timer.C:
-				case <-ctx.Done():
-				}
-				timer.Stop()
-			}
-			j.cancel()
-			<-j.done
-		case <-ctx.Done():
-			return "", ctx.Err()
+		if err := j.stop(ctx, req.Force); err != nil {
+			return "", err
 		}
 	}
 	var accepted *int
@@ -258,16 +284,39 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun) (string, error) {
 		}
 		accepted = &n
 	}
-	return s.collect(ctx, j, req.Yield, accepted)
+	return s.collect(ctx, j, req.Yield, accepted, steering, false)
 }
-func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration, accepted *int) (string, error) {
+func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration, accepted *int, steering *ShellSteering, started bool) (string, error) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-j.done:
-	case <-timer.C:
+	var grace <-chan time.Time
+	var changed <-chan struct{}
+	if steering != nil && wait > time.Second {
+		t := time.NewTimer(time.Second)
+		defer t.Stop()
+		grace = t.C
+	}
+	steered := false
+waiting:
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-j.done:
+			break waiting
+		case <-timer.C:
+			if steering != nil && wait > 0 {
+				steered, _ = steering.Watch()
+			}
+			break waiting
+		case <-grace:
+			grace = nil
+		case <-changed:
+		}
+		steered, changed = steering.Watch()
+		if steered {
+			break
+		}
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -290,6 +339,7 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		Accepted        *int    `json:"accepted_bytes"`
 		Duration        *int64  `json:"duration_ms,omitempty"`
 		Quiet           *int64  `json:"quiet_ms,omitempty"`
+		SteeringNotice  string  `json:"steering_notice,omitempty"`
 		QuietNotice     string  `json:"quiet_notice,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
 	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
@@ -326,6 +376,12 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 			result.Advice = shellFailureAdvice(j.code, result.Output, !j.delivered && !result.Truncated)
 		}
 	default:
+		if steered {
+			result.SteeringNotice = "New steering arrived, so this call returned while the command keeps running. Read the steering first. The session stays yours: use interact with this session_id to follow it, or stop to end it."
+			if started {
+				steering.detached = append(steering.detached, j)
+			}
+		}
 		j.yielded = true
 		result.State = "running"
 		if !j.tty {
