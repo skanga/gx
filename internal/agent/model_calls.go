@@ -31,26 +31,27 @@ func (p *turnProgress) summaryAt(now time.Time) *model.TurnSummary {
 	}
 }
 
-func (p *turnProgress) settle(reply model.Message, streamed model.TokenEstimator) {
+func (p *turnProgress) settle(reply model.Message, streamed model.TokenEstimator, streamedReasoning, streamedArguments uint64) {
 	n := streamed.Count()
 	if reply.Usage != nil && reply.Usage.Output != nil {
 		n = uint64(max(0, *reply.Usage.Output))
 	} else {
 		n = max(n, model.TextTokens(reply.Content))
+		var arguments, reasoning uint64
 		for _, call := range reply.Calls {
-			n += model.TextTokens(call.Arguments)
+			arguments += model.TextTokens(call.Arguments)
 		}
 		if reply.Anthropic != nil {
 			for _, b := range reply.Anthropic.Blocks {
 				if !b.Redacted {
-					n += model.TextTokens(b.Text)
+					reasoning += model.TextTokens(b.Text)
 				}
 			}
 		}
 		if reply.Codex != nil {
 			for _, item := range reply.Codex.Items {
 				for _, part := range item.Summary {
-					n += model.TextTokens(part.Text)
+					reasoning += model.TextTokens(part.Text)
 				}
 			}
 		}
@@ -60,9 +61,10 @@ func (p *turnProgress) settle(reply model.Message, streamed model.TokenEstimator
 				ReasoningContent string `json:"reasoning_content"`
 			}
 			if json.Unmarshal([]byte(reply.Chat.Parts), &parts) == nil {
-				n += max(model.TextTokens(parts.Reasoning), model.TextTokens(parts.ReasoningContent))
+				reasoning += max(model.TextTokens(parts.Reasoning), model.TextTokens(parts.ReasoningContent))
 			}
 		}
+		n += max(arguments, streamedArguments) + max(reasoning, streamedReasoning)
 	}
 	p.output += min(n, math.MaxUint64-p.output)
 }
@@ -77,9 +79,27 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	start := time.Now()
 	r := model.CallRecord{Purpose: purpose, Provider: provider, Model: name}
 	var streamed model.TokenEstimator
+	var reasoning, arguments uint64
+	report := func() {
+		if a.TokenProgress != nil && progress != nil {
+			phase := "Thinking"
+			if streamed.Count()+arguments > 0 {
+				phase = "Generating"
+			}
+			a.TokenProgress(phase, progress.input, progress.output+streamed.Count()+reasoning+arguments)
+		}
+	}
+	if progress != nil {
+		report()
+		ctx = model.WithStreamProgress(ctx, func(r, args uint64) { reasoning, arguments = r, args; report() })
+	}
 	show := func(text string) {
 		if progress != nil {
+			before := streamed.Count()
 			streamed.Add(text)
+			if streamed.Count() != before {
+				report()
+			}
 		}
 		if emit != nil {
 			if text != "" {
@@ -97,7 +117,10 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	}
 	settled := time.Now()
 	if progress != nil {
-		progress.settle(reply, streamed)
+		progress.settle(reply, streamed, reasoning, arguments)
+		if a.TokenProgress != nil {
+			a.TokenProgress("Running", progress.input, progress.output)
+		}
 	}
 	r.ElapsedMS, r.AtMS = settled.Sub(start).Milliseconds(), settled.UnixMilli()
 	r.GenerationID, r.ServedModel, r.Estimate = reply.GenerationID, reply.ServedModel, reply.RequestEstimate

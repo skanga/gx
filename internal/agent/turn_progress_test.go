@@ -18,9 +18,9 @@ func TestTurnProgressAcrossRequests(t *testing.T) {
 	text.Add("sp")
 	text.Add("lit text")
 	n := int64(17)
-	p.settle(model.Message{Usage: &model.Usage{Input: &n, Output: &n}}, text)
-	p.settle(model.Message{Content: "split text", Calls: []model.Call{{Arguments: "abcdefgh"}}, Anthropic: &model.AnthropicReplay{Blocks: []model.ThinkingBlock{{Text: "thinking"}, {Text: "encrypted", Redacted: true}}}}, text)
-	p.settle(model.Message{}, text) // interrupted after streaming two words
+	p.settle(model.Message{Usage: &model.Usage{Input: &n, Output: &n}}, text, 0, 0)
+	p.settle(model.Message{Content: "split text", Calls: []model.Call{{Arguments: "abcdefgh"}}, Anthropic: &model.AnthropicReplay{Blocks: []model.ThinkingBlock{{Text: "thinking"}, {Text: "encrypted", Redacted: true}}}}, text, 0, 0)
+	p.settle(model.Message{}, text, 0, 0) // interrupted after streaming two words
 	s := p.summaryAt(p.start.Add(3 * time.Hour))
 	if s.Input != 8 || s.Output != 27 || s.DurationMS != 7203000 {
 		t.Fatalf("unexpected turn totals %+v", s)

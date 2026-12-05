@@ -57,6 +57,7 @@ type Agent struct {
 	AssistantText       func(string)
 	AssistantTextDone   func()
 	RestartAnswer       func(discardBytes int)
+	TokenProgress       func(phase string, input, output uint64)
 	RequestStarted      func()
 	SystemPrompt        string
 	ShellTimeout        time.Duration

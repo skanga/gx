@@ -95,6 +95,7 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	if width < 1 || height < 2 || (width == d.width && height == d.height) {
 		return
 	}
+	t.clearProgressLocked()
 	d.width, d.height = width, height
 	hadFrame := t.frame != ""
 	original := viewportText(d.painted, d.entries[d.next:], false, width, height)

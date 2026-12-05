@@ -246,8 +246,15 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		}
 		return false, nil
 	}
+	before := [2]int{s.chatReasoning.text[0].Len(), s.chatReasoning.text[1].Len()}
 	if err := s.chatReasoning.accept([3]json.RawMessage{delta.Reasoning, delta.ReasoningContent, delta.ReasoningDetails}); err != nil {
 		return false, err
+	}
+	for i := range before {
+		if text := s.chatReasoning.text[i].String()[before[i]:]; text != "" {
+			s.progress.add(&s.progress.reasoning, text)
+			break
+		}
 	}
 	if delta.Refusal != "" {
 		return false, errInvalid
@@ -277,6 +284,7 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		}
 		c.name += part.Function.Name
 		c.arguments.WriteString(part.Function.Arguments)
+		s.progress.add(&s.progress.arguments, part.Function.Arguments)
 	}
 	switch choice.Finish {
 	case "stop", "tool_calls", "length":

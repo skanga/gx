@@ -32,6 +32,7 @@ type textPart struct {
 	done bool
 }
 type stream struct {
+	progress  streamProgress
 	parts     map[textKey]*textPart
 	itemIDs   map[int]string
 	kinds     map[int]string
@@ -94,8 +95,8 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	return nil
 }
 
-func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string)) (model.Message, error) {
-	s := stream{requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
+func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress) (model.Message, error) {
+	s := stream{progress: streamProgress{report: report}, requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
 		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
@@ -279,6 +280,9 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		if c.complete && c.arguments.String() != item.Arguments {
 			return errInvalid
 		}
+		if rest, ok := strings.CutPrefix(item.Arguments, c.arguments.String()); ok {
+			s.progress.add(&s.progress.arguments, rest)
+		}
 		c.arguments.Reset()
 		c.arguments.WriteString(item.Arguments)
 		c.complete = final
@@ -362,6 +366,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		}
 	}
 	switch e.Type {
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		s.progress.add(&s.progress.reasoning, e.Delta)
+		return false, nil
 	case "response.output_text.delta", "response.refusal.delta", "response.output_text.done", "response.refusal.done", "response.content_part.done":
 		if err := s.identify(e.Index, "message", e.ItemID); err != nil {
 			return false, err
@@ -392,6 +399,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			if c.complete && c.arguments.String() != e.Arguments {
 				return false, errInvalid
 			}
+			if rest, ok := strings.CutPrefix(e.Arguments, c.arguments.String()); ok {
+				s.progress.add(&s.progress.arguments, rest)
+			}
 			c.arguments.Reset()
 			c.arguments.WriteString(e.Arguments)
 			c.complete = true
@@ -400,6 +410,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 				return false, errInvalid
 			}
 			c.arguments.WriteString(e.Delta)
+			s.progress.add(&s.progress.arguments, e.Delta)
 		}
 	case "response.completed":
 		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {

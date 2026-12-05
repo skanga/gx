@@ -17,7 +17,7 @@ import (
 )
 
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
-	return readModelStream(body, codex, "", emit)
+	return readModelStream(body, codex, "", emit, nil)
 }
 
 func events(data ...string) string {
@@ -436,5 +436,32 @@ func TestFunctionCallArgumentDiagnostics(t *testing.T) {
 		if d == nil || d.Failure != tc.failure || d.Bytes != len(tc.raw) || (d.Offset == nil) != (tc.offset < 0) || d.Offset != nil && *d.Offset != tc.offset {
 			t.Fatalf("%q: %s", tc.raw, call.ArgumentError)
 		}
+	}
+}
+
+func TestStreamProgressBeforeToolCompletion(t *testing.T) {
+	const arg = `{"path":"ok"}`
+	for _, tc := range []struct {
+		protocol, wire       string
+		reasoning, arguments uint64
+	}{
+		{"chat", events(`{"choices":[{"delta":{"reasoning":"thinking","tool_calls":[{"index":0,"id":"one","function":{"name":"read","arguments":"{\"path\":\"ok\"}"}}]}}]}`, chatTools, "[DONE]"), 2, model.TextTokens(arg)},
+		{"responses", events(`{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"thinking"}`, responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}`, responseDone, responseEnd), 2, model.TextTokens(arg)},
+		{"anthropic", anthropicFixture(t, "tool_call"), 0, model.TextTokens(`{"path":"/home/user/note.txt"}`)},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			var gotR, gotA uint64
+			report := func(r, a uint64) { gotR, gotA = r, a }
+			emit := func(text string) { t.Fatalf("metadata reached assistant output: %q", text) }
+			var err error
+			if tc.protocol == "anthropic" {
+				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report)
+			} else {
+				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol == "responses", "", emit, report)
+			}
+			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
+				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)
+			}
+		})
 	}
 }

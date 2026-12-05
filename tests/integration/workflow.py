@@ -64,6 +64,7 @@ stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
 release_markdown = threading.Event()
+release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
 chat_catalog = [{"id": "local-chat"}]
 overflow_at = None
@@ -205,6 +206,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 frame = json.dumps({"id": "first", "choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]})
                 tail = "{broken" if prompt == "Check a damaged frame." else json.dumps({"id": "second", "choices": [], "usage": {}})
                 body = ("data: " + frame + "\n\ndata: " + tail + "\n\ndata: [DONE]\n\n").encode()
+                if prompt == "Check a changed response ID.":
+                    first, rest = body.split(b"\n\n", 1)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(first + b"\n\n")
+                    self.wfile.flush()
+                    release_argument_frame.wait(15)
+                    self.wfile.write(rest)
+                    return
             else:
                 served = "FIXTURE-2024-09-01" if prompt == "Report the snapshot." else "other\x1b[2J"
                 frame = {"id": "gen-1", "model": served, "choices": [{"delta": {"content": "Identity checked."}, "finish_reason": "stop"}]}
@@ -3089,7 +3101,7 @@ t.expect(b"assistant> Identity checked.")
 t.expect(b"recovered on try 2")
 t.expect(b"gen-1")
 t.expect("Turn · ".encode())
-t.expect("(↑7 ↓4)".encode())
+t.expect("(↑7 ↓19)".encode())
 frame = t.output.rsplit(b"Full transcript", 1)[1]
 assert b"Error " not in frame and b"\x1b[2m" not in frame
 os.write(t.fd, b"\x1b")
@@ -3110,6 +3122,11 @@ assert recorded_calls(copy["fork_id"]) == recorded_calls(sid)
 requests.clear()
 t = Terminal(flags=("--yolo",), extra_env={"NO_COLOR": "", "TERM": "xterm-256color"})
 t.send(b"Check a changed response ID.")
+try:
+    t.expect("• Generating (↑8 ↓15)".encode())
+    assert not (repo / "wrong-generation.txt").exists()
+finally:
+    release_argument_frame.set()
 t.expect(b"invalid provider stream")
 t.expect(b"gx> ")
 assert len(requests) == 1 and not (repo / "wrong-generation.txt").exists()
@@ -3156,6 +3173,7 @@ steps = []
 release_markdown.clear()
 t.send(b"Resize the active reply.")
 t.expect(b"Partial ")
+t.expect("• Generating (↑7 ↓13)".encode())
 os.write(t.fd, b"\x1b[111;5u")
 try:
     t.expect(b"Full transcript")

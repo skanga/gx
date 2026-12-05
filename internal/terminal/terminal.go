@@ -113,6 +113,7 @@ type Terminal struct {
 	markdownOutput *os.File
 
 	display      transcriptDisplay
+	progress     turnStatus
 	activeReply  *replyStream
 	viewerOpen   bool
 	viewerOutput strings.Builder
@@ -166,6 +167,7 @@ func (t *Terminal) printLocked(s string) {
 		t.viewerOutput.WriteString(s)
 		return
 	}
+	t.clearProgressLocked()
 	if !t.raw {
 		fmt.Fprint(t.Out, s)
 		return
@@ -337,6 +339,7 @@ func (t *Terminal) paintFrame(frame string, above, width, height int) {
 	if t.viewerOpen {
 		return
 	}
+	t.clearProgressLocked()
 	t.resizeTranscriptLocked(width, height, strings.Count(frame, "\n")+1)
 	if t.lineOpen {
 		t.display.append("\n", nil)
@@ -363,6 +366,7 @@ func (t *Terminal) hide() {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.clearProgressLocked()
 	if t.frame != "" {
 		t.eraseFrame()
 		t.frame = ""
@@ -906,6 +910,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var done chan error
 	var manualCompaction bool
 	var workingTurn bool
+	var progressTick <-chan time.Time
+	var progressTimer *time.Ticker
+	if t.raw {
+		t.Agent.TokenProgress = t.updateTurnProgress
+		defer func() {
+			t.Agent.TokenProgress = nil
+			if progressTimer != nil {
+				progressTimer.Stop()
+			}
+		}()
+	}
 	turns, closeTurns := context.WithCancelCause(context.Background())
 	defer closeTurns(nil)
 	var cancel context.CancelFunc
@@ -1302,7 +1317,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 		}
+		if t.raw && workingTurn && progressTimer == nil {
+			progressTimer = time.NewTicker(100 * time.Millisecond)
+			progressTick = progressTimer.C
+		}
 		select {
+		case <-progressTick:
+			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
+				t.paintTurnProgress()
+			}
 		case <-pagerTick:
 			pager.render(t, 0)
 		case <-tabTick:
@@ -1430,6 +1453,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if progressTimer != nil {
+				progressTimer.Stop()
+				progressTimer = nil
+				progressTick = nil
+				t.resetTurnProgress()
+			}
 			if workingTurn || manualCompaction {
 				switch {
 				case errors.Is(err, context.Canceled):

@@ -42,6 +42,7 @@ type anthropicEvent struct {
 }
 
 type anthropicReader struct {
+	progress                                    streamProgress
 	generationID, requestedModel, responseModel string
 	format                                      *ResponseFormat
 	started, allowTools                         bool
@@ -54,13 +55,13 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil, "")
+	return readAnthropicReply(body, emit, allowTools, nil, "", nil)
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string) (model.Message, error) {
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
+	state := anthropicReader{progress: streamProgress{report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -173,11 +174,15 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 			return errInvalid
 		}
 		b.data.WriteString(*d.Partial)
+		s.progress.add(&s.progress.arguments, *d.Partial)
 	case "thinking_delta", "signature_delta":
 		if b.kind != "thinking" {
 			return errInvalid
 		}
 		if d.Type == "thinking_delta" {
+			if d.Thinking != nil {
+				s.progress.add(&s.progress.reasoning, *d.Thinking)
+			}
 			return s.appendThinking(&b.data, d.Thinking)
 		}
 		return s.appendThinking(&b.signature, d.Signature)
@@ -217,6 +222,7 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 		if err := s.appendThinking(&b.signature, &v.Signature); err != nil {
 			return err
 		}
+		s.progress.add(&s.progress.reasoning, v.Thinking)
 		return s.appendThinking(&b.data, &v.Thinking)
 	default:
 		b.kind = "ignored"
