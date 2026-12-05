@@ -19,19 +19,20 @@ import (
 )
 
 type Workspace struct {
-	MCP                *mcp.Runtime
-	LaunchDirectory    string
-	DefaultEffort      string
-	SettingsWarnings   []string
-	Placement          ToolPlacement
-	ContextLimits      ContextLimits
-	Root               string
-	omitInstructions   bool
-	MaxAgentSteps      uint64
-	AutoCompactPercent uint64
-	MaxToolResultBytes uint64
-	skillAuthorities   []string
-	authPath           string
+	AdditionalDirectories []string
+	MCP                   *mcp.Runtime
+	LaunchDirectory       string
+	DefaultEffort         string
+	SettingsWarnings      []string
+	Placement             ToolPlacement
+	ContextLimits         ContextLimits
+	Root                  string
+	omitInstructions      bool
+	MaxAgentSteps         uint64
+	AutoCompactPercent    uint64
+	MaxToolResultBytes    uint64
+	skillAuthorities      []string
+	authPath              string
 }
 
 func Open(root, authPath string) (*Workspace, error) {
@@ -64,6 +65,21 @@ func OpenConfigured(root, authPath, storage, cwd string) (*Workspace, error) {
 		return nil, err
 	}
 	w.LaunchDirectory = cwd
+	primary, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := profile.SavedDirectories(storage, primary)
+	if errors.Is(err, profile.ErrInvalidDirectories) {
+		w.SettingsWarnings = append(w.SettingsWarnings, err.Error())
+	} else if err != nil {
+		return nil, err
+	}
+	for _, dir := range dirs {
+		if profile.DirectoryAvailable(dir) {
+			w.AdditionalDirectories = append(w.AdditionalDirectories, dir)
+		}
+	}
 	layers, err := profile.SettingsLayers(storage, w.Root)
 	if err != nil {
 		return nil, err
@@ -189,11 +205,29 @@ func (w *Workspace) resolve(raw string) (string, error) {
 	return base, nil
 }
 func (w *Workspace) relative(path string) (string, bool) {
-	rel, err := filepath.Rel(w.Root, path)
+	return relativeTo(w.Root, path)
+}
+
+func relativeTo(root, path string) (string, bool) {
+	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return path, false
 	}
 	return filepath.ToSlash(rel), true
+}
+
+// containingRoot keeps the primary directory's relative paths stable. Files
+// in an additional directory retain absolute paths in diffs and tool results.
+func (w *Workspace) containingRoot(path string) string {
+	if _, inside := w.relative(path); inside {
+		return w.Root
+	}
+	for _, dir := range w.AdditionalDirectories {
+		if _, inside := relativeTo(dir, path); inside {
+			return dir
+		}
+	}
+	return ""
 }
 
 const maxFileBytes = 4 << 20
@@ -260,7 +294,8 @@ func (w *Workspace) Instructions(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, in := w.relative(target); !in {
+	root := w.containingRoot(target)
+	if root == "" {
 		return "", nil
 	}
 	info, err := os.Stat(target)
@@ -270,17 +305,19 @@ func (w *Workspace) Instructions(path string) (string, error) {
 	if info == nil || !info.IsDir() {
 		target = filepath.Dir(target)
 	}
-	relative, inside := w.relative(target)
+	relative, inside := relativeTo(root, target)
 	if !inside {
 		return "", fmt.Errorf("workspace root is unavailable: %s", w.Root)
 	}
-	dirs := []string{w.Root}
+	dirs := []string{root}
 	if relative != "." {
 		for _, part := range strings.Split(relative, "/") {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	return w.instructionBlocks(dirs)
+	local := *w
+	local.Root = root
+	return local.instructionBlocks(dirs)
 }
 
 type Action struct {
@@ -367,7 +404,8 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		return nil, err
 	}
 	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins}
-	rel, inside := w.relative(target)
+	rel, _ := w.relative(target)
+	inside := w.containingRoot(target) != ""
 	switch call.Name {
 	case "shell":
 		info, err := os.Stat(target)

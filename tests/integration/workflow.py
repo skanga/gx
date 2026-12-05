@@ -583,6 +583,54 @@ def configure(*args):
 assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
 steps = []
 requests, reviews = [], []
+def workspace_cmd(*args, cwd=repo, code=0):
+    r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
+    assert r.returncode == code and not r.stderr, r
+    return json.loads(r.stdout)
+
+extra = repo.parent / "second project"
+extra.mkdir()
+(extra / "file.txt").write_text("Contents of the second project.")
+(extra / "AGENTS.md").write_text("SECOND_PROJECT_RULE")
+assert workspace_cmd()["additional_directories"] == []
+added = workspace_cmd("add", "../second project")
+assert added["saved_changed"] and added["runtime_changed"] and added["primary_directory"] == str(repo)
+assert added["additional_directories"] == [dict(path=str(extra), saved=True, command_line=False, available=True, active=True)]
+assert not workspace_cmd("add", str(extra))["changed"]
+assert workspace_cmd("list", cwd=extra)["additional_directories"] == []
+assert workspace_cmd("add", ".", code=1)["code"] == "PrimaryDirectory"
+assert workspace_cmd("add", str(extra / "file.txt"), code=1)["code"] == "NotDirectory"
+steps = [("read_file", {"path":str(extra / "file.txt")})]
+t = Terminal(flags=("ask", "--auto", "--no-save", "Check the other project's instructions."),
+             first_output=b"Session continued.")
+t.close(finished=True)
+assert len(requests) == 2 and str(extra) in requests[0]["messages"][0]["content"]
+assert "SECOND_PROJECT_RULE" in requests[1]["messages"][-1]["content"]
+requests.clear()
+steps = []
+extra.rename(repo.parent / "moved")
+assert not workspace_cmd()["additional_directories"][0]["active"]
+assert workspace_cmd("remove", str(extra))["changed"]
+assert workspace_cmd("remove", str(extra), code=1)["code"] == "InvalidPath"
+assert not workspace_cmd("clear")["changed"]
+for i in range(16):
+    (extra.parent / str(i)).mkdir()
+    assert workspace_cmd("add", str(extra.parent / str(i)))["changed"]
+assert workspace_cmd("add", "../moved", code=1)["code"] == "TooManyDirectories"
+assert workspace_cmd("clear")["additional_directories"] == []
+settings_path = Path(env["GX_HOME"]) / "settings.json"
+settings = json.loads(settings_path.read_text())
+settings["workspaces"][str(repo)].update(additional_directories="broken", effort="low")
+settings_path.write_text(json.dumps(settings))
+for command, changed in [("list", False), ("clear", True)]:
+    r = subprocess.run([binary, "workspace", command, "--json"], cwd=repo, env=env, capture_output=True)
+    assert r.returncode == 0 and b"additional_directories" in r.stderr, r
+    result = json.loads(r.stdout)
+    assert result["changed"] == changed and result["additional_directories"] == []
+    assert not result.get("runtime_changed")
+assert json.loads(settings_path.read_text())["workspaces"][str(repo)] == {"effort":"low"}
+settings_path.unlink()
+
 # -c follows the last interactive turn even when a newer ask or picker
 # selection changes the latest session in this workspace.
 remember_home = {"GX_HOME": str(tmp / "remembered-profile")}

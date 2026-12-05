@@ -173,6 +173,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	Directories json.RawMessage `json:"additional_directories"`
 	Effort      json.RawMessage `json:"effort"`
 	EnabledMCP  []string        `json:"enabledMcpjsonServers"`
 	DisabledMCP []string        `json:"disabledMcpjsonServers"`

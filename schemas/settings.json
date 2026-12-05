@@ -45,6 +45,13 @@
         "skill_symlink_authorities": {
           "$ref": "#/$defs/skill_symlink_authorities"
         },
+        "additional_directories": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"type": "string"},
+          "description": "Additional workspace directories saved by gx workspace add."
+        },
         "enabledMcpjsonServers": {
           "$ref": "#/$defs/server_names"
         },

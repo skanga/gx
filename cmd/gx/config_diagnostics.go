@@ -69,6 +69,8 @@ func ignoredSettingDetail(key string) string {
 
 func projectSettingFix(key, file string) string {
 	switch key {
+	case "additional_directories":
+		return "use gx workspace add to manage additional workspace directories"
 	case "permission_mode":
 		return "use /permissions to select the profile default"
 	case "permission":

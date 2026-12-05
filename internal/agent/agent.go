@@ -247,6 +247,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
 		contextWindow = p.ContextWindow()
 	}
+	if len(a.Workspace.AdditionalDirectories) > 0 {
+		dirs, _ := json.Marshal(a.Workspace.AdditionalDirectories)
+		basePrompt += "\nAdditional workspace directories (absolute paths): " + string(dirs)
+	}
 	basePrompt += a.Workspace.SkillInstructions(contextWindow, catalog)
 	emit := a.AssistantText
 	if emit == nil {
