@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"gx/internal/agent"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -33,6 +34,7 @@ func (c turnClock) elapsed(now time.Time) time.Duration {
 type turnStatus struct {
 	clock         turnClock
 	compacting    time.Time
+	summary       compactionProgress
 	promptOpen    bool
 	phase         string
 	input, output uint64
@@ -46,16 +48,26 @@ func (t *Terminal) startTurnClock() {
 	t.progress.phase = "Thinking"
 }
 
-func (t *Terminal) setCompacting(active bool) {
+func (t *Terminal) updateCompaction(stage agent.CompactionStage, percent int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
-	if active {
-		t.progress.compacting = now
-	} else {
-		t.progress.compacting = time.Time{}
+	p := &t.progress
+	switch stage {
+	case agent.CompactionStarted:
+		p.compacting = now
+		p.summary = compactionProgress{}
+		p.clock.wait(true, now)
+	case agent.CompactionRequested:
+		p.summary.asked(now)
+	case agent.CompactionWriting:
+		p.summary.written(percent, now)
+	case agent.CompactionSaving:
+		p.summary.saving = true
+	case agent.CompactionEnded:
+		p.compacting = time.Time{}
+		p.clock.wait(p.promptOpen, now)
 	}
-	t.progress.clock.wait(active || t.progress.promptOpen, now)
 }
 
 func (t *Terminal) setPromptOpen(open bool) {
@@ -83,7 +95,9 @@ func (t *Terminal) paintTurnProgress() {
 	if err != nil || h < 2 || w < 2 {
 		return
 	}
-	label := t.progress.label(time.Now())
+	now := time.Now()
+	t.progress.summary.observe(now)
+	label := t.progress.label(now)
 	label = wrapRows(label, w-1)[0]
 	if label == t.progress.painted {
 		return
@@ -94,7 +108,7 @@ func (t *Terminal) paintTurnProgress() {
 
 func (p turnStatus) label(now time.Time) string {
 	if !p.compacting.IsZero() {
-		return fmt.Sprintf("• Compacting (%s)", max(0, now.Sub(p.compacting)).Truncate(time.Second))
+		return fmt.Sprintf("• Compacting %d%% (%s)", p.summary.percent(), max(0, now.Sub(p.compacting)).Truncate(time.Second))
 	}
 	marker := "•"
 	label := p.phase

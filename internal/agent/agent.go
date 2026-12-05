@@ -57,7 +57,7 @@ type Agent struct {
 	AssistantText       func(string)
 	AssistantTextDone   func()
 	RestartAnswer       func(discardBytes int)
-	CompactionActive    func(bool)
+	CompactionProgress  func(CompactionStage, int)
 	TokenProgress       func(phase string, input, output uint64)
 	RequestStarted      func()
 	SystemPrompt        string

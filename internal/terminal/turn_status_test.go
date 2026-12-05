@@ -21,7 +21,7 @@ func TestTurnClockCountsWorkAcrossOverlappingWaits(t *testing.T) {
 	check(at(20), "• Thinking (12s) (↑10 ↓20)")
 	p.compacting = at(20)
 	p.clock.wait(true, at(20))
-	check(at(23), "• Compacting (3s)")
+	check(at(23), "• Compacting 0% (3s)")
 	p.clock.wait(true, at(23)) // approval closes during compaction
 	p.compacting = time.Time{}
 	p.clock.wait(false, at(40))

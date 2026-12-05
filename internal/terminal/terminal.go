@@ -918,10 +918,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var progressTimer *time.Ticker
 	if t.raw {
 		t.Agent.TokenProgress = t.updateTurnProgress
-		t.Agent.CompactionActive = t.setCompacting
+		t.Agent.CompactionProgress = t.updateCompaction
 		defer func() {
 			t.Agent.TokenProgress = nil
-			t.Agent.CompactionActive = nil
+			t.Agent.CompactionProgress = nil
 			if progressTimer != nil {
 				progressTimer.Stop()
 			}

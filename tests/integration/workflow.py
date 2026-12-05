@@ -335,8 +335,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             summary_requests.append(request)
             answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
             if isinstance(answer, tuple):
-                held, release = answer
+                held, write_notes, release = answer
                 held.set()
+                write_notes.wait(15)
+                text = "Rules:\nFacts:\nDecisions:\nStatus:\nOpen:"
+                frame = ("data: " + json.dumps({"choices": [{"delta": {"content": text}}]}) + "\n\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(frame) + 100))
+                self.end_headers()
+                self.wfile.write(frame)
+                self.wfile.flush()
                 release.wait(15)
                 self.close_connection = True
                 return
@@ -1385,7 +1394,7 @@ assert any(m["role"] == "tool" and json.loads(m["content"]) == answers for m in 
 summary_replies[:] = ['Turn 1\nIn between: Asked for output preferences.\nT1: Collected two answers.\n'
                      'Rules:\nR1 (T1): "Green"\nR2 (T1): "Which color?"\nR3 (turn 1): "Long"']
 t.send(b"/compact")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"gx> ")
 t.close(terminate=True)
 requests.clear()
@@ -1813,7 +1822,7 @@ requests.clear()
 # retrieve it through the handle advertised in the compaction checkpoint.
 t = Terminal(resume=True)
 t.send(b"/compact")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.close()
 steps = [("read_tool_result", {"handle": image_handle.removesuffix(".txt"), "start_byte": 1, "byte_count": 1})]
 requests.clear()
@@ -3312,7 +3321,7 @@ steps = [("read_tool_result", {"handle": handle, "query": "complete result"})]
 exchange(t, "Search again after resuming.")
 assert "2|end of complete result" in requests[-1]["messages"][-1]["content"]
 t.send(b"/compact")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"gx> ")
 t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 t.close(terminate=True)
@@ -3352,7 +3361,7 @@ t = Terminal()
 exchange(t, "Read the file before automatic compaction.")
 assert any(m["role"] == "tool" for m in requests[-1]["messages"])
 t.send(b"Continue with earlier work.")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 messages = requests[-1]["messages"]
@@ -3370,7 +3379,7 @@ steps = []
 t = Terminal()
 exchange(t, "Finish the first turn.")
 t.send(b"Continue in this small window.")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"compacted request exceeds the model context window")
 t.expect(b"gx> ")
 assert len(requests) == 1 and len(summary_requests) == 1
@@ -3384,7 +3393,7 @@ overflow_at = 2
 steps = [("read_file", {"path": "AGENTS.md"})]
 t = Terminal()
 t.send(b"Inspect the project instructions.")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"compacted request exceeds the model context window")
 t.expect(b"gx> ")
 assert len(requests) == 2 and len(summary_requests) == 1
@@ -3447,7 +3456,7 @@ summary_replies[:] = [
 ]
 for _ in range(2):
     t.send(b"/compact")
-    t.expect(b"Conversation compacted.")
+    t.expect(b"Context compacted (")
     t.expect(b"gx> ")
 t.close(terminate=True)
 requests.clear()
@@ -3497,7 +3506,7 @@ summary_replies[:] = [
     "Facts:\nF1 (T1): logged the result in invented.txt."
 ]
 t.send(b"/compact")
-t.expect(b"Conversation compacted.")
+t.expect(b"Context compacted (")
 t.expect(b"gx> ")
 t.close(terminate=True)
 t = Terminal(True)
@@ -3519,7 +3528,7 @@ for follow_reply in ["Turn 1\nIn between: Recovered the missing work note.\nT1: 
     summary_requests.clear()
     summary_replies[:] = ["Primary summary survives.", follow_reply]
     t.send(b"/compact")
-    t.expect(b"Conversation compacted.")
+    t.expect(b"Context compacted (")
     t.expect(b"gx> ")
     t.close(terminate=True)
     assert len(summary_requests) == 2 and not summary_replies
@@ -3545,19 +3554,23 @@ assert b"saved thinking" not in t.output
 exchange(t, "First uncompacted turn.")
 exchange(t, "Second uncompacted turn.")
 held, release = threading.Event(), threading.Event()
-summary_replies[:] = [(held, release)]
+write_notes = threading.Event()
+summary_replies[:] = [(held, write_notes, release)]
 t.send(b"/compact")
 t.expect(b"Compaction can drop the saved thinking of azure/gpt-5.4-mini")
 t.expect(b"Press Esc to cancel.")
 try:
     assert held.wait(10)
-    t.expect("• Compacting (1s)".encode())
+    t.expect("• Compacting 1% (".encode())
+    write_notes.set()
+    t.expect("• Compacting 99% (".encode())
     os.write(t.fd, b"\x1b")
     t.expect(b"Interrupted.")
     t.expect(b"gx> ")
     t.expect(b"\x1b]7501;state=idle:app=gx\x1b\\")
-    assert t.output.count(b"saved thinking") == 1 and b"Conversation compacted." not in t.output
+    assert t.output.count(b"saved thinking") == 1 and b"Context compacted (" not in t.output
 finally:
+    write_notes.set()
     release.set()
 t.close(terminate=True)
 t = Terminal(True)

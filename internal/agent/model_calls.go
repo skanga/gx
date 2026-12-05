@@ -102,7 +102,7 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			}
 		}
 		if emit != nil {
-			if text != "" {
+			if text != "" && purpose != "compaction" {
 				r.ShowedText = true
 			}
 			emit(text)
