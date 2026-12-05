@@ -29,6 +29,7 @@ import (
 )
 
 type askOptions struct {
+	directories                                             profile.DirectoryLaunch
 	placement                                               workspace.ToolPlacement
 	contextLimits                                           workspace.ContextLimits
 	imagePaths                                              []string
@@ -52,7 +53,7 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 
 // Ask accepts options between prompt words. Consume each option's value before
 // looking for output flags, including when a value itself starts with a dash.
-func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
+func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount int) error {
 	var prompt []string
 	var firstErr error
 	for i := 0; i < len(args); i++ {
@@ -66,6 +67,21 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 			continue
 		}
 		key, value, attached := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
+		if i >= globalCount && (key == "add-dir" || key == "no-additional-dirs") {
+			if firstErr == nil {
+				example := "--" + key
+				if key == "add-dir" {
+					example += " <path>"
+				}
+				firstErr = fmt.Errorf("unknown flag --%s; it goes before the command: gx %s ask", key, example)
+			}
+			continue
+		}
+		if i < globalCount {
+			if err := directoryFlagError(key, value, attached, args[i+1:globalCount]); err != nil {
+				return err
+			}
+		}
 		f := cli.Lookup(key)
 		if f == nil {
 			if firstErr == nil {
@@ -225,8 +241,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "WorkspaceError", err)
 	}
 	repo := repositoryRoot(cwd)
-	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd)
+	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, o.directories)
 	if err != nil {
+		var dirErr *profile.DirectoryError
+		if errors.As(err, &dirErr) {
+			return o.inputFailure(1, dirErr.Code, dirErr.Message)
+		}
 		return fail(1, "WorkspaceError", err)
 	}
 	warnProjectSettings("gx ask:")

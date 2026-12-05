@@ -72,7 +72,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.Model, err = profile.Model(storage, c.ConnectionID())
 		configErr = errors.Join(configErr, err)
 	}
-	w, err := workspace.OpenConfigured(d.Workspace, c.AuthPath, storage, cwd)
+	w, err := workspace.OpenConfigured(d.Workspace, c.AuthPath, storage, cwd, profile.DirectoryLaunch{})
 	configErr = errors.Join(configErr, err)
 	if w != nil {
 		d.Workspace, d.Limit = w.Root, w.MaxAgentSteps

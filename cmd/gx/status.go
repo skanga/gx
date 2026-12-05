@@ -67,7 +67,7 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	if err != nil {
 		return err
 	}
-	w, err := workspace.OpenConfigured(repositoryRoot(cwd), client.AuthPath, storage, cwd)
+	w, err := workspace.OpenConfigured(repositoryRoot(cwd), client.AuthPath, storage, cwd, profile.DirectoryLaunch{})
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,16 @@ type launchOptions struct {
 	pick       bool
 }
 
+func directoryFlagError(key, value string, assigned bool, rest []string) error {
+	if key == "no-additional-dirs" && assigned {
+		return &usageError{"--no-additional-dirs doesn't take a value"}
+	}
+	if key == "add-dir" && ((assigned && value == "") || (!assigned && (len(rest) == 0 || rest[0] == ""))) {
+		return &usageError{"--add-dir requires a directory path"}
+	}
+	return nil
+}
+
 // parseLaunch leaves command-specific arguments for the command, but accepts
 // launch flags on either side of a single interactive prompt.
 func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, error) {
@@ -29,6 +39,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
 			key, value, assigned := strings.Cut(strings.TrimLeft(word, "-"), "=")
+			if err := directoryFlagError(key, value, assigned, args[i+1:]); err != nil {
+				return launch, nil, err
+			}
 			switch key {
 			case "r", "resume", "c", "continue":
 				launch.resume = true

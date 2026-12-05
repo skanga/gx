@@ -100,7 +100,7 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
+	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
 	"mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
@@ -158,7 +158,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 				candidates = append(candidates, "--version", "-v")
 			}
 			cli.VisitAll(func(f *flag.Flag) {
-				if path == "ask" && (f.Name == "r" || f.Name == "c" || f.Name == "continue") {
+				if path == "ask" && (f.Name == "r" || f.Name == "c" || f.Name == "continue" || f.Name == "add-dir" || f.Name == "no-additional-dirs") {
 					return
 				}
 				name := "--" + f.Name

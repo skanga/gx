@@ -608,6 +608,54 @@ assert len(requests) == 2 and str(extra) in requests[0]["messages"][0]["content"
 assert "SECOND_PROJECT_RULE" in requests[1]["messages"][-1]["content"]
 requests.clear()
 steps = []
+launch_dir = repo.parent / "launch project"
+launch_dir.mkdir()
+launch_alias = repo / "launch-alias"
+launch_alias.symlink_to(launch_dir, target_is_directory=True)
+for flags, expected in [
+    (("--add-dir", "../launch project", "--add-dir=launch-alias"), [extra, launch_dir]),
+    (("--no-additional-dirs",), []),
+    (("--no-additional-dirs", "--add-dir", "../second project"), [extra]),
+]:
+    t = Terminal(flags=(*flags, "ask", "--no-save", "Identify this launch's directories."),
+                 first_output=b"Session continued.")
+    t.close(finished=True)
+    system = requests.pop()["messages"][0]["content"]
+    if expected:
+        listed = system.split("Additional workspace directories (absolute paths): ", 1)[1].splitlines()[0]
+        assert json.loads(listed) == list(map(str, expected)), system
+    else:
+        assert "Additional workspace directories" not in system, system
+# Launch-only directories work in a terminal and are discarded on resume.
+t = Terminal(flags=("--no-additional-dirs", "--add-dir", "launch-alias"))
+t.send(b"Identify this interactive workspace.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+sid = t.status(1, True)
+t.close()
+assert str(launch_dir) in requests.pop()["messages"][0]["content"]
+t = Terminal(flags=("session", "resume", sid))
+t.send(b"Identify this resumed workspace.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.close()
+system = requests.pop()["messages"][0]["content"]
+assert str(extra) in system and str(launch_dir) not in system
+assert workspace_cmd()["additional_directories"] == added["additional_directories"]
+
+def directory_failure(flags, error, code=1):
+    r = subprocess.run([binary, *flags], cwd=repo, env=env, capture_output=True)
+    assert r.returncode == code and not r.stderr and json.loads(r.stdout)["error"] == error, r
+
+for path, error in [(".", "PrimaryDirectory"), ("missing", "PathNotFound"),
+                    (str(extra / "file.txt"), "NotDirectory"), ("launch-alias/..", "PrimaryDirectory")]:
+    directory_failure(["--add-dir", path, "ask", "--json", "hello"], error)
+directory_failure(["ask", "--add-dir", "../launch project", "hello", "--json"], "InvalidAskArgs", 2)
+r = subprocess.run([binary, "--no-additional-dirs", "workspace", "--json"], cwd=repo, env=env, capture_output=True)
+assert r.returncode == 2 and not r.stdout and b"only supported" in r.stderr, r
+for args in [("--add-dir=",), ("--no-additional-dirs=false",), ("--add-dir", "")]:
+    r = subprocess.run([binary, *args, "ask", "--json", "hello"], cwd=repo, env=env, capture_output=True)
+    assert r.returncode == 2 and not r.stdout and b"gx:" in r.stderr, r
 extra.rename(repo.parent / "moved")
 assert not workspace_cmd()["additional_directories"][0]["active"]
 assert workspace_cmd("remove", str(extra))["changed"]
@@ -617,6 +665,7 @@ for i in range(16):
     (extra.parent / str(i)).mkdir()
     assert workspace_cmd("add", str(extra.parent / str(i)))["changed"]
 assert workspace_cmd("add", "../moved", code=1)["code"] == "TooManyDirectories"
+directory_failure(["--no-additional-dirs", "--add-dir", "../moved", "ask", "--json", "hello"], "TooManyDirectories")
 assert workspace_cmd("clear")["additional_directories"] == []
 settings_path = Path(env["GX_HOME"]) / "settings.json"
 settings = json.loads(settings_path.read_text())

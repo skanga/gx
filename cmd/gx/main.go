@@ -99,6 +99,12 @@ func run() error {
 		}
 		cli.BoolFunc(option, "select "+value+" permission mode", func(string) error { *mode = value; return nil })
 	}
+	var directories profile.DirectoryLaunch
+	cli.Func("add-dir", "include a workspace directory for this launch (repeatable)", func(path string) error {
+		directories.Added = append(directories.Added, path)
+		return nil
+	})
+	cli.BoolVar(&directories.SuppressSaved, "no-additional-dirs", false, "ignore saved additional directories for this launch")
 	var placement workspace.ToolPlacement
 	cli.Func("tool-placement", "offer a built-in directly or through toolbox: name=direct|toolbox (repeatable)", placement.Set)
 	var limits workspace.ContextLimits
@@ -120,7 +126,7 @@ func run() error {
 	var parseErr error
 	var command []string
 	if isAsk {
-		parseErr = ask.parseFlags(cli, args)
+		parseErr = ask.parseFlags(cli, args, askIndex)
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}
@@ -136,6 +142,9 @@ func run() error {
 	}
 	if len(command) > 1 {
 		subcommand = command[1]
+	}
+	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
+		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
 	}
 	if verb == "completion" {
 		return shellCompletion(cli, command[1:], os.Stdout)
@@ -310,6 +319,7 @@ func run() error {
 		return listModels(ctx, client, command[1:], os.Stdout)
 	}
 	if isAsk {
+		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
 		return ask.run(cli.Args(), storage, client, *mode, effort, fast)
@@ -344,7 +354,7 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd)
+	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 	if err != nil {
 		return err
 	}

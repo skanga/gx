@@ -3,11 +3,11 @@ package profile
 import (
 	"encoding/json"
 	"errors"
-
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
+	"unicode/utf8"
 )
 
 const DirectoryLimit = 16
@@ -52,36 +52,78 @@ func DirectoryAvailable(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func ChangeDirectories(storage, primary, action, operand string) (paths []string, changed bool, err error) {
+// DirectoryLaunch holds workspace options for one process. Saved entries still
+// count toward the limit when suppressed or temporarily unavailable.
+type DirectoryLaunch struct {
+	Added         []string
+	SuppressSaved bool
+}
+
+func (opts DirectoryLaunch) Active(primary string, saved []string) ([]string, error) {
+	all := slices.Clone(saved)
+	supplied := make(map[string]bool, len(opts.Added))
+	for _, operand := range opts.Added {
+		path, err := directoryPath(primary, operand, false)
+		if err != nil {
+			return nil, err
+		}
+		supplied[path] = true
+		if slices.Contains(all, path) {
+			continue
+		}
+		if len(all) >= DirectoryLimit {
+			return nil, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
+		}
+		all = append(all, path)
+	}
+	var active []string
+	for _, path := range all {
+		if supplied[path] || (!opts.SuppressSaved && DirectoryAvailable(path)) {
+			active = append(active, path)
+		}
+	}
+	return active, nil
+}
+
+func directoryPath(primary, operand string, removing bool) (string, error) {
+	if operand == "" || !utf8.ValidString(operand) {
+		return "", &DirectoryError{"InvalidPath", "path is invalid"}
+	}
 	path := operand
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(primary, path)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if removing && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
+			return filepath.Clean(path), nil
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			return "", &DirectoryError{"NotDirectory", "path is not a directory"}
+		}
+		return "", &DirectoryError{"PathNotFound", "directory does not exist"}
+	}
+	if !removing {
+		if real == primary {
+			return "", &DirectoryError{"PrimaryDirectory", "the primary workspace cannot be added or removed"}
+		}
+		info, err := os.Stat(real)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", &DirectoryError{"NotDirectory", "path is not a directory"}
+		}
+	}
+	return real, nil
+}
+
+func ChangeDirectories(storage, primary, action, operand string) (paths []string, changed bool, err error) {
+	var path string
 	if action != "clear" {
-		if !filepath.IsAbs(path) {
-			path = primary + string(filepath.Separator) + path
-		}
-		real, e := filepath.EvalSymlinks(path)
-		switch {
-		case e == nil:
-			path = real
-			info, e := os.Stat(real)
-			if e != nil {
-				return nil, false, e
-			}
-			if !info.IsDir() && action == "add" {
-				return nil, false, &DirectoryError{"NotDirectory", "path is not a directory"}
-			}
-		case errors.Is(e, os.ErrNotExist), errors.Is(e, syscall.ENOTDIR):
-			if action == "add" {
-				if errors.Is(e, syscall.ENOTDIR) {
-					return nil, false, &DirectoryError{"NotDirectory", "path is not a directory"}
-				}
-				return nil, false, &DirectoryError{"PathNotFound", "directory does not exist"}
-			}
-			path = filepath.Clean(path)
-		default:
-			return nil, false, e
-		}
-		if path == primary && action == "add" {
-			return nil, false, &DirectoryError{"PrimaryDirectory", "the primary workspace cannot be added or removed"}
+		path, err = directoryPath(primary, operand, action == "remove")
+		if err != nil {
+			return nil, false, err
 		}
 	}
 	changed, err = editSettings(storage, []string{"workspaces", primary}, true, func(node map[string]any) (bool, error) {

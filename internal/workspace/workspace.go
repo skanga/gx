@@ -59,7 +59,7 @@ func Open(root, authPath string) (*Workspace, error) {
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
-func OpenConfigured(root, authPath, storage, cwd string) (*Workspace, error) {
+func OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
 	w, err := Open(root, authPath)
 	if err != nil {
 		return nil, err
@@ -75,10 +75,9 @@ func OpenConfigured(root, authPath, storage, cwd string) (*Workspace, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	for _, dir := range dirs {
-		if profile.DirectoryAvailable(dir) {
-			w.AdditionalDirectories = append(w.AdditionalDirectories, dir)
-		}
+	w.AdditionalDirectories, err = launch.Active(primary, dirs)
+	if err != nil {
+		return nil, err
 	}
 	layers, err := profile.SettingsLayers(storage, w.Root)
 	if err != nil {
