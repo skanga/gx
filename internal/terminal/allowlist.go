@@ -86,3 +86,46 @@ func (t *Terminal) allowlist(line string) error {
 	}
 	return t.printRules(scope)
 }
+
+// Only the word under the cursor is displayed. Earlier words form the prefix
+// that is restored when a selection replaces the draft.
+func (m *slashMenu) allowlistArguments(query string) {
+	parent, prefix := "", strings.ToLower(query)
+	if i := strings.LastIndexByte(prefix, ' '); i >= 0 {
+		parent = strings.Join(strings.Fields(prefix[:i]), " ")
+		prefix = prefix[i+1:]
+	}
+	if parent != "" {
+		m.command += " " + parent
+	}
+	scope, action, _ := strings.Cut(parent, " ")
+	scoped := scope == "global" || scope == "workspace"
+	if !scoped {
+		action = parent
+	}
+	var options string
+	switch action {
+	case "":
+		options = "add remove reset"
+		if !scoped {
+			options = "view add remove reset workspace global"
+		}
+		m.moreArguments = true
+	case "view":
+		if !scoped {
+			options = "effective workspace global"
+		}
+	case "add", "remove":
+		options = "command tool"
+		m.moreArguments = true
+	case "add tool", "remove tool":
+		options = "read_file write_file edit_file list_files search skill"
+	case "reset":
+		options = "commands tools all"
+	}
+	for _, option := range strings.Fields(options) {
+		if strings.HasPrefix(option, prefix) {
+			m.items = append(m.items, slashCommand{name: option})
+		}
+	}
+}

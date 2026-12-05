@@ -32,6 +32,7 @@ type slashMenu struct {
 	selected, first int
 	dismissed       bool
 	command         string
+	moreArguments   bool
 	servers         []mcp.Server
 	loaded          time.Time
 }
@@ -42,7 +43,8 @@ func (m *slashMenu) update(c *composer) {
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	name, arg, hasArg := strings.Cut(query, " ")
 	m.command = ""
-	if !strings.HasPrefix(query, "/") || hasArg && name != "/permissions" && name != "/mcp" {
+	m.moreArguments = false
+	if !strings.HasPrefix(query, "/") || hasArg && name != "/permissions" && name != "/mcp" && name != "/allowlist" {
 		m.dismissed = false
 		return
 	}
@@ -73,6 +75,10 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
+	if m.command == "/allowlist" {
+		m.allowlistArguments(query)
+		return
+	}
 	if m.command == "/permissions" {
 		for _, mode := range []string{"ask", "auto", "full-access", "reset"} {
 			if strings.HasPrefix(mode, strings.ToLower(strings.TrimSpace(query))) {
@@ -166,6 +172,9 @@ func (c *composer) slashKey(k key) bool {
 			command = m.command + " " + command
 		}
 		if k == '\t' {
+			if m.moreArguments || command == "/allowlist" {
+				command += " "
+			}
 			c.set(command)
 			c.slash.update(c)
 			return true

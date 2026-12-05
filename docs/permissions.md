@@ -26,3 +26,5 @@ The following single-command forms can run directly in auto mode inside the work
 - Other shells and commands go to review, including `go test`, arbitrary package scripts, installers, Git fetch, shell expansion, pipelines, chains and redirections other than a literal trailing ` 2>&1`. gx deliberately accepts fewer forms here than fx, which also handles multi-stage command parsing.
 
 On Unix, cancellation targets the shell's process group. On Windows, gx starts the command in a separate process group and uses taskkill with the tree option. Cross-compilation establishes build compatibility. Native interruption tests establish runtime behavior for each platform.
+
+In the interactive composer, Tab completes each part of an allowlist command. For example, type `/allowlist global add tool ` to see tool names for a profile-wide rule. Enter submits the selected rule. For a shell command rule, complete `command` and type the command pattern yourself.

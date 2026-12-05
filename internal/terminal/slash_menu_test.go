@@ -82,3 +82,33 @@ func TestSlashMCPArguments(t *testing.T) {
 		t.Fatal(c.slash.items)
 	}
 }
+
+func TestAllowlistTabCompletion(t *testing.T) {
+	for _, tc := range []struct{ draft, want string }{
+		{"/allowlist v", "/allowlist view "},
+		{"/allowlist view gl", "/allowlist view global"},
+		{"/allowlist GLOBAL   RE", "/allowlist global remove "},
+		{"/allowlist global reset com", "/allowlist global reset commands"},
+		{"/allowlist add com", "/allowlist add command "},
+		{"/allowlist workspace add tool rea", "/allowlist workspace add tool read_file"},
+		{"/allowlist remove tool ski", "/allowlist remove tool skill"},
+	} {
+		var c composer
+		c.set(tc.draft)
+		c.slash.update(&c)
+		if !c.slashKey('\t') || string(c.text) != tc.want {
+			t.Errorf("%q completed to %q, want %q", tc.draft, c.text, tc.want)
+		}
+	}
+	for _, draft := range []string{
+		"/allowlist add command go test ./...", "/allowlist remove tool custom",
+		"/allowlist workspace view ", "/allowlist reset all ", "/allowlist add tool skill extra",
+	} {
+		var c composer
+		c.set(draft)
+		c.slash.update(&c)
+		if c.slashKey('\r') || string(c.text) != draft {
+			t.Errorf("Enter changed %q to %q", draft, c.text)
+		}
+	}
+}
