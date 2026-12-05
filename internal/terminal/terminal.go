@@ -23,6 +23,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/attachment"
 	"gx/internal/filelock"
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -40,6 +41,7 @@ const modHelp = "/mods                 List, inspect, install, update, enable, d
 
 const help = `/help                 Show commands and keys
 /status               Show current session and connection details
+/credits              Show Vercel AI Gateway credits
 /compact              Compact earlier conversation turns
 /paste                Attach an image from the local macOS clipboard
 /image <path>         Attach a file to your next message
@@ -921,6 +923,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
 	var feedbackExpiry <-chan time.Time
+	var creditsReply <-chan string
 	var manualCompaction bool
 	var workingTurn bool
 	var progressTick <-chan time.Time
@@ -1341,6 +1344,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			progressTimer = time.NewTicker(100 * time.Millisecond)
 			progressTick = progressTimer.C
 		}
+		visibleCredits := creditsReply
+		if waiting != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || done != nil {
+			visibleCredits = nil
+		}
 		select {
 		case <-progressTick:
 			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
@@ -1379,6 +1386,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.updateWorkspaceActions()
 				input.updateInline(t.Agent.Workspace)
 			}
+			t.draw(prefix, &input)
+		case message := <-visibleCredits:
+			creditsReply = nil
+			t.hide()
+			t.print(message + "\n")
 			t.draw(prefix, &input)
 		case <-feedbackExpiry:
 			feedbackExpiry = nil
@@ -2025,6 +2037,27 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if waiting == nil && strings.TrimSpace(line) == "/paste" {
 				input.clear()
 				startClipboard(true)
+				t.draw(prefix, &input)
+				continue
+			}
+			if waiting == nil && (strings.TrimSpace(line) == "/credits" || strings.TrimSpace(line) == "/balance") {
+				t.hide()
+				input.clear()
+				if creditsReply != nil {
+					t.print("Credits are still loading.\n")
+				} else {
+					t.print("Checking credits…\n")
+					reply := make(chan string, 1)
+					creditsReply = reply
+					go func() {
+						c, err := gateway.FetchCredits(turns)
+						if err != nil {
+							reply <- gateway.SafeLine(err.Error())
+							return
+						}
+						reply <- c.Text("")
+					}()
+				}
 				t.draw(prefix, &input)
 				continue
 			}

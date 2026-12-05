@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -159,6 +160,36 @@ func run() error {
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
 	}
+	if verb == "balance" {
+		verb = "credits"
+	}
+	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
+		fmt.Println("gx credits [--json]\nShow Vercel AI Gateway credit and Token Pass balances.")
+		return nil
+	}
+	if verb == "credits" {
+		if len(command) > 2 || len(command) == 2 && subcommand != "--json" {
+			return &usageError{"usage: gx credits [--json]"}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		c, err := gateway.FetchCredits(ctx)
+		if err != nil {
+			if subcommand == "--json" {
+				if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "credits", "error": err.Error()}); e != nil {
+					return e
+				}
+			} else {
+				fmt.Println("[credits] error: " + gateway.SafeLine(err.Error()))
+			}
+			return errReported
+		}
+		if subcommand == "--json" {
+			return json.NewEncoder(os.Stdout).Encode(c)
+		}
+		_, err = fmt.Fprintln(os.Stdout, c.Text("[credits] "))
+		return err
+	}
 	if verb == "completion" {
 		return shellCompletion(cli, command[1:], os.Stdout)
 	}
@@ -206,7 +237,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx config | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}

@@ -82,6 +82,10 @@ codex_recovery_endings = {
 
 
 
+credits_queries = []
+credits_release = threading.Event()
+
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -89,6 +93,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/coding-agent/v1/credits":
+            credits_queries.append(self.headers.get("Authorization"))
+            credits_release.wait(10)
+            self.mcp_reply(403, b'{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}')
+            return
         assert self.path == "/v1/models" or self.path.startswith("/v1/models?client_version="), self.path
         models = [
             dict(slug="fixture", visibility="list", supported_in_api=True, additional_speed_tiers=["fast"],
@@ -533,7 +542,25 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     note = repo / "README.md"
     note.write_text(note.read_text() + "User's unrelated edit.\n")
     original = note.read_bytes()
-    t = Terminal()
+    if protocol == "chat" and not crash:
+        gateway_port = server.server_port if server else 80
+        t = Terminal(extra_env={"VERCEL_OIDC_TOKEN": "", "AI_GATEWAY_API_KEY": "credits-fixture",
+                                 "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{gateway_port}"})
+        t.send(b"/credits")
+        t.expect("Checking credits…".encode())
+        os.write(t.fd, b"typing while waiting")
+        t.expect(b"gx> typing while waiting")
+        t.send(b"\x15/credits")
+        t.expect(b"Credits are still loading.")
+        os.write(t.fd, b"draft")
+        t.expect(b"gx> draft")
+        credits_release.set()
+        t.expect(b"Buy credits to use AI Gateway.")
+        t.expect(b"gx> draft")
+        assert credits_queries == ["Bearer credits-fixture"]
+        os.write(t.fd, b"\x15")
+    else:
+        t = Terminal()
     if protocol == "chat" and not crash:
         # Edit in the middle of a command, resize, then recall it from history.
         os.write(t.fd, b"/mde")

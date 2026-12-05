@@ -115,6 +115,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_CREDITS_FIXTURE") != "" {
+		http.DefaultTransport = creditsFixture{}
+	}
 	if os.Getenv("GX_MODELS_FIXTURE") == "1" {
 		http.DefaultTransport = catalogFixture{}
 	}
