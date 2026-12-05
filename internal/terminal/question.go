@@ -13,11 +13,14 @@ import (
 )
 
 type questionBatch struct {
-	entries  []agent.Question
-	current  int
-	selected []int
-	drafts   []composer
-	answers  []string
+	entries                     []agent.Question
+	current                     int
+	selected                    []int
+	drafts                      []composer
+	answers                     []string
+	renderedPage, renderedWidth int
+	questionText                string
+	descriptions                []string
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
@@ -116,14 +119,31 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 func (t *Terminal) drawQuestion(b *questionBatch) {
 	i := b.current
 	q := b.entries[i]
-	lines := strings.Split(fmt.Sprintf("Q%d of %d: %s", i+1, len(b.entries), q.Text), "\n")
+	width, height := 80, 24
+	if t.raw {
+		if w, h, err := term.GetSize(t.fd); err == nil && w >= 2 && h >= 2 {
+			width, height = w, h
+		}
+	}
+	head := fmt.Sprintf("Q%d of %d: ", i+1, len(b.entries))
+	if b.renderedWidth != width || b.renderedPage != i {
+		b.questionText = questionMarkdown(q.Text, width-len(head)-1, false)
+		b.descriptions = make([]string, len(q.Options))
+		for n, opt := range q.Options {
+			if opt.Description != "" {
+				b.descriptions[n] = questionMarkdown(opt.Description, width-5, false)
+			}
+		}
+		b.renderedWidth, b.renderedPage = width, i
+	}
+	lines := strings.Split(head+b.questionText, "\n")
 	selectedLine := 0
 	for n := 0; n <= len(q.Options); n++ {
 		label := "Other (free text)"
 		desc := ""
 		if n < len(q.Options) {
 			label = q.Options[n].Label
-			desc = q.Options[n].Description
+			desc = b.descriptions[n]
 		}
 		marker := "  "
 		if n == b.selected[i] {
@@ -141,10 +161,6 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	if !t.raw {
 		t.print(strings.Join(lines, "\n") + "\nChoose a number or enter an answer: ")
 		return
-	}
-	width, height, err := term.GetSize(t.fd)
-	if err != nil || width < 2 || height < 2 {
-		width, height = 80, 24
 	}
 	cursorColumn := 0
 	if freeform {

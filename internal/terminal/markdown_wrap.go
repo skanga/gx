@@ -1,4 +1,4 @@
-package main
+package terminal
 
 import (
 	"io"
@@ -95,7 +95,7 @@ func (b *blockWriter) writeCells(s string) {
 	}
 }
 
-func (m *markdownStream) writeBlock(first, continuation, body string) {
+func (m *MarkdownStream) writeBlock(first, continuation, body string) {
 	if first == "" && continuation == "" {
 		io.WriteString(m.out, body)
 		return

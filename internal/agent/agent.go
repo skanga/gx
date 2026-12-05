@@ -37,6 +37,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	ShowQuestionResult  func(status, result string) bool
 	AskQuestions        func(context.Context, []Question) ([]string, error)
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
@@ -398,7 +399,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "started")
 	}
-	a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
+	if call.Name != "ask_user_question" || a.ShowQuestionResult == nil {
+		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
+	}
 	if err := ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
 	}

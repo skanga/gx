@@ -1,4 +1,4 @@
-package main
+package terminal
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ var askMarkdown = goldmark.New(goldmark.WithExtensions(extension.Table, extensio
 
 // Commit output once, so terminal scrollback survives resize and interruption.
 // Hold potential block markers and open inline spans until they can be parsed.
-type markdownStream struct {
+type MarkdownStream struct {
 	out           io.Writer
 	color         bool
 	width         func() int
@@ -42,7 +42,11 @@ type markdownStream struct {
 	partial       bool
 }
 
-func (m *markdownStream) columns() int {
+func NewMarkdownStream(out io.Writer, color, light bool, width func() int) *MarkdownStream {
+	return &MarkdownStream{out: out, color: color, light: light, width: width}
+}
+
+func (m *MarkdownStream) columns() int {
 	if m.width != nil {
 		if n := m.width(); n > 0 {
 			return n
@@ -60,7 +64,7 @@ func safeMarkdownText(value string) string {
 	}, value)
 }
 
-func (m *markdownStream) push(chunk string) {
+func (m *MarkdownStream) Push(chunk string) {
 	chunk = safeMarkdownText(chunk)
 	for chunk != "" {
 		head, tail, ended := strings.Cut(chunk, "\n")
@@ -75,7 +79,7 @@ func (m *markdownStream) push(chunk string) {
 	}
 }
 
-func (m *markdownStream) preview() {
+func (m *MarkdownStream) preview() {
 	rest := m.pending.String()[m.start:]
 	if rest == "" || m.fence != "" {
 		return
@@ -115,7 +119,7 @@ func (m *markdownStream) preview() {
 	m.consume(src)
 }
 
-func (m *markdownStream) consume(src string) {
+func (m *MarkdownStream) consume(src string) {
 	m.partial = true
 	m.previous, _ = utf8.DecodeLastRuneInString(src)
 	m.start += len(src)
@@ -154,7 +158,7 @@ func fenceRun(s string) string {
 	return s[:n]
 }
 
-func (m *markdownStream) line(hasNewline bool) {
+func (m *MarkdownStream) line(hasNewline bool) {
 	line := m.pending.String()[m.start:]
 	m.pending.Reset()
 	m.start = 0
@@ -209,7 +213,7 @@ func (m *markdownStream) line(hasNewline bool) {
 	m.prose = false
 }
 
-func (m *markdownStream) openCode(language string) {
+func (m *MarkdownStream) openCode(language string) {
 	m.code = syntax.New(language, m.light)
 	if language == "" {
 		fmt.Fprintln(m.out, "─")
@@ -218,14 +222,14 @@ func (m *markdownStream) openCode(language string) {
 	}
 }
 
-func (m *markdownStream) writeCode(line string) {
+func (m *MarkdownStream) writeCode(line string) {
 	if m.color {
 		line = m.code.Line(line)
 	}
 	fmt.Fprintln(m.out, line)
 }
 
-func (m *markdownStream) closeFence() {
+func (m *MarkdownStream) closeFence() {
 	if m.unlabeled {
 		source := m.unlabeledCode.String()
 		m.openCode(syntax.Infer(source))
@@ -240,7 +244,7 @@ func (m *markdownStream) closeFence() {
 	m.fence = ""
 }
 
-func (m *markdownStream) finish() {
+func (m *MarkdownStream) Finish() {
 	if m.pending.Len() > m.start {
 		m.line(false)
 	} else if m.partial {

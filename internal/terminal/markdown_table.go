@@ -1,4 +1,4 @@
-package main
+package terminal
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-func (m *markdownStream) flushTable() {
+func (m *MarkdownStream) flushTable() {
 	if m.table.Len() == 0 {
 		return
 	}

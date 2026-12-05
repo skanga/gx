@@ -1,0 +1,86 @@
+package terminal
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gx/internal/model"
+
+	"github.com/charmbracelet/x/term"
+)
+
+func (t *Terminal) showQuestionResult(status, result string) bool {
+	if status != "completed" {
+		return false
+	}
+	color := t.raw && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	if result == model.QuestionCancelled {
+		mark := "▪"
+		if color {
+			mark = "\x1b[31m▪\x1b[0m"
+		}
+		t.printRendered(mark + " Cancelled\n")
+		return true
+	}
+	batch := model.DecodeQuestionAnswers(result)
+	if batch == nil {
+		return false
+	}
+	width := 80
+	if t.raw {
+		if w, _, err := term.GetSize(t.fd); err == nil && w > 0 {
+			width = w
+		}
+	}
+	t.printRendered(questionTranscript(batch, width, color))
+	return true
+}
+
+func questionMarkdown(raw string, width int, color bool) string {
+	raw = safeMarkdownText(raw)
+	if width < 4 {
+		return raw
+	}
+	var out strings.Builder
+	theme := os.Getenv("GX_THEME")
+	m := NewMarkdownStream(&out, color, theme == "light" || theme == "fx-light", func() int { return width })
+	m.Push(raw)
+	m.Finish()
+	if text := strings.TrimSuffix(out.String(), "\n"); strings.TrimSpace(text) != "" {
+		return text
+	}
+	return raw
+}
+
+func questionTranscript(batch []model.QuestionAnswer, width int, color bool) string {
+	var out strings.Builder
+	m := MarkdownStream{out: &out, width: func() int { return width }}
+	for i, pair := range batch {
+		first := fmt.Sprintf("  %d) ", i+1)
+		indent := strings.Repeat(" ", len(first))
+		question := questionMarkdown(pair.Question, width-len(first), color)
+		for _, line := range strings.Split(question, "\n") {
+			if blockWidth(line) > width-len(first) {
+				line = strings.TrimRight(line, " \t")
+			}
+			if line != "" {
+				m.writeBlock(first, indent, line)
+			}
+			out.WriteByte('\n')
+			first = indent
+		}
+		answer := strings.TrimSuffix(safeMarkdownText(pair.Answer), "\n")
+		for _, line := range strings.Split(answer, "\n") {
+			if blockWidth(line) > width-len(indent) {
+				line = strings.TrimRight(line, " \t")
+			}
+			if color && line != "" {
+				line = "\x1b[2m" + line + "\x1b[0m"
+			}
+			m.writeBlock(indent, indent, line)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}

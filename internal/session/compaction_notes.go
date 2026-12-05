@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 type noteSources struct {
@@ -68,8 +70,8 @@ func compactionSources(state snapshot, start, end int) noteSources {
 		}
 		if m.Role == "tool" && i < end {
 			if result, ok := questionResults[m.ToolCallID]; ok && result == m.Content {
-				for _, answer := range questionAnswerWords(result) {
-					addUser(answer)
+				for _, answer := range model.DecodeQuestionAnswers(result) {
+					addUser(answer.Answer)
 				}
 			}
 		}

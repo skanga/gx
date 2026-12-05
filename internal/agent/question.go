@@ -190,18 +190,14 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 				result = err.Error()
 				status = "error"
 			case answers == nil:
-				result = "(user cancelled the question)"
+				result = model.QuestionCancelled
 			case len(answers) != len(questions):
 				result = "question answer count mismatch"
 				status = "error"
 			default:
-				type entry struct {
-					Question string `json:"question"`
-					Answer   string `json:"answer"`
-				}
-				batch := make([]entry, len(questions))
+				batch := make([]model.QuestionAnswer, len(questions))
 				for i, q := range questions {
-					batch[i] = entry{q.Text, answers[i]}
+					batch[i] = model.QuestionAnswer{Question: q.Text, Answer: answers[i]}
 				}
 				data, _ := json.Marshal(batch)
 				result = string(data)
@@ -214,6 +210,8 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, status)
 	}
-	a.Print(result + "\n")
+	if a.ShowQuestionResult == nil || !a.ShowQuestionResult(status, result) {
+		a.Print(result + "\n")
+	}
 	return nil
 }

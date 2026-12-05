@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -246,28 +245,6 @@ func (r sourceRef) diagnostic(limit int) string {
 }
 
 var quotedRule = regexp.MustCompile(`"([^"]*)"|“([^”]*)”`)
-
-// The entire batch must match the question tool's ordered result format.
-// Questions and option descriptions originate with the model.
-func questionAnswerWords(result string) []string {
-	var batch []map[string]json.RawMessage
-	if json.Unmarshal([]byte(result), &batch) != nil || len(batch) == 0 || len(batch) > 20 {
-		return nil
-	}
-	answers := make([]string, len(batch))
-	for i, item := range batch {
-		for _, key := range []string{"question", "answer"} {
-			raw := item[key]
-			if len(raw) == 0 || raw[0] != '"' {
-				return nil
-			}
-		}
-		if json.Unmarshal(item["answer"], &answers[i]) != nil {
-			return nil
-		}
-	}
-	return answers
-}
 
 // Diagnostics travel with the entry into its archived ledger. Its original
 // wording stays available for exact duplicate and replacement checks.

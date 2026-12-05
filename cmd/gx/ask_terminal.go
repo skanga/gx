@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/terminal"
+
 	"github.com/charmbracelet/x/term"
 )
 
@@ -18,18 +20,18 @@ type askTerminal struct {
 	label    string
 	count    int
 	partial  bool
-	markdown markdownStream
+	markdown *terminal.MarkdownStream
 }
 
 func (t *askTerminal) header(model, effort string, fast, color bool) {
 	theme := os.Getenv("GX_THEME")
-	t.markdown = markdownStream{out: t.out, color: color, light: theme == "light" || theme == "fx-light", width: func() int {
+	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", func() int {
 		if file, ok := t.out.(*os.File); ok {
 			w, _, _ := term.GetSize(file.Fd())
 			return w
 		}
 		return 0
-	}}
+	})
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"
@@ -48,7 +50,7 @@ func (t *askTerminal) header(model, effort string, fast, color bool) {
 }
 
 func (t *askTerminal) finishLine() {
-	t.markdown.finish()
+	t.markdown.Finish()
 	if t.count > 1 {
 		fmt.Fprintf(t.out, " · %d calls", t.count)
 	}
@@ -65,7 +67,7 @@ func (t *askTerminal) text(text string) {
 	if t.count > 0 {
 		t.finishLine()
 	}
-	t.markdown.push(text)
+	t.markdown.Push(text)
 }
 
 func (t *askTerminal) tool(label, status string) {

@@ -1,4 +1,4 @@
-package main
+package terminal
 
 import (
 	"fmt"
@@ -13,7 +13,7 @@ var closingHashes = regexp.MustCompile(`(^|[ \t]+)#+[ \t]*$`)
 
 type orderedIndent struct{ column, shift int }
 
-func (m *markdownStream) listShift(line string) int {
+func (m *MarkdownStream) listShift(line string) int {
 	if strings.TrimSpace(line) == "" {
 		return 0
 	}
@@ -60,7 +60,7 @@ func quotePrefix(line string) (prefix, body string) {
 	return indent + strings.Repeat("│ ", depth), body
 }
 
-func (m *markdownStream) styled(text, open, close string) string {
+func (m *MarkdownStream) styled(text, open, close string) string {
 	if m.color {
 		return open + text + close
 	}
@@ -78,7 +78,7 @@ func containsTablePipe(s string) bool {
 	return false
 }
 
-func (m *markdownStream) blockLine(line string) {
+func (m *MarkdownStream) blockLine(line string) {
 	shift := m.listShift(line)
 	prefix, body := quotePrefix(line)
 	heading := headingLine.FindStringSubmatch(body)

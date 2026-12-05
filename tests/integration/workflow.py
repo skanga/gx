@@ -1218,15 +1218,15 @@ steps = []
 requests.clear()
 
 # A single tool call asks a batch, accepts a typed answer, and resumes the model.
-question_home = {"GX_HOME": str(tmp / "questions")}
-batch = [{"question": "Which format?", "options": [{"label": "Short"}, {"label": "Long"}]},
+question_home = {"GX_HOME": str(tmp / "questions"), "NO_COLOR": "1"}
+batch = [{"question": "Which **format**?", "options": [{"label": "Short"}, {"label": "Long"}]},
          {"question": "Which color?", "options": [{"label": "Red"}, {"label": "Blue"}, {"label": "other"}]}]
 steps = [("ask_user_question", {"questions": batch})]
 t = Terminal(flags=("--ask",), extra_env=question_home)
 t.send(b"Choose output preferences.")
 t.expect(b"Q1 of 2: Which format?")
 t.expect(b"\x1b]7501;state=blocked:kind=question:app=gx:msg=" +
-         base64.b64encode(b"Q1 of 2: Which format? [1] Short [2] Long [3] Other (free text)"))
+         base64.b64encode(b"Q1 of 2: Which **format**? [1] Short [2] Long [3] Other (free text)"))
 os.write(t.fd, b"\t")
 t.expect(b"Q2 of 2: Which color?")
 os.write(t.fd, b"3")
@@ -1234,13 +1234,17 @@ t.expect(b"Answer: ")
 os.write(t.fd, b"Green\r")
 t.expect(b"Q1 of 2: Which format?")
 os.write(t.fd, b"\x1b[B\r")
+resolved = b"  1) Which format?\r\n     Long\r\n  2) Which color?\r\n     Green\r\n"
+t.expect(resolved)
 t.expect(b"Session continued.")
-answers = [{"question": "Which format?", "answer": "Long"}, {"question": "Which color?", "answer": "Green"}]
+assert b"[ask_user_question]" not in t.output
+answers = [{"question": "Which **format**?", "answer": "Long"}, {"question": "Which color?", "answer": "Green"}]
 assert json.loads(requests[-1]["messages"][-1]["content"]) == answers
 t.close(terminate=True)
 requests.clear()
 steps = []
 t = Terminal(True, extra_env=question_home)
+assert resolved in t.output and b"[ask_user_question]" not in t.output
 t.send(b"Recall my choices.")
 t.expect(b"Session continued.")
 assert any(m["role"] == "tool" and json.loads(m["content"]) == answers for m in requests[-1]["messages"])
@@ -1268,9 +1272,13 @@ t = Terminal(flags=("--tool-placement", "ask_user_question=toolbox"), extra_env=
 t.send(b"Ask again.")
 t.expect(b"Q1 of 2: Which format?")
 os.write(t.fd, b"\x1b")
+t.expect("▪ Cancelled".encode())
 t.expect(b"Session continued.")
 assert requests[-1]["messages"][-1]["content"] == "(user cancelled the question)"
 assert not any(tool["function"]["name"] == "ask_user_question" for tool in requests[0]["tools"])
+t.close(terminate=True)
+t = Terminal(True, extra_env=question_home)
+assert "▪ Cancelled".encode() in t.output and b"(user cancelled the question)" not in t.output
 t.close(terminate=True)
 requests.clear()
 steps = [("ask_user_question", {})]

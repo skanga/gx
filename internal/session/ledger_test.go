@@ -99,7 +99,7 @@ func TestRuleQuotesUseOnlyUserWordsFromCompactedMessages(t *testing.T) {
 func TestQuestionAnswerBatchFormat(t *testing.T) {
 	for _, result := range []string{`[]`, `[{"question":null,"answer":"Yes"}]`, `[{"question":"Q","answer":null}]`, `[{"Question":"Q","answer":"Yes"}]`,
 		"[" + strings.Repeat(`{"question":"Q","answer":"A"},`, 20) + `{"question":"Q","answer":"A"}]`} {
-		if got := questionAnswerWords(result); got != nil {
+		if got := model.DecodeQuestionAnswers(result); got != nil {
 			t.Errorf("accepted %s", result)
 		}
 	}
