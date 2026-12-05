@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,7 +61,21 @@ func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := json.Unmarshal(raw[key], &items); err != nil {
 		return nil, err
 	}
-	want := []map[string]any{{"type": textType, "text": "compare"}}
+	var notes strings.Builder
+	for i, im := range []struct{ mime, data string }{{"image/png", "\x89PNG\r\n\x1a\n"}, {"image/gif", "GIF89a"}} {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(im.data)))
+		matches, err := filepath.Glob(filepath.Join(os.Getenv("GX_HOME"), "session-files", "*", "images", digest))
+		if err != nil || len(matches) != 1 {
+			return nil, fmt.Errorf("expected one saved %s file, found %v", im.mime, matches)
+		}
+		content, err := os.ReadFile(matches[0])
+		if err != nil || !bytes.Equal(content, []byte(im.data)) {
+			return nil, fmt.Errorf("incorrect saved image at %s", matches[0])
+		}
+		quoted, _ := json.Marshal(matches[0])
+		fmt.Fprintf(&notes, "[Image #%d (%s) is saved at %s.]\n", i+1, im.mime, quoted)
+	}
+	want := []map[string]any{{"type": textType, "text": notes.String() + "compare"}}
 	for _, url := range []string{"data:image/png;base64,iVBORw0KGgo=", "data:image/gif;base64,R0lGODlh"} {
 		part := map[string]any{"type": imageType, "image_url": url}
 		if !codex {
@@ -128,6 +144,19 @@ func TestAskImageResume(t *testing.T) {
 			id := invoke("high", "--effort", "high", "--image", "first.bin", "--image", "second", "compare")
 			for _, path := range []string{"first.bin", "second"} {
 				if err := os.Remove(filepath.Join(repo, path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The session snapshot is authoritative when a derived copy is lost.
+			for i, data := range []string{"\x89PNG\r\n\x1a\n", "GIF89a"} {
+				path := filepath.Join(profile, "session-files", id, "images", fmt.Sprintf("%x", sha256.Sum256([]byte(data))))
+				var err error
+				if i == 0 {
+					err = os.Remove(path)
+				} else {
+					err = os.WriteFile(path, []byte("broken"), 0600)
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 			}

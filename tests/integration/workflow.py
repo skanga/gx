@@ -1199,6 +1199,17 @@ if sys.platform == "darwin":
         assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
 t.close()
 
+def checked_image_prompt(parts, images):
+    text = parts[0]["text"]
+    for number, media_type, data in images:
+        note, text = text.split("\n", 1)
+        prefix = f"[Image #{number} ({media_type}) is saved at "
+        assert note.startswith(prefix) and note.endswith(".]"), note
+        path = Path(json.loads(note[len(prefix):-2]))
+        assert path.is_absolute() and path.name == hashlib.sha256(data).hexdigest()
+        assert path.read_bytes() == data
+    return text
+
 # Capture pasted files immediately. A path typed in the same draft is
 # resolved when Enter submits, preserving the order and surrounding text.
 first_file = repo / "pasted image.PNG"
@@ -1212,7 +1223,7 @@ first_file.unlink()
 t.send(b"typed.gif?! and missing.png")
 t.expect(b"Session continued.")
 parts = requests.pop()["messages"][-1]["content"]
-assert parts[0]["text"] == "inspect [Image #1], then [Image #2]?! and missing.png", parts
+assert checked_image_prompt(parts, [(1, "image/png", base64.b64decode(pixel)), (2, "image/gif", b"GIF89a")]) == "inspect [Image #1], then [Image #2]?! and missing.png", parts
 assert [p["image_url"]["url"] for p in parts[1:]] == [
     "data:image/png;base64," + pixel, "data:image/gif;base64," + base64.b64encode(b"GIF89a").decode()]
 typed_file.unlink()
@@ -1238,7 +1249,7 @@ t.expect(b"gx> [Image 1]")
 t.send(b" describe")
 t.expect(b"Session continued.")
 parts = requests.pop()["messages"][-1]["content"]
-assert parts[0]["text"] == "[Image #1] describe", parts
+assert checked_image_prompt(parts, [(1, "image/png", raw_image)]) == "[Image #1] describe", parts
 assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
 t.expect(b"gx> ")
 os.write(t.fd, b"/paste\r")
@@ -1300,7 +1311,7 @@ t.expect(b"gx> [Image 1][Image 2]")
 os.write(t.fd, b"\x01\x04\x05 describe\r")
 t.expect(b"Session continued.")
 parts = requests.pop()["messages"][-1]["content"]
-assert len(parts) == 2 and parts[0]["text"] == "[Image #2] describe", parts
+assert len(parts) == 2 and checked_image_prompt(parts, [(2, "image/png", second_image)]) == "[Image #2] describe", parts
 assert parts[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(second_image).decode()
 t.expect(b"gx> ")
 offer_clipboard(b"text/plain")

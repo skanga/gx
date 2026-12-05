@@ -304,6 +304,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 
+		if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
+			return model.Message{}, err
+		}
 		return a.Provider.Turn(requestCtx, history, tools, stream)
 	}
 	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {

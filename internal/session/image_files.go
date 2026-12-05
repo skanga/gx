@@ -1,0 +1,143 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gx/internal/attachment"
+	"gx/internal/filelock"
+	"gx/internal/model"
+)
+
+// NoteImageFiles projects stable file locations onto a private request history.
+// The session snapshot remains portable, including after moving a profile.
+func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) error {
+	var dir string
+	for i, m := range history {
+		if len(m.Images) == 0 {
+			continue
+		}
+		if dir == "" {
+			var err error
+			dir, err = s.imageDir()
+			if err != nil || dir == "" {
+				return err
+			}
+		}
+		used := make(map[int]bool)
+		for _, im := range m.Images {
+			used[im.ID] = true
+		}
+		next := 1
+		var notes strings.Builder
+		for _, im := range m.Images {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			path, err := saveImageFile(dir, im)
+			if err != nil {
+				return fmt.Errorf("save image attachment: %w", err)
+			}
+			id := im.ID
+			if id <= 0 {
+				for used[next] {
+					next++
+				}
+				id = next
+				next++
+			}
+			quoted, err := json.Marshal(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&notes, "[Image #%d (%s) is saved at %s.]\n", id, im.MediaType, quoted)
+		}
+		history[i].Content = notes.String() + m.Content
+	}
+	return nil
+}
+
+func (s *Session) imageDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memory {
+		return "", nil
+	}
+	if s.lock == nil {
+		return "", os.ErrClosed
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
+	dir, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range []string{"session-files", s.id, "images"} {
+		dir = filepath.Join(dir, name)
+		if err := ensureDir(dir); err != nil {
+			return "", err
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", ErrUnsafeRecoveryPath
+		}
+	}
+	return dir, nil
+}
+
+func saveImageFile(dir string, img model.Image) (string, error) {
+	if len(img.Base64) > base64.StdEncoding.EncodedLen(attachment.MaxImageBytes) {
+		return "", errors.New("image exceeds size limit")
+	}
+	data, err := base64.StdEncoding.DecodeString(img.Base64)
+	if err != nil {
+		return "", err
+	}
+	if len(data) > attachment.MaxImageBytes {
+		return "", errors.New("image exceeds size limit")
+	}
+	hash := sha256.Sum256(data)
+	path := filepath.Join(dir, hex.EncodeToString(hash[:]))
+	existing, err := openSnapshotFile(path)
+	if err == nil {
+		h := sha256.New()
+		count, readErr := io.Copy(h, io.LimitReader(existing, int64(len(data))+1))
+		if err := errors.Join(readErr, existing.Close()); err != nil {
+			return "", err
+		}
+		if count == int64(len(data)) && bytes.Equal(h.Sum(nil), hash[:]) {
+			return path, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	// Repair a changed file by replacing it. In-place writes would expose
+	// partial contents to tools already reading the previous version.
+	tmp, err := os.CreateTemp(dir, ".image-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return "", err
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return "", err
+	}
+	return path, filelock.SyncDir(dir)
+}

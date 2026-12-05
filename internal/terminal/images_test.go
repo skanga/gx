@@ -46,7 +46,7 @@ func TestClipboardImageEdits(t *testing.T) {
 		t.Fatal(c.expandedDraft())
 	}
 	c.edit(31)
-	if got := c.draftImages(); len(got) != 1 || got[0] != img {
+	if got := c.draftImages(); len(got) != 1 || got[0].Base64 != img.Base64 || got[0].ID != 2 {
 		t.Fatal(got)
 	}
 	c.edit(end)
@@ -56,7 +56,7 @@ func TestClipboardImageEdits(t *testing.T) {
 	if got := c.expandedDraft(); got != "[Image #2] literal [Image #1][Image #3] literal [Image #1]" {
 		t.Fatal(got)
 	}
-	if got := c.draftImages(); len(got) != 2 || got[0] != img || got[1] != img {
+	if got := c.draftImages(); len(got) != 2 || got[0].Base64 != img.Base64 || got[0].ID != 2 || got[1].Base64 != img.Base64 || got[1].ID != 3 {
 		t.Fatal(got)
 	}
 	c.remember(c.expandedDraft())
@@ -66,6 +66,20 @@ func TestClipboardImageEdits(t *testing.T) {
 	}
 	if len(c.draftImages()) != 2 {
 		t.Fatal("history lost image attachments")
+	}
+}
+
+func TestRestoringEditableImageMessage(t *testing.T) {
+	m := model.Message{Content: "雪 [Image #9] [Image #1]", Images: []model.Image{{Name: "other.gif"}, {ID: 9, Name: "registered.png"}}}
+	var c composer
+	pending := c.restoreMessage(m)
+	if len(pending) != 1 || pending[0].Name != "other.gif" || string(c.text) != "雪 [Image 9] [Image #1]" {
+		t.Fatal(pending, string(c.text))
+	}
+	c.cursor = 2
+	c.edit(del)
+	if len(c.draftImages()) != 0 || c.expandedDraft() != "雪  [Image #1]" {
+		t.Fatal(c.expandedDraft())
 	}
 }
 

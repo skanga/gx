@@ -72,20 +72,69 @@ func (c *composer) insertImage(img *model.Image) bool {
 }
 
 func (c *composer) draftImages() []model.Image {
-	var images []model.Image
-	for _, b := range c.pastes {
-		if b.image != nil {
-			images = append(images, *b.image)
-		}
-	}
+	_, images := c.projectDraft()
 	return images
 }
 
 var literalImageMarker = regexp.MustCompile(`\[Image #([1-9][0-9]*)\]`)
 
 func (c *composer) expandedDraft() string {
+	text, _ := c.projectDraft()
+	return text
+}
+
+// Restore registered image markers when a fork or retracted steering message
+// becomes editable. Older snapshots and explicit attachments have no marker ID.
+func (c *composer) restoreMessage(m model.Message) []model.Image {
+	c.setDraft(m.Content)
+	if len(m.Images) == 0 {
+		return nil
+	}
+	text := string(c.text)
+	markers := literalImageMarker.FindAllStringSubmatchIndex(text, -1)
+	counts := make(map[int]int)
+	for _, span := range markers {
+		id, _ := strconv.Atoi(text[span[2]:span[3]])
+		counts[id]++
+	}
+	bound := make(map[int]*model.Image)
+	var pending []model.Image
+	for i, img := range m.Images {
+		c.lastImageID = max(c.lastImageID, img.ID)
+		if img.ID == 0 || counts[img.ID] != 1 {
+			pending = append(pending, img)
+		} else {
+			bound[img.ID] = &m.Images[i]
+		}
+	}
+	if len(bound) == 0 {
+		return pending
+	}
+	c.text = c.text[:0]
+	at := 0
+	for _, span := range markers {
+		id, _ := strconv.Atoi(text[span[2]:span[3]])
+		img := bound[id]
+		if img == nil {
+			continue
+		}
+		c.text = append(c.text, []rune(text[at:span[0]])...)
+		label, b := imageBlock(id, img)
+		b.start = len(c.text)
+		c.text = append(c.text, label...)
+		b.end = len(c.text)
+		c.pastes = append(c.pastes, b)
+		at = span[1]
+	}
+	c.text = append(c.text, []rune(text[at:])...)
+	c.cursor = len(c.text)
+	return pending
+}
+
+func (c *composer) projectDraft() (string, []model.Image) {
+	var images []model.Image
 	if len(c.pastes) == 0 {
-		return string(c.text)
+		return string(c.text), nil
 	}
 	var reserved map[string]bool
 	if c.lastImageID > 0 {
@@ -106,21 +155,27 @@ func (c *composer) expandedDraft() string {
 	at, next := 0, c.lastImageID
 	for _, b := range c.pastes {
 		out.WriteString(string(c.text[at:b.start]))
-		if b.image != nil && reserved[strconv.Itoa(b.id)] {
-			for {
-				next++
-				if !reserved[strconv.Itoa(next)] {
-					break
+		if b.image != nil {
+			img := *b.image
+			img.ID = b.id
+			if reserved[strconv.Itoa(b.id)] {
+				for {
+					next++
+					if !reserved[strconv.Itoa(next)] {
+						break
+					}
 				}
+				img.ID = next
 			}
-			fmt.Fprintf(&out, "[Image #%d]", next)
+			fmt.Fprintf(&out, "[Image #%d]", img.ID)
+			images = append(images, img)
 		} else {
 			out.WriteString(b.text)
 		}
 		at = b.end
 	}
 	out.WriteString(string(c.text[at:]))
-	return out.String()
+	return out.String(), images
 }
 
 // Use the maximum UTF-8 width to avoid scanning the draft on ordinary keystrokes.

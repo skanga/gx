@@ -16,7 +16,10 @@ type Usage struct {
 }
 
 // Image holds a snapshot so resumed turns do not depend on the original file.
-type Image struct{ Name, MediaType, Base64 string }
+type Image struct {
+	Name, MediaType, Base64 string
+	ID                      int `json:",omitempty"`
+}
 
 type Message struct {
 	// InterruptedReply is the streamed response following this message when a turn stopped.

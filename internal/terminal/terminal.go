@@ -1407,8 +1407,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if priorSession != t.Agent.Session {
 						input.killed = killedText{}
 					}
-					input.setDraft(draft.Content)
-					t.images = draft.Images
+					t.images = input.restoreMessage(draft)
 					if !t.raw && isFork {
 						t.print("Draft (Enter sends, or type a replacement): " + draft.Content + "\n")
 					}
@@ -1446,8 +1445,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					if draft != nil {
-						input.setDraft(draft.Content)
-						t.images = draft.Images
+						t.images = input.restoreMessage(*draft)
 						t.draw(prefix, &input)
 						continue
 					}
