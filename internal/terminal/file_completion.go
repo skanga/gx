@@ -290,8 +290,8 @@ func (p *filePicker) rows(width, height int) []string {
 	return lines
 }
 
-func mentionText(path string, open bool) string {
-	quote := strings.HasSuffix(path, ".") || strings.ContainsFunc(path, func(r rune) bool {
+func mentionText(path string, open, quoted bool) string {
+	quote := quoted || strings.HasSuffix(path, ".") || open && strings.HasSuffix(path, "./") || strings.ContainsFunc(path, func(r rune) bool {
 		return r < 128 && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./~", r)
 	})
 	if !quote {
@@ -352,11 +352,17 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 			return true, false
 		}
 		browse := m.dir && k == '\t'
-		replacement := mentionText(m.path, browse)
-		if k != '\t' {
+		q := p.query
+		path := m.path
+		if p.catalog != nil && strings.HasPrefix(path, "~") {
+			path = "./" + path
+		}
+		quoted := q.start+1 < len(c.text) && c.text[q.start+1] == '"'
+		replacement := mentionText(path, browse, quoted)
+		reuseSpace := !browse && q.end < len(c.text) && strings.ContainsRune(" \t\r\n", c.text[q.end])
+		if !browse && !reuseSpace {
 			replacement += " "
 		}
-		q := p.query
 		chars := []rune(replacement)
 		c.text = slices.Replace(c.text, q.start, q.end, chars...)
 		delta := len(chars) - (q.end - q.start)
@@ -367,6 +373,12 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 			}
 		}
 		c.cursor = q.start + len(chars)
+		c.autoSpaceCursor = 0
+		if reuseSpace {
+			c.cursor++
+		} else if !browse {
+			c.autoSpaceCursor = c.cursor
+		}
 		c.files = nil
 		return true, browse
 	default:

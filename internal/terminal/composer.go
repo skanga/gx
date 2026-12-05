@@ -34,12 +34,14 @@ type composer struct {
 	workspaceAction  int
 	text             []rune
 	cursor           int
+	autoSpaceCursor  int
 	history          []string
 	index            int
 	draft            string
 }
 
 func (c *composer) set(text string) {
+	c.autoSpaceCursor = 0
 	c.bound = nil
 	c.inline = nil
 	c.files = nil
@@ -71,6 +73,13 @@ func (c *composer) remember(line string) {
 }
 
 func (c *composer) edit(k key) {
+	if c.autoSpaceCursor != 0 {
+		claim := k == ' ' && c.cursor == c.autoSpaceCursor && c.text[c.cursor-1] == ' '
+		c.autoSpaceCursor = 0
+		if claim {
+			return
+		}
+	}
 	oldLen, oldCursor := len(c.text), c.cursor
 	switch k {
 	case left, 2:

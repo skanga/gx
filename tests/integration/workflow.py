@@ -637,8 +637,22 @@ while not (git_trace.exists() and '"ls-files"' in git_trace.read_text(errors="re
 os.write(t.fd, b"@first-episode-late")
 t.expect(b"\x1b[1mfirst-episode-late\x1b[0m.txt")
 os.write(t.fd, b"\t")
-t.expect(b"gx> @first-episode-late.txt")
-os.write(t.fd, b"\x15")
+t.expect(b"gx> @first-episode-late.txt ")
+t.send(b" please")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "@first-episode-late.txt please"
+
+# Complete inside a quoted mention and continue typing before the original tail.
+os.write(t.fd, b'Before @"./first" after')
+os.write(t.fd, b"\x1b[D" * len('" after'))
+t.expect(b"first\x1b[0m-episode-late.txt")
+os.write(t.fd, b"\t")
+t.expect(b'gx> Before @"./first-episode-late.txt" after')
+t.send(b"new \x05")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == 'Before @"./first-episode-late.txt" new after'
 t.close()
 
 # A quoted explicit path can browse a folder with spaces. Selecting the file
