@@ -102,6 +102,14 @@ func location(root, repo string) (string, string, error) {
 }
 
 func sessionDir(root, repo string) (string, error) {
+	root, err := profileDir(root)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "sessions", repositoryKey(repo)), nil
+}
+
+func profileDir(root string) (string, error) {
 	if root == "" {
 		root = os.Getenv("GX_HOME")
 	}
@@ -112,7 +120,7 @@ func sessionDir(root, repo string) (string, error) {
 		}
 		root = filepath.Join(cfg, "gx")
 	}
-	return filepath.Join(root, "sessions", repositoryKey(repo)), nil
+	return root, nil
 }
 
 func repositoryKey(repo string) string {
@@ -259,7 +267,16 @@ func newSessionInDir(dir, repo string) (*Session, error) {
 	return s, nil
 }
 
-func OpenID(root, repo, id string) (*Session, error) { return open(root, repo, id, true) }
+func OpenID(root, repo, target string) (*Session, error) {
+	if filepath.IsAbs(target) {
+		id, err := folderID(root, target)
+		if err != nil {
+			return nil, err
+		}
+		target = id
+	}
+	return open(root, repo, target, true)
+}
 
 // OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
 func OpenWorkspaceID(root, repo, id string) (*Session, error) {
@@ -285,6 +302,10 @@ func open(root, repo, id string, rebind bool) (*Session, error) {
 		return nil, err
 	}
 	if err := s.load(repo, rebind); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if _, err := s.filesDir(s.id); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -452,6 +473,11 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	if s.memory {
 		s.state = next
 		return nil
+	}
+	if s.state.ActiveAt == 0 {
+		if _, err := s.filesDir(s.id); err != nil {
+			return err
+		}
 	}
 	dir := filepath.Dir(s.path)
 	f, err := os.CreateTemp(dir, ".saving-*")

@@ -218,8 +218,12 @@ func TestAskCLI(t *testing.T) {
 	t.Setenv("GX_TEST_FINAL_REPLY", "Done.")
 	check(invoke("", 0, "--json", "こんにちは。日本語で返答してください。"))
 	id := result.Session
-	for _, prompt := range []string{"👍", "aя"} {
-		check(invoke("", 0, "--json", "--resume", id, prompt))
+	for i, prompt := range []string{"👍", "aя"} {
+		target := id
+		if i == 1 {
+			target = filepath.Join(home, "session-files", id)
+		}
+		check(invoke("", 0, "--json", "--resume", target, prompt))
 		if result.Session != id {
 			t.Fatal("resumed another session", result)
 		}

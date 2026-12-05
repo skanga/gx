@@ -1639,6 +1639,15 @@ t.expect(b"gx> ")
 sid = t.status(1, True)
 t.close()
 assert str(launch_dir) in requests.pop()["messages"][0]["content"]
+session_folder = repo.parent / "state" / "session-files" / sid
+for flags in [("--resume", str(session_folder) + "/"), ("session", "resume", str(session_folder))]:
+    t = Terminal(flags=flags)
+    assert t.status(1, True) == sid
+    t.close()
+for flags in [("--resume", str(repo)), ("session", "resume", str(repo)), ("ask", "--resume", str(repo), "continue")]:
+    rejected = subprocess.run([binary, *flags], cwd=repo, env=env, capture_output=True)
+    assert rejected.returncode == 2 and not rejected.stdout, rejected
+    assert f"{repo} is not a session folder in this profile".encode() in rejected.stderr
 t = Terminal(flags=("session", "resume", sid))
 t.send(b"Identify this resumed workspace.")
 t.expect(b"Session continued.")

@@ -117,7 +117,7 @@ func run() error {
 		args = append(append([]string(nil), args[:askIndex]...), args[askIndex+1:]...)
 		ask.flags(cli)
 	} else {
-		cli.Bool("resume", false, "resume a saved session (last or session ID)")
+		cli.Bool("resume", false, "resume a saved session (last, session ID or absolute session folder)")
 		for _, alias := range []string{"r", "c", "continue"} {
 			cli.Bool(alias, false, "continue a saved session")
 		}
@@ -189,7 +189,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id] | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <chat|codex> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx workspace | gx config | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login | gx logout | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -328,7 +328,7 @@ func run() error {
 	if verb == "session" && subcommand == "resume" {
 		args := command[2:]
 		if len(args) > 1 {
-			return fmt.Errorf("usage: gx session resume [last|id]")
+			return fmt.Errorf("usage: gx session resume [last|id|folder]")
 		}
 		if len(args) == 1 {
 			resumeID = args[0]
@@ -379,6 +379,10 @@ func run() error {
 		s, err = session.Open(storage, repo, launch.resume && !launch.pick)
 	}
 	if err != nil {
+		var folder *session.InvalidSessionFolder
+		if errors.As(err, &folder) {
+			return &usageError{folder.Error()}
+		}
 		return err
 	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}

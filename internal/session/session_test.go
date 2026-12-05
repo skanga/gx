@@ -440,3 +440,42 @@ func TestUndoHistoryLimitAndFailedCalls(t *testing.T) {
 		t.Fatal("more than 100 entries")
 	}
 }
+
+func TestResumeSessionFolder(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	folder := filepath.Join(root, "session-files", s.ID())
+	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsaved folder: %v", err)
+	}
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "saved"}))
+	requireOK(t, s.Close())
+	outside := filepath.Join(t.TempDir(), s.ID())
+	requireOK(t, os.Mkdir(outside, 0700))
+	invalid := []string{outside, filepath.Dir(folder), filepath.Join(folder, "nested"), s.path}
+	link := filepath.Join(filepath.Dir(folder), strings.Repeat("b", 32))
+	if err := os.Symlink(outside, link); err == nil {
+		invalid = append(invalid, link)
+	}
+	for _, target := range invalid {
+		opened, err := OpenID(root, repo, target)
+		if opened != nil {
+			opened.Close()
+		}
+		var rejected *InvalidSessionFolder
+		if !errors.As(err, &rejected) {
+			t.Fatalf("%q: %v", target, err)
+		}
+	}
+	// Existing text-only snapshots predate the always-present folder.
+	requireOK(t, os.Remove(folder))
+	old, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	requireOK(t, old.Close())
+	resumed, err := OpenID(root, repo, folder+string(os.PathSeparator))
+	requireOK(t, err)
+	defer resumed.Close()
+	if resumed.ID() != s.ID() || resumed.Messages()[0].Content != "saved" {
+		t.Fatal("lost saved conversation")
+	}
+}

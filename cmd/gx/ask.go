@@ -45,7 +45,7 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 	f.BoolVar(&o.quiet, "quiet", false, "suppress assistant text")
 	f.BoolVar(&o.noSave, "no-save", false, "keep the conversation in memory")
 	f.BoolVar(&o.promptPermissions, "prompt-permissions", false, "allow approval prompts on terminal stdin")
-	f.StringVar(&o.resume, "resume", "", "continue last or a session ID")
+	f.StringVar(&o.resume, "resume", "", "continue last, a session ID or an absolute session folder")
 	f.StringVar(&o.system, "system", "", "replace the base system prompt")
 	f.UintVar(&o.timeout, "timeout", 0, "per-shell-command time limit in seconds")
 	f.BoolVar(&o.noColor, "no-color", false, "disable terminal colors")
@@ -265,6 +265,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		s, err = session.OpenID(storage, repo, o.resume)
 	}
 	if err != nil {
+		var folder *session.InvalidSessionFolder
+		if errors.As(err, &folder) {
+			return o.inputFailure(2, "InvalidAskArgs", folder.Error())
+		}
 		return fail(1, "SessionError", err)
 	}
 	defer s.Close()

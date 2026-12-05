@@ -84,28 +84,11 @@ func (s *Session) imageDir() (string, error) {
 }
 
 func (s *Session) imageDirFor(id string) (string, error) {
-	if !validID(id) {
-		return "", ErrUnsafeRecoveryPath
-	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
-	dir, err := filepath.Abs(root)
+	dir, err := s.filesDir(id)
 	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"session-files", id, "images"} {
-		dir = filepath.Join(dir, name)
-		if err := ensureDir(dir); err != nil {
-			return "", err
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() {
-			return "", ErrUnsafeRecoveryPath
-		}
-	}
-	return dir, nil
+	return ensureFilesDir(filepath.Join(dir, "images"))
 }
 
 func saveImageFile(dir string, img model.Image) (string, error) {

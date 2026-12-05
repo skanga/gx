@@ -26,7 +26,7 @@ func SweepOrphans(ctx context.Context, profile string, remove bool) (OrphanSweep
 	if err != nil {
 		return report, err
 	}
-	// Most gx profiles have no side folders. Do not create any during inspection.
+	// A new profile may have no side folders. Inspection does not create them.
 	var roots []string
 	for _, name := range []string{"session-files", "terminal"} {
 		path := filepath.Join(root, name)

@@ -1,0 +1,74 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+type InvalidSessionFolder struct{ Path string }
+
+func (e *InvalidSessionFolder) Error() string {
+	path := e.Path
+	if strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		path = strconv.QuoteToGraphic(path)
+	}
+	return path + " is not a session folder in this profile"
+}
+
+// folderID resolves filesystem aliases before checking the owning profile.
+func folderID(root, path string) (string, error) {
+	profile, err := profileDir(root)
+	if err != nil {
+		return "", err
+	}
+	parent, err := os.Lstat(filepath.Join(profile, "session-files"))
+	if err != nil || !parent.IsDir() {
+		return "", &InvalidSessionFolder{path}
+	}
+	folder, err := filepath.EvalSymlinks(path)
+	if err != nil || !validID(filepath.Base(folder)) {
+		return "", &InvalidSessionFolder{path}
+	}
+	owner, err := os.Stat(filepath.Dir(folder))
+	if err != nil || !os.SameFile(parent, owner) {
+		return "", &InvalidSessionFolder{path}
+	}
+	entry, err := os.Stat(folder)
+	if err != nil || !entry.IsDir() {
+		return "", &InvalidSessionFolder{path}
+	}
+	return filepath.Base(folder), nil
+}
+
+func ensureFilesDir(dir string) (string, error) {
+	if err := ensureDir(dir); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", ErrUnsafeRecoveryPath
+	}
+	return dir, nil
+}
+
+func (s *Session) filesDir(id string) (string, error) {
+	if !validID(id) {
+		return "", ErrUnsafeRecoveryPath
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
+	dir, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	parent, err := ensureFilesDir(filepath.Join(dir, "session-files"))
+	if err != nil {
+		return "", err
+	}
+	return ensureFilesDir(filepath.Join(parent, id))
+}

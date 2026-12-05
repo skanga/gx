@@ -16,7 +16,7 @@ import (
 
 var errReported = errors.New("command failed")
 
-const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
+const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id|folder]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
 
 type sessionTarget struct {
 	id               string
