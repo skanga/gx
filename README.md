@@ -79,7 +79,7 @@ On a wide terminal the prompt shows the active model, the selected reasoning eff
 
 Use `/fast on` to request priority service on a Codex model that advertises fast mode. `/fast` toggles the setting and `/fast off` clears it. The session remembers the choice. When the active model differs from a launch-only model supplied with `--model` or `GX_MODEL`, or neither was supplied, `/fast` also saves the profile default. Set a profile default for sessions without a saved choice with `gx config set fast_mode true`. Use `--fast` or `--no-fast` to override it for one interactive launch or `gx ask` invocation.
 
-Start a Vercel AI Gateway session with `gx -provider gateway -model <model-id>`, or select Gateway with `/provider` in a running session. Use `gx -provider gateway models --json` to list Gateway models with their reasoning efforts and speed tiers. With no gateway credential, gx lists public models.
+Start a Vercel AI Gateway session with `gx -provider gateway`. A new session with no selected model uses `deepseek/deepseek-v4.1-flash` at standard speed when the team has Token Pass and `google/gemini-4-neon` otherwise. Set `-model <model-id>` to choose a model explicitly, or select Gateway with `/provider` in a running session. Use `gx -provider gateway models --json` to list Gateway models with their reasoning efforts and speed tiers. With no gateway credential, gx lists public models.
 
 Use `gx credits --json` or `/credits` inside a session to check a Vercel AI Gateway balance, spend, and Token Pass credit. gx uses `VERCEL_OIDC_TOKEN` when set and otherwise reads `AI_GATEWAY_API_KEY`.
 

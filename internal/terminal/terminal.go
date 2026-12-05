@@ -482,6 +482,10 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 		if id := next.SavedModel(c.ConnectionID()); id != "" {
 			return id
 		}
+		if t.profileModel == "" && c.Protocol == "gateway" {
+			id, _ := c.GatewayStartModel(context.Background(), true)
+			return id
+		}
 		return t.profileModel
 	}
 	return t.Model
@@ -812,9 +816,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.Model = t.resumedModel(t.Agent.Session)
 		c.Model = t.Model
 	}
-	if c, ok := t.Agent.Provider.(*provider.Client); ok && t.launchModel == "" && t.Model != "" {
-		if err := t.Agent.Session.SetModel(c.ConnectionID(), t.Model); err != nil {
-			return err
+	if c, ok := t.Agent.Provider.(*provider.Client); ok {
+		var speed *bool
+		if c.Protocol == "gateway" && t.Model == "" {
+			var paid bool
+			t.Model, paid = c.GatewayStartModel(context.Background(), resumed || t.PickSession)
+			c.Model = t.Model
+			if paid && t.FastOverride == nil {
+				standard := false
+				speed = &standard
+			}
+		}
+		if t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway") {
+			if err := t.Agent.Session.SetModelOptions(c.ConnectionID(), t.Model, "", speed, ""); err != nil {
+				return err
+			}
 		}
 	}
 	t.overrideModel = t.Model

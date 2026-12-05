@@ -24,11 +24,12 @@ type TokenPass struct {
 }
 
 type Credits struct {
-	Kind      string     `json:"kind"`
-	Balance   *string    `json:"balance"`
-	Used      *string    `json:"used"`
-	Plan      *string    `json:"plan"`
-	TokenPass *TokenPass `json:"token_pass"`
+	NoTokenPass bool       `json:"-"`
+	Kind        string     `json:"kind"`
+	Balance     *string    `json:"balance"`
+	Used        *string    `json:"used"`
+	Plan        *string    `json:"plan"`
+	TokenPass   *TokenPass `json:"token_pass"`
 }
 
 func (c Credits) Text(prefix string) string {
@@ -182,7 +183,9 @@ func parseCredits(body []byte) (Credits, error) {
 	if c.Used == nil {
 		c.Used = str(obj["used"])
 	}
-	if p, ok := obj["token_pass"].(map[string]any); ok {
+	pass, present := obj["token_pass"]
+	c.NoTokenPass = present && pass == nil
+	if p, ok := pass.(map[string]any); ok {
 		c.TokenPass = &TokenPass{}
 		if v := str(p["remaining"]); v != nil && len(*v) <= 32 && amount.MatchString(*v) {
 			c.TokenPass.Remaining = v

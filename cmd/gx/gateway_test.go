@@ -18,10 +18,32 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	if r.URL.Host != "localhost:8196" || r.Header.Get("Authorization") != "Bearer own-key" {
 		return nil, errors.New("incorrect gateway endpoint or credential")
 	}
+	if r.URL.Path == "/coding-agent/v1/credits" {
+		if marker := os.Getenv("GX_TEST_CHECKED_CREDITS"); marker != "" {
+			if err := os.WriteFile(marker, nil, 0600); err != nil {
+				return nil, err
+			}
+		}
+		credits := os.Getenv("GX_TEST_CREDITS")
+		if credits == "" {
+			return nil, errors.New("unexpected credits lookup")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(credits))}, nil
+	}
 	if r.URL.Path == "/coding-agent/v1/models" {
+		if os.Getenv("GX_TEST_MARKED_CATALOG") == "offline" {
+			return nil, errors.New("catalog offline")
+		}
+		if os.Getenv("GX_TEST_MARKED_CATALOG") == "1" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"some-covered-model","token_pass":true}]}`))}, nil
+		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["tool-use"]}]}`))}, nil
 	}
-	if r.Method != "POST" || r.URL.Path != "/v4/ai/language-model" || r.Header.Get("ai-language-model-id") != "fixture" || r.Header.Get("ai-language-model-streaming") != "true" || r.Header.Get("ai-language-model-specification-version") != "4" {
+	want := os.Getenv("GX_TEST_EXPECT_MODEL")
+	if want == "" {
+		want = "fixture"
+	}
+	if r.Method != "POST" || r.URL.Path != "/v4/ai/language-model" || r.Header.Get("ai-language-model-id") != want || r.Header.Get("ai-language-model-streaming") != "true" || r.Header.Get("ai-language-model-specification-version") != "4" {
 		return nil, errors.New("incorrect gateway stream request")
 	}
 	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
@@ -94,5 +116,60 @@ func TestGatewayAskToolTurn(t *testing.T) {
 	var result askResult
 	if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {
 		t.Fatal(string(raw), err)
+	}
+}
+
+func TestGatewayStartModelAndResume(t *testing.T) {
+	const pass = "deepseek/deepseek-v4.1-flash"
+	const standard = "google/gemini-4-neon"
+	for _, tc := range []struct{ name, credits, model, explicit string }{
+		{"active", `{"token_pass":{"remaining":"0"}}`, pass, ""},
+		{"no-pass", `{"token_pass":null}`, standard, ""},
+		{"catalog-only", `{}`, pass, ""},
+		{"lookup-failed", "", standard, ""},
+		{"explicit", `{"token_pass":{}}`, "my-model", "my-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, store := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(resume string) string {
+				flags := []string{"-test.run=^TestAskProcess$", "--", "-provider", "gateway"}
+				if tc.explicit != "" && resume == "" {
+					flags = append(flags, "-model", tc.explicit)
+				}
+				flags = append(flags, "ask", "--json")
+				marker := filepath.Join(t.TempDir(), "credits")
+				marked := "1"
+				if tc.name == "lookup-failed" {
+					marked = "offline"
+				}
+				credits := tc.credits
+				if resume != "" {
+					flags = append(flags, "--resume", resume)
+					credits = `{"token_pass":null}`
+				}
+				flags = append(flags, "say hello")
+				cmd := exec.Command(os.Args[0], flags...)
+				cmd.Dir = repo
+				cmd.Env = append(os.Environ(), "GX_HOME="+store, "GX_MODEL=", "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_MARKED_CATALOG="+marked, "GX_TEST_CHECKED_CREDITS="+marker, "GX_TEST_CREDITS="+credits, "GX_TEST_EXPECT_MODEL="+tc.model, "GX_TEST_FINAL_REPLY=hello")
+				raw, err := cmd.Output()
+				var result askResult
+				if err != nil || json.Unmarshal(raw, &result) != nil || result.Model != tc.model || result.Final != "hello" || result.Session == "" {
+					t.Fatalf("%s: %v", raw, err)
+				}
+				_, err = os.Stat(marker)
+				shouldCheck := resume == "" && tc.explicit == ""
+				if (err == nil) != shouldCheck {
+					t.Fatalf("credits lookup = %t, want %t", err == nil, shouldCheck)
+				}
+				return result.Session
+			}
+			id := run("")
+			if got := run(id); got != id {
+				t.Fatalf("resumed %s, want %s", got, id)
+			}
+		})
 	}
 }

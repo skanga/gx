@@ -94,10 +94,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer startup-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"deepseek/deepseek-v4.1-flash","tags":["tool-use"]}]}')
+                return
             assert self.headers.get("Authorization") == "Bearer native-fixture"
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
         if self.path == "/coding-agent/v1/credits":
+            if self.headers.get("Authorization") == "Bearer startup-fixture":
+                self.mcp_reply(200, b'{"token_pass":{}}')
+                return
             credits_queries.append(self.headers.get("Authorization"))
             credits_release.wait(10)
             self.mcp_reply(403, b'{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}')
@@ -189,6 +195,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer startup-fixture":
+                assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"
+                assert "providerOptions" not in request
+                self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Startup fixture answered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
+                return
             assert self.headers.get("ai-language-model-id") == "native-model"
             assert self.headers.get("Authorization") == "Bearer native-fixture"
             assert request["providerOptions"]["gateway"]["speed"] == "fast"
@@ -3031,6 +3042,15 @@ t.send(b"Read gateway-fixture.txt.")
 t.expect(b"Read the native fixture.")
 t.expect(b"gx> ")
 t.close(terminate=True)
+
+startup_env = dict(gateway_env, GX_HOME=str(tmp / "gateway-start-state"), GX_PROVIDER="gateway",
+                   GX_MODEL="", AI_GATEWAY_API_KEY="startup-fixture")
+for resume in (False, True):
+    t = Terminal(resume=resume, extra_env=startup_env)
+    t.send(b"Confirm startup model.")
+    t.expect(b"Startup fixture answered.")
+    t.expect(b"gx> ")
+    t.close(terminate=True)
 
 step_key = "max_agent_steps"
 (repo / ".gx.json").write_text('{"max_agent_steps":5}')

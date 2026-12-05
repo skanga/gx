@@ -527,6 +527,15 @@ func (s *Session) SavedModel(connection string) string {
 	if m := s.state.Model; m != nil && m.Connection == connection {
 		return m.ID
 	}
+	// Older Gateway sessions recorded the launch model on requests only.
+	if strings.HasPrefix(connection, "gateway:") {
+		for i := len(s.state.Messages) - 1; i >= 0; i-- {
+			last := s.state.Messages[i].RequestEstimate
+			if last != nil && last.Connection == connection && last.Model != "" {
+				return last.Model
+			}
+		}
+	}
 	return ""
 }
 

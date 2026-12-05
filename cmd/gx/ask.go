@@ -284,6 +284,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return fail(1, "SessionError", err)
 		}
 	}
+	ctx, stop := askContext()
+	defer stop()
+	persistModel := client.Protocol == "gateway"
 	if client.Model == "" {
 		client.Model = s.SavedModel(client.ConnectionID())
 		if client.Model == "" {
@@ -291,11 +294,21 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			if err != nil {
 				return fail(1, "ConfigError", err)
 			}
-			if client.Model != "" {
-				if err = s.SetModel(client.ConnectionID(), client.Model); err != nil {
-					return fail(1, "SessionError", err)
-				}
-			}
+			persistModel = true
+		}
+	}
+	var speed *bool
+	if client.Protocol == "gateway" && client.Model == "" {
+		var paid bool
+		client.Model, paid = client.GatewayStartModel(ctx, o.resume != "")
+		if paid && fast == nil {
+			standard := false
+			speed = &standard
+		}
+	}
+	if persistModel && client.Model != "" {
+		if err = s.SetModelOptions(client.ConnectionID(), client.Model, "", speed, ""); err != nil {
+			return fail(1, "SessionError", err)
 		}
 	}
 	defaultFast, _, err := profile.BoolSetting(storage, profile.FastSetting)
@@ -309,8 +322,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	result.Session = s.ID()
 	result.Model = client.Model
-	ctx, stop := askContext()
-	defer stop()
 	plain := !o.json && !o.events && !o.quiet
 	ops := s.Operations()
 	opStart := len(ops)

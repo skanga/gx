@@ -33,6 +33,7 @@ type Client struct {
 	Connection                                 *profile.ModProvider
 	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
+	noTokenPass                                atomic.Pointer[gatewayTeam]
 	FastMode                                   func() bool
 	ReasoningEffort                            func() string
 	Protocol, BaseURL, Model, APIKey, AuthPath string
