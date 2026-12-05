@@ -247,10 +247,10 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 	if c.ReasoningEffort != nil {
 		effort = c.ReasoningEffort()
 	}
-	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode(), rebuilt)
+	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode(), rebuilt, nil)
 }
 
-func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool) (model.Message, error) {
+func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
 	var zero model.Message
 	codex := c.responses()
 	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
@@ -331,6 +331,9 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 			return nil, err
 		}
 		maps.Copy(request, options)
+		if format != nil {
+			c.applyResponseFormat(request, *format)
+		}
 		return json.Marshal(request)
 	}
 	key := imageLimitKey{c.ConnectionID(), name}
@@ -347,6 +350,9 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 			return zero, err
 		}
 		sent := imageCount(view)
+		if format != nil && sent != imageCount(history) {
+			return zero, fmt.Errorf("structured request exceeds provider image limit")
+		}
 		if lastRefused >= 0 && sent >= lastRefused {
 			return zero, model.ErrContextOverflow
 		}
@@ -375,7 +381,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	defer resp.Body.Close()
 	var msg model.Message
 	if c.anthropic() {
-		msg, err = readAnthropic(resp.Body, emit, len(tools) > 0)
+		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.anthropicBinding()
@@ -538,7 +544,7 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}
-	return c.turn(ctx, history, nil, nil, name, "", false, false)
+	return c.turn(ctx, history, nil, nil, name, "", false, false, nil)
 }
 
 func userContent(m model.Message, codex bool) []object {

@@ -38,6 +38,7 @@ type anthropicEvent struct {
 }
 
 type anthropicReader struct {
+	format               *ResponseFormat
 	started, allowTools  bool
 	emit                 func(string)
 	stop                 string
@@ -48,9 +49,13 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
+	return readAnthropicReply(body, emit, allowTools, nil)
+}
+
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{emit: emit, allowTools: allowTools}
+	state := anthropicReader{emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -132,7 +137,11 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 		}
 		return s.appendText(*d.Text)
 	case "input_json_delta":
-		if b.kind != "tool_use" || d.Partial == nil || b.data.Len()+len(*d.Partial) > 1<<20 {
+		limit := 1 << 20
+		if s.format != nil {
+			limit = 8 << 20
+		}
+		if b.kind != "tool_use" || d.Partial == nil || b.data.Len()+len(*d.Partial) > limit {
 			return errInvalid
 		}
 		b.data.WriteString(*d.Partial)
@@ -159,7 +168,11 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 	case "text":
 		return s.appendText(v.Text)
 	case "tool_use":
-		if !s.allowTools || s.calls == 128 || !anthropicToolName.MatchString(v.Name) {
+		if s.format != nil {
+			if v.Name != s.format.Name || s.calls != 0 {
+				return errInvalid
+			}
+		} else if !s.allowTools || s.calls == 128 || !anthropicToolName.MatchString(v.Name) {
 			return errInvalid
 		}
 		s.calls++
@@ -188,7 +201,7 @@ func (s *anthropicReader) appendText(text string) error {
 		return errInvalid
 	}
 	s.text.WriteString(text)
-	if text != "" && s.emit != nil {
+	if text != "" && s.emit != nil && s.format == nil {
 		s.emit(text)
 	}
 	return nil
@@ -231,7 +244,7 @@ func (s *anthropicReader) updateUsage(fields map[string]json.RawMessage) error {
 func (s *anthropicReader) finish() (model.Message, error) {
 	switch s.stop {
 	case "tool_use", "end_turn", "stop_sequence":
-		if (s.stop == "tool_use") != (s.calls > 0) {
+		if s.stop == "tool_use" && s.calls == 0 || s.format == nil && s.stop != "tool_use" && s.calls > 0 {
 			return model.Message{}, errInvalid
 		}
 	case "max_tokens":
@@ -279,6 +292,10 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			}
 			if args == "" {
 				args = "{}"
+			}
+			if s.format != nil {
+				m.Content = args
+				continue
 			}
 			if m.OutputCut != nil && (i == lastTool || !strings.HasPrefix(strings.TrimSpace(args), "{") || !validAnthropicJSON(args)) {
 				m.OutputCut.Skipped++
