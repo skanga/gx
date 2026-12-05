@@ -103,3 +103,30 @@ func TestLogoutRejectsUntrustedRevocationEndpoint(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestCancelledGrantRetainsOnlyUnusedTokens(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	active := deviceSession{Issuer: vercelIssuer, Client: "fixture", Access: "active", Refresh: "shared", Expires: time.Now().Unix() + 120}
+	if err := saveDeviceLogin(context.Background(), active); err != nil {
+		t.Fatal(err)
+	}
+	candidate := active
+	candidate.Access = "discarded"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := discardGrant(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	items, err := readRevocations(filepath.Join(root, RevocationsFile))
+	if err != nil || len(items) != 1 || items[0].Access != candidate.Access || items[0].Refresh != "" {
+		t.Fatalf("expected only the discarded access token in the queue: %v", err)
+	}
+	login, err := readLogin(filepath.Join(root, LoginFile))
+	if err != nil || login.Access != active.Access || login.Refresh != active.Refresh {
+		t.Fatal("cancellation changed active credentials", err)
+	}
+}

@@ -53,7 +53,7 @@ func LoadTeams(ctx context.Context) (*TeamSelection, error) {
 	p.Current = defaultTeam(rows, p.Current)
 	return p, nil
 }
-func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, active bool, notify func(string, string)) (TeamSwitch, error) {
+func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, active bool, notify func(string, string)) (result TeamSwitch, resultErr error) {
 	var selected LoginTeam
 	for _, team := range p.Teams {
 		if team.ID == id {
@@ -83,6 +83,12 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 		if err != nil {
 			return TeamSwitch{}, err
 		}
+		// Registered before the file lock's defer so cleanup sees the committed login.
+		defer func() {
+			if resultErr != nil {
+				resultErr = errors.Join(resultErr, discardGrant(ctx, candidate))
+			}
+		}()
 		rows, err := loginTeams(ctx, candidate.Issuer, candidate.Access)
 		if err != nil {
 			return TeamSwitch{}, err

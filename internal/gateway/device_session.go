@@ -75,6 +75,9 @@ func saveDeviceLogin(ctx context.Context, s deviceSession) error {
 		return err
 	}
 	defer lock.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return writeLogin(path, s)
 }
 func readLogin(path string) (s deviceSession, err error) {

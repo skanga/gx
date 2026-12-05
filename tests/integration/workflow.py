@@ -104,7 +104,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                                 token_endpoint=origin+"/token", revocation_endpoint=origin+"/revoke")).encode())
             return
         if self.path in ("/v2/teams", "/v2/teams?until=99"):
-            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
+            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant","Bearer denied-team-grant")
             result = (dict(teams=[dict(id="team_one", slug="first")], pagination=dict(next=99))
                       if self.path == "/v2/teams" else dict(teams=[
                           dict(id="team_two", slug="second", limited=team_step_up and (team_grant_limited or self.headers["Authorization"] != "Bearer team-grant"), saml=dict(enforced=True)),
@@ -228,7 +228,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             assert form["client_id"] == ["gx-fixture"]
             revoked_tokens.append((form["token_type_hint"][0], form["token"][0]))
-            assert not (Path(gateway_env["GX_HOME"]) / "vercel-auth.json").exists()
+            session_file = Path(gateway_env["GX_HOME"]) / "vercel-auth.json"
+            if session_file.exists():
+                live = json.loads(session_file.read_text())
+                assert form["token"][0] not in (live["access_token"], live["refresh_token"])
             self.mcp_reply(revoke_status, b"")
             return
         if self.path in ("/device", "/token"):
@@ -244,7 +247,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 else:
                     assert form["device_code"] == ["device-fixture"]
                     assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
-                body = dict(access_token="team-grant" if team_step_up else "device-native", refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
+                access = "team-grant" if team_step_up else "device-native"
+                body = dict(access_token="denied-team-grant" if team_grant_limited else access, refresh_token="refresh-fixture", expires_in=3600, token_type="Bearer")
             self.mcp_reply(200,json.dumps(body).encode())
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -3133,6 +3137,7 @@ if sys.platform.startswith("linux"):
     t.expect(b"Team [1/1]> ")
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
+    revoke_status = 503
     team_grant_limited = True
     t.send(b"/login gateway")
     t.expect(b"Team [1/3]> ")
@@ -3142,6 +3147,18 @@ if sys.platform.startswith("linux"):
     t.expect(b"gx> ")
     prior_login = json.loads(state.read_text())
     assert prior_login["access_token"] == "device-native" and prior_login["team_id"] == "team_one"
+    denied = [("access_token", "denied-team-grant")]
+    assert revoked_tokens == denied
+    pending = state.parent / "vercel-revocations.json"
+    assert pending.is_file()
+    revoke_status = 200
+    restarted = Terminal(extra_env=gateway_env)
+    deadline = time.monotonic() + 10
+    while pending.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not pending.exists() and revoked_tokens == denied * 2
+    restarted.close(terminate=True)
+    assert json.loads(state.read_text()) == prior_login
     team_grant_limited = False
     t.send(b"/login gateway")
     t.expect(b"Team [1/3]> ")
@@ -3178,7 +3195,7 @@ if sys.platform.startswith("linux"):
     retry = Terminal(extra_env=gateway_env, flags=("logout", "vercel"), first_output=b"No Vercel login session found.")
     retry.close(finished=True)
     assert not pending.exists()
-    assert revoked_tokens == [("refresh_token", "refresh-fixture"), ("access_token", "team-grant")] * 2
+    assert revoked_tokens == denied * 2 + [("refresh_token", "refresh-fixture"), ("access_token", "team-grant")] * 2
 t.close(terminate=True)
 
 saved_team_answers = json.loads((Path(gateway_env["GX_HOME"]) / "token-pass.json").read_text())

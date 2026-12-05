@@ -109,7 +109,7 @@ func discoverIssuer(ctx context.Context, issuer string) (metadata, error) {
 	return m, nil
 }
 
-func DeviceLogin(ctx context.Context, notify func(page, code string), choose func(context.Context, []LoginTeam, int) (int, error)) error {
+func DeviceLogin(ctx context.Context, notify func(page, code string), choose func(context.Context, []LoginTeam, int) (int, error)) (resultErr error) {
 	issuer, err := issuerURL()
 	if err != nil {
 		return err
@@ -122,6 +122,11 @@ func DeviceLogin(ctx context.Context, notify func(page, code string), choose fun
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, discardGrant(ctx, session))
+		}
+	}()
 	if err := session.selectTeam(ctx, choose); err != nil {
 		return err
 	}

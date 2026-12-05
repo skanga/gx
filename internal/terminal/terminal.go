@@ -962,7 +962,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	turns, closeTurns := context.WithCancelCause(context.Background())
-	defer closeTurns(nil)
+	revocationsDone := make(chan struct{})
+	go func() {
+		defer close(revocationsDone)
+		_, _ = gateway.RetryVercelSignOuts(turns)
+	}()
+	defer func() {
+		closeTurns(nil)
+		<-revocationsDone
+	}()
 	var cancel context.CancelFunc
 	statusOffset := -1
 	var pager *transcriptPager

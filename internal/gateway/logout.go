@@ -78,7 +78,7 @@ func (r LogoutResult) Warning() string {
 		return ""
 	}
 	if r.RetryKept {
-		return "Remote Vercel sign-out could not be confirmed. gx will retry on a later Vercel sign-in or sign-out."
+		return "Remote Vercel sign-out could not be confirmed. gx will retry on terminal startup or a later Vercel sign-in or sign-out."
 	}
 	return "Remote Vercel sign-out could not be confirmed."
 }
@@ -111,6 +111,80 @@ func revoke(ctx context.Context, item pendingRevocation) error {
 	return combined
 }
 
+func (s deviceSession) revocation() pendingRevocation {
+	return pendingRevocation{Saved: time.Now().Unix(), Issuer: s.Issuer, Client: s.Client, Access: s.Access, Refresh: s.Refresh}
+}
+
+func (item pendingRevocation) excluding(s deviceSession) pendingRevocation {
+	if item.Refresh == s.Access || item.Refresh == s.Refresh {
+		item.Refresh = ""
+	}
+	if item.Access == s.Access || item.Access == s.Refresh {
+		item.Access = ""
+	}
+	return item
+}
+
+func addRevocation(items []pendingRevocation, current pendingRevocation) []pendingRevocation {
+	items = slices.DeleteFunc(items, func(i pendingRevocation) bool {
+		return i.Issuer == current.Issuer && i.Client == current.Client && i.Access == current.Access && i.Refresh == current.Refresh
+	})
+	items = append(items, current)
+	return items[max(0, len(items)-8):]
+}
+
+// The caller holds the login file lock while deciding which tokens are obsolete.
+func keepGrant(path string, obsolete, retained deviceSession) error {
+	item := obsolete.revocation().excluding(retained)
+	if item.Refresh == "" && item.Access == "" {
+		return nil
+	}
+	queue := filepath.Join(filepath.Dir(path), RevocationsFile)
+	items, err := readRevocations(queue)
+	if err != nil {
+		return err
+	}
+	return saveRevocations(queue, addRevocation(items, item))
+}
+
+func discardGrant(ctx context.Context, s deviceSession) error {
+	path, err := loginPath()
+	if err != nil {
+		return err
+	}
+	// Cancelling an interactive operation still needs to persist its issued grant.
+	storeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 35*time.Second)
+	defer stop()
+	lock, err := filelock.ForPath(storeCtx, path)
+	if err != nil {
+		return err
+	}
+	live, loadErr := readLogin(path)
+	err = keepGrant(path, s, live)
+	lock.Close()
+	if err != nil {
+		return err
+	}
+	if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
+		return loadErr
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return finishGrantCleanup(ctx)
+}
+
+func finishGrantCleanup(ctx context.Context) error {
+	result, err := RetryVercelSignOuts(ctx)
+	if err != nil {
+		return err
+	}
+	if msg := result.Warning(); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
 func retryRevocations(ctx context.Context, items []pendingRevocation, live deviceSession) (keep []pendingRevocation, unconfirmed bool) {
 	cutoff := time.Now().Add(-30 * 24 * time.Hour).Unix()
 	for idx, item := range items {
@@ -118,12 +192,7 @@ func retryRevocations(ctx context.Context, items []pendingRevocation, live devic
 			continue
 		}
 		// A new login can receive the same tokens as an earlier grant.
-		if item.Refresh == live.Refresh || item.Refresh == live.Access {
-			item.Refresh = ""
-		}
-		if item.Access == live.Access || item.Access == live.Refresh {
-			item.Access = ""
-		}
+		item = item.excluding(live)
 		if item.Refresh == "" && item.Access == "" {
 			continue
 		}
@@ -141,7 +210,7 @@ func retryRevocations(ctx context.Context, items []pendingRevocation, live devic
 
 func VercelLogout(ctx context.Context) (LogoutResult, error) { return processSignOuts(ctx, true) }
 
-// RetryVercelSignOuts retries work retained by earlier sign-outs on a successful sign-in.
+// RetryVercelSignOuts retries retained grants while protecting credentials used by the current login.
 func RetryVercelSignOuts(ctx context.Context) (LogoutResult, error) {
 	return processSignOuts(ctx, false)
 }
@@ -176,13 +245,9 @@ func processSignOuts(ctx context.Context, logout bool) (result LogoutResult, err
 	var current pendingRevocation
 	if logout && !errors.Is(loadErr, os.ErrNotExist) {
 		if loadErr == nil {
-			current = pendingRevocation{time.Now().Unix(), live.Issuer, live.Client, live.Access, live.Refresh}
+			current = live.revocation()
 			if queueErr == nil {
-				items = slices.DeleteFunc(items, func(i pendingRevocation) bool {
-					return i.Issuer == current.Issuer && i.Client == current.Client && i.Access == current.Access && i.Refresh == current.Refresh
-				})
-				items = append(items, current)
-				items = items[max(0, len(items)-8):]
+				items = addRevocation(items, current)
 				queueErr = saveRevocations(queuePath, items)
 			}
 		}
