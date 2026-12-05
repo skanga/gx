@@ -83,3 +83,31 @@ func TestLegacyReplayWithCurrentUsageRecord(t *testing.T) {
 		t.Fatal("legacy replay of unknown age needs a new summary")
 	}
 }
+
+func TestAnthropicReplaySurvivesResume(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	if err := s.Append(model.Message{Role: "user", Content: "inspect"}); err != nil {
+		t.Fatal(err)
+	}
+	replay := &model.AnthropicReplay{Connection: "authority", Model: "claude-opus-4-6", Blocks: []model.ThinkingBlock{{Text: "thought", Signature: "signed"}}}
+	if err := s.AppendReply(model.Message{Role: "assistant", Content: "done", Anthropic: replay}); err != nil {
+		t.Fatal(err)
+	}
+	replay.Blocks[0].Signature = "changed by caller"
+	s.Close()
+	s, err = OpenID(root, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.ContextMessages()
+	got := h[len(h)-1]
+	if got.Anthropic == nil || len(got.Anthropic.Blocks) != 1 || got.Anthropic.Blocks[0].Signature != "signed" || !boundReplay(got) {
+		t.Fatal(got)
+	}
+}

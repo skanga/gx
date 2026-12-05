@@ -56,7 +56,17 @@ func (s *Session) ContextMessages() []model.Message {
 		start = s.state.Checkpoints[n-1].End
 	}
 	history = appendContext(history, s.state.Messages[start:])
+	// Older saves record tool failures only in the operation ledger.
+	failed := make(map[string]bool)
+	for _, op := range s.state.Operations {
+		if op.Status != "completed" && op.Status != "started" {
+			failed[op.Call.ID] = true
+		}
+	}
 	for i, m := range history {
+		if m.Role == "tool" && failed[m.ToolCallID] {
+			history[i].ToolFailed = true
+		}
 		if m.RequestEstimate != nil && m.RequestEstimate.Checkpoints != len(s.state.Checkpoints) {
 			history[i].RequestEstimate = nil
 		}
@@ -215,7 +225,8 @@ func (s *Session) NeedsReasoningRefold() bool {
 		return false
 	}
 	for _, m := range s.state.Messages[s.state.Checkpoints[n-1].End:] {
-		if boundReplay(m) && m.Codex.Checkpoints != n && (m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n) {
+		checkpoint, bound := boundReplayCheckpoint(m)
+		if bound && checkpoint != n && (m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n) {
 			return true
 		}
 	}
@@ -223,7 +234,18 @@ func (s *Session) NeedsReasoningRefold() bool {
 }
 
 func boundReplay(m model.Message) bool {
-	return m.Codex != nil && len(m.Codex.Items) > 0 && model.BindsReasoning(m.Codex.Model)
+	_, ok := boundReplayCheckpoint(m)
+	return ok
+}
+
+func boundReplayCheckpoint(m model.Message) (int, bool) {
+	if r := m.Anthropic; r != nil && len(r.Blocks) > 0 {
+		return r.Checkpoints, model.BindsReasoning(r.Model)
+	}
+	if r := m.Codex; r != nil && len(r.Items) > 0 {
+		return r.Checkpoints, model.BindsReasoning(r.Model)
+	}
+	return 0, false
 }
 
 // A zero retention forces the cut past the last completed exchange after a

@@ -52,7 +52,11 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = projectToolImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {
-			return json.Marshal(c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions))
+			body, err := c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(body)
 		}
 		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{connection, c.Model}), build)
 		if err != nil {

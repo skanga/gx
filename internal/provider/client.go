@@ -1,4 +1,4 @@
-// Package provider translates the two streaming APIs into complete assistant turns.
+// Package provider translates streaming model APIs into assistant turns.
 package provider
 
 import (
@@ -163,10 +163,19 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result
 }
 
-func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) object {
-	body := requestBody(c.responses(), name, endpointHash, history, tools)
+func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
+	var body object
+	if c.anthropic() {
+		var err error
+		body, err = c.anthropicBody(name, history, tools)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		body = requestBody(c.responses(), name, endpointHash, history, tools)
+	}
 	if c.Connection == nil {
-		return body
+		return body, nil
 	}
 	if c.responses() {
 		delete(body, "include")
@@ -211,9 +220,13 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 		}
 	}
 	if len(tools) > 0 && c.Connection.ToolChoice == "send" {
-		body["tool_choice"] = "auto"
+		if c.anthropic() {
+			body["tool_choice"] = object{"type": "auto"}
+		} else {
+			body["tool_choice"] = "auto"
+		}
 	}
-	return body
+	return body, nil
 }
 
 // BindsReasoning reports whether a local summary must fold every completed turn.
@@ -240,7 +253,7 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool) (model.Message, error) {
 	var zero model.Message
 	codex := c.responses()
-	if c.Connection != nil && !codex && c.Connection.Protocol != "openai-chat-completions" {
+	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
 		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
 	}
 	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" {
@@ -252,6 +265,8 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	suffix := "/chat/completions"
 	if codex {
 		suffix = "/responses"
+	} else if c.anthropic() {
+		suffix = "/messages"
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
@@ -287,7 +302,10 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		options["reasoning_effort"] = effort
 	}
 	build := func(messages []model.Message) ([]byte, error) {
-		request := c.buildRequest(name, endpointHash, effort, messages, tools)
+		request, err := c.buildRequest(name, endpointHash, effort, messages, tools)
+		if err != nil {
+			return nil, err
+		}
 		maps.Copy(request, options)
 		return json.Marshal(request)
 	}
@@ -331,7 +349,16 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		limit = c.lowerImageLimit(key, len(body)/4*3)
 	}
 	defer resp.Body.Close()
-	msg, err := readStream(resp.Body, codex, emit)
+	var msg model.Message
+	if c.anthropic() {
+		msg, err = readAnthropic(resp.Body, emit, len(tools) > 0)
+		if msg.Anthropic != nil {
+			msg.Anthropic.Model = name
+			msg.Anthropic.Connection = c.anthropicBinding()
+		}
+	} else {
+		msg, err = readStream(resp.Body, codex, emit)
+	}
 
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
@@ -419,6 +446,9 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 			if err := c.connectionHeaders(req); err != nil {
 				return nil, err
 			}
+		}
+		if c.anthropic() && req.Header.Get("anthropic-version") == "" {
+			req.Header.Set("anthropic-version", "2023-06-01")
 		}
 		if codex {
 			req.Header.Set("OpenAI-Beta", "responses=experimental")

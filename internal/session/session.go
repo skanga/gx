@@ -422,7 +422,7 @@ func (s *Session) recover(moved bool) error {
 		} else {
 			next.Operations = append(next.Operations, op)
 		}
-		next.Messages = append(next.Messages, model.Message{Role: "tool", ToolCallID: call.ID, Content: op.Result})
+		next.Messages = append(next.Messages, model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: op.Result})
 		results[call.ID] = true
 		changed = true
 	}
@@ -785,6 +785,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		s.pending[call.ID] = true
 	}
 	m = m.Clone()
+	if m.Anthropic != nil {
+		m.Anthropic.Checkpoints = len(s.state.Checkpoints)
+	}
 	if m.Codex != nil {
 		m.Codex.Checkpoints = len(s.state.Checkpoints)
 	}
@@ -934,7 +937,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{Role: "tool", ToolCallID: id, Content: result, ToolImageHandle: handle}
+		msg := model.Message{Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}
@@ -966,7 +969,7 @@ func (s *Session) Skip(call model.Call, status, reason string) error {
 	}
 	next := s.state
 	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: reason, Status: status, Result: reason})
-	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, Content: reason})
+	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason})
 	if err := s.save(next); err != nil {
 		return err
 	}

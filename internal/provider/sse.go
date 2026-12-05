@@ -11,14 +11,15 @@ import (
 // eventReader dispatches data only on a blank line. It accepts the three SSE line
 // endings and a leading UTF-8 BOM, including across partial network reads.
 type eventReader struct {
-	reader *bufio.Reader
-	total  int
-	first  bool
-	skipLF bool
+	reader                  *bufio.Reader
+	eventLimit, streamLimit int
+	total                   int
+	first                   bool
+	skipLF                  bool
 }
 
 func newEventReader(r io.Reader) *eventReader {
-	return &eventReader{reader: bufio.NewReader(r), first: true}
+	return &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: maxEvent, streamLimit: maxStream}
 }
 
 func (r *eventReader) next() (string, error) {
@@ -33,10 +34,10 @@ func (r *eventReader) next() (string, error) {
 			return "", err
 		}
 		r.total++
-		if r.total > maxStream {
+		if r.total > r.streamLimit {
 			return "", errors.New("provider stream exceeds size limit")
 		}
-		if r.total-start > maxEvent {
+		if r.total-start > r.eventLimit {
 			return "", errors.New("provider event exceeds size limit")
 		}
 		if r.skipLF {

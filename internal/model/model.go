@@ -32,6 +32,8 @@ type RequestEstimate struct {
 }
 
 type Message struct {
+	ToolFailed      bool             `json:",omitempty"`
+	Anthropic       *AnthropicReplay `json:",omitempty"`
 	RequestEstimate *RequestEstimate `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string  `json:",omitempty"`
@@ -44,6 +46,16 @@ type Message struct {
 	ToolCallID       string
 	Calls            []Call
 	Codex            *CodexReplay `json:",omitempty"`
+}
+
+type AnthropicReplay struct {
+	Connection, Model string
+	Checkpoints       int `json:",omitempty"`
+	Blocks            []ThinkingBlock
+}
+type ThinkingBlock struct {
+	Redacted        bool `json:",omitempty"`
+	Text, Signature string
 }
 
 // CodexReplay carries opaque reasoning only between turns on the same endpoint and model.
@@ -79,6 +91,11 @@ func (m Message) Clone() Message {
 			}
 		}
 		m.Usage = &u
+	}
+	if m.Anthropic != nil {
+		replay := *m.Anthropic
+		replay.Blocks = slices.Clone(replay.Blocks)
+		m.Anthropic = &replay
 	}
 	if m.Codex != nil {
 		replay := *m.Codex

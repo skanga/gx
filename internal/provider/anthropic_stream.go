@@ -1,0 +1,296 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+
+	"gx/internal/model"
+)
+
+type anthropicBlock struct {
+	kind, id, name, initial string
+	closed                  bool
+	data, signature         strings.Builder
+}
+
+type anthropicEvent struct {
+	Type         string
+	Index        *int
+	Message      *struct{ Usage map[string]json.RawMessage }
+	ContentBlock *struct {
+		Type, ID, Name, Text, Thinking, Signature string
+		Data                                      *string
+		Input                                     json.RawMessage
+	} `json:"content_block"`
+	Delta *struct {
+		Type                      string
+		Text, Thinking, Signature *string
+		Partial                   *string `json:"partial_json"`
+		Stop                      string  `json:"stop_reason"`
+	}
+	Usage map[string]json.RawMessage
+	Error *struct{ Type string }
+}
+
+type anthropicReader struct {
+	started, allowTools  bool
+	emit                 func(string)
+	stop                 string
+	text                 strings.Builder
+	blocks               []*anthropicBlock
+	calls, thinkingBytes int
+	usage                model.Usage
+}
+
+func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
+	reader := newEventReader(body)
+	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
+	state := anthropicReader{emit: emit, allowTools: allowTools}
+	for count := 0; count < 100000; count++ {
+		data, err := reader.next()
+		if err == io.EOF {
+			return model.Message{}, errIncomplete
+		}
+		if err != nil {
+			return model.Message{}, err
+		}
+		var event anthropicEvent
+		if !validAnthropicJSON(data) || json.Unmarshal([]byte(data), &event) != nil || event.Type == "" {
+			return model.Message{}, errInvalid
+		}
+		if err := state.accept(event); err != nil {
+			return model.Message{}, err
+		}
+		if event.Type == "message_stop" {
+			return state.finish()
+		}
+	}
+	return model.Message{}, errors.New("too many Anthropic stream events")
+}
+
+func (s *anthropicReader) accept(e anthropicEvent) error {
+	switch e.Type {
+	case "error":
+		if e.Error == nil {
+			return errInvalid
+		}
+		return fmt.Errorf("Anthropic stream error: %q", e.Error.Type)
+	case "message_start":
+		if s.started || e.Message == nil {
+			return errInvalid
+		}
+		s.started = true
+		return s.updateUsage(e.Message.Usage)
+	case "message_stop", "message_delta", "content_block_start", "content_block_delta", "content_block_stop":
+		if !s.started {
+			return errInvalid
+		}
+	default:
+		return nil
+	}
+	switch e.Type {
+	case "message_stop":
+		return nil
+	case "message_delta":
+		if e.Delta != nil && e.Delta.Stop != "" {
+			if s.stop != "" && s.stop != e.Delta.Stop {
+				return errInvalid
+			}
+			s.stop = e.Delta.Stop
+		}
+		return s.updateUsage(e.Usage)
+	case "content_block_start":
+		return s.startBlock(e)
+	}
+	if e.Index == nil || *e.Index < 0 || *e.Index >= len(s.blocks) {
+		return errInvalid
+	}
+	b := s.blocks[*e.Index]
+	if b.closed {
+		return errInvalid
+	}
+	if e.Type == "content_block_stop" {
+		b.closed = true
+		return nil
+	}
+	d := e.Delta
+	if d == nil || d.Type == "" {
+		return errInvalid
+	}
+	if b.kind == "ignored" {
+		return nil
+	}
+	switch d.Type {
+	case "text_delta":
+		if b.kind != "text" || d.Text == nil {
+			return errInvalid
+		}
+		return s.appendText(*d.Text)
+	case "input_json_delta":
+		if b.kind != "tool_use" || d.Partial == nil || b.data.Len()+len(*d.Partial) > 1<<20 {
+			return errInvalid
+		}
+		b.data.WriteString(*d.Partial)
+	case "thinking_delta", "signature_delta":
+		if b.kind != "thinking" {
+			return errInvalid
+		}
+		if d.Type == "thinking_delta" {
+			return s.appendThinking(&b.data, d.Thinking)
+		}
+		return s.appendThinking(&b.signature, d.Signature)
+	}
+	return nil
+}
+
+func (s *anthropicReader) startBlock(e anthropicEvent) error {
+	v := e.ContentBlock
+	if e.Index == nil || *e.Index != len(s.blocks) || len(s.blocks) >= 1024 || v == nil || v.Type == "" {
+		return errInvalid
+	}
+	b := &anthropicBlock{kind: v.Type}
+	s.blocks = append(s.blocks, b)
+	switch v.Type {
+	case "text":
+		return s.appendText(v.Text)
+	case "tool_use":
+		if !s.allowTools || s.calls == 128 || !anthropicToolName.MatchString(v.Name) {
+			return errInvalid
+		}
+		s.calls++
+		b.id, b.name = v.ID, v.Name
+		if len(v.Input) > 0 {
+			if v.Input[0] != '{' {
+				return errInvalid
+			}
+			b.initial = string(v.Input)
+		}
+	case "redacted_thinking":
+		return s.appendThinking(&b.data, v.Data)
+	case "thinking":
+		if err := s.appendThinking(&b.signature, &v.Signature); err != nil {
+			return err
+		}
+		return s.appendThinking(&b.data, &v.Thinking)
+	default:
+		b.kind = "ignored"
+	}
+	return nil
+}
+
+func (s *anthropicReader) appendText(text string) error {
+	if len(text)+s.text.Len() > 8<<20 {
+		return errInvalid
+	}
+	s.text.WriteString(text)
+	if text != "" && s.emit != nil {
+		s.emit(text)
+	}
+	return nil
+}
+
+func (s *anthropicReader) appendThinking(dest *strings.Builder, text *string) error {
+	if text == nil || len(*text)+s.thinkingBytes > 4<<20 {
+		return errInvalid
+	}
+	s.thinkingBytes += len(*text)
+	dest.WriteString(*text)
+	return nil
+}
+
+func (s *anthropicReader) updateUsage(fields map[string]json.RawMessage) error {
+	for _, f := range []struct {
+		name     string
+		dest     **int64
+		optional bool
+	}{
+		{"input_tokens", &s.usage.Input, false}, {"output_tokens", &s.usage.Output, false},
+		{"cache_read_input_tokens", &s.usage.CacheRead, true}, {"cache_creation_input_tokens", &s.usage.CacheWrite, true},
+	} {
+		raw := fields[f.name]
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		n, err := strconv.ParseInt(string(raw), 10, 64)
+		if err != nil || n < 0 {
+			if f.optional {
+				continue
+			}
+			return errInvalid
+		}
+		*f.dest = &n
+	}
+	return nil
+}
+
+func (s *anthropicReader) finish() (model.Message, error) {
+	switch s.stop {
+	case "tool_use", "end_turn", "stop_sequence":
+		if (s.stop == "tool_use") != (s.calls > 0) {
+			return model.Message{}, errInvalid
+		}
+	case "max_tokens":
+		return model.Message{}, errors.New("Anthropic reply exceeded its output limit")
+	case "refusal":
+		return model.Message{}, errors.New("Anthropic refused the request")
+	default:
+		return model.Message{}, errInvalid
+	}
+	m := model.Message{Role: "assistant", Content: s.text.String()}
+	used := make(map[string]bool)
+	reserved := make(map[string]bool)
+	for _, b := range s.blocks {
+		if b.kind == "tool_use" {
+			reserved[b.id] = true
+		}
+	}
+	next := 1
+	for _, b := range s.blocks {
+		switch b.kind {
+		case "tool_use":
+			id := b.id
+			if strings.TrimSpace(id) == "" || len(id) > 256 || used[id] {
+				for {
+					id = "gx_call_" + strconv.Itoa(next)
+					next++
+					if !reserved[id] && !used[id] {
+						break
+					}
+				}
+			}
+			used[id] = true
+			args := b.data.String()
+			if args == "" {
+				args = b.initial
+			}
+			if args == "" {
+				args = "{}"
+			}
+			m.Calls = append(m.Calls, model.Call{ID: id, Name: b.name, Arguments: args})
+		case "thinking", "redacted_thinking":
+			if m.Anthropic == nil {
+				m.Anthropic = &model.AnthropicReplay{}
+			}
+			m.Anthropic.Blocks = append(m.Anthropic.Blocks, model.ThinkingBlock{Redacted: b.kind == "redacted_thinking", Text: b.data.String(), Signature: b.signature.String()})
+		}
+	}
+	u := s.usage
+	if u.Input != nil || u.CacheRead != nil || u.CacheWrite != nil {
+		total := int64(0)
+		for _, n := range []*int64{u.Input, u.CacheRead, u.CacheWrite} {
+			if n != nil {
+				total += min(*n, math.MaxInt64-total)
+			}
+		}
+		u.Input = &total
+	}
+	if u.Input != nil || u.Output != nil {
+		m.Usage = &u
+	}
+	return m, nil
+}
