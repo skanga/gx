@@ -45,12 +45,12 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if turns > 0 {
 		end = state.TurnSeals[turns-1].End
 	}
-	fork, err := copyPrefix(root, id, state, end)
+	fork, complete, err := copyPrefix(root, id, state, end)
 	if err != nil {
 		return result, err
 	}
 	defer fork.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, FilesComplete: true}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, FilesComplete: complete}, nil
 }
 
 // ForkBefore copies the history preceding the selected user message. The
@@ -68,7 +68,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 		if promptIndex == 0 {
 			state := s.state
 			state.sealFinishedTurns()
-			dst, err := copyPrefix(root, s.id, state, i)
+			dst, _, err := copyPrefix(root, s.id, state, i)
 			return dst, m.Clone(), err
 		}
 		promptIndex--
@@ -76,7 +76,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 	return nil, model.Message{}, errors.New("fork prompt does not exist")
 }
 
-func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, error) {
+func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool, error) {
 	state.PendingSteering = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {
@@ -108,7 +108,7 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, error
 	state.Operations = ops
 	fork, err := newSavedCopy(root, state.workspace())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if state.Title == "" && state.Summary != nil && state.Summary.Title != "Untitled session" {
 		state.Title = state.Summary.Title
@@ -126,9 +126,14 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, error
 		state.TurnSeals = nil
 	}
 	state.Workspace = ""
+	complete, err := fork.copyToolImages(sourceID, state.Messages)
+	if err != nil {
+		fork.Close()
+		return nil, false, err
+	}
 	if err = fork.save(state); err != nil {
 		fork.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return fork, nil
+	return fork, complete, nil
 }

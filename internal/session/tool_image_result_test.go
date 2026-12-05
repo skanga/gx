@@ -1,0 +1,77 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gx/internal/model"
+)
+
+func TestForkedImageHandleSurvivesSourceCorruption(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	call := model.Call{ID: "one", Name: "read_file", Arguments: `{"path":"a.gif"}`}
+	for _, msg := range []model.Message{{Role: "user", Content: "inspect"}, {Role: "assistant", Calls: []model.Call{call}}} {
+		if err := s.Append(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Start(call, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	img := model.Image{Name: "a.gif", MediaType: "image/gif", Base64: "R0lGODlhAQABAA=="}
+	if err := s.FinishRead(call.ID, "completed", "attached", true, &img); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "assistant", Content: "inspected"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := s.Messages()[2]
+	if msg.ToolImageHandle == "" || len(msg.Images) != 0 {
+		t.Fatal(msg)
+	}
+	fork, err := ForkID(root, repo, s.ID())
+	if err != nil || !fork.FilesComplete {
+		t.Fatal(fork, err)
+	}
+	dst, err := OpenID(root, repo, fork.ForkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	dir, err := s.imageDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.TrimSuffix(strings.TrimPrefix(msg.ToolImageHandle, imageHandlePrefix), ".txt")
+	if err = os.WriteFile(filepath.Join(dir, digest), []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RecallToolImages(msg.ToolImageHandle); err == nil {
+		t.Fatal("loaded corrupted image")
+	}
+	if got := s.ContextMessages()[2]; !strings.Contains(got.Content, "Stored tool image unavailable") || len(got.Images) != 0 {
+		t.Fatal(got)
+	}
+	if got := dst.ContextMessages()[2]; len(got.Images) != 1 || got.Images[0].Base64 != img.Base64 {
+		t.Fatal(got)
+	}
+	partial, err := ForkID(root, repo, s.ID())
+	if err != nil || partial.FilesComplete {
+		t.Fatal(partial, err)
+	}
+	other, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err = other.RecallToolImages(msg.ToolImageHandle); err == nil {
+		t.Fatal("other conversation accepted handle")
+	}
+}

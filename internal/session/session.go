@@ -802,15 +802,15 @@ func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) er
 
 // Finish commits the operation outcome, transcript result and any edit together.
 func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
-	return s.finish(id, status, result, edit, false, nil)
+	return s.finish(id, status, result, edit, false, nil, "")
 }
 
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
-	return s.finish(id, status, result, nil, fullFileView, image)
+	return s.finish(id, status, result, nil, fullFileView, image, "")
 }
 
-func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image) error {
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -824,6 +824,16 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		if op.Status != "started" {
 			return fmt.Errorf("tool call %s already finished", id)
 		}
+		if image != nil && !s.memory {
+			// Keep inline bytes as a fallback if the derived image store is unavailable.
+			if saved, err := s.storeToolImage(*image); err == nil {
+				handle = saved
+				image = nil
+			}
+		}
+		if handle != "" {
+			result = imageResultNotice(handle) + result
+		}
 		op.Status, op.Result = status, result
 		if op.Call.Name == "shell" {
 			op.ShellOwner = s.id
@@ -835,7 +845,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{Role: "tool", ToolCallID: id, Content: result}
+		msg := model.Message{Role: "tool", ToolCallID: id, Content: result, ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}

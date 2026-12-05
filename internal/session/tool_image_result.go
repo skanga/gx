@@ -1,0 +1,190 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+
+	"path/filepath"
+	"strings"
+
+	"gx/internal/attachment"
+	"gx/internal/model"
+)
+
+const imageHandlePrefix = "image-result-"
+
+type storedToolImage struct {
+	Type      string `json:"type"`
+	MediaType string `json:"mimeType"`
+	Data      string `json:"data"`
+}
+
+func imageResultNotice(handle string) string {
+	return "Saved images: " + handle + ". Use read_tool_result with this handle to load them again.\n"
+}
+
+func toolImagePayload(image model.Image) ([]byte, error) {
+	return json.Marshal([]storedToolImage{{"image", image.MediaType, image.Base64}})
+}
+
+func (s *Session) storeToolImage(image model.Image) (string, error) {
+	dir, err := s.imageDirFor(s.id)
+	if err != nil {
+		return "", err
+	}
+	data, err := toolImagePayload(image)
+	if err != nil {
+		return "", err
+	}
+	path, err := saveImageBytes(dir, data)
+	if err != nil {
+		return "", err
+	}
+	return imageHandlePrefix + filepath.Base(path) + ".txt", nil
+}
+
+func readImageResult(dir, handle string) ([]byte, error) {
+	digest, ok := strings.CutPrefix(handle, imageHandlePrefix)
+	digest, ext := strings.CutSuffix(digest, ".txt")
+	if !ok || !ext || len(digest) != 64 {
+		return nil, errors.New("invalid image result handle")
+	}
+	decoded, err := hex.DecodeString(digest)
+	if err != nil || hex.EncodeToString(decoded) != digest {
+		return nil, errors.New("invalid image result handle")
+	}
+	f, err := openSnapshotFile(filepath.Join(dir, digest))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	const limit = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit || fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return nil, errors.New("image result failed its digest check")
+	}
+	return data, nil
+}
+
+func (s *Session) loadToolImages(handle string) ([]model.Image, error) {
+	dir, err := s.imageDirFor(s.id)
+	if err != nil {
+		return nil, err
+	}
+	data, err := readImageResult(dir, handle)
+	if err != nil {
+		return nil, err
+	}
+	var stored []storedToolImage
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	if len(stored) == 0 || len(stored) > 8 {
+		return nil, errors.New("invalid image result count")
+	}
+	images := make([]model.Image, 0, len(stored))
+	for _, im := range stored {
+		if im.Type != "image" || len(im.Data) > 5<<20 {
+			return nil, errors.New("invalid stored tool image")
+		}
+		raw, err := base64.StdEncoding.DecodeString(im.Data)
+		if err != nil || im.MediaType == "" || attachment.MediaType(raw) != im.MediaType {
+			return nil, errors.New("invalid stored tool image")
+		}
+		w, h := attachment.Dimensions(raw, im.MediaType)
+		images = append(images, model.Image{Name: handle, MediaType: im.MediaType, Base64: im.Data, Width: w, Height: h})
+	}
+	return images, nil
+}
+
+func (s *Session) materializeToolImages(history []model.Message) {
+	loaded := make(map[string][]model.Image)
+	for i, m := range history {
+		if m.Role != "tool" {
+			continue
+		}
+		if m.ToolImageHandle == "" {
+			// A session created before image handles stored the bytes in the message.
+			if validID(s.id) && len(m.Images) == 1 {
+				if h, err := s.storeToolImage(m.Images[0]); err == nil {
+					history[i].Content = imageResultNotice(h) + m.Content
+				}
+			}
+			continue
+		}
+		images, ok := loaded[m.ToolImageHandle]
+		if !ok {
+			var err error
+			images, err = s.loadToolImages(m.ToolImageHandle)
+			if err != nil {
+				history[i].Content = "[Stored tool image unavailable: " + m.ToolImageHandle + ".]\n" + m.Content
+				continue
+			}
+			loaded[m.ToolImageHandle] = images
+		}
+		history[i].Images = images
+	}
+}
+
+func (s *Session) RecallToolImages(handle string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.state.Messages {
+		if m.Role != "tool" {
+			continue
+		}
+		if m.ToolImageHandle == "" && validID(s.id) && len(m.Images) == 1 {
+			data, err := toolImagePayload(m.Images[0])
+			if err == nil && fmt.Sprintf("image-result-%x.txt", sha256.Sum256(data)) == handle {
+				_, err = s.storeToolImage(m.Images[0])
+				return err
+			}
+		}
+		if m.ToolImageHandle == handle && handle != "" {
+			_, err := s.loadToolImages(handle)
+			return err
+		}
+	}
+	return errors.New("ResultHandleNotFound: copy an image handle from this conversation")
+}
+
+func (s *Session) FinishImageRecall(id, text, handle string) error {
+	return s.finish(id, "completed", text, nil, false, nil, handle)
+}
+
+func (s *Session) copyToolImages(source string, messages []model.Message) (bool, error) {
+	complete := true
+	seen := map[string]bool{}
+	for _, m := range messages {
+		h := m.ToolImageHandle
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		src, err := s.imageDirFor(source)
+		if err != nil {
+			return false, err
+		}
+		data, err := readImageResult(src, h)
+		if err != nil {
+			complete = false
+			continue
+		}
+		dst, err := s.imageDirFor(s.id)
+		if err != nil {
+			return false, err
+		}
+		if _, err = saveImageBytes(dst, data); err != nil {
+			return false, err
+		}
+	}
+	return complete, nil
+}

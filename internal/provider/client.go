@@ -62,6 +62,8 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	items := make([]object, 0, len(history))
 	var instructions []string
 	var pending []model.Image
+	var batchCalls []model.Call
+	var imageTool string
 	imageResults := 0
 	for i, m := range history {
 		if codex {
@@ -104,6 +106,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 				item["tool_call_id"] = m.ToolCallID
 			}
 			if len(m.Calls) > 0 {
+				batchCalls = m.Calls
 				calls := make([]object, 0, len(m.Calls))
 				for _, call := range m.Calls {
 					calls = append(calls, object{"type": "function", "id": call.ID, "function": object{"name": call.Name, "arguments": call.Arguments}})
@@ -114,11 +117,18 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 			if m.Role == "tool" && len(m.Images) > 0 {
 				pending = append(pending, m.Images...)
 				imageResults++
+				imageTool = ""
+				for _, call := range batchCalls {
+					if call.ID == m.ToolCallID {
+						imageTool = call.Name
+						break
+					}
+				}
 			}
 			if len(pending) > 0 && (i+1 == len(history) || history[i+1].Role != "tool") {
 				label := fmt.Sprintf("Tool results returned %d image(s).", len(pending))
-				if imageResults == 1 {
-					label = fmt.Sprintf("The tool \"read_file\" returned %d image(s).", len(pending))
+				if imageResults == 1 && imageTool != "" {
+					label = fmt.Sprintf("The tool %q returned %d image(s).", imageTool, len(pending))
 				}
 				items = append(items, object{"role": "user", "content": userContent(model.Message{Content: label, Images: pending}, false)})
 				pending = nil

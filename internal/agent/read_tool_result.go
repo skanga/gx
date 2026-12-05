@@ -38,6 +38,9 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 		return a.recordSkipped(call, "invalid", err.Error())
 	}
 	req.Handle = strings.TrimSpace(req.Handle)
+	if strings.HasPrefix(req.Handle, "image-result-") && !strings.HasSuffix(req.Handle, ".txt") {
+		req.Handle += ".txt"
+	}
 	var phrases []string
 	if req.Search != nil {
 		var fields map[string]json.RawMessage
@@ -70,8 +73,16 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 	}
 	var text string
 	var err error
+	var imageHandle string
 	if phrases != nil {
 		text, err = a.Session.SearchArchive(phrases)
+	} else if strings.HasPrefix(req.Handle, "image-result-") {
+		if req.Query != "" || req.Start != nil && *req.Start != 1 {
+			err = errors.New("Stored images are read as complete images. Use the handle without a query or byte offset.")
+		} else if err = a.Session.RecallToolImages(req.Handle); err == nil {
+			imageHandle = req.Handle
+			text = "Stored tool images attached to this result."
+		}
 	} else if session.IsShellReplay(req.Handle) {
 		var f *os.File
 		f, err = a.Session.OpenShellReplay(req.Handle)
@@ -90,7 +101,12 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 		status = "error"
 		text = err.Error()
 	}
-	if err := a.Session.Finish(call.ID, status, text, nil); err != nil {
+	if imageHandle != "" {
+		err = a.Session.FinishImageRecall(call.ID, text, imageHandle)
+	} else {
+		err = a.Session.Finish(call.ID, status, text, nil)
+	}
+	if err != nil {
 		return err
 	}
 	if a.ToolEvent != nil {

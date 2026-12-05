@@ -1250,6 +1250,10 @@ for protocol in ("codex", "chat"):
             assert "image attached (image/png" in messages[index]["content"]
             assert messages[index+1]["role"] == "user"
             assert messages[index+1]["content"][1]["image_url"]["url"] == "data:image/png;base64," + pixel
+    # fx names a saved image array by the SHA-256 of its compact JSON.
+    image_blob = json.dumps([{"type": "image", "mimeType": "image/png", "data": pixel}], separators=(",", ":")).encode()
+    image_handle = "image-result-" + hashlib.sha256(image_blob).hexdigest() + ".txt"
+    assert image_handle in json.dumps(requests[-1])
     check_tool_image(requests[-1])
     t.close()
     steps = []
@@ -1271,6 +1275,26 @@ assert any("does not accept image input" in m["content"] for m in messages if m[
 assert pixel not in json.dumps(messages)
 t.close()
 chat_catalog = saved_catalog
+requests.clear()
+
+# Drop the original image-bearing turn from the model context, restart, and
+# retrieve it through the handle advertised in the compaction checkpoint.
+t = Terminal(resume=True)
+t.send(b"/compact")
+t.expect(b"Conversation compacted.")
+t.close()
+steps = [("read_tool_result", {"handle": image_handle.removesuffix(".txt"), "start_byte": 1, "byte_count": 1})]
+requests.clear()
+t = Terminal(resume=True)
+t.send(b"Load the archived image.")
+t.expect(b"Session continued.")
+assert pixel not in json.dumps(requests[0]) and image_handle in json.dumps(requests[0])
+messages = requests[-1]["messages"]
+assert "Stored tool images attached" in messages[-2]["content"]
+assert '"read_tool_result"' in messages[-1]["content"][0]["text"]
+assert messages[-1]["content"][1]["image_url"]["url"] == "data:image/png;base64," + pixel
+t.close()
+steps = []
 requests.clear()
 
 # A remote session asks the user's terminal for a PNG, including via /paste.

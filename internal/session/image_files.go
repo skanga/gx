@@ -76,12 +76,19 @@ func (s *Session) imageDir() (string, error) {
 	if s.lock == nil {
 		return "", os.ErrClosed
 	}
+	return s.imageDirFor(s.id)
+}
+
+func (s *Session) imageDirFor(id string) (string, error) {
+	if !validID(id) {
+		return "", ErrUnsafeRecoveryPath
+	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
 	dir, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	for _, name := range []string{"session-files", s.id, "images"} {
+	for _, name := range []string{"session-files", id, "images"} {
 		dir = filepath.Join(dir, name)
 		if err := ensureDir(dir); err != nil {
 			return "", err
@@ -108,6 +115,10 @@ func saveImageFile(dir string, img model.Image) (string, error) {
 	if len(data) > attachment.MaxImageBytes {
 		return "", errors.New("image exceeds size limit")
 	}
+	return saveImageBytes(dir, data)
+}
+
+func saveImageBytes(dir string, data []byte) (string, error) {
 	hash := sha256.Sum256(data)
 	path := filepath.Join(dir, hex.EncodeToString(hash[:]))
 	existing, err := openSnapshotFile(path)

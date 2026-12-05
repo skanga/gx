@@ -49,13 +49,15 @@ func validateCheckpoints(state snapshot) error {
 
 func (s *Session) ContextMessages() []model.Message {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+
 	history := checkpointHistory(s.state)
 	start := 0
 	if n := len(s.state.Checkpoints); n > 0 {
 		start = s.state.Checkpoints[n-1].End
 	}
 	history = appendContext(history, s.state.Messages[start:])
+	s.mu.Unlock()
+	s.materializeToolImages(history)
 	attachSkillContext(history)
 	return history
 }
@@ -166,7 +168,11 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		case m.Role == "user", m.Role == "steering", m.Role == "assistant" && len(m.Calls) == 0:
 			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 		case m.Role == "tool":
-			fmt.Fprintf(&b, "Tool result %s: %s\n", m.ToolCallID, ResultHandle(m.Content))
+			handle := m.ToolImageHandle
+			if handle == "" {
+				handle = ResultHandle(m.Content)
+			}
+			fmt.Fprintf(&b, "Tool result %s: %s\n", m.ToolCallID, handle)
 		default:
 			for _, call := range m.Calls {
 				tool++

@@ -27,6 +27,7 @@ type Message struct {
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string  `json:",omitempty"`
 	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	ToolImageHandle  string  `json:",omitempty"`
 	Images           []Image `json:",omitempty"`
 	Usage            *Usage  `json:",omitempty"`
 	Role             string
