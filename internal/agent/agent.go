@@ -466,7 +466,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if call.Name == "shell" && runErr == nil {
 		var result struct {
 			Output    string
-			ExitCode  int `json:"exit_code"`
+			ExitCode  *int `json:"exit_code"`
+			State     string
+			SessionID string `json:"session_id"`
 			Truncated bool
 		}
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
@@ -474,7 +476,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			if result.Truncated {
 				a.Print("\n[output truncated]")
 			}
-			a.Print(fmt.Sprintf("\n[exit %d]\n", result.ExitCode))
+			if result.ExitCode != nil {
+				a.Print(fmt.Sprintf("\n[exit %d]\n", *result.ExitCode))
+			} else {
+				a.Print(fmt.Sprintf("\n[%s %s]\n", result.State, result.SessionID))
+			}
 		} else {
 			a.Print(output + "\n")
 		}

@@ -12,8 +12,10 @@ import (
 
 // ShellRun contains the execution inputs shared by planning and retry matching.
 type ShellRun struct {
-	Command, Cwd string
-	Timeout      time.Duration
+	Force                           bool
+	Command, Cwd, Action, SessionID string
+	Yield                           time.Duration
+	Timeout                         time.Duration
 }
 
 func shellProblem(problem string, retry map[string]json.RawMessage) error {
@@ -39,13 +41,53 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 		}
 		fields = inner
 	}
+	run.Action = "run"
+	if raw := fields["action"]; raw != nil {
+		if json.Unmarshal(raw, &run.Action) != nil {
+			return run, shellProblem("action must be text.", nil)
+		}
+	} else if fields["session_id"] != nil && fields["force"] != nil {
+		run.Action = "stop"
+	} else if fields["session_id"] != nil && fields["yield_time_ms"] != nil {
+		run.Action = "interact"
+	}
+	switch run.Action {
+	case "run":
+		run.Yield = 30 * time.Second
+	case "interact", "stop":
+		if json.Unmarshal(fields["session_id"], &run.SessionID) != nil || run.SessionID == "" {
+			return run, shellProblem("A shell session ID is required.", nil)
+		}
+		run.Yield = 5 * time.Second
+	default:
+		return run, shellProblem("Unknown shell action.", nil)
+	}
 	for name, raw := range fields {
-		switch name {
-		case "action":
-			var action string
-			if json.Unmarshal(raw, &action) != nil || action != "run" {
-				return run, shellProblem("The supported shell action is run.", nil)
+		if name == "action" {
+			continue
+		}
+		if name == "yield_time_ms" && run.Action != "stop" {
+			ms, err := strconv.ParseUint(string(raw), 10, 32)
+			if err != nil {
+				return run, shellProblem("yield_time_ms must be a nonnegative integer.", nil)
 			}
+			run.Yield = time.Duration(min(ms, 300000)) * time.Millisecond
+			continue
+		}
+		if run.Action != "run" {
+			if run.Action == "stop" && name == "force" {
+				if string(raw) != "true" && string(raw) != "false" {
+					return run, shellProblem("force must be a boolean.", nil)
+				}
+				run.Force = string(raw) == "true"
+				continue
+			}
+			if name == "session_id" {
+				continue
+			}
+			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)
+		}
+		switch name {
 		case "command":
 			if json.Unmarshal(raw, &run.Command) != nil {
 				return run, shellProblem("command must be text.", nil)
@@ -58,6 +100,12 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 		default:
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for run.", name), nil)
 		}
+	}
+	if run.Action == "interact" {
+		run.Yield = max(run.Yield, 5*time.Second)
+	}
+	if run.Action != "run" {
+		return run, nil
 	}
 	if strings.TrimSpace(run.Command) == "" || len(run.Command) > 65536 {
 		return run, shellProblem("command must contain 1-65536 bytes.", nil)

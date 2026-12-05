@@ -672,6 +672,32 @@ assert json.loads(detail)["history"][0]["execution"]["steering"] == [
 steps = []
 requests.clear()
 
+# Follow a captured process from a second turn, then stop it in a third.
+steps = [("shell", {"command": "printf job-ready; sleep 60", "yield_time_ms": 0})]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "jobs-state")}, flags=("-mode", "full-access"))
+t.send(b"Start the background job.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+started = json.loads(requests[-1]["messages"][-1]["content"])
+assert started["state"] == "running", started
+job_id = started["session_id"]
+requests.clear()
+steps = [("shell", {"action": "interact", "session_id": job_id, "yield_time_ms": 50})]
+t.send(b"Check the job output.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+observed = json.loads(requests[-1]["messages"][-1]["content"])
+assert observed["state"] == "running" and started["output_delta"] + observed["output_delta"] == "job-ready", observed
+requests.clear()
+steps = [("shell", {"action": "stop", "session_id": job_id})]
+t.send(b"Stop the job.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert json.loads(requests[-1]["messages"][-1]["content"])["state"] == "stopped"
+t.close()
+steps = []
+requests.clear()
+
 extra = repo.parent / "second project"
 extra.mkdir()
 (extra / "file.txt").write_text("Contents of the second project.")

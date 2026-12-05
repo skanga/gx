@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
@@ -20,6 +19,7 @@ import (
 )
 
 type Workspace struct {
+	jobs                  *shellJobs
 	DirectoryLaunch       profile.DirectoryLaunch
 	SavedDirectories      []string
 	AdditionalDirectories []string
@@ -58,7 +58,7 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
@@ -329,7 +329,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
-	shellTimeout time.Duration
+	shell        ShellRun
 	mcpRun       bool
 	mcpOpen      string
 	definition   string
@@ -360,7 +360,12 @@ func (a *Action) CanRemember() bool {
 	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
 }
 
-func (a *Action) ShellCommand() string { return a.args["command"] }
+func (a *Action) ShellCommand() string {
+	if a.shell.SessionID != "" {
+		return a.shell.Action + " " + a.shell.SessionID
+	}
+	return a.args["command"]
+}
 
 func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, error) {
 	return w.PrepareWithSkills(ctx, call, nil)
@@ -392,6 +397,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, err
 		}
 		args = map[string]string{"command": run.Command, "cwd": run.Cwd}
+		if run.Action != "run" {
+			job := w.jobs.get(run.SessionID)
+			if job == nil {
+				return nil, fmt.Errorf("unknown shell session %q", run.SessionID)
+			}
+			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact"}, nil
+		}
 	} else {
 		var err error
 		args, err = arguments(call)
@@ -424,7 +436,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if err != nil {
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins, shellTimeout: run.Timeout}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins, shell: run}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
@@ -523,6 +535,9 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	if a.install != nil && a.Call.Name == "install_skill" {
 		return a.install.install(ctx, a.workspace)
 	}
+	if a.shell.SessionID != "" {
+		return a.workspace.jobs.control(ctx, a.shell)
+	}
 	if err := a.checkTarget(); err != nil {
 		return "", err
 	}
@@ -539,15 +554,15 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":
-		if a.shellTimeout > 0 {
+		if a.install == nil {
+			return a.workspace.jobs.start(ctx, a)
+		}
+		if a.shell.Timeout > 0 {
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, a.shellTimeout)
+			ctx, cancel = context.WithTimeout(ctx, a.shell.Timeout)
 			defer cancel()
 		}
-		if a.install != nil {
-			return a.install.install(ctx, a.workspace)
-		}
-		return a.run(ctx)
+		return a.install.install(ctx, a.workspace)
 	}
 	return "", fmt.Errorf("unknown tool %q", a.Call.Name)
 }

@@ -3,7 +3,9 @@
 package workspace
 
 import (
+	"os"
 	"os/exec"
+	"syscall"
 
 	"gx/internal/subprocess"
 )
@@ -11,3 +13,5 @@ import (
 func configureProcess(cmd *exec.Cmd) {
 	subprocess.Configure(cmd)
 }
+
+func terminateShell(p *os.Process) error { return syscall.Kill(-p.Pid, syscall.SIGTERM) }

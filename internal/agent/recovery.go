@@ -36,6 +36,9 @@ func repeatedAction(root string, op session.Operation, action *workspace.Action)
 			return false
 		}
 		old.Command, old.Cwd = run.Command, run.Cwd
+		if run.SessionID != "" {
+			return action.Call.Name == "shell" && op.Call.Arguments == action.Call.Arguments && op.Target == action.Target
+		}
 	} else if json.Unmarshal([]byte(op.Call.Arguments), &old) != nil {
 		return false
 	}

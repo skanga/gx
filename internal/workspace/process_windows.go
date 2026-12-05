@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 
@@ -14,3 +16,5 @@ func configureProcess(cmd *exec.Cmd) {
 		cmd.SysProcAttr.CmdLine = syscall.EscapeArg(cmd.Path) + " /d /s /c " + `"` + cmd.Args[4] + `"`
 	}
 }
+
+func terminateShell(*os.Process) error { return errors.New("use process-tree cancellation on Windows") }

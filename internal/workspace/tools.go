@@ -28,7 +28,10 @@ func Tools() []model.Tool {
 	for _, s := range specs {
 		props := map[string]any{}
 		if s.name == "shell" {
-			props["action"] = map[string]any{"type": "string", "enum": []string{"run"}}
+			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
+			props["force"] = map[string]string{"type": "boolean", "description": "For stop, immediately terminate the process tree."}
+			props["session_id"] = map[string]string{"type": "string"}
+			props["yield_time_ms"] = map[string]any{"type": "integer", "minimum": 0, "description": "Return a session ID if still running after this wait. Use interact to collect output or stop to terminate."}
 			props["timeout_ms"] = map[string]any{"type": "integer", "minimum": 1, "description": "Kill the command after this many milliseconds. Only set when a deadline is needed."}
 		}
 		for _, fields := range [][]string{s.required, s.optional} {
@@ -37,7 +40,11 @@ func Tools() []model.Tool {
 			}
 		}
 
-		result = append(result, model.Tool{Name: s.name, Description: s.description, Parameters: map[string]any{"type": "object", "properties": props, "required": append([]string{}, s.required...), "additionalProperties": false}})
+		required := append([]string{}, s.required...)
+		if s.name == "shell" {
+			required = []string{}
+		}
+		result = append(result, model.Tool{Name: s.name, Description: s.description, Parameters: map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}})
 	}
 	props := map[string]any{}
 	for _, k := range []string{"open", "resource", "search", "kind", "run", "server", "cursor"} {

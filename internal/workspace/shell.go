@@ -3,9 +3,10 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,14 +54,15 @@ func (o *limitedOutput) Write(p []byte) (int, error) {
 	o.truncated = o.truncated || n < len(p)
 	return len(p), nil
 }
-func (a *Action) run(ctx context.Context) (string, error) {
+func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	var cmd *exec.Cmd
 	if len(a.direct) > 0 {
 		if a.direct[0] == "pwd" {
-			return shellResult(a.Target+"\n", 0, false)
+			_, err := fmt.Fprintln(job, a.Target)
+			return 0, err
 		}
 		if a.direct[0] == "/usr/bin/git" && !simpleGit(ctx, a.Target) {
-			return "", errors.New("git configuration changed; request a new command")
+			return -1, errors.New("git configuration changed; request a new command")
 		}
 		cmd = exec.CommandContext(ctx, a.direct[0], a.direct[1:]...)
 		if a.direct[0] != "/usr/bin/which" {
@@ -80,32 +82,27 @@ func (a *Action) run(ctx context.Context) (string, error) {
 	cmd.Dir = a.Target
 	configureProcess(cmd)
 	cmd.WaitDelay = time.Second
-	var output limitedOutput
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
+	cmd.Stdout = job
+	cmd.Stderr = job
+	err := cmd.Start()
+	if err == nil {
+		job.process = cmd.Process
+		close(job.started)
+		err = cmd.Wait()
+	}
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return -1, ctx.Err()
 	}
 	code := 0
 	if err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return "", fmt.Errorf("shell: %w", err)
+			return -1, fmt.Errorf("shell: %w", err)
 		}
 		code = exit.ExitCode()
 	}
-	return shellResult(output.buf.String(), code, output.truncated)
+	return code, nil
 }
-func shellResult(out string, code int, truncated bool) (string, error) {
-	b, err := json.Marshal(struct {
-		Output    string `json:"output"`
-		ExitCode  int    `json:"exit_code"`
-		Truncated bool   `json:"truncated,omitempty"`
-	}{out, code, truncated})
-	return string(b), err
-}
-
 func childEnvironment() []string {
 	env := os.Environ()
 	kept := env[:0]
