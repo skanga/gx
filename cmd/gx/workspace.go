@@ -15,14 +15,6 @@ import (
 
 const workspaceUsage = "gx workspace [list|add PATH|remove PATH|clear] [--json]"
 
-type directoryRow struct {
-	Path        string `json:"path"`
-	Saved       bool   `json:"saved"`
-	CommandLine bool   `json:"command_line"`
-	Available   bool   `json:"available"`
-	Active      bool   `json:"active"`
-}
-
 func workspaceCommand(storage string, args []string, out io.Writer) error {
 	var words []string
 	asJSON, unknown := false, false
@@ -94,10 +86,9 @@ parse:
 		}
 		return errReported
 	}
-	rows := make([]directoryRow, 0, len(paths))
-	for _, dir := range paths {
-		available := profile.DirectoryAvailable(dir)
-		rows = append(rows, directoryRow{Path: dir, Saved: true, Available: available, Active: available})
+	rows, err := (profile.DirectoryLaunch{}).Rows(paths)
+	if err != nil {
+		return err
 	}
 	if asJSON {
 		result := map[string]any{"kind": "workspace", "action": action, "changed": changed, "primary_directory": primary, "limit": profile.DirectoryLimit, "saved_suppressed": false, "additional_directories": rows}

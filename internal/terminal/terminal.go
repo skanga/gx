@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -39,6 +40,7 @@ const help = `/help                 Show commands and keys
 /images [clear]       List or clear pending images
 /mcp list             List MCP servers and project approval status
 /skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+/workspace [list|add PATH|remove PATH|clear]   Manage additional directories
 /diff                 Review this session's edits
 /fork                 Fork before a prompt and edit it
 /new                  Start a fresh session
@@ -363,6 +365,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		return true, true
 	case "/help":
 		t.print(help)
+	case "/workspace":
+		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
 	case "/mcp":
 		var output strings.Builder
 		cwd, err := os.Getwd()
@@ -1190,4 +1194,66 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
 		}
 	}
+}
+
+func (t *Terminal) workspaceCommand(args string) {
+	w := t.Agent.Workspace
+	fields := strings.Fields(args)
+	action := "list"
+	path := ""
+	if len(fields) > 0 {
+		action = fields[0]
+		path = strings.TrimSpace(strings.TrimPrefix(args, action))
+	}
+	switch action {
+	case "list", "clear":
+		if path != "" {
+			t.print("usage: /workspace [list|add PATH|remove PATH|clear]\n")
+			return
+		}
+	case "add", "remove":
+		if path != "" {
+			break
+		}
+		fallthrough
+	default:
+		t.print("usage: /workspace [list|add PATH|remove PATH|clear]\n")
+		return
+	}
+	before, err := w.RefreshDirectories()
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	rows := before
+	var out strings.Builder
+	if action != "list" {
+		originalFlags := len(w.DirectoryLaunch.Added)
+		paths, changed, err := w.DirectoryLaunch.Change(t.Storage, w.LaunchDirectory, action, path)
+		if err != nil {
+			t.print("Workspace settings were not changed: " + err.Error() + "\n")
+			return
+		}
+		w.SavedDirectories = paths
+		rows, err = w.RefreshDirectories()
+		if err != nil {
+			t.print(err.Error() + "\n")
+			return
+		}
+		restore := originalFlags > len(w.DirectoryLaunch.Added)
+		fmt.Fprintf(&out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=%t\n", args, changed, !slices.Equal(before, rows), restore)
+		if restore {
+			out.WriteString("warning: repeating --add-dir can restore removed access on the next launch\n")
+		}
+	}
+	fmt.Fprintf(&out, "[workspace] primary=%s\n[workspace] saved_suppressed=%t limit=%d\n", w.LaunchDirectory, w.DirectoryLaunch.SuppressSaved, profile.DirectoryLimit)
+	if len(rows) == 0 {
+		out.WriteString("[workspace] additional directories: (none)\n")
+	} else {
+		out.WriteString("[workspace] additional directories:\n")
+		for _, r := range rows {
+			fmt.Fprintf(&out, " - %s saved=%t command_line=%t available=%t active=%t\n", r.Path, r.Saved, r.CommandLine, r.Available, r.Active)
+		}
+	}
+	t.print(out.String())
 }

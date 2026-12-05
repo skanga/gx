@@ -59,30 +59,48 @@ type DirectoryLaunch struct {
 	SuppressSaved bool
 }
 
-func (opts DirectoryLaunch) Active(primary string, saved []string) ([]string, error) {
-	all := slices.Clone(saved)
-	supplied := make(map[string]bool, len(opts.Added))
+// Canonical resolves launch operands once so a changed symlink cannot redirect access.
+func (opts DirectoryLaunch) Canonical(primary string) (DirectoryLaunch, error) {
+	var paths []string
 	for _, operand := range opts.Added {
 		path, err := directoryPath(primary, operand, false)
 		if err != nil {
-			return nil, err
+			return DirectoryLaunch{}, err
 		}
-		supplied[path] = true
-		if slices.Contains(all, path) {
-			continue
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
 		}
-		if len(all) >= DirectoryLimit {
-			return nil, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
-		}
-		all = append(all, path)
 	}
-	var active []string
+	opts.Added = paths
+	return opts, nil
+}
+
+type DirectoryRow struct {
+	Path        string `json:"path"`
+	Saved       bool   `json:"saved"`
+	CommandLine bool   `json:"command_line"`
+	Available   bool   `json:"available"`
+	Active      bool   `json:"active"`
+}
+
+// Rows combines canonical launch operands with the saved settings in display order.
+func (opts DirectoryLaunch) Rows(saved []string) ([]DirectoryRow, error) {
+	rows := make([]DirectoryRow, 0, len(saved))
+	all := slices.Clone(saved)
+	for _, path := range opts.Added {
+		if !slices.Contains(all, path) {
+			all = append(all, path)
+		}
+	}
+	if len(all) > DirectoryLimit {
+		return nil, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
+	}
 	for _, path := range all {
-		if supplied[path] || (!opts.SuppressSaved && DirectoryAvailable(path)) {
-			active = append(active, path)
-		}
+		supplied := slices.Contains(opts.Added, path)
+		available := DirectoryAvailable(path)
+		rows = append(rows, DirectoryRow{path, slices.Contains(saved, path), supplied, available, available && (supplied || !opts.SuppressSaved)})
 	}
-	return active, nil
+	return rows, nil
 }
 
 func directoryPath(primary, operand string, removing bool) (string, error) {
@@ -119,6 +137,10 @@ func directoryPath(primary, operand string, removing bool) (string, error) {
 }
 
 func ChangeDirectories(storage, primary, action, operand string) (paths []string, changed bool, err error) {
+	return (&DirectoryLaunch{}).Change(storage, primary, action, operand)
+}
+
+func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (paths []string, changed bool, err error) {
 	var path string
 	if action != "clear" {
 		path, err = directoryPath(primary, operand, action == "remove")
@@ -126,7 +148,15 @@ func ChangeDirectories(storage, primary, action, operand string) (paths []string
 			return nil, false, err
 		}
 	}
-	changed, err = editSettings(storage, []string{"workspaces", primary}, true, func(node map[string]any) (bool, error) {
+	next := *opts
+	if action == "clear" {
+		next.Added = nil
+	} else if action == "remove" {
+		if i := slices.Index(opts.Added, path); i >= 0 {
+			next.Added = slices.Delete(slices.Clone(opts.Added), i, i+1)
+		}
+	}
+	update := func(node map[string]any) (bool, error) {
 		if value, ok := node["additional_directories"]; ok {
 			raw, e := json.Marshal(value)
 			if e != nil {
@@ -154,11 +184,11 @@ func ChangeDirectories(storage, primary, action, operand string) (paths []string
 			if i >= 0 {
 				return false, nil
 			}
-			if len(paths) >= DirectoryLimit {
-				return false, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
-			}
 			paths = append(paths, path)
 		case "remove":
+			if i < 0 && slices.Contains(opts.Added, path) {
+				return false, nil
+			}
 			if i < 0 {
 				return false, &DirectoryError{"InvalidPath", "path is invalid"}
 			}
@@ -177,6 +207,20 @@ func ChangeDirectories(storage, primary, action, operand string) (paths []string
 			node["additional_directories"] = paths
 		}
 		return true, nil
+	}
+	changed, err = editSettings(storage, []string{"workspaces", primary}, true, func(node map[string]any) (bool, error) {
+		dirty, err := update(node)
+		if err != nil {
+			return false, err
+		}
+		// Validate the combined limit under the settings lock, before either state changes.
+		if _, err = next.Rows(paths); err != nil {
+			return false, err
+		}
+		return dirty, nil
 	})
+	if err == nil {
+		*opts = next
+	}
 	return
 }

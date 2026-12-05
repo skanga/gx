@@ -643,6 +643,25 @@ system = requests.pop()["messages"][0]["content"]
 assert str(extra) in system and str(launch_dir) not in system
 assert workspace_cmd()["additional_directories"] == added["additional_directories"]
 
+# Change the running workspace, including a launch-only directory with a space.
+t = Terminal(flags=("--add-dir", "launch-alias"))
+t.send(b"/workspace list")
+t.expect(b"saved=false command_line=true available=true active=true")
+t.send(b"/workspace remove ../launch project")
+t.expect(b"saved_changed=false runtime_changed=true launch_flag_can_restore=true")
+t.send(b"List the remaining directories.")
+t.expect(b"Session continued.")
+system = requests.pop()["messages"][0]["content"]
+assert str(extra) in system and str(launch_dir) not in system
+t.send(b"/workspace add ../launch project")
+t.expect(b"saved_changed=true runtime_changed=true")
+assert workspace_cmd()["additional_directories"][-1]["path"] == str(launch_dir)
+t.send(b"/workspace clear")
+t.expect(b"additional directories: (none)")
+t.close()
+assert not workspace_cmd()["additional_directories"]
+workspace_cmd("add", str(extra))
+
 def directory_failure(flags, error, code=1):
     r = subprocess.run([binary, *flags], cwd=repo, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr and json.loads(r.stdout)["error"] == error, r
@@ -663,6 +682,13 @@ assert workspace_cmd("remove", str(extra), code=1)["code"] == "InvalidPath"
 assert not workspace_cmd("clear")["changed"]
 for i in range(16):
     (extra.parent / str(i)).mkdir()
+    if i == 15:
+        original = (Path(env["GX_HOME"]) / "settings.json").read_bytes()
+        t = Terminal(flags=("--add-dir", "../moved"))
+        t.send(b"/workspace add ../15")
+        t.expect(b"Workspace settings were not changed: additional directory limit reached")
+        t.close()
+        assert (Path(env["GX_HOME"]) / "settings.json").read_bytes() == original
     assert workspace_cmd("add", str(extra.parent / str(i)))["changed"]
 assert workspace_cmd("add", "../moved", code=1)["code"] == "TooManyDirectories"
 directory_failure(["--no-additional-dirs", "--add-dir", "../moved", "ask", "--json", "hello"], "TooManyDirectories")

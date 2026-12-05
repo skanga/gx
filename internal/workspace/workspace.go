@@ -19,6 +19,8 @@ import (
 )
 
 type Workspace struct {
+	DirectoryLaunch       profile.DirectoryLaunch
+	SavedDirectories      []string
 	AdditionalDirectories []string
 	MCP                   *mcp.Runtime
 	LaunchDirectory       string
@@ -75,7 +77,13 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	} else if err != nil {
 		return nil, err
 	}
-	w.AdditionalDirectories, err = launch.Active(primary, dirs)
+	w.LaunchDirectory = primary
+	w.DirectoryLaunch, err = launch.Canonical(primary)
+	if err != nil {
+		return nil, err
+	}
+	w.SavedDirectories = dirs
+	_, err = w.RefreshDirectories()
 	if err != nil {
 		return nil, err
 	}
@@ -619,4 +627,19 @@ func ensureEditDir(path string) error {
 		return err
 	}
 	return filelock.SyncDir(parent)
+}
+
+func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {
+	rows, err := w.DirectoryLaunch.Rows(w.SavedDirectories)
+	if err != nil {
+		return nil, err
+	}
+	var active []string
+	for _, row := range rows {
+		if row.Active {
+			active = append(active, row.Path)
+		}
+	}
+	w.AdditionalDirectories = active
+	return rows, nil
 }
