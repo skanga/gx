@@ -56,6 +56,7 @@ func (s *Session) StartRequest(parent context.Context, partial string) (context.
 	}
 	next := s.state
 	if len(next.PendingSteering) > 0 {
+		next.RequestRetry = nil
 		next.Messages = slices.Clone(next.Messages)
 		if partial != "" {
 			next.Messages[len(next.Messages)-1].InterruptedReply = partial

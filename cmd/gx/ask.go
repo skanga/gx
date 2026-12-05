@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -122,18 +123,19 @@ type askCall struct {
 	Status string `json:"status"`
 }
 type askResult struct {
-	Output   string      `json:"output"`
-	Final    string      `json:"final_output"`
-	Exit     int         `json:"exit_code"`
-	Model    string      `json:"model"`
-	Resolved *string     `json:"resolved_provider"`
-	Session  string      `json:"session_id"`
-	Steps    int         `json:"steps"`
-	Calls    []askCall   `json:"tool_calls"`
-	Usage    model.Usage `json:"usage"`
-	Error    string      `json:"error,omitempty"`
-	Partial  bool        `json:"partial,omitempty"`
-	Notices  []string    `json:"notices"`
+	Recovery *model.RetryStatus `json:"recovery,omitempty"`
+	Output   string             `json:"output"`
+	Final    string             `json:"final_output"`
+	Exit     int                `json:"exit_code"`
+	Model    string             `json:"model"`
+	Resolved *string            `json:"resolved_provider"`
+	Session  string             `json:"session_id"`
+	Steps    int                `json:"steps"`
+	Calls    []askCall          `json:"tool_calls"`
+	Usage    model.Usage        `json:"usage"`
+	Error    string             `json:"error,omitempty"`
+	Partial  bool               `json:"partial,omitempty"`
+	Notices  []string           `json:"notices"`
 }
 
 func askContext() (context.Context, func()) {
@@ -335,11 +337,31 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return line, nil
 		}
 	}
-	a := agent.Agent{Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
+	a := agent.Agent{RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
+	if ms, err := strconv.ParseUint(os.Getenv("GX_TEST_RECOVERY_RETRY_BUDGET_MS"), 10, 32); err == nil && ms >= 100 && ms <= 300000 {
+		a.RetryBudget = time.Duration(ms) * time.Millisecond
+	}
 	if display != nil {
 		a.RequestStarted = display.startRequest
 		a.AssistantTextDone = display.finishRequest
 	}
+	a.RetryStatus = func(status model.RetryStatus) {
+		if status.State == "" {
+			result.Recovery = nil
+			return
+		}
+		result.Recovery = &status
+		if status.Message != "" && status.State != "failed" && !o.quiet {
+			if o.json || o.events {
+				result.Notices = append(result.Notices, status.Message)
+			}
+			if display != nil {
+				display.finishLine()
+			}
+			fmt.Fprintln(os.Stderr, "[notice]", status.Message)
+		}
+	}
+
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error

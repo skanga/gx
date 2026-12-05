@@ -1,0 +1,92 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
+)
+
+func TestRetryReplaysToolResultAndResumesAfterHangup(t *testing.T) {
+	a, root := newTestAgent(t, "full-access")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	a.RetryStatus = func(st model.RetryStatus) {
+		if st.State == "waiting" {
+			cancel(ErrSessionClosing)
+		}
+	}
+	attempt := 0
+	var original []model.Message
+	a.Provider = turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		attempt++
+		if attempt == 1 {
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall("once", "list_files", map[string]string{})}}, nil
+		}
+		original = h
+		return model.Message{}, &model.RetryFailure{Cause: "server", Label: "Gateway error", Err: errors.New("HTTP 503")}
+	})
+	err := a.Run(ctx, "list this directory")
+	if !errors.Is(err, context.Canceled) || !a.Session.HasPendingTurn() || a.Session.RequestRetry().Attempt != 1 {
+		t.Fatal(err, a.Session.RequestRetry())
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []model.RetryStatus
+	a.RetryStatus = func(st model.RetryStatus) {
+		if st.State != "" {
+			statuses = append(statuses, st)
+		}
+	}
+	a.Provider = turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		if !reflect.DeepEqual(original, h) {
+			t.Fatal("resent history changed")
+		}
+		return model.Message{Role: "assistant", Content: "done"}, nil
+	})
+	if err := a.ResumeRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Session.Operations()) != 1 || a.Session.RequestRetry().Attempt != 0 || len(statuses) != 2 || statuses[0].State != "retrying" || statuses[1].State != "recovered" || statuses[1].Attempt != 2 {
+		t.Fatal(a.Session.Operations(), statuses)
+	}
+}
+
+func TestRetryServerStreakAndBudget(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	n := 0
+	a.Provider = turnFunc(func(ctx context.Context, _ []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		n++
+		if model.FastDisabled(ctx) != (n == 4) {
+			t.Fatalf("wrong fast setting on attempt %d", n)
+		}
+		if n < 4 {
+			return model.Message{}, &model.RetryFailure{Cause: "server", Label: "Gateway error", Fast: true, After: time.Millisecond, Err: errors.New("HTTP 503")}
+		}
+		return model.Message{Role: "assistant", Content: "done"}, nil
+	})
+	if err := a.Run(context.Background(), "hi"); err != nil || n != 4 {
+		t.Fatal(err, n)
+	}
+	a.RetryBudget = 5 * time.Minute
+	n = 0
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		n++
+		return model.Message{}, &model.RetryFailure{Cause: "rate_limited", Label: "Rate limited", After: 6 * time.Minute, Err: errors.New("HTTP 429")}
+	})
+	err := a.Run(context.Background(), "again")
+	if err == nil || !strings.Contains(err.Error(), "429") || n != 1 {
+		t.Fatal(err, n)
+	}
+}

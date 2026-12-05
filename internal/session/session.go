@@ -38,6 +38,7 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	RequestRetry *RequestRetry         `json:",omitempty"`
 	AgentProfile *profile.AgentProfile `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
 	Workspace       string           `json:",omitempty"`
@@ -795,6 +796,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
+	if m.Role == "assistant" || m.Role == "user" {
+		next.RequestRetry = nil
+	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
 		next.Messages = append(slices.Clip(next.Messages), next.PendingSteering...)
 		next.PendingSteering = nil
@@ -836,6 +840,7 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 		if next.TurnCrashes >= 2 {
 			next.PendingSteering = nil
 			next.Interrupted = true
+			next.RequestRetry = nil
 			next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
 			return "", true, s.saveMetadata(next)
 		}
@@ -863,6 +868,7 @@ func (s *Session) MarkInterrupted(partial string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
+	next.RequestRetry = nil
 	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
 	if partial != "" && len(next.Messages) > 0 && (len(next.TurnSeals) == 0 || next.TurnSeals[len(next.TurnSeals)-1].End < len(next.Messages)) {
 		next.Messages = slices.Clone(next.Messages)

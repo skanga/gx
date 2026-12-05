@@ -100,6 +100,9 @@ Use `--context-limit` with `skill_file_bytes` to cap each skill file (default 1 
 
 Configured providers accept a `timeouts` object with millisecond values from 1 through 86,400,000. For example, `{"connect_ms":5000,"first_response_ms":60000,"stall_ms":30000}` allows five seconds to connect, one minute to upload the request and receive headers, and 30 seconds between complete stream events. Defaults are 30 seconds to connect, two minutes for headers, and ten minutes for a silent stream. A caller deadline bounds the whole request and replaces the default stall timer. An explicit `stall_ms` still applies. Model listing uses `first_response_ms` for the entire fetch and defaults to 30 seconds.
 
+During an agent turn, gx retries a missing response header, a dropped connection before a reply, a rate limit, or a transient server error. The retry sends the current step with its saved tool results. Press the usual interrupt key to stop during the wait. For a saved session closed during backoff, resume sends the pending request immediately. Interactive retries can continue until interrupted. `gx ask` allows five minutes of retries per request from the first failure, and its JSON result reports the last request’s recovery state and attempt number.
+
+
 A configured connection can set `vision_model` to a model that accepts images. When the main model declares `supports_vision: false`, gx gives it attachment IDs and requires it to call `vision` for newly attached images. The vision model receives the selected snapshots and the requested focus. The tool can also inspect file paths under the active permission mode. Set `--context-limit image_adapter_output_bytes=BYTES` to change the default 20 KiB response budget per batch of up to eight images.
 
 

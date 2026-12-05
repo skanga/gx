@@ -18,6 +18,8 @@ func timeoutDuration(ms uint32, fallback time.Duration) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+const firstResponsePhase = "waiting for response headers (timeouts.first_response_ms)"
+
 type phaseTimeout struct {
 	connection, phase string
 	bound             time.Duration
@@ -109,7 +111,7 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 		w.stall = timeoutDuration(limits.StallMS, 10*time.Minute)
 	}
 	head := func() {
-		w.arm("waiting for response headers (timeouts.first_response_ms)", timeoutDuration(limits.FirstResponseMS, 2*time.Minute))
+		w.arm(firstResponsePhase, timeoutDuration(limits.FirstResponseMS, 2*time.Minute))
 	}
 	transport := client.Transport
 	if transport == nil {

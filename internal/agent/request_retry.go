@@ -1,0 +1,118 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
+)
+
+func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, budgetCost time.Duration) {
+	if failure.Cause == "offline" {
+		steps := [...]time.Duration{time.Second, 2 * time.Second, 5 * time.Second}
+		d := steps[min(max(0, r.Offline), len(steps)-1)]
+		r.Offline = min(r.Offline+1, len(steps)-1)
+		return d, d
+	}
+	r.Offline = 0
+	if failure.After > 0 {
+		return min(30*time.Second, failure.After), failure.After
+	}
+	steps := [...]time.Duration{1, 2, 4, 8, 16, 30}
+	base := steps[min(max(0, r.Backoff), len(steps)-1)] * time.Second
+	r.Backoff = min(r.Backoff+1, len(steps)-1)
+	d := base * time.Duration(80+rand.IntN(21)) / 100
+	return d, d
+}
+
+func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context) (model.Message, error)) (model.Message, error) {
+	r := a.Session.RequestRetry()
+	show := func(state, message string) {
+		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt, Cause: r.Cause}
+		if a.RetryStatus != nil {
+			a.RetryStatus(status)
+		} else if message != "" {
+			a.Print(message + "\n")
+		}
+	}
+	show("", "")
+	if r.Attempt > 0 {
+		r.Attempt++
+		show("retrying", fmt.Sprintf("Resuming the interrupted request · attempt %d", r.Attempt))
+	} else {
+		r.Attempt = 1
+	}
+	var firstFailure time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return model.Message{}, err
+		}
+		attemptCtx := ctx
+		if r.Attempt > 1 {
+			if err := a.Session.SaveRequestRetry(r); err != nil {
+				return model.Message{}, err
+			}
+		}
+		if r.NoFast {
+			attemptCtx = model.WithoutFast(ctx)
+		}
+		reply, err := send(attemptCtx)
+		if ctx.Err() != nil {
+			return model.Message{}, ctx.Err()
+		}
+		var failure *model.RetryFailure
+		if !errors.As(err, &failure) {
+			if r.Attempt > 1 {
+				if err == nil || errors.Is(err, model.ErrOutputLimit) {
+					show("recovered", "")
+				} else {
+					show("failed", "")
+				}
+			}
+			return reply, err
+		}
+		if firstFailure.IsZero() {
+			firstFailure = time.Now()
+		}
+		r.Cause = failure.Cause
+		if r.Cause == "server" {
+			r.ServerStreak++
+			if r.ServerStreak >= 3 && failure.Fast {
+				r.NoFast = true
+			}
+		} else {
+			r.ServerStreak = 0
+		}
+		delay, cost := retryDelay(&r, failure)
+		if a.RetryBudget > 0 && cost > a.RetryBudget-time.Since(firstFailure) {
+			show("failed", failure.Label)
+			return reply, err
+		}
+		if err := a.Session.SaveRequestRetry(r); err != nil {
+			return model.Message{}, err
+		}
+		seconds := (delay + time.Second - 1) / time.Second
+		wait := fmt.Sprintf("%s · next try in %ds", failure.Label, seconds)
+		if failure.Cause != "offline" {
+			wait += fmt.Sprintf(" · attempt %d", r.Attempt)
+		}
+		show("waiting", wait)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return model.Message{}, ctx.Err()
+		case <-timer.C:
+		}
+		r.Attempt++
+		verb := "retrying"
+		if failure.Cause == "server" && r.NoFast {
+			verb = "retrying without Fast"
+		}
+		show("retrying", fmt.Sprintf("%s · %s (try %d)", failure.Label, verb, r.Attempt))
+	}
+}

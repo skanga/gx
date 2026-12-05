@@ -39,6 +39,8 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	RetryStatus         func(model.RetryStatus)
+	RetryBudget         time.Duration
 	ShowQuestionResult  func(status, result string) bool
 	AskQuestions        func(context.Context, []Question) ([]string, error)
 	RememberForContinue bool
@@ -429,10 +431,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.AssistantTextDone != nil {
 			defer a.AssistantTextDone()
 		}
-		if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
-			return p.TurnAfterCompaction(requestCtx, history, requestTools, stream)
-		}
-		return a.Provider.Turn(requestCtx, history, requestTools, stream)
+		return a.requestWithRetry(requestCtx, func(requestCtx context.Context) (model.Message, error) {
+			if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
+				return p.TurnAfterCompaction(requestCtx, history, requestTools, stream)
+			}
+			return a.Provider.Turn(requestCtx, history, requestTools, stream)
+		})
 	}
 	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {

@@ -250,7 +250,7 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 	if c.ReasoningEffort != nil {
 		effort = c.ReasoningEffort()
 	}
-	return c.turn(ctx, history, tools, emit, c.Model, effort, c.FastMode != nil && c.FastMode(), rebuilt, nil)
+	return c.turn(ctx, history, tools, emit, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
@@ -388,6 +388,10 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		if err == nil {
 			break
 		}
+		var retry *model.RetryFailure
+		if errors.As(err, &retry) {
+			retry.Fast = options["service_tier"] == "priority"
+		}
 		if !errors.Is(err, errRequestTooLarge) {
 			return zero, err
 		}
@@ -516,15 +520,16 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			var timed *phaseTimeout
-			if errors.As(err, &timed) {
-				return nil, timed
-			}
-			return nil, errors.New("provider connection failed")
+			return nil, connectionFailure(err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
+			quota := false
+			if resp.StatusCode == http.StatusTooManyRequests {
+				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				quota = quotaExceeded(detail)
+			}
 			if resp.StatusCode == http.StatusBadRequest {
 				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				overflow = isContextOverflow(string(detail))
@@ -561,7 +566,7 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				}
 				return nil, errors.New("provider returned HTTP 401; check GX_API_KEY")
 			}
-			return nil, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
+			return nil, responseFailure(resp, quota)
 		}
 		return resp, nil
 	}

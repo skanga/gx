@@ -375,6 +375,7 @@ func (s *Session) SaveCheckpoint(start, end int, notes string, follow Compaction
 		}
 	}
 	checkpoint := Checkpoint{End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && !s.memory, WithinTurn: !atTurnStart && next.Messages[end-1].Role == "tool"}
+	next.RequestRetry = nil
 	next.Checkpoints = append(slices.Clone(next.Checkpoints), checkpoint)
 	if err := validateCheckpoints(next); err != nil {
 		return err

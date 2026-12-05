@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,11 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/session"
 )
 
-type askFixture struct{ requests int }
+type askFixture struct {
+	requests  int
+	timedBody string
+}
 
 func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
@@ -24,6 +29,21 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		<-r.Context().Done()
 		return nil, r.Context().Err()
+	}
+	if os.Getenv("GX_TEST_SLOW_HEADERS") != "" && f.requests == 1 {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if f.timedBody == "" {
+			f.timedBody = string(b)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		if string(b) != f.timedBody {
+			return nil, fmt.Errorf("resend changed the tool result request")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
 	}
 	var in struct {
 		Messages []struct{ Role, Content string }
@@ -284,5 +304,41 @@ func TestAskPromptInput(t *testing.T) {
 	}
 	if _, err := os.Stat(storage); !os.IsNotExist(err) {
 		t.Fatal("unexpected saved profile", err)
+	}
+}
+
+func TestAskRecoversAfterFirstResponseTimeout(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("from fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"providers":{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost/v1","auth":{"type":"none"},"timeouts":{"first_response_ms":60}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []string{"300000", "100"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "--no-save", "inspect file")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_PROVIDER=local", "GX_MODE=auto", "GX_TEST_SLOW_HEADERS=1", "GX_TEST_RECOVERY_RETRY_BUDGET_MS="+budget)
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		raw, err := cmd.Output()
+		cancel()
+		var r askResult
+		if json.Unmarshal(raw, &r) != nil || r.Recovery == nil {
+			t.Fatalf("%s %s %v", raw, diag.String(), err)
+		}
+		if budget == "100" {
+			if err == nil || r.Recovery.State != "failed" || r.Recovery.Attempt != 1 || len(r.Calls) != 1 {
+				t.Fatal(r, err)
+			}
+			continue
+		}
+		if err != nil || r.Final != "Verified." || len(r.Calls) != 1 || r.Steps != 1 || r.Recovery.State != "recovered" || r.Recovery.Attempt != 2 || r.Recovery.Cause != "dropped" || len(r.Notices) != 2 || !strings.Contains(diag.String(), "local did not send a first response within 60 ms") {
+			t.Fatal(r, err, diag.String())
+		}
 	}
 }
