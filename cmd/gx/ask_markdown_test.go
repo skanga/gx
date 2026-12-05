@@ -91,10 +91,10 @@ func TestUnlabeledFenceAtEndOfResponse(t *testing.T) {
 
 func TestAskMarkdownQuoteAndListBlocks(t *testing.T) {
 	const source = "# Title ###\n- [ ] pending **task**\n+ [X] completed\n  * [x]\n• [ ]\n- [x]literal\n1. [ ] first\n   12) [X] nested\n   continuation\n\n> > source\\\nlazy **second** line\n> ## Heading ##\noutside\n> - [ ] quoted\nplain\\\\\n> quote\n---\noutside\n- - -\n    ```text\n    - [x] literal\\\n  line two\n    ```\nEOF\\"
-	const want = "Title\n☐ pending task\n✓ completed\n  ✓\n☐\n• [x]literal\n  1. ☐ first\n      12) ✓ nested\n     continuation\n\n│ │ source\n│ │ lazy second line\n│ Heading\noutside\n│ ☐ quoted\nplain\\\n│ quote\n────────────\noutside\n────────────\n─ text ─\n- [x] literal\\\nline two\nEOF\\\n"
+	const want = "Title\n☐ pending task\n✓ completed\n  ✓\n☐\n• [x]literal\n  1. ☐ first\n      12) ✓ nested\n     continuation\n\n│ │ source\n│ │ lazy second line\n│ Heading\noutside\n│ ☐ quoted\nplain\\\n│ quote\n────────────────────\noutside\n────────────────────\n─ text ─\n- [x] literal\\\nline two\nEOF\\\n"
 	render := func(parts []string) string {
 		var out strings.Builder
-		m := markdownStream{out: &out, width: func() int { return 12 }}
+		m := markdownStream{out: &out, width: func() int { return 20 }}
 		for _, s := range parts {
 			m.push(s)
 		}
@@ -111,5 +111,69 @@ func TestAskMarkdownQuoteAndListBlocks(t *testing.T) {
 	}
 	if got := render(strings.Split(source, "")); got != want {
 		t.Fatal(got)
+	}
+}
+
+func TestAskBlockWrapping(t *testing.T) {
+	for _, tc := range []struct {
+		width        int
+		source, want string
+	}{
+		{18, "> > alpha beta gamma delta", "│ │ alpha beta\n│ │ gamma delta"},
+		{7, "- abcdefghijkl", "• abcde\n  fghij\n  kl"},
+		{10, "12) abcdefghij", " 12) abcde\n     fghij"},
+		{10, "  * abcdefghij", "  • abcdef\n    ghij"},
+		{13, "1. [x] alpha beta", "  1. ✓ alpha\n       beta"},
+		{7, "> 漢字漢字", "│ 漢字\n│ 漢字"},
+		{5, "> > 漢字", "│ │ \n漢字"},
+		{6, "- e\u0301e\u0301e\u0301e\u0301e\u0301", "• e\u0301e\u0301e\u0301e\u0301\n  e\u0301"},
+	} {
+		var out strings.Builder
+		m := markdownStream{out: &out, width: func() int { return tc.width }}
+		m.push(tc.source)
+		m.finish()
+		if got := out.String(); got != tc.want+"\n" {
+			t.Errorf("width %d: %q; want %q", tc.width, got, tc.want)
+		}
+	}
+}
+
+func TestWrappedLinkClosesBeforeQuoteRail(t *testing.T) {
+	var out strings.Builder
+	m := markdownStream{out: &out, color: true, width: func() int { return 8 }}
+	m.push("> [one two three](https://example.com)")
+	m.finish()
+	link := "\x1b]8;;https://example.com\x1b\\"
+	rows := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(rows) != 3 {
+		t.Fatalf("expected three linked rows, got %q", rows)
+	}
+	for _, line := range rows {
+		if !strings.HasPrefix(line, "\x1b[2m│ \x1b[22m") || strings.Count(line, link) != 1 || strings.Count(line, closeBlockLink) != 1 {
+			t.Fatal(line)
+		}
+	}
+}
+
+func TestQuoteFitsNarrowColumns(t *testing.T) {
+	for width := 1; width <= 7; width++ {
+		var out strings.Builder
+		m := markdownStream{out: &out, width: func() int { return width }}
+		body := "abcdefghijkl"
+		if width >= 2 {
+			body = "漢字abcdef"
+		}
+		m.push("> > " + body)
+		m.finish()
+		var recovered strings.Builder
+		for _, row := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+			if n := uniseg.StringWidth(row); n > width {
+				t.Fatalf("%d columns: %q occupies %d", width, row, n)
+			}
+			recovered.WriteString(strings.TrimLeft(row, " │"))
+		}
+		if recovered.String() != body {
+			t.Fatal(width, out.String())
+		}
 	}
 }

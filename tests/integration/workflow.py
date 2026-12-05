@@ -580,13 +580,14 @@ t = Terminal(flags=("ask", "--no-color", "--no-save", "Render a streamed Markdow
 try:
     t.expect(b"Findings")
     t.expect(b"Streaming bold words")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
 finally:
     release_markdown.set()
 t.expect("│ one  │ two   │".encode())
 t.expect("─ go ─".encode())
 t.expect(b"var x = 42")
 t.expect("  1. ✓ verified".encode())
-t.expect("│ │ quoted\r\n│ │ lazy continuation".encode())
+t.expect("│ │ quoted\r\n│ │ lazy\r\n│ │ continuation".encode())
 t.expect(b"Done.")
 t.close(finished=True)
 assert b"**" not in t.output and b"# Findings" not in t.output and b"```" not in t.output

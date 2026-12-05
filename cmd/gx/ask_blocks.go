@@ -96,11 +96,12 @@ func (m *markdownStream) blockLine(line string) {
 	default:
 		m.quote = ""
 	}
+	var markerText strings.Builder
+	continuation := strings.Repeat(" ", shift)
 	if prefix != "" {
-		fmt.Fprint(m.out, m.styled(prefix, "\x1b[2m", "\x1b[22m"))
-	} else {
-		fmt.Fprint(m.out, strings.Repeat(" ", shift))
+		continuation = m.styled(prefix, "\x1b[2m", "\x1b[22m")
 	}
+	markerText.WriteString(continuation)
 	switch {
 	case heading != nil:
 		styles := [...]string{"", "\x1b[1;4m", "\x1b[1m", "\x1b[4m", "\x1b[1;2m", "\x1b[2;4m", "\x1b[2m"}
@@ -109,37 +110,50 @@ func (m *markdownStream) blockLine(line string) {
 		if m.color {
 			content = strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+open)
 		}
-		fmt.Fprint(m.out, m.styled(content, open, "\x1b[0m"))
+		m.writeBlock(markerText.String(), continuation, m.styled(content, open, "\x1b[0m"))
 	case prefix == "" && thematicRule(body):
 		fmt.Fprint(m.out, strings.Repeat("─", min(m.columns(), 48)))
 	case list != nil:
 		indent, marker, content := list[1], list[2], list[3]
-		fmt.Fprint(m.out, indent)
+		fmt.Fprint(&markerText, indent)
 		ordered := marker[0] >= '0' && marker[0] <= '9'
 		if ordered {
 			if prefix == "" {
 				pad := max(0, 4-len(marker))
-				fmt.Fprint(m.out, strings.Repeat(" ", pad))
+				fmt.Fprint(&markerText, strings.Repeat(" ", pad))
 				m.ordered = append(m.ordered, orderedIndent{len(indent) + len(marker) + 1, shift + pad})
 			}
-			fmt.Fprint(m.out, m.styled(marker, "\x1b[2m", "\x1b[22m"), " ")
+			fmt.Fprint(&markerText, m.styled(marker, "\x1b[2m", "\x1b[22m"), " ")
 		}
 		if len(content) >= 3 && (len(content) == 3 || content[3] == ' ') && (content[:3] == "[ ]" || content[:3] == "[x]" || content[:3] == "[X]") {
 			if content[1] == ' ' {
-				fmt.Fprint(m.out, m.styled("☐", "\x1b[2m", "\x1b[22m"))
+				fmt.Fprint(&markerText, m.styled("☐", "\x1b[2m", "\x1b[22m"))
 			} else {
 				color := "\x1b[38;5;252m"
 				if m.light {
 					color = "\x1b[38;5;238m"
 				}
-				fmt.Fprint(m.out, m.styled("✓", color, "\x1b[39m"))
+				fmt.Fprint(&markerText, m.styled("✓", color, "\x1b[39m"))
 			}
 			content = content[3:]
+			if strings.HasPrefix(content, " ") {
+				markerText.WriteByte(' ')
+				content = content[1:]
+			}
 		} else if !ordered {
-			fmt.Fprint(m.out, m.styled("• ", "\x1b[2m", "\x1b[22m"))
+			fmt.Fprint(&markerText, m.styled("• ", "\x1b[2m", "\x1b[22m"))
 		}
-		fmt.Fprint(m.out, inlineMarkdown(content, m.color))
+		if prefix == "" {
+			continuation = strings.Repeat(" ", blockWidth(markerText.String()))
+		}
+		m.writeBlock(markerText.String(), continuation, inlineMarkdown(content, m.color))
 	default:
-		fmt.Fprint(m.out, inlineMarkdown(body, m.color))
+		if shift > 0 && prefix == "" {
+			trim := strings.TrimLeft(body, " \t")
+			markerText.WriteString(body[:len(body)-len(trim)])
+			continuation = strings.Repeat(" ", blockWidth(markerText.String()))
+			body = trim
+		}
+		m.writeBlock(markerText.String(), continuation, inlineMarkdown(body, m.color))
 	}
 }
