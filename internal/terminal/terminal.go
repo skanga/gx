@@ -38,6 +38,7 @@ const help = `/help                 Show commands and keys
 /compact              Compact earlier conversation turns
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
+/model [id [effort [speed]]]  Pick a model or switch directly
 /mcp list             List MCP servers and project approval status
 /skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
@@ -47,14 +48,15 @@ const help = `/help                 Show commands and keys
 /clear                Clear the screen and start a fresh session
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
+/login                Choose a model provider
 /provider [name]      Choose chat or Codex (/login also opens the picker)
-/model [id [effort [speed]]]  Pick a model or switch directly
 /fast [on|off]        Toggle priority service for supported models
 /effort [level]       Choose a reasoning level for the current model
 /allowlist             Inspect or change configured allow rules
 /permissions [mode]   Inspect permissions or save ask, auto, full-access or reset
 /mode [mode]          Show or change auto, ask, full-access
 /quit                 Save and exit
+/exit                 Save and exit
 
 Enter sends input. Ctrl-C interrupts a turn or clears an idle draft.
 Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Home/End jump to either end.
@@ -191,7 +193,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		frame += "\x1b[2m" + hint + "\x1b[0m"
 		back += hintWidth
 	}
-	if rows := c.files.rows(width-1, height-1); len(rows) > 0 {
+	rows := c.files.rows(width-1, height-1)
+	if len(c.slash.items) > 0 {
+		rows = c.slash.rows(width-1, height-1)
+	}
+	if len(rows) > 0 {
 		frame += "\r\n" + strings.Join(rows, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(rows))
 		if col := uniseg.StringWidth(prefix+draft) + hintWidth - back; col > 0 {
 			frame += fmt.Sprintf("\x1b[%dC", col)
@@ -1053,7 +1059,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 				}
-				if waiting == nil && !ev.pasted && (input.workspaceActionKey(ev.key) || input.inlineKey(ev.key)) {
+				if waiting == nil && !ev.pasted && (input.slashKey(ev.key) || input.workspaceActionKey(ev.key) || input.inlineKey(ev.key)) {
 					t.draw(prefix, &input)
 					continue
 				}
@@ -1073,6 +1079,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					input.edit(ev.key)
 					if t.raw && waiting == nil {
 						refreshFiles()
+						input.slash.update(&input)
 						input.updateWorkspaceActions()
 						input.updateInline(t.Agent.Workspace)
 					}

@@ -744,6 +744,23 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# Choosing a required argument command leaves its argument in the composer.
+t = Terminal()
+for query, title in ((b"/ren", b"Menu title"), (b"/rename", b"Full command")):
+    os.write(t.fd, query)
+    t.expect(b"Name the current session")
+    os.write(t.fd, b"\r")
+    t.expect(b"gx> /rename ")
+    t.send(title)
+    t.expect(b'renamed to "' + title + b'"')
+    t.expect(b"gx> ")
+os.write(t.fd, b"/ima")
+t.expect(b"Attach a file")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"no pending images")
+t.close()
+assert not requests
+
 # Launch-only directories work in a terminal and are discarded on resume.
 t = Terminal(flags=("--no-additional-dirs", "--add-dir", "launch-alias"))
 t.send(b"Identify this interactive workspace.")

@@ -27,6 +27,7 @@ type boundSkill struct {
 }
 
 type composer struct {
+	slash            slashMenu
 	bound            []boundSkill
 	inline           *inlineSkills
 	files            *filePicker
@@ -41,6 +42,7 @@ type composer struct {
 }
 
 func (c *composer) set(text string) {
+	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
 	c.bound = nil
 	c.inline = nil
