@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ type inputEvent struct {
 	submit, eof, pasted bool
 	pasteSuffixDropped  bool
 	emptyPaste          bool
+	ignoredKey          bool
 	notice              string
 	err                 error
 }
@@ -48,7 +50,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	esc := ""
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
-	// A lone Escape cancels a picker. An escape sequence from an arrow
+	// Deliver a lone Escape after the sequence timeout. An arrow
 	// key cancels the timer before any Escape event is delivered.
 	defer func() {
 		if escapeTimer != nil {
@@ -117,6 +119,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 				continue
 			}
 			switch esc {
+			case "\x1b[M":
+				// X10 sends three mouse bytes after its CSI final.
+				source.timed = true
+				_, _ = reader.Discard(3)
+				source.timed = false
 			case "\x1b[200~":
 				source.timed = true
 				event, err := readPaste(reader)
@@ -136,7 +143,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
 						return
 					}
-				} else if k, ok := escapeKeys[esc]; ok && !send(inputEvent{key: k}) {
+				} else if k, ok := escapeKeys[esc]; ok {
+					if !send(inputEvent{key: k}) {
+						return
+					}
+				} else if ev, ok := escapeKeyReport(esc); ok && !send(ev) {
 					return
 				}
 			}
@@ -234,6 +245,29 @@ func readPaste(reader *bufio.Reader) (inputEvent, error) {
 		}
 	}
 	return event, nil
+}
+
+// A keyboard report with no binding still ends a pending double press.
+func escapeKeyReport(sequence string) (inputEvent, bool) {
+	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
+		return inputEvent{ignoredKey: true}, true
+	}
+	if !strings.HasPrefix(sequence, "\x1b[") || !strings.HasSuffix(sequence, "u") {
+		return inputEvent{}, false
+	}
+	code, fields, _ := strings.Cut(sequence[2:len(sequence)-1], ";")
+	mods, event, _ := strings.Cut(fields, ":")
+	if event != "" && event != "1" && event != "2" {
+		return inputEvent{}, false
+	}
+	if code == "27" {
+		switch mods {
+		case "", "1", "65", "129", "193":
+			return inputEvent{key: 27}, true
+		}
+	}
+	_, err := strconv.ParseUint(code, 10, 32)
+	return inputEvent{ignoredKey: true}, err == nil
 }
 
 var escapeKeys = map[string]key{

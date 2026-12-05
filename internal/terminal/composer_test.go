@@ -453,3 +453,27 @@ func TestManualCompactionNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeInputReports(t *testing.T) {
+	wire := "\x1b[27u\x1b[27;1:1u\x1b[27;65:2u\x1b[27;129u\x1b[27;193:1u"
+	wire += "\x1b[27;1:3u\x1b[<0;5;2m\x1b[M@!!\x1b[201~"
+	wire += "\x1bj\x1b[106;3u\x1b[A"
+	queue := make(chan inputEvent, 32)
+	readInput(strings.NewReader(wire), true, queue, nil)
+	for range 5 {
+		if ev := <-queue; ev.key != 27 {
+			t.Fatalf("wanted Escape, got %+v", ev)
+		}
+	}
+	for range 2 {
+		if ev := <-queue; !ev.ignoredKey {
+			t.Fatalf("wanted an unbound key, got %+v", ev)
+		}
+	}
+	if ev := <-queue; ev.key != up {
+		t.Fatalf("wanted Up, got %+v", ev)
+	}
+	if ev := <-queue; !ev.eof {
+		t.Fatalf("unexpected event %+v", ev)
+	}
+}

@@ -60,7 +60,8 @@ const help = `/help                 Show commands and keys
 /quit                 Save and exit
 /exit                 Save and exit
 
-Enter sends input. Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
+Enter sends input. Esc cancels an approval. Press Esc twice to interrupt a turn or clear a draft.
+Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
 Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
@@ -90,6 +91,7 @@ type Terminal struct {
 	questions      chan question
 	raw            bool
 	fd             uintptr
+	escapeHint     string
 	exitDeadline   time.Time
 	frameAbove     int
 	frame          string
@@ -230,6 +232,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			hint = c.slash.suffix[:min(space, len(c.slash.suffix))]
 			c.slash.suffixVisible = true
 		}
+	}
+	if isDraft && t.escapeHint != "" {
+		hint = t.escapeHint[:min(available, len(t.escapeHint))]
 	}
 	if isDraft && !t.exitDeadline.IsZero() {
 		const exitHint = "press Ctrl+C again to exit"
@@ -841,7 +846,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.exitDeadline = time.Time{}
 	}
 	defer disarmExit()
+	var escapeExpired <-chan time.Time
+	var escapeDeadline time.Time
+	disarmEscape := func() {
+		t.escapeHint = ""
+		escapeExpired = nil
+	}
+	confirmEscape := func(hint string, window time.Duration) bool {
+		now := time.Now()
+		if t.escapeHint == hint && !now.After(escapeDeadline) {
+			disarmEscape()
+			return true
+		}
+		t.escapeHint = hint
+		escapeDeadline = now.Add(window)
+		escapeExpired = time.After(window)
+		return false
+	}
+	defer disarmEscape()
 	pressCtrlC := func() bool {
+		disarmEscape()
 		if picker != nil || waiting != nil || shortcutModel {
 			disarmExit()
 			interrupt()
@@ -1043,6 +1067,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.updateInline(t.Agent.Workspace)
 			}
 			t.draw(prefix, &input)
+		case <-escapeExpired:
+			disarmEscape()
+			t.draw(prefix, &input)
 		case <-exitExpired:
 			disarmExit()
 			if t.raw && picker == nil && waiting == nil && workspacePicker == nil && statusOffset < 0 {
@@ -1098,6 +1125,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
+			disarmEscape()
 			wireClipboard.abandon()
 			clipboard.stop()
 			if len(clipboardKeys) > 0 {
@@ -1112,6 +1140,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			disarmEscape()
 			manualCompaction = false
 			workingTurn = false
 			if switching != nil {
@@ -1210,6 +1239,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				ev = inputEvent{pasted: true, line: result.text}
+			}
+			if ev.key != 27 && t.escapeHint != "" {
+				disarmEscape()
+				t.draw(prefix, &input)
+			}
+			if ev.ignoredKey {
+				if exitExpired != nil {
+					disarmExit()
+					t.draw(prefix, &input)
+				}
+				continue
 			}
 			if wireClipboard.timer != nil && !wireClipboard.discarding && (ev.submit || ev.key == 3 || ev.key == 4 || ev.key == 16 || ev.key == '\r' || ev.key == '\n') {
 				wireClipboard.abandon()
@@ -1471,10 +1511,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				switch ev.key {
 				case 27:
-					if manualCompaction {
-						cancel()
-						continue
+					switch {
+					case waiting != nil || manualCompaction:
+						interrupt()
+					case workingTurn:
+						if confirmEscape("esc again to interrupt", time.Second) {
+							cancel()
+						}
+						t.draw(prefix, &input)
+					case done == nil && (len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != ""):
+						if confirmEscape("esc again to clear", 500*time.Millisecond) {
+							input.clear()
+							t.images = nil
+						}
+						t.draw(prefix, &input)
 					}
+					continue
 				case 3:
 					if pressCtrlC() {
 						return nil

@@ -1036,6 +1036,66 @@ os.write(t.fd, b"\x15")
 t.close()
 assert not requests
 
+# An approval is cancelled by one Escape. The next turn remains usable.
+for esc in (b"\x1b", b"\x1b[27u"):
+    steps = [("write_file", {"path": "escape-cancel.txt", "content": "unexpected"})]
+    requests.clear()
+    t = Terminal(flags=("--mode", "ask"))
+    t.send(b"Write the file after approval.")
+    t.expect(b"Allow? [y/N] ")
+    os.write(t.fd, esc)
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    assert not (repo / "escape-cancel.txt").exists() and len(requests) == 1
+    t.send(b"Continue after cancellation.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    t.close()
+
+# During a live request the first Escape arms a one-second window. Typing
+# or expiry disarms it. A key release leaves it armed and the draft survives.
+steps = []
+requests.clear()
+prompt = "Wait for the Escape interrupt fixture."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+t = Terminal()
+try:
+    t.send(prompt.encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"esc again to interrupt")
+    time.sleep(1.1)
+    os.write(t.fd, b"\x1b[27u")
+    t.expect(b"esc again to interrupt")
+    os.write(t.fd, b"pending draft")
+    t.expect(b"gx> pending draft")
+    os.write(t.fd, b"\x1b[27;129:1u")
+    t.expect(b"esc again to interrupt")
+    os.write(t.fd, b"\x1b[27;1:3u\x1b[27u")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> pending draft")
+finally:
+    release.set()
+    del suspended_requests[prompt]
+t.close(terminate=True)
+
+# At idle the same gesture clears the draft. An intervening Meta chord
+# cancels the first press, and neither the clear nor the chord submits text.
+t = Terminal()
+os.write(t.fd, b"old draft\x1b[27u")
+t.expect(b"esc again to clear")
+os.write(t.fd, b"\x1bj\x1b[27u")
+t.expect(b"esc again to clear")
+os.write(t.fd, b"\x1b[27u")
+t.expect(b"gx> ")
+os.write(t.fd, b"replacement\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "replacement"
+requests.clear()
+t.close()
+
 # Modified arrows and Meta-b/f move over words within a draft.
 t = Terminal()
 os.write(t.fd, "héllo.a_b tail".encode())
