@@ -418,3 +418,27 @@ func (c *Client) Logout() error {
 	}
 	return nil
 }
+
+// SubscriptionUsage uses the selected account's saved token. Account usage must
+// only go to ChatGPT, independently of the model API base URL.
+func (c *Client) SubscriptionUsage(ctx context.Context, period string) gateway.UsageReport {
+	cred, err := c.load()
+	if err == nil && !cred.ExpiresAt.After(time.Now()) {
+		cred, err = c.access(ctx, "")
+	}
+	if err != nil {
+		reason := "refresh_needed"
+		if errors.Is(err, ErrLoginRequired) {
+			reason = "no_gateway_sign_in"
+		}
+		return gateway.UsageReport{Kind: "usage", Schema: 2, Period: period, Source: "ai_gateway", Status: "unavailable", Reason: &reason, Models: []gateway.ModelUsage{}}
+	}
+	r := gateway.FetchCodexUsage(ctx, period, cred.AccessToken, cred.AccountID)
+	if r.Reason != nil && *r.Reason == "refused" && ctx.Err() == nil {
+		updated, err := c.load()
+		if err == nil && updated.AccountID == cred.AccountID && updated.AccessToken != cred.AccessToken && updated.ExpiresAt.After(time.Now()) {
+			return gateway.FetchCodexUsage(ctx, period, updated.AccessToken, updated.AccountID)
+		}
+	}
+	return r
+}

@@ -46,7 +46,7 @@ type UsageReport struct {
 	Budget  *UsageBudget `json:"budget"`
 	Totals  UsageTotals  `json:"totals"`
 	Models  []ModelUsage `json:"models"`
-	Codex   any          `json:"codex"`
+	Codex   *CodexUsage  `json:"codex"`
 	Grok    any          `json:"grok"`
 }
 
@@ -143,6 +143,10 @@ func sortUsage(rows []ModelUsage) {
 }
 
 func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, string) {
+	return accountUsageGet(ctx, endpoint, auth, "", 1<<20)
+}
+
+func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, account string, limit int64) ([]byte, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "network"
@@ -151,6 +155,9 @@ func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, s
 	req.Header.Set("Accept", "application/json")
 	if auth.Team != "" {
 		req.Header.Set("x-vercel-ai-gateway-team", auth.Team)
+	}
+	if account != "" {
+		req.Header.Set("ChatGPT-Account-ID", account)
 	}
 	resp, err := gatewayHTTPClient().Do(req)
 	if err != nil {
@@ -171,8 +178,8 @@ func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, s
 		}
 		return nil, "bad_response"
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(body) > 1<<20 {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(body)) > limit {
 		return nil, "bad_response"
 	}
 	return body, ""
@@ -366,6 +373,9 @@ func fetchUsageBudget(ctx context.Context, origin string, auth RequestAuth, toda
 }
 
 func (r UsageReport) Text() string {
+	if r.Source == "chatgpt" {
+		return r.codexText()
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage (%s, UTC) from AI Gateway", r.Period)
 	if r.Fetched != nil {

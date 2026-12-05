@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"gx/internal/gateway"
 	"gx/internal/profile"
+	"gx/internal/provider"
 )
 
 func usageCommand(ctx context.Context, storage, selected string, args []string, out io.Writer) error {
@@ -62,7 +64,13 @@ func usageCommand(ctx context.Context, storage, selected string, args []string, 
 			return err
 		}
 	}
-	report := gateway.FetchUsage(ctx, period, selected)
+	var report gateway.UsageReport
+	if selected == "codex" {
+		c := provider.Client{Protocol: "codex", AuthPath: filepath.Join(storage, "codex-auth.json")}
+		report = c.SubscriptionUsage(ctx, period)
+	} else {
+		report = gateway.FetchUsage(ctx, period, selected)
+	}
 	var err error
 	if asJSON {
 		err = json.NewEncoder(out).Encode(report)
