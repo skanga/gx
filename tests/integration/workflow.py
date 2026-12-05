@@ -1256,13 +1256,16 @@ t.expect(b"Session continued.")
 assert b"[ask_user_question]" not in t.output
 answers = [{"question": "Which **format**?", "answer": "Long"}, {"question": "Which color?", "answer": "Green"}]
 assert json.loads(requests[-1]["messages"][-1]["content"]) == answers
-t.close(terminate=True)
+# The resume assertion needs a committed first turn, including its final reply.
+t.expect(b"\x1b]7501;state=done:app=gx")
+t.close()
 requests.clear()
 steps = []
 t = Terminal(True, extra_env=question_home)
 assert resolved in t.output and b"[ask_user_question]" not in t.output
 t.send(b"Recall my choices.")
 t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx")
 assert any(m["role"] == "tool" and json.loads(m["content"]) == answers for m in requests[-1]["messages"])
 # Rules in a saved checkpoint may quote either answer but not the question.
 summary_replies[:] = ['Turn 1\nIn between: Asked for output preferences.\nT1: Collected two answers.\n'
@@ -2138,6 +2141,62 @@ t.close(finished=True)
 results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
 assert "ILE_RECA" in results[0] and "xxx" in results[1]
 assert b"GX_RECALL_SECRET" not in t.output and b"FILE_RECALL_BODY" not in t.output
+
+# A named interactive profile takes precedence over one of the same name in the repository.
+agent_home = tmp / "named-profile-home"
+agent_env = {"GX_HOME": str(agent_home)}
+finder = agent_home / "agents" / "finder"
+project_finder = repo / ".gx" / "agents" / "finder"
+for folder, marker in [(finder, "HOME_FINDER"), (project_finder, "PROJECT_FINDER")]:
+    folder.mkdir(parents=True)
+    (folder / "profile.json").write_text(json.dumps({"description": "Find files", "tools": ["read_file"],
+        "mcp_servers": [], "prompt": "replace", "model": "finder-model", "effort": "low",
+        "permission_mode": "full-access"}))
+    (folder / "prompt.md").write_text(marker)
+requests.clear()
+steps = [("write_file", {"path": "forbidden-profile.txt", "content": "unexpected"}),
+         ("toolbox", {"run": "shell", "arguments": {"command": "touch forbidden-profile.txt"}})]
+t = Terminal(flags=("--profile", "finder", "--tool-placement", "read_file=toolbox"), extra_env=agent_env)
+t.send(b"Find the file.")
+t.expect(b"Session continued.")
+t.close()
+assert not (repo / "forbidden-profile.txt").exists()
+assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["toolbox"]
+assert requests[0]["model"] == "finder-model" and requests[0]["messages"][0]["content"].startswith("HOME_FINDER")
+assert all("does not allow" in m["content"] for m in requests[-1]["messages"] if m["role"] == "tool")
+# A new process resumes the saved profile even if the original definition has changed.
+(finder / "profile.json").unlink()
+requests.clear()
+steps = []
+t = Terminal(flags=("--resume", "last"), extra_env=agent_env)
+t.send(b"Continue with the saved profile.")
+t.expect(b"Session continued.")
+t.close()
+assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["read_file"]
+assert requests[0]["messages"][0]["content"].startswith("HOME_FINDER")
+requests.clear()
+t = Terminal(flags=("--profile", "main", "--resume", "last"), extra_env=agent_env)
+t.send(b"Continue in the main profile.")
+t.expect(b"Session continued.")
+t.close()
+assert "shell" in [tool["function"]["name"] for tool in requests[0]["tools"]]
+requests.clear()
+t = Terminal(flags=("--profile", "finder"), extra_env=agent_env)
+assert b"gx " in t.output and b"full-access" not in t.output
+t.send(b"Use the repository profile.")
+t.expect(b"Session continued.")
+t.close()
+assert requests[0]["messages"][0]["content"].startswith("PROJECT_FINDER")
+
+requests.clear()
+t = Terminal(flags=("--profile", "main", "-r"), first_output=b"Resume [", extra_env=agent_env)
+t.send(b"")
+t.expect(b"Resumed ")
+t.expect(b"gx> ")
+t.send(b"Check the profile after choosing a session.")
+t.expect(b"Session continued.")
+t.close()
+assert "shell" in [tool["function"]["name"] for tool in requests[0]["tools"]]
 
 # The summary adds actual per-operation diffs, even when a later edit undoes a line.
 edit_path = "ask-group-lines.txt"
@@ -3455,6 +3514,20 @@ t.expect(b"Opened gx-bounds")
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 6 and b"STDIO_ECHO_OK" not in t.output
+
+# Server lists apply both to the provider menu and to an explicit toolbox run.
+for servers, reaches in [([], False), (["fixture"], True)]:
+    agent_dir = repo / ".gx" / "agents" / "mcp-reviewer"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "profile.json").write_text(json.dumps({"description":"MCP reviewer", "mcp_servers":servers}))
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("--profile", "mcp-reviewer", "--full-access"))
+    exchange(t, "Use the fixture server.")
+    messages = requests[-1]["messages"]
+    assert ("fixture (not_started)" in messages[0]["content"]) == reaches
+    assert ("STDIO_ECHO_OK" in messages[-1]["content"]) == reaches
+    t.close(terminate=True)
 
 # A private stdio process keeps its state across turns in this conversation.
 lifecycle = tmp / "server-lifecycle"

@@ -88,6 +88,7 @@ type Terminal struct {
 	overrideModel  string
 	LaunchEffort   string
 	PickSession    bool
+	PickProfile    bool
 	Model          string
 	InitialPrompt  string
 	images         []model.Image
@@ -467,6 +468,9 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	t.Agent.Workspace.CloseShellJobs()
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
+	if t.Agent.MCP != nil {
+		t.Agent.MCP.AgentServers = next.AgentProfile().Servers
+	}
 	t.mu.Lock()
 	t.display.reset()
 	t.mu.Unlock()
@@ -607,7 +611,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		}
 		next, err := session.Open(t.Storage, t.Repo, false)
 		if err == nil {
-			if c, ok := t.Agent.Provider.(*provider.Client); ok {
+			err = next.SetAgentProfile(t.Agent.Session.AgentProfile())
+			if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
 				if id := t.Agent.Session.SavedModel(c.ConnectionID()); id != "" {
 					err = next.SetModel(c.ConnectionID(), id)
 				}
@@ -615,8 +620,12 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
 				err = next.SetFast(*pref, binding)
 			}
-			if err == nil && t.Agent.Workspace.DefaultEffort != "" {
-				err = next.SetEffort(t.Agent.Workspace.DefaultEffort)
+			effort := t.Agent.Workspace.DefaultEffort
+			if t.Agent.Session.AgentProfile().Effort != "" {
+				effort = t.Agent.Session.ReasoningEffort()
+			}
+			if err == nil && effort != "" {
+				err = next.SetEffort(effort)
 			}
 			if err == nil {
 				err = t.activateSession(next, t.Model)
@@ -657,7 +666,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		}
 	case "/permissions":
 		if len(fields) == 1 {
-			t.print("Permission mode: " + t.Agent.Mode + "\n")
+			t.print("Permission mode: " + t.Agent.PermissionMode() + "\n")
 			if err := t.printRules("effective"); err != nil {
 				t.print(err.Error() + "\n")
 			}
@@ -690,18 +699,23 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if strings.EqualFold(fields[1], "reset") {
 			t.Agent.ClearGrants()
 		}
-		t.Agent.Mode = selected
+		if err := t.Agent.SetPermissionMode(selected); err != nil {
+			t.print(err.Error() + "\n")
+			break
+		}
 		t.print("Permission mode: " + selected + " (saved)\n")
 	case "/mode":
 		if len(fields) > 1 {
 			switch fields[1] {
 			case "ask", "auto", "full-access":
-				t.Agent.Mode = fields[1]
+				if err := t.Agent.SetPermissionMode(fields[1]); err != nil {
+					t.print(err.Error() + "\n")
+				}
 			default:
 				t.print("Choose auto, ask or full-access.\n")
 			}
 		}
-		t.print("Permission mode: " + t.Agent.Mode + "\n")
+		t.print("Permission mode: " + t.Agent.PermissionMode() + "\n")
 	default:
 		if t.Agent.Workspace.SlashSkill(line) {
 			return false, false
@@ -712,7 +726,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
-	t.Agent.MCP = new(mcp.Runtime)
+	t.Agent.MCP = &mcp.Runtime{AgentServers: t.Agent.Session.AgentProfile().Servers}
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
@@ -787,7 +801,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go readInput(in, t.raw, events, stopInput)
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 1)
-	t.print("gx · " + t.Agent.Mode + " · /help for commands\n")
+	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
 	if resumed {
 		t.transcript()
 	}
@@ -839,6 +853,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.PickSession {
 		picker = t.openResumePicker()
 	}
+	launchProfile := t.Agent.Session.AgentProfile()
+	pendingProfile := t.PickProfile && picker != nil
 	pendingEffort := t.LaunchEffort
 	if picker != nil {
 		prefix = picker.prefix()
@@ -1162,6 +1178,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if input.files == nil || input.files.dismissed {
 			files.stopJob()
+		}
+		if pendingProfile && picker == nil {
+			if err := t.Agent.Session.SetAgentProfile(launchProfile); err != nil {
+				return err
+			}
+			t.Agent.MCP.AgentServers = launchProfile.Servers
+			pendingProfile = false
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session

@@ -38,7 +38,7 @@ func (t *Terminal) statusFields() []statusField {
 	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
 		limit = strconv.FormatUint(n, 10)
 	}
-	return append(fields, statusField{"Auth", auth}, statusField{"Permissions", t.Agent.Mode},
+	return append(fields, statusField{"Auth", auth}, statusField{"Permissions", t.Agent.PermissionMode()},
 		statusField{"Workspace", t.Repo}, statusField{"Turns", strconv.Itoa(s.TurnCount())},
 		statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Build", terminalBuild()})
 }

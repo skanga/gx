@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"gx/internal/safepath"
 )
 
 type Skill struct {
@@ -120,7 +122,7 @@ func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
 			}
 			continue
 		}
-		f, err := openSkillPath(dir, true)
+		f, err := safepath.Open(dir, true)
 		if err != nil {
 			continue
 		}
@@ -205,7 +207,7 @@ func (s Skill) modelLocation() string {
 }
 
 func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.FileInfo) {
-	f, err := openSkillPath(path, false)
+	f, err := safepath.Open(path, false)
 	if err != nil {
 		return "", "", nil
 	}

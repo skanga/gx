@@ -70,6 +70,9 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		skills = w.SkillCatalog()
 	}
 	if action == "search" {
+		if !w.AllowsAgentTool("capability_search") {
+			return nil, errors.New("agent profile does not allow toolbox search")
+		}
 		limit := 5
 		if v, ok := args["limit"]; ok && (json.Unmarshal(v, &limit) != nil || limit < 1 || limit > 20) {
 			return nil, errors.New("toolbox limit must be a whole number from 1 to 20")
@@ -114,6 +117,9 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 	}
 	kind := stringsArg["kind"]
 	if kind == "mcp_server" || ((len(matches) == 0 || kind == "tool") && kind != "skill" && w.MCP != nil && (w.MCP.HasServer(target) || strings.HasPrefix(target, "mcp_"))) {
+		if !w.AllowsAgentTool("mcp_select_tool") {
+			return nil, errors.New("agent profile does not allow opening MCP tools")
+		}
 		if w.MCP == nil || kind == "mcp_server" && !w.MCP.HasServer(target) {
 			return nil, fmt.Errorf("unknown MCP server %q", target)
 		}
@@ -139,6 +145,9 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		if kind == "tool" {
 			return nil, fmt.Errorf("no tool named %q in the toolbox menu", target)
 		}
+	}
+	if !w.AllowsAgentTool("skill") {
+		return nil, errors.New("agent profile does not allow opening skills")
 	}
 	inner := map[string]any{}
 	switch len(matches) {

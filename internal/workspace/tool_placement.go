@@ -43,8 +43,38 @@ func (p ToolPlacement) behind(name string) bool {
 	return name == "install_skill"
 }
 
+func (w *Workspace) AllowsAgentTool(name string) bool {
+	rules := w.AgentTools
+	name = profile.CanonicalToolName(name)
+	if rules.Allows(name) {
+		return true
+	}
+	if slices.Contains(rules, "!"+name) {
+		return false
+	}
+	switch name {
+	case "skill", "mcp_select_tool", "capability_search":
+		return rules.Allows("toolbox")
+	case "toolbox":
+		for _, old := range []string{"skill", "mcp_select_tool", "capability_search"} {
+			if rules.Allows(old) {
+				return true
+			}
+		}
+		for _, spec := range Tools() {
+			if w.Placement.behind(spec.Name) && rules.Allows(spec.Name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 	for _, t := range Tools() {
+		if !w.AllowsAgentTool(t.Name) {
+			continue
+		}
 		if w.Placement.behind(t.Name) {
 			behind = append(behind, t)
 		} else {

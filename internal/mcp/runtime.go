@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"gx/internal/profile"
 )
 
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	AgentServers profile.NameList
 	ctx          context.Context
 	storage, cwd string
 	servers      []Server
@@ -56,7 +60,7 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		r.aliases = map[string]Match{}
 		r.reserved = map[string]toolIdentity{}
 	}
-	r.servers = servers
+	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
 	for name, c := range r.connections {
 		if c.dead.Load() || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
 			r.dropServer(name)
@@ -88,7 +92,7 @@ func (r *Runtime) Close() {
 		for _, c := range r.connections {
 			c.close()
 		}
-		*r = Runtime{}
+		*r = Runtime{AgentServers: r.AgentServers}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }

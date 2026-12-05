@@ -1,6 +1,6 @@
 //go:build windows
 
-package workspace
+package safepath
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 )
 
 // Check the kernel's final path for this handle before reading any bytes.
-func openSkillPath(path string, directory bool) (*os.File, error) {
+func Open(path string, directory bool) (*os.File, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -39,7 +39,7 @@ func openSkillPath(path string, directory bool) (*os.File, error) {
 		info, err := f.Stat()
 		if err != nil || !strings.EqualFold(a, b) || directory != info.IsDir() || !directory && !info.Mode().IsRegular() {
 			f.Close()
-			return nil, errors.New("invalid or changed skill location")
+			return nil, errors.New("invalid or changed file location")
 		}
 		return f, nil
 	}

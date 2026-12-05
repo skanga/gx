@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/filelock"
+
+	"gx/internal/safepath"
 )
 
 func validSkillDirectoryName(name string) bool {
@@ -191,7 +193,7 @@ func (w *Workspace) installDirectory(ctx context.Context, src, store, base, name
 }
 
 func (w *Workspace) copySkillAsset(ctx context.Context, path, dest string) error {
-	f, err := openSkillPath(path, false)
+	f, err := safepath.Open(path, false)
 	if err != nil {
 		return err
 	}

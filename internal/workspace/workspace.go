@@ -19,6 +19,7 @@ import (
 )
 
 type Workspace struct {
+	AgentTools            profile.NameList
 	ShellSteering         *ShellSteering
 	NewShellReplay        func() (*os.File, error)
 	jobs                  *shellJobs

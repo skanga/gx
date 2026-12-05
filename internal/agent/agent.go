@@ -24,6 +24,8 @@ type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
 
+const defaultSystemPrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+
 var ErrSessionClosing = errors.New("session closing")
 
 var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
@@ -57,6 +59,26 @@ type Agent struct {
 	grantMu             sync.Mutex
 	grants              []permissions.Grant
 	Confirm             func(context.Context, ApprovalPrompt) (string, error)
+}
+
+func (a *Agent) PermissionMode() string {
+	if a.Session != nil {
+		if mode := a.Session.AgentProfile().Mode; mode != "" {
+			return mode
+		}
+	}
+	return a.Mode
+}
+
+func (a *Agent) SetPermissionMode(mode string) error {
+	if p := a.Session.AgentProfile(); p.Mode != "" {
+		p.Mode = mode
+		if err := a.Session.SetAgentProfile(p); err != nil {
+			return err
+		}
+	}
+	a.Mode = mode
+	return nil
 }
 
 func (a *Agent) SessionGrants() []permissions.Grant {
@@ -219,6 +241,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	turnWorkspace := *a.Workspace
+	ap := a.Session.AgentProfile()
+	turnWorkspace.AgentTools = ap.Tools
 	turnWorkspace.ShellSteering = &workspace.ShellSteering{Watch: a.Session.WatchSteering}
 	defer func() {
 		if ctx.Err() != nil {
@@ -233,6 +257,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			runtime = new(mcp.Runtime)
 			defer runtime.Close()
 		}
+		runtime.AgentServers = ap.Servers
 		notes, err := runtime.Refresh(ctx, a.Profile, turnWorkspace.LaunchDirectory)
 		if err != nil {
 			diagnostics = append(diagnostics, "MCP configuration: "+err.Error())
@@ -252,6 +277,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}
 	if !resume {
+		if ap.Prompt != "" {
+			if ap.Replace {
+				basePrompt = ap.Prompt
+			} else {
+				if basePrompt == "" {
+					basePrompt = defaultSystemPrompt
+				}
+				basePrompt += "\n\n" + ap.Prompt
+			}
+			savedSystem = basePrompt
+		}
 		skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
 		if err != nil {
 			return err
@@ -262,7 +298,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		ownsTurn = true
 	}
 	if basePrompt == "" {
-		basePrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+		basePrompt = defaultSystemPrompt
 	}
 	var contextWindow uint32
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
@@ -281,7 +317,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		partial.WriteString(text)
 		emit(text)
 	}
-	tools, behind := a.Workspace.ToolCatalog()
+	tools, behind := turnWorkspace.ToolCatalog()
 	if len(behind) > 0 {
 		basePrompt += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
 		for _, tool := range behind {
@@ -392,7 +428,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		learned := make(map[string]bool)
 		for _, call := range reply.Calls {
-			if err = a.handle(ctx, &turnWorkspace, workspace.CarriedTool(call), catalog, seenInstructions, learned); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned); err != nil {
 				return err
 			}
 		}
@@ -406,6 +442,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 }
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
+	outerName := call.Name
+	call = workspace.CarriedTool(call)
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "started", "", nil)
 	}
@@ -414,6 +452,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if err := ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
+		return a.recordSkipped(call, "denied", "Agent profile does not allow this tool.")
 	}
 	if call.Name == "ask_user_question" {
 		return a.askQuestions(ctx, call)
@@ -440,7 +481,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			return a.recordSkipped(call, "cancelled", "Read the applicable project instructions below and revise or resubmit the edit.\n"+action.Instructions)
 		}
 	}
-	mode := a.Mode
+	mode := a.PermissionMode()
 	retry := a.repeatOf(action)
 	if retry != "" {
 		mode = "ask"

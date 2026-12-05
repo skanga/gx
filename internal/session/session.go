@@ -20,6 +20,7 @@ import (
 
 	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 type Operation struct {
@@ -37,6 +38,7 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	AgentProfile *profile.AgentProfile `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
 	Workspace       string           `json:",omitempty"`
 	InteractiveAt   int64            `json:",omitempty"`
@@ -596,6 +598,35 @@ func (s *Session) SetFast(enabled bool, binding string) error {
 }
 
 // ReasoningEffort is empty for older snapshots and sessions using provider defaults.
+// Named agent settings are fixed at launch. Forks and resumes inherit that copy.
+func (s *Session) AgentProfile() profile.AgentProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.AgentProfile == nil {
+		return profile.AgentProfile{Name: "main"}
+	}
+	return *s.state.AgentProfile
+}
+
+func (s *Session) SetAgentProfile(p profile.AgentProfile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if p.Name == "main" || p.Name == "" {
+		if next.AgentProfile == nil {
+			return nil
+		}
+		next.AgentProfile = nil
+	} else {
+		next.AgentProfile = &p
+	}
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
+	return s.saveMetadata(next)
+}
+
 func (s *Session) ReasoningEffort() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

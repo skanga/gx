@@ -83,6 +83,14 @@ func run() error {
 			return nil
 		})
 	}
+	var agentName string
+	cli.Func("profile", "agent profile for an interactive session", func(name string) error {
+		if name == "" {
+			return errors.New("expected a profile name")
+		}
+		agentName = name
+		return nil
+	})
 	var effort string
 	cli.Func("effort", "reasoning effort level or default", func(value string) error {
 		level, err := model.ParseEffort(value)
@@ -143,6 +151,9 @@ func run() error {
 	}
 	if len(command) > 1 {
 		subcommand = command[1]
+	}
+	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
+		return &usageError{"--profile applies to interactive sessions"}
 	}
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
@@ -386,9 +397,36 @@ func run() error {
 		}
 		return err
 	}
+	ap := s.AgentProfile()
+	if agentName != "" {
+		ap, err = profile.LoadAgent(storage, repo, agentName)
+		if err == nil {
+			err = s.SetAgentProfile(ap)
+		}
+		if err != nil {
+			s.Close()
+			return err
+		}
+	}
+	if ap.Name != "main" {
+		if ap.Model != "" && !modelFlag {
+			id := s.SavedModel(client.ConnectionID())
+			if id == "" || agentName != "" {
+				id = ap.Model
+			}
+			client.Model = id
+			if err = s.SetModel(client.ConnectionID(), id); err != nil {
+				s.Close()
+				return err
+			}
+		}
+		if effort == "" && ap.Effort != "" && (!launch.resume || agentName != "" || s.ReasoningEffort() == "auto") {
+			effort = ap.Effort
+		}
+	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, InitialPrompt: launch.prompt}
+	term := terminal.Terminal{ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	return term.Run(os.Stdin, launch.resume && !launch.pick)
 }
 func main() {

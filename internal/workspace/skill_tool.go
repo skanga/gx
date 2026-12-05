@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+
+	"gx/internal/safepath"
 )
 
 type skillRead struct {
@@ -161,7 +163,7 @@ func (a *Action) loadSkill(maxResult uint64) (string, error) {
 	if err != nil || !os.SameFile(info, expected) || info.Size() != expected.Size() || !info.ModTime().Equal(expected.ModTime()) {
 		return "", errors.New("selected skill changed; refresh its location")
 	}
-	f, err := openSkillPath(a.Target, false)
+	f, err := safepath.Open(a.Target, false)
 	if err != nil {
 		return "", err
 	}

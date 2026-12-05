@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package workspace
+package safepath
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 
 // Walk the canonical path from a pinned directory. A link introduced after
 // discovery cannot redirect an intermediate component or the final open.
-func openSkillPath(path string, directory bool) (*os.File, error) {
+func Open(path string, directory bool) (*os.File, error) {
 	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
 	fd, err := unix.Open("/", flags|unix.O_DIRECTORY, 0)
 	if err != nil {
@@ -33,7 +33,7 @@ func openSkillPath(path string, directory bool) (*os.File, error) {
 			if err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 				unix.Close(fd)
 				if err == nil {
-					err = errors.New("not a regular skill file")
+					err = errors.New("not a regular file")
 				}
 				return nil, &os.PathError{Op: "stat", Path: path, Err: err}
 			}
