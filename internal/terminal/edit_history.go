@@ -15,9 +15,15 @@ func (e draftEdit) backingBytes() int {
 	n := 0
 	for _, block := range e.removedBlocks {
 		n += len(block.text)
+		if block.image != nil {
+			n += len(block.image.Base64)
+		}
 	}
 	for _, block := range e.insertedBlocks {
 		n += len(block.text)
+		if block.image != nil {
+			n += len(block.image.Base64)
+		}
 	}
 	return n
 }

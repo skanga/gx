@@ -730,6 +730,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}
 	}
+	attachClipboardImage := func(img *model.Image) {
+		if input.insertImage(img) {
+			t.print("attached image: " + img.Name + "\n")
+		}
+	}
 	rememberInput := func(line string) {
 		if historyEnabled {
 			input.remember(line)
@@ -1007,8 +1012,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.print(result.notice + "\n")
 			}
 			if result.image != nil {
-				t.images = append(t.images, *result.image)
-				t.print("attached image: " + result.image.Name + "\n")
+				attachClipboardImage(result.image)
 			}
 			if result.text != "" {
 				input.autoSpaceCursor = 0
@@ -1178,8 +1182,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(result.notice + "\n")
 				}
 				if result.image != nil {
-					t.images = append(t.images, *result.image)
-					t.print("attached image: " + result.image.Name + "\n")
+					attachClipboardImage(result.image)
+					t.draw(prefix, &input)
 				}
 				if result.text == "" {
 					continue
@@ -1515,7 +1519,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				catalog, _ := t.Agent.Workspace.DiscoverSkills()
 				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
 				if err == nil {
-					err = t.Agent.Session.QueueSteering(line, t.images, skills)
+					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")
@@ -1545,6 +1549,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if strings.HasPrefix(strings.TrimSpace(line), "/") {
 				line = strings.TrimSpace(line)
 			}
+			draftImages := input.draftImages()
 			selectedSkills := input.selectedSkills()
 			rememberInput(line)
 			fields := strings.Fields(line)
@@ -1707,7 +1712,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			ctx, stop := context.WithCancel(turns)
 			cancel = stop
 			done = make(chan error, 1)
-			images := t.images
+			images := slices.Concat(t.images, draftImages)
 			t.images = nil
 			workingTurn = true
 			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)

@@ -44,24 +44,26 @@ type killedText struct {
 }
 
 type composer struct {
-	pastes           []pasteBlock
-	lastPasteID      int
-	limitRejected    bool
-	edits            editHistory
-	killed           killedText
-	slash            slashMenu
-	loadServers      func() []mcp.Server
-	bound            []boundSkill
-	inline           *inlineSkills
-	files            *filePicker
-	workspaceActions []string
-	workspaceAction  int
-	text             []rune
-	cursor           int
-	autoSpaceCursor  int
-	history          []draftSnapshot
-	index            int
-	draft            draftSnapshot
+	pastes            []pasteBlock
+	lastPasteID       int
+	lastImageID       int
+	limitRejected     bool
+	edits             editHistory
+	killed            killedText
+	slash             slashMenu
+	loadServers       func() []mcp.Server
+	bound             []boundSkill
+	inline            *inlineSkills
+	files             *filePicker
+	workspaceActions  []string
+	workspaceAction   int
+	text              []rune
+	cursor            int
+	autoSpaceCursor   int
+	historyImageBytes int
+	history           []draftSnapshot
+	index             int
+	draft             draftSnapshot
 }
 
 func (c *composer) set(text string) {
@@ -106,8 +108,11 @@ func (c *composer) remember(line string) {
 	}
 	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks)) {
 		c.history = append(c.history, d)
-		if len(c.history) > 100 {
-			c.history = c.history[len(c.history)-100:]
+		c.historyImageBytes += d.imageBytes()
+		for len(c.history) > 100 || c.historyImageBytes > 64<<20 && len(c.history) > 1 {
+			c.historyImageBytes -= c.history[0].imageBytes()
+			c.history[0] = draftSnapshot{}
+			c.history = c.history[1:]
 		}
 	}
 	c.clear()
@@ -127,6 +132,7 @@ func (c *composer) edit(k key) {
 		}
 	}
 	oldCursor := c.cursor
+	var yank killedText
 	switch k {
 	case 31, redoEdit:
 		c.replayEdit(k == redoEdit)
@@ -161,7 +167,8 @@ func (c *composer) edit(k key) {
 			c.replaceText(start, end, nil, start)
 		}
 	case 25:
-		if !c.replaceWithPastes(c.cursor, c.cursor, c.killed.text, c.cursor+len(c.killed.text), c.killed.blocks) {
+		yank = c.freshImageIDs(c.killed)
+		if !c.replaceWithPastes(c.cursor, c.cursor, yank.text, c.cursor+len(yank.text), yank.blocks) {
 			return
 		}
 	case up, 16:
@@ -174,7 +181,7 @@ func (c *composer) edit(k key) {
 				c.draft = c.snapshot()
 			}
 			c.index--
-			c.restoreDraft(c.history[c.index])
+			c.recall(c.history[c.index])
 		}
 	case down, 14:
 		if end := c.lineEnd(c.cursor); end < len(c.text) {
@@ -186,7 +193,7 @@ func (c *composer) edit(k key) {
 			if c.index == len(c.history) {
 				c.restoreDraft(c.draft)
 			} else {
-				c.restoreDraft(c.history[c.index])
+				c.recall(c.history[c.index])
 			}
 		}
 	default:
@@ -198,7 +205,7 @@ func (c *composer) edit(k key) {
 			c.replaceText(c.cursor, c.cursor, []rune{r}, c.cursor+1)
 		}
 	}
-	if k == 25 && len(c.killed.bound) != 0 {
+	if k == 25 && len(yank.bound) != 0 {
 		c.edits = editHistory{}
 		at := len(c.bound)
 		for i, b := range c.bound {
@@ -207,11 +214,42 @@ func (c *composer) edit(k key) {
 				break
 			}
 		}
-		c.bound = slices.Insert(c.bound, at, c.killed.bound...)
-		for i := range c.killed.bound {
+		c.bound = slices.Insert(c.bound, at, yank.bound...)
+		for i := range yank.bound {
 			c.bound[at+i].start += oldCursor
 		}
 	}
+}
+
+// Renumber restored images while keeping the cut buffer reusable.
+func (c *composer) freshImageIDs(k killedText) killedText {
+	if !slices.ContainsFunc(k.blocks, func(b pasteBlock) bool { return b.image != nil }) {
+		return k
+	}
+	result := killedText{bound: slices.Clone(k.bound)}
+	at, next := 0, c.lastImageID
+	for _, b := range k.blocks {
+		result.text = append(result.text, k.text[at:b.start]...)
+		label := k.text[b.start:b.end]
+		at = b.end
+		if b.image != nil {
+			next++
+			label, b = imageBlock(next, b.image)
+		}
+		b.start = len(result.text)
+		result.text = append(result.text, label...)
+		b.end = len(result.text)
+		result.blocks = append(result.blocks, b)
+	}
+	result.text = append(result.text, k.text[at:]...)
+	for i, skill := range k.bound {
+		for j, b := range k.blocks {
+			if b.end <= skill.start {
+				result.bound[i].start = skill.start + result.blocks[j].end - b.end
+			}
+		}
+	}
+	return result
 }
 
 func (c *composer) captureKill(start, end int) {

@@ -2,20 +2,43 @@ package terminal
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 // Only registered spans expand. Identical text typed by the user stays literal.
 type pasteBlock struct {
 	start, end, id int
 	text           string
+	image          *model.Image
 }
 
 type draftSnapshot struct {
 	visible string
 	blocks  []pasteBlock
+}
+
+func (d draftSnapshot) imageBytes() int {
+	n := 0
+	for _, b := range d.blocks {
+		if b.image != nil {
+			n += len(b.image.Base64)
+		}
+	}
+	return n
+}
+
+func (c *composer) recall(d draftSnapshot) {
+	if d.imageBytes() > 0 {
+		fresh := c.freshImageIDs(killedText{text: []rune(d.visible), blocks: d.blocks})
+		d = draftSnapshot{string(fresh.text), fresh.blocks}
+	}
+	c.restoreDraft(d)
 }
 
 func (c *composer) snapshot() draftSnapshot {
@@ -26,19 +49,74 @@ func (c *composer) restoreDraft(d draftSnapshot) {
 	c.setDraft(d.visible)
 	c.pastes = slices.Clone(d.blocks)
 	for _, b := range c.pastes {
+		c.trackBlock(b)
+	}
+}
+
+func (c *composer) trackBlock(b pasteBlock) {
+	if b.image != nil {
+		c.lastImageID = max(c.lastImageID, b.id)
+	} else {
 		c.lastPasteID = max(c.lastPasteID, b.id)
 	}
 }
+
+func imageBlock(id int, img *model.Image) ([]rune, pasteBlock) {
+	label := []rune(fmt.Sprintf("[Image %d]", id))
+	return label, pasteBlock{end: len(label), id: id, text: fmt.Sprintf("[Image #%d]", id), image: img}
+}
+
+func (c *composer) insertImage(img *model.Image) bool {
+	label, block := imageBlock(c.lastImageID+1, img)
+	return c.replaceWithPastes(c.cursor, c.cursor, label, c.cursor+len(label), []pasteBlock{block})
+}
+
+func (c *composer) draftImages() []model.Image {
+	var images []model.Image
+	for _, b := range c.pastes {
+		if b.image != nil {
+			images = append(images, *b.image)
+		}
+	}
+	return images
+}
+
+var literalImageMarker = regexp.MustCompile(`\[Image #([1-9][0-9]*)\]`)
 
 func (c *composer) expandedDraft() string {
 	if len(c.pastes) == 0 {
 		return string(c.text)
 	}
+	var reserved map[string]bool
+	if c.lastImageID > 0 {
+		reserved = make(map[string]bool)
+		collect := func(s string) {
+			for _, m := range literalImageMarker.FindAllStringSubmatch(s, -1) {
+				reserved[m[1]] = true
+			}
+		}
+		collect(string(c.text))
+		for _, b := range c.pastes {
+			if b.image == nil {
+				collect(b.text)
+			}
+		}
+	}
 	var out strings.Builder
-	at := 0
+	at, next := 0, c.lastImageID
 	for _, b := range c.pastes {
 		out.WriteString(string(c.text[at:b.start]))
-		out.WriteString(b.text)
+		if b.image != nil && reserved[strconv.Itoa(b.id)] {
+			for {
+				next++
+				if !reserved[strconv.Itoa(next)] {
+					break
+				}
+			}
+			fmt.Fprintf(&out, "[Image #%d]", next)
+		} else {
+			out.WriteString(b.text)
+		}
 		at = b.end
 	}
 	out.WriteString(string(c.text[at:]))
@@ -111,6 +189,6 @@ func (c *composer) shiftBlocks(start, end, delta int, inserted []pasteBlock) {
 	for i := range inserted {
 		c.pastes[at+i].start += start
 		c.pastes[at+i].end += start
-		c.lastPasteID = max(c.lastPasteID, c.pastes[at+i].id)
+		c.trackBlock(c.pastes[at+i])
 	}
 }

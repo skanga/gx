@@ -1215,9 +1215,11 @@ for part in (raw_image[:16], raw_image[16:]):
     reply += clip_packet(b"DATA:mime=aW1hZ2UvcG5n", b";" + base64.b64encode(part))
 os.write(t.fd, reply + clip_packet(b"DONE"))
 t.expect(b"attached image: clipboard.png")
-t.send(b"Describe the remote image.")
+t.expect(b"gx> [Image 1]")
+t.send(b" describe")
 t.expect(b"Session continued.")
 parts = requests.pop()["messages"][-1]["content"]
+assert parts[0]["text"] == "[Image #1] describe", parts
 assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
 t.expect(b"gx> ")
 os.write(t.fd, b"/paste\r")
@@ -1268,9 +1270,19 @@ offer_clipboard(b"image/png")
 t.expect(paste_read(b"image/png"))
 paste_reply(b"image/png", raw_image)
 t.expect(b"attached image: clipboard.png")
-t.send(b"Describe the offered PNG.")
+t.expect(b"gx> [Image 1]")
+offer_clipboard(b"image/png")
+t.expect(paste_read(b"image/png"))
+# The capture layer identifies PNG by its header. Distinct bytes let us
+# verify that deleting the first marker keeps only the second payload.
+second_image = raw_image + b"second"
+paste_reply(b"image/png", second_image)
+t.expect(b"gx> [Image 1][Image 2]")
+os.write(t.fd, b"\x01\x04\x05 describe\r")
 t.expect(b"Session continued.")
-assert requests.pop()["messages"][-1]["content"][-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+parts = requests.pop()["messages"][-1]["content"]
+assert len(parts) == 2 and parts[0]["text"] == "[Image #2] describe", parts
+assert parts[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(second_image).decode()
 t.expect(b"gx> ")
 offer_clipboard(b"text/plain")
 t.expect(paste_read(b"text/plain"))
