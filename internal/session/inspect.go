@@ -36,8 +36,20 @@ type InspectStep struct {
 	Calls     []InspectCall   `json:"tool_calls"`
 	Results   []InspectResult `json:"tool_results"`
 }
+type FileEvidence struct {
+	Path         string  `json:"path"`
+	NewPath      *string `json:"new_path"`
+	CallID       string  `json:"tool_call_id"`
+	Tool         string  `json:"tool_name"`
+	Action       string  `json:"action"`
+	Status       string  `json:"status"`
+	FullFileView bool    `json:"model_view_covers_full_file"`
+	Stale        bool    `json:"stale"`
+}
+
 type TurnExecution struct {
-	Steps []InspectStep `json:"tool_steps"`
+	Files []FileEvidence `json:"files"`
+	Steps []InspectStep  `json:"tool_steps"`
 }
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
@@ -59,6 +71,53 @@ type Detail struct {
 	First    int           `json:"first_turn,omitempty"`
 	Language string        `json:"conversation_language"`
 	History  []InspectTurn `json:"history"`
+}
+
+// Derive the file list from the recorded operation, including a tool run
+// through toolbox. Reading the current checkout would change historical facts.
+func (e *TurnExecution) recordFile(op Operation) {
+	var action string
+	switch op.Call.Name {
+	case "read_file":
+		action = "read"
+	case "write_file":
+		action = "write"
+	case "edit_file":
+		action = "edit"
+	case "list_files", "search":
+		action = "search"
+	default:
+		return
+	}
+	var args struct{ Path, Directory, Query string }
+	if err := json.Unmarshal([]byte(op.Call.Arguments), &args); err != nil {
+		return
+	}
+	path := args.Path
+	if path == "" && action == "search" {
+		path = args.Directory
+		if path == "" {
+			path = args.Query
+		}
+		if path == "" {
+			path = "."
+		}
+	}
+	if path == "" {
+		return
+	}
+	status := "failure"
+	if op.Status == "completed" || op.Status == "success" {
+		status = "success"
+	}
+	if status == "success" && (action == "write" || action == "edit") {
+		for i, prior := range e.Files {
+			if prior.Path == path && prior.Action == "read" {
+				e.Files[i].Stale = true
+			}
+		}
+	}
+	e.Files = append(e.Files, FileEvidence{Path: path, CallID: op.Call.ID, Tool: op.Call.Name, Action: action, Status: status, FullFileView: op.FullFileView})
 }
 
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
@@ -190,7 +249,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{Steps: []InspectStep{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{Steps: []InspectStep{}, Files: []FileEvidence{}}}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
@@ -208,6 +267,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			for _, call := range m.Calls {
 				step.Calls = append(step.Calls, InspectCall{call.ID, call.Name, call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
+					turn.Execution.recordFile(op)
 					step.Results = append(step.Results, InspectResult{call.ID, call.Name, op.Status, op.Result, len(op.Result), len(op.Result)})
 				}
 			}

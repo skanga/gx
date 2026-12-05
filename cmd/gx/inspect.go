@@ -231,6 +231,11 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 				fmt.Fprintf(&b, "tool_result: %s %s %s\noutput:\n%s\n", transcriptLabel(r.ID), transcriptLabel(r.Name), transcriptLabel(r.Status), transcriptText(r.Output))
 			}
 		}
+		if t.Execution != nil {
+			for _, file := range t.Execution.Files {
+				fmt.Fprintf(&b, "file: %s %s %s\n", file.Action, file.Status, transcriptLabel(file.Path))
+			}
+		}
 		if t.Assistant != nil {
 			fmt.Fprintf(&b, "[assistant]\n%s\n", transcriptText(*t.Assistant))
 		}

@@ -431,7 +431,12 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			status = "uncertain"
 		}
 	}
-	if err = a.Session.Finish(call.ID, status, output, edit); err != nil {
+	if call.Name == "read_file" {
+		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes))
+	} else {
+		err = a.Session.Finish(call.ID, status, output, edit)
+	}
+	if err != nil {
 		return err
 	}
 	if a.ToolEvent != nil {

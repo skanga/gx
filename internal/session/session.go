@@ -22,6 +22,7 @@ import (
 )
 
 type Operation struct {
+	FullFileView             bool `json:",omitempty"`
 	Call                     model.Call
 	Approval, Status, Result string
 	Target, RepeatOf         string
@@ -780,6 +781,15 @@ func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) er
 
 // Finish commits the operation outcome, transcript result and any edit together.
 func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
+	return s.finish(id, status, result, edit, false)
+}
+
+// FinishRead records whether the complete file fit in the model's result.
+func (s *Session) FinishRead(id, status, result string, fullFileView bool) error {
+	return s.finish(id, status, result, nil, fullFileView)
+}
+
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -794,6 +804,7 @@ func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
 			return fmt.Errorf("tool call %s already finished", id)
 		}
 		op.Status, op.Result = status, result
+		op.FullFileView = fullFileView
 		if edit != nil {
 			copy := *edit
 			op.Edit = &copy

@@ -10,6 +10,13 @@ import (
 	"gx/internal/session"
 )
 
+func toolOutputFits(name, text string, limit uint64) bool {
+	if limit == 0 {
+		limit = profile.DefaultToolBytes
+	}
+	return uint64(len(text)) <= limit && (len(text) <= 16<<10 || name == "read_tool_result" || name == "skill")
+}
+
 // Bound each tool result in the request copy, including results from older sessions.
 func projectToolOutput(history []model.Message, limit uint64) {
 	if limit == 0 {
@@ -29,7 +36,7 @@ func projectToolOutput(history []model.Message, limit uint64) {
 			continue
 		}
 		name := names[m.ToolCallID]
-		if uint64(len(m.Content)) <= limit && (len(m.Content) <= 16<<10 || name == "read_tool_result" || name == "skill") {
+		if toolOutputFits(name, m.Content, limit) {
 			continue
 		}
 		if len(name) > 128 || name == "" {

@@ -514,6 +514,14 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         assert (turn["kind"], turn["assistant"], turn["tool_call"], turn["completed_tool_names"]) == (
             "interrupted", "Streaming now", None, [])
         assert "execution" not in turn
+        inspect_env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+        detail = subprocess.check_output([binary, "session", source.stem, "--json"], cwd=repo, env=inspect_env)
+        files = json.loads(detail)["history"][0]["execution"]["files"]
+        assert [(f["action"], f["path"], f["status"], f["stale"], f["model_view_covers_full_file"])
+                for f in files] == [("read", "add.go", "success", True, True),
+                                    ("edit", "add.go", "success", False, False)], files
+        text = subprocess.check_output([binary, "session", source.stem], cwd=repo, env=inspect_env)
+        assert b"file: read success add.go\nfile: edit success add.go\n" in text
         t.send(b"/fork")
         t.expect(b"Fork [3/3]> ")
         os.write(t.fd, b"\x1b[A")
@@ -1463,6 +1471,9 @@ projected = next(m["content"] for m in requests[-1]["messages"] if m["role"] == 
 handle = "result-" + hashlib.sha256(original.encode()).hexdigest() + ".txt"
 assert f"<tool_result_handle>{handle}</tool_result_handle>" in projected
 assert len(projected.encode()) <= 1024 and "end of complete result" not in projected
+detail = subprocess.check_output([binary, "session", t.status(1, True), "--json"], cwd=repo, env=env)
+read, = json.loads(detail)["history"][0]["execution"]["files"]
+assert read["path"] == "large.txt" and not read["model_view_covers_full_file"] and not read["stale"]
 assert "\ufffd" not in projected
 requests.clear()
 steps = [

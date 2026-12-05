@@ -388,3 +388,26 @@ func TestBrowsingKeepsSessionTimeAndOrder(t *testing.T) {
 		t.Fatal(last)
 	}
 }
+
+func TestFileEvidenceOnlySuccessfulMutationsInvalidateEarlierReads(t *testing.T) {
+	var execution TurnExecution
+	for _, step := range []struct{ tool, path, status string }{
+		{"read_file", "keep", "completed"},
+		{"write_file", "keep", "error"},
+		{"read_file", "updated", "completed"},
+		{"write_file", "updated", "completed"},
+		{"read_file", "updated", "completed"},
+	} {
+		args, err := json.Marshal(map[string]string{"path": step.path})
+		requireOK(t, err)
+		execution.recordFile(Operation{Call: model.Call{Name: step.tool, Arguments: string(args)}, Status: step.status})
+	}
+	for i, file := range execution.Files {
+		if file.Stale != (i == 2) || file.FullFileView || (file.Status == "failure") != (i == 1) {
+			t.Fatalf("file %d: %+v", i, file)
+		}
+	}
+	if len(execution.Files) != 5 {
+		t.Fatal(execution.Files)
+	}
+}
