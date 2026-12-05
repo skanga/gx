@@ -334,6 +334,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
+	var recovery model.OutputRecovery
+	if resume {
+		for _, m := range a.Session.Messages() {
+			recovery.Observe(m)
+		}
+	}
 	var submitted bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
@@ -373,6 +379,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err := a.Session.NoteImageFiles(requestCtx, history); err != nil {
 			return model.Message{}, err
 		}
+		requestCtx = recovery.Context(requestCtx)
 		submitted = true
 		if a.RequestStarted != nil {
 			a.RequestStarted()
@@ -408,6 +415,22 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if errors.Is(err, session.ErrSteered) {
 			continue
 		}
+		if errors.Is(err, model.ErrOutputLimit) && reply.OutputCut != nil {
+			if recovery.Consecutive >= 2 || len(reply.Calls) == 0 && a.Workspace.MaxAgentSteps != 0 && step+1 >= a.Workspace.MaxAgentSteps {
+				reply.Calls = nil
+				reply.OutputCut = nil
+				reason := fmt.Sprintf("The reply reached its output limit (%d consecutive cut replies). gx stopped the turn.", recovery.Consecutive+1)
+				reply.Content = strings.TrimSpace(reply.Content + "\n" + reason)
+				if saveErr := a.Session.AppendReply(reply); errors.Is(saveErr, session.ErrSteered) {
+					continue
+				} else if saveErr != nil {
+					return saveErr
+				}
+				a.Print(reason + "\n")
+				return model.ErrOutputLimit
+			}
+			err = nil
+		}
 		if err != nil {
 			return err
 		}
@@ -423,8 +446,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			return err
 		}
+		recovery.Observe(reply)
 		partial.Reset()
-		if len(reply.Calls) == 0 {
+		if reply.OutputCut != nil {
+			a.Print("The reply reached its output limit. Continuing in smaller steps.\n")
+		}
+		if len(reply.Calls) == 0 && reply.OutputCut == nil {
 			return nil
 		}
 		learned := make(map[string]bool)

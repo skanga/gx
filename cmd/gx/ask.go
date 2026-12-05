@@ -398,12 +398,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return context.Cause(ctx)
 	}
 	result.Output = output.String()
-	for _, m := range s.Messages()[start:] {
+	messages := s.Messages()[start:]
+	for i, m := range messages {
 		if m.Role != "assistant" {
 			continue
 		}
 		if len(m.Calls) == 0 {
-			result.Final = m.Content
+			result.Final = model.JoinedReply(messages, i)
 		} else {
 			result.Steps++
 		}

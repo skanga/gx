@@ -235,13 +235,22 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			return model.Message{}, errInvalid
 		}
 	case "max_tokens":
-		return model.Message{}, errors.New("Anthropic reply exceeded its output limit")
+		// Only a later tool start proves the preceding call was complete.
 	case "refusal":
 		return model.Message{}, errors.New("Anthropic refused the request")
 	default:
 		return model.Message{}, errInvalid
 	}
 	m := model.Message{Role: "assistant", Content: s.text.String()}
+	lastTool := -1
+	if s.stop == "max_tokens" {
+		m.OutputCut = &model.OutputCut{}
+		for i, b := range s.blocks {
+			if b.kind == "tool_use" {
+				lastTool = i
+			}
+		}
+	}
 	used := make(map[string]bool)
 	reserved := make(map[string]bool)
 	for _, b := range s.blocks {
@@ -250,7 +259,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 		}
 	}
 	next := 1
-	for _, b := range s.blocks {
+	for i, b := range s.blocks {
 		switch b.kind {
 		case "tool_use":
 			id := b.id
@@ -270,6 +279,13 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			}
 			if args == "" {
 				args = "{}"
+			}
+			if m.OutputCut != nil && (i == lastTool || !strings.HasPrefix(strings.TrimSpace(args), "{") || !validAnthropicJSON(args)) {
+				m.OutputCut.Skipped++
+				if m.OutputCut.FirstTool == "" {
+					m.OutputCut.FirstTool = b.name
+				}
+				continue
 			}
 			m.Calls = append(m.Calls, model.Call{ID: id, Name: b.name, Arguments: args})
 		case "thinking", "redacted_thinking":
@@ -291,6 +307,12 @@ func (s *anthropicReader) finish() (model.Message, error) {
 	}
 	if u.Input != nil || u.Output != nil {
 		m.Usage = &u
+	}
+	if m.OutputCut != nil {
+		if m.Content == "" && len(m.Calls) == 0 {
+			m.Anthropic = nil
+		}
+		return m, model.ErrOutputLimit
 	}
 	return m, nil
 }

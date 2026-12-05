@@ -91,8 +91,8 @@ func (s *Session) CopyReplies() []string {
 	var replies []string
 	for i := len(s.state.Messages) - 1; i >= 0 && len(replies) < 3; i-- {
 		m := s.state.Messages[i]
-		if m.Role == "assistant" && len(m.Calls) == 0 && m.Content != "" {
-			replies = append(replies, m.Content)
+		if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil && m.Content != "" {
+			replies = append(replies, model.JoinedReply(s.state.Messages, i))
 		}
 	}
 	return replies

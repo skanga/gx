@@ -38,13 +38,15 @@ type stream struct {
 	emit      func(string)
 	text      strings.Builder
 
-	calls  map[int]*callParts
-	finish string
-	usage  chatUsageState
+	callOrder []int
+	calls     map[int]*callParts
+	finish    string
+	usage     chatUsageState
 }
 
 func (s *stream) call(i int) *callParts {
 	if s.calls[i] == nil {
+		s.callOrder = append(s.callOrder, i)
 		s.calls[i] = &callParts{}
 	}
 	return s.calls[i]
@@ -132,15 +134,29 @@ func (s *stream) result() (model.Message, error) {
 		}
 	}
 	keys := slices.Sorted(maps.Keys(s.calls))
+	if s.finish == "length" {
+		msg.OutputCut = &model.OutputCut{}
+		keys = s.callOrder
+	}
 	seen := map[string]bool{}
 	for _, k := range keys {
 		c := s.calls[k]
 		args := strings.TrimSpace(c.arguments.String())
+		if msg.OutputCut != nil && (k == keys[len(keys)-1] || c.id == "" || c.name == "" || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args)) {
+			msg.OutputCut.Skipped++
+			if msg.OutputCut.FirstTool == "" {
+				msg.OutputCut.FirstTool = c.name
+			}
+			continue
+		}
 		if c.id == "" || seen[c.id] || c.name == "" || !strings.HasPrefix(args, "{") || !json.Valid([]byte(args)) {
 			return model.Message{}, errInvalid
 		}
 		seen[c.id] = true
 		msg.Calls = append(msg.Calls, model.Call{ID: c.id, Name: c.name, Arguments: args})
+	}
+	if msg.OutputCut != nil {
+		return msg, model.ErrOutputLimit
 	}
 	return msg, nil
 }
@@ -239,10 +255,11 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		ItemID                                string `json:"item_id"`
 		Item                                  responseItem
 		Response                              struct {
-			Status string
-			Error  json.RawMessage
-			Output []responseItem
-			Usage  struct {
+			Status     string
+			Incomplete struct{ Reason string } `json:"incomplete_details"`
+			Error      json.RawMessage
+			Output     []responseItem
+			Usage      struct {
 				Input   *int64          `json:"input_tokens"`
 				Output  *int64          `json:"output_tokens"`
 				Details json.RawMessage `json:"input_tokens_details"`
@@ -320,7 +337,32 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, model.ErrContextOverflow
 		}
 		return false, fmt.Errorf("provider stream ended with %s", e.Type)
-	case "response.incomplete", "response.cancelled":
+	case "response.incomplete":
+		if e.Response.Incomplete.Reason != "max_output_tokens" {
+			return false, errIncomplete
+		}
+		for i, item := range e.Response.Output {
+			switch item.Type {
+			case "function_call", "message", "reasoning":
+			default:
+				return false, errIncomplete
+			}
+			if err := s.item(i, item, item.Type != "function_call" || item.Status == "completed"); err != nil {
+				return false, err
+			}
+		}
+		for _, kind := range s.kinds {
+			if kind != "message" && kind != "reasoning" && kind != "function_call" {
+				return false, errIncomplete
+			}
+		}
+		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {
+			return false, err
+		}
+		s.usage.cacheRead, s.usage.cacheWrite = cacheDetails(e.Response.Usage.Details)
+		s.finish = "length"
+		return true, nil
+	case "response.cancelled":
 		return false, fmt.Errorf("provider stream ended with %s", e.Type)
 	}
 	return false, nil

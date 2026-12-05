@@ -795,11 +795,11 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
-	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 {
+	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
 		next.Messages = append(slices.Clip(next.Messages), next.PendingSteering...)
 		next.PendingSteering = nil
 	}
-	if m.Role == "assistant" && len(m.Calls) == 0 || m.Role == "user" {
+	if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil || m.Role == "user" {
 		next.SuspendedSystem = system
 		next.TurnRunning = system != nil
 		next.TurnCrashes = 0

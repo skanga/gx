@@ -97,6 +97,9 @@ func (s *stream) chatFinish() error {
 	if s.finish == "" {
 		return errIncomplete
 	}
+	if s.finish == "length" {
+		return nil
+	}
 	if (s.finish == "tool_calls") != (len(s.calls) > 0) {
 		return errInvalid
 	}
@@ -201,11 +204,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		c.arguments.WriteString(part.Function.Arguments)
 	}
 	switch choice.Finish {
-	case "stop", "tool_calls":
+	case "stop", "tool_calls", "length":
 		s.finish = choice.Finish
 	case "":
-	case "length":
-		return false, errors.New("provider reached output limit")
 	case "content_filter":
 		return false, errors.New("provider filtered response")
 	default:

@@ -282,6 +282,30 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		history = projectToolImages(history, caps.ImageInput)
 	}
 	options := object{}
+	recovery := model.RecoveryFrom(ctx)
+	if recovery.RaiseLimit || recovery.LowerEffort {
+		caps, capErr := c.modelCapabilities(ctx, name)
+		if capErr != nil {
+			return zero, capErr
+		}
+		if recovery.LowerEffort && slices.Contains(caps.Efforts, "low") {
+			switch model.EffectiveEffort(caps.Efforts, effort) {
+			case "auto", "medium", "high", "xhigh", "max":
+				effort = "low"
+			}
+		}
+		if recovery.RaiseLimit && (c.Connection != nil || !codex) {
+			if limit := recoveryOutputLimit(caps); limit != 0 {
+				field := "max_tokens"
+				if codex {
+					field = "max_output_tokens"
+				} else if c.Connection != nil && c.Connection.ModelMetadata(name).OutputField != "" {
+					field = c.Connection.ModelMetadata(name).OutputField
+				}
+				options[field] = limit
+			}
+		}
+	}
 	hasEffort := effort != "" && effort != "auto"
 	if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
@@ -363,11 +387,12 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
-	if err == nil && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
+	if (err == nil || errors.Is(err, model.ErrOutputLimit)) && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
 		if cost.Bytes == 0 {
-			cost, err = measureRequest(body, view, build)
-			if err != nil {
-				return zero, err
+			var measureErr error
+			cost, measureErr = measureRequest(body, view, build)
+			if measureErr != nil {
+				return zero, measureErr
 			}
 		}
 		cost.Connection, cost.Model = key.connection, name
@@ -534,4 +559,23 @@ func userContent(m model.Message, codex bool) []object {
 		}
 	}
 	return parts
+}
+
+func recoveryOutputLimit(caps Capabilities) uint32 {
+	window, advertised := caps.ContextWindow, caps.MaxOutputTokens
+	if advertised == 0 {
+		if window == 0 {
+			return 32768
+		}
+		return min(32768, window/8)
+	}
+	if window == 0 || advertised < window {
+		return 0
+	}
+	initial := min(32768, window/8)
+	raised := min(65536, window/8, advertised)
+	if raised <= initial {
+		return 0
+	}
+	return raised
 }

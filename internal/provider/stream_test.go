@@ -262,3 +262,20 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 		t.Fatal(projected)
 	}
 }
+
+func TestLengthCutKeepsOnlyEarlierCompleteCalls(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		data     string
+	}{
+		{"chat", events(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"one","function":{"name":"read","arguments":"{}"}},{"index":0,"id":"two","function":{"name":"edit","arguments":"{}"}}]},"finish_reason":"length"}]}`, "[DONE]")},
+		{"responses", events(`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"function_call","call_id":"one","name":"read","arguments":"{}","status":"completed"},{"type":"function_call","call_id":"two","name":"edit","arguments":"{}","status":"incomplete"}]}}`)},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			msg, err := readStream(strings.NewReader(tc.data), tc.protocol == "responses", nil)
+			if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 1 || msg.Calls[0].ID != "one" || msg.OutputCut.Skipped != 1 || msg.OutputCut.FirstTool != "edit" {
+				t.Fatalf("reply %#v, error %v", msg, err)
+			}
+		})
+	}
+}

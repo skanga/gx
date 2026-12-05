@@ -514,3 +514,18 @@ func TestAssistantTextFinishesBeforeToolAndAfterProviderError(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepeatedOutputLimitEndsTurn(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	n := 0
+	a.Provider = turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		if n > 0 && (!strings.Contains(history[len(history)-1].Content, "smaller step") || !model.RecoveryFrom(ctx).RaiseLimit) {
+			t.Fatalf("missing recovery request on attempt %d", n+1)
+		}
+		n++
+		return model.Message{Role: "assistant", OutputCut: &model.OutputCut{}}, model.ErrOutputLimit
+	})
+	if err := a.Run(context.Background(), "continue"); !errors.Is(err, model.ErrOutputLimit) || n != 3 {
+		t.Fatalf("attempts %d, error %v", n, err)
+	}
+}

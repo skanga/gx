@@ -80,6 +80,8 @@ func (s *Session) ContextMessages() []model.Message {
 // The saved turn keeps its interruption boundary. The provider also needs the
 // assistant text already shown to the user when it receives a follow-up.
 func appendContext(history, messages []model.Message) []model.Message {
+	var note string
+	left := 0
 	for _, m := range messages {
 		if m.Role == "steering" {
 			m.Role = "user"
@@ -87,7 +89,19 @@ func appendContext(history, messages []model.Message) []model.Message {
 		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""
-		history = append(history, m.Clone())
+		if m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0 {
+			history = append(history, m.Clone())
+		}
+		if m.OutputCut != nil {
+			note = m.CutNote()
+			left = len(m.Calls)
+		} else if m.Role == "tool" && left > 0 {
+			left--
+		}
+		if note != "" && left == 0 {
+			history = append(history, model.Message{Role: "user", Content: note})
+			note = ""
+		}
 		if partial != "" {
 			history = append(history, model.Message{Role: "assistant", Content: partial})
 		}
@@ -289,7 +303,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 		for end > start && raw[end-1].Role == "steering" {
 			end--
 		}
-		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0) && !completedExchange(raw[:end]) {
+		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0 && raw[end-1].OutputCut == nil) && !completedExchange(raw[:end]) {
 			end = start
 			if len(turns) > 0 {
 				end = turns[len(turns)-1]

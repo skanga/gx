@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"gx/internal/model"
 )
 
 var ErrNoSavedSessions = errors.New("no saved sessions for this workspace")
@@ -248,7 +250,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		operations[op.Call.ID] = op
 	}
 	var turn *InspectTurn
-	for _, m := range s.Messages {
+	for i, m := range s.Messages {
 		switch m.Role {
 		case "user":
 			if turn != nil {
@@ -269,7 +271,11 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				continue
 			}
 			if len(m.Calls) == 0 {
-				turn.Assistant = &m.Content
+				text := model.JoinedReply(s.Messages, i)
+				turn.Assistant = &text
+				if m.OutputCut != nil {
+					continue
+				}
 				result.History = append(result.History, *turn)
 				turn = nil
 				continue

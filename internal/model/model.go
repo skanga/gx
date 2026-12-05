@@ -32,6 +32,7 @@ type RequestEstimate struct {
 }
 
 type Message struct {
+	OutputCut       *OutputCut       `json:",omitempty"`
 	ToolFailed      bool             `json:",omitempty"`
 	Anthropic       *AnthropicReplay `json:",omitempty"`
 	RequestEstimate *RequestEstimate `json:",omitempty"`
@@ -91,6 +92,10 @@ func (m Message) Clone() Message {
 			}
 		}
 		m.Usage = &u
+	}
+	if m.OutputCut != nil {
+		cut := *m.OutputCut
+		m.OutputCut = &cut
 	}
 	if m.Anthropic != nil {
 		replay := *m.Anthropic
