@@ -38,11 +38,12 @@ func TestExplicitPathSelectionRechecksKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	handled, refresh := c.fileKey('\t')
-	if !handled || !refresh || string(c.text) != "See (@./ex next" {
+	if !handled || refresh || p.selected != -1 || string(c.text) != "See (@./ex next" {
 		t.Fatal(string(c.text), handled, refresh)
 	}
 	p.matches = listFileMatches(fileJob{context.Background(), p}).matches
 	c.files = p
+	c.fileKey(down)
 	handled, refresh = c.fileKey('\t')
 	if !handled || !refresh || string(c.text) != "See (@./example.txt/ next" {
 		t.Fatal(string(c.text), handled, refresh)
@@ -172,11 +173,11 @@ func TestFilePickerRefreshKeepsRowsAndRejectsLateReplies(t *testing.T) {
 		t.Fatal("cached rows should be visible while refreshing")
 	}
 	handled, refresh := c.fileKey('\t')
-	if !handled || !refresh || string(c.text) != "@al" {
+	if !handled || refresh || c.files.selected != -1 || string(c.text) != "@al" {
 		t.Fatal("stale cached match inserted", string(c.text))
 	}
-	files.update(&c, w)
-	c.fileKey(down)
+	files.retry(&c)
+	c.fileKey(up)
 	chosen := c.files.matches[c.files.selected].path
 	replacement := files.scanning
 	if !replacement.build() {
@@ -254,5 +255,40 @@ func TestStartupCatalogRefreshesOnFirstMention(t *testing.T) {
 				t.Fatal(c.files)
 			}
 		})
+	}
+}
+
+func TestUnavailableWorkspaceIndexCanRetry(t *testing.T) {
+	w := &workspace.Workspace{Root: filepath.Join(t.TempDir(), "project")}
+	files := newFileCompletions(nil, false)
+	defer files.close()
+	var c composer
+	c.set("@project")
+	files.update(&c, w)
+	refresh := func() {
+		scan := files.scanning
+		if !scan.build() {
+			t.Fatal("scan canceled")
+		}
+		files.adopt(&c, scan)
+		files.apply(c.files, listFileMatches(files.pending))
+	}
+	refresh()
+	if c.files.status != filesUnavailable {
+		t.Fatal(c.files.status)
+	}
+	if handled, _ := c.fileKey('\r'); !handled {
+		t.Fatal("submitted while index unavailable")
+	}
+	if err := os.Mkdir(w.Root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if handled, retry := c.fileKey('\t'); !handled || !retry {
+		t.Fatal("Tab did not retry")
+	}
+	files.retry(&c)
+	refresh()
+	if handled, _ := c.fileKey('\r'); handled {
+		t.Fatal("an available, empty index should allow submission")
 	}
 }

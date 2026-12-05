@@ -110,6 +110,12 @@ type fileJob struct {
 	ctx    context.Context
 	picker *filePicker
 }
+
+const filesUnavailable = "Files unavailable. tab to retry; esc to dismiss."
+const directoryUnavailable = "Directory unavailable. tab to retry; esc to dismiss."
+const selectionUnavailable = "Selection unavailable. navigate to choose; tab to retry."
+const noMatchingFiles = "no matching files"
+
 type fileResult struct {
 	picker  *filePicker
 	matches []fileMatch
@@ -142,15 +148,15 @@ func listFileMatches(job fileJob) fileResult {
 		return job.picker.catalog.search(job)
 	}
 	q := job.picker.query
-	result := fileResult{picker: job.picker, status: "no matching files"}
+	result := fileResult{picker: job.picker, status: noMatchingFiles}
 	info, err := os.Stat(q.parent)
 	if err != nil || !info.IsDir() {
-		result.status = "Directory unavailable."
+		result.status = directoryUnavailable
 		return result
 	}
 	dir, err := os.Open(q.parent)
 	if err != nil {
-		result.status = "Directory unavailable."
+		result.status = directoryUnavailable
 		return result
 	}
 	defer dir.Close()
@@ -190,7 +196,7 @@ func listFileMatches(job fileJob) fileResult {
 		}
 		if err != nil {
 			result.matches = nil
-			result.status = "Directory unavailable."
+			result.status = directoryUnavailable
 			return result
 		}
 	}
@@ -236,26 +242,29 @@ func fileWorker(stop <-chan struct{}, jobs <-chan fileJob, replies chan<- fileRe
 	}
 }
 
+func (p *filePicker) unavailable() bool {
+	return p.status == directoryUnavailable || p.status == filesUnavailable
+}
+
 func (p *filePicker) rows(width, height int) []string {
 	if p == nil || p.dismissed || width < 1 || height < 1 {
 		return nil
 	}
 	var lines []string
-	var start int
-	if len(p.matches) == 0 {
-		if p.status != "" {
-			lines = append(lines, p.status)
+	if p.selected < 0 && !p.unavailable() {
+		lines = append(lines, selectionUnavailable)
+	} else if len(p.matches) == 0 && p.status != "" {
+		lines = append(lines, p.status)
+	}
+	headers := len(lines)
+	count := min(len(p.matches), height-headers, 8)
+	start := max(0, p.selected-count+1)
+	for i := start; i < start+count; i++ {
+		marker := "  "
+		if i == p.selected {
+			marker = "❯ "
 		}
-	} else {
-		count := min(len(p.matches), height, 8)
-		start = max(0, p.selected-count+1)
-		for i := start; i < start+count; i++ {
-			marker := "  "
-			if i == p.selected {
-				marker = "❯ "
-			}
-			lines = append(lines, marker+p.matches[i].path)
-		}
+		lines = append(lines, marker+p.matches[i].path)
 	}
 	for i, line := range lines {
 		visible := line
@@ -269,10 +278,11 @@ func (p *filePicker) rows(width, height int) []string {
 				break
 			}
 		}
-		if len(p.matches) > 0 {
-			markerBytes := len(line) - len(p.matches[start+i].path)
+		if i >= headers {
+			match := p.matches[start+i-headers]
+			markerBytes := len(line) - len(match.path)
 			if len(visible) > markerBytes {
-				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], p.matches[start+i].spans)
+				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], match.spans)
 			}
 		}
 		lines[i] = visible
@@ -305,8 +315,25 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 		p.dismissed = true
 		return true, false
 	}
-	if len(p.matches) == 0 {
-		return k == '\t', false
+	if (p.selected < 0 || p.unavailable()) && k == '\t' {
+		return true, true
+	}
+	if len(p.matches) == 0 || p.selected < 0 {
+		switch k {
+		case '\r', '\n':
+			return p.selected < 0 || p.status != noMatchingFiles, false
+		case '\t':
+			return true, false
+		case up, down:
+			if len(p.matches) > 0 {
+				p.selected = 0
+				if k == up {
+					p.selected = len(p.matches) - 1
+				}
+				return true, false
+			}
+		}
+		return false, false
 	}
 	switch k {
 	case up:
@@ -321,8 +348,8 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 		}
 		info, err := stat(m.disk)
 		if err != nil || info.IsDir() != m.dir || !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-			c.files = nil
-			return true, true
+			p.selected = -1
+			return true, false
 		}
 		browse := m.dir && k == '\t'
 		replacement := mentionText(m.path, browse)

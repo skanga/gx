@@ -149,6 +149,23 @@ func (f *fileCompletions) update(c *composer, w *workspace.Workspace) {
 	f.rank(p)
 }
 
+// Retry the lookup in place. A missing selection stays missing until the user
+// navigates, even if the refreshed rows include a new entry at its old index.
+func (f *fileCompletions) retry(c *composer) {
+	p := *c.files
+	c.files = &p
+	f.stopJob()
+	if p.query.prefix != "" {
+		f.rank(&p)
+		return
+	}
+	if f.scanning == nil {
+		f.startScan(f.loaded.roots)
+	} else if f.sendScan == nil {
+		f.rescan = true
+	}
+}
+
 // Keep the visible rows while the new catalog ranks the current query. Giving
 // the replacement its own picker identity also discards late search replies.
 func (f *fileCompletions) adopt(c *composer, catalog *fileCatalog) {
@@ -179,14 +196,18 @@ func (f *fileCompletions) apply(p *filePicker, r fileResult) bool {
 		return false
 	}
 	var selected string
-	if p.selected < len(p.matches) {
+	missing := p.selected < 0
+	if !missing && p.selected < len(p.matches) {
 		selected = p.matches[p.selected].path
 	}
 	p.matches, p.status, p.selected = r.matches, r.status, 0
-	for i, m := range p.matches {
-		if m.path == selected {
-			p.selected = i
-			break
+	if missing || selected != "" {
+		p.selected = -1
+		for i, m := range p.matches {
+			if m.path == selected {
+				p.selected = i
+				break
+			}
 		}
 	}
 	if p.catalog != nil && len(p.matches) > 0 {

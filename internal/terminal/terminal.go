@@ -1043,7 +1043,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if waiting == nil && !ev.pasted {
 					if handled, refresh := input.fileKey(ev.key); handled {
 						if refresh {
-							refreshFiles()
+							if input.files != nil {
+								files.retry(&input)
+							} else {
+								refreshFiles()
+							}
 						}
 						t.draw(prefix, &input)
 						continue

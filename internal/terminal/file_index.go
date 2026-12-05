@@ -15,9 +15,10 @@ import (
 
 // The scanner owns a catalog until publication. Searches then share its immutable entries.
 type fileCatalog struct {
-	ctx     context.Context
-	roots   []string
-	entries []indexedPath
+	ctx         context.Context
+	roots       []string
+	entries     []indexedPath
+	unavailable bool
 }
 
 // Keep ranking scores and highlighted spans only for the short result list.
@@ -31,8 +32,9 @@ const maxIndexEntries = 100000
 func (c *fileCatalog) build() bool {
 	seen := make(map[string]bool)
 	var entries []indexedPath
+	readable := false
 	for i, root := range c.roots {
-		scanRoot(c.ctx, root, func(rel string, dir bool) bool {
+		ok := scanRoot(c.ctx, root, func(rel string, dir bool) bool {
 			disk := filepath.Join(root, filepath.FromSlash(rel))
 			if !seen[disk] {
 				seen[disk] = true
@@ -50,6 +52,7 @@ func (c *fileCatalog) build() bool {
 			}
 			return len(entries) < maxIndexEntries
 		})
+		readable = readable || ok
 		if c.ctx.Err() != nil {
 			return false
 		}
@@ -58,11 +61,16 @@ func (c *fileCatalog) build() bool {
 		}
 	}
 	c.entries = entries
+	c.unavailable = !readable && len(entries) == 0
 	return true
 }
 
 func (c *fileCatalog) search(job fileJob) fileResult {
-	result := fileResult{picker: job.picker, status: "no matching files"}
+	result := fileResult{picker: job.picker, status: noMatchingFiles}
+	if c.unavailable {
+		result.status = filesUnavailable
+		return result
+	}
 	matcher := newFileMatcher(job.picker.query.name)
 	for _, entry := range c.entries {
 		if job.ctx.Err() != nil {
@@ -82,7 +90,7 @@ type scanFolder struct {
 	rules []ignoreRule
 }
 
-func scanRoot(ctx context.Context, root string, add func(string, bool) bool) {
+func scanRoot(ctx context.Context, root string, add func(string, bool) bool) bool {
 	tracked, repo := trackedPaths(ctx, root)
 	frontier := []scanFolder{{}}
 	// Publish ancestors when they have a visible descendant. This leaves an
@@ -116,15 +124,18 @@ func scanRoot(ctx context.Context, root string, add func(string, bool) bool) {
 		var input bytes.Buffer
 		for _, folder := range frontier {
 			if ctx.Err() != nil {
-				return
+				return false
 			}
 			disk := filepath.Join(root, filepath.FromSlash(folder.rel))
 			children, err := os.ReadDir(disk)
 			if err != nil {
+				if folder.rel == "" {
+					return false
+				}
 				continue
 			}
 			if len(children) == 0 && folder.rel != "" && !publish(folder.rel, true) {
-				return
+				return true
 			}
 			rules := folder.rules
 			if !repo {
@@ -154,7 +165,7 @@ func scanRoot(ctx context.Context, root string, add func(string, bool) bool) {
 			out, err := indexGit(ctx, root, input.Bytes(), "check-ignore", "--no-index", "-z", "--stdin")
 			var status *exec.ExitError
 			if err != nil && !(errors.As(err, &status) && status.ExitCode() == 1) {
-				return
+				return false
 			}
 			for _, rel := range bytes.Split(out, []byte{0}) {
 				ignored[strings.TrimPrefix(string(rel), "./")] = true
@@ -163,7 +174,7 @@ func scanRoot(ctx context.Context, root string, add func(string, bool) bool) {
 		frontier = nil
 		for _, e := range candidates {
 			if ctx.Err() != nil {
-				return
+				return false
 			}
 			if ignored[e.rel] {
 				continue
@@ -176,10 +187,11 @@ func scanRoot(ctx context.Context, root string, add func(string, bool) bool) {
 				}
 			}
 			if !publish(e.rel, e.dir) {
-				return
+				return true
 			}
 		}
 	}
+	return ctx.Err() == nil
 }
 
 func indexGit(ctx context.Context, root string, stdin []byte, args ...string) ([]byte, error) {
