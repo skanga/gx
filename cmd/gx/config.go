@@ -129,6 +129,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 	if len(words) > 1 {
 		key = words[1]
 	}
+	if op == "get" && !global && !workspace && !asJSON {
+		warnProjectSettings("gx:")
+	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
 		if !global && !workspace && (key == "" || key == "context" || profile.NumericSetting(key)) {
@@ -293,7 +296,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			unknown = settingDiagnostics(root, cwd, global, workspace, false)
+			unknown, _ = settingDiagnostics(root, cwd, global, workspace, false)
 		}
 		if asJSON {
 			return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "entries": entries, "unknown": unknown})

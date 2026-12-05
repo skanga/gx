@@ -29,6 +29,7 @@ func listModels(ctx context.Context, client *provider.Client, args []string, out
 			return fmt.Errorf("unexpected models argument %q", arg)
 		}
 	}
+	warnProjectSettings("gx:")
 	rows, err := client.Models(ctx)
 	if err != nil {
 		if !asJSON {

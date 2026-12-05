@@ -125,6 +125,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if err != nil {
 		return fail(1, "WorkspaceError", err)
 	}
+	warnProjectSettings("gx ask:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}

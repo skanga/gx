@@ -59,7 +59,45 @@ func objectFields(raw json.RawMessage) iter.Seq2[string, json.RawMessage] {
 	}
 }
 
-func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorkspaces bool) []unknownSetting {
+// Profile controls may appear in project files copied from another checkout.
+// Report their names without inspecting or echoing their values.
+type ignoredProjectSetting struct{ file, key, fix string }
+
+func ignoredSettingDetail(key string) string {
+	return "ignored_project_user_only_setting; key=" + key
+}
+
+func projectSettingFix(key, file string) string {
+	switch key {
+	case "permission_mode":
+		return "use /permissions to select the profile default"
+	case "permission":
+		return "use /allowlist to manage permission rules"
+	case "model", "models":
+		return "use /model to select a model"
+	case "prompt_history":
+		return "use gx config set prompt_history.enabled true or false"
+	case "fast_mode", "provider", profile.CompactSetting:
+		return "set " + key + " with gx config set " + key + " <value>"
+	case "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers":
+		return "use gx mcp approve or gx mcp reject to manage workspace approvals"
+	case "effort", "workspaces", "context_limits", "tool_placement", "skill_symlink_authorities":
+		return "move " + key + " from " + file + " to the profile settings.json"
+	}
+	return ""
+}
+
+func warnProjectSettings(prefix string) {
+	raw, file, _ := profile.ProjectSettingsJSON(".")
+	for key := range objectFields(raw) {
+		if projectSettingFix(key, file) != "" {
+			fmt.Fprintln(os.Stderr, prefix+" config project:", ignoredSettingDetail(key))
+		}
+	}
+}
+
+func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorkspaces bool) ([]unknownSetting, []ignoredProjectSetting) {
+	var ignored []ignoredProjectSetting
 	found := []unknownSetting{}
 	limits := schemas.PropertyNames(false, "context_limits")
 	check := func(name, prefix, file string, workspace *string, known []string) {
@@ -109,7 +147,14 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	}
 	if !globalOnly && !workspaceOnly {
 		project, name, _ := profile.ProjectSettingsJSON(cwd)
-		scan(project, name, nil, schemas.PropertyNames(true, ""))
+		known := schemas.PropertyNames(true, "")
+		for key := range objectFields(project) {
+			if fix := projectSettingFix(key, name); fix != "" {
+				ignored = append(ignored, ignoredProjectSetting{name, key, fix})
+			} else {
+				check(key, "", name, nil, known)
+			}
+		}
 	}
-	return found
+	return found, ignored
 }

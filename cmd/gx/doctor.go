@@ -101,7 +101,11 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
 	}
-	for _, issue := range settingDiagnostics(storage, cwd, false, false, true) {
+	unknown, ignored := settingDiagnostics(storage, cwd, false, false, true)
+	for _, issue := range ignored {
+		d.add("Config", "config", "warn", issue.file+": "+ignoredSettingDetail(issue.key), issue.fix)
+	}
+	for _, issue := range unknown {
 		d.add("Config", "config", "warn", issue.String(), "check the setting name")
 	}
 	if d.Model == "" {

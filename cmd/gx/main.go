@@ -337,6 +337,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	warnProjectSettings("gx:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}

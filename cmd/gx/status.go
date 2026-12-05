@@ -71,6 +71,7 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	if err != nil {
 		return err
 	}
+	warnProjectSettings("gx:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}

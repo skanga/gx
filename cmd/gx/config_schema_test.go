@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,4 +184,81 @@ func TestUnknownSettingsCLI(t *testing.T) {
 	if _, stderr = run("status", "--json"); stderr != "" {
 		t.Fatal(stderr)
 	}
+	// The legacy project filename is supported when .gx.json is absent.
+	for _, file := range []string{".gx.json", ".fx.json"} {
+		if file == ".fx.json" {
+			if err := os.Remove(filepath.Join(repo, ".gx.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project := `{"context":false,"effort":"high","permission_mode":"full-access","fast_mode":true,"model":"ignored","max_agent_steps":4}`
+		if err := os.WriteFile(filepath.Join(repo, file), []byte(project), 0600); err != nil {
+			t.Fatal(err)
+		}
+		keys := []string{"effort", "permission_mode", "fast_mode", "model"}
+		var expected strings.Builder
+		for _, key := range keys {
+			fmt.Fprintln(&expected, "gx: config project: ignored_project_user_only_setting; key="+key)
+		}
+		for _, args := range [][]string{{"status", "--json"}, {"permissions", "--json"}, {"config", "get", "effort"}} {
+			raw, stderr := run(args...)
+			if stderr != expected.String() {
+				t.Fatalf("%v stderr %q", args, stderr)
+			}
+			switch args[0] {
+			case "config":
+				if strings.TrimSpace(raw) != "auto" {
+					t.Fatal(raw)
+				}
+			case "status":
+				var status struct {
+					Effort         string
+					AgentStepLimit int `json:"agent_step_limit"`
+				}
+				if err := json.Unmarshal([]byte(raw), &status); err != nil || status.Effort != "auto" || status.AgentStepLimit != 4 {
+					t.Fatal(raw, err)
+				}
+			case "permissions":
+				var perms struct{ Mode string }
+				if err := json.Unmarshal([]byte(raw), &perms); err != nil || perms.Mode == "full-access" {
+					t.Fatal(raw, err)
+				}
+			}
+		}
+		raw, stderr := run("doctor", "--json")
+		if err := json.Unmarshal([]byte(raw), &report); err != nil || stderr != "" {
+			t.Fatal(raw, stderr, err)
+		}
+		var details []string
+		for _, c := range report.Checks {
+			if strings.HasPrefix(c.Detail, file+": ignored_project") {
+				if c.Status != "warn" || c.Fix == "" {
+					t.Fatal(c)
+				}
+				details = append(details, c.Detail)
+			}
+		}
+		if len(details) != len(keys) {
+			t.Fatal(details)
+		}
+		for i, key := range keys {
+			if details[i] != file+": ignored_project_user_only_setting; key="+key {
+				t.Fatal(details)
+			}
+		}
+		raw, stderr = run("config", "list", "--json")
+		var list struct{ Unknown []unknownSetting }
+		if err := json.Unmarshal([]byte(raw), &list); err != nil || stderr != "" {
+			t.Fatal(raw, stderr, err)
+		}
+		for _, issue := range list.Unknown {
+			if issue.File == file {
+				t.Fatal(issue)
+			}
+		}
+		if _, stderr = run("config", "get", "effort", "--json"); stderr != "" {
+			t.Fatal(stderr)
+		}
+	}
+
 }
