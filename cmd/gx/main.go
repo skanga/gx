@@ -146,6 +146,10 @@ func run() error {
 		fmt.Println("gx provider <chat|codex>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
+	if verb == "help" && subcommand == "session" {
+		fmt.Println(sessionUsage)
+		return nil
+	}
 	if verb == "help" && subcommand == "mcp" {
 		fmt.Println(mcp.Usage)
 		return nil
@@ -192,11 +196,8 @@ func run() error {
 	if verb == "sessions" {
 		return listSessions(storage, command[1:], os.Stdout)
 	}
-	if verb == "session" && subcommand == "fork" {
-		return forkSession(storage, command[2:], os.Stdout)
-	}
 	if verb == "session" && subcommand != "resume" {
-		return inspectSession(storage, command[1:], os.Stdout)
+		return sessionCommand(storage, command[1:], os.Stdout)
 	}
 	var modeFlag bool
 	cli.Visit(func(f *flag.Flag) {

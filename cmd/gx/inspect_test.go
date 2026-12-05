@@ -55,7 +55,7 @@ func TestInspectSessionCLI(t *testing.T) {
 		return string(b)
 	}
 	var detail session.Detail
-	raw := command(other, "--id", s.ID(), "--tail", "2", "--json")
+	raw := command(other, "--id="+s.ID(), "--tail=2", "--json")
 	if err = json.Unmarshal([]byte(raw), &detail); err != nil || detail.Total != 3 || detail.First != 2 || len(detail.History) != 2 || detail.History[0].User.Text != "two" || detail.History[1].Assistant != "answer three" {
 		t.Fatal(raw, err)
 	}
@@ -149,5 +149,58 @@ func TestSessionForkCLI(t *testing.T) {
 	}
 	if got := run(repo, 0, "last"); !strings.Contains(got, "history_turns: 1\nresume: gx --resume ") {
 		t.Fatal(got)
+	}
+}
+
+func TestSessionArgumentErrors(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "unused-profile")
+	cases := []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"session", "last", "--tail", "0"}, "--tail takes a whole number from 1 to 1000, not 0"},
+		{[]string{"session", "last", "--tail=1001"}, "--tail takes a whole number from 1 to 1000, not 1001"},
+		{[]string{"session", "last", "--tail", "abc"}, "--tail takes a whole number from 1 to 1000, not abc"},
+		{[]string{"session", "last", "--tail", "-1"}, "--tail takes a whole number from 1 to 1000, not -1"},
+		{[]string{"session", "last", "--id=other"}, "invalid arguments"},
+		{[]string{"sessions", "--limit=5", "--live"}, "--live lists every live session, so it takes no --limit"},
+		{[]string{"sessions", "--live", "--cursor", "v1:1:example-session"}, "--live lists every live session, so it takes no --cursor"},
+		{[]string{"sessions", "--limit=abc"}, "--limit takes a whole number from 1 to 100, not abc"},
+		{[]string{"sessions", "--cursor=bad"}, "invalid arguments"},
+		{[]string{"sessions", "--cursor=v1:+1:example"}, "invalid arguments"},
+	}
+	for _, tc := range cases {
+		for _, jsonOutput := range []bool{false, true} {
+			args := append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)
+			if jsonOutput {
+				args = append(args, "--json")
+			}
+			cmd := exec.Command(os.Args[0], args...)
+			cmd.Env = append(os.Environ(), "GX_HOME="+profile, "GX_ASK_CHILD=1")
+			var out, diag strings.Builder
+			cmd.Stdout = &out
+			cmd.Stderr = &diag
+			cmd.Run()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 {
+				t.Fatalf("%v: %v, %s %s", args, cmd.ProcessState, out.String(), diag.String())
+			}
+			if !jsonOutput {
+				if out.Len() != 0 || diag.Len() == 0 || tc.message != "invalid arguments" && !strings.Contains(diag.String(), tc.message) {
+					t.Fatalf("%v: %s %s", args, out.String(), diag.String())
+				}
+				continue
+			}
+			code := "InvalidSessionDetailArgs"
+			if tc.args[0] == "sessions" {
+				code = "InvalidLocalSurfaceArgs"
+			}
+			var got struct{ Kind, Code, Error string }
+			if diag.Len() != 0 || json.Unmarshal([]byte(out.String()), &got) != nil || got.Kind != tc.args[0] || got.Code != code || got.Error != tc.message {
+				t.Fatalf("%v: %s %s", args, out.String(), diag.String())
+			}
+		}
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("unexpected profile: %v", err)
 	}
 }

@@ -3,10 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -20,51 +20,55 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "ls" {
 		args = args[1:]
 	}
-	flags := flag.NewFlagSet("gx sessions", flag.ContinueOnError)
-	flags.SetOutput(out)
-	live := flags.Bool("live", false, "list currently open sessions")
-	all := flags.Bool("all", false, "list sessions across workspaces in this profile")
-	limit := flags.Int("limit", 100, "page size from 1 to 100")
-	cursor := flags.String("cursor", "", "continue from a prior sessions result")
-	asJSON := flags.Bool("json", false, "emit machine-readable JSON")
-	if err := parseFlags(flags, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	const usage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json]\ngx sessions --live [--all] [--json]"
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected sessions argument %q", flags.Arg(0))
+	options, err := sessionArgs(args, "sessions")
+	_, asJSON := options.values["--json"]
+	_, all := options.values["--all"]
+	_, live := options.values["--live"]
+	cursor, hasCursor := options.values["--cursor"]
+	if err == nil && len(options.words) > 0 {
+		err = errors.New("invalid arguments")
+	}
+	if err == nil && hasCursor {
+		if _, _, e := session.ParseCursor(cursor); e != nil {
+			err = errors.New("invalid arguments")
+		}
+	}
+	if err == nil && live {
+		for _, key := range []string{"--limit", "--cursor"} {
+			if _, present := options.values[key]; present {
+				err = fmt.Errorf("--live lists every live session, so it takes no %s", key)
+				break
+			}
+		}
+	}
+	if err != nil {
+		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", usage, err)
 	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	if *live {
-		incompatible := false
-		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "limit" || f.Name == "cursor" {
-				incompatible = true
-			}
-		})
-		if incompatible {
-			return errors.New("--live cannot be combined with --limit or --cursor")
-		}
-		rows, err := session.LiveSessions(storage, repositoryRoot(dir), *all)
+	if live {
+		rows, err := session.LiveSessions(storage, repositoryRoot(dir), all)
 		if err != nil {
 			return err
 		}
-		return writeLiveSessions(out, rows, *all, *asJSON)
+		return writeLiveSessions(out, rows, all, asJSON)
 	}
-	page, err := session.SavedPage(storage, repositoryRoot(dir), *all, *limit, *cursor)
+	page, err := session.SavedPage(storage, repositoryRoot(dir), all, options.limit, cursor)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if asJSON {
 		return json.NewEncoder(out).Encode(page)
 	}
 	scope := "this workspace"
-	if *all {
+	if all {
 		scope = "all workspaces"
 	}
 	noun := "sessions"
@@ -84,13 +88,13 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if page.Count > 0 {
 		t := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		fmt.Fprint(t, "\nTITLE\tTURNS\tUPDATED\tSESSION ID")
-		if *all {
+		if all {
 			fmt.Fprint(t, "\tWORKSPACE")
 		}
 		fmt.Fprintln(t)
 		for _, s := range page.Sessions {
 			fmt.Fprintf(t, "%s\t%d\t%s\t%s", tableText(s.Title), s.Turns, sessionAge(time.UnixMilli(s.Updated)), s.ID)
-			if *all {
+			if all {
 				fmt.Fprintf(t, "\t%s", tableText(s.Workspace))
 			}
 			fmt.Fprintln(t)
@@ -101,7 +105,7 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	}
 	if page.More {
 		scopeFlag := ""
-		if *all {
+		if all {
 			scopeFlag = " --all"
 		}
 		fmt.Fprintf(out, "\nMore  gx sessions%s --cursor %s\n", scopeFlag, page.Cursor)

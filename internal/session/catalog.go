@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,6 +161,21 @@ legacy:
 	return s, nil
 }
 
+// Cursor IDs are ordering keys. They need not name an existing gx session.
+var cursorID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+
+func ParseCursor(cursor string) (int64, string, error) {
+	parts := strings.SplitN(cursor, ":", 3)
+	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !cursorID.MatchString(parts[2]) || parts[2] == "." || parts[2] == ".." || strings.EqualFold(parts[2], "v2") {
+		return 0, "", errors.New("invalid sessions cursor")
+	}
+	after, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || strconv.FormatInt(after, 10) != parts[1] {
+		return 0, "", errors.New("invalid sessions cursor")
+	}
+	return after, parts[2], nil
+}
+
 func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	if limit < 1 || limit > 100 {
@@ -168,16 +184,12 @@ func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, err
 	var after int64
 	var afterID string
 	if cursor != "" {
-		parts := strings.Split(cursor, ":")
-		if len(parts) != 3 || parts[0] != "v1" || !validID(parts[2]) {
-			return p, errors.New("invalid sessions cursor")
-		}
 		var err error
-		after, err = strconv.ParseInt(parts[1], 10, 64)
+		after, afterID, err = ParseCursor(cursor)
 		if err != nil {
-			return p, errors.New("invalid sessions cursor")
+			return p, err
 		}
-		afterID = parts[2]
+
 	}
 	p, err := readCatalog(root, repo, all, after, afterID)
 	if err != nil {

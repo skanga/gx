@@ -15,66 +15,170 @@ import (
 
 var errReported = errors.New("command failed")
 
-func inspectSession(storage string, args []string, out io.Writer) error {
-	var id string
-	var explicit, asJSON bool
-	var tail int
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-h", "--help":
-			_, err := fmt.Fprintln(out, "gx session <last|id> [--tail <1-1000>] [--json]\ngx session --id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]")
-			return err
-		case "--json":
-			asJSON = true
-		case "--tail":
-			if i+1 >= len(args) || tail != 0 {
-				return errors.New("expected one --tail count")
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 || n > 1000 {
-				return errors.New("--tail takes a whole number from 1 to 1000")
-			}
-			tail = n
-		case "--id":
-			if id != "" || i+1 >= len(args) {
-				return errors.New("expected one session ID")
-			}
-			i++
-			id = args[i]
-			explicit = true
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				return unknownFlag(args[i], strings.Fields(completionFlags["session"]))
-			}
-			if id != "" {
-				return fmt.Errorf("unexpected session argument %q", args[i])
-			}
-			id = args[i]
-		}
+const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id]\ngx session fork <last|id>|--id <id> [--json]"
+
+type sessionTarget struct {
+	id               string
+	explicit, asJSON bool
+	tail             int
+}
+
+func sessionCommand(storage string, args []string, out io.Writer) error {
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		_, err := fmt.Fprintln(out, sessionUsage)
+		return err
 	}
-	if id == "" {
-		return errors.New("usage: gx session <last|id> [--tail <1-1000>] [--json]")
+	forking := len(args) > 0 && args[0] == "fork"
+	if forking {
+		args = args[1:]
+	}
+	target, err := parseSessionTarget(args)
+	if err == nil && forking && target.tail != 0 {
+		err = errors.New("invalid arguments")
+	}
+	if err != nil {
+		code := "InvalidSessionDetailArgs"
+		if forking {
+			code = "InvalidSessionForkArgs"
+		}
+		return sessionUsageFailure(out, target.asJSON, "session", code, sessionUsage, err)
 	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	repo := repositoryRoot(dir)
+	if forking {
+		return forkSession(storage, repo, target, out)
+	}
+	return inspectSession(storage, repo, target, out)
+}
+
+func sessionUsageFailure(out io.Writer, asJSON bool, kind, code, usage string, reason error) error {
+	problem := &usageError{reason.Error()}
+	if !asJSON {
+		if problem.Error() == "invalid arguments" {
+			return &usageError{"usage: " + usage}
+		}
+		return problem
+	}
+	if e := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": reason.Error(), "code": code}); e != nil {
+		return e
+	}
+	return errors.Join(errReported, problem)
+}
+
+type parsedSessionArgs struct {
+	values      map[string]string
+	words       []string
+	tail, limit int
+}
+
+// Read through the argument list after a bad flag so a later --json still
+// selects the diagnostic stream. A flag value and words after -- are literal.
+func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
+	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
+
+	var issue error
+	allowed := strings.Fields(completionFlags[command])
+	for i := 0; i < len(args); i++ {
+		word := args[i]
+		if word == "--" {
+			options.words = append(options.words, args[i+1:]...)
+			break
+		}
+		if word == "-" || !strings.HasPrefix(word, "-") {
+			options.words = append(options.words, word)
+			continue
+		}
+		key, value, attached := strings.Cut(word, "=")
+		if !slices.Contains(allowed, key) {
+			if issue == nil {
+				issue = unknownFlag(word, allowed)
+			}
+			continue
+		}
+		switch key {
+		case "--id", "--tail", "--limit", "--cursor":
+			if !attached {
+				i++
+				if i == len(args) {
+					if issue == nil {
+						issue = fmt.Errorf("%s needs a value", key)
+					}
+					break
+				}
+				value = args[i]
+			}
+		default:
+			if attached {
+				if issue == nil {
+					issue = fmt.Errorf("%s doesn't take a value", key)
+				}
+				continue
+			}
+		}
+		options.values[key] = value
+		if issue == nil {
+			switch key {
+			case "--tail":
+				options.tail, issue = sessionCount(key, value, 1000)
+			case "--limit":
+				options.limit, issue = sessionCount(key, value, 100)
+			}
+		}
+	}
+	return options, issue
+}
+
+func sessionCount(key, value string, max int) (int, error) {
+	n, err := strconv.ParseUint(strings.ReplaceAll(value, "_", ""), 10, 16)
+	if err != nil || n < 1 || n > uint64(max) || strings.HasPrefix(value, "_") || strings.HasSuffix(value, "_") {
+		return 0, fmt.Errorf("%s takes a whole number from 1 to %d, not %s", key, max, tableText(value))
+	}
+	return int(n), nil
+}
+
+func parseSessionTarget(args []string) (sessionTarget, error) {
+	options, err := sessionArgs(args, "session")
+	flags, words := options.values, options.words
+	var t sessionTarget
+	_, t.asJSON = flags["--json"]
+	if err != nil {
+		return t, err
+	}
+	t.id, t.explicit = flags["--id"]
+	if len(words) > 1 || len(words) == 1 && t.explicit {
+		return t, errors.New("invalid arguments")
+	}
+	if len(words) == 1 {
+		t.id = words[0]
+	}
+	t.tail = options.tail
+	t.id = strings.Trim(t.id, " \t\r\n")
+	if t.id == "" {
+		return t, errors.New("invalid arguments")
+	}
+	return t, nil
+}
+
+func inspectSession(storage, repo string, target sessionTarget, out io.Writer) error {
+	id := target.id
+	var err error
 	var summary session.Summary
 	var detail session.Detail
-	summaryOnly := id == "last" && !explicit && tail == 0
-	if id == "last" && !explicit {
+	summaryOnly := id == "last" && !target.explicit && target.tail == 0
+	if id == "last" && !target.explicit {
 		summary, err = session.LatestSummary(storage, repo)
 		id = summary.ID
 	}
 	if err == nil && !summaryOnly {
-		detail, err = session.Inspect(storage, repo, id, tail)
+		detail, err = session.Inspect(storage, repo, id, target.tail)
 	}
 	if err != nil {
-		return sessionLookupError(out, asJSON, err)
+		return sessionLookupError(out, target.asJSON, err)
 	}
-	if asJSON {
+	if target.asJSON {
 		if summaryOnly {
 			return json.NewEncoder(out).Encode(struct {
 				Kind string `json:"kind"`
@@ -152,73 +256,16 @@ func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 	return errReported
 }
 
-func forkSession(storage string, args []string, out io.Writer) error {
-	const usage = "gx session fork <last|id>|--id <id> [--json]"
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		_, err := fmt.Fprintln(out, usage)
-		return err
-	}
-	var target string
-	var explicit, positional, asJSON bool
-	invalid := func(reason string) error {
-		problem := &usageError{"usage: " + usage}
-		if !slices.Contains(args, "--json") {
-			if reason != "invalid arguments" {
-				return &usageError{reason}
-			}
-			return problem
-		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": reason, "code": "InvalidSessionForkArgs"}); err != nil {
-			return err
-		}
-		return errors.Join(errReported, problem)
-	}
-	for i := 0; i < len(args); i++ {
-		word := args[i]
-		switch {
-		case word == "--json":
-			asJSON = true
-		case word == "--id" || strings.HasPrefix(word, "--id="):
-			explicit = true
-			if word == "--id" {
-				i++
-				if i == len(args) {
-					return invalid("invalid arguments")
-				}
-				target = args[i]
-			} else {
-				target = strings.TrimPrefix(word, "--id=")
-			}
-		case strings.HasPrefix(word, "-"):
-			if word == "--tail" || strings.HasPrefix(word, "--tail=") {
-				return invalid("invalid arguments")
-			}
-			return invalid(unknownFlag(word, strings.Fields(completionFlags["session fork"])).Error())
-		default:
-			if positional {
-				return invalid("invalid arguments")
-			}
-			positional = true
-			target = word
-		}
-	}
-	target = strings.Trim(target, " \t\r\n")
-	if target == "" || positional && explicit {
-		return invalid("invalid arguments")
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
-	}
+func forkSession(storage, repo string, target sessionTarget, out io.Writer) error {
 	fork := session.Fork
-	if explicit {
+	if target.explicit {
 		fork = session.ForkID
 	}
-	result, err := fork(storage, repositoryRoot(dir), target)
+	result, err := fork(storage, repo, target.id)
 	if err != nil {
-		return sessionLookupError(out, asJSON, err)
+		return sessionLookupError(out, target.asJSON, err)
 	}
-	if asJSON {
+	if target.asJSON {
 		return json.NewEncoder(out).Encode(result)
 	}
 	_, err = fmt.Fprintf(out, "[session fork] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.ForkID, result.Turns, result.ForkID)
