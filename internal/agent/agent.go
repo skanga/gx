@@ -359,10 +359,33 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
+	var silentSteps int
+	var askedSummary, continuedText bool
+	observe := func(m model.Message) {
+		switch m.Role {
+		case "user":
+			silentSteps, askedSummary, continuedText = 0, false, false
+		case "steering":
+			continuedText = false
+		case model.SummaryRequestRole:
+			askedSummary, continuedText = true, false
+		case "assistant":
+			if len(m.Calls) > 0 {
+				if m.Content == "" {
+					silentSteps++
+				} else {
+					silentSteps = 0
+				}
+			}
+			continuedText = m.OutputCut != nil && m.OutputCut.Skipped == 0 && len(m.Calls) == 0 &&
+				(continuedText || strings.Trim(m.Content, " \t\r\n") != "")
+		}
+	}
 	var recovery model.OutputRecovery
 	if resume {
 		for _, m := range a.Session.Messages() {
 			recovery.Observe(m)
+			observe(m)
 		}
 	}
 	var submitted, visionRequired bool
@@ -519,14 +542,34 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
+		placeholder := false
+		if len(reply.Calls) == 0 && reply.OutputCut == nil && !continuedText && strings.Trim(reply.Content, " \t\r\n") == "" {
+			if silentSteps >= 2 && !askedSummary {
+				reply.Role = model.SummaryRequestRole
+			} else {
+				reply.Content = "Done."
+				placeholder = true
+			}
+		}
 		if err = a.Session.AppendReply(reply); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
 			}
 			return err
 		}
+		observe(reply)
 		recovery.Observe(reply)
 		partial.Reset()
+		if reply.Role == model.SummaryRequestRole {
+			step++
+			continue
+		}
+		if placeholder {
+			emit(reply.Content)
+			if a.AssistantTextDone != nil {
+				a.AssistantTextDone()
+			}
+		}
 		if reply.OutputCut != nil {
 			a.Print("The reply reached its output limit. Continuing in smaller steps.\n")
 		}

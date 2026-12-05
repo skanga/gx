@@ -83,6 +83,14 @@ func appendContext(history, messages []model.Message) []model.Message {
 	var note string
 	left := 0
 	for _, m := range messages {
+		if m.Role == model.SummaryRequestRole {
+			if m.Codex != nil || m.Anthropic != nil {
+				replay := m.Clone()
+				replay.Role, replay.InterruptedReply = "assistant", ""
+				history = append(history, replay)
+			}
+			m = model.Message{Role: "user", Content: model.ToolSummaryPrompt, InterruptedReply: m.InterruptedReply}
+		}
 		if m.Role == "steering" {
 			m.Role = "user"
 			m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"

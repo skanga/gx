@@ -394,7 +394,7 @@ func (t *Terminal) transcript() {
 		}
 	}
 	for i, m := range messages {
-		if m.Content != "" {
+		if m.Content != "" && m.Role != model.SummaryRequestRole {
 			op, question := questions[m.ToolCallID]
 			if m.Role == "assistant" {
 				t.replayAssistant(m.Content)

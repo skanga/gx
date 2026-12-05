@@ -249,6 +249,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     any(m.get("content") == "Read the resize fixture." for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            if len(requests) == 3 and any(m.get("content") == "Read the instructions twice and summarize."
+                                          for m in request.get("messages", [])):
+                answer = " \t\r\n"
             body = stream(protocol, len(requests) - 1, answer)
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
             summary_requests.append(request)
@@ -2890,6 +2893,27 @@ assert result["output"] == result["final_output"] == "Replacement answer.", resu
 assert result["recovery"] == {"state": "recovered", "attempt": 2, "cause": "dropped"}, result
 assert len(requests) == 2 and requests[0] == requests[1]
 assert not result["tool_calls"] and not (repo / "discard.txt").exists()
+
+steps = [("read_file", {"path": "AGENTS.md"})] * 2
+requests.clear()
+t = Terminal(flags=("ask", "--json", "--auto", "Read the instructions twice and summarize."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+assert result["tool_calls"] == [{"name": "read_file", "status": "success"}] * 2, result
+assert len(requests) == 4
+history = requests[-1]["messages"]
+assert history[-1] == {"role": "user", "content": "Summarize what you just did."}
+assert [m["role"] for m in history[-5:]] == ["assistant", "tool", "assistant", "tool", "user"]
+assert all(marker in m["content"] for m in history if m["role"] == "tool")
+t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Continue after the summary."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert len(requests) == 5 and requests[-1]["messages"][:-2] == history
+t = Terminal(flags=("--resume", result["session_id"]))
+assert b"Session continued." in t.output and b"summary_request>" not in t.output
+t.close()
+steps = []
 
 budget = "max_tool_result_bytes"
 assert configure("get", budget)["entries"][0]["value"] == 65536

@@ -205,7 +205,7 @@ func recoveryLedger(s *snapshot) bool {
 				return false
 			}
 			inTurn = true
-		case "steering":
+		case "steering", model.SummaryRequestRole:
 			if !inTurn || len(pending) > 0 {
 				return false
 			}

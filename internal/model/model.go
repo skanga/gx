@@ -32,6 +32,11 @@ type RequestEstimate struct {
 	Bytes, TextTokens              uint64
 }
 
+// SummaryRequestRole marks a blank provider reply that prompted a follow-up
+// in the same turn. Its replay data and usage belong to the original reply.
+const SummaryRequestRole = "summary_request"
+const ToolSummaryPrompt = "Summarize what you just did."
+
 type Message struct {
 	OutputCut       *OutputCut       `json:",omitempty"`
 	ToolFailed      bool             `json:",omitempty"`

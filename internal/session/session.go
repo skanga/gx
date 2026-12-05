@@ -796,7 +796,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
-	if m.Role == "assistant" || m.Role == "user" {
+	if providerReply || m.Role == "assistant" || m.Role == "user" {
 		next.RequestRetry = nil
 	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
