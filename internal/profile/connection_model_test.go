@@ -44,3 +44,18 @@ func TestConfiguredVisionModel(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredTimeoutSettings(t *testing.T) {
+	parse := func(raw string) ([]ModProvider, *string) {
+		return modProviders(json.RawMessage(`{"local":{"protocol":"openai-responses","base_url":"http://localhost/v1","auth":{"type":"none"},"timeouts":`+raw+`}}`), "")
+	}
+	rows, problem := parse(`{"connect_ms":1,"first_response_ms":600000,"stall_ms":86400000}`)
+	if problem != nil || len(rows) != 1 || rows[0].Timeouts != (ConnectionTimeouts{1, 600000, 86400000}) {
+		t.Fatal(rows, problem)
+	}
+	for _, raw := range []string{`null`, `[]`, `{"connect_ms":0}`, `{"connect_ms":1,"connect_ms":2}`, `{"first_response_ms":-1}`, `{"stall_ms":86400001}`, `{"stall_ms":1.5}`, `{"stall_ms":"30s"}`, `{"stall_ms":null}`, `{"total_ms":1}`} {
+		if _, problem := parse(raw); problem == nil || !strings.Contains(*problem, "local.timeouts") {
+			t.Fatal(raw, problem)
+		}
+	}
+}

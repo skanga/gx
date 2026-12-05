@@ -39,11 +39,39 @@ func (w *helperOutput) Write(p []byte) (int, error) {
 }
 
 func (c *Client) helperCredential(ctx context.Context) (*helperCredential, error) {
-	c.helperMu.Lock()
-	defer c.helperMu.Unlock()
-	if c.helper != nil && (c.helper.Expiry == nil || *c.helper.Expiry > time.Now().Unix()+60) {
-		return c.helper, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c.helperMu.Lock()
+		if cred := c.helper; cred != nil && (cred.Expiry == nil || *cred.Expiry > time.Now().Unix()+60) {
+			c.helperMu.Unlock()
+			return cred, nil
+		}
+		if loading := c.helperLoading; loading != nil {
+			c.helperMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-loading:
+				continue
+			}
+		}
+		c.helperLoading = make(chan struct{})
+		c.helperMu.Unlock()
+		cred, err := c.runHelper(ctx)
+		c.helperMu.Lock()
+		if err == nil {
+			c.helper = cred
+		}
+		close(c.helperLoading)
+		c.helperLoading = nil
+		c.helperMu.Unlock()
+		return cred, err
 	}
+}
+
+func (c *Client) runHelper(ctx context.Context) (*helperCredential, error) {
 	run, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	args := c.Connection.Command
@@ -79,14 +107,13 @@ func (c *Client) helperCredential(ctx context.Context) (*helperCredential, error
 		}
 		seen[name] = true
 	}
-	c.helper = &cred
-	return c.helper, nil
+	return &cred, nil
 }
 
-func (c *Client) rejectHelper(auth string) {
+func (c *Client) rejectHelper(lease *helperCredential) {
 	c.helperMu.Lock()
 	defer c.helperMu.Unlock()
-	if c.helper != nil && auth == "Bearer "+c.helper.Token {
+	if lease == c.helper {
 		c.helper = nil
 	}
 }

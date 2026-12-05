@@ -98,6 +98,8 @@ Invoke a discovered skill with `$skill-name`, a leading `/skill-name`, or a requ
 
 Use `--context-limit` with `skill_file_bytes` to cap each skill file (default 1 MiB) and `skill_chunk_bytes` to cap a named read (default 20 KiB). Setting an explicit chunk limit also caps whole-file requests. Use `skill_description_bytes` and `skill_catalog_bytes` to bound the skill metadata sent to the model. By default gx allows 200 characters per description and sizes the catalog from the cached model context window, falling back to 8,000 characters.
 
+Configured providers accept a `timeouts` object with millisecond values from 1 through 86,400,000. For example, `{"connect_ms":5000,"first_response_ms":60000,"stall_ms":30000}` allows five seconds to connect, one minute to upload the request and receive headers, and 30 seconds between complete stream events. Defaults are 30 seconds to connect, two minutes for headers, and ten minutes for a silent stream. A caller deadline bounds the whole request and replaces the default stall timer. An explicit `stall_ms` still applies. Model listing uses `first_response_ms` for the entire fetch and defaults to 30 seconds.
+
 A configured connection can set `vision_model` to a model that accepts images. When the main model declares `supports_vision: false`, gx gives it attachment IDs and requires it to call `vision` for newly attached images. The vision model receives the selected snapshots and the requested focus. The tool can also inspect file paths under the active permission mode. Set `--context-limit image_adapter_output_bytes=BYTES` to change the default 20 KiB response budget per batch of up to eight images.
 
 

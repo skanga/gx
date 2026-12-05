@@ -76,16 +76,21 @@ func TestConfiguredHelperCacheAndRejection(t *testing.T) {
 	}
 	dir := t.TempDir()
 	c := Client{Connection: &profile.ModProvider{WorkingDir: dir, Command: []string{sh, "-c", `echo ran >> count; printf '{"token":"test","headers":{"X-Helper":"ok"}}'`}}}
+	var lease *helperCredential
 	request := func() {
 		t.Helper()
 		req, _ := http.NewRequest("GET", "http://localhost", nil)
-		if err := c.connectionHeaders(req); err != nil || req.Header.Get("Authorization") != "Bearer test" || req.Header.Get("X-Helper") != "ok" {
+		var err error
+		if lease, err = c.connectionHeaders(req); err != nil || req.Header.Get("Authorization") != "Bearer test" || req.Header.Get("X-Helper") != "ok" {
 			t.Fatal(err)
 		}
 	}
 	request()
 	request()
-	c.rejectHelper("Bearer test")
+	first := lease
+	c.rejectHelper(first)
+	request()
+	c.rejectHelper(first)
 	request()
 	n, err := os.ReadFile(filepath.Join(dir, "count"))
 	if err != nil || string(n) != "ran\nran\n" {

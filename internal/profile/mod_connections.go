@@ -27,15 +27,20 @@ type ConnectionModel struct {
 	MaxOutputTokens uint32 `json:"max_output_tokens"`
 	Vision          *bool  `json:"supports_vision"`
 }
+type ConnectionTimeouts struct {
+	ConnectMS, FirstResponseMS, StallMS uint32
+}
+
 type ModProvider struct {
-	ToolChoice  string            `json:"-"`
-	WorkingDir  string            `json:"-"`
-	FetchModels bool              `json:"-"`
-	Models      []ConnectionModel `json:"-"`
-	Defaults    ConnectionModel   `json:"-"`
-	Reviewer    string            `json:"-"`
-	VisionModel string            `json:"-"`
-	HasDefaults bool              `json:"-"`
+	Timeouts    ConnectionTimeouts `json:"-"`
+	ToolChoice  string             `json:"-"`
+	WorkingDir  string             `json:"-"`
+	FetchModels bool               `json:"-"`
+	Models      []ConnectionModel  `json:"-"`
+	Defaults    ConnectionModel    `json:"-"`
+	Reviewer    string             `json:"-"`
+	VisionModel string             `json:"-"`
+	HasDefaults bool               `json:"-"`
 
 	Name     string    `json:"name"`
 	Protocol string    `json:"protocol"`
@@ -126,6 +131,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			Defaults    json.RawMessage `json:"model_defaults"`
 			Reviewer    string          `json:"reviewer_model"`
 			VisionModel string          `json:"-"`
+			Timeouts    json.RawMessage `json:"timeouts"`
 			Protocol    string
 			BaseURL     string `json:"base_url"`
 			Auth        struct {
@@ -180,6 +186,28 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		p := ModProvider{WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
 		if cfg.ToolChoice != "" && cfg.ToolChoice != "send" && cfg.ToolChoice != "omit" {
 			return fail(".tool_choice_mode", "expected send or omit")
+		}
+		if cfg.Timeouts != nil {
+			fields, err := modMembers(cfg.Timeouts)
+			if err != nil {
+				return fail(".timeouts", "expected an object with distinct timeout settings")
+			}
+			for _, field := range fields {
+				var ms uint32
+				if json.Unmarshal(field.raw, &ms) != nil || ms < 1 || ms > 86400000 {
+					return fail(".timeouts."+field.name, "expected an integer from 1 through 86400000 milliseconds")
+				}
+				switch field.name {
+				case "connect_ms":
+					p.Timeouts.ConnectMS = ms
+				case "first_response_ms":
+					p.Timeouts.FirstResponseMS = ms
+				case "stall_ms":
+					p.Timeouts.StallMS = ms
+				default:
+					return fail(".timeouts."+field.name, "unknown timeout setting")
+				}
+			}
 		}
 		p.ToolChoice = cfg.ToolChoice
 		p.VisionModel = cfg.VisionModel

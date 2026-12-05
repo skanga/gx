@@ -57,7 +57,11 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 }
 
 func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	bound := 30 * time.Second
+	if c.Connection != nil {
+		bound = timeoutDuration(c.Connection.Timeouts.FirstResponseMS, bound)
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	var rows []CatalogModel
 	var err error
@@ -67,6 +71,9 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 		rows, err = c.fetchModels(ctx)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	cached := &capabilityCatalog{connection: c.ConnectionID(), models: make(map[string]Capabilities, len(rows))}

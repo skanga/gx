@@ -24,7 +24,10 @@ import (
 )
 
 type Client struct {
+	configuredTransportOnce                    sync.Once
+	configuredTransport                        *http.Transport
 	helperMu                                   sync.Mutex
+	helperLoading                              chan struct{}
 	helper                                     *helperCredential
 	Connection                                 *profile.ModProvider
 	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
@@ -406,6 +409,9 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		msg, err = readStream(resp.Body, codex, emit)
 	}
 
+	if cause := finishResponse(resp.Body); cause != nil {
+		return zero, cause
+	}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
@@ -489,8 +495,9 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 		if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		}
+		var lease *helperCredential
 		if c.Connection != nil {
-			if err := c.connectionHeaders(req); err != nil {
+			if lease, err = c.connectionHeaders(req); err != nil {
 				return nil, err
 			}
 		}
@@ -504,10 +511,14 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}
 		}
-		resp, err := c.httpClient().Do(req)
+		resp, err := c.send(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			var timed *phaseTimeout
+			if errors.As(err, &timed) {
+				return nil, timed
 			}
 			return nil, errors.New("provider connection failed")
 		}
@@ -520,7 +531,11 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				msg := strings.ToLower(string(detail))
 				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
 			}
+			cause := finishResponse(resp.Body)
 			resp.Body.Close()
+			if cause != nil {
+				return nil, cause
+			}
 			if tooLarge {
 				return nil, errRequestTooLarge
 			}
@@ -535,7 +550,7 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 				continue
 			}
 			if resp.StatusCode == 401 && c.Connection != nil && len(c.Connection.Command) > 0 {
-				c.rejectHelper(req.Header.Get("Authorization"))
+				c.rejectHelper(lease)
 			}
 			if resp.StatusCode == 401 {
 				if subscription {

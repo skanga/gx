@@ -11,6 +11,7 @@ import (
 // eventReader dispatches data only on a blank line. It accepts the three SSE line
 // endings and a leading UTF-8 BOM, including across partial network reads.
 type eventReader struct {
+	progress                func()
 	reader                  *bufio.Reader
 	eventLimit, streamLimit int
 	total                   int
@@ -19,7 +20,11 @@ type eventReader struct {
 }
 
 func newEventReader(r io.Reader) *eventReader {
-	return &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: maxEvent, streamLimit: maxStream}
+	reader := &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: maxEvent, streamLimit: maxStream}
+	if body, ok := r.(*watchedBody); ok {
+		reader.progress = body.eventReceived
+	}
+	return reader
 }
 
 func (r *eventReader) next() (string, error) {
@@ -57,6 +62,9 @@ func (r *eventReader) next() (string, error) {
 			r.first = false
 		}
 		if len(field) == 0 && sawData {
+			if r.progress != nil {
+				r.progress()
+			}
 			return data.String(), nil
 		}
 		key, val, _ := bytes.Cut(field, []byte(":"))

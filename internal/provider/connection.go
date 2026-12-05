@@ -9,12 +9,14 @@ import (
 	"gx/internal/profile"
 )
 
-func (c *Client) connectionHeaders(req *http.Request) error {
+func (c *Client) connectionHeaders(req *http.Request) (*helperCredential, error) {
+	var lease *helperCredential
 	if len(c.Connection.Command) > 0 {
 		cred, err := c.helperCredential(req.Context())
 		if err != nil {
-			return err
+			return nil, err
 		}
+		lease = cred
 		req.Header.Set("Authorization", "Bearer "+cred.Token)
 		for k, v := range cred.Headers {
 			req.Header.Set(k, v)
@@ -23,14 +25,14 @@ func (c *Client) connectionHeaders(req *http.Request) error {
 	for _, send := range c.Connection.Sends {
 		value := os.Getenv(send.Env)
 		if value == "" {
-			return fmt.Errorf("provider %s needs environment variable %s", c.Protocol, send.Env)
+			return nil, fmt.Errorf("provider %s needs environment variable %s", c.Protocol, send.Env)
 		}
 		if send.Header == "Authorization" {
 			value = "Bearer " + value
 		}
 		req.Header.Set(send.Header, value)
 	}
-	return nil
+	return lease, nil
 }
 
 func connectionCapabilities(meta profile.ConnectionModel) Capabilities {
