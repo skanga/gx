@@ -204,6 +204,9 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		}
 		if method := msg["method"]; method != nil {
 			if id := msg["id"]; id != nil {
+				if string(method) == `"elicitation/create"` && c.direct.dispatch(c, id, msg["params"]) {
+					continue
+				}
 				reply := map[string]any{"id": id, "jsonrpc": "2.0"}
 				if string(method) == `"ping"` {
 					reply["result"] = map[string]any{}
@@ -215,6 +218,10 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 					return
 				}
 			} else {
+				if string(method) == `"notifications/cancelled"` {
+					p, _ := object(msg["params"])
+					c.direct.cancelRequest(p["requestId"])
+				}
 				before := c.generation.Load()
 				c.observe(msg)
 				if c.changed != nil && c.generation.Load() != before {

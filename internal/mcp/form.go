@@ -46,16 +46,31 @@ func parseConfirmation(raw json.RawMessage) (Form, error) {
 	if string(request["method"]) != `"elicitation/create"` {
 		return form, unsupportedInput
 	}
-	params, err := object(request["params"])
+	return parseInputParams(request["params"], modernVersion)
+}
+
+func parseInputParams(raw json.RawMessage, version string) (Form, error) {
+	var form Form
+	if len(raw) > 128<<10 {
+		return form, malformedRound
+	}
+	params, err := object(raw)
 	if err != nil || !jsonString(params["message"], &form.Message) {
 		return form, malformedRound
 	}
 	if len(form.Message) > 8192 {
 		return form, malformedRound
 	}
+	if version == "2025-06-18" && params["mode"] != nil {
+		return form, unsupportedInput
+	}
 	if string(params["mode"]) == `"url"` {
 		var destination string
-		if params["requestedSchema"] != nil || params["elicitationId"] != nil {
+		var eid string
+		if version == "2025-11-25" && (!jsonString(params["elicitationId"], &eid) || len(eid) > 256) {
+			return form, malformedRound
+		}
+		if params["requestedSchema"] != nil || version != "2025-11-25" && params["elicitationId"] != nil {
 			return form, malformedRound
 		}
 		// The protocol requires the URL as a plain JSON string token.
@@ -97,6 +112,15 @@ func parseConfirmation(raw json.RawMessage) (Form, error) {
 		}
 	}
 	for _, entry := range fields {
+		if version == "2025-06-18" {
+			field, err := object(entry.raw)
+			if err != nil {
+				return form, malformedRound
+			}
+			if string(field["type"]) == `"array"` || field["pattern"] != nil || field["oneOf"] != nil {
+				return form, unsupportedInput
+			}
+		}
 		f, err := parseFormField(entry)
 		if err != nil {
 			return form, err

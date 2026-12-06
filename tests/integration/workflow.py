@@ -5088,6 +5088,41 @@ for variant in ("profile", "choice"):
     t.close(finished=True)
     assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
 
+# Legacy stdio uses a server-initiated request and a single original tool call.
+for version, action, variant in [
+    ("2025-06-18", "accept", "form"), ("2025-11-25", "accept", "form"),
+    ("2025-11-25", "decline", "url"), ("2025-06-18", "invalid", "form"),
+    ("2025-11-25", "headless", "form"),
+]:
+    cfg["env"].update(MODE="direct-" + variant, LEGACY_VERSION=version, DIRECT_ACTION=action)
+    cfg["operation_timeout_ms"] = 500
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    flags = ["ask", "--yolo", "--no-save", "--no-color"]
+    if action == "headless":
+        flags.append("--json")
+    t = Terminal(flags=(*flags, "Call the legacy fixture."), first_output=b"[" if action=="headless" else b"gx ask --help")
+    if action == "accept":
+        t.expect(b"requests choice")
+        time.sleep(.6)
+        assert "ping answered" in wire.read_text()
+        t.send(b"1")
+        t.expect(b"- choice: Alpha")
+        t.send(b"1")
+    elif action == "decline":
+        t.expect(b"Complete URL: https://legacy.example.test/authorize")
+        t.send(b"2")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    assert wire.read_text().splitlines().count("tools/call")==1
+    assert wire.read_text().splitlines().count("direct answered")==1
+    assert "DIRECT_OK" in requests[-1]["messages"][-1]["content"]
+    assert "legacy-private" not in json.dumps(requests)
+cfg.pop("operation_timeout_ms")
+del cfg["env"]["LEGACY_VERSION"], cfg["env"]["DIRECT_ACTION"]
+
 # Browser consent stays local. Only the action is sent on the retry.
 opener_dir = tmp / "url-openers"
 opener_dir.mkdir()

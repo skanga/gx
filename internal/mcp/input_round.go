@@ -29,6 +29,9 @@ const (
 // original arguments and the latest opaque state on the same connection.
 func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage, confirm Confirmation) (map[string]json.RawMessage, error) {
 	params := map[string]any{"name": m.wireName, "arguments": args}
+	if !c.modern && c.http == nil && confirm != nil && supportsDirect(c.legacyVersion) {
+		return c.legacyTool(ctx, m.Server, params, confirm)
+	}
 	cancelled := false
 	for round := 1; ; round++ {
 		if err := ctx.Err(); err != nil {
@@ -162,22 +165,9 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 		if err != nil {
 			return nil, false, err
 		}
-		response := map[string]any{"action": answer.Action}
-		switch answer.Action {
-		case "accept":
-			if p.Browser != nil {
-				if answer.Content != nil {
-					return nil, false, malformedRound
-				}
-				break
-			}
-			if !p.valid(answer.Content) {
-				return nil, false, malformedRound
-			}
-			response["content"] = answer.Content
-		case "cancel", "decline":
-		default:
-			return nil, false, unsupportedInput
+		response, err := inputResponse(p, answer)
+		if err != nil {
+			return nil, false, err
 		}
 		if i > 0 {
 			responses.WriteByte(',')
@@ -195,4 +185,25 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 	}
 	responses.WriteByte('}')
 	return responses.Bytes(), cancelled, nil
+}
+
+func inputResponse(p Form, answer FormAnswer) (map[string]any, error) {
+	response := map[string]any{"action": answer.Action}
+	switch answer.Action {
+	case "accept":
+		if p.Browser != nil {
+			if answer.Content != nil {
+				return nil, malformedRound
+			}
+			break
+		}
+		if !p.valid(answer.Content) {
+			return nil, malformedRound
+		}
+		response["content"] = answer.Content
+	case "cancel", "decline":
+	default:
+		return nil, unsupportedInput
+	}
+	return response, nil
 }

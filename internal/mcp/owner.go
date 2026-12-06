@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -23,13 +24,14 @@ type sharedOwner struct {
 }
 
 type ownedServer struct {
-	cancel  context.CancelFunc
-	ready   chan struct{}
-	conn    *connection
-	version string
-	tools   bool
-	err     error
-	peers   map[chan struct{}]bool
+	legacyCalls chan struct{}
+	cancel      context.CancelFunc
+	ready       chan struct{}
+	conn        *connection
+	version     string
+	tools       bool
+	err         error
+	peers       map[chan struct{}]bool
 }
 
 func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ownedServer, func()) {
@@ -39,7 +41,7 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ow
 	s := o.servers[key]
 	if s == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		s = &ownedServer{cancel: cancel, ready: make(chan struct{}), peers: map[chan struct{}]bool{}}
+		s = &ownedServer{legacyCalls: make(chan struct{}, 1), cancel: cancel, ready: make(chan struct{}), peers: map[chan struct{}]bool{}}
 		o.servers[key] = s
 		go func() {
 			defer close(s.ready)
@@ -120,6 +122,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	defer close(finished)
 	done := make(chan struct{})
 	requests := make(chan ownerRequest, 1)
+	var relay directRelay
 	go func() {
 		defer func() {
 			close(done)
@@ -132,6 +135,14 @@ func (o *sharedOwner) serve(peer ownerStream) {
 			}
 		}()
 		for scan.Scan() {
+			var response map[string]json.RawMessage
+			if json.Unmarshal(scan.Bytes(), &response) != nil {
+				return
+			}
+			if response["method"] == nil {
+				relay.deliver(response)
+				continue
+			}
 			var next ownerRequest
 			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call") {
 				return
@@ -193,7 +204,34 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					params["_meta"].(map[string]any)["io.modelcontextprotocol/clientCapabilities"] = meta["io.modelcontextprotocol/clientCapabilities"]
 				}
 			}
-			response, err := server.conn.exchangeStdio(upstream, next.Method, done)
+			var response map[string]json.RawMessage
+			var err error
+			if supportsDirect(server.version) && next.Method == "tools/call" {
+				select {
+				case server.legacyCalls <- struct{}{}:
+				case <-done:
+					return
+				}
+				select {
+				case <-done:
+					<-server.legacyCalls
+					return
+				default:
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				finish := server.conn.direct.begin(ctx, func(ctx context.Context, raw json.RawMessage) map[string]any {
+					if string(req.Params["forms"]) != "true" {
+						return directError(-32601, "Method not found")
+					}
+					return relay.ask(ctx, raw, send, done)
+				})
+				response, err = server.conn.exchangeStdio(upstream, next.Method, done)
+				cancel()
+				finish()
+				<-server.legacyCalls
+			} else {
+				response, err = server.conn.exchangeStdio(upstream, next.Method, done)
+			}
 			if err != nil {
 				return
 			}
@@ -237,7 +275,63 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		if json.Unmarshal(result["version"], &version) != nil || json.Unmarshal(result["tools"], &tools) != nil {
 			return "", false, errors.New("invalid MCP owner response")
 		}
+		client.legacyVersion = version
 		client.modern = version == modernVersion
 		return version, tools, nil
 	}}
+}
+
+// The ID namespace on each peer is independent of the upstream server's IDs.
+// A late reply from a cancelled prompt must never answer a subsequent prompt.
+type directRelay struct {
+	mu    sync.Mutex
+	next  uint64
+	id    string
+	reply chan map[string]any
+}
+
+func (r *directRelay) deliver(msg map[string]json.RawMessage) {
+	var id string
+	if json.Unmarshal(msg["id"], &id) != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reply == nil || id != r.id {
+		return
+	}
+	var reply map[string]any
+	switch {
+	case msg["result"] != nil && msg["error"] == nil:
+		reply = map[string]any{"result": msg["result"]}
+	case msg["error"] != nil && msg["result"] == nil:
+		reply = map[string]any{"error": msg["error"]}
+	default:
+		reply = directError(-32603, "Invalid peer response")
+	}
+	select {
+	case r.reply <- reply:
+	default:
+	}
+}
+func (r *directRelay) ask(ctx context.Context, params json.RawMessage, send func(map[string]any) error, done <-chan struct{}) map[string]any {
+	reply := make(chan map[string]any, 1)
+	r.mu.Lock()
+	r.next++
+	id := "gx-question-" + strconv.FormatUint(r.next, 10)
+	r.id, r.reply = id, reply
+	r.mu.Unlock()
+	defer func() { r.mu.Lock(); r.reply = nil; r.mu.Unlock() }()
+	if send(map[string]any{"method": "elicitation/create", "id": id, "params": params}) != nil {
+		return directError(-32603, "Peer disconnected")
+	}
+	select {
+	case result := <-reply:
+		return result
+	case <-done:
+		return directError(-32603, "Peer disconnected")
+	case <-ctx.Done():
+		_ = send(map[string]any{"method": "notifications/cancelled", "params": map[string]string{"requestId": id}})
+		return directError(-32603, "Elicitation interrupted")
+	}
 }

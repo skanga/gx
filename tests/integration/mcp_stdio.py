@@ -38,6 +38,27 @@ for line in sys.stdin:
     if msg.get("id") == "observed-change" and "result" in msg:
         Path(os.environ["CHANGE"] + ".observed").touch()
         continue
+    if "method" not in msg and msg.get("id") == "direct-ping":
+        assert msg["result"] == {}
+        with Path(os.environ["WIRE"]).open("a") as wire:
+            print("ping answered", file=wire)
+        continue
+    if "method" not in msg and msg.get("id") == "legacy-elicitation":
+        action = os.environ["DIRECT_ACTION"]
+        if action == "headless":
+            assert msg["error"]["code"] == -32601
+        elif action == "invalid":
+            assert msg["error"]["code"] == -32602
+        else:
+            expected = {"action":action}
+            if action=="accept" and mode!="direct-url":
+                expected["content"]={"choice":"legacy-private"}
+            assert msg["result"] == expected, msg
+        with Path(os.environ["WIRE"]).open("a") as wire:
+            print("direct answered", file=wire)
+        send(dict(id=held_id, result={"content":[{"type":"text","text":"DIRECT_OK"}]}))
+        held_id = None
+        continue
     method = msg["method"]
     with Path(os.environ["WIRE"]).open("a") as wire:
         print(method, file=wire)
@@ -54,7 +75,7 @@ for line in sys.stdin:
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
         if mode == "stall":
             time.sleep(60)
-        if mode == "legacy":
+        if mode == "legacy" or mode.startswith("direct-"):
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
             send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}))
@@ -69,7 +90,16 @@ for line in sys.stdin:
                           "notifications": {"toolsListChanged": True}}))
         threading.Thread(target=change_catalog, args=(msg["id"],), daemon=True).start()
     elif method == "initialize":
-        send(dict(id=msg["id"], result={"protocolVersion": "2025-03-26", "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
+        version="2025-03-26"
+        if mode.startswith("direct-"):
+            version=os.environ["LEGACY_VERSION"]
+            caps=msg["params"]["capabilities"]
+            assert msg["params"]["protocolVersion"]=="2025-11-25"
+            if os.environ["DIRECT_ACTION"]=="headless":
+                assert caps=={}
+            else:
+                assert caps=={"elicitation":{"form":{},"url":{}}}, caps
+        send(dict(id=msg["id"], result={"protocolVersion": version, "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
     elif method == "tools/list":
         if mode in ("catalog-validation", "catalog-large"):
             tool = {"name": "echo", "inputSchema": {"type": "object"}}
@@ -140,6 +170,18 @@ for line in sys.stdin:
                             "items": ["x", 2], "filter": {"key": "01"}, "either": "40"}, args
         else:
             assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
+        if mode.startswith("direct-"):
+            assert held_id is None and "inputResponses" not in msg["params"]
+            held_id = msg["id"]
+            field = {"type":"string","enum":["legacy-private","other"],"enumNames":["Alpha","Beta"]}
+            params = {"message":"Choose a legacy value","requestedSchema":{"type":"object","properties":{"choice":field},"required":["choice"]}}
+            if os.environ["LEGACY_VERSION"]=="2025-11-25" or os.environ["DIRECT_ACTION"]=="invalid":
+                params["mode"]="form"
+            if mode=="direct-url":
+                params = {"mode":"url","message":"Authorize?","url":"https://legacy.example.test/authorize","elicitationId":"legacy-private"}
+            send(dict(id="legacy-elicitation",method="elicitation/create",params=params))
+            send(dict(id="direct-ping",method="ping",params={}))
+            continue
         if mode.startswith("confirm-"):
             params = msg["params"]
             caps = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]

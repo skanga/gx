@@ -31,6 +31,8 @@ type omissions struct {
 
 type rpcClient struct {
 	forms            bool
+	legacyVersion    string
+	direct           directSlot
 	dead             atomic.Bool
 	changed          func()
 	nextID           atomic.Int64
@@ -178,13 +180,23 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	}
 	if legacy {
 		c.modern = false
-		desc, err = c.call("initialize", map[string]any{"protocolVersion": requested, "capabilities": map[string]any{}, "clientInfo": clientInfo()})
+		caps := map[string]any{}
+		if c.forms && c.http == nil && supportsDirect(requested) {
+			modes := map[string]any{}
+			if requested == "2025-11-25" {
+				modes["form"] = struct{}{}
+				modes["url"] = struct{}{}
+			}
+			caps["elicitation"] = modes
+		}
+		desc, err = c.call("initialize", map[string]any{"protocolVersion": requested, "capabilities": caps, "clientInfo": clientInfo()})
 		if err != nil {
 			return "", false, err
 		}
 		if json.Unmarshal(desc["protocolVersion"], &version) != nil || !slices.Contains(legacyVersions, version) {
 			return "", false, errors.New("unsupported MCP version")
 		}
+		c.legacyVersion = version
 		if c.http != nil {
 			c.http.version = version
 		}

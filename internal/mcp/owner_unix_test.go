@@ -202,3 +202,89 @@ func TestModernConfirmationThroughSharedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLegacyConfirmationRoutedToCallingPeer(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	env := map[string]string{"MODE": "direct-form", "LEGACY_VERSION": "2025-11-25", "DIRECT_ACTION": "accept", "EXPECTED_DIR": dir, "WIRE": filepath.Join(dir, "wire")}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var clients [2]*connection
+	for i := range clients {
+		upstream, peer := net.Pipe()
+		go owner.serve(upstream)
+		c := sharedConnection(peer, a)
+		defer c.close()
+		c.forms = true
+		if _, _, err := c.attach(); err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = c
+	}
+	asked := make(chan int, 2)
+	releaseFirst := make(chan struct{})
+	results := make(chan error, 2)
+	call := func(i int) {
+		results <- clients[i].withContext(ctx, func() error {
+			_, err := clients[i].callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(ctx context.Context, _ string, _ Form) (FormAnswer, error) {
+				asked <- i
+				if i == 0 {
+					select {
+					case <-releaseFirst:
+					case <-ctx.Done():
+						return FormAnswer{}, ctx.Err()
+					}
+				}
+				return FormAnswer{"accept", map[string]json.RawMessage{"choice": json.RawMessage(`"legacy-private"`)}}, nil
+			})
+			return err
+		})
+	}
+	go call(0)
+	select {
+	case i := <-asked:
+		if i != 0 {
+			t.Fatal(i)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go call(1)
+	select {
+	case i := <-asked:
+		t.Fatalf("peer %d prompted while first question pending", i)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseFirst)
+	for range clients {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	select {
+	case i := <-asked:
+		if i != 1 {
+			t.Fatal(i)
+		}
+	default:
+		t.Fatal("second peer never received its prompt")
+	}
+	wire, err := os.ReadFile(env["WIRE"])
+	if err != nil || strings.Count(string(wire), "server/discover\n") != 1 || strings.Count(string(wire), "direct answered\n") != 2 {
+		t.Fatalf("wire %q, err %v", wire, err)
+	}
+}
