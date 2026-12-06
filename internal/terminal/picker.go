@@ -339,7 +339,7 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 	if ultra || wasUltra && (oldModel != id || fast != nil) {
 		selectedUltra = &ultra
 	}
-	if err := t.Agent.Session.SetModelSpeed(client.ConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
+	if err := t.Agent.Session.SetModelSpeed(client.SessionConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
 		t.print(err.Error() + "\n")
 		return
 	}

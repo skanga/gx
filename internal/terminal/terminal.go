@@ -597,6 +597,15 @@ func (t *Terminal) resume(id string) error {
 }
 
 func (t *Terminal) switchSession(next *session.Session) error {
+	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.IsCustomSessionConnection(next.SavedConnection()) {
+		target, err := provider.RestoreSessionClient(next.SavedConnection(), current, t.ProviderNames, t.NewProvider)
+		if err != nil {
+			next.Close()
+			return err
+		}
+		id := next.SavedModel(target.SessionConnectionID())
+		return t.activateSessionWithProvider(next, id, target)
+	}
 	return t.activateSession(next, t.resumedModel(next))
 }
 
@@ -605,7 +614,7 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 		return t.launchModel
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		if id := next.SavedModel(c.ConnectionID()); id != "" {
+		if id := next.SavedModel(c.SessionConnectionID()); id != "" {
 			return id
 		}
 		if t.profileModel == "" && c.Protocol == "gateway" {
@@ -617,12 +626,25 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 }
 
 func (t *Terminal) activateSession(next *session.Session, modelID string) error {
+	client, _ := t.Agent.Provider.(*provider.Client)
+	return t.activateSessionWithProvider(next, modelID, client)
+}
+
+func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID string, client *provider.Client) error {
 	if err := next.TrackLive(modelID); err != nil {
 		next.Close()
 		return err
 	}
-	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		c.Model = modelID
+	if client != nil {
+		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
+			client.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
+			client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
+			client.UltrafastMode = t.ultrafastMode
+			t.Agent.Provider = client
+			t.launchModel, t.profileModel = "", modelID
+			t.FastOverride, t.UltrafastOverride = nil, nil
+		}
+		client.Model = modelID
 	}
 	t.Model = modelID
 	previous := t.Agent.Session
@@ -643,7 +665,7 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 
 func (t *Terminal) activateProvider(next *provider.Client) error {
 	connection, id := next.ConnectionID(), next.Model
-	if err := t.Agent.Session.SetModel(connection, id); err != nil {
+	if err := t.Agent.Session.SetModel(next.SessionConnectionID(), id); err != nil {
 		return err
 	}
 	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
@@ -850,8 +872,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if err == nil {
 			err = next.SetAgentProfile(t.Agent.Session.AgentProfile())
 			if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
-				if id := t.Agent.Session.SavedModel(c.ConnectionID()); id != "" {
-					err = next.SetModel(c.ConnectionID(), id)
+				if id := t.Agent.Session.SavedModel(c.SessionConnectionID()); id != "" || c.Connection != nil {
+					err = next.SetModel(c.SessionConnectionID(), id)
 				}
 			}
 			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
@@ -1022,8 +1044,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				speed = &standard
 			}
 		}
-		if t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway") {
-			if err := t.Agent.Session.SetModelOptions(c.ConnectionID(), t.Model, "", speed, ""); err != nil {
+		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway") {
+			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), t.Model, "", speed, ""); err != nil {
 				return err
 			}
 		}

@@ -533,24 +533,32 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 func (s *Session) SavedConnection() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Model == nil {
-		return ""
+	if s.state.Model != nil {
+		return s.state.Model.Connection
 	}
-	return s.state.Model.Connection
+	// Older sessions started with an explicit model sometimes recorded the
+	// connection only on the provider's completed request.
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		if last := s.state.Messages[i].RequestEstimate; last != nil && last.Connection != "" {
+			return last.Connection
+		}
+	}
+	return ""
 }
 
 // SavedModel returns the user's choice for this provider connection.
 func (s *Session) SavedModel(connection string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m := s.state.Model; m != nil && m.Connection == connection {
+	legacy, _, _ := strings.Cut(connection, ":v1:")
+	if m := s.state.Model; m != nil && (m.Connection == connection || m.Connection == legacy) {
 		return m.ID
 	}
-	// Older Gateway sessions recorded the launch model on requests only.
-	if strings.HasPrefix(connection, "gateway:") {
+	// Older sessions recorded the launch model on requests only.
+	if s.state.Model == nil || strings.HasPrefix(connection, "gateway:") {
 		for i := len(s.state.Messages) - 1; i >= 0; i-- {
 			last := s.state.Messages[i].RequestEstimate
-			if last != nil && last.Connection == connection && last.Model != "" {
+			if last != nil && (last.Connection == connection || last.Connection == legacy) && last.Model != "" {
 				return last.Model
 			}
 		}

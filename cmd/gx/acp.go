@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+
 	"os"
 
 	"gx/internal/acp"
@@ -37,27 +37,19 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial stri
 			return nil, err
 		}
 		if connection := s.SavedConnection(); id != "" && connection != "" {
-			found := false
-			for _, name := range names {
-				candidate := newClient(name)
-				if candidate.ConnectionID() == connection {
-					client = candidate
-					client.Model = s.SavedModel(connection)
-					found = true
-					break
-				}
-			}
-			if !found {
+			client, err = provider.RestoreSessionClient(connection, client, names, newClient)
+			if err != nil {
 				s.Close()
-				return nil, errors.New("Saved provider connection is no longer configured")
+				return nil, err
 			}
+			client.Model = s.SavedModel(connection)
 			if err := client.CheckSelectionAuth(ctx); err != nil {
 				s.Close()
 				return nil, err
 			}
 		}
 		if client.Model == "" {
-			client.Model = s.SavedModel(client.ConnectionID())
+			client.Model = s.SavedModel(client.SessionConnectionID())
 		}
 		if client.Model == "" {
 			client.Model, err = profile.Model(storage, client.ConnectionID())
@@ -70,11 +62,14 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial stri
 			if initialEffort == "" {
 				initialEffort = w.DefaultEffort
 			}
-			if client.Model != "" {
-				err = s.SetModelSpeed(client.ConnectionID(), client.Model, initialEffort, fast, ultra, profile.FastBinding(client.ConnectionID(), client.Model))
+			if client.Model != "" || client.Connection != nil {
+				err = s.SetModelSpeed(client.SessionConnectionID(), client.Model, initialEffort, fast, ultra, profile.FastBinding(client.ConnectionID(), client.Model))
 			} else if initialEffort != "" {
 				err = s.SetEffort(initialEffort)
 			}
+		}
+		if err == nil && id != "" && client.Connection != nil && s.SavedConnection() != client.SessionConnectionID() {
+			err = s.SetModel(client.SessionConnectionID(), client.Model)
 		}
 		if err != nil {
 			s.Close()

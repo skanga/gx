@@ -160,3 +160,33 @@ func TestConfiguredModelRequestFields(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionBindingUsesCredentialSource(t *testing.T) {
+	d := &profile.ModProvider{Protocol: "openai-chat-completions", BaseURL: "https://origin.invalid", Sends: []profile.ModSend{{Header: "Authorization", Env: "GX_TOKEN"}}}
+	c := &Client{Protocol: "local", Connection: d}
+	saved := c.SessionConnectionID()
+	t.Setenv("GX_TOKEN", "rotated-value")
+	d.Sends = append(d.Sends, profile.ModSend{Header: "X-Org", Env: "GX_ORG"})
+	d.Models = []profile.ConnectionModel{{ID: "new"}}
+	if c.SessionConnectionID() != saved {
+		t.Fatal("changed binding for metadata, token rotation or extra header")
+	}
+	d.Sends[0].Env = "GX_OTHER"
+	if c.SessionConnectionID() == saved {
+		t.Fatal("bearer source was not bound")
+	}
+	d.Command = []string{"helper", "argument"}
+	withCommand := c.SessionConnectionID()
+	d.Command = []string{"helper argument"}
+	if c.SessionConnectionID() == withCommand {
+		t.Fatal("helper argument boundaries were lost")
+	}
+	withCommand = c.SessionConnectionID()
+	d.WorkingDir = "/other"
+	if c.SessionConnectionID() == withCommand {
+		t.Fatal("helper directory was not bound")
+	}
+	if restored, err := RestoreSessionClient(c.ConnectionID(), c, nil, nil); err != nil || restored != c {
+		t.Fatal("could not load legacy endpoint binding", err)
+	}
+}

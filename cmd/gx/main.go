@@ -502,7 +502,7 @@ func run() error {
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
-		return ask.run(cli.Args(), storage, client, *mode, effort, fast, ultra)
+		return ask.run(cli.Args(), storage, client, names, newClient, *mode, effort, fast, ultra)
 	}
 	resumeID := launch.resumeID
 	if verb == "session" && subcommand == "resume" {
@@ -566,6 +566,13 @@ func run() error {
 		}
 		return err
 	}
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) {
+		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+		if err != nil {
+			s.Close()
+			return err
+		}
+	}
 	ap := s.AgentProfile()
 	if agentName != "" {
 		ap, err = profile.LoadAgent(storage, repo, agentName)
@@ -579,12 +586,12 @@ func run() error {
 	}
 	if ap.Name != "main" {
 		if ap.Model != "" && !modelFlag {
-			id := s.SavedModel(client.ConnectionID())
+			id := s.SavedModel(client.SessionConnectionID())
 			if id == "" || agentName != "" {
 				id = ap.Model
 			}
 			client.Model = id
-			if err = s.SetModel(client.ConnectionID(), id); err != nil {
+			if err = s.SetModel(client.SessionConnectionID(), id); err != nil {
 				s.Close()
 				return err
 			}

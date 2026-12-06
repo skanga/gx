@@ -208,7 +208,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 	return errors.Join(errReported, &askFailure{code, errors.New(message)})
 }
 
-func (o askOptions) run(args []string, storage string, client *provider.Client, mode, effort string, fast, ultra *bool) error {
+func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
 	result := askResult{Calls: []askCall{}, Notices: []string{}}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
@@ -296,6 +296,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	defer s.Close()
 	defer w.CloseShellJobs()
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) {
+		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+		if err != nil {
+			return o.inputFailure(1, "SessionError", err.Error())
+		}
+	}
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}
@@ -308,7 +314,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	defer func() { stop(); client.WaitGatewayCheck() }()
 	persistModel := client.Protocol == "gateway"
 	if client.Model == "" {
-		client.Model = s.SavedModel(client.ConnectionID())
+		client.Model = s.SavedModel(client.SessionConnectionID())
 		if client.Model == "" {
 			client.Model, err = profile.Model(storage, client.ConnectionID())
 			if err != nil {
@@ -329,8 +335,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			speed = &standard
 		}
 	}
-	if persistModel && client.Model != "" {
-		if err = s.SetModelOptions(client.ConnectionID(), client.Model, "", speed, ""); err != nil {
+	if (persistModel && client.Model != "") || client.Connection != nil {
+		if err = s.SetModelOptions(client.SessionConnectionID(), client.Model, "", speed, ""); err != nil {
 			return fail(1, "SessionError", err)
 		}
 	}

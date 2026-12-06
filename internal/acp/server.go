@@ -206,6 +206,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		} else {
 			run, err := s.opts.Open(ctx, a.Cwd, id)
 			if err != nil {
+				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
+					return nil, &rpcError{-32600, err.Error()}
+				}
 				if id != "" && errors.Is(err, os.ErrNotExist) {
 					return nil, &rpcError{-32602, "Session not found"}
 				}

@@ -205,7 +205,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	if v.a.Session.UltrafastMode(nil) {
 		ultra = &caps.Ultrafast
 	}
-	if err := v.a.Session.SetModelSpeed(target.ConnectionID(), selected, "", fast, ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
+	if err := v.a.Session.SetModelSpeed(target.SessionConnectionID(), selected, "", fast, ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
 		return &rpcError{-32603, "Failed to persist session model"}
 	}
 	target.Model = selected
