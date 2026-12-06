@@ -327,8 +327,9 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 		}
 		j.mu.Lock()
 		j.stopped = true
+		process := j.process
 		j.mu.Unlock()
-		if !force && terminateShell(j.process) == nil {
+		if !force && terminateShell(process) == nil {
 			timer := time.NewTimer(700 * time.Millisecond)
 			select {
 			case <-j.done:

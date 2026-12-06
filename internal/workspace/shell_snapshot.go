@@ -257,7 +257,16 @@ func captureStartup(ctx context.Context, shell, dir string) *shellSnapshot {
 
 // The replay travels on stdin so a large collection of functions fits without
 // consuming argv space. The user's command sees EOF, as in a normal captured run.
-func (s *shellSnapshot) command(ctx context.Context, command string) *exec.Cmd {
+// Keep a failed generation on full startup until its fingerprint changes.
+func (c *shellSnapshotCache) replayFailed(s *shellSnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current == s {
+		c.current = &shellSnapshot{path: s.path, files: s.files, zdotdir: s.zdotdir}
+	}
+}
+
+func (s *shellSnapshot) command(ctx context.Context, command string, status *os.File) *exec.Cmd {
 	args := []string{"--noprofile", "--norc", "-O", "expand_aliases"}
 	// Older Bash releases can stop reading a pipe at the first buffer boundary.
 	load := `if (( BASH_VERSINFO[0] < 4 )); then \builtin eval -- "$(< /dev/stdin)"; else \builtin source /dev/stdin; fi`
@@ -266,11 +275,14 @@ func (s *shellSnapshot) command(ctx context.Context, command string) *exec.Cmd {
 		load = `\builtin source /dev/stdin`
 		command = `(( ${+functions[builtin]} )) && \unfunction builtin; \builtin unsetopt equals; \builtin trap - TERM; ` + command
 	}
-	bootstrap := `unset __gx_snapshot_ready; ` + load + `; __gx_status=$?; if [[ -z ${__gx_snapshot_ready-} ]]; then \builtin exit 125; fi; \builtin exit "$__gx_status"`
+	// FD 3 is private to the bootstrap. An explicit start byte makes a user
+	// command returning 125 distinguishable from a pre-command restore failure.
+	bootstrap := `unset __gx_snapshot_ready; { ` + load + `; } 9>&2 2>/dev/null; __gx_status=$?; if [[ -z ${__gx_snapshot_ready-} ]]; then \builtin printf F >&3; \builtin exit 125; fi; \builtin exit "$__gx_status"`
 	args = append(args, "-c", bootstrap)
 	cmd := exec.CommandContext(ctx, s.path, args...)
 	quoted := "'" + strings.ReplaceAll(command, "'", `'\''`) + "'"
-	cmd.Stdin = strings.NewReader(s.replay + "\n__gx_snapshot_ready=1\n" + `\builtin eval -- ` + quoted + " </dev/null\n")
+	cmd.ExtraFiles = []*os.File{status}
+	cmd.Stdin = strings.NewReader(s.replay + "\n__gx_snapshot_ready=1\n" + `\builtin printf S >&3` + "\n" + `\builtin eval -- ` + quoted + " </dev/null 2>&9 9>&- 3>&-\n")
 	cmd.Env = slices.Clone(s.env)
 	return cmd
 }

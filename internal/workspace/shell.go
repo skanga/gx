@@ -101,17 +101,48 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 				return -1, err
 			}
 			if snapshot.env != nil {
-				cmd = snapshot.command(ctx, a.shell.Command)
+				code, restoreFailed, err := a.runSnapshot(ctx, job, snapshot)
+				if !restoreFailed {
+					return code, err
+				}
+				startupCache.replayFailed(snapshot)
+				if epoch != startupCache.revision("") {
+					return -1, errors.New("shell startup changed after approval; request the command again")
+				}
 			}
 		}
-		if cmd == nil {
-			cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.shell.profileArgs()...)
-		}
+		cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.shell.profileArgs()...)
 	} else if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "/d", "/s", "/c", a.args["command"])
 	} else {
 		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "-c", a.args["command"])
 	}
+	return a.runProcess(ctx, job, cmd)
+}
+
+func (a *Action) runSnapshot(ctx context.Context, job *shellJob, snapshot *shellSnapshot) (code int, restoreFailed bool, err error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return -1, false, err
+	}
+	defer reader.Close()
+	cmd := snapshot.command(ctx, a.shell.Command, writer)
+	code, err = a.runProcess(ctx, job, cmd)
+	writer.Close()
+	if err != nil || code != 125 {
+		return code, false, err
+	}
+	// A startup script can leave a descendant holding an inherited descriptor.
+	// Only a positive failure byte authorizes a second launch.
+	if err := reader.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		return code, false, nil
+	}
+	var status [1]byte
+	n, _ := reader.Read(status[:])
+	return code, n == 1 && status[0] == 'F', nil
+}
+
+func (a *Action) runProcess(ctx context.Context, job *shellJob, cmd *exec.Cmd) (int, error) {
 	if cmd.Env == nil {
 		cmd.Env = childEnvironment()
 	}
@@ -127,10 +158,20 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	} else {
 		cmd.Stdout = job
 		cmd.Stderr = job
+		job.mu.Lock()
+		if job.stopped {
+			job.mu.Unlock()
+			return -1, context.Canceled
+		}
 		err = cmd.Start()
 		if err == nil {
+			if job.process == nil {
+				close(job.started)
+			}
 			job.process = cmd.Process
-			close(job.started)
+		}
+		job.mu.Unlock()
+		if err == nil {
 			err = cmd.Wait()
 		}
 	}

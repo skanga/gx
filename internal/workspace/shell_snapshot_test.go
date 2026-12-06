@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +56,12 @@ export GX_FIXTURE_EXPORT='before'
 			t.Error("capture fell back to login")
 			return "", nil
 		}
-		cmd := s.command(ctx, command)
+		status, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			return "", err
+		}
+		defer status.Close()
+		cmd := s.command(ctx, command, status)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		return string(out), err
@@ -166,5 +172,69 @@ func TestDefaultShellReviewsRedefinedCommand(t *testing.T) {
 	out, err := action.Execute(ctx)
 	if err != nil || !strings.Contains(out, "fixture-pwd") {
 		t.Fatal(out, err)
+	}
+}
+
+// Exercise fallback at the job boundary so a duplicate command is visible on disk.
+func TestShellSnapshotReplayRecovery(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires native shell profiles")
+	}
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			binary, err := exec.LookPath(name)
+			if err != nil {
+				t.Skip(err)
+			}
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			shell := filepath.Join(dir, name)
+			// Record full startups and bypass this host's login scripts.
+			script := "#!/bin/sh\ncase \"$1\" in --login|-l) echo login >> \"$HOME/logins\"; shift;; esac\nexec \"$GX_SNAPSHOT_TEST_SHELL\" \"$@\"\n"
+			t.Setenv("GX_SNAPSHOT_TEST_SHELL", binary)
+			if err := os.WriteFile(shell, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			w := testWorkspace(t)
+			defer w.CloseShellJobs()
+			ctx := context.Background()
+			install := func(replay string) {
+				ReloadShellStartup()
+				startupCache.mu.Lock()
+				startupCache.current = &shellSnapshot{path: shell, files: startupFiles(shell, ""), env: childEnvironment(), replay: replay}
+				startupCache.dirty = false
+				startupCache.mu.Unlock()
+			}
+			t.Cleanup(func() { ReloadShellStartup() })
+			run := func(command string, want int) string {
+				t.Helper()
+				a := &Action{workspace: w, Target: w.Root, shell: ShellRun{Action: "run", Profile: "user", ShellPath: shell, Command: command, Yield: time.Second}, shellEpoch: startupCache.revision(shell)}
+				out, err := w.jobs.start(ctx, a)
+				var result struct {
+					Code   *int `json:"exit_code"`
+					Output string
+				}
+				if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Code == nil || *result.Code != want {
+					t.Fatal(out, err)
+				}
+				return result.Output
+			}
+			command := "echo ran >> ran; echo done >&2"
+			install("broken_function() {")
+			for range 2 {
+				if got := run(command, 0); got != "done\n" {
+					t.Fatalf("output %q", got)
+				}
+			}
+			install("")
+			run(command+"; exit 125", 125)
+			run(command+"; unset __gx_snapshot_ready; exit 125", 125)
+			for path, want := range map[string]string{filepath.Join(dir, "logins"): "login\nlogin\n", filepath.Join(w.Root, "ran"): strings.Repeat("ran\n", 4)} {
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != want {
+					t.Fatalf("%s: %q, %v", path, got, err)
+				}
+			}
+		})
 	}
 }
