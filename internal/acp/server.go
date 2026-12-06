@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/jsonwire"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -62,6 +63,14 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 	if method := fields["method"]; method != nil {
 		if method[0] != '"' || json.Unmarshal(method, &p.Method) != nil {
 			return packet{}, &rpcError{-32600, "Parse error"}
+		}
+	}
+	for _, value := range []json.RawMessage{p.Params, p.Result, p.Error} {
+		if jsonwire.ExceedsDepth(value, 256) {
+			if p.Method == "" {
+				p.ID = nil
+			}
+			return p, &rpcError{-32600, "Frame nests too deeply"}
 		}
 	}
 	request := p.Method != "" && p.Result == nil && p.Error == nil
@@ -168,7 +177,10 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 		p, issue := parsePacket(frame)
 		if issue != nil {
-			if err := s.reply(nil, nil, issue); err != nil {
+			if p.ID == nil && p.Method != "" && p.Result == nil && p.Error == nil {
+				continue
+			}
+			if err := s.reply(p.ID, nil, issue); err != nil {
 				return err
 			}
 			continue

@@ -9,13 +9,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
 // A damaged JSON frame is retryable. A complete but ambiguous or excessively
 // nested value is a protocol violation and must end the turn.
 func decodeStreamEvent(data string, event any) error {
-	if exceedsJSONDepth(data) {
+	if jsonwire.ExceedsDepth(data, 64) {
 		return errInvalid
 	}
 	if !utf8.ValidString(data) || !json.Valid([]byte(data)) {

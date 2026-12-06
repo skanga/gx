@@ -422,3 +422,44 @@ func TestEditorEnvelope(t *testing.T) {
 		})
 	}
 }
+
+func TestEditorFrameDepth(t *testing.T) {
+	nested := func(levels int) string {
+		return strings.Repeat("[", levels) + `"[[\""` + strings.Repeat("]", levels)
+	}
+	atLimit := nested(256)
+	tooDeep := `{"v":` + atLimit + `}`
+	input := strings.Join([]string{
+		`{"id":1,"method":"session/new","params":` + atLimit + "}",
+		`{"id":"r","method":"session/new","params":` + tooDeep + "}",
+		`{"method":"session/cancel","params":` + tooDeep + "}",
+		`{"id":2,"result":` + tooDeep + "}",
+		`{"id":3,"error":` + tooDeep + "}",
+		`{"method":"unknown","result":` + tooDeep + "}",
+		`{"id":4,"unknown":` + tooDeep + `,"method":"session/new"}`,
+	}, "\n") + "\n"
+	var output strings.Builder
+	if err := Serve(context.Background(), strings.NewReader(input), &output, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(output.String()))
+	for _, id := range []string{"1", `"r"`, "null", "null", "null", "4"} {
+		var reply struct {
+			ID    json.RawMessage
+			Error rpcError
+		}
+		if err := dec.Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		message := "Frame nests too deeply"
+		if id == "1" || id == "4" {
+			message = "Not initialized. Call initialize first."
+		}
+		if string(reply.ID) != id || reply.Error.Code != -32600 || reply.Error.Message != message {
+			t.Fatalf("got %s %+v, want %s %q", reply.ID, reply.Error, id, message)
+		}
+	}
+	if dec.Decode(new(packet)) != io.EOF {
+		t.Fatal("unexpected extra reply")
+	}
+}

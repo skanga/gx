@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -13,41 +14,6 @@ var functionToolName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,128}$")
 
 const maxChatToolCalls = 128
 const maxChatArguments = 1 << 20
-
-// Tool argument fragments can end in the middle of JSON. Count nesting on
-// the assembled text, including for a length-limited reply.
-func exceedsJSONDepth(raw string) bool {
-	depth := 0
-	var quoted, escaped bool
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if quoted {
-			switch {
-			case escaped:
-				escaped = false
-			case b == '\\':
-				escaped = true
-			case b == '"':
-				quoted = false
-			}
-			continue
-		}
-		switch b {
-		case '"':
-			quoted = true
-		case '{', '[':
-			depth++
-			if depth > 64 {
-				return true
-			}
-		case '}', ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-	}
-	return false
-}
 
 type chatUsage struct {
 	OutputDetails json.RawMessage `json:"completion_tokens_details"`
@@ -155,7 +121,7 @@ func (s *stream) chatFinish() error {
 	// A skipped index denotes a call with no name. Wait for the finish
 	// because later deltas can fill gaps or complete a fragmented name.
 	for i, c := range s.calls {
-		if i >= len(s.calls) || !functionToolName.MatchString(c.name) || exceedsJSONDepth(c.arguments.String()) {
+		if i >= len(s.calls) || !functionToolName.MatchString(c.name) || jsonwire.ExceedsDepth(c.arguments.String(), 64) {
 			return errInvalid
 		}
 	}
