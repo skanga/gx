@@ -5364,6 +5364,31 @@ assert call_file.stat().st_size==1536*1024+10 and f"wrote {call_file.stat().st_s
 assert len(seen)<2048 and "DATA_TAIL" in seen and "invalid=2" in seen and "failure=6" in seen, seen
 assert "bad input\nsecond\\x1b[31m" in seen and not (tmp/"failed.txt").read_bytes()
 assert wire.read_text().splitlines().count("tools/call")==2
+# A JSON-RPC error has exit code 1 and leaves stdout empty. Terminal-control
+# characters are visible on stderr, while ordinary line breaks survive.
+requests.clear()
+wire.write_text("")
+protocol_err=tmp/"protocol.err"
+command=(f"""{run_echo} '{{"protocol":"controls"}}' > {failed_data} 2> {shlex.quote(str(protocol_err))}; echo protocol=$?""")
+steps=[("shell",{"command":command,"yield_time_ms":10000})]
+t=Terminal(flags=("ask","--yolo","--no-save","--no-color","Check the protocol error."),first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert not (tmp/"failed.txt").read_bytes() and "protocol=1" in requests[-1]["messages"][-1]["content"]
+assert protocol_err.read_bytes()==b"gx mcp call: MCP protocol error -32000: bad\\x1b]0;owned\\x07\\x1b[2J\\u{009b}31m\\x7f\\x0dafter\nlast line\n"
+assert wire.read_text().splitlines().count("tools/call")==1
+requests.clear()
+steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"protocol":"params"}})]
+t=Terminal(flags=("--full-access",))
+exchange(t,"Check the rejected field.")
+seen=requests[-1]["messages"][-1]["content"]
+assert seen.startswith("MCP protocol error -32602: validating") and "; data=" in seen and "fixture-detail-only" in seen
+assert "data truncated:" in seen and len(seen)<16384
+assert b"arguments rejected: limit is a string, the schema wants a number" in t.output and b"fixture-detail-only" not in t.output
+t.close()
+t=Terminal(resume=True)
+assert b"fixture-detail-only" not in t.output
+t.close()
 # The stdio response fits under 16 MiB, but the tool envelope is larger.
 # Save the text copy byte-for-byte. A subsequent over-limit reply ends that
 # connection, and an explicit new call can use the server again.

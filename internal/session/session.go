@@ -24,6 +24,7 @@ import (
 )
 
 type Operation struct {
+	DisplayError             string `json:",omitempty"`
 	ShellOwner               string `json:",omitempty"`
 	FullFileView             bool   `json:",omitempty"`
 	Call                     model.Call
@@ -1039,15 +1040,20 @@ func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
 }
 
 func (s *Session) FinishWithUsage(id, status, result string, edit *model.Edit, usage *model.Usage) error {
-	return s.finish(id, status, result, edit, false, nil, "", usage)
+	return s.finish(id, status, result, edit, false, nil, "", usage, "")
 }
 
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
-	return s.finish(id, status, result, nil, fullFileView, image, "", nil)
+	return s.finish(id, status, result, nil, fullFileView, image, "", nil, "")
 }
 
-func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage) error {
+// FinishWithDiagnostic preserves the model result and its terminal diagnostic together.
+func (s *Session) FinishWithDiagnostic(id, status, result, display string, usage *model.Usage) error {
+	return s.finish(id, status, result, nil, false, nil, "", usage, display)
+}
+
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -1071,7 +1077,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
-		op.Status, op.Result = status, result
+		op.Status, op.Result, op.DisplayError = status, result, displayError
 		if op.Call.Name == "shell" {
 			op.ShellOwner = s.id
 		}

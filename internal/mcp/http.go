@@ -238,10 +238,7 @@ func discoveryFailure(status int, r io.Reader, id int) error {
 	var envelope struct {
 		Version string `json:"jsonrpc"`
 		ID      json.RawMessage
-		Error   struct {
-			responseError
-			Message string
-		}
+		Error   responseError
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
 		if status == 404 || status == 405 {
@@ -257,7 +254,7 @@ func discoveryFailure(status int, r io.Reader, id int) error {
 	case status == 404 && failure.Code == -32601:
 		return errModernWithoutDiscovery
 	case failure.Code == -32022:
-		return &failure.responseError
+		return &failure
 	case status == 404 || status == 405 || failure.Code == -32601 || failure.Code == -32004:
 		return &responseError{Code: -32601}
 	case (failure.Code == -32000 || failure.Code == -32600) && strings.Contains(strings.ToLower(failure.Message), "session"):

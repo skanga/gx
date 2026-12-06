@@ -127,7 +127,7 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 	if c.ownerURLCompletions {
 		defer c.send(map[string]any{"jsonrpc": "2.0", "method": "gx/endURLWait", "params": map[string]any{"requestId": req["id"]}})
 	}
-	forms := requiredURLForms(failure.Data.Elicitations)
+	forms := failure.urlForms()
 	if len(forms) == 0 {
 		return nil, err, false
 	}

@@ -206,6 +206,14 @@ for line in sys.stdin:
         if mode == "shell-call":
             args = msg["params"]["arguments"]
             assert msg["params"]["name"] == "echo"
+            if args.get("protocol"):
+                if args["protocol"] == "controls":
+                    failure = {"code":-32000,"message":"bad\x1b]0;owned\x07\x1b[2J\u009b31m\x7f\rafter\r\nlast line"}
+                else:
+                    failure = {"code":-32602,"message":'validating /properties/limit: type: "40" has type "string", want "number"',
+                               "data":{"reason":"fixture-detail-only","padding":"z" * 30000}}
+                send(dict(id=msg["id"], error=failure))
+                continue
             if args.get("boundary"):
                 def reply(blob):
                     return dict(jsonrpc="2.0", id=msg["id"], result={"resultType":"complete",

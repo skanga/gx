@@ -116,11 +116,23 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 }
 
 type responseError struct {
-	Code int
-	Data struct {
-		Supported    []string
-		Elicitations json.RawMessage
+	Code    int64
+	Message string
+	Data    json.RawMessage
+}
+
+func (e *responseError) supportedVersions() []string {
+	var info struct{ Supported []string }
+	_ = json.Unmarshal(e.Data, &info)
+	return info.Supported
+}
+
+func (e *responseError) urlForms() []Form {
+	var info struct{ Elicitations json.RawMessage }
+	if json.Unmarshal(e.Data, &info) != nil {
+		return nil
 	}
+	return requiredURLForms(info.Elicitations)
 }
 
 func (e *responseError) Error() string {
@@ -152,11 +164,15 @@ func (c *rpcClient) callRequest(req map[string]any, method string) (map[string]j
 
 func rpcResult(msg map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 	if raw := msg["error"]; raw != nil {
-		var e responseError
-		if json.Unmarshal(raw, &e) != nil {
+		var fields struct {
+			Code    *int64
+			Message *string
+			Data    json.RawMessage
+		}
+		if json.Unmarshal(raw, &fields) != nil || fields.Code == nil || fields.Message == nil {
 			return nil, errors.New("invalid JSON-RPC error")
 		}
-		return nil, &e
+		return nil, &responseError{Code: *fields.Code, Message: *fields.Message, Data: fields.Data}
 	}
 	return object(msg["result"])
 }
@@ -203,7 +219,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 		return modernVersion, true, nil
 	}
 	var rpc *responseError
-	if c.http != nil && errors.As(err, &rpc) && rpc.Code == -32022 && slices.Contains(rpc.Data.Supported, modernVersion) {
+	if c.http != nil && errors.As(err, &rpc) && rpc.Code == -32022 && slices.Contains(rpc.supportedVersions(), modernVersion) {
 		desc, err = c.call("server/discover", map[string]any{})
 		if errors.Is(err, errModernWithoutDiscovery) {
 			return modernVersion, true, nil
@@ -217,7 +233,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 		case -32601, -32602:
 			legacy = true
 		case -32022:
-			offered = rpc.Data.Supported
+			offered = rpc.supportedVersions()
 		}
 	} else if err == nil {
 		if string(desc["resultType"]) != `"complete"` || json.Unmarshal(desc["supportedVersions"], &offered) != nil {

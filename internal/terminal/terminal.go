@@ -461,6 +461,9 @@ func (t *Terminal) transcript() {
 	var recap turnRecap
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
+		if m.Role == "tool" && known && op.DisplayError != "" {
+			m.Content = op.DisplayError
+		}
 		if t.raw && m.Role == "tool" && known {
 			recap.observe(op)
 		}
@@ -481,7 +484,7 @@ func (t *Terminal) transcript() {
 				}
 			}
 			result := m.Content
-			if op.Status != "" {
+			if op.DisplayError == "" && op.Status != "" {
 				result = op.Result
 			}
 			t.observeTool(op.Call, op.Target, status, result, stats, false)

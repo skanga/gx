@@ -1,0 +1,193 @@
+package mcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/model"
+)
+
+// ToolProtocolError keeps the server's optional data for the model and shell
+// caller. Terminal status lines can use Error without printing that payload.
+type ToolProtocolError struct {
+	message string
+	cause   string
+	data    string
+}
+
+func newToolProtocolError(e *responseError) *ToolProtocolError {
+	message := e.Message
+	if strings.ContainsRune(message, 0) {
+		message = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(message))
+	}
+	failure := &ToolProtocolError{message: fmt.Sprintf("MCP protocol error %d: %s", e.Code, message)}
+	if e.Code == -32602 {
+		failure.cause = rejectedArguments(message)
+	}
+	if e.Code != -32042 {
+		failure.data = boundErrorData(e.Data)
+	}
+	return failure
+}
+
+func (e *ToolProtocolError) Error() string {
+	if e.cause != "" {
+		return e.cause
+	}
+	return CommandDiagnostic(model.RedactDiagnostic(e.message))
+}
+
+func (e *ToolProtocolError) Diagnostic() string {
+	if e.data == "" {
+		return e.message
+	}
+	return e.message + "; data=" + e.data
+}
+
+func boundErrorData(raw json.RawMessage) string {
+	const limit = 8 << 10
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return ""
+	}
+	if len(raw) <= 2*limit {
+		if exceedsDepth(string(raw), 128) {
+			return ""
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return ""
+		}
+		raw = compact.Bytes()
+		if len(raw) <= limit {
+			return string(raw)
+		}
+	}
+	// Quote a UTF-8 prefix as a JSON string, counting its escape sequences.
+	// The marker is outside the prefix budget.
+	var out strings.Builder
+	out.WriteByte('"')
+	for pos := 0; pos < len(raw); {
+		r, n := utf8.DecodeRune(raw[pos:])
+		if r == utf8.RuneError && n == 1 {
+			return ""
+		}
+		var escape string
+		switch r {
+		case '"':
+			escape = `\"`
+		case '\\':
+			escape = `\\`
+		case '\b':
+			escape = `\b`
+		case '\f':
+			escape = `\f`
+		case '\n':
+			escape = `\n`
+		case '\r':
+			escape = `\r`
+		case '\t':
+			escape = `\t`
+		default:
+			if r < 32 {
+				escape = fmt.Sprintf(`\u%04x`, r)
+			}
+		}
+		if escape != "" {
+			if out.Len()+len(escape)+1 > limit {
+				break
+			}
+			out.WriteString(escape)
+		} else {
+			if out.Len()+n+1 > limit {
+				break
+			}
+			out.Write(raw[pos : pos+n])
+		}
+		pos += n
+	}
+	fmt.Fprintf(&out, ` ... [data truncated: %d bytes, cap is %d]"`, len(raw), limit)
+	return out.String()
+}
+
+var goArgumentError = regexp.MustCompile(`validating /properties/([^:\n]+): [^\n]*?has type "([^"\n]+)", want (?:"([^"\n]+)"|(\[[^\]\n]+\])|([^\s,;]+))`)
+
+func argumentType(name string) string {
+	switch name {
+	case "string", "number", "boolean":
+		return "a " + name
+	case "integer", "array", "object":
+		return "an " + name
+	}
+	return name
+}
+
+func rejectedArguments(message string) string {
+	var causes []string
+	add := func(path, actual, want string) {
+		cause := path + " must be " + argumentType(want)
+		if actual != "" {
+			cause = path + " is " + argumentType(actual) + ", the schema wants " + argumentType(want)
+		}
+		causes = append(causes, cause)
+	}
+	for _, m := range goArgumentError.FindAllStringSubmatch(message, 4) {
+		add(strings.ReplaceAll(m[1], "/properties/", "."), m[2], m[3]+m[4]+m[5])
+	}
+	if len(causes) == 0 {
+		open, close := strings.IndexByte(message, '['), strings.LastIndexByte(message, ']')
+		if open >= 0 && close > open && !exceedsDepth(message[open:close+1], 128) {
+			var issues []json.RawMessage
+			if json.Unmarshal([]byte(message[open:close+1]), &issues) == nil {
+				for _, raw := range issues {
+					var issue struct {
+						Expected, Received string
+						Path               []json.RawMessage
+					}
+					if json.Unmarshal(raw, &issue) != nil || issue.Expected == "" {
+						continue
+					}
+					var path strings.Builder
+					for _, part := range issue.Path {
+						var name string
+						var index int64
+						if len(part) > 0 && part[0] == '"' && json.Unmarshal(part, &name) == nil {
+							if path.Len() > 0 {
+								path.WriteByte('.')
+							}
+							path.WriteString(name)
+						} else if len(part) > 0 && (part[0] == '-' || part[0] >= '0' && part[0] <= '9') && json.Unmarshal(part, &index) == nil {
+							fmt.Fprintf(&path, "[%d]", index)
+						}
+					}
+					if path.Len() == 0 {
+						path.WriteString("the arguments object")
+					}
+					add(path.String(), issue.Received, issue.Expected)
+					if len(causes) == 4 {
+						break
+					}
+				}
+			}
+		}
+	}
+	if len(causes) == 0 {
+		return "the server rejected the call's parameters (-32602)"
+	}
+	if len(causes) > 3 {
+		causes[3] = "and more"
+	}
+	cause := CommandDiagnostic(model.RedactDiagnostic("arguments rejected: " + strings.Join(causes, "; ")))
+	cause = strings.ReplaceAll(cause, "\n", " ")
+	if len(cause) > 240 {
+		cut := 237
+		for !utf8.RuneStart(cause[cut]) {
+			cut--
+		}
+		cause = cause[:cut] + "..."
+	}
+	return cause
+}

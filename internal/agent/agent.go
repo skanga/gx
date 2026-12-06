@@ -844,10 +844,15 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	status := "completed"
 	edit := action.Edit
+	var protocol *mcp.ToolProtocolError
+	modelOutput := output
 	if runErr != nil {
 		status = "error"
 		edit = nil
 		output = strings.TrimSpace(output + "\n" + runErr.Error())
+		if errors.As(runErr, &protocol) {
+			modelOutput = strings.TrimSpace(modelOutput + "\n" + protocol.Diagnostic())
+		}
 		if ctx.Err() != nil || errors.Is(runErr, mcp.ErrInputCancelled) {
 			status = "cancelled"
 		}
@@ -857,6 +862,8 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if action.Call.Name == "read_file" {
 		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
+	} else if protocol != nil {
+		err = a.Session.FinishWithDiagnostic(call.ID, status, modelOutput, output, action.Usage)
 	} else {
 		err = a.Session.FinishWithUsage(call.ID, status, output, edit, action.Usage)
 	}

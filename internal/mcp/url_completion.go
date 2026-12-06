@@ -52,7 +52,7 @@ func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
 		if json.Unmarshal(msg["error"], &failure) != nil || failure.Code != -32042 {
 			return
 		}
-		forms := requiredURLForms(failure.Data.Elicitations)
+		forms := failure.urlForms()
 		if len(forms) == 0 {
 			return
 		}

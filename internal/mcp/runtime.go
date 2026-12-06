@@ -646,6 +646,13 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			// The server may have replaced this tool or its argument schema.
 			c.generation.Add(1)
 		}
+		if rpc != nil {
+			failure := newToolProtocolError(rpc)
+			if command {
+				return "", errors.New(failure.Diagnostic())
+			}
+			return "", failure
+		}
 		return "", err
 	}
 	if command {
