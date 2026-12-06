@@ -236,6 +236,9 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 }
 
 func (state *snapshot) trimForkHistory(sourceID string, end int) {
+	if p := state.CommandPermissions; p != nil && end <= p.AfterMessages {
+		state.CommandPermissions = nil
+	}
 	state.ChildTasks = nil
 	state.ChildReports = nil
 	state.PendingEditorInputs = nil

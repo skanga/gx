@@ -935,7 +935,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	return ErrStepLimit
 }
 
-func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
+func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn, ownSession bool) (bool, string, error) {
 	var err error
 	decide := func(mode string, review permissions.Reviewer, remember bool) (bool, string, error) {
 		var parentReason string
@@ -958,6 +958,18 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	allowed := false
 	reason := "Approved session grant"
+	if ownSession && (mode != "full-access" || hookDecision == "ask") {
+		if command, execution, grantable := action.PermissionCommand(); command != "" {
+			switch a.Session.CommandDecision(command, action.Target, execution) {
+			case "deny":
+				return false, permissions.PolicyDenied(action.Call.Name), nil
+			case "allow":
+				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+					return true, "Approved saved-session command rule", nil
+				}
+			}
+		}
+	}
 	if hookDecision == "ask" {
 		return decide("ask", nil, false)
 	}
@@ -1127,7 +1139,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn)
+	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn, true)
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}

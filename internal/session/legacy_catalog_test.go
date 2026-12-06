@@ -73,7 +73,7 @@ func TestLegacyResumeRefusesUnsupportedRulesBeforePublishing(t *testing.T) {
 		t.Fatalf("lost legacy session: %+v", summary)
 	}
 
-	requireOK(t, os.WriteFile(rules, []byte(`{"schema_version":2,"rules":[]}`), 0600))
+	requireOK(t, os.WriteFile(rules, []byte(`{"schema_version":2,"next_generation":1,"rules":[]}`), 0600))
 	remember := filepath.Join(root, "continue")
 	requireOK(t, os.Mkdir(remember, 0700))
 	requireOK(t, os.WriteFile(filepath.Join(remember, repositoryKey(repo)), []byte(id+"\n"), 0600))

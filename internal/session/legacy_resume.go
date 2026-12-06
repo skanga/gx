@@ -93,6 +93,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		return ErrInvalidSessionFormat
 	}
 
+	var savedRules *commandPermissions
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -108,7 +109,8 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		switch e.Name() {
 		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "owner.live", "tool-results", "logs", "images":
 		case "permissions.json":
-			if err := checkLegacyRules(filepath.Join(dir, e.Name())); err != nil {
+			savedRules, err = readCommandPermissions(filepath.Join(dir, e.Name()))
+			if err != nil {
 				return err
 			}
 		default:
@@ -127,32 +129,16 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 	if err = s.readLegacyTurns(&state, dir, f); err != nil {
 		return err
 	}
+	if savedRules != nil {
+		savedRules.AfterMessages = len(state.Messages)
+		state.CommandPermissions = savedRules
+	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
 	title := m.Title
 	if title == "" {
 		title = "Untitled session"
 	}
 	return s.saveWithSummary(state, activity, &displaySummary{Created: m.Created, Title: title, Turns: len(state.TurnSeals)})
-}
-
-func checkLegacyRules(path string) error {
-	f, err := openSnapshotFile(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var rules struct {
-		Version int `json:"schema_version"`
-		Rules   []json.RawMessage
-	}
-	d := json.NewDecoder(f)
-	if d.Decode(&rules) != nil || d.Decode(new(json.RawMessage)) != io.EOF || rules.Version != 2 || rules.Rules == nil {
-		return ErrInvalidSessionFormat
-	}
-	if len(rules.Rules) > 0 {
-		return errors.New("gx cannot import these saved permission rules yet")
-	}
-	return nil
 }
 
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {

@@ -144,3 +144,18 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 	run.Timeout = time.Duration(ms) * time.Millisecond
 	return run, nil
 }
+
+// PermissionCommand identifies a prepared local shell run for a saved fx rule.
+func (a *Action) PermissionCommand() (command, execution string, grantable bool) {
+	if a.Call.Name != "shell" || a.shell.Action != "run" {
+		return "", "", false
+	}
+	command = a.shell.Command
+	// Keep literal commands distinct from fx's encoded placement and environment identities.
+	grantable = a.install == nil && !strings.HasPrefix(command, "@fx-placement:") &&
+		!strings.HasPrefix(command, "@fx-terminal-env:") && !strings.HasPrefix(command, "@fx-shell-mode:tty:")
+	if a.shell.TTY {
+		return "@fx-shell-mode:tty:" + command, "tty", grantable
+	}
+	return command, "foreground", grantable
+}

@@ -1508,7 +1508,7 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 		}
 	}
 	var turn permissions.Turn
-	ok, why, err := a.authorize(ctx, mode, decision, "", "", r.action, &turn)
+	ok, why, err := a.authorize(ctx, mode, decision, "", "", r.action, &turn, false)
 	if err != nil {
 		return approvalAnswer{reason: "Parent permission check: " + err.Error()}
 	}

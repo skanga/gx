@@ -102,6 +102,9 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if state.Title == "" && state.Summary != nil {
 		state.Title = state.Summary.Title
 	}
+	if p := state.CommandPermissions; p != nil && len(state.Messages) <= p.AfterMessages {
+		state.CommandPermissions = nil
+	}
 	state.Children = nil
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
@@ -170,6 +173,11 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		}
 		seen[name] = true
 		switch name {
+		case "CommandPermissions":
+			err = d.Decode(&s.CommandPermissions)
+			if err == nil && s.CommandPermissions != nil && !s.CommandPermissions.valid() {
+				return s, false, ErrRecoveryBoundary
+			}
 		case "TurnSeals":
 			err = readRecoveryArray(d, &s.TurnSeals)
 		case "Messages":
