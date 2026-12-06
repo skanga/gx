@@ -99,13 +99,23 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				if strings.Contains(raw, img.Base64) {
 					t.Fatal("image reached text-only model")
 				}
-				if main == 1 {
+				if source == "attachments" && main == 1 {
+					return chatReply("", &model.Call{ID: "bad", Name: "vision", Arguments: `{"focus":"compare","image_ids":[1,1]}`}), nil
+				}
+				if main == 1 || source == "attachments" && main == 2 {
+					if source == "attachments" && (!strings.Contains(raw, "DuplicateImageId. List each image once.") || vision != 0) {
+						t.Fatal("missing corrective diagnostic or premature provider call", raw)
+					}
 					if source == "attachments" && (len(req.Tools) != 1 || req.Choice != "required") {
 						t.Fatal("missing required vision choice")
 					}
 					return chatReply("", &model.Call{ID: "inspect", Name: "vision", Arguments: args}), nil
 				}
-				if main != 2 || req.Choice == "required" {
+				wantCalls := 2
+				if source == "attachments" {
+					wantCalls = 3
+				}
+				if main != wantCalls || req.Choice == "required" {
 					t.Fatal("vision gate did not settle")
 				}
 				if outage != strings.Contains(raw, model.VisionOutageNotice) {
@@ -117,7 +127,8 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 			if err := a.RunWithImages(context.Background(), "inspect", images); err != nil {
 				t.Fatal(err)
 			}
-			op := a.Session.Operations()[0]
+			ops := a.Session.Operations()
+			op := ops[len(ops)-1]
 			if outage {
 				if vision != 1 || len(notices) != 1 || op.Status != "error" || op.DisplayError != "Vision is unavailable right now" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "vision_unavailable") {
 					t.Fatal(vision, notices, op)

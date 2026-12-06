@@ -669,7 +669,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
-					if err = a.recordSkipped(call, "invalid", "Call vision with pending attached image IDs before other tools."); err != nil {
+					detail := "Call vision with pending attached image IDs before other tools."
+					if call.Name == "vision" && parseErr != nil {
+						detail = parseErr.Error()
+					}
+					if err = a.recordSkipped(call, "invalid", detail); err != nil {
 						return err
 					}
 					continue
