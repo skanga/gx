@@ -363,7 +363,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	opStart := len(ops)
 	var display *askTerminal
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
-		display = &askTerminal{out: os.Stdout}
+		display = &askTerminal{out: os.Stdout, storage: storage}
 		display.restoreOutputSources(ops)
 		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 		defer display.finishLine()

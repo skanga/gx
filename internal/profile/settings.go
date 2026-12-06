@@ -187,6 +187,21 @@ type settingsLayer struct {
 	Authorities json.RawMessage `json:"skill_symlink_authorities"`
 }
 
+// LightSyntax reports whether Markdown fences should use the light palette.
+func LightSyntax(storage string) bool {
+	name := os.Getenv("GX_THEME")
+	if name == "" && storage != "" {
+		var settings struct {
+			Theme string `json:"theme"`
+		}
+		data, err := SettingsJSON(storage)
+		if err == nil && json.Unmarshal(data, &settings) == nil {
+			name = settings.Theme
+		}
+	}
+	return strings.EqualFold(name, "light") || strings.EqualFold(name, "fx-light")
+}
+
 func SettingsJSON(storage string) (json.RawMessage, error) {
 	path := filepath.Join(storage, SettingsFile)
 	info, err := os.Lstat(path)

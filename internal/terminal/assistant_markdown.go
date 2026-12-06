@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 
+	"gx/internal/profile"
+
 	"github.com/charmbracelet/x/term"
 )
 
@@ -24,9 +26,8 @@ func (t *Terminal) colorEnabled() bool {
 
 func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
-	theme := os.Getenv("GX_THEME")
 	color := t.colorEnabled()
-	s.renderer = NewMarkdownStream(&s.output, color, theme == "light" || theme == "fx-light", func() int {
+	s.renderer = NewMarkdownStream(&s.output, color, color && profile.LightSyntax(t.Storage), func() int {
 		w, _, _ := term.GetSize(t.markdownOutput.Fd())
 		return w
 	})

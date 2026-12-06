@@ -3206,13 +3206,22 @@ t.expect(b"Done.")
 t.close(finished=True)
 assert b"**" not in t.output and b"# Findings" not in t.output and b"```" not in t.output
 assert t.output.count(b"Streaming bold words") == t.output.count(b"Done.") == 1
-for theme, keyword, number in [("dark",252,250),("light",238,241)]:
+theme_home = tmp / "markdown-theme"
+theme_home.mkdir()
+(theme_home / "settings.json").write_text(json.dumps({"theme": "LIGHT"}))
+for theme, keyword, number in [("dark",252,250),("light",238,241),("",238,241)]:
     t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."),
                  first_output=b"gx ask --help",
-                 extra_env={"GX_THEME":theme, "TERM":"xterm-256color", "NO_COLOR":""})
+                 extra_env={"GX_HOME":str(theme_home), "GX_THEME":theme, "TERM":"xterm-256color", "NO_COLOR":""})
     t.expect(f"\x1b[38;5;{keyword}mvar\x1b[39m x = \x1b[38;5;{number}m42\x1b[39m".encode())
     t.expect(b"Done.")
     t.close(finished=True)
+t = Terminal(extra_env={"GX_HOME": str(theme_home), "GX_THEME": "", "TERM": "xterm-256color", "NO_COLOR": ""})
+t.send(b"Render a streamed Markdown fixture.")
+t.expect(b"\x1b[38;5;238mvar\x1b[39m x = \x1b[38;5;241m42\x1b[39m")
+t.expect(b"Done.")
+t.expect(b"gx> ")
+t.close(terminate=True)
 t = Terminal(flags=("ask", "--no-color", "--no-save", "Cancel the unfinished Markdown."),
              first_output=b"gx ask --help")
 try:

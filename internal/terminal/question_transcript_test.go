@@ -15,11 +15,11 @@ func TestQuestionTranscriptLayout(t *testing.T) {
 		{Question: "Ship `now`?", Answer: "日本語の改行"},
 	}
 	want := "  1) Which\n     way?\n     aaaa bbbb\n     cccc\n  2) Ship now?\n     日本語の\n     改行\n"
-	if got := questionTranscript(batch, 14, false); got != want {
+	if got := questionTranscript(batch, 14, false, false); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	batch = []model.QuestionAnswer{{Question: "Choose **one**", Answer: "**literal**\x1b[2J"}}
-	got := questionTranscript(batch, 80, true)
+	got := questionTranscript(batch, 80, true, false)
 	if !strings.Contains(got, "\x1b[1mone\x1b[0m") || !strings.Contains(got, "\x1b[2m**literal**") || strings.Contains(got, "\x1b[2J") {
 		t.Fatalf("%q", got)
 	}

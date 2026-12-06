@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"gx/internal/profile"
 	"gx/internal/terminal"
 
 	"github.com/charmbracelet/x/term"
@@ -15,6 +16,7 @@ import (
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
+	storage       string
 	out           io.Writer
 	group         askToolGroup
 	painted       string
@@ -27,8 +29,7 @@ type askTerminal struct {
 
 func (t *askTerminal) header(model, effort string, fast, ultra, color bool) {
 	t.color = color
-	theme := os.Getenv("GX_THEME")
-	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", t.columns)
+	t.markdown = terminal.NewMarkdownStream(t.out, color, color && profile.LightSyntax(t.storage), t.columns)
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"
