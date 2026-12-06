@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
@@ -170,6 +171,18 @@ func run() error {
 			return nil
 		})
 	}
+	var instances int
+	var instanceError error
+	cli.Func("instances", "start this many independent interactive conversations", func(raw string) error {
+		count, err := strconv.ParseUint(raw, 10, strconv.IntSize-1)
+		if err != nil || count == 0 {
+			instanceError = &usageError{"--instances takes a whole number of at least 1"}
+			cli.SetOutput(io.Discard)
+			return instanceError
+		}
+		instances = int(count)
+		return nil
+	})
 	var agentName string
 	cli.Func("profile", "agent profile for an interactive session", func(name string) error {
 		if name == "" {
@@ -226,6 +239,9 @@ func run() error {
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}
+	if instanceError != nil && !isAsk {
+		return instanceError
+	}
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
 			return writeCLIHelp(os.Stdout, cli, isAsk)
@@ -242,6 +258,9 @@ func run() error {
 	}
 	if len(command) > 1 {
 		subcommand = command[1]
+	}
+	if instances != 0 && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
+		return &usageError{"--instances applies to interactive sessions"}
 	}
 	workflow := verb == "pr" || verb == "issue"
 	var draftPrompt string
@@ -647,98 +666,112 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
-	if err != nil {
-		return err
-	}
-	warnProjectSettings("gx:")
-	for _, warning := range w.SettingsWarnings {
-		fmt.Fprintln(os.Stderr, "gx:", warning)
-	}
-	maps.Copy(w.Placement, placement)
-	w.ContextLimits.Apply(limits)
-	if launch.remembered {
-		resumeID, err = session.RememberedSession(storage, w.Root)
+	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
+		client := newClient(*protocol)
+		instanceEffort := effort
+		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 		if err != nil {
-			return err
+			return nil, err
 		}
-	}
-	var s *session.Session
-	if launch.remembered {
-		s, err = session.OpenWorkspaceID(storage, repo, resumeID)
-	} else if resumeID != "" && resumeID != "last" {
-		s, err = session.OpenID(storage, repo, resumeID)
-	} else {
-		s, err = session.Open(storage, repo, launch.resume && !launch.pick)
-	}
-	if err != nil {
-		var folder *session.InvalidSessionFolder
-		if errors.As(err, &folder) {
-			return &usageError{folder.Error()}
+		warnProjectSettings("gx:")
+		for _, warning := range w.SettingsWarnings {
+			fmt.Fprintln(os.Stderr, "gx:", warning)
 		}
-		if launch.resume || launch.remembered {
-			switch {
-			case errors.Is(err, session.ErrNoReadableSessions):
-				return errors.New("no readable saved sessions for this workspace, and some saved sessions are unreadable; run `gx doctor` for recovery guidance.")
-			case errors.Is(err, session.ErrNoSavedSessions):
-				return errors.New("no saved sessions for this workspace.")
-			case errors.Is(err, os.ErrNotExist):
-				return errors.New("saved session not found.")
-			case errors.Is(err, session.ErrInvalidSessionID):
-				return errors.New("invalid argument")
-			case errors.Is(err, filelock.ErrBusy):
-				return errors.New("another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process")
-			case errors.Is(err, session.ErrUnsupportedVersion):
-				return errors.New("saved session uses an unsupported version and cannot be resumed by this gx build.")
-			case errors.Is(err, session.ErrInvalidSessionFormat):
-				return errors.New("saved session is unreadable. Run `gx doctor`; if it is recoverable, use `gx session recover <id>`.")
+		maps.Copy(w.Placement, placement)
+		w.ContextLimits.Apply(limits)
+		if launch.remembered {
+			resumeID, err = session.RememberedSession(storage, w.Root)
+			if err != nil {
+				return nil, err
 			}
 		}
-		return err
-	}
-	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, explicitProvider) {
-		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
-		if err != nil {
-			s.Close()
-			return err
-		}
-	}
-	client.Routing = w.Routing.With(client.Routing)
-	ap := s.AgentProfile()
-	if agentName != "" {
-		ap, err = profile.LoadAgent(storage, repo, agentName)
-		if err == nil {
-			err = s.SetAgentProfile(ap)
+		var s *session.Session
+		if launch.remembered {
+			s, err = session.OpenWorkspaceID(storage, repo, resumeID)
+		} else if resumeID != "" && resumeID != "last" {
+			s, err = session.OpenID(storage, repo, resumeID)
+		} else {
+			s, err = session.Open(storage, repo, launch.resume && !launch.pick)
 		}
 		if err != nil {
-			s.Close()
-			return err
-		}
-	}
-	if ap.Name != "main" {
-		if ap.Model != "" && !modelFlag {
-			id := s.SavedModel(client.SessionConnectionID())
-			if id == "" || agentName != "" {
-				id = ap.Model
+			var folder *session.InvalidSessionFolder
+			if errors.As(err, &folder) {
+				return nil, &usageError{folder.Error()}
 			}
-			client.Model = id
-			if err = s.SetModel(client.SessionConnectionID(), id); err != nil {
+			if launch.resume || launch.remembered {
+				switch {
+				case errors.Is(err, session.ErrNoReadableSessions):
+					return nil, errors.New("no readable saved sessions for this workspace, and some saved sessions are unreadable; run `gx doctor` for recovery guidance.")
+				case errors.Is(err, session.ErrNoSavedSessions):
+					return nil, errors.New("no saved sessions for this workspace.")
+				case errors.Is(err, os.ErrNotExist):
+					return nil, errors.New("saved session not found.")
+				case errors.Is(err, session.ErrInvalidSessionID):
+					return nil, errors.New("invalid argument")
+				case errors.Is(err, filelock.ErrBusy):
+					return nil, errors.New("another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process")
+				case errors.Is(err, session.ErrUnsupportedVersion):
+					return nil, errors.New("saved session uses an unsupported version and cannot be resumed by this gx build.")
+				case errors.Is(err, session.ErrInvalidSessionFormat):
+					return nil, errors.New("saved session is unreadable. Run `gx doctor`; if it is recoverable, use `gx session recover <id>`.")
+				}
+			}
+			return nil, err
+		}
+		if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, explicitProvider) {
+			client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+			if err != nil {
 				s.Close()
-				return err
+				return nil, err
 			}
 		}
-		if effort == "" && ap.Effort != "" && (!launch.resume || agentName != "" || s.ReasoningEffort() == "auto") {
-			effort = ap.Effort
+		client.Routing = w.Routing.With(client.Routing)
+		ap := s.AgentProfile()
+		if agentName != "" {
+			ap, err = profile.LoadAgent(storage, repo, agentName)
+			if err == nil {
+				err = s.SetAgentProfile(ap)
+			}
+			if err != nil {
+				s.Close()
+				return nil, err
+			}
 		}
+		if ap.Name != "main" {
+			if ap.Model != "" && !modelFlag {
+				id := s.SavedModel(client.SessionConnectionID())
+				if id == "" || agentName != "" {
+					id = ap.Model
+				}
+				client.Model = id
+				if err = s.SetModel(client.SessionConnectionID(), id); err != nil {
+					s.Close()
+					return nil, err
+				}
+			}
+			if instanceEffort == "" && ap.Effort != "" && (!launch.resume || agentName != "" || s.ReasoningEffort() == "auto") {
+				instanceEffort = ap.Effort
+			}
+		}
+		a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
+		a.ChildProvider = childProvider(a, newClient)
+		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: instanceEffort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		if profile.ModsEnabled(storage) {
+			term.ModCommand = sessionMods
+		}
+		return &term, nil
 	}
-	a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
-	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	a.ChildProvider = childProvider(a, newClient)
-	term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
-	if profile.ModsEnabled(storage) {
-		term.ModCommand = sessionMods
+	first, err := openInstance(launch, agentName, resumeID, programResume)
+	if err != nil {
+		return err
 	}
-	return term.Run(os.Stdin, launch.resume && !launch.pick)
+	return terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name string) (*terminal.Terminal, error) {
+		if name == "" {
+			name = agentName
+		}
+		return openInstance(launchOptions{}, name, "", nil)
+	})
 }
 func main() {
 	if err := run(); err != nil {

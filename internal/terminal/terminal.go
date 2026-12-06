@@ -62,6 +62,9 @@ const help = `/help                 Show commands and keys
 /diff                 Review this session's edits
 /undo                 Undo the latest tracked file operation
 /fork                 Fork before a prompt and edit it
+/launch [profile]     Open another independent conversation
+/agents               Switch between open conversations
+/close                Close the current conversation
 /new                  Start a fresh session
 /clear                Clear the screen and start a fresh session
 /rename <title>       Name the current session
@@ -107,6 +110,7 @@ func (q question) visibleIn(pager *transcriptPager) bool {
 }
 
 type Terminal struct {
+	instance             *terminalInstance
 	drawnActivity        agent.ActivityNote
 	joinForSessionSwitch func() (int, error)
 
@@ -375,6 +379,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		decorated := label + "  " + prefix
 		if uniseg.StringWidth(decorated)+12 < width {
 			prefix = decorated
+		}
+	}
+	if isDraft && t.instance != nil {
+		if n, count := t.instance.position(); count > 1 {
+			prefix = fmt.Sprintf("gx %d/%d · %s", n, count, prefix)
 		}
 	}
 	if uniseg.StringWidth(prefix) >= width {
@@ -1288,13 +1297,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer signal.Stop(signals)
 	inputFile, inputOK := in.(*os.File)
 	outputFile, outputOK := t.Out.(*os.File)
+	if t.instance != nil {
+		outputFile = t.instance.host.file
+		outputOK = outputFile != nil
+	}
 	interactiveTTY := inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
 	if interactiveTTY {
 		t.Agent.MCP.Notice = func(s string) { t.print(s + "\n") }
 		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer, urlNotice: t.print}.confirmMCP
 	}
 	var cooked *term.State
-	if runtime.GOOS != "windows" && interactiveTTY {
+	if t.instance != nil && t.instance.host.raw {
+		cooked = t.instance.host.cooked
+		t.raw, t.fd = true, outputFile.Fd()
+		t.display.width, t.display.height, _ = term.GetSize(t.fd)
+	} else if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {
 			return err
@@ -1339,7 +1356,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	stopInput := make(chan struct{})
 	defer close(stopInput)
 	events := make(chan inputEvent)
-	go readInput(in, t.raw, events, stopInput)
+	var instanceStop, instanceRedraw <-chan struct{}
+	if t.instance != nil {
+		events = t.instance.events
+		instanceStop, instanceRedraw = t.instance.stop, t.instance.redraw
+	} else {
+		go readInput(in, t.raw, events, stopInput)
+	}
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 2)
 	var monitor themeMonitor
@@ -2231,6 +2254,35 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		}
 		select {
+		case <-instanceStop:
+			closeTurns(agent.ErrSessionClosing)
+			return nil
+		case <-instanceRedraw:
+			n, count := t.instance.position()
+			if n == 0 {
+				continue
+			}
+			t.mu.Lock()
+			if t.raw {
+				fmt.Fprint(t.Out, leaveTranscriptScreen, "\x1b[H\x1b[2J")
+				t.frame, t.frameAbove, t.lineOpen = "", 0, false
+				t.display.painted, t.display.next = "", len(t.display.entries)
+				if w, h, err := term.GetSize(t.fd); err == nil && w > 0 && h >= 2 {
+					t.repaintTranscriptLocked(w, h, 1, nil)
+				}
+			}
+			if count > 1 {
+				fmt.Fprintf(t.Out, "gx %d/%d\r\n", n, count)
+			}
+			if t.viewerOpen {
+				fmt.Fprint(t.Out, enterTranscriptScreen)
+			}
+			t.mu.Unlock()
+			if t.raw {
+				redraw()
+			} else {
+				t.draw(prefix, &input)
+			}
 		case answer := <-t.settingCheck.ready(done != nil):
 			t.hide()
 			t.finishSetting(answer)
@@ -2736,6 +2788,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
+			if t.raw && t.instance != nil && agentShortcut && !ev.pasted && picker == nil && workspacePicker == nil && statusOffset < 0 && waiting == nil && input.files == nil && !usage.open {
+				if _, count := t.instance.position(); count > 1 {
+					_ = t.instance.command("/agents", "")
+					continue
+				}
+			}
 			if t.raw && agentShortcut && !ev.pasted && (waiting == nil || ev.key == 24) && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
 				list := &agentList{drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
 				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
@@ -3437,6 +3495,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				line = input.expandedDraft()
+			}
+			if waiting == nil && t.instance != nil {
+				fields := strings.Fields(line)
+				if len(fields) > 0 && (fields[0] == "/launch" || fields[0] == "/close" || fields[0] == "/agents") {
+					input.clear()
+					if len(fields) > 1 && (fields[0] != "/launch" || len(fields) > 2) {
+						t.print("usage: " + fields[0] + "\n")
+					} else {
+						if err := t.instance.command(fields[0], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), fields[0]))); err != nil {
+							t.print(err.Error() + "\n")
+						}
+					}
+					t.draw(prefix, &input)
+					continue
+				}
 			}
 			if waiting == nil && strings.TrimSpace(line) == "/paste" {
 				input.clear()

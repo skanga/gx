@@ -650,7 +650,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if not held.is_set():
                 held.set()
                 release.wait(15)
-                if prompt != "Ask while I view the reviewer.":
+                if prompt not in ("Ask while I view the reviewer.", "Wait while I use the second instance."):
                     self.close_connection = True
                     return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
@@ -5830,12 +5830,51 @@ t.close(terminate=True)
 
 # Switch a live conversation, including picker cancellation and a failed catalog.
 protocol = "chat"
-t = Terminal()
 def exchange(t, prompt):
     t.send(prompt.encode())
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
 
+# A busy root keeps running while a different root accepts input.
+host = Terminal(flags=("--instances", "2"), first_output=b"gx 1/2", second_http=True)
+host.expect(b"gx> ")
+held, release = threading.Event(), threading.Event()
+prompt = "Wait while I use the second instance."
+suspended_requests[prompt] = held, release
+try:
+    host.send(prompt.encode())
+    assert held.wait(10)
+    os.write(host.fd, b"\x18")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"\x1b[B\r")
+    host.expect(b"gx 2/2")
+    host.expect(b"gx> ")
+    exchange(host, "Only in the second instance.")
+    second = host.status(1, True)
+    assert prompt not in json.dumps(requests[-1]["messages"])
+    release.set()
+    host.send(b"/launch")
+    host.expect(b"gx 3/3")
+    host.expect(b"gx> ")
+    assert host.status(0, False) != second
+    host.send(b"/close")
+    host.expect(b"gx 2/2")
+    host.expect(b"gx> ")
+    assert host.status(1, True) == second
+    host.send(b"/agents")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"\x1b[A\r")
+    host.expect(b"gx 1/2")
+    host.expect(b"gx> ")
+    exchange(host, "Continue the first instance.")
+    messages = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
+    assert messages == [prompt, "Continue the first instance."], messages
+finally:
+    release.set()
+    del suspended_requests[prompt]
+    host.close(terminate=True)
+
+t = Terminal()
 exchange(t, "First turn on chat.")
 t.send(b"/login")
 t.expect(b"Provider [1/3]> ")
