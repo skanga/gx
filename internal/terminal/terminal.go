@@ -91,6 +91,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 
 type question struct {
 	replyDraft *composer
+	agentName  string
 	childID    string
 	approval   *approvalMenu
 	prefix     string
@@ -381,7 +382,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			prefix = decorated
 		}
 	}
-	if isDraft && t.instance != nil {
+	if isDraft && height < 2 && t.instance != nil {
 		if n, count := t.instance.position(); count > 1 {
 			prefix = fmt.Sprintf("gx %d/%d · %s", n, count, prefix)
 		}
@@ -480,7 +481,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
 	if isDraft && t.Agent != nil {
-		t.drawnActivity = t.Agent.HiddenActivity("")
+		t.drawnActivity = t.hiddenActivity("")
 	}
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
@@ -494,13 +495,28 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
 		}
-		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
+		var number, total int
+		if t.instance != nil {
+			number, total = t.instance.position()
+		}
+		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && (total > 1 || len(t.Agent.Session.OpenChildNames()) > 0) {
 			shortcut := agentSwitchKey(c, len(t.images) != 0)
 			if wait := subagentWaitLabel(t.drawnActivity, shortcut); wait != "" && spare > 1 {
 				feedback = append(feedback, palette.Paint("statusline", clipPanelText(wait, width-1)))
 				spare--
 			}
-			feedback = append(feedback, palette.Paint("statusline", withActivityNote(agentDraftShortcut(shortcut), t.drawnActivity, width-1)))
+			indicator := agentDraftShortcut(shortcut)
+			if total > 1 {
+				indicator = fmt.Sprintf("gx %d/%d %s", number, total, shortcut)
+			}
+			label := withActivityNote(indicator, t.drawnActivity, width-1)
+			if total > 1 && t.drawnActivity.Text != "" {
+				text := t.drawnActivity.Text + " · " + indicator
+				if uniseg.StringWidth(text) <= width-1 {
+					label = text
+				}
+			}
+			feedback = append(feedback, palette.Paint("statusline", label))
 			spare--
 		}
 		if spare > 0 && len(t.statusItems) > 0 {
@@ -606,7 +622,7 @@ func (t *Terminal) hide() {
 }
 
 func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (string, error) {
-	return t.awaitQuestion(question{ctx: ctx, approval: newApprovalMenu(prompt.SessionScope), text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
+	return t.awaitQuestion(question{ctx: ctx, agentName: prompt.AgentName, approval: newApprovalMenu(prompt.SessionScope), text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
 }
 
 func (t *Terminal) awaitQuestion(q question) (string, error) {
@@ -1356,9 +1372,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	stopInput := make(chan struct{})
 	defer close(stopInput)
 	events := make(chan inputEvent)
-	var instanceStop, instanceRedraw, instanceRefresh <-chan struct{}
+	var instanceStop, instanceRedraw, instanceRefresh, instanceNotice <-chan struct{}
 	hostList := agentList{browsing: true}
 	if t.instance != nil {
+		instanceNotice = t.instance.notice
 		instanceRefresh = t.instance.refresh
 		events = t.instance.events
 		instanceStop, instanceRedraw = t.instance.stop, t.instance.redraw
@@ -2109,6 +2126,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if t.raw {
 			children := t.Agent.ActiveSubagents()
+			if t.instance != nil {
+				childOnScreen := pager != nil && pager.agents != nil && pager.agents.selected != observed.ID()
+				t.instance.reportActivity(observed.ID(), childOnScreen, t.Agent.EndedTurns(), children, waiting, pendingQuestions)
+			}
 			status := settledStatus
 			if pager != nil && pager.agents != nil && pager.agents.selected != observed.ID() {
 				status = screenStatus.childStatus(t.Agent, pager.agents.selected, children, waiting, pendingQuestions)
@@ -2276,6 +2297,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		}
 		select {
+		case <-instanceNotice:
+			redraw()
+			if pager == nil && waiting == nil {
+				t.paintTurnProgress()
+			}
 		case <-instanceRefresh:
 			current := t.Agent.Session.ID()
 			if pager != nil && pager.agents != nil {
@@ -2356,7 +2382,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.mu.Lock()
 				editing := t.frame != ""
 				t.mu.Unlock()
-				if editing && prefix == "gx> " && t.drawnActivity != t.Agent.HiddenActivity("") {
+				if editing && prefix == "gx> " && t.drawnActivity != t.hiddenActivity("") {
 					t.draw(prefix, &input)
 				}
 				t.paintTurnProgress()

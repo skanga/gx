@@ -433,7 +433,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			}
 			return
 		}
-		footer = list.footer(h, w, t.Agent.HiddenActivity(row.ID))
+		footer = list.footer(h, w, t.hiddenActivity(row.ID))
 		if list.sourceID != row.ID {
 			list.sourceID = row.ID
 			list.generation = nil

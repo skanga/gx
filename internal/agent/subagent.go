@@ -1251,6 +1251,7 @@ func (a *Agent) ActiveSubagents() []ActiveSubagent {
 }
 
 type ActivityNote struct {
+	AttentionCount int
 	WaitingOn      int
 	WaitAge        time.Duration // Negative when the parent has no saved completion time.
 	Text           string
@@ -1314,6 +1315,7 @@ func (a *Agent) HiddenActivity(selected string) ActivityNote {
 			}
 		}
 	}
+	note.AttentionCount = waiting
 	switch {
 	case waiting > 1:
 		note.Text = fmt.Sprintf("%d agents require attention", waiting)

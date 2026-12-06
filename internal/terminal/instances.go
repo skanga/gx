@@ -43,6 +43,7 @@ type instanceHost struct {
 	menu           bool
 	selected       string
 	selectCurrent  bool
+	previewRoot    *terminalInstance // protected by mu while the picker is open
 	armed          string
 	editKey        key
 	roster         []instanceMenuRow
@@ -58,6 +59,9 @@ type instanceHost struct {
 type terminalInstance struct {
 	host     *instanceHost
 	root     atomic.Pointer[session.Session]
+	notice   chan struct{}
+	activity instanceActivity // protected by host.mu
+	finished bool
 	refresh  chan struct{}
 	snapshot instanceSnapshot
 	events   chan inputEvent
@@ -159,16 +163,16 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		}
 	}()
 	start := func(t *Terminal, resume, focus bool) {
-		i := &terminalInstance{host: h, refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i := &terminalInstance{host: h, notice: make(chan struct{}, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
+		h.mu.Lock()
 		h.rows = append(h.rows, i)
 		if focus {
-			h.mu.Lock()
 			h.active = i
-			h.mu.Unlock()
 		}
+		h.mu.Unlock()
 		t.instance = i
 		t.Out = i
 		h.workers.Add(1)
@@ -352,10 +356,10 @@ func (h *instanceHost) syncGroup() {
 
 // remove closes one of two or more roots and returns its surviving neighbor.
 func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
+	h.mu.Lock()
 	idx := slices.Index(h.rows, row)
 	h.rows = slices.Delete(h.rows, idx, idx+1)
 	next := h.rows[max(0, idx-1)]
-	h.mu.Lock()
 	if h.active == row {
 		h.active = next
 	}
@@ -369,6 +373,10 @@ func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
 func (h *instanceHost) focus(i *terminalInstance) {
 	h.mu.Lock()
 	h.active = i
+	if !i.activity.childOnScreen {
+		i.finished = false
+	}
+	h.previewRoot = nil
 	h.number, h.total = slices.Index(h.rows, i)+1, len(h.rows)
 	h.menu = false
 	h.mu.Unlock()
@@ -380,8 +388,8 @@ func (h *instanceHost) focus(i *terminalInstance) {
 
 func (h *instanceHost) showMenu() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.menu = true
+	h.mu.Unlock()
 	h.armed, h.editKey = "", 0
 	h.selectCurrent = true
 	h.selected = h.active.snapshot.current
@@ -410,6 +418,13 @@ func (h *instanceHost) drawMenu() {
 				continue
 			}
 			if idx == 0 {
+				h.mu.Lock()
+				if owner.activity.rootWait != "" {
+					row.cells[2] = owner.activity.rootWait
+				} else if owner.finished && row.cells[2] == "idle" {
+					row.cells[2] = "finished"
+				}
+				h.mu.Unlock()
 				row.cells[0] = "main"
 				if len(h.rows) > 1 {
 					row.cells[0] = fmt.Sprintf("gx %d", n+1)
@@ -436,6 +451,18 @@ func (h *instanceHost) drawMenu() {
 	var lines []string
 	limit := min(len(rows), max(1, hgt-5))
 	start := max(0, min(selected-limit/2, len(rows)-limit))
+	if h.raw {
+		h.mu.Lock()
+		h.previewRoot = nil
+		if selected >= 0 {
+			row := h.roster[selected]
+			if row.agent.ID == row.owner.snapshot.root.ID() {
+				h.previewRoot = row.owner
+				row.owner.finished = false
+			}
+		}
+		h.mu.Unlock()
+	}
 	if h.raw && selected >= 0 {
 		lines = h.previewRows(h.roster[selected], w, max(1, hgt-limit-4))
 	}

@@ -1,0 +1,42 @@
+package terminal
+
+import (
+	"context"
+	"testing"
+
+	"gx/internal/agent"
+	"gx/internal/session"
+)
+
+func TestHostWaitTakesPriorityOverUnseenCompletions(t *testing.T) {
+	h := &instanceHost{}
+	for range 3 {
+		h.rows = append(h.rows, &terminalInstance{host: h, notice: make(chan struct{}, 1)})
+	}
+	first, second, third := h.rows[0], h.rows[1], h.rows[2]
+	h.focus(first)
+	screen := Terminal{instance: first, Agent: &agent.Agent{Session: session.NewEphemeral(t.TempDir())}}
+	second.reportActivity("second", false, 0, nil, nil, nil)
+	third.reportActivity("third", false, 0, nil, nil, nil)
+	second.reportActivity("second", false, 1, nil, nil, nil)
+	third.reportActivity("third", false, 1, nil, nil, nil)
+	check := func(text string, attention bool) {
+		t.Helper()
+		note := screen.hiddenActivity("")
+		if note.Text != text || note.NeedsAttention != attention {
+			t.Fatalf("got %+v, want %q (attention=%v)", note, text, attention)
+		}
+	}
+	check("gx 2 and 1 more finished", false)
+	// A provider pause asks the user to continue without an approval or question menu.
+	second.reportActivity("second", false, 1, nil, &question{ctx: context.Background()}, nil)
+	check("gx 2 needs you", true)
+	second.reportActivity("second", false, 2, nil, nil, nil)
+	check("gx 2 and 1 more finished", false)
+	h.focus(second)
+	h.focus(first)
+	check("gx 3 finished", false)
+	h.focus(third)
+	h.focus(first)
+	check("", false)
+}

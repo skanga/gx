@@ -5854,6 +5854,7 @@ try:
     second = host.status(1, True)
     assert prompt not in json.dumps(requests[-1]["messages"])
     release.set()
+    host.expect("gx 1 finished · gx 2/2 ↓".encode())
     host.send(b"/launch")
     host.expect(b"gx 3/3")
     host.expect(b"gx> ")
@@ -5916,6 +5917,81 @@ finally:
     release.set()
     del suspended_requests[prompt]
     host.close(terminate=True)
+
+# Pending input in other roots stays on its own screen. Multiple waits
+# collapse to a count, and continuing a turn clears only its notice.
+notice_env = {"GX_HOME": str(tmp / "notice-state"), "GX_MODE": "ask"}
+host = Terminal(flags=("--instances", "3"), extra_env=notice_env, first_output=b"gx 1/3")
+host.expect(b"gx> ")
+requests.clear()
+steps = [("ask_user_question", {"questions": [{"question": "Choose the report format.",
+          "options": [{"label": "Short"}, {"label": "Long"}]}]})]
+host.send(b"Ask about the report format.")
+host.expect(b"Choose the report format.")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[B\r")
+host.expect("gx 1 has a question · gx 2/3 ↓".encode())
+requests.clear()
+steps = [("shell", {"command": "echo approved"})]
+host.send(b"Run the reviewed command.")
+host.expect(b"Allow?")
+os.write(host.fd, b"\x18")
+host.expect(b"needs approval")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[B\r")
+host.expect("2 agents require attention · gx 3/3 ↓".encode())
+os.write(host.fd, b"draft")
+host.expect("2 agents require attention · gx 3/3 Ctrl+X".encode())
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[A\r")
+host.expect(b"Allow?")
+steps = []
+host.send(b"n")
+host.expect(b"Session continued.")
+host.expect("gx 1 has a question · gx 2/3 ↓".encode())
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[A\r")
+host.expect(b"Choose the report format.")
+os.write(host.fd, b"\r")
+host.expect(b"Session continued.")
+# A child waiting for its own approval is identified by name in another root.
+requests.clear()
+steps = [("subagent", {"request": {"action": "message", "agent": "writer", "message": "Prepare the note."}})]
+host.send(b"Ask the writer to prepare a note.")
+host.expect(b"Session continued.")
+host.expect(b"Session continued.")
+os.write(host.fd, b"\x18")
+host.expect(b"Agents 4")
+os.write(host.fd, b"writer")
+host.expect(b"Search: writer")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\r")
+host.expect(b"Ctrl+X agents")
+requests.clear()
+steps = [("write_file", {"path": "host-notice.txt", "content": "reviewed"})]
+host.send(b"Write the reviewed note.")
+host.expect(b"Approval for writer")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"gx 3")
+host.expect(b"Search: gx 3")
+os.write(host.fd, b"\r")
+host.expect("writer needs approval · gx 3/3 Ctrl+X".encode())
+host.expect(b"draft")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"writer")
+host.expect(b"Search: writer")
+os.write(host.fd, b"\r")
+host.expect(b"Approval for writer")
+steps = []
+os.write(host.fd, b"y\r")
+host.expect(b"Child turn finished.")
+assert (repo / "host-notice.txt").read_text() == "reviewed"
+host.close(terminate=True)
 
 # Resume a saved group from a different member. An unsaved instance has no
 # record, but quitting from it still gives a usable resume command.
