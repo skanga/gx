@@ -87,6 +87,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	nestedWorkChecked  bool
 	childDepth         int
 	transcriptRevision uint64
 	firstSave          chan struct{}

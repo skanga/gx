@@ -9,6 +9,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/session"
 )
 
 func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
@@ -83,5 +84,45 @@ func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 		if strings.Contains(m.Content, "Follow up with helper.") || strings.Contains(m.Content, "Helper follow-up finished.") {
 			t.Fatal("direct prompt leaked to main")
 		}
+	}
+}
+
+func TestStoppedLeadLeavesNoHelperWorkToRecover(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	lead, err := a.Session.OpenChild("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lead.Close()
+	helper, err := lead.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := session.ChildTask{Agent: "helper", ChildID: helper.ID(), WorkID: "hold", UserStarted: true}
+	if err := helper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.BeginChildPrompt(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.SaveChildTurnReport(task, "earlier report", 1); err != nil {
+		t.Fatal(err)
+	}
+	c := &askChild{agent: &Agent{Session: lead}}
+	if err := c.cancelSavedWork(a.Session); err != nil {
+		t.Fatal(err)
+	}
+	if lead.HasPendingForegroundWork() {
+		t.Fatal("stopped lead retained work")
+	}
+	status, err := lead.SavedChildWork("helper")
+	if err != nil || status.Outcome != "cancelled" {
+		t.Fatal(status, err)
+	}
+	if err := a.Session.RestoreNestedTasks(); err != nil {
+		t.Fatal(err)
+	}
+	if a.Session.HasPendingForegroundWork() {
+		t.Fatal("main recovered stopped work")
 	}
 }

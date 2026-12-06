@@ -91,19 +91,12 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	if a.ChildProvider == nil {
 		return run(ctx)
 	}
-	if err := a.recoverChildTasks(); err != nil {
+	if err := a.Session.RestoreNestedTasks(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	h := &askChildren{ctx: ctx, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
 	h.parent = a.Session
-	for _, report := range a.Session.PendingChildReports() {
-		h.reports = append(h.reports, finishedReport{text: report})
-	}
-	h.pending = len(h.reports)
-	if h.pending > 0 {
-		h.ready <- struct{}{}
-	}
 	a.children = h
 	defer func() {
 		cancel()
@@ -121,7 +114,20 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		}
 		a.children = nil
 	}()
-	var err error
+	resume, err := a.recoverChildTasks()
+	if err != nil {
+		return err
+	}
+	for _, report := range a.Session.PendingChildReports() {
+		h.reports = append(h.reports, finishedReport{text: report})
+	}
+	h.pending = len(h.reports)
+	if h.pending > 0 {
+		h.ready <- struct{}{}
+	}
+	for _, task := range resume {
+		a.scheduleChild(h.named[task.Agent], task, "")
+	}
 	if run != nil {
 		err = run(ctx)
 	}
@@ -164,16 +170,41 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 
 // Recover work accepted by the previous process before a final report reached
 // the parent. The parent receipt and the task were saved together.
-func (a *Agent) recoverChildTasks() error {
+func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
+	var resume []session.ChildTask
 	for _, task := range a.Session.PendingChildTasks() {
 		outcome, output := "lost", "gx stopped before this message reached the subagent, so it never ran. Send it again if it is still needed."
 		if a.Session.HasChild(task.Agent) {
-			child, err := a.Session.OpenChild(task.Agent)
-			if err != nil {
-				return err
+			var child *session.Session
+			owned := a.children != nil && a.children.named[task.Agent] != nil
+			var err error
+			if owned {
+				child = a.children.named[task.Agent].agent.Session
+			} else {
+				child, err = a.Session.OpenChild(task.Agent)
+				if err != nil {
+					return nil, fmt.Errorf("recover %s: %w", task.Agent, err)
+				}
 			}
 			if child.ID() == task.ChildID {
-				if found, completed, evidence := child.ChildTaskEvidence(task.WorkID); found {
+				found, completed, evidence := child.ChildTaskEvidence(task.WorkID)
+				if !owned && a.children != nil && a.parentAgent == nil && (found || task.RecoveredChildren) && child.HasPendingForegroundWork() {
+					if child.HasPendingTurn() {
+						err = child.MarkInterrupted("")
+					}
+					if err != nil {
+						return nil, errors.Join(err, child.Close())
+					}
+					lead, err := a.configureChild(task.Agent, "", a.Session.AgentProfile(), child)
+					if err != nil {
+						return nil, err
+					}
+					a.children.observeChild(task.Agent, lead)
+					a.children.named[task.Agent] = lead
+					resume = append(resume, task)
+					continue
+				}
+				if found {
 					outcome, output = "interrupted", "gx stopped before it finished."+evidence
 					if completed {
 						outcome, output = "completed", evidence
@@ -185,27 +216,26 @@ func (a *Agent) recoverChildTasks() error {
 				if outcome == "interrupted" && child.HasPendingTurn() {
 					err = child.MarkInterrupted("")
 				}
-				if err == nil {
+				if err == nil && !(task.RecoveredChildren && !found) {
 					err = child.SetChildWork("", outcome)
 				}
 			}
-			closeErr := child.Close()
-			if err != nil {
-				return err
+			if !owned {
+				err = errors.Join(err, child.Close())
 			}
-			if closeErr != nil {
-				return closeErr
+			if err != nil {
+				return nil, err
 			}
 		}
 		report := task.Report(outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
-		if task.UserStarted && outcome == "completed" {
+		if (task.UserStarted && outcome == "completed") || (task.RecoveredChildren && outcome == "lost") {
 			report = ""
 		}
 		if err := a.Session.SaveChildReport(task, report); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return resume, nil
 }
 
 func (h *askChildren) hasWork() bool {
@@ -364,7 +394,7 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 		if ctx.Err() != nil {
 			return
 		}
-		lastReported := 0
+		lastReported := task.ReportedThrough
 		child.agent.reportWhileWaiting = func() error {
 			msgs := child.agent.Session.Messages()
 			if len(msgs) <= lastReported || len(msgs) == 0 {
@@ -494,6 +524,25 @@ func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycl
 }
 
 func (c *askChild) cancelSavedWork(parent *session.Session) error {
+	s := c.agent.Session
+	for _, task := range s.PendingChildTasks() {
+		if !s.HasChild(task.Agent) {
+			continue
+		}
+		helper, err := s.OpenChild(task.Agent)
+		if err != nil {
+			return err
+		}
+		if helper.ID() == task.ChildID {
+			err = helper.SetChildWork("", "cancelled")
+		}
+		if err := errors.Join(err, helper.Close()); err != nil {
+			return err
+		}
+	}
+	if err := s.DiscardChildMail(); err != nil {
+		return err
+	}
 	if err := c.agent.Session.SetChildWork("", "cancelled"); err != nil {
 		return err
 	}
@@ -576,7 +625,11 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := a.children
+	a.children.observeChild(name, child)
+	return child, nil
+}
+
+func (h *askChildren) observeChild(name string, child *askChild) {
 	child.agent.parentApproval = func(ctx context.Context, action *workspace.Action, reason string) (bool, string, error) {
 		h.mu.Lock()
 		child.awaiting = true
@@ -594,7 +647,6 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 			child.toolName = ""
 		}
 	}
-	return child, nil
 }
 
 func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
@@ -610,6 +662,10 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.configureChild(name, profileName, p, s)
+}
+
+func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile, s *session.Session) (*askChild, error) {
 	saved := s.AgentProfile()
 	if saved.Name != "main" {
 		if profileName != "" && saved.Name != profileName {
@@ -626,7 +682,8 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 		p.Mode = parentMode
 	}
 	childProvider, childModel := a.ChildProvider(p)
-	if err = s.SetAgentProfile(p); err == nil {
+	err := s.SetAgentProfile(p)
+	if err == nil {
 		err = s.TrackLive(childModel)
 	}
 	if err != nil {
@@ -699,7 +756,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	c.childWorkID = task.WorkID
 	c.Confirm = confirm
 	c.AskQuestions = a.AskQuestions
-	err = a.runAddressedTurn(ctx, c, prompt)
+	err = a.runAddressedTurn(c, func() error { return c.Run(ctx, prompt) })
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 		return err
 	}
@@ -725,7 +782,7 @@ func (a *Agent) SteerChild(id, text string) error {
 	return writer.(*session.Session).QueueSteering(text, nil, "")
 }
 
-func (a *Agent) runAddressedTurn(ctx context.Context, child *Agent, prompt string) error {
+func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	id := child.Session.ID()
 	root := a
 	for root.parentAgent != nil {
@@ -733,14 +790,20 @@ func (a *Agent) runAddressedTurn(ctx context.Context, child *Agent, prompt strin
 	}
 	root.runningChildren.Store(id, child.Session)
 	defer root.runningChildren.Delete(id)
-	return child.Run(ctx, prompt)
+	return run()
 }
 
 func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
-	err := a.runAddressedTurn(ctx, child, prompt)
+	err := a.runAddressedTurn(child, func() error {
+		if prompt == "" {
+			// A recovered delegation drains helper mail without repeating its task.
+			return child.withChildren(ctx, nil)
+		}
+		return child.Run(ctx, prompt)
+	})
 	outcome, output := "completed", ""
 	if err != nil {
 		outcome, output = "failed", err.Error()
@@ -755,6 +818,9 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 				break
 			}
 		}
+	}
+	if prompt == "" && task.RecoveredChildren && len(child.Session.Messages()) == start && err == nil {
+		return ""
 	}
 	if saveErr := child.Session.SetChildWork("", outcome); saveErr != nil {
 		outcome, output = "failed", saveErr.Error()

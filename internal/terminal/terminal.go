@@ -1914,6 +1914,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
+			if t.Agent.ChildProvider != nil {
+				if err := t.Agent.Session.RestoreNestedTasks(); err != nil {
+					return err
+				}
+			}
 			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
 				t.hide()
 				ctx := startTurnContext()

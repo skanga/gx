@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -104,6 +106,7 @@ func (s *Session) SavedChildWork(name string) (ChildWork, error) {
 type ChildTask struct {
 	Agent, ChildID, WorkID string
 	UserStarted            bool `json:",omitempty"`
+	RecoveredChildren      bool `json:",omitempty"`
 	ReportedThrough        int  `json:",omitempty"`
 }
 
@@ -128,12 +131,67 @@ func (s *Session) PendingChildTasks() []ChildTask {
 	return slices.Clone(s.state.ChildTasks)
 }
 
+// RestoreNestedTasks reconnects pending helper work to the main session.
+// A prompt typed on a helper's screen is recorded by its immediate parent.
+func (s *Session) RestoreNestedTasks() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nestedWorkChecked || s.childDepth != 0 || s.memory || len(s.state.Children) == 0 {
+		return nil
+	}
+	root, err := childProfile(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), s.id, false)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		s.nestedWorkChecked = true
+		return nil
+	}
+	next := s.state
+	for _, name := range orderedChildren(next.Children, next.ChildOrder) {
+		id := next.Children[name]
+		if slices.ContainsFunc(next.ChildTasks, func(task ChildTask) bool { return task.ChildID == id }) {
+			continue
+		}
+		child, err := readSnapshot(root, next.workspace(), id)
+		if err != nil || !child.hasPendingForegroundWork() {
+			continue
+		}
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		task := ChildTask{Agent: name, ChildID: id, WorkID: "gxresume:" + hex.EncodeToString(nonce[:]), RecoveredChildren: true}
+		next.ChildTasks = append(slices.Clip(next.ChildTasks), task)
+	}
+	if len(next.ChildTasks) != len(s.state.ChildTasks) {
+		if err := s.saveMetadata(next); err != nil {
+			return err
+		}
+	}
+	s.nestedWorkChecked = true
+	return nil
+}
+
 // DropChildTasks retires explicitly stopped work, including queued messages.
 func (s *Session) DropChildTasks(childID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(task ChildTask) bool { return task.ChildID == childID })
+	return s.saveMetadata(next)
+}
+
+// DiscardChildMail retires the queues owned by a stopped agent after its
+// workers have joined. Their conversation histories stay available.
+func (s *Session) DiscardChildMail() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.state.hasPendingForegroundWork() {
+		return nil
+	}
+	next := s.state
+	next.ChildTasks, next.ChildReports, next.PendingPrompts = nil, nil, nil
 	return s.saveMetadata(next)
 }
 

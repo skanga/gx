@@ -286,6 +286,11 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
+	if a.ChildProvider != nil {
+		if err := a.Session.RestoreNestedTasks(); err != nil {
+			return err
+		}
+	}
 	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingForegroundWork() {
 		return a.withChildren(ctx, nil)
 	}

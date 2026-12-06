@@ -267,7 +267,7 @@ func TestRecoverUserStartedChildTurn(t *testing.T) {
 			}
 			a.Session = resumed
 			for i := 0; i < 2; i++ {
-				if err := a.recoverChildTasks(); err != nil {
+				if _, err := a.recoverChildTasks(); err != nil {
 					t.Fatal(err)
 				}
 				reports := resumed.PendingChildReports()
