@@ -92,7 +92,7 @@ func (g toolGroup) hasStoppedJob() bool {
 }
 
 func (g *toolGroup) addShell(call model.Call, status, result string) {
-	run, _ := workspace.ParseShellRun(call.Arguments)
+	run := shellRunForDisplay(call.Arguments)
 	name := g.shellName(run)
 	var outcome struct {
 		State, Error, Output string
@@ -126,9 +126,25 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 			name = strings.Join(words, " ")
 		}
 	}
+	if status == "invalid" && run.Action == "run" && run.Command != "" && g.recordRefusal(name, result) {
+		return
+	}
+	corrected := false
+	if g.refused.calls > 0 {
+		if status == "completed" && parsed && run.Action == "run" && name == g.refused.key && outcome.Error == "" && (outcome.State == "running" || outcome.ExitCode != nil && *outcome.ExitCode == 0) {
+			// These immediately preceding requests never launched a process.
+			n := g.refused.calls
+			g.rows = g.rows[:len(g.rows)-n]
+			g.failedRows -= n
+			g.count("shell").n -= n
+			corrected = true
+		}
+	}
+	tries := g.refused.calls + 1
+	g.refused = refusedCommands{}
 	stopped := outcome.State == "stopped"
 	failed := status != "completed" || outcome.Error != "" || !stopped && (outcome.Signal != 0 || outcome.ExitCode != nil && *outcome.ExitCode != 0)
-	var row string
+	var row, detail string
 	switch {
 	case failed:
 		row = "Couldn't run " + name
@@ -137,7 +153,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		} else if outcome.Signal != 0 {
 			row = fmt.Sprintf("Signal %d %s", outcome.Signal, name)
 		}
-		detail := outcome.Error
+		detail = outcome.Error
 		if detail == "" {
 			detail = commandDiagnostic(outcome.Output)
 		}
@@ -154,7 +170,12 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	default:
 		row = "Ran " + name
 	}
-	g.failed = g.failed || failed
+	if corrected {
+		row += " · " + ordinalRun(tries) + " try"
+	}
+	if failed {
+		g.failedRows++
+	}
 	g.ran = g.ran || !stopped && outcome.ExitCode != nil
 	job, existing := g.jobs[id]
 	count := g.count("shell")
@@ -167,6 +188,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		}
 	}
 	if id != "" && (parsed && status == "completed") {
+		g.command = commandAttempts{}
 		if g.jobs == nil {
 			g.jobs = map[string]shellStoryRow{}
 		}
@@ -187,6 +209,28 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		g.lastKey = ""
 		return
 	}
+	// Match the full launch command, never its abbreviated display label.
+	executed := id == "" && run.Action == "run" && status == "completed" && !stopped && (outcome.ExitCode != nil || outcome.Signal != 0)
+	if executed && g.command.runs > 0 && g.command.source == run.Command {
+		prev := &g.command
+		if prev.lastFailed {
+			g.failedRows--
+		}
+		prev.runs++
+		prev.lastFailed = failed
+		prev.hadFailure = prev.hadFailure || failed
+		row = fmt.Sprintf("Ran %s ×%d", name, prev.runs)
+		if failed && detail != "" {
+			row += " · " + statusLine(detail, 150)
+		}
+		if !failed && prev.hadFailure {
+			row += fmt.Sprintf(" · passed on the %s run", ordinalRun(prev.runs))
+		}
+		g.rows[len(g.rows)-1] = row
+		g.lastKey = ""
+		return
+	}
+	g.command = commandAttempts{}
 	// Ordinary successful invocations of the same script share a row.
 	key := ""
 	words := strings.Fields(run.Command)
@@ -198,8 +242,92 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		g.repeats++
 		g.rows[len(g.rows)-1] = fmt.Sprintf("Ran %s · %d calls", g.shellName(run), g.repeats)
 	} else {
+		if executed {
+			g.command = commandAttempts{source: run.Command, runs: 1, corrected: corrected, lastFailed: failed, hadFailure: failed}
+		}
 		g.rows = append(g.rows, row)
 		g.repeats = 1
 	}
 	g.lastKey = key
+}
+
+type commandAttempts struct {
+	source                            string
+	runs                              int
+	lastFailed, hadFailure, corrected bool
+}
+
+func ordinalRun(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return fmt.Sprintf("%d%s", n, suffix)
+}
+
+// Even a rejected run can name the command the model meant. Recover that
+// label from the saved request without changing execution-time validation.
+func shellRunForDisplay(arguments string) workspace.ShellRun {
+	run, err := workspace.ParseShellRun(arguments)
+	if err == nil || run.Action != "run" {
+		return run
+	}
+	var args struct {
+		Command string
+		Request *struct{ Command string }
+	}
+	if json.Unmarshal([]byte(arguments), &args) == nil {
+		if args.Request != nil {
+			run.Command = args.Request.Command
+		} else {
+			run.Command = args.Command
+		}
+	}
+	return run
+}
+
+type refusedCommands struct {
+	key   string
+	calls int
+}
+
+func (g *toolGroup) recordRefusal(name, result string) bool {
+	var rejected struct {
+		Error struct {
+			Code     string
+			Executed *bool
+			Problems []string
+		}
+	}
+	if json.Unmarshal([]byte(result), &rejected) != nil || rejected.Error.Code != "invalid_shell_request" || rejected.Error.Executed == nil || *rejected.Error.Executed {
+		return false
+	}
+	if g.refused.key != name {
+		g.refused = refusedCommands{key: name}
+	}
+	g.refused.calls++
+	count := g.count("shell")
+	count.n++
+	if count.n == 1 {
+		count.first = name
+	}
+	g.failedRows++
+	g.lastKey = ""
+	g.command = commandAttempts{}
+	fields := len(rejected.Error.Problems)
+	reason := "invalid request"
+	if fields == 1 {
+		reason = "1 invalid field"
+	} else if fields > 1 {
+		reason = fmt.Sprintf("%d invalid fields", fields)
+	}
+	g.rows = append(g.rows, "Couldn't run "+name+" · "+reason)
+	return true
 }

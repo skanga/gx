@@ -8,7 +8,6 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
-	"gx/internal/workspace"
 )
 
 type toolCount struct {
@@ -19,17 +18,20 @@ type toolCount struct {
 }
 
 type toolGroup struct {
-	counts      map[string]*toolCount
-	order       []string
-	failed, ran bool
-	rows        []string
-	published   bool
-	entry       int
-	lastKey     string
-	repeats     int
-	lastEdit    session.EditSummary
-	programs    map[string]string
-	jobs        map[string]shellStoryRow
+	counts     map[string]*toolCount
+	order      []string
+	failedRows int
+	ran        bool
+	command    commandAttempts
+	refused    refusedCommands
+	rows       []string
+	published  bool
+	entry      int
+	lastKey    string
+	repeats    int
+	lastEdit   session.EditSummary
+	programs   map[string]string
+	jobs       map[string]shellStoryRow
 }
 
 func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSummary) {
@@ -37,6 +39,8 @@ func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSumm
 		g.addShell(c, status, result)
 		return
 	}
+	g.command = commandAttempts{}
+	g.refused = refusedCommands{}
 	count := g.count(c.Name)
 	var args struct{ Path, Pattern, Query string }
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
@@ -54,7 +58,9 @@ func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSumm
 		count.different = true
 	}
 	count.n++
-	g.failed = g.failed || failed
+	if failed {
+		g.failedRows++
+	}
 	row := toolRowLabel(c.Name, label, args.Pattern, args.Query, e)
 	if failed {
 		row = "Failed: " + row
@@ -181,7 +187,7 @@ func (g toolGroup) header(collapsed bool) string {
 	}
 	row := strings.Join(parts, ", ")
 	row = strings.ToUpper(row[:1]) + row[1:]
-	if g.failed {
+	if g.failedRows > 0 {
 		row += " ✗"
 	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
@@ -190,8 +196,10 @@ func (g toolGroup) header(collapsed bool) string {
 }
 
 func commandDiagnostic(output string) string {
-	var fallback string
-	for _, line := range strings.Split(output, "\n") {
+	var first, fallback string
+	for remaining := output; remaining != ""; {
+		var line string
+		line, remaining, _ = strings.Cut(remaining, "\n")
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -199,10 +207,20 @@ func commandDiagnostic(output string) string {
 		if fallback == "" {
 			fallback = line
 		}
-		if strings.HasPrefix(line, "--- FAIL") || strings.HasPrefix(line, "FAIL") {
+		// Go's test heading precedes the assertion that explains the failure.
+		if strings.HasPrefix(line, "--- FAIL") || line == "FAIL" || strings.HasPrefix(line, "FAIL\t") {
 			continue
 		}
-		return line
+		if first == "" {
+			first = line
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "fail ") || strings.HasPrefix(lower, "fail:") || strings.Contains(lower, "error:") || strings.Contains(lower, "expected ") || strings.Contains(lower, "want ") {
+			return line
+		}
+	}
+	if first != "" {
+		return first
 	}
 	return fallback
 }
@@ -257,8 +275,7 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	}
 	switch c.Name {
 	case "shell":
-		_, err := workspace.ParseShellRun(c.Arguments)
-		return err == nil
+		return true
 	case "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
 	}
@@ -266,12 +283,15 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 }
 
 func (g toolGroup) text(collapsed bool) string {
-	if len(g.rows) == 0 || collapsed && (len(g.jobs) == 0 || len(g.rows) != 1) {
+	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
 		mark := ""
-		if (g.ran || g.hasStoppedJob()) && !g.failed && !g.hasRunningJob() {
+		if g.command.runs > 1 && g.command.lastFailed {
+			mark = " ✗"
+		}
+		if (g.ran || g.hasStoppedJob()) && g.failedRows == 0 && !g.hasRunningJob() {
 			mark = " ✓"
 		}
 		row := g.rows[0]
@@ -304,7 +324,7 @@ func (t *Terminal) observeTool(c model.Call, status, result string, edit *sessio
 			var args struct{ Path string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
 			if c.Name == "shell" {
-				sh, _ := workspace.ParseShellRun(c.Arguments)
+				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
 			} else {
 				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)

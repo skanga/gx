@@ -1092,6 +1092,49 @@ t.close()
 steps = []
 requests.clear()
 
+# Three executions of one flaky check have one summary and three full results.
+script = repo / "retry-test.sh"
+script.write_text('n=$(cat retry-count 2>/dev/null || echo 0)\nn=$((n+1))\necho "$n" > retry-count\necho "ATTEMPT_OUTPUT_$n"\ntest "$n" -eq 3\n')
+steps = [("shell", {"command":"sh retry-test.sh"})] * 3
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Retry the flaky fixture check.")
+retry_row = "● Ran sh retry-test.sh ×3 · passed on the 3rd run ✓".encode()
+t.expect(retry_row)
+t.expect(b"Session continued.")
+assert [json.loads(m["content"])["exit_code"] for m in requests[-1]["messages"] if m["role"]=="tool"] == [1,1,0]
+t.close()
+t = Terminal(True, extra_env=job_env)
+assert t.output.count(retry_row)==1 and b"ATTEMPT_OUTPUT_" not in t.output
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 120, 0, 0))
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+for n in range(1,4):
+    t.expect(f"ATTEMPT_OUTPUT_{n}".encode())
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+t.close()
+# Rejected request shapes have no process or exit code. Only the corrected one runs.
+steps = [("shell", {"command":"ls -a . && printf ok | head -1", "unknown_option":True}),
+         ("shell", {"request":{"command":"ls -a .; printf ok | head -1","timeout_ms":0}}),
+         ("shell", {"command":"ls -a .; printf ok | head -1"})]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Correct the fixture shell request.")
+fixed_row = "● Ran ls, printf · 3rd try ✓".encode()
+t.expect(fixed_row)
+t.expect(b"Session continued.")
+results = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"]=="tool"]
+assert [r["error"]["executed"] for r in results[:2]] == [False, False] and results[2]["exit_code"] == 0
+t.close()
+t = Terminal(True, extra_env=job_env)
+assert fixed_row in t.output and b"Couldn't run" not in t.output and b"invalid field" not in t.output
+t.close()
+script.unlink()
+(repo / "retry-count").unlink()
+steps = []
+requests.clear()
+
 def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r
