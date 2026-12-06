@@ -106,7 +106,9 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	h.direct = make(chan func())
 	h.parent = a.Session
 	a.interactiveHost.Store(h)
-	if a.parentAgent != nil {
+	if a.parentAgent == nil {
+		a.childTurnEnds.Clear()
+	} else {
 		root := a.rootAgent()
 		root.childHosts.Store(a.Session.ID(), a)
 		defer root.childHosts.Delete(a.Session.ID())
@@ -1095,6 +1097,25 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 	now := time.Now()
 	a.rosterTurn.Store(&rosterTurn{started: turn.started, paused: now, state: state})
 	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
+}
+
+type ChildTurnEnd struct {
+	Turn    uint64
+	Outcome string
+}
+
+// ChildScreenState includes work the selected child is still hosting for its descendants.
+func (a *Agent) ChildScreenState(id string) (working bool, end ChildTurnEnd) {
+	if host, ok := a.childHosts.Load(id); ok {
+		working = host.(*Agent).Session.HasPendingForegroundWork()
+	}
+	if writer, ok := a.runningChildren.Load(id); ok {
+		working = working || writer.(*Agent).rosterTurn.Load() != nil
+	}
+	if value, ok := a.childTurnEnds.Load(id); ok {
+		end = value.(ChildTurnEnd)
+	}
+	return working, end
 }
 
 // ActiveSubagent describes one live turn for host-terminal status reporting.

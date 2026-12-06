@@ -1891,6 +1891,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer func() { t.joinForSessionSwitch = nil }()
 	childRecords := make(childProgramRecords)
 	var lastStatus string
+	var screenStatus screenProgramStatus
 	var compacted bool
 	if t.raw {
 		fallbackTab = workspaceTab(t.Repo)
@@ -1996,24 +1997,43 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		if t.raw {
-			state := tabIdle
+			children := t.Agent.ActiveSubagents()
 			status := settledStatus
+			if pager != nil && pager.agents != nil && pager.agents.selected != observed.ID() {
+				status = screenStatus.childStatus(t.Agent, pager.agents.selected, children, waiting, pendingQuestions)
+			} else {
+				screenStatus = screenProgramStatus{}
+				switch {
+				case waiting != nil && (pager == nil || pager.agents == nil || pager.agents.approval != waiting):
+					status = waiting.status
+				case workingTurn || manualCompaction:
+					status = programWorking
+					if pager != nil && pager.agents != nil && pager.agents.browsing {
+						for i := range pendingQuestions {
+							q := &pendingQuestions[i]
+							if (q.childID == "" || q.childID == observed.ID()) && q.ctx.Err() == nil {
+								status = q.programFrame()
+								break
+							}
+						}
+					}
+				}
+			}
+			state := tabIdle
 			switch {
-			case waiting != nil:
-				state = tabBlocked
-				status = waiting.status
-			case workingTurn || manualCompaction:
+			case status == programWorking:
 				state = tabWorking
-				status = programWorking
-			case settledStatus == programError:
+			case status == programError:
 				state = tabFailed
+			case strings.HasPrefix(status, programPrefix+"blocked") || waiting != nil && pager == nil:
+				state = tabBlocked
 			}
 			wire, wake := tab.update(time.Now(), state)
 			if status != lastStatus {
 				wire += status
 				lastStatus = status
 			}
-			wire += childRecords.update(t.Agent.ActiveSubagents(), waiting, pendingQuestions)
+			wire += childRecords.update(children, waiting, pendingQuestions)
 			if wire != "" {
 				_ = t.writeControl(wire)
 			}

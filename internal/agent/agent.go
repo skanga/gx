@@ -53,6 +53,7 @@ type Agent struct {
 	reportWhileWaiting      func() error
 	interactiveHost         atomic.Pointer[askChildren]
 	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
+	childTurnEnds           sync.Map // child session ID -> latest turn end in this foreground run
 	childHosts              sync.Map // child session ID -> *Agent while it can receive helper reports
 	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
 	rosterTurn              atomic.Pointer[rosterTurn]
@@ -371,6 +372,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	a.rosterTurn.Store(&rosterTurn{started: progress.start.Add(-time.Duration(progress.priorMS) * time.Millisecond)})
 	defer func() {
 		a.endedTurns.Add(1)
+		if a.parentAgent != nil {
+			outcome := "completed"
+			switch {
+			case ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, ErrCompactionCancelled):
+				outcome = "interrupted"
+			case runErr != nil:
+				outcome = "failed"
+			}
+			a.rootAgent().childTurnEnds.Store(a.Session.ID(), ChildTurnEnd{Turn: turnID, Outcome: outcome})
+		}
 		a.rosterTurn.Store(nil)
 	}()
 	defer func() {

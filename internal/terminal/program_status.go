@@ -110,30 +110,67 @@ func (records childProgramRecords) update(children []agent.ActiveSubagent, waiti
 
 // Use the same question projection and permission choices as the root record.
 func childStatusFrame(child agent.ActiveSubagent, waiting *question, pending []question) string {
-	frame := programWorking
-	if child.Wait != "" {
-		frame = programPrefix + "blocked:kind=" + child.Wait + programEnd
-		q := waiting
-		if q == nil || q.childID != child.ID {
-			q = nil
-			for i := range pending {
-				if pending[i].childID == child.ID {
-					q = &pending[i]
-					break
-				}
-			}
-		}
-		if q != nil && q.ctx.Err() == nil {
-			if q.batch != nil {
-				frame = q.batch.status()
-			} else if q.status != "" {
-				frame = q.status
-			}
-		}
-	}
+	frame := childActivityFrame(child, waiting, pending)
 	fields := ":id=subagent/" + child.ID + ":app=gx"
 	if title := statusLine(child.Name, 192); title != "" {
 		fields += ":title=" + base64.StdEncoding.EncodeToString([]byte(title))
 	}
 	return strings.Replace(frame, ":app=gx", fields, 1)
+}
+
+func (q *question) programFrame() string {
+	if q.batch != nil {
+		return q.batch.status()
+	}
+	return q.status
+}
+
+func childActivityFrame(child agent.ActiveSubagent, waiting *question, pending []question) string {
+	if child.Wait == "" {
+		return programWorking
+	}
+	if waiting != nil && waiting.childID == child.ID && waiting.ctx.Err() == nil {
+		return waiting.programFrame()
+	}
+	for i := range pending {
+		q := &pending[i]
+		if q.childID == child.ID && q.ctx.Err() == nil {
+			return q.programFrame()
+		}
+	}
+	return programPrefix + "blocked:kind=" + child.Wait + programEnd
+}
+
+// A child result belongs to the root record only if its turn ended while
+// that conversation was on screen. Switching to an idle child starts at idle.
+type screenProgramStatus struct {
+	child   string
+	seen    uint64
+	settled string
+}
+
+func (screen *screenProgramStatus) childStatus(a *agent.Agent, id string, children []agent.ActiveSubagent, waiting *question, pending []question) string {
+	working, end := a.ChildScreenState(id)
+	if screen.child != id {
+		screen.child, screen.seen, screen.settled = id, end.Turn, programIdle
+	} else if end.Turn != 0 && end.Turn != screen.seen {
+		screen.seen = end.Turn
+		switch end.Outcome {
+		case "completed":
+			screen.settled = programDone
+		case "failed":
+			screen.settled = programError
+		default:
+			screen.settled = programIdle
+		}
+	}
+	for _, child := range children {
+		if child.ID == id {
+			return childActivityFrame(child, waiting, pending)
+		}
+	}
+	if working {
+		return programWorking
+	}
+	return screen.settled
 }
