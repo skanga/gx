@@ -31,7 +31,10 @@ func PropertyNames(projectFile bool, definition string) []string {
 	if projectFile {
 		doc = project
 	}
-	type object struct{ Properties map[string]json.RawMessage }
+	type object struct {
+		Properties    map[string]json.RawMessage
+		PropertyNames struct{ Enum []string }
+	}
 	var schema struct {
 		object
 		Defs map[string]object `json:"$defs"`
@@ -41,7 +44,11 @@ func PropertyNames(projectFile bool, definition string) []string {
 	}
 	props := schema.Properties
 	if definition != "" {
-		props = schema.Defs[definition].Properties
+		obj := schema.Defs[definition]
+		if len(obj.PropertyNames.Enum) > 0 {
+			return obj.PropertyNames.Enum
+		}
+		props = obj.Properties
 	}
 	return slices.Sorted(maps.Keys(props))
 }

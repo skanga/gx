@@ -6,6 +6,9 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"gx/internal/profile"
+	"gx/schemas"
 )
 
 const completionUsage = "gx completion bash|zsh|fish"
@@ -88,7 +91,7 @@ var completionCommands = map[string]string{
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test", "hooks": "list ls show trust untrust enable disable test",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
-	"config": "list get set unset schema", "config get": historyKey + " effort provider_order provider_strict", "config set": historyKey + " effort provider_strict", "config unset": historyKey + " effort provider_strict", "config set " + historyKey: "true false", "config set provider_strict": "true false",
+	"config":    "list get set unset schema",
 	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
@@ -109,9 +112,48 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
+	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
+}
+
+const configBoolKeys = "collapse_tool_calls context experimental.hooks fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
+
+func configKeys(writable bool) []string {
+	keys := strings.Fields(configBoolKeys)
+	keys = append(keys, "effort", "theme", profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
+	for _, tool := range schemas.PropertyNames(false, "tool_placement") {
+		keys = append(keys, "tool_placement."+tool)
+	}
+	if !writable {
+		keys = append(keys, "context_limits", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
+		for _, name := range schemas.PropertyNames(false, "context_limits") {
+			keys = append(keys, "context_limits."+name)
+		}
+	}
+	return keys
+}
+
+func completionArguments(path string) []string {
+	switch path {
+	case "config get":
+		return configKeys(false)
+	case "config set", "config unset":
+		return configKeys(true)
+	}
+	if key, ok := strings.CutPrefix(path, "config set "); ok {
+		switch {
+		case slices.Contains(strings.Fields(configBoolKeys), key):
+			return []string{"false", "true"}
+		case strings.HasPrefix(key, "tool_placement."):
+			return []string{"direct", "toolbox"}
+		case key == "effort":
+			return strings.Fields("auto none minimal low medium high xhigh max")
+		case key == "theme":
+			return profile.BuiltinThemeNames()
+		}
+	}
+	return strings.Fields(completionCommands[path])
 }
 
 // The last word is always the text under the cursor, including an empty word
@@ -140,7 +182,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 		if word == "ask" && i > 0 && path == "" {
 			positional = true
 		}
-		if !positional && slices.Contains(strings.Fields(completionCommands[path]), word) {
+		if !positional && slices.Contains(completionArguments(path), word) {
 			path = strings.TrimSpace(path + " " + word)
 		} else {
 			positional = true
@@ -188,14 +230,16 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			if path == "session fork last" {
 				parent = "session fork"
 			}
-			if path == "config" || strings.HasPrefix(path, "config ") {
+			if path == "config schema" {
+				candidates = []string{"--project", "--help"}
+			} else if path == "config" || strings.HasPrefix(path, "config ") {
 				candidates = strings.Fields("--global --workspace --json --show-origin --help")
 			} else {
 				candidates = strings.Fields(completionFlags[parent])
 			}
 		}
 	case !positional:
-		candidates = strings.Fields(completionCommands[path])
+		candidates = completionArguments(path)
 		if path == "" && len(words) > 1 {
 			candidates = slices.DeleteFunc(candidates, func(v string) bool { return v == "ask" })
 		}

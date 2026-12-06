@@ -31,6 +31,15 @@ var standardThemes = []ThemeOption{
 	{Name: "beige", Description: "cream, brown, and olive, like a beige PC"},
 }
 
+// BuiltinThemeNames lists choices that do not require reading a profile.
+func BuiltinThemeNames() []string {
+	names := make([]string, 0, len(standardThemes))
+	for _, theme := range standardThemes {
+		names = append(names, theme.Name)
+	}
+	return names
+}
+
 func themeFileName(file string) (string, bool) {
 	name, ok := strings.CutSuffix(file, ".json")
 	if !ok || !themeName.MatchString(name) || !filepath.IsLocal(name) || name == "." {

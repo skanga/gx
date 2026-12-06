@@ -323,7 +323,11 @@ const CollapseToolCalls = "collapse_tool_calls"
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
-func DefaultJSONBool(key string) bool { return key != CollapseToolCalls && key != MessageBackground }
+const HooksSetting = "experimental.hooks"
+
+func DefaultJSONBool(key string) bool {
+	return key != CollapseToolCalls && key != MessageBackground && key != HooksSetting
+}
 
 func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	data, err := SettingsJSON(storage)
@@ -334,7 +338,20 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return false, false, err
 	}
-	switch string(doc[key]) {
+	leaf := key
+	if parent, child, nested := strings.Cut(key, "."); nested {
+		if raw := doc[parent]; raw != nil {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return false, false, err
+			}
+			doc = fields
+		} else {
+			doc = nil
+		}
+		leaf = child
+	}
+	switch string(doc[leaf]) {
 	case "":
 		return DefaultJSONBool(key), false, nil
 	case "true":
@@ -347,6 +364,9 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 }
 
 func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
+	if parent, child, nested := strings.Cut(key, "."); nested {
+		return setNestedBool(root, parent, child, value)
+	}
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
 		old, exists := node[key]
 		if value == nil {
@@ -355,6 +375,33 @@ func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
 		}
 		node[key] = *value
 		return old != *value, nil
+	})
+}
+
+func setNestedBool(storage, parent, field string, value *bool) (bool, error) {
+	return editSettings(storage, nil, value != nil, func(doc map[string]any) (bool, error) {
+		raw, exists := doc[parent]
+		group, ok := raw.(map[string]any)
+		if exists && !ok {
+			return false, fmt.Errorf("%s must be an object", parent)
+		}
+		if value == nil {
+			if _, ok := group[field]; !ok {
+				return false, nil
+			}
+			delete(group, field)
+			if len(group) == 0 {
+				delete(doc, parent)
+			}
+			return true, nil
+		}
+		if group == nil {
+			group = map[string]any{}
+			doc[parent] = group
+		}
+		changed := group[field] != *value
+		group[field] = *value
+		return changed, nil
 	})
 }
 

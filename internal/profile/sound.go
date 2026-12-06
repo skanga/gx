@@ -107,30 +107,7 @@ func SetSoundField(storage, field string, value *bool) (bool, error) {
 	if _, ok := (Sound{}).Fields()[field]; !ok {
 		return false, fmt.Errorf("unknown sound setting %q", field)
 	}
-	return editSettings(storage, nil, value != nil, func(doc map[string]any) (bool, error) {
-		raw, exists := doc["sound"]
-		group, ok := raw.(map[string]any)
-		if exists && !ok {
-			return false, fmt.Errorf("sound must be an object")
-		}
-		if value == nil {
-			if _, ok := group[field]; !ok {
-				return false, nil
-			}
-			delete(group, field)
-			if len(group) == 0 {
-				delete(doc, "sound")
-			}
-			return true, nil
-		}
-		if group == nil {
-			group = map[string]any{}
-			doc["sound"] = group
-		}
-		changed := group[field] != *value
-		group[field] = *value
-		return changed, nil
-	})
+	return setNestedBool(storage, "sound", field, value)
 }
 
 func SaveSound(storage string, level Sound) error {

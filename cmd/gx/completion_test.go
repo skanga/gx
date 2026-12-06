@@ -24,6 +24,17 @@ func TestCompletionCLI(t *testing.T) {
 		words []string
 		want  string
 	}{
+		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\n"},
+		{[]string{"config", "set", "provider"}, "provider_strict\n"},
+		{[]string{"config", "unset", "sound."}, "sound.attention_required\nsound.max\nsound.turn_end\n"},
+		{[]string{"config", "get", "--global", "context_limits.project"}, "context_limits.project_instruction_file_bytes\ncontext_limits.project_instructions_total_bytes\n"},
+		{[]string{"config", "set", "tool_placement.read_file", "t"}, "toolbox\n"},
+		{[]string{"config", "set", "theme", "ge"}, "geist\n"},
+		{[]string{"config", "set", "session_titles", "f"}, "false\n"},
+		{[]string{"config", "set", "exp"}, "experimental.hooks\n"},
+		{[]string{"config", "get", "theme", ""}, ""},
+		{[]string{"config", "schema", "--"}, "--help\n--project\n"},
+		{[]string{"--context-limit", "skill_file_bytes=0", "config", "set", "max_"}, "max_agent_steps\nmax_tool_result_bytes\n"},
 		{[]string{"co"}, "completion\nconfig\n"},
 		{[]string{"--provider", "codex", "models", ""}, "ls\n"},
 		{[]string{"completion", ""}, "bash\nfish\nzsh\n"},
