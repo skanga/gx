@@ -17,6 +17,8 @@ var ErrUnsupportedVersion = errors.New("record uses an unsupported session versi
 
 var ErrNoSavedSessions = errors.New("no saved sessions for this workspace")
 
+var ErrNoReadableSessions = errors.New("saved sessions are unreadable; run `gx doctor` for recovery guidance")
+
 type TurnImage struct {
 	Path      string `json:"path"`
 	MediaType string `json:"media_type"`
@@ -163,6 +165,9 @@ func LatestSummary(root, repo string) (Summary, error) {
 		return Summary{}, err
 	}
 	if page.Count == 0 {
+		if page.Skipped > 0 {
+			return Summary{}, ErrNoReadableSessions
+		}
 		return Summary{}, ErrNoSavedSessions
 	}
 	return page.Sessions[0], nil

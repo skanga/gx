@@ -678,6 +678,8 @@ func run() error {
 		}
 		if launch.resume || launch.remembered {
 			switch {
+			case errors.Is(err, session.ErrNoReadableSessions):
+				return errors.New("no readable saved sessions for this workspace, and some saved sessions are unreadable; run `gx doctor` for recovery guidance.")
 			case errors.Is(err, session.ErrNoSavedSessions):
 				return errors.New("no saved sessions for this workspace.")
 			case errors.Is(err, os.ErrNotExist):

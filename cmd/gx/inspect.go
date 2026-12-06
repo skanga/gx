@@ -347,6 +347,9 @@ func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) erro
 	if errors.Is(err, session.ErrNoSavedSessions) {
 		code = "NoSavedSessions"
 	}
+	if errors.Is(err, session.ErrNoReadableSessions) {
+		code = "NoReadableSessions"
+	}
 	if errors.Is(err, session.ErrRecoveryBoundary) {
 		code = "SessionRecoveryBoundaryInvalid"
 	}

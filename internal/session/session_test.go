@@ -38,6 +38,7 @@ func TestLatestByRepository(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	first := newSession(t, root, repo)
 	requireOK(t, first.Append(model.Message{Role: "user", Content: "previous conversation"}))
+	requireOK(t, first.saveAt(first.state, 1_000_000))
 	second := newSession(t, root, repo)
 	newSession(t, root, t.TempDir())
 	requireOK(t, second.Append(model.Message{Role: "user", Content: "日本語"}))
@@ -61,6 +62,27 @@ func TestLatestByRepository(t *testing.T) {
 	}
 	if _, err = OpenID(root, repo, "../../escape"); err == nil {
 		t.Fatal("accepted path as id")
+	}
+}
+
+func TestResumeLastSkipsUnreadableSession(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "resume me"}))
+	requireOK(t, s.Close())
+	bad := filepath.Join(filepath.Dir(s.path), strings.Repeat("f", 32)+".json")
+	requireOK(t, os.WriteFile(bad, []byte("{"), 0600))
+	resumed, err := Open(root, repo, true)
+	requireOK(t, err)
+	if resumed.ID() != s.ID() {
+		t.Fatalf("resumed %s, want %s", resumed.ID(), s.ID())
+	}
+	requireOK(t, resumed.Close())
+	requireOK(t, os.Remove(s.path))
+	for _, workspace := range []string{repo, t.TempDir()} {
+		if _, err := Open(root, workspace, true); !errors.Is(err, ErrNoReadableSessions) {
+			t.Fatalf("resume with unreadable history returned %v", err)
+		}
 	}
 }
 

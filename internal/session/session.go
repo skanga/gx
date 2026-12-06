@@ -269,14 +269,11 @@ func List(root, repo string) ([]string, error) {
 
 func Open(root, repo string, resumeLast bool) (*Session, error) {
 	if resumeLast {
-		ids, err := List(root, repo)
+		latest, err := LatestSummary(root, repo)
 		if err != nil {
 			return nil, err
 		}
-		if len(ids) == 0 {
-			return nil, fmt.Errorf("%w: %s", ErrNoSavedSessions, repo)
-		}
-		return OpenWorkspaceID(root, repo, ids[0])
+		return OpenWorkspaceID(root, repo, latest.ID)
 	}
 	dir, canonical, err := location(root, repo)
 	if err != nil {

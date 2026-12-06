@@ -296,9 +296,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 				continue
 			}
 			if err != nil {
-				if all || bucket == dir {
-					p.Skipped++
-				}
+				p.Skipped++
 				continue
 			}
 			if s.Title == "" || (!all && s.Workspace != repo) {
