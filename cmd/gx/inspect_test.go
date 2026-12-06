@@ -110,6 +110,14 @@ func TestSessionForkCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	child, err := s.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, m := range []model.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "finished"}, {Role: "user", Content: "pending"}} {
 		if err := s.Append(m); err != nil {
 			t.Fatal(err)
@@ -137,7 +145,7 @@ func TestSessionForkCLI(t *testing.T) {
 	}
 	var fork session.ForkResult
 	out := run(other, 0, "--id="+s.ID(), "--json")
-	if json.Unmarshal([]byte(out), &fork) != nil || fork.SourceID != s.ID() || fork.ForkID == s.ID() || fork.Turns != 1 {
+	if json.Unmarshal([]byte(out), &fork) != nil || fork.SourceID != s.ID() || fork.ForkID == s.ID() || fork.Turns != 1 || fork.CopiedAgents != 1 {
 		t.Fatal(out)
 	}
 	resumed, err := session.OpenID(profile, repo, fork.ForkID)
@@ -173,7 +181,7 @@ func TestSessionForkCLI(t *testing.T) {
 	if got := run(repo, 2); !strings.Contains(got, "session fork <last|id>|--id <id> [--json]") {
 		t.Fatal(got)
 	}
-	if got := run(repo, 0, "last"); !strings.Contains(got, "history_turns: 1\nresume: gx --resume ") {
+	if got := run(repo, 0, "last"); !strings.Contains(got, "history_turns: 1\ncopied_agents: 1\nresume: gx --resume ") {
 		t.Fatal(got)
 	}
 	if err := s.Append(model.Message{Role: "tool", Content: "image", ToolImageHandle: strings.Repeat("a", 64)}); err != nil {

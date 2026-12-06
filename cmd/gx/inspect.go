@@ -358,6 +358,9 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[session fork] copied %s to %s\nhistory_turns: %d\n", result.SourceID, result.ForkID, result.Turns)
+	if result.CopiedAgents > 0 {
+		fmt.Fprintf(&b, "copied_agents: %d\n", result.CopiedAgents)
+	}
 	if !result.FilesComplete {
 		b.WriteString("warning: some side files could not be copied\n")
 	}

@@ -2,8 +2,11 @@ package session
 
 import (
 	"errors"
-	"gx/internal/model"
+	"os"
+	"slices"
 	"strings"
+
+	"gx/internal/model"
 )
 
 type ForkResult struct {
@@ -53,7 +56,7 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 		return result, err
 	}
 	defer fork.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, FilesComplete: complete}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, CopiedAgents: len(fork.state.Children), FilesComplete: complete}, nil
 }
 
 // ForkBefore copies the history preceding the selected user message. The
@@ -83,6 +86,128 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 }
 
 func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool, error) {
+	return copyForkPrefix(root, root, sourceID, state, end, true)
+}
+
+func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end int, parent bool) (*Session, bool, error) {
+	whole := end == len(state.Messages)
+	state.trimForkHistory(sourceID, end)
+	fork, err := newSavedCopy(dstRoot, state.workspace())
+	if err != nil {
+		return nil, false, err
+	}
+	if state.Title == "" && state.Summary != nil && state.Summary.Title != "Untitled session" {
+		state.Title = state.Summary.Title
+	}
+	if parent && state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
+		state.Title += " (fork)"
+	}
+	var roster []forkChild
+	var cut int64
+	if parent && len(state.TurnSeals) > 0 {
+		last := state.TurnSeals[len(state.TurnSeals)-1]
+		cut, roster = last.FinishedAt, last.Children
+		// Older snapshots have only the current roster. Use it at the tip.
+		if cut == 0 && whole {
+			for _, name := range orderedChildren(state.Children, state.ChildOrder) {
+				roster = append(roster, forkChild{Name: name, ID: state.Children[name]})
+			}
+		}
+	}
+	state.Children = nil
+	state.ChildOrder = nil
+	state.ClosedChildren = nil
+	state.Summary = nil
+	state.ActiveAt = 0
+	state.InteractiveAt = 0
+	state.Interrupted = len(state.TurnSeals) > 0 && state.TurnSeals[len(state.TurnSeals)-1].Interrupted
+	state.Repository = fork.state.Repository
+	state.Workspace = ""
+	complete, err := fork.copyToolImages(sourceRoot, sourceID, state.Messages)
+	if err != nil {
+		fork.Close()
+		return nil, false, err
+	}
+	remapped := map[string]string{}
+	for _, entry := range roster {
+		id, filesOK, err := copyForkChild(sourceRoot, dstRoot, sourceID, fork.id, state.Repository, cut, entry)
+		if err != nil {
+			fork.Close()
+			return nil, false, err
+		}
+		if id == "" {
+			continue
+		}
+		complete = complete && filesOK
+		if state.Children == nil {
+			state.Children = map[string]string{}
+		}
+		state.Children[entry.Name] = id
+		state.ChildOrder = append(state.ChildOrder, entry.Name)
+		remapped[entry.ID] = id
+	}
+	state.rebindForkSeals(remapped)
+	if err = fork.save(state); err != nil {
+		fork.Close()
+		return nil, false, err
+	}
+	return fork, complete, nil
+}
+
+// Copy a direct child's last completed transcript at the parent fork point.
+// Its original writer and outstanding reports stay with the source.
+func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64, entry forkChild) (string, bool, error) {
+	if !validID(entry.ID) || !ValidChildName(entry.Name) {
+		return "", false, ErrInvalidSessionID
+	}
+	src, err := childProfile(sourceRoot, sourceID, false)
+	if err != nil {
+		return "", false, err
+	}
+	child, err := readSnapshot(src, repo, entry.ID)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	child.sealFinishedTurns()
+	if err := validateCheckpoints(child); err != nil {
+		return "", false, err
+	}
+	end := 0
+	outcome := ""
+	for _, seal := range child.TurnSeals {
+		if cut != 0 && seal.FinishedAt > cut {
+			break
+		}
+		end = seal.End
+		outcome = "completed"
+		if seal.Interrupted {
+			outcome = "interrupted"
+		}
+	}
+	work := child.childWork()
+	if entry.Working {
+		work.Outcome = "cancelled"
+	} else if end < len(child.Messages) {
+		work.Outcome = outcome
+	} else if work.Outcome == "lost" {
+		return "", true, nil
+	}
+	child.ChildWork = &work
+	dir, err := childProfile(dstRoot, dstID, true)
+	if err != nil {
+		return "", false, err
+	}
+	copied, ok, err := copyForkPrefix(src, dir, entry.ID, child, end, false)
+	if err != nil {
+		return "", false, err
+	}
+	return copied.id, ok, copied.Close()
+}
+
+func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	state.ChildTasks = nil
 	state.ChildReports = nil
 	state.PendingEditorInputs = nil
@@ -117,37 +242,25 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool,
 		}
 	}
 	state.Operations = ops
-	fork, err := newSavedCopy(root, state.workspace())
-	if err != nil {
-		return nil, false, err
+}
+
+func (state *snapshot) rebindForkSeals(remapped map[string]string) {
+	// A copied turn belongs to the new workspace and references only children
+	// owned by this fork. Recompute its checksum after rebinding those IDs.
+	state.TurnSeals = slices.Clone(state.TurnSeals)
+	start := 0
+	opsByID := state.operationIndex()
+	for i := range state.TurnSeals {
+		seal := &state.TurnSeals[i]
+		var children []forkChild
+		for _, entry := range seal.Children {
+			if id := remapped[entry.ID]; id != "" {
+				entry.ID = id
+				children = append(children, entry)
+			}
+		}
+		seal.Children = children
+		seal.Digest = state.turnDigest(start, *seal, opsByID)
+		start = seal.End
 	}
-	if state.Title == "" && state.Summary != nil && state.Summary.Title != "Untitled session" {
-		state.Title = state.Summary.Title
-	}
-	if state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
-		state.Title += " (fork)"
-	}
-	state.Children = nil
-	state.ChildOrder = nil
-	state.ClosedChildren = nil
-	state.Summary = nil
-	state.ActiveAt = 0
-	state.InteractiveAt = 0
-	state.Interrupted = len(state.TurnSeals) > 0 && state.TurnSeals[len(state.TurnSeals)-1].Interrupted
-	if state.Repository != fork.state.Repository {
-		// Digests include the origin workspace. The copy has its own origin.
-		state.Repository = fork.state.Repository
-		state.TurnSeals = nil
-	}
-	state.Workspace = ""
-	complete, err := fork.copyToolImages(sourceID, state.Messages)
-	if err != nil {
-		fork.Close()
-		return nil, false, err
-	}
-	if err = fork.save(state); err != nil {
-		fork.Close()
-		return nil, false, err
-	}
-	return fork, complete, nil
 }

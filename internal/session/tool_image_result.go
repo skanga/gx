@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"path/filepath"
 	"strings"
@@ -160,7 +161,7 @@ func (s *Session) FinishImageRecall(id, text, handle string) error {
 	return s.finish(id, "completed", text, nil, false, nil, handle, nil, "", "")
 }
 
-func (s *Session) copyToolImages(source string, messages []model.Message) (bool, error) {
+func (s *Session) copyToolImages(sourceRoot, source string, messages []model.Message) (bool, error) {
 	complete := true
 	seen := map[string]bool{}
 	for _, m := range messages {
@@ -169,11 +170,15 @@ func (s *Session) copyToolImages(source string, messages []model.Message) (bool,
 			continue
 		}
 		seen[h] = true
-		src, err := s.imageDirFor(source)
+		dir, err := sessionSubdir(sourceRoot, source, "images", false)
+		if errors.Is(err, os.ErrNotExist) {
+			complete = false
+			continue
+		}
 		if err != nil {
 			return false, err
 		}
-		data, err := readImageResult(src, h)
+		data, err := readImageResult(dir, h)
 		if err != nil {
 			complete = false
 			continue

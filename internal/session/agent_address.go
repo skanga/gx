@@ -32,11 +32,18 @@ func checkAgentName(name string) error {
 }
 
 func childProfile(root, id string, create bool) (string, error) {
+	return sessionSubdir(root, id, "agents", create)
+}
+
+func sessionSubdir(root, id, name string, create bool) (string, error) {
+	if !validID(id) {
+		return "", ErrInvalidSessionID
+	}
 	dir, err := profileDir(root)
 	if err != nil {
 		return "", err
 	}
-	for _, part := range []string{"session-files", id, "agents"} {
+	for _, part := range []string{"session-files", id, name} {
 		dir = filepath.Join(dir, part)
 		if create {
 			if _, err := ensureFilesDir(dir); err != nil {

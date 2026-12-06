@@ -7,7 +7,14 @@ import (
 	"slices"
 )
 
+type forkChild struct {
+	Name, ID string
+	Working  bool `json:",omitempty"`
+}
+
 type turnSeal struct {
+	FinishedAt  int64       `json:",omitempty"`
+	Children    []forkChild `json:",omitempty"`
 	End         int
 	Digest      string
 	Interrupted bool `json:",omitempty"`
@@ -22,6 +29,10 @@ func (s snapshot) turnDigest(start int, seal turnSeal, ops map[string]Operation)
 	encoder.Encode(start)
 	encoder.Encode(seal.End)
 	encoder.Encode(seal.Interrupted)
+	if seal.FinishedAt != 0 {
+		encoder.Encode(seal.FinishedAt)
+		encoder.Encode(seal.Children)
+	}
 	for _, m := range s.Messages[start:seal.End] {
 		encoder.Encode(m)
 		if m.Role == "tool" {
@@ -64,7 +75,12 @@ func (s *snapshot) sealFinishedTurns() {
 			ops = s.operationIndex()
 			s.TurnSeals = slices.Clip(s.TurnSeals)
 		}
-		item := turnSeal{End: end, Interrupted: interrupted}
+		item := turnSeal{End: end, Interrupted: interrupted, FinishedAt: s.ActiveAt}
+		for _, name := range orderedChildren(s.Children, s.ChildOrder) {
+			id := s.Children[name]
+			working := slices.ContainsFunc(s.ChildTasks, func(t ChildTask) bool { return t.ChildID == id })
+			item.Children = append(item.Children, forkChild{Name: name, ID: id, Working: working})
+		}
 		item.Digest = s.turnDigest(start, item, ops)
 		s.TurnSeals = append(s.TurnSeals, item)
 		start = end
