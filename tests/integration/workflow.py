@@ -5087,8 +5087,9 @@ for mode in ("modern", "legacy"):
     found = outputs[0]["mcp_tools"][0]
     assert found["name"] == alias and found["arguments"]["type"] == "object"
     assert outputs[0]["counts"]["mcp_tools"] == 1 and outputs[0]["next_cursor"]
-    assert outputs[1]["name"] == alias and outputs[1]["description"] == found["description"]
-    description = found["description"]
+    assert found["description"] == " Echo text.&#x0a;More." and found["usage"] == ["mcp", "fixture", "echo"]
+    assert outputs[1]["name"] == alias
+    description = outputs[1]["description"]
     assert description.startswith(" Echo text.&#x0a;More.\n\nServer instructions: Handbook&#x0a;")
     if mode == "legacy":
         assert 'action="truncated"' in description and 'effective_bytes="10" source="command line"' in description
@@ -5153,6 +5154,35 @@ for override in ((), ("--context-limit", "mcp_selected_schema_bytes=off")):
         assert "tools/call" not in wire.read_text()
     t.close(terminate=True)
 profile_settings.write_bytes(saved_profile)
+
+# Page and row limits are independent. A truncated description never splits
+# a UTF-8 character or an encoded entity. Resume immediately after the rows shown.
+cfg["env"]["MODE"] = "search-page"
+mcp_file.write_text(json.dumps({"mcpServers":{"fixture":cfg}}))
+search_entries = {"search":"", "server":"fixture", "limit":8}
+def next_entries(request):
+    previous = json.loads(request["messages"][-1]["content"])
+    return dict(search_entries, cursor=previous["next_cursor"])
+for budget in (1100, 0):
+    requests.clear()
+    steps = [("toolbox", search_entries), ("toolbox", next_entries)]
+    t = Terminal(flags=("--full-access", "--context-limit", "mcp_description_bytes=7",
+                        "--context-limit", f"mcp_search_result_bytes={budget}"))
+    exchange(t, "List the fixture tools and continue the search.")
+    first, second = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+    items = first["mcp_tools"]
+    omitted = first["mcp_context_limit"]
+    assert first["total_matches"]["mcp_tools"] == 8
+    assert omitted["omitted_count"] == 8-len(items) and omitted["source"] == "command line"
+    assert omitted["observed_bytes"] > omitted["effective_bytes"] == budget
+    if budget:
+        assert 0 < len(items) < 8 and items[0]["description"] == "café"
+        assert items[0]["context_limit"]["name"] == "mcp_description_bytes"
+        assert items[0]["context_limit"]["observed_bytes"] == len(("café&lt;context&gt;" * 8).encode())
+        assert second["mcp_tools"][0]["name"] == f"mcp_fixture_entry{len(items)}"
+    else:
+        assert items == [] and second == first
+    t.close(terminate=True)
 
 # The selected schema types the arguments shown for approval and sent to
 # the server. A direct cold call gets the same repair after discovery.

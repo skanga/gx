@@ -144,6 +144,11 @@ for line in sys.stdin:
                 result = result[:-1] + ',"nextCursor":' + cursor + '}'
             print('{"jsonrpc":"2.0","id":%d,"result":%s}' % (msg["id"], result), flush=True)
             continue
+        if mode == "search-page":
+            tools = [{"name":f"entry{i}", "description":"café<context>" * 8,
+                      "inputSchema":{"type":"object", "description":"argument docs " * 12}} for i in range(8)]
+            send(dict(id=msg["id"], result={"resultType":"complete", "tools":tools}))
+            continue
         if mode == "refuse":
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue

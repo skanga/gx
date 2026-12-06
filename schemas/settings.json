@@ -148,6 +148,12 @@
         "project_instructions_total_bytes": {
           "$ref": "#/$defs/byte_limit"
         },
+        "mcp_description_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "mcp_search_result_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
         "mcp_selected_schema_bytes": {
           "$ref": "#/$defs/byte_limit"
         },

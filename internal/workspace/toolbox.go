@@ -353,7 +353,7 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 		Location    string `json:"location"`
 	}
 	rows := []row{}
-	descLimit, _ := w.ContextLimits.resolve(skillDescription, 1024)
+	descLimit, _ := w.ContextLimits.Resolve(skillDescription, 1024)
 	for _, h := range hits[:min(q.limit, len(hits))] {
 		desc := h.skill.Description
 		if len(desc) > descLimit {
@@ -387,17 +387,27 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 		cursorPrefix = fmt.Sprintf("m:%x:", hash.Sum(nil)[:8])
 		if q.cursor != "" {
 			pos, err := strconv.Atoi(strings.TrimPrefix(q.cursor, cursorPrefix))
-			if !strings.HasPrefix(q.cursor, cursorPrefix) || err != nil || pos < 1 || pos >= remoteTotal {
+			if !strings.HasPrefix(q.cursor, cursorPrefix) || err != nil || pos < 0 || pos >= remoteTotal {
 				return "", errors.New("invalid MCP search cursor")
 			}
 			start = pos
 		}
 	}
 	remote = remote[start:min(start+q.limit, remoteTotal)]
-	previews := make([]string, len(remote))
-	for i, m := range remote {
-		previews[i] = m.Description
-		remote[i] = w.MCP.SearchRow(m)
+	outputCap := int(min(w.MaxToolResultBytes, 16<<10))
+	matches := remote
+	var page mcp.SearchPage
+	if w.MCP != nil {
+		domainCap := outputCap
+		if q.server == "" && domainCap > 512 {
+			domainCap = (domainCap - 512) / 2
+		}
+		var err error
+		page, err = w.MCP.SearchPage(remote, remoteTotal, start, cursorPrefix, domainCap)
+		if err != nil {
+			return "", err
+		}
+		remote = page.Tools
 	}
 	allTools := len(tools)
 	for {
@@ -417,8 +427,11 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 			if len(hits)+remoteTotal+allTools == 0 {
 				result["state"] = "no_match"
 			}
-			if q.server != "" && len(remote) > 0 && start+len(remote) < remoteTotal {
-				result["next_cursor"] = cursorPrefix + strconv.Itoa(start+len(remote))
+			if page.NextCursor != nil && q.server != "" {
+				result["next_cursor"] = *page.NextCursor
+			}
+			if page.ContextLimit != nil {
+				result["mcp_context_limit"] = page.ContextLimit
 			}
 		}
 		if allTools > 0 {
@@ -430,27 +443,14 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if uint64(len(body)) <= min(w.MaxToolResultBytes, 16<<10) {
+		if len(body) <= outputCap {
+			if w.MCP != nil {
+				page.Report(matches, w.MCP.Notice)
+			}
 			return string(body), nil
 		}
 		if len(tools) > 0 {
 			tools = tools[:len(tools)-1]
-			continue
-		}
-		if len(remote) > 0 {
-			removed := false
-			for i := len(remote) - 1; i >= 0; i-- {
-				if remote[i].Arguments != nil {
-					remote[i].Arguments = nil
-					remote[i].OpenForArguments = true
-					remote[i].Description = previews[i]
-					removed = true
-					break
-				}
-			}
-			if !removed {
-				remote = remote[:len(remote)-1]
-			}
 			continue
 		}
 		if len(rows) == 0 {

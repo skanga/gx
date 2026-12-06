@@ -63,10 +63,7 @@ func (r *Runtime) Selected(m Match) Match {
 		m.Description = modelScalar(desc)
 		return m
 	}
-	limit, source := r.InstructionBytes, r.InstructionLimitSource
-	if source == "" {
-		limit, source = defaultInstructionBytes, "compiled default"
-	}
+	limit, source := r.limit("mcp_server_instructions_bytes", defaultInstructionBytes)
 	text := *c.instructions
 	prefix := utf8Prefix(text, limit)
 	marker := ""
@@ -80,27 +77,11 @@ func (r *Runtime) Selected(m Match) Match {
 	return m
 }
 
-func (r *Runtime) schemaLimit() (int, string) {
-	if r.SchemaLimitSource == "" {
-		return 64 << 10, "compiled default"
+func (r *Runtime) limit(name string, defaultBytes int) (int, string) {
+	if r.ResolveLimit != nil {
+		return r.ResolveLimit(name, defaultBytes)
 	}
-	return r.SchemaBytes, r.SchemaLimitSource
-}
-
-// Search rows carry an input schema. Opening or running the tool selects
-// the entire function definition, including its name and description.
-func (r *Runtime) SearchRow(m Match) Match {
-	limit, _ := r.schemaLimit()
-	if len(m.Arguments) > limit {
-		m.Arguments = nil
-		m.OpenForArguments = true
-		return m
-	}
-	selected := r.Selected(m)
-	if _, err := r.selectedSchema(selected); err != nil {
-		return m
-	}
-	return selected
+	return defaultBytes, "compiled default"
 }
 
 func (r *Runtime) selectedSchema(m Match) (string, error) {
@@ -117,7 +98,7 @@ func (r *Runtime) selectedSchema(m Match) (string, error) {
 		return "", err
 	}
 	definition := strings.TrimSuffix(schema.String(), "\n")
-	limit, source := r.schemaLimit()
+	limit, source := r.limit("mcp_selected_schema_bytes", 64<<10)
 	if len(definition) > limit {
 		rejection, _ := json.Marshal(map[string]any{"context_limit_rejection": map[string]any{
 			"name": "mcp_selected_schema_bytes", "tool": m.Name, "action": "rejected",

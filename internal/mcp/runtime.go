@@ -17,21 +17,18 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
-	InstructionBytes       int
-	InstructionLimitSource string
-	SchemaBytes            int
-	SchemaLimitSource      string
-	Notice                 func(string)
-	Confirm                Confirmation
-	releaseMods            func()
-	AgentServers           profile.NameList
-	ctx                    context.Context
-	storage, cwd           string
-	servers                []Server
-	connections            map[string]*connection
-	aliases                map[string]Match
-	reserved               map[string]toolIdentity
-	failures               map[string]error
+	ResolveLimit func(string, int) (int, string)
+	Notice       func(string)
+	Confirm      Confirmation
+	releaseMods  func()
+	AgentServers profile.NameList
+	ctx          context.Context
+	storage, cwd string
+	servers      []Server
+	connections  map[string]*connection
+	aliases      map[string]Match
+	reserved     map[string]toolIdentity
+	failures     map[string]error
 }
 
 var errOperationTimeout = errors.New("MCP operation timeout")
@@ -43,11 +40,13 @@ func (e catalogRefusal) Error() string { return string(e) }
 type toolIdentity struct{ server, name string }
 
 type Match struct {
-	Name             string          `json:"name"`
-	Server           string          `json:"server"`
-	Description      string          `json:"description"`
-	Arguments        json.RawMessage `json:"arguments,omitempty"`
-	OpenForArguments bool            `json:"open_for_arguments,omitempty"`
+	Name             string             `json:"name"`
+	Server           string             `json:"server"`
+	Description      string             `json:"description"`
+	Arguments        json.RawMessage    `json:"arguments,omitempty"`
+	Usage            []string           `json:"usage,omitempty"`
+	ContextLimit     *SearchLimitReport `json:"context_limit,omitempty"`
+	OpenForArguments bool               `json:"open_for_arguments,omitempty"`
 	fullDescription  string
 	wireName         string
 }
@@ -113,7 +112,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -326,23 +325,17 @@ func (r *Runtime) Open(name string) (string, error) {
 		}
 		sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 		if len(tools) > 0 && len(tools) <= 10 {
-			selected := slices.Clone(tools)
-			complete := true
-			for i, m := range selected {
-				selected[i] = r.SearchRow(m)
-				if selected[i].OpenForArguments {
-					complete = false
-					break
-				}
+			page, err := r.SearchPage(tools, len(tools), 0, "", 8192)
+			if err != nil {
+				return "", err
 			}
-			if complete {
-				page, err := json.Marshal(map[string]any{"tools": selected, "count": len(tools), "total_matches": len(tools)})
+			if page.ContextLimit == nil && !slices.ContainsFunc(page.Tools, func(m Match) bool { return m.OpenForArguments }) {
+				page.Report(tools, r.Notice)
+				data, err := encodeSearchPage(page)
 				if err != nil {
 					return "", err
 				}
-				if len(page) <= 8192 {
-					return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, page), nil
-				}
+				return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, data), nil
 			}
 		}
 		var b strings.Builder

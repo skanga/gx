@@ -182,8 +182,8 @@ func (a *Action) loadSkill(maxResult uint64) (string, error) {
 	if private.matches(a.Target, resourceInfo) {
 		return "", errPrivateFile
 	}
-	fileLimit, fileSource := a.workspace.ContextLimits.resolve(skillFile, 1<<20)
-	chunkLimit, chunkSource := a.workspace.ContextLimits.resolve(skillChunk, 20<<10)
+	fileLimit, fileSource := a.workspace.ContextLimits.Resolve(skillFile, 1<<20)
+	chunkLimit, chunkSource := a.workspace.ContextLimits.Resolve(skillChunk, 20<<10)
 	body, err := boundedFileText(f, resourceInfo, fileLimit)
 	if err != nil {
 		return "", err

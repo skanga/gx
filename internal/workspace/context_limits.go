@@ -54,7 +54,7 @@ func (limits *ContextLimits) Set(spec string) error {
 
 func (limits *ContextLimits) set(key, value, source string) error {
 	switch key {
-	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "mcp_server_instructions_bytes", "mcp_selected_schema_bytes", "image_adapter_output_bytes":
+	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "mcp_server_instructions_bytes", "mcp_selected_schema_bytes", "mcp_search_result_bytes", "mcp_description_bytes", "image_adapter_output_bytes":
 	default:
 		return fmt.Errorf("unknown context limit %q", key)
 	}
@@ -73,7 +73,7 @@ func (limits *ContextLimits) set(key, value, source string) error {
 	return nil
 }
 
-func (limits ContextLimits) resolve(key string, defaultBytes int) (int, string) {
+func (limits ContextLimits) Resolve(key string, defaultBytes int) (int, string) {
 	if n, ok := limits[key]; ok {
 		return n.bytes, n.source
 	}
@@ -101,7 +101,7 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 
 // Validate all input while retaining only the configured UTF-8 prefix.
 func (w *Workspace) instructionBlock(file, rel string) (string, error) {
-	limit, source := w.ContextLimits.resolve(instructionFile, 64<<10)
+	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
 	f, err := w.openTextFile(file)
 	if err != nil {
 		return "", err
@@ -141,7 +141,7 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 		files = append(files, file)
 	}
 	blocks := make([]string, len(files))
-	total, source := w.ContextLimits.resolve(instructionTotal, 128<<10)
+	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
 	used, observed, omitted := 0, 0, 0
 	// Select the closest applicable source first. Emit the retained blocks in
 	// ancestor order so that child instructions keep their usual precedence.
@@ -214,15 +214,7 @@ func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
 	return prefix, nil
 }
 
-func (limits ContextLimits) MCPInstructionLimit() (int, string) {
-	return limits.resolve("mcp_server_instructions_bytes", 2<<10)
-}
-
-func (limits ContextLimits) MCPSchemaLimit() (int, string) {
-	return limits.resolve("mcp_selected_schema_bytes", 64<<10)
-}
-
 func (limits ContextLimits) VisionOutputBytes() int {
-	n, _ := limits.resolve("image_adapter_output_bytes", 20<<10)
+	n, _ := limits.Resolve("image_adapter_output_bytes", 20<<10)
 	return n
 }
