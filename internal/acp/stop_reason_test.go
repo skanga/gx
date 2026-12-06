@@ -9,9 +9,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/agent"
 	"gx/internal/model"
@@ -249,5 +251,113 @@ func TestEditorPromptUsage(t *testing.T) {
 	result, issue = editorTestPrompt(t, &s, &wire, "Unmeasured.")
 	if issue != nil || result.Usage == nil || len(result.Usage) != 0 || strings.Contains(wire.String(), "usage_update") {
 		t.Fatal(result, issue, wire.String())
+	}
+}
+
+type compactEditorProvider struct {
+	editorSteps
+	waiting chan struct{}
+}
+
+func (p *compactEditorProvider) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
+	reply, err := p.editorSteps.Turn(ctx, history, tools, emit)
+	if len(history) > 0 && strings.Contains(history[0].Content, "archived conversation") {
+		if p.waiting != nil {
+			close(p.waiting)
+			<-ctx.Done()
+			return model.Message{}, ctx.Err()
+		}
+		reply.Content = "Retain the build decision."
+	}
+	return reply, err
+}
+
+func TestEditorManualCompact(t *testing.T) {
+	root := t.TempDir()
+	w, err := workspace.Open(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := t.TempDir()
+	ss, err := session.Open(storage, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { ss.Close() }()
+	count := int64(42)
+	p := compactEditorProvider{editorSteps: editorSteps{usage: &model.Usage{Input: &count, Output: &count}}}
+	var wire bytes.Buffer
+	s := server{initialized: true, out: json.NewEncoder(&wire), active: &active{a: &agent.Agent{Provider: &p, Session: ss, Workspace: w, Mode: "full-access"}}}
+	for i, ask := range []string{"first question", "second question"} {
+		_, issue := editorTestPrompt(t, &s, &wire, "/compact")
+		if issue == nil || *issue != (rpcError{-32600, "No context to compact."}) || p.requests != i {
+			t.Fatal(i, issue, p.requests)
+		}
+		if _, issue = editorTestPrompt(t, &s, &wire, ask); issue != nil {
+			t.Fatal(issue)
+		}
+	}
+	before := ss.ContextMessages()
+	p.failure, p.failuresLeft = refusedRequest{}, 1
+	if _, issue := editorTestPrompt(t, &s, &wire, "/compact"); issue == nil || *issue != (rpcError{-32603, "Compaction failed. Try /compact again."}) {
+		t.Fatal(issue)
+	}
+	p.waiting = make(chan struct{})
+	params := func(text string) json.RawMessage {
+		raw, err := json.Marshal(object{"sessionId": ss.ID(), "prompt": []object{{"type": "text", "text": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	wire.Reset()
+	s.dispatch(context.Background(), packet{ID: json.RawMessage("1"), Method: "session/prompt", Params: params("/compact")})
+	select {
+	case <-p.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("summary request did not arrive")
+	}
+	if _, issue := s.dispatch(context.Background(), packet{Method: "session/prompt", Params: params("continue")}); issue == nil || issue.Message != "Prompt already in progress" {
+		t.Fatal(issue)
+	}
+	s.dispatch(context.Background(), packet{Method: "session/cancel", Params: params("")})
+	s.workers.Wait()
+	if !strings.Contains(wire.String(), `"stopReason":"cancelled"`) {
+		t.Fatal(wire.String())
+	}
+	p.waiting = nil
+	if got := ss.ContextMessages(); !reflect.DeepEqual(got, before) {
+		t.Fatal("cancelled or failed summary changed context", got)
+	}
+
+	result, issue := editorTestPrompt(t, &s, &wire, " /compact ")
+	if issue != nil || result.StopReason != "end_turn" || result.Usage["inputTokens"] != 42 {
+		t.Fatal(result, issue)
+	}
+	if messages := ss.Messages(); len(messages) != len(before) {
+		t.Fatal(messages)
+	}
+	id := ss.ID()
+	if err := ss.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ss, err = session.OpenWorkspaceID(storage, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.active.a.Session = ss
+	wire.Reset()
+	if err := s.replay(ss); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(wire.String(), "first question") || strings.Contains(wire.String(), "Retain the build decision.") || strings.Contains(wire.String(), "/compact") {
+		t.Fatal(wire.String())
+	}
+	if _, issue = editorTestPrompt(t, &s, &wire, "continue"); issue != nil {
+		t.Fatal(issue)
+	}
+	data, _ := json.Marshal(p.history)
+	if strings.Contains(string(data), "/compact") || !strings.Contains(string(data), "second question") || !strings.Contains(string(data), "Retain the build decision.") {
+		t.Fatal(string(data))
 	}
 }

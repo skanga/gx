@@ -47,6 +47,7 @@ type packet struct {
 	Error   *rpcError       `json:"error"`
 }
 type active struct {
+	compacting      bool
 	recoveryVisible bool
 	catalog         []provider.CatalogModel
 	catalogChecked  time.Time
@@ -69,6 +70,7 @@ func (s *active) busy() bool {
 
 type server struct {
 	opts        Options
+	notices     bool
 	initialized bool
 	active      *active
 	out         *json.Encoder
@@ -116,6 +118,11 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		if err := s.reply(p.ID, result, issue); err != nil {
 			return err
 		}
+		if p.Method == "session/new" && issue == nil {
+			if err := s.commands(); err != nil {
+				return err
+			}
+		}
 	}
 	return lines.Err()
 }
@@ -154,18 +161,28 @@ func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
 	}
 	return s.send(v)
 }
+func (s *server) commands() error {
+	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact", "description": "Summarize context into a fresh window"}}})
+}
+
 func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "initialize" {
 		if s.initialized {
 			return nil, &rpcError{-32600, "Already initialized"}
 		}
-		var a struct{ ProtocolVersion uint32 }
+		var a struct {
+			ProtocolVersion    uint32
+			ClientCapabilities struct {
+				Session struct{ Notices map[string]json.RawMessage }
+			}
+		}
 		if json.Unmarshal(p.Params, &a) != nil || a.ProtocolVersion == 0 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
 		if err := s.opts.Authenticate(ctx); err != nil {
 			return nil, &rpcError{-32600, err.Error()}
 		}
+		s.notices = a.ClientCapabilities.Session.Notices != nil
 		s.initialized = true
 		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
@@ -180,7 +197,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		Cwd        string
 		MCPServers json.RawMessage
 		Meta       struct {
-			FX struct{ ProfileMCPServers bool }
+			FX struct {
+				ProfileMCPServers, Steer bool
+				Rerun                    []string
+			}
 		} `json:"_meta"`
 		ModeID          string
 		ConfigID, Value string
@@ -251,6 +271,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		v.a.MCP.EditorServers = servers
 		v.a.MCP.WorkspaceOnly = !a.Meta.FX.ProfileMCPServers
 		if p.Method != "session/new" {
+			if err := s.commands(); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
 			if err := s.sessionInfo(v.a.Session); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
@@ -288,6 +311,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return object{}, nil
 	}
 	if v.busy() {
+		if p.Method == "session/prompt" {
+			if !v.compacting && a.Meta.FX.Steer && len(a.Prompt) == 1 && a.Prompt[0].Type == "text" && strings.TrimSpace(a.Prompt[0].Text) == "/compact" {
+				return nil, &rpcError{-32600, "Compaction cannot steer a running turn"}
+			}
+			return nil, &rpcError{-32600, "Prompt already in progress"}
+		}
 		return nil, &rpcError{-32600, "Session is busy"}
 	}
 	switch p.Method {
@@ -341,6 +370,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if len(images) == 0 && strings.TrimSpace(prompt) == "" {
 		return nil, &rpcError{-32602, "Prompt is empty"}
 	}
+	compact := len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
+	v.compacting = compact
 	turn, cancel := context.WithCancel(ctx)
 	v.cancel = cancel
 	done := make(chan struct{})
@@ -357,12 +388,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				contextUsed = uint64(*u.Input) + uint64(*u.Output)
 			}
 		}
-		err := s.prompt(turn, v, prompt, images)
+		var err error
+		var issue *rpcError
+		if compact {
+			issue = s.compact(turn, v)
+		} else {
+			err = s.prompt(turn, v, prompt, images)
+		}
 		v.a.ReportModelUsage = nil
 		reason := "end_turn"
-		var issue *rpcError
 		switch {
 		case turn.Err() != nil:
+			issue = nil
 			reason = "cancelled"
 		case errors.Is(err, agent.ErrStepLimit):
 			reason = "max_turn_requests"
@@ -415,6 +452,36 @@ func modeOptions(current string) (object, []object) {
 	}
 	return object{"currentModeId": current, "availableModes": modes}, []object{{"id": "mode", "category": "mode", "name": "Session Mode", "type": "select", "currentValue": current, "options": options}}
 }
+func (s *server) compact(ctx context.Context, v *active) *rpcError {
+	a := v.a
+	a.Print = func(string) {}
+	if c, ok := a.Provider.(*provider.Client); ok && model.FromOpenAIOrAnthropic(c.Model) {
+		notice := fmt.Sprintf("Compaction can drop the saved thinking of %s, so the next reply may miss some context. Stop this prompt to cancel.", c.Model)
+		old := a.CompactionProgress
+		defer func() { a.CompactionProgress = old }()
+		a.CompactionProgress = func(stage agent.CompactionStage, n int) {
+			if old != nil {
+				old(stage, n)
+			}
+			if stage == agent.CompactionStarted {
+				data := object{"sessionUpdate": "notice", "severity": "info", "title": notice}
+				if !s.notices {
+					data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": notice}}
+				}
+				s.update(a.Session.ID(), data)
+			}
+		}
+	}
+	changed, err := a.Compact(ctx, "")
+	if err != nil {
+		return &rpcError{-32603, "Compaction failed. Try /compact again."}
+	}
+	if !changed {
+		return &rpcError{-32600, "No context to compact."}
+	}
+	return nil
+}
+
 func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image) error {
 	a := v.a
 	a.DiscardUnansweredPrompt = true

@@ -676,6 +676,11 @@ def editor_lifecycle():
                     result = reply["result"]
                     assert result["modes"]["currentModeId"] == "ask", result
                     session_id = result["sessionId"]
+                    notification = json.loads(process.stdout.readline())
+                    assert notification["method"] == "session/update", notification
+                    update = notification["params"]["update"]
+                    assert update["sessionUpdate"] == "available_commands_update", update
+                    assert [cmd["name"] for cmd in update["availableCommands"]] == ["compact"], update
                     assert request("session/set_mode", {"sessionId": session_id, "modeId": "auto"})["result"] is None
                     assert request("session/close", {"sessionId": session_id})["result"] == {}
                 else:

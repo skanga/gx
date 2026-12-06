@@ -68,6 +68,17 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 						t.Fatal(err)
 					}
 					if m["id"] == method {
+						if method == "session/new" && m["error"] == nil {
+							var notice struct {
+								Method string
+								Params struct {
+									Update struct{ SessionUpdate string }
+								}
+							}
+							if err := dec.Decode(&notice); err != nil || notice.Method != "session/update" || notice.Params.Update.SessionUpdate != "available_commands_update" {
+								t.Fatal(notice, err)
+							}
+						}
 						return m
 					}
 					if m["method"] != "session/update" {

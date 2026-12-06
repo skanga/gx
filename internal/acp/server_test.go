@@ -106,7 +106,7 @@ func TestEditorSession(t *testing.T) {
 				return m
 			}
 			u := m["params"].(object)["update"].(object)
-			if u["sessionUpdate"] != "session_info_update" {
+			if u["sessionUpdate"] != "session_info_update" && u["sessionUpdate"] != "available_commands_update" {
 				t.Fatal(m)
 			}
 		}
@@ -122,6 +122,9 @@ func TestEditorSession(t *testing.T) {
 	}
 	server := object{"name": "editor", "type": "http", "url": "https://example.org", "headers": []object{}}
 	id := call("session/new", object{"cwd": root, "mcpServers": []object{server}})["result"].(map[string]any)["sessionId"]
+	if u := read()["params"].(object)["update"].(object); u["sessionUpdate"] != "available_commands_update" {
+		t.Fatal(u)
+	}
 	if len(active.MCP.EditorServers) != 1 || !active.MCP.WorkspaceOnly {
 		t.Fatal("missing editor inventory")
 	}
@@ -168,13 +171,18 @@ func TestEditorSession(t *testing.T) {
 		}
 	}
 	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
-	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "session_info_update"} {
+	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "available_commands_update", "session_info_update"} {
 		m := read()
 		u := m["params"].(map[string]any)["update"].(map[string]any)
 		if u["sessionUpdate"] != kind {
 			t.Fatal(u)
 		}
 		switch kind {
+		case "available_commands_update":
+			commands := u["availableCommands"].([]any)
+			if len(commands) != 1 || commands[0].(object)["name"] != "compact" {
+				t.Fatal(u)
+			}
 		case "session_info_update":
 			stamp, _ := u["updatedAt"].(string)
 			if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil || u["title"] != "inspect" {
@@ -227,6 +235,7 @@ func TestEditorSession(t *testing.T) {
 		t.Fatal(m)
 	}
 	replacement := read()["result"].(object)["sessionId"]
+	read() // command inventory for the replacement session
 	if replacement == id {
 		t.Fatal("session ID reused")
 	}
