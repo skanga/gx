@@ -13,6 +13,7 @@ import (
 type inputEvent struct {
 	background          *terminalBackground
 	deviceAttributes    bool
+	schemeLight         *bool
 	chord               string
 	wire                *clipboardWireEvent
 	key                 key
@@ -122,6 +123,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 				continue
 			}
 			switch esc {
+			case "\x1b[?997;1n", "\x1b[?997;2n":
+				light := esc == "\x1b[?997;2n"
+				if !send(inputEvent{schemeLight: &light}) {
+					return
+				}
 			case "\x1b[M":
 				// X10 sends three mouse bytes after its CSI final.
 				source.timed = true

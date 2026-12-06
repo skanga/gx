@@ -2953,6 +2953,39 @@ for resumed in (False, True):
     t.close(terminate=True)
 requests.clear()
 
+# Live reports update the color of existing cards and preserve the composer.
+# An older sample must not win when another notification arrives mid-query.
+t = Terminal(extra_env=bg_env, first_output=b"\x1b]11;?")
+os.write(t.fd, b"\x1b]11;rgb:00/00/00\x07")
+t.expect(b"\x1b[?2031h\x1b[?996n")
+t.send(b"live theme card")
+t.expect(b"\x1b[48;2;20;20;20m \x1b[1mlive theme card")
+t.expect(b"Session continued.")
+os.write(t.fd, b"draft\x1b[?997;1n")
+t.expect(b"\x1b[c")
+os.write(t.fd, b"\x1b[?1;2c")
+t.expect(b"\x1b]11;?\x1b\\\x1b[c")
+os.write(t.fd, b"\x1b[?997;2n\x1b]11;rgb:11/11/11\x07\x1b[?1;2c")
+t.expect(b"\x1b[c")
+os.write(t.fd, b"\x1b[?1;2c")
+t.expect(b"\x1b]11;?\x1b\\\x1b[c")
+os.write(t.fd, b"\x1b]11;rgb:ff/ff/ff\x07\x1b[?1;2c")
+t.expect(b"\x1b[48;2;242;242;242m \x1b[1mlive theme card")
+t.expect(b"draft")
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+os.write(t.fd, b"\x1b[?997;1n")
+t.expect(b"\x1b[c")
+# With no reply to the query, the reported scheme supplies the fallback.
+t.expect(b"\x1b[48;5;236m\x1b[38;5;255m \x1b[1mlive theme card")
+os.write(t.fd, b"\x1b")
+t.expect(b"draft")
+os.write(t.fd, b"\x15")
+t.send(b"/quit")
+t.expect(b"\x1b[?2031l")
+t.close(finished=True)
+requests.clear()
+
 # The terminal can change color while the shell owns it. Repaint existing
 # prompt cards on fg and retain keystrokes preceding the OSC reply.
 t = Terminal(job_shell=True, extra_env=bg_env, first_output=b"\x1b]11;?")

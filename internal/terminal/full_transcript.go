@@ -534,6 +534,10 @@ func (t *Terminal) closeTranscript() {
 	fmt.Fprint(t.Out, leaveTranscriptScreen)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
+	if t.viewerThemeChanged {
+		t.viewerThemeChanged = false
+		t.repaintThemeLocked()
+	}
 }
 
 func transcriptPrompt(m model.Message) string {

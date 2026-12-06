@@ -153,8 +153,14 @@ func (t *Terminal) applyTheme(name string, palette syntax.Palette) {
 	if t.assistantStream != nil {
 		t.assistantStream.renderer.palette = palette
 	}
-	if t.raw && t.display.width > 0 && t.display.height > 1 {
+	t.repaintThemeLocked()
+	t.mu.Unlock()
+}
+
+func (t *Terminal) repaintThemeLocked() {
+	if t.viewerOpen {
+		t.viewerThemeChanged = true
+	} else if t.raw && t.display.width > 0 && t.display.height > 1 {
 		t.repaintTranscriptLocked(t.display.width, t.display.height, strings.Count(t.frame, "\n")+1, nil)
 	}
-	t.mu.Unlock()
 }

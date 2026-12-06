@@ -80,19 +80,96 @@ func (t *Terminal) refreshBackgroundLocked(events <-chan inputEvent, pending *ch
 		return
 	}
 	bg := detectBackground(t.Out, events, pending)
-	if bg == nil || t.terminalBG != nil && *bg == *t.terminalBG {
-		return
+	if bg != nil {
+		t.setBackgroundLocked(bg, &bg.light)
 	}
-	t.terminalBG, t.backgroundLight = bg, &bg.light
+}
+
+func (t *Terminal) setBackgroundLocked(bg *terminalBackground, light *bool) bool {
+	if t.backgroundLight != nil && *t.backgroundLight == *light &&
+		(t.terminalBG == nil && bg == nil || t.terminalBG != nil && bg != nil && *t.terminalBG == *bg) {
+		return false
+	}
+	t.terminalBG, t.backgroundLight = bg, light
 	_, source := profile.RequestTheme(t.Storage, "")
 	var files profile.ThemeFiles
 	palette, notice := profile.ReadThemePalette(t.Storage, t.themeName, source, true, t.backgroundLight, &files, t.themeShown)
 	if notice != "" && t.themeShown != "" {
-		return
+		return true
 	}
 	if notice == "" {
 		t.themeShown = t.themeName
 	}
 	t.themePalette, t.themeFiles = &palette, files
 	t.assistantStream.renderer.palette = palette
+	return true
+}
+
+const enableThemeReports = "\x1b[?2031h\x1b[?996n"
+const disableThemeReports = "\x1b[?2031l"
+
+// A device attributes reply fences off old replies before sampling the new
+// background. A second fence confirms the sample belongs to this request.
+type themeMonitor struct {
+	ready       bool
+	rearm       time.Time
+	timeout     <-chan time.Time
+	awaitingRGB bool
+	newer       bool
+	light       *bool
+	sample      *terminalBackground
+}
+
+func (m *themeMonitor) probe(t *Terminal) {
+	m.newer, m.awaitingRGB, m.sample = false, false, nil
+	m.timeout = time.After(200 * time.Millisecond)
+	_ = t.writeControl("\x1b[c")
+}
+
+func (m *themeMonitor) settle() {
+	m.timeout = nil
+	m.ready = true
+}
+
+func (m *themeMonitor) apply(t *Terminal) bool {
+	bg, light := m.sample, m.light
+	if bg != nil {
+		light = &bg.light
+	}
+	m.ready, m.sample, m.light = false, nil, nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.setBackgroundLocked(bg, light) {
+		return false
+	}
+	t.repaintThemeLocked()
+	return true
+}
+
+func (m *themeMonitor) handle(t *Terminal, ev inputEvent) {
+	if m.rearm.IsZero() {
+		return
+	}
+	switch {
+	case ev.schemeLight != nil:
+		m.ready = false
+		m.light = ev.schemeLight
+		if m.timeout == nil {
+			m.probe(t)
+		} else {
+			m.newer = true
+		}
+	case ev.deviceAttributes && m.timeout != nil:
+		if !m.awaitingRGB {
+			m.awaitingRGB, m.newer = true, false
+			m.timeout = time.After(200 * time.Millisecond)
+			_ = t.writeControl(backgroundQuery)
+		} else if m.newer {
+			m.probe(t)
+		} else if m.sample != nil {
+			m.settle()
+		}
+	case ev.background != nil && m.timeout != nil && m.awaitingRGB:
+		m.sample = ev.background
+	}
 }

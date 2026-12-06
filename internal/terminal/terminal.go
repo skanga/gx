@@ -165,11 +165,12 @@ type Terminal struct {
 	themeShown          string
 	assistantStream     *replyStream
 
-	display      transcriptDisplay
-	progress     turnStatus
-	activeReply  *replyStream
-	viewerOpen   bool
-	viewerOutput strings.Builder
+	display            transcriptDisplay
+	progress           turnStatus
+	activeReply        *replyStream
+	viewerOpen         bool
+	viewerThemeChanged bool
+	viewerOutput       strings.Builder
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -1335,6 +1336,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go readInput(in, t.raw, events, stopInput)
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 2)
+	var monitor themeMonitor
+	defer func() {
+		if !monitor.rearm.IsZero() {
+			_ = t.writeControl(disableThemeReports)
+		}
+	}()
 	if t.colorEnabled() && profile.ThemeFollowsBackground(t.Storage) {
 		t.terminalBG = detectBackground(t.Out, events, &initialEvent)
 		if t.terminalBG != nil {
@@ -2031,6 +2038,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			initialEvent <- inputEvent{line: launchPrompt, submit: true}
 			launchPrompt = ""
 		}
+		if t.colorEnabled() && profile.NamedThemeFollowsBackground(t.currentTheme()) {
+			if monitor.timeout == nil && time.Now().After(monitor.rearm) {
+				_ = t.writeControl(enableThemeReports)
+				monitor.rearm = time.Now().Add(30 * time.Second)
+			}
+		} else if !monitor.rearm.IsZero() {
+			_ = t.writeControl(disableThemeReports)
+			monitor = themeMonitor{}
+		}
 		source := events
 		if clipboard.result == nil && len(clipboardKeys) > 0 {
 			source = clipboardKeys
@@ -2202,6 +2218,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 		}
+		if monitor.ready && picker == nil && monitor.apply(t) {
+			if pager != nil {
+				pager.cache = nil
+			}
+			redraw()
+		}
 		select {
 		case answer := <-t.settingCheck.ready(done != nil):
 			t.hide()
@@ -2225,8 +2247,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			dismissQuestion()
 			redraw()
+		case <-monitor.timeout:
+			monitor.sample = nil
+			monitor.settle()
 		case <-themeTick:
-			if t.refreshTheme() {
+			if picker == nil && t.refreshTheme() {
 				redraw()
 			}
 		case <-progressTick:
@@ -2565,6 +2590,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if tab.progress {
 					clear += clearProgress
 				}
+				if !monitor.rearm.IsZero() {
+					clear += disableThemeReports
+					monitor = themeMonitor{}
+				}
 				if err := t.suspend(inputFile.Fd(), &cooked, clear, pasteEvents, events, &initialEvent); err != nil {
 					return err
 				}
@@ -2580,7 +2609,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				redraw()
 				continue
 			}
-			if ev.background != nil || ev.deviceAttributes {
+			if ev.schemeLight != nil || ev.background != nil || ev.deviceAttributes {
+				monitor.handle(t, ev)
 				continue
 			}
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
