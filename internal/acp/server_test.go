@@ -206,8 +206,18 @@ func TestEditorSession(t *testing.T) {
 			break
 		}
 	}
-	if call("session/close", object{"sessionId": id})["error"] != nil {
+	for _, params := range []object{nil, {"sessionId": 123}, {"sessionID": id}} {
+		got := call("session/close", params)
+		issue, _ := got["error"].(object)
+		if issue["code"] != float64(-32602) || issue["message"] != "Missing sessionId" {
+			t.Fatal(got)
+		}
+	}
+	if call("session/close", object{"sessionId": id, "prompt": "ignored"})["error"] != nil {
 		t.Fatal("close")
+	}
+	if issue := call("session/close", object{"sessionId": id})["error"].(object); issue["message"] != "Session is not active" {
+		t.Fatal(issue)
 	}
 	for _, filter := range []object{{}, {"cwd": root}} {
 		rows := call("session/list", filter)["result"].(map[string]any)["sessions"].([]any)

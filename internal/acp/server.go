@@ -156,7 +156,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	defer func() {
 		cancel()
 		s.workers.Wait()
-		s.endSession("exit")
+		s.endSession("exit", nil)
 		s.sessionHooks.Close()
 	}()
 	lines := bufio.NewReader(in)
@@ -219,14 +219,14 @@ func (s *server) stopPrompt(cause error) {
 		v.cancel = nil
 	}
 }
-func (s *server) releaseSession() error { return s.endSession("other") }
-func (s *server) endSession(reason string) error {
+func (s *server) releaseSession() error { return s.endSession("other", new(agent.SessionSwitch)) }
+func (s *server) endSession(reason string, cause error) error {
 	v := s.active
 	if v == nil {
 		return nil
 	}
-	s.stopPrompt(nil)
-	childErr := v.a.CloseEditorChildren()
+	s.stopPrompt(cause)
+	childErr := v.a.CloseEditorChildren(cause)
 	s.sessionHooks.End(v.a, reason)
 	v.a.Workspace.CloseShellJobs()
 	v.a.MCP.Close()
@@ -346,6 +346,24 @@ func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
 	return params, nil
 }
 
+func (s *server) closeSession(raw json.RawMessage) (any, *rpcError) {
+	if raw == nil {
+		return nil, &rpcError{-32602, "Missing params"}
+	}
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["sessionId"], &id) != nil || id == "" {
+		return nil, &rpcError{-32602, "Missing sessionId"}
+	}
+	if s.active == nil || s.active.a.Session.ID() != id {
+		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if err := s.releaseSession(); err != nil {
+		return nil, &rpcError{-32603, "Failed to close session cleanly"}
+	}
+	return object{}, nil
+}
+
 func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "initialize" {
 		if s.initialized {
@@ -381,6 +399,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "$/cancel_request" {
 		s.cancelRequest(p.Params)
 		return nil, nil
+	}
+	if p.Method == "session/close" {
+		return s.closeSession(p.Params)
 	}
 	if p.Method == "session/list" {
 		return s.list(p.Params)
@@ -440,8 +461,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
 		v := s.active
 		if v != nil && id == v.a.Session.ID() && cwd != v.a.Workspace.Root {
-			// The new agent needs the same session's writer lock.
-			if err := s.releaseSession(); err != nil {
+			// The new agent needs the same session's writer lock. Reopening preserves reports owed by its children.
+			if err := s.endSession("other", nil); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 			v = nil
@@ -451,7 +472,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				s.stopPrompt(agent.ErrEditorReconnect)
 			} else {
 				s.stopPrompt(nil)
-				if err := v.a.CloseEditorChildren(); err != nil {
+				if err := v.a.CloseEditorChildren(nil); err != nil {
 					return nil, &rpcError{-32603, err.Error()}
 				}
 			}
@@ -522,18 +543,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "session/close", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
 	v := s.active
-	if v == nil && p.Method != "session/close" {
+	if v == nil {
 		return nil, &rpcError{-32602, "No active session"}
 	}
 	if a.SessionID == "" {
 		return nil, &rpcError{-32602, "Missing sessionId"}
 	}
-	if v == nil || v.a.Session.ID() != a.SessionID {
+	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
 	if p.Method == "session/cancel" {
@@ -541,17 +562,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			v.cancel(nil)
 		}
 		if !v.busy() {
-			if err := v.a.CloseEditorChildren(); err != nil {
+			if err := v.a.CloseEditorChildren(nil); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 		}
 		return json.RawMessage("null"), nil
-	}
-	if p.Method == "session/close" {
-		if err := s.releaseSession(); err != nil {
-			return nil, &rpcError{-32603, err.Error()}
-		}
-		return object{}, nil
 	}
 	if v.busy() {
 		if p.Method != "session/prompt" {

@@ -235,7 +235,7 @@ func (a *Agent) EditorChildrenWorking() bool {
 
 // CloseEditorChildren releases workers retained by a completed reconnect.
 // Call after joining the foreground prompt and before releasing the session.
-func (a *Agent) CloseEditorChildren() error { return a.closeChildHost(nil) }
+func (a *Agent) CloseEditorChildren(cause error) error { return a.closeChildHost(cause) }
 
 func (a *Agent) closeChildHost(cause error) error {
 	h := a.children

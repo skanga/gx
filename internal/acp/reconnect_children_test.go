@@ -94,7 +94,7 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				}
 				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
 			}
-			defer s.endSession("exit")
+			defer s.endSession("exit", nil)
 			request := func(method string, params object) any {
 				t.Helper()
 				raw, err := json.Marshal(params)
@@ -177,6 +177,93 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				if err != nil || strings.Count(string(log), "tools/call") != 1 {
 					t.Fatal(string(log), err)
 				}
+			}
+		})
+	}
+}
+
+type waitingChild struct{ started chan struct{} }
+
+func (p waitingChild) Turn(ctx context.Context, _ []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	close(p.started)
+	<-ctx.Done()
+	return model.Message{}, ctx.Err()
+}
+
+func TestLeavingSessionCancelsDelegatedWork(t *testing.T) {
+	for _, method := range []string{"session/close", "session/new", "close after reconnect"} {
+		t.Run(method, func(t *testing.T) {
+			root, store := t.TempDir(), t.TempDir()
+			started := make(chan struct{})
+			parent := reconnectModel(func(history []model.Message, _ []model.Tool) model.Message {
+				if history[len(history)-1].Role == "user" {
+					return model.Message{Role: "assistant", Calls: []model.Call{{ID: "work", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"work"}}`}}}
+				}
+				return model.Message{Role: "assistant", Content: "waiting"}
+			})
+			var output bytes.Buffer
+			s := server{initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
+			s.opts.Open = func(_ context.Context, cwd, id string) (*agent.Agent, error) {
+				w, err := workspace.Open(cwd, "")
+				if err != nil {
+					return nil, err
+				}
+				ss, err := session.Open(store, cwd, false)
+				if err != nil {
+					return nil, err
+				}
+				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return waitingChild{started}, "fixture" }}, nil
+			}
+			defer s.endSession("exit", nil)
+			call := func(method string, params object) any {
+				t.Helper()
+				raw, err := json.Marshal(params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage("1"), Method: method, Params: raw})
+				if issue != nil {
+					t.Fatal(issue)
+				}
+				return v
+			}
+			id := call("session/new", object{"cwd": root}).(object)["sessionId"].(string)
+			call("session/prompt", object{"sessionId": id, "prompt": []object{{"type": "text", "text": "delegate"}}})
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("child did not start")
+			}
+			switch method {
+			case "session/close":
+				call(method, object{"sessionId": id})
+			case "session/new":
+				call(method, object{"cwd": root})
+			case "close after reconnect":
+				call("session/resume", object{"sessionId": id})
+				if !s.active.a.EditorChildrenWorking() {
+					t.Fatal("reconnect did not retain child")
+				}
+				call("session/close", object{"sessionId": id})
+			}
+			if !strings.Contains(output.String(), `"stopReason":"cancelled"`) {
+				t.Fatal("prompt did not return cancelled")
+			}
+			saved, err := session.OpenStoredID(store, root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer saved.Close()
+			if tasks, reports := saved.PendingChildTasks(), saved.PendingChildReports(); len(tasks) != 0 || len(reports) != 0 {
+				t.Fatalf("closed session still owes child work: tasks=%v reports=%v", tasks, reports)
+			}
+			child, err := saved.OpenChild("helper")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer child.Close()
+			if got := child.CurrentChildWork(); got.Outcome != "cancelled" {
+				t.Fatalf("child work after close: %+v", got)
 			}
 		})
 	}
