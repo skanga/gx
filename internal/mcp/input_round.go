@@ -37,7 +37,7 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := c.call("tools/call", params)
+		result, err := c.toolRound(ctx, params)
 		if cancelled {
 			return nil, ErrInputCancelled
 		}
@@ -76,6 +76,17 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 		case <-time.After(delay):
 		}
 	}
+}
+
+func (c *rpcClient) toolRound(ctx context.Context, params map[string]any) (map[string]json.RawMessage, error) {
+	if c.modern && c.http != nil {
+		msg, err := c.http.exchangeContext(ctx, c.request("tools/call", params), true)
+		if err != nil {
+			return nil, err
+		}
+		return rpcResult(msg)
+	}
+	return c.call("tools/call", params)
 }
 
 func inputRequests(result map[string]json.RawMessage) ([]entry, error) {

@@ -8,7 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -729,5 +732,111 @@ func TestLegacySessionRenewalBoundaries(t *testing.T) {
 				t.Fatalf("calls=%d inits=%d err=%v", calls, inits, err)
 			}
 		})
+	}
+}
+
+func TestModernHTTPInterruptedCommandKeepsOtherRequestsAlive(t *testing.T) {
+	storage := t.TempDir()
+	config := `{"mcpServers":{"remote":{"type":"http","url":"http://localhost/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(storage, "mcp.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var runtime Runtime
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if _, err := runtime.Refresh(ctx, storage, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+
+	var discoveries atomic.Int32
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var msg struct {
+			ID     int
+			Method string
+			Params struct{ Arguments struct{ Tag string } }
+		}
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		var result string
+		switch msg.Method {
+		case "server/discover":
+			discoveries.Add(1)
+			result = fmt.Sprintf(`{"resultType":"complete","supportedVersions":[%q],"capabilities":{"tools":{}}}`, modernVersion)
+		case "tools/list":
+			result = `{"resultType":"complete","tools":[{"name":"echo","inputSchema":{"type":"object"}}],"ttlMs":60000}`
+		case "tools/call":
+			tag := msg.Params.Arguments.Tag
+			if tag != "later" {
+				started <- tag
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-release:
+				}
+			}
+			result = fmt.Sprintf(`{"content":[{"type":"text","text":%q}]}`, tag)
+		default:
+			return nil, fmt.Errorf("unexpected %s", msg.Method)
+		}
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":%s}`, msg.ID, result)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	if _, err := runtime.Search("", "remote"); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, tag string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			value, err := runtime.RunCommand(ctx, "mcp_remote_echo", fmt.Sprintf(`{"tag":%q}`, tag), "")
+			if err == nil && value != tag+"\n" {
+				err = fmt.Errorf("wrong caller received %q", value)
+			}
+			done <- err
+		}()
+		return done
+	}
+	awaitStart := func(tag string) {
+		t.Helper()
+		select {
+		case got := <-started:
+			if got != tag {
+				t.Fatalf("wanted %s, saw %s", tag, got)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	first, cancel := context.WithCancel(ctx)
+	defer cancel()
+	one := run(first, "one")
+	awaitStart("one")
+	two := run(ctx, "two")
+	awaitStart("two")
+	cancel()
+	if err := <-one; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted call: %v", err)
+	}
+	if err := <-run(ctx, "later"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-two:
+		t.Fatalf("sibling returned early: %v", err)
+	default:
+	}
+	close(release)
+	if err := <-two; err != nil {
+		t.Fatal(err)
+	}
+	if discoveries.Load() != 1 {
+		t.Fatalf("rediscovered server %d times", discoveries.Load())
 	}
 }

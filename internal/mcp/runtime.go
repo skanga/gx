@@ -564,11 +564,20 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			return answer, err
 		}
 	}
-	err = c.withContext(opCtx, func() error {
-		var e error
-		result, e = c.callTool(opCtx, m, json.RawMessage(args), ask)
-		return e
-	})
+	if c.modern && c.http != nil {
+		stop := context.AfterFunc(c.http.ctx, func() { cancel(context.Canceled) })
+		defer stop()
+		result, err = c.callTool(opCtx, m, json.RawMessage(args), ask)
+		if opCtx.Err() != nil {
+			err = opCtx.Err()
+		}
+	} else {
+		err = c.withContext(opCtx, func() error {
+			var e error
+			result, e = c.callTool(opCtx, m, json.RawMessage(args), ask)
+			return e
+		})
+	}
 	if err != nil {
 		if errors.Is(err, ErrInputCancelled) {
 			return "", err
@@ -585,6 +594,9 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		}
 		if context.Cause(opCtx) == errOperationTimeout {
 			err = fmt.Errorf("gx stopped waiting for MCP server '%s': it did not answer within its operation timeout. The tool may have run. Raise operation_timeout_ms for this server in its MCP config if it needs longer.", m.Server)
+		}
+		if c.modern && c.http != nil && opCtx.Err() != nil {
+			return "", err
 		}
 		var lost *lostToolCall
 		if errors.As(err, &lost) {

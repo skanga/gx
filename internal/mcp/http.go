@@ -111,11 +111,15 @@ func (w *httpWire) cancelCall(id int) {
 }
 
 func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]json.RawMessage, error) {
+	return w.exchangeContext(w.ctx, message, modern)
+}
+
+func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, modern bool) (map[string]json.RawMessage, error) {
 	var payload bytes.Buffer
 	if err := encodeMessage(&payload, message); err != nil {
 		return nil, err
 	}
-	req, err := w.newRequest(w.ctx, "POST", &payload)
+	req, err := w.newRequest(ctx, "POST", &payload)
 	if err != nil {
 		return nil, err
 	}
@@ -155,8 +159,8 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
-		if w.ctx.Err() != nil {
-			return nil, w.ctx.Err()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return nil, errors.New("MCP HTTP request failed")
 	}
