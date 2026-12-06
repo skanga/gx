@@ -163,6 +163,24 @@ func TestEditorSession(t *testing.T) {
 			t.Fatal("invalid load replaced the active editor inventory")
 		}
 	}
+	for _, tc := range []struct {
+		cwd     any
+		message string
+	}{
+		{"", "cwd must be an absolute path"},
+		{42, "cwd must be a string"},
+		{filepath.Join(root, "missing"), "cwd must name an existing directory"},
+		{filepath.Join(root, "sample.txt"), "cwd must name an existing directory"},
+	} {
+		got := call("session/new", object{"cwd": tc.cwd})
+		issue, _ := got["error"].(object)
+		if issue["message"] != tc.message || issue["code"] != float64(-32602) {
+			t.Fatalf("cwd %v: %v", tc.cwd, got)
+		}
+	}
+	if reply := call("session/resume", object{"sessionId": id, "cwd": nil, "mcpServers": []object{server}}); reply["error"] != nil {
+		t.Fatal(reply)
+	}
 	prompt := object{"sessionId": id, "prompt": []object{{"type": "text", "text": "inspect"}}}
 	write(object{"id": "prompt", "method": "session/prompt", "params": prompt})
 	var text string
@@ -202,7 +220,7 @@ func TestEditorSession(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
-	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
+	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
 	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "available_commands_update", "session_info_update"} {
 		m := read()
 		u := m["params"].(map[string]any)["update"].(map[string]any)

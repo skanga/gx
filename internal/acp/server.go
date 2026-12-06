@@ -107,6 +107,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
+	workspaceRoot  string
 	permissionMode string
 	sessionHooks   agent.SessionHooks
 	opts           Options
@@ -276,6 +277,34 @@ func (s *server) commands() error {
 	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact", "description": "Summarize context into a fresh window"}}})
 }
 
+// An editor connection retains its last successfully activated workspace,
+// including between closing one session and opening the next.
+func (s *server) sessionWorkspace(raw json.RawMessage) (string, *rpcError) {
+	var cwd string
+	if raw == nil || string(raw) == "null" {
+		if s.workspaceRoot != "" {
+			return s.workspaceRoot, nil
+		}
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return "", &rpcError{-32603, err.Error()}
+		}
+	} else if json.Unmarshal(raw, &cwd) != nil {
+		return "", &rpcError{-32602, "cwd must be a string"}
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", &rpcError{-32602, "cwd must be an absolute path"}
+	}
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err == nil {
+		if info, err := os.Stat(cwd); err == nil && info.IsDir() {
+			return cwd, nil
+		}
+	}
+	return "", &rpcError{-32602, "cwd must name an existing directory"}
+}
+
 func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "initialize" {
 		if s.initialized {
@@ -317,7 +346,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	var a struct {
 		SessionID                      string
-		Cwd                            string
+		Cwd                            json.RawMessage
 		MCPServers                     json.RawMessage
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
@@ -344,15 +373,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, err.Error()}
 			}
 		}
-		if a.Cwd == "" {
-			var err error
-			a.Cwd, err = os.Getwd()
-			if err != nil {
-				return nil, &rpcError{-32603, err.Error()}
-			}
-		}
-		if !filepath.IsAbs(a.Cwd) {
-			return nil, &rpcError{-32602, "cwd must be an absolute path"}
+		cwd, issue := s.sessionWorkspace(a.Cwd)
+		if issue != nil {
+			return nil, issue
 		}
 		servers, err := mcp.ParseEditorServers(a.MCPServers)
 		if err != nil {
@@ -366,11 +389,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 		}
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
-		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, a.Cwd, servers, workspaceOnly)
+		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
 		v := s.active
 		if v != nil && id == v.a.Session.ID() {
-			cwd, err := filepath.EvalSymlinks(a.Cwd)
-			if err != nil || filepath.Clean(cwd) != v.a.Workspace.Root {
+			if cwd != v.a.Workspace.Root {
 				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
 			}
 			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
@@ -382,7 +404,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 			}
 		} else {
-			run, err := s.opts.Open(ctx, a.Cwd, id)
+			run, err := s.opts.Open(ctx, cwd, id)
 			if err != nil {
 				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
 					return nil, &rpcError{-32600, err.Error()}
@@ -409,6 +431,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			id = run.Session.ID()
 			v = &active{a: run}
 			s.active = v
+			s.workspaceRoot = run.Workspace.Root
 		}
 		if p.Method == "session/load" {
 			if err := s.replay(v.a.Session); err != nil {
