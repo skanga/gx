@@ -385,7 +385,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
 		defer display.finishLine()
 	}
-	confirm := func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
+	a := agent.Agent{HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	var sessionHooks agent.SessionHooks
+	defer sessionHooks.End(&a, "exit")
+	defer sessionHooks.Close()
+	a.Confirm = func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
 		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable
 		}
@@ -393,17 +397,18 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			display.finishLine()
 		}
 		fmt.Fprint(os.Stderr, question.Text, "\nAllow? [y/N] ")
+		sessionHooks.Notification(&a, "permission_prompt", "gx needs your permission to continue")
 		line, err := readLine(ctx)
 		if err == io.EOF {
 			err = nil
 		}
 		return strings.TrimSpace(line), err
 	}
-	a := agent.Agent{HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
-	var endHooks agent.SessionEndHooks
-	defer endHooks.End(&a, "exit")
 	if display != nil && stdinTTY && term.IsTerminal(os.Stderr.Fd()) {
-		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, display.finishLine)}
+		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, func() {
+			display.finishLine()
+			sessionHooks.Notification(&a, "question", "gx has a question for you")
+		})}
 		defer a.MCP.Close()
 	}
 	if ms, err := strconv.ParseUint(os.Getenv("GX_TEST_RECOVERY_RETRY_BUDGET_MS"), 10, 32); err == nil && ms >= 100 && ms <= 300000 {

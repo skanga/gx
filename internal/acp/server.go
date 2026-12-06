@@ -69,16 +69,16 @@ func (s *active) busy() bool {
 }
 
 type server struct {
-	sessionEndHooks agent.SessionEndHooks
-	opts            Options
-	notices         bool
-	initialized     bool
-	active          *active
-	out             *json.Encoder
-	writeMu         sync.Mutex
-	pending         sync.Map
-	sequence        atomic.Uint64
-	workers         sync.WaitGroup
+	sessionHooks agent.SessionHooks
+	opts         Options
+	notices      bool
+	initialized  bool
+	active       *active
+	out          *json.Encoder
+	writeMu      sync.Mutex
+	pending      sync.Map
+	sequence     atomic.Uint64
+	workers      sync.WaitGroup
 }
 
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
@@ -88,7 +88,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		cancel()
 		s.workers.Wait()
 		s.endSession("exit")
-		s.sessionEndHooks.Close()
+		s.sessionHooks.Close()
 	}()
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 4096), 32<<20)
@@ -144,7 +144,7 @@ func (s *server) endSession(reason string) error {
 		return nil
 	}
 	s.stopPrompt()
-	s.sessionEndHooks.End(v.a, reason)
+	s.sessionHooks.End(v.a, reason)
 	v.a.Workspace.CloseShellJobs()
 	v.a.MCP.Close()
 	s.active = nil

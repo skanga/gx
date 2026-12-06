@@ -41,7 +41,7 @@ func endHookFixture(t *testing.T, command string) (*Agent, string) {
 func TestSessionEndOnlyOnceForStartedParent(t *testing.T) {
 	a, path := endHookFixture(t, "cat >> ends; echo >> ends")
 	id := a.Session.ID()
-	var end SessionEndHooks
+	var end SessionHooks
 	defer end.Close()
 	end.End(a, "exit")
 	a.sessionStart(context.Background())
@@ -74,7 +74,7 @@ func TestSessionEndOnlyOnceForStartedParent(t *testing.T) {
 
 func TestSessionEndSwitchAndExitBudget(t *testing.T) {
 	a, path := endHookFixture(t, "cat >> ends; echo >> ends; sleep 30; echo late >> ends")
-	var end SessionEndHooks
+	var end SessionHooks
 	defer end.Close()
 	a.sessionStart(context.Background())
 	start := time.Now()

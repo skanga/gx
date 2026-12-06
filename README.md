@@ -171,6 +171,8 @@ Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool an
 
 A `SessionStart` hook runs before the first prompt in a saved session. Use the `startup` matcher for a new session and `resume` when reopening one. Its output becomes system context for subsequent requests in that session. A `SessionEnd` hook receives `reason=other` when switching or closing a session and `reason=exit` when quitting gx. A switch runs the hook in the background. Exit hooks share a 1.5-second budget. `--no-save` skips both session hooks.
 
+In `gx ask`, a `Notification` hook runs in the background when an approval prompt or an MCP question needs an answer. Use the `permission_prompt` or `question` matcher. The hook receives the prompt type and a short message.
+
 An `Interrupt` hook runs once after an interactive user stops a running turn with Ctrl+C or the Escape confirmation. Steering and reopening the session do not retrigger it.
 
 A `UserPromptSubmit` hook can block a prompt before it is saved, rewrite it with `hookSpecificOutput.updatedPrompt`, or add context with `hookSpecificOutput.additionalContext`. An `InstructionsLoaded` hook can omit a project or nested `AGENTS.md` file by exiting with status 2. Use the `session_start` and `nested_traversal` matchers to distinguish those loads.

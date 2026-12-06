@@ -3394,11 +3394,35 @@ t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
 t.expect(b"Done.")
 t.close(finished=True)
 # The probe can share a read with typeahead; complete the approval only after its prompt.
+notification_home = tmp / "notification-profile"
+notification_home.mkdir()
+(notification_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
+notification_env = dict(ask_theme_env, GX_HOME=str(notification_home), AI_AGENT="")
+(notification_home / "hooks.json").write_text(json.dumps({"hooks": {"Notification": [
+    {"matcher": kind, "hooks": [{"type": "command", "command":
+        f'cat > "$GX_HOME/{kind}.$$.tmp"; mv "$GX_HOME/{kind}.$$.tmp" "$GX_HOME/{kind}.json"; sleep 30'}]}
+    for kind in ("permission_prompt", "question")
+]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **notification_env),
+               capture_output=True, check=True)
+
+def expect_ask_notification(kind, message):
+    path = notification_home / (kind + ".json")
+    deadline = time.monotonic() + 5
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert json.loads(path.read_text()) == {
+        "notification_type": kind, "message": message, "hook_event_name": "Notification",
+        "fx_surface": "ask", "session_id": None, "transcript_path": None,
+        "permission_mode": "", "cwd": str(repo),
+    }
+
 requests.clear()
 steps = [("read_file", {"path":"sample.txt"})]
-t = Terminal(flags=("ask", "--ask", "--no-save", "Approve a read."), first_output=probe, extra_env=ask_theme_env)
+t = Terminal(flags=("ask", "--ask", "--no-save", "Approve a read."), first_output=probe, extra_env=notification_env)
 os.write(t.fd, b"y" + light_reply + fence_reply)
 t.expect(b"Allow? [y/N]")
+expect_ask_notification("permission_prompt", "gx needs your permission to continue")
 assert termios.tcgetattr(t.fd) == t.original_mode
 t.send(b"")
 t.expect(b"Session continued.")
@@ -5869,8 +5893,10 @@ for variant in ("profile", "choice"):
     wire.write_text("")
     requests.clear()
     steps = [("toolbox", {"run": alias, "arguments": typed})]
+    if variant == "choice":
+        shutil.copyfile(mcp_file, notification_home / "mcp.json")
     t = Terminal(flags=("ask", "--no-save", "--no-color", "--yolo", "Fill out the form."),
-                 first_output=b"gx ask --help")
+                 first_output=b"gx ask --help", extra_env={"GX_HOME": str(notification_home), "AI_AGENT": ""} if variant == "choice" else None)
     if variant == "profile":
         for prompt, line in [(b"requests name", b"xy"), (b"did not satisfy", b"1"), (b"requests name", b"Ana"),
                              (b"requests age", b"23"), (b"requests ratio", b"0.3"),
@@ -5881,6 +5907,7 @@ for variant in ("profile", "choice"):
             t.send(line)
     else:
         t.expect(b"choose how to fill next")
+        expect_ask_notification("question", "gx has a question for you")
         t.send(b"1")
         t.expect(b"requests next")
         t.send(b"2")

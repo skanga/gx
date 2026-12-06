@@ -94,7 +94,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
-	sessionEndHooks    agent.SessionEndHooks
+	sessionHooks       agent.SessionHooks
 	ExplicitProvider   string
 	HookCommand        func(context.Context, string, []string, io.Writer) error
 	ModCommand         func(context.Context, string, []string, io.Writer) error
@@ -659,7 +659,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	}
 	t.Model = modelID
 	previous := t.Agent.Session
-	t.sessionEndHooks.End(t.Agent, "other")
+	t.sessionHooks.End(t.Agent, "other")
 	t.Agent.Workspace.CloseShellJobs()
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
@@ -1019,8 +1019,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
-	defer t.sessionEndHooks.Close()
-	defer t.sessionEndHooks.End(t.Agent, "exit")
+	defer t.sessionHooks.Close()
+	defer t.sessionHooks.End(t.Agent, "exit")
 	defer t.Agent.Workspace.CloseShellJobs()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
