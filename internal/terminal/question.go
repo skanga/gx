@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -22,8 +23,8 @@ type questionBatch struct {
 	drafts                      []composer
 	answers                     []string
 	renderedPage, renderedWidth int
-	questionText                string
-	descriptions                []string
+	heading                     []string
+	options                     [][]questionOptionRow
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
@@ -131,6 +132,134 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	return true, false
 }
 
+// Each option row has separate label and description spans so moving the
+// selection changes only the label, even when both share a terminal line.
+type questionOptionRow struct {
+	label, description string
+	gap                int
+}
+
+func questionDescriptionColumn(width int) int {
+	switch {
+	case width >= 72:
+		return 37
+	case width >= 52:
+		return 29
+	default:
+		return 0
+	}
+}
+
+func questionOptionRows(number int, label, description string, width int, sideBySide, color bool, palette syntax.Palette) []questionOptionRow {
+	prefix := fmt.Sprintf("  [%d] ", number)
+	indent := min(len(prefix), max(0, width-2))
+	column := 0
+	if sideBySide && description != "" {
+		column = questionDescriptionColumn(width)
+	}
+	labelWidth := width
+	if column > 0 {
+		labelWidth = column - 1
+	}
+	writer := blockWriter{width: labelWidth, indent: indent, continuation: strings.Repeat(" ", indent)}
+	writer.writeCells(prefix)
+	writer.writeWords(label)
+	var rows []questionOptionRow
+	for _, line := range strings.Split(writer.out.String(), "\n") {
+		rows = append(rows, questionOptionRow{label: line})
+	}
+	if description == "" {
+		return rows
+	}
+	start := 0
+	if column == 0 {
+		start = len(rows)
+		column = indent
+	}
+	descWidth := max(1, width-column)
+	rendered := questionMarkdown(description, descWidth, color, palette)
+	open, close := palette.Style("dim", "", "")
+	restoreDim := strings.NewReplacer("\x1b[0m", "\x1b[0m"+open, "\x1b[39m", "\x1b[39m"+open)
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		wordWrap := blockWriter{width: descWidth}
+		wordWrap.writeWords(line)
+		for _, part := range strings.Split(wordWrap.out.String(), "\n") {
+			if start == len(rows) {
+				rows = append(rows, questionOptionRow{})
+			}
+			r := &rows[start]
+			r.gap = max(0, column-blockWidth(r.label))
+			r.description = open + restoreDim.Replace(part) + close
+			start++
+		}
+	}
+	return rows
+}
+
+// Keep the question on screen while scrolling the choices. Count hidden
+// choices by their label rows so a wrapped description counts only once.
+func questionWindow(heading, body []string, starts []int, focus, end, width, height int, palette syntax.Palette) ([]string, int) {
+	if len(heading)+len(body) <= height {
+		return append(append([]string(nil), heading...), body...), len(heading) + focus
+	}
+	if height <= 1 {
+		return body[focus : focus+1], 0
+	}
+	headCount := min(len(heading), max(1, height-min(3, len(body))-1))
+	rows := append([]string(nil), heading[:headCount]...)
+	if headCount < len(heading) {
+		last := rows[headCount-1 : headCount]
+		clipPanelLines(last, max(0, width-1))
+		last[0] = strings.TrimRight(last[0], " ") + "…"
+	}
+	spare := height - len(rows)
+	if spare > min(3, len(body)) {
+		rows = append(rows, "")
+		spare--
+	}
+	top, count := 0, min(spare, len(body))
+	if len(body) > spare {
+		if spare < 3 {
+			top = max(0, focus-spare+1)
+		} else if end <= spare-1 {
+			count = spare - 1
+		} else {
+			top = min(focus, max(0, end-(spare-2)))
+			if next := sort.SearchInts(starts, top); next < len(starts) && starts[next] <= focus {
+				top = starts[next]
+			}
+			if top+spare-1 >= len(body) {
+				top, count = len(body)-(spare-1), spare-1
+			} else if top == 0 {
+				count = spare - 1
+			} else {
+				count = spare - 2
+			}
+		}
+	}
+	marker := func(arrow string, hidden int) string {
+		label := arrow + " more"
+		if hidden > 0 {
+			label = fmt.Sprintf("%s %d more", arrow, hidden)
+		}
+		line := []string{label}
+		clipPanelLines(line, width)
+		return palette.Paint("dim", line[0])
+	}
+	if top > 0 && spare >= 3 {
+		rows = append(rows, marker("↑", sort.SearchInts(starts, top)))
+	}
+	cursor := len(rows) + focus - top
+	rows = append(rows, body[top:top+count]...)
+	if top+count < len(body) && spare >= 3 {
+		rows = append(rows, marker("↓", len(starts)-sort.SearchInts(starts, top+count)))
+	}
+	return rows, cursor
+}
+
 func (t *Terminal) drawQuestion(b *questionBatch) {
 	i := b.current
 	q := b.entries[i]
@@ -141,93 +270,70 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		}
 	}
 	head := fmt.Sprintf("Q%d of %d: ", i+1, len(b.entries))
+	budget := width - 1
+	var palette syntax.Palette
+	if t.raw && t.themePalette != nil {
+		palette = *t.themePalette
+	}
 	if b.renderedWidth != width || b.renderedPage != i {
-		if b.choicesOnly || b.allowEmpty {
-			b.questionText = q.Text
-		} else {
-			b.questionText = questionMarkdown(q.Text, width-len(head)-1, false, syntax.Palette{})
+		heading := q.Text
+		if !b.choicesOnly && !b.allowEmpty {
+			heading = questionMarkdown(q.Text, budget-len(head), false, syntax.Palette{})
 		}
-		b.descriptions = make([]string, len(q.Options))
+		b.heading = nil
+		for _, line := range strings.Split(head+heading, "\n") {
+			b.heading = append(b.heading, wrapRows(line, budget)...)
+		}
+		b.options = nil
 		for n, opt := range q.Options {
-			if opt.Description != "" {
-				b.descriptions[n] = questionMarkdown(opt.Description, width-5, false, syntax.Palette{})
-			}
+			b.options = append(b.options, questionOptionRows(n+1, opt.Label, opt.Description, budget, t.raw, t.colorEnabled(), palette))
+		}
+		if !b.choicesOnly {
+			b.options = append(b.options, questionOptionRows(len(q.Options)+1, "Other (free text)", "", budget, t.raw, t.colorEnabled(), palette))
 		}
 		b.renderedWidth, b.renderedPage = width, i
 	}
-	lines := strings.Split(head+b.questionText, "\n")
-	optionStart := len(lines)
-	selectedLine := 0
-	for n := 0; n < len(q.Options) || n == len(q.Options) && !b.choicesOnly; n++ {
-		label := "Other (free text)"
-		desc := ""
-		if n < len(q.Options) {
-			label = q.Options[n].Label
-			desc = b.descriptions[n]
+	var rows []string
+	var starts []int
+	selectedRow := 0
+	for n, option := range b.options {
+		starts = append(starts, len(rows))
+		selected := n == b.selected[i]
+		slot := "dim"
+		if selected {
+			slot = "selected_completion"
+			selectedRow = len(rows)
 		}
-		marker := "  "
-		if n == b.selected[i] {
-			marker = "❯ "
-			selectedLine = len(lines)
-		}
-		lines = append(lines, fmt.Sprintf("%s[%d] %s", marker, n+1, label))
-		if desc != "" {
-			for _, line := range strings.Split(desc, "\n") {
-				lines = append(lines, "    "+line)
+		for j, r := range option {
+			label := r.label
+			if selected && j == 0 {
+				// The marker occupies the first of the two indent cells.
+				label = "❯" + strings.TrimPrefix(label, " ")
 			}
+			rows = append(rows, palette.Paint(slot, label)+strings.Repeat(" ", r.gap)+r.description)
 		}
 	}
-	selectedOption := selectedLine
-	freeform := b.selected[i] == len(q.Options)
 	if !t.raw {
-		t.print(strings.Join(lines, "\n") + "\nChoose a number or enter an answer: ")
+		t.print(strings.Join(b.heading, "\n") + "\n" + strings.Join(rows, "\n") + "\nChoose a number or enter an answer: ")
 		return
 	}
+	freeform := b.selected[i] == len(q.Options)
 	cursorColumn := 0
 	if freeform {
 		prefix := "Answer: "
-		if width <= len(prefix)+1 {
+		if budget <= len(prefix) {
 			prefix = ""
 		}
-		text, back := b.drafts[i].viewport(width - 1 - len(prefix))
-		lines = append(lines, prefix+text)
-		selectedLine = len(lines) - 1
+		text, back := b.drafts[i].viewport(budget - len(prefix))
+		selectedRow = len(rows)
+		rows = append(rows, palette.Paint("selected_completion", prefix+text))
 		cursorColumn = len(prefix) + uniseg.StringWidth(text) - back
 	}
-	var palette syntax.Palette
-	if t.themePalette != nil {
-		palette = *t.themePalette
+	end := len(rows)
+	if next := b.selected[i] + 1; next < len(starts) {
+		end = starts[next]
 	}
-	var rows []string
-	selectedRow := 0
-	for j, line := range lines {
-		if j == selectedLine {
-			selectedRow = len(rows)
-		}
-		slot := ""
-		if j >= optionStart {
-			slot = "dim"
-		}
-		if j == selectedOption || freeform && j == selectedLine {
-			slot = "selected_completion"
-		}
-		g := uniseg.NewGraphemes(line)
-		var row strings.Builder
-		cols := 0
-		for g.Next() {
-			if cols > 0 && cols+g.Width() > width-1 {
-				rows = append(rows, palette.Paint(slot, row.String()))
-				row.Reset()
-				cols = 0
-			}
-			row.WriteString(g.Str())
-			cols += g.Width()
-		}
-		rows = append(rows, palette.Paint(slot, row.String()))
-	}
-	n := min(len(rows), height-1)
-	start := max(0, selectedRow-n+1)
-	rows = rows[start : start+n]
+	rows, selectedRow = questionWindow(b.heading, rows, starts, selectedRow, end, budget, height-1, palette)
 	hint := "↑↓ choose · Enter confirm · Tab next question · Esc cancel"
 	var c composer
 	c.set(hint)
@@ -235,7 +341,7 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	hint, _ = c.viewport(width - 1)
 	cursorRow := 0
 	if freeform {
-		cursorRow = selectedRow - start
+		cursorRow = selectedRow
 	}
 	t.drawPanelAt(append(rows, palette.Paint("dim", hint)), cursorRow, cursorColumn, width, height)
 }

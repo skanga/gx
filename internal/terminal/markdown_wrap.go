@@ -102,6 +102,11 @@ func (m *MarkdownStream) writeBlock(first, continuation, body string) {
 	}
 	b := blockWriter{width: m.columns(), continuation: continuation, indent: blockWidth(continuation)}
 	b.writeCells(first)
+	b.writeWords(body)
+	io.WriteString(m.out, b.out.String())
+}
+
+func (b *blockWriter) writeWords(body string) {
 	hasWord := false
 	for body != "" {
 		rest := strings.TrimLeft(body, " \t")
@@ -137,5 +142,4 @@ func (m *MarkdownStream) writeBlock(first, continuation, body string) {
 		hasWord = hasWord || wordWidth > 0
 		body = rest[offset:]
 	}
-	io.WriteString(m.out, b.out.String())
 }

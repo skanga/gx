@@ -2152,9 +2152,14 @@ for filename, keys, allowed in (("default-denied.txt", b"\r", False),
     t.expect(b"gx> ")
     assert (repo / filename).exists() == allowed
 requests.clear()
-steps = [("ask_user_question", {"questions": [batch[0]]})]
+steps = [("ask_user_question", {"questions": [{"question":"Which format?", "options":[
+    {"label":"Short","description":"Keep **this** brief."},{"label":"Long"}]}]})]
 t.send(b"Choose a format.")
 t.expect("\x1b[38;2;171;205;239m❯ [1] Short".encode())
+t.expect(b"\x1b[39m"+b" "*26+b"\x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b[38;2;103;137;171m brief.")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
+t.expect("\x1b[38;2;171;205;239m❯ [1] Short".encode())
+t.expect(b"\x1b[39m\r\n      \x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b[38;2;103;137;171m brief.")
 os.write(t.fd,b"\x1b[B")
 t.expect("\x1b[38;2;171;205;239m❯ [2] Long".encode())
 os.write(t.fd,b"\r")

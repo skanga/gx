@@ -54,3 +54,39 @@ func TestQuestionTranscriptUsesExecutedTool(t *testing.T) {
 		t.Fatalf("%q", text)
 	}
 }
+
+func TestQuestionDescriptionColumns(t *testing.T) {
+	for _, tc := range []struct{ width, column int }{{96, 37}, {72, 37}, {71, 29}, {52, 29}, {51, 6}, {28, 6}} {
+		rows := questionOptionRows(1, "日本語", "Use **this** route", tc.width, true, false, syntax.Palette{})
+		offset := 0
+		if tc.width < 52 {
+			offset = 1
+		}
+		r := rows[offset]
+		if r.description != "Use this route" || blockWidth(r.label)+r.gap != tc.column {
+			t.Errorf("%d columns: %+v", tc.width, rows)
+		}
+	}
+}
+
+func TestQuestionWindowRetainsFocusAcrossTerminalSizes(t *testing.T) {
+	starts := []int{0, 2, 4, 8, 9, 15}
+	body := []string{"Alpha", "a", "Bravo", "b", "Charlie", "c", "c", "c", "Delta", "Echo", "e", "e", "e", "e", "e", "Other", "Answer"}
+	for height := 1; height <= 20; height++ {
+		for i, start := range starts {
+			end := len(body)
+			if i+1 < len(starts) {
+				end = starts[i+1]
+			} else {
+				start = end - 1
+			}
+			rows, cursor := questionWindow([]string{"Question one", "Question two"}, body, starts, start, end, 40, height, syntax.Palette{})
+			if len(rows) > height || cursor < 0 || cursor >= len(rows) || rows[cursor] != body[start] {
+				t.Fatalf("height %d, focus %d, cursor %d: %v", height, start, cursor, rows)
+			}
+			if height > 1 && !strings.HasPrefix(rows[0], "Question one") {
+				t.Fatalf("lost heading: %q", rows)
+			}
+		}
+	}
+}
