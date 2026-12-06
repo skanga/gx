@@ -71,6 +71,7 @@ type askChildren struct {
 	acceptDirect bool
 	direct       chan func()
 	ctx          context.Context
+	cancel       context.CancelFunc
 	named        map[string]*askChild
 	approvals    chan *childApproval
 	waiting      *childApproval
@@ -105,13 +106,24 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	if a.ChildProvider == nil {
 		return run(ctx)
 	}
-	if err := a.Session.RestoreNestedTasks(); err != nil {
-		return err
+	ctx, finish := context.WithCancel(ctx)
+	defer finish()
+	h := a.children
+	fresh := h == nil
+	if fresh {
+		if err := a.Session.RestoreNestedTasks(); err != nil {
+			return err
+		}
+		lifetime := ctx
+		if a.HookSurface == "acp" && a.parentAgent == nil {
+			// An editor can interrupt the parent prompt and immediately reconnect.
+			// Child turns belong to the session until the host is explicitly closed.
+			lifetime = context.WithoutCancel(ctx)
+		}
+		lifetime, cancel := context.WithCancel(lifetime)
+		h = &askChildren{ctx: lifetime, cancel: cancel, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1), direct: make(chan func()), parent: a.Session}
+		a.children = h
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	h := &askChildren{ctx: ctx, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
-	h.direct = make(chan func())
-	h.parent = a.Session
 	a.interactiveHost.Store(h)
 	if a.parentAgent == nil {
 		a.childTurnEnds.Clear()
@@ -121,35 +133,38 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		defer root.childHosts.Delete(a.Session.ID())
 	}
 	defer a.interactiveHost.Store(nil)
-	a.children = h
 	defer func() {
-		cancel()
-		h.workers.Wait()
-		switching, _ := context.Cause(ctx).(*SessionSwitch)
-		for _, c := range h.named {
-			if switching != nil && c.outstanding > 0 {
-				switching.stopped.Add(1)
-				if err := c.cancelSavedWork(h.parent); err != nil {
-					runErr = err
+		if errors.Is(context.Cause(ctx), ErrEditorReconnect) && h.hasWork() {
+			for name, child := range h.named {
+				h.mu.Lock()
+				waiting := child.awaiting
+				h.mu.Unlock()
+				if waiting {
+					a.endOneChild(name, false)
 				}
 			}
-			c.close()
+			return
 		}
-		a.children = nil
+		if err := a.closeChildHost(context.Cause(ctx)); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
 	}()
-	resume, err := a.recoverChildTasks()
-	if err != nil {
-		return err
-	}
-	for _, report := range a.Session.PendingChildReports() {
-		h.reports = append(h.reports, finishedReport{text: report})
-	}
-	h.pending = len(h.reports)
-	if h.pending > 0 {
-		h.ready <- struct{}{}
-	}
-	for _, task := range resume {
-		a.scheduleChild(h.named[task.Agent], task, "")
+	var err error
+	if fresh {
+		resume, err := a.recoverChildTasks()
+		if err != nil {
+			return err
+		}
+		for _, report := range a.Session.PendingChildReports() {
+			h.reports = append(h.reports, finishedReport{text: report})
+		}
+		h.pending = len(h.reports)
+		if h.pending > 0 {
+			h.ready <- struct{}{}
+		}
+		for _, task := range resume {
+			a.scheduleChild(h.named[task.Agent], task, "")
+		}
 	}
 	if run != nil {
 		err = run(ctx)
@@ -189,6 +204,50 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		h.delivering = false
 	}
 	return err
+}
+
+// ErrEditorReconnect stops the current ACP prompt while retaining session workers.
+var ErrEditorReconnect = errors.New("editor reconnected to session")
+
+// EditorChildrenWorking is called between foreground prompts, while child
+// goroutines may still be using the session's provider configuration.
+func (a *Agent) EditorChildrenWorking() bool {
+	h := a.children
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, child := range h.named {
+		if child.outstanding > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseEditorChildren releases workers retained by a completed reconnect.
+// Call after joining the foreground prompt and before releasing the session.
+func (a *Agent) CloseEditorChildren() error { return a.closeChildHost(nil) }
+
+func (a *Agent) closeChildHost(cause error) error {
+	h := a.children
+	if h == nil {
+		return nil
+	}
+	h.cancel()
+	h.workers.Wait()
+	switching, _ := cause.(*SessionSwitch)
+	var result error
+	for _, c := range h.named {
+		if switching != nil && c.outstanding > 0 {
+			switching.stopped.Add(1)
+			result = errors.Join(result, c.cancelSavedWork(h.parent))
+		}
+		result = errors.Join(result, c.close())
+	}
+	a.children = nil
+	return result
 }
 
 // Recover work accepted by the previous process before a final report reached

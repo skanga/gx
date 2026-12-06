@@ -106,6 +106,28 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 	return notes, nil
 }
 
+type InventorySnapshot map[string]inventoryKey
+
+type inventoryKey struct {
+	Identity             [32]byte
+	Source, File, Status string
+}
+
+// SnapshotInventory resolves the editor's effective inventory without opening
+// transports or reading the runtime that a foreground worker is using.
+func SnapshotInventory(storage, cwd string, editor []Server, workspaceOnly bool) (InventorySnapshot, error) {
+	r := Runtime{EditorServers: editor, WorkspaceOnly: workspaceOnly}
+	defer r.Close()
+	if _, err := r.Refresh(context.Background(), storage, cwd); err != nil {
+		return nil, err
+	}
+	keys := make(InventorySnapshot, len(r.servers))
+	for _, server := range r.servers {
+		keys[server.Name] = inventoryKey{server.identity, server.Source, server.File, server.Status}
+	}
+	return keys, nil
+}
+
 func (r *Runtime) dropServer(name string) {
 	if c := r.connections[name]; c != nil {
 		if c.borrowers == 0 {

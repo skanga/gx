@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +53,9 @@ type active struct {
 	catalog         []provider.CatalogModel
 	catalogChecked  time.Time
 	a               *agent.Agent
-	cancel          context.CancelFunc
+	inventory       mcp.InventorySnapshot
+	workspaceOnly   bool
+	cancel          context.CancelCauseFunc
 	done            chan struct{}
 }
 
@@ -131,9 +134,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 }
 
 // Stop the session's worker before releasing its tools and writer lease.
-func (s *server) stopPrompt() {
+func (s *server) stopPrompt(cause error) {
 	if v := s.active; v != nil && v.cancel != nil {
-		v.cancel()
+		v.cancel(cause)
 		s.workers.Wait()
 		v.cancel = nil
 	}
@@ -144,12 +147,13 @@ func (s *server) endSession(reason string) error {
 	if v == nil {
 		return nil
 	}
-	s.stopPrompt()
+	s.stopPrompt(nil)
+	childErr := v.a.CloseEditorChildren()
 	s.sessionHooks.End(v.a, reason)
 	v.a.Workspace.CloseShellJobs()
 	v.a.MCP.Close()
 	s.active = nil
-	return v.a.Session.Close()
+	return errors.Join(childErr, v.a.Session.Close())
 }
 func (s *server) send(m object) error {
 	s.writeMu.Lock()
@@ -237,13 +241,22 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Expected a session ID"}
 			}
 		}
+		workspaceOnly := !a.Meta.FX.ProfileMCPServers
+		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, a.Cwd, servers, workspaceOnly)
 		v := s.active
 		if v != nil && id == v.a.Session.ID() {
 			cwd, err := filepath.EvalSymlinks(a.Cwd)
 			if err != nil || filepath.Clean(cwd) != v.a.Workspace.Root {
 				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
 			}
-			s.stopPrompt()
+			if inventory != nil && v.inventory != nil && v.workspaceOnly == workspaceOnly && maps.Equal(inventory, v.inventory) {
+				s.stopPrompt(agent.ErrEditorReconnect)
+			} else {
+				s.stopPrompt(nil)
+				if err := v.a.CloseEditorChildren(); err != nil {
+					return nil, &rpcError{-32603, err.Error()}
+				}
+			}
 		} else {
 			run, err := s.opts.Open(ctx, a.Cwd, id)
 			if err != nil {
@@ -277,7 +290,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			v.a.MCP.Close()
 		}
 		v.a.MCP.EditorServers = servers
-		v.a.MCP.WorkspaceOnly = !a.Meta.FX.ProfileMCPServers
+		v.a.MCP.WorkspaceOnly = workspaceOnly
+		v.inventory, v.workspaceOnly = inventory, workspaceOnly
 		if p.Method != "session/new" {
 			if err := s.commands(); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
@@ -308,7 +322,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if p.Method == "session/cancel" {
 		if v.cancel != nil {
-			v.cancel()
+			v.cancel(nil)
+		}
+		if !v.busy() {
+			if err := v.a.CloseEditorChildren(); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
 		}
 		return json.RawMessage("null"), nil
 	}
@@ -329,6 +348,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	switch p.Method {
 	case "session/set_mode", "session/set_config_option":
+		if v.a.EditorChildrenWorking() {
+			return nil, &rpcError{-32600, "Session is busy"}
+		}
 		if p.Method == "session/set_config_option" {
 			if a.ConfigID != "mode" {
 				if issue := s.selectConfig(ctx, v, a.ConfigID, a.Value); issue != nil {
@@ -387,14 +409,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	compact := len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
 	v.compacting = compact
-	turn, cancel := context.WithCancel(ctx)
+	turn, cancel := context.WithCancelCause(ctx)
 	v.cancel = cancel
 	done := make(chan struct{})
 	v.done = done
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		defer cancel()
+		defer cancel(nil)
 		var usage model.Usage
 		var contextUsed uint64
 		v.a.HookNotice = func(severity, text string) {
