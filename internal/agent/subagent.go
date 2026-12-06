@@ -75,9 +75,15 @@ type finishedReport struct {
 	err  error
 }
 
+// SessionSwitch stops work belonging to the old session. The terminal reads
+// Stopped only after the worker and its children have joined.
+type SessionSwitch struct{ Stopped int }
+
+func (*SessionSwitch) Error() string { return "switching sessions" }
+
 // Keep the foreground invocation alive until the parent has handled its
 // children's reports. Each child runs its own messages in order.
-func (a *Agent) withChildren(ctx context.Context, run func(context.Context) error) error {
+func (a *Agent) withChildren(ctx context.Context, run func(context.Context) error) (runErr error) {
 	if a.ChildProvider == nil {
 		return run(ctx)
 	}
@@ -98,7 +104,14 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	defer func() {
 		cancel()
 		h.workers.Wait()
+		switching, _ := context.Cause(ctx).(*SessionSwitch)
 		for _, c := range h.named {
+			if switching != nil && c.outstanding > 0 {
+				switching.Stopped++
+				if err := c.cancelSavedWork(h.parent); err != nil {
+					runErr = err
+				}
+			}
 			c.agent.Workspace.CloseShellJobs()
 			c.agent.Session.Close()
 		}
@@ -426,6 +439,13 @@ func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycl
 	return nil
 }
 
+func (c *askChild) cancelSavedWork(parent *session.Session) error {
+	if err := c.agent.Session.SetChildWork("", "cancelled"); err != nil {
+		return err
+	}
+	return parent.DropChildTasks(c.agent.Session.ID())
+}
+
 func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 	h := a.children
 	child := h.named[name]
@@ -455,10 +475,7 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 		}
 		child.ctx, child.cancel, child.done = nil, nil, nil
 		if n > 0 {
-			if err := a.Session.DropChildTasks(child.agent.Session.ID()); err != nil {
-				return err.Error(), "host_failure"
-			}
-			if err := child.agent.Session.SetChildWork("", "cancelled"); err != nil {
+			if err := child.cancelSavedWork(a.Session); err != nil {
 				return err.Error(), "host_failure"
 			}
 		}

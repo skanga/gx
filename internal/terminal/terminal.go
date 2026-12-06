@@ -95,6 +95,8 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	joinForSessionSwitch func() (int, error)
+
 	settingCheck        settingCheck
 	sessionHooks        agent.SessionHooks
 	ExplicitProvider    string
@@ -706,6 +708,15 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 		next.Close()
 		return err
 	}
+	stopped := 0
+	if t.joinForSessionSwitch != nil {
+		var err error
+		stopped, err = t.joinForSessionSwitch()
+		if err != nil {
+			next.Close()
+			return err
+		}
+	}
 	if client != nil {
 		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
 			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
@@ -734,7 +745,15 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.group = toolGroup{}
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
-	return previous.Close()
+	if err := previous.Close(); err != nil {
+		return err
+	}
+	if stopped == 1 {
+		t.print("Stopped 1 running subagent task. The subagent stays in the previous session.\n")
+	} else if stopped > 1 {
+		t.print(fmt.Sprintf("Stopped %d running subagent tasks. The subagents stay in the previous session.\n", stopped))
+	}
+	return nil
 }
 
 func (t *Terminal) activateProvider(next *provider.Client) error {
@@ -1501,6 +1520,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 			return false
 		}
+		if picker != nil && workingTurn && (picker.label == "Resume" || picker.label == "Fork") {
+			picker = nil
+			prefix = "gx> "
+			t.draw(prefix, &input)
+			return false
+		}
 		if picker != nil {
 			picker = nil
 			launchPrompt = ""
@@ -1787,6 +1812,31 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var tabTick <-chan time.Time
 	var tabDeadline time.Time
 	settledStatus := programIdle
+	t.joinForSessionSwitch = func() (int, error) {
+		if done == nil {
+			return 0, nil
+		}
+		if !workingTurn || cancelTurn == nil {
+			return 0, errors.New("another command is running")
+		}
+		cause := new(agent.SessionSwitch)
+		cancelTurn(cause)
+		err := <-done
+		done, cancel, cancelTurn = nil, nil, nil
+		workingTurn = false
+		settledStatus = programIdle
+		disarmEscape()
+		if progressTimer != nil {
+			progressTimer.Stop()
+			progressTimer, progressTick = nil, nil
+			t.resetTurnProgress()
+		}
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, cause) {
+			return cause.Stopped, err
+		}
+		return cause.Stopped, nil
+	}
+	defer func() { t.joinForSessionSwitch = nil }()
 	var lastStatus string
 	var compacted bool
 	if t.raw {
@@ -2304,6 +2354,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if statusOffset >= 0 {
 				statusOffset = drawStatus(statusOffset)
+			} else if picker != nil {
+				prefix = picker.prefix()
+				t.drawPicker(picker, prefix)
 			} else {
 				t.draw(prefix, &input)
 			}
@@ -3061,8 +3114,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			spans := input.skillSpans(line)
-			if done != nil && waiting == nil {
-				fields := strings.Fields(line)
+			fieldsForSwitch := strings.Fields(line)
+			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
+				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
+				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
+			if done != nil && waiting == nil && !switchWhileDelegating {
+				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
 					t.hide()
 					t.command(strings.TrimSpace(line))

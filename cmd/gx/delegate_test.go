@@ -44,7 +44,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	case parent && last.Role == "user" && last.Content == "New request while reviewer works":
 		close(f.workingStatusRead)
 		text = "Handled the new request."
-	case !parent && (last.Content == "hold" || last.Content == "background"):
+	case parent && last.Content == "After switching sessions":
+		text = "Destination answered."
+	case !parent && (last.Content == "hold" || last.Content == "background" || strings.HasPrefix(last.Content, "switch-")):
 		select {
 		case <-f.workingStatusRead:
 		case <-r.Context().Done():
@@ -599,6 +601,9 @@ func TestTerminalDelegation(t *testing.T) {
 		{"Delegate hold", "Parent received Finished waiting.", false, true},
 		{"Delegate background", "Parent received Finished waiting.", false, false},
 		{"Review approval", "Parent received ", false, false},
+		{"Delegate switch-new", "Destination answered.", false, false},
+		{"Delegate switch-resume", "Destination answered.", false, false},
+		{"Delegate switch-fork", "Destination answered.", false, false},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		args := []string{"-test.run=^TestAskProcess$", "--"}
@@ -648,6 +653,10 @@ func TestTerminalDelegation(t *testing.T) {
 		}
 		r := bufio.NewReader(out)
 		var transcript strings.Builder
+		switchCmd, sourceID := "", ""
+		if suffix, ok := strings.CutPrefix(tc.message, "Delegate switch-"); ok {
+			switchCmd = "/" + suffix
+		}
 		sent := false
 		for {
 			line, err := r.ReadString('\n')
@@ -663,24 +672,29 @@ func TestTerminalDelegation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.message == "Delegate background" && !sent && strings.Contains(line, "Parent receipt.") {
-				// Streaming prints the reply before the session commits it. Submit the
-				// second prompt only after the original parent turn has actually ended.
-				for ctx.Err() == nil {
-					page, err := session.SavedPage(storage, repo, true, 1, "")
-					if err == nil && len(page.Sessions) > 0 {
-						d, err := session.Inspect(storage, repo, page.Sessions[0].ID, 1)
-						if err == nil && len(d.History) == 1 && d.History[0].User.Text == tc.message && d.History[0].Assistant != nil {
-							break
-						}
-					}
-					time.Sleep(10 * time.Millisecond)
+			if (tc.message == "Delegate background" || switchCmd != "") && !sent && strings.Contains(line, "Parent receipt.") {
+				sourceID = waitForDelegateReceipt(t, ctx, storage, repo, tc.message)
+				next := "New request while reviewer works"
+				if switchCmd != "" {
+					next = switchCmd
 				}
-				if _, err = io.WriteString(in, "New request while reviewer works\n"); err != nil {
+				if _, err = io.WriteString(in, next+"\n"); err != nil {
 					cancel()
 					t.Fatal(err)
 				}
 				sent = true
+			}
+			if switchCmd != "" {
+				switch {
+				case strings.Contains(line, "Resume a session."), strings.Contains(line, "Fork before a prompt"):
+					_, err = io.WriteString(in, "1\n")
+				case strings.Contains(line, "Started a new session."), strings.Contains(line, "Forked before prompt"), strings.Contains(line, "Resumed "):
+					_, err = io.WriteString(in, "After switching sessions\n")
+				}
+				if err != nil {
+					cancel()
+					t.Fatal(err)
+				}
 			}
 			if tc.steer && !sent && strings.Contains(line, `"action":"wait"`) {
 				if _, err = io.WriteString(in, "Status please\n"); err != nil {
@@ -702,9 +716,44 @@ func TestTerminalDelegation(t *testing.T) {
 		if err != nil || waitErr != nil || tc.steer && !strings.Contains(transcript.String(), "I am waiting for the reviewer.") {
 			t.Fatal(err, waitErr, transcript.String(), diag.String())
 		}
+		if switchCmd != "" {
+			if !strings.Contains(transcript.String(), "Stopped 1 running subagent task.") {
+				t.Fatal(transcript.String())
+			}
+			parent, err := session.OpenID(storage, repo, sourceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			work, err := parent.SavedChildWork("reviewer")
+			pending := parent.HasPendingForegroundWork()
+			closeErr := parent.Close()
+			if err != nil || closeErr != nil || pending || work.Outcome != "cancelled" {
+				t.Fatal(work, pending, err, closeErr)
+			}
+		}
+
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "result.txt"))
 	if err != nil || string(data) != "approved" {
 		t.Fatal("child write", string(data), err)
 	}
+}
+
+// The terminal streams the reply before it commits the turn. Exercise the
+// interval after the receipt is durable and before the blocked child returns.
+func waitForDelegateReceipt(t *testing.T, ctx context.Context, storage, repo, prompt string) string {
+	t.Helper()
+	for ctx.Err() == nil {
+		page, err := session.SavedPage(storage, repo, true, 1, "")
+		if err == nil && len(page.Sessions) > 0 {
+			id := page.Sessions[0].ID
+			d, err := session.Inspect(storage, repo, id, 1)
+			if err == nil && len(d.History) == 1 && d.History[0].User.Text == prompt && d.History[0].Assistant != nil {
+				return id
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal(ctx.Err())
+	return ""
 }
