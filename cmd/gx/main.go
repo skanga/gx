@@ -547,7 +547,7 @@ func run() error {
 		}
 	}
 	if verb == "acp" {
-		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient)
+		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
 	}
 	if isAsk || workflow {
 		ask.explicitProvider = explicitProvider

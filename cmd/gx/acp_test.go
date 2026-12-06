@@ -59,7 +59,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	if err := profile.SaveModel(storage, factory("remote").ConnectionID(), "remote-model"); err != nil {
 		t.Fatal(err)
 	}
-	opts := editorOptions(storage, "ask", "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory)
+	opts := editorOptions(storage, "ask", "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
 	var id string
 	open := func() (func(string, obj) obj, func()) {
 		in, send := io.Pipe()

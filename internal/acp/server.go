@@ -47,6 +47,7 @@ type packet struct {
 	Error   *rpcError       `json:"error"`
 }
 type active struct {
+	contextNotices  sync.Map
 	steering        *editorSteering
 	compacting      bool
 	recoveryVisible bool
@@ -580,8 +581,25 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		update(object{"sessionUpdate": "session_info_update", "_meta": object{"fx": object{"modelResponseRecovery": recovery}}})
 	}
 	a.Print = func(string) {}
-	a.AssistantText = func(t string) {
-		update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": t}})
+	output := &editorText{update: update, breaks: 2}
+	a.AssistantText = func(text string) { output.chunk(text, false) }
+	if a.MCP != nil {
+		a.MCP.Notice = func(text string) {
+			if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); seen {
+				return
+			}
+			if s.notices {
+				title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
+				if title == "" {
+					title = strings.Trim(text, " \t\r\n")
+				}
+				if title != "" {
+					update(object{"sessionUpdate": "notice", "severity": "info", "title": title})
+				}
+			} else {
+				output.chunk(text, true)
+			}
+		}
 	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		update(toolUpdate(c, status, result))

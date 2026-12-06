@@ -668,8 +668,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return turnWorkspace.AllowsAgentTool(name) && !rules.DenyAll(name)
 			})
 			requestTools = append(slices.Clone(tools), direct...)
-			if notice != "" && a.Print != nil {
-				a.Print(notice + "\n")
+			if notice != "" {
+				if runtime.Notice != nil {
+					runtime.Notice(notice)
+				} else if a.Print != nil {
+					a.Print(notice + "\n")
+				}
 			}
 		}
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {

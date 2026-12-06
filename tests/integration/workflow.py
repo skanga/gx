@@ -288,7 +288,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if mode == "redirect":
             self.mcp_reply(307, Location="/mcp/redirect-target")
             return
-        assert direct or mode in ("json", "sse", "legacy", "hold"), mode
+        assert direct or mode in ("json", "sse", "legacy", "hold", "context"), mode
         modern = (not direct and mode != "legacy") or method == "server/discover"
         if modern:
             assert self.headers.get("Mcp-Method") == method
@@ -332,6 +332,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             else:
                 result = {"tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {
                     "text": {"type": "string", "x-mcp-header": "Text"}}}}], "nextCursor": "", "ttlMs": 60000}
+            if mode == "context" and result["tools"]:
+                result["tools"][0]["description"] = "Echo the complete input text back to the caller."
+                result["tools"].append(dict(result["tools"][0], name="notes", description="Read stored notes from the notebook."))
         elif method == "tools/call":
             assert request["params"]["arguments"]["text"] == "hello"
             assert self.headers.get("Mcp-Param-Text") == ("hello" if modern else None)
@@ -794,7 +797,7 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port):
+def editor_process(workspace, state, port, *, flags=(), capabilities=None):
     env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
     child_fds = ()
@@ -805,7 +808,7 @@ def editor_process(workspace, state, port):
         env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
         threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
     try:
-        proc = subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture"],
+        proc = subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture", *flags],
                                 cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 pass_fds=child_fds, bufsize=0)
     finally:
@@ -836,7 +839,7 @@ def editor_process(workspace, state, port):
         raise AssertionError((request_id, updates))
 
     try:
-        send("initialize", {"protocolVersion": 1}, 1)
+        send("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {}}, 1)
         assert "result" in receive(1)[0]
         yield proc, send, receive
     finally:
@@ -990,6 +993,56 @@ def editor_terminal_grant(saved_rule):
             assert line in json.loads(results[call])["output_delta"], results[call]
         assert json.loads(results["call4"])["state"] == "stopped"
         assert not (workspace / "unexpected-launch").exists()
+
+
+def editor_context_notice(structured):
+    workspace = tmp / ("editor-notices" if structured else "editor-notice-text")
+    workspace.mkdir()
+    port = server.server_port if server else 80
+    server_config = {"name": "web", "type": "http", "url": f"http://127.0.0.1:{port}/mcp/context",
+                     "_meta": {"fx": {"alwaysLoaded": False}},
+                     "headers": [{"name": "Authorization", "value": "Bearer fixture-private"},
+                                 {"name": "X-Workspace", "value": "http-workspace"}]}
+    limits = ("--context-limit", "mcp_description_bytes=8", "--context-limit", "mcp_selected_schema_bytes=260")
+    caps = {"session": {"notices": {} if structured else False}}
+    steps[:] = [("toolbox", {"search": "echo", "server": "web"})]
+    with editor_process(workspace, workspace / "state", port, flags=limits, capabilities=caps) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace), "mcpServers": [server_config]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        for turn in (1, 2):
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Find the echo tool."}]}, 4)
+            reply, updates = receive(4)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+            notices = [u for u in updates if u["sessionUpdate"] == "notice"]
+            texts = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"]
+            warnings = [text for text in texts if "[context]" in text]
+            assert len(notices) == int(structured and turn == 1), notices
+            assert len(warnings) == int(not structured and turn == 1), texts
+            if turn == 1:
+                if structured:
+                    assert notices[0]["severity"] == "info"
+                message = notices[0]["title"] if structured else warnings[0].removeprefix("[context] ")
+                assert message.startswith('MCP description for "mcp_web_echo" truncated:') and "effective=8 bytes" in message, message
+                if not structured:
+                    assert warnings[0] + "\n\nSession continued." == "".join(texts), texts
+            assert len(requests) == 2 and "[context] MCP description for" not in json.dumps(requests)
+
+        # Budget omissions while advertising tools go through the same channel.
+        server_config["_meta"]["fx"]["alwaysLoaded"] = True
+        send("session/new", {"cwd": str(workspace), "mcpServers": [server_config]}, 5)
+        sid = receive(5)[0]["result"]["sessionId"]
+        requests.clear()
+        steps.clear()
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Say hello."}]}, 6)
+        reply, updates = receive(6)
+        assert reply["result"]["stopReason"] == "end_turn"
+        budget = [u for u in updates if "always-loaded MCP tool" in str(u)]
+        assert len(budget) == 1 and budget[0]["sessionUpdate"] == ("notice" if structured else "agent_message_chunk"), budget
+        advertised = [t["function"]["name"] for t in requests[0]["tools"]]
+        assert "mcp_web_echo" in advertised and "mcp_web_notes" not in advertised, advertised
 
 
 def editor_parallel_approvals():
@@ -1228,6 +1281,8 @@ editor_delegated_permission("reject_once")
 editor_parallel_approvals()
 editor_terminal_grant(False)
 editor_terminal_grant(True)
+editor_context_notice(True)
+editor_context_notice(False)
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

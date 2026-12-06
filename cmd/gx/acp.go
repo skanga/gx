@@ -15,11 +15,11 @@ import (
 
 const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
 
-func runACP(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client) error {
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, explicit, names, newClient))
+func runACP(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
+	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, explicit, names, newClient, limits))
 }
 
-func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client) acp.Options {
+func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) acp.Options {
 	opts := acp.Options{Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		client := newClient(initial)
@@ -27,6 +27,7 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, exp
 		if err != nil {
 			return nil, err
 		}
+		w.ContextLimits.Apply(limits)
 		var s *session.Session
 		if id == "" {
 			s, err = session.Open(storage, w.Root, false)
