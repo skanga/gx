@@ -308,7 +308,7 @@ func OpenWorkspaceID(root, repo, id string) (*Session, error) {
 	return open(root, repo, id, false)
 }
 
-var ErrInvalidSessionID = errors.New("invalid session ID")
+var ErrInvalidSessionID = errors.New("invalid session id")
 
 func open(root, repo, id string, rebind bool) (*Session, error) {
 	if !validID(id) {

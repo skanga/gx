@@ -32,6 +32,9 @@ func Fork(root, repo, id string) (ForkResult, error) {
 // ForkID always treats the argument as an exact ID, including the word "last".
 func ForkID(root, repo, id string) (ForkResult, error) {
 	var result ForkResult
+	if !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") {
+		return result, ErrInvalidSessionID
+	}
 	state, err := readSnapshot(root, repo, id)
 	if err != nil {
 		return result, err

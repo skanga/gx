@@ -356,7 +356,13 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 	if target.asJSON {
 		return json.NewEncoder(out).Encode(result)
 	}
-	_, err = fmt.Fprintf(out, "[session fork] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.ForkID, result.Turns, result.ForkID)
+	var b strings.Builder
+	fmt.Fprintf(&b, "[session fork] copied %s to %s\nhistory_turns: %d\n", result.SourceID, result.ForkID, result.Turns)
+	if !result.FilesComplete {
+		b.WriteString("warning: some side files could not be copied\n")
+	}
+	fmt.Fprintf(&b, "resume: gx --resume %s\n", result.ForkID)
+	_, err = io.WriteString(out, b.String())
 	return err
 }
 

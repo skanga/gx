@@ -154,6 +154,12 @@ func TestSessionForkCLI(t *testing.T) {
 		code string
 	}{
 		{[]string{"missing-session", "--json"}, 1, "SessionNotFound"},
+		{[]string{"last/reviewer", "--json"}, 1, "InvalidSessionId"},
+		{[]string{"--id", "..", "--json"}, 1, "InvalidSessionId"},
+		{[]string{"--id", ".hidden", "--json"}, 1, "InvalidSessionId"},
+		{[]string{"--id", "a.b", "--json"}, 1, "SessionNotFound"},
+		{[]string{"--id", strings.Repeat("a", 256), "--json"}, 1, "InvalidSessionId"},
+		{[]string{"--id", "v2", "--json"}, 1, "SessionNotFound"},
 		{[]string{"last", "--json"}, 1, "NoSavedSessions"},
 		{[]string{"--id", "last", "--json"}, 1, "SessionNotFound"},
 		{[]string{"id", "--tail", "5", "--json"}, 2, "InvalidSessionForkArgs"},
@@ -168,6 +174,15 @@ func TestSessionForkCLI(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := run(repo, 0, "last"); !strings.Contains(got, "history_turns: 1\nresume: gx --resume ") {
+		t.Fatal(got)
+	}
+	if err := s.Append(model.Message{Role: "tool", Content: "image", ToolImageHandle: strings.Repeat("a", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "assistant", Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(repo, 0, s.ID()); !strings.Contains(got, "warning: some side files could not be copied\nresume: gx --resume ") {
 		t.Fatal(got)
 	}
 }
@@ -277,7 +292,7 @@ func TestInspectNamedChildCLI(t *testing.T) {
 		{address + "/helper", "AgentNotFound", "it has no agents"},
 		{address + "/X", "InvalidAgentAddress", "X is not an agent name"},
 		{parent.ID() + "//missing", "InvalidAgentAddress", "empty agent name"},
-		{"/reviewer", "InvalidSessionId", "invalid session ID"},
+		{"/reviewer", "InvalidSessionId", "invalid session id"},
 		{parent.ID() + "/a/b/c/d/e", "InvalidAgentAddress", "more than 4 agents deep"},
 	} {
 		raw, err := check(tc.target, "--json")
