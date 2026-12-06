@@ -57,6 +57,8 @@ func TestSharedOwnerLifecycle(t *testing.T) {
 	life := filepath.Join(dir, "life")
 	wire := filepath.Join(dir, "wire")
 	env := map[string]string{"MODE": "legacy", "WIRE": wire, "EXPECTED_DIR": dir, "LIFECYCLE": life}
+	started, cancelled := filepath.Join(dir, "started"), filepath.Join(dir, "cancelled")
+	env["STARTED_CALL"], env["CANCELLED"] = started, cancelled
 	if root := os.Getenv("SystemRoot"); root != "" {
 		env["SystemRoot"] = root
 	}
@@ -118,7 +120,32 @@ func TestSharedOwnerLifecycle(t *testing.T) {
 	second := attach(clients[1])
 	call(first)
 	call(second)
+	held := make(chan error, 1)
+	go func() {
+		_, err := first.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{"hold":true}`)})
+		held <- err
+	}()
+	waitForID := func(path string) string {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if value, err := os.ReadFile(path); err == nil && len(value) > 0 {
+				return string(value)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("missing id in %s", path)
+		return ""
+	}
+	upstreamID := waitForID(started)
+	call(second)
 	first.close()
+	if err := <-held; err == nil {
+		t.Fatal("detached peer got a successful tool reply")
+	}
+	if got := waitForID(cancelled); got != upstreamID {
+		t.Fatalf("cancelled %s, want %s", got, upstreamID)
+	}
 	start := read(life)
 	if strings.Count(start, "start ") != 1 || strings.Contains(start, "stop ") {
 		t.Fatal(start)
@@ -131,7 +158,7 @@ func TestSharedOwnerLifecycle(t *testing.T) {
 	if got := read(life); got != start+strings.Replace(start, "start ", "stop ", 1) {
 		t.Fatal(got)
 	}
-	if got := read(wire); strings.Count(got, "server/discover") != 1 || strings.Count(got, "tools/call") != 3 {
+	if got := read(wire); strings.Count(got, "server/discover") != 1 || strings.Count(got, "tools/call") != 5 || strings.Count(got, "notifications/cancelled") != 1 {
 		t.Fatal(got)
 	}
 }

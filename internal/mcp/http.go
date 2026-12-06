@@ -10,9 +10,11 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +25,7 @@ func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returne
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
+	sentToolID       *atomic.Int64
 	notice           func(map[string]json.RawMessage) bool
 	listener         sync.WaitGroup
 	projections      map[string][]projection
@@ -37,6 +40,7 @@ func openHTTP(parent context.Context, s *Server) *connection {
 	w := &httpWire{projections: map[string][]projection{}, ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	c := &rpcClient{http: w}
 	w.notice = c.observe
+	w.sentToolID = &c.sentToolID
 	return &connection{rpcClient: c, interrupt: cancel, close: func() {
 		defer func() { cancel(); w.listener.Wait() }()
 		if w.session == "" || ctx.Err() != nil {
@@ -76,6 +80,24 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 	return req, nil
 }
 
+// A legacy session receives an explicit cancellation POST. Modern HTTP
+// signals cancellation by closing the exchange.
+func (w *httpWire) cancelCall(id int) {
+	ctx, cancel := context.WithTimeout(w.ctx, 200*time.Millisecond)
+	defer cancel()
+	var body bytes.Buffer
+	if encodeMessage(&body, cancelMessage(id)) != nil {
+		return
+	}
+	req, err := w.newRequest(ctx, "POST", &body)
+	if err != nil {
+		return
+	}
+	if resp, err := w.client.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
 func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]json.RawMessage, error) {
 	var payload bytes.Buffer
 	if err := encodeMessage(&payload, message); err != nil {
@@ -98,6 +120,19 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 				return nil, err
 			}
 		}
+	}
+	if method == "tools/call" && !modern {
+		id := int64(message["id"].(int))
+		// A transport may report WroteRequest after Do has returned.
+		// Claim this ID before sending and only publish it while still active.
+		w.sentToolID.Store(-id)
+		trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				w.sentToolID.CompareAndSwap(-id, id)
+			}
+		}}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		defer w.sentToolID.Store(0)
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {

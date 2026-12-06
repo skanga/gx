@@ -27,6 +27,8 @@ type Runtime struct {
 	failures     map[string]error
 }
 
+var errOperationTimeout = errors.New("MCP operation timeout")
+
 type catalogRefusal string
 
 func (e catalogRefusal) Error() string { return string(e) }
@@ -424,7 +426,7 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 	if ms := r.server(m.Server).operationTimeout; ms > 0 {
 		timeout = time.Duration(min(ms, int64(1<<63-1)/int64(time.Millisecond))) * time.Millisecond
 	}
-	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	opCtx, cancel := context.WithTimeoutCause(ctx, timeout, errOperationTimeout)
 	defer cancel()
 	err = c.withContext(opCtx, func() error {
 		var e error
@@ -435,6 +437,9 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 		var round inputRoundError
 		if errors.As(err, &round) {
 			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)
+		}
+		if context.Cause(opCtx) == errOperationTimeout {
+			err = fmt.Errorf("gx stopped waiting for MCP server '%s': it did not answer within its operation timeout. The tool may have run. Raise operation_timeout_ms for this server in its MCP config if it needs longer.", m.Server)
 		}
 		var lost *lostToolCall
 		if errors.As(err, &lost) {

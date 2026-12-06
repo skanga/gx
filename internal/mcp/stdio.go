@@ -132,10 +132,17 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan
 		c.pendingMu.Unlock()
 		return nil, err
 	}
+	if method == "tools/call" {
+		defer c.sentToolID.CompareAndSwap(int64(req["id"].(int)), 0)
+	}
 	var reply wireReply
 	select {
 	case reply = <-ch:
 	case <-done:
+		if method == "tools/call" {
+			// The shared owner's upstream ID belongs to this peer's call.
+			c.cancelStdio(req["id"].(int))
+		}
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
@@ -148,6 +155,25 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan
 		return nil, reply.err
 	}
 	return reply.msg, nil
+}
+
+func cancelMessage(id int) map[string]any {
+	return map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]int{"requestId": id}}
+}
+
+// Cancellation must not wait behind a blocked pipe write or keep a dead
+// server alive. Closing the transport remains the fallback.
+func (c *rpcClient) cancelStdio(id int) {
+	w, ok := c.in.(interface{ SetWriteDeadline(time.Time) error })
+	if !ok || !c.writeMu.TryLock() {
+		return
+	}
+	defer c.writeMu.Unlock()
+	if w.SetWriteDeadline(time.Now().Add(200*time.Millisecond)) != nil {
+		return
+	}
+	defer w.SetWriteDeadline(time.Time{})
+	_ = encodeMessage(c.in, cancelMessage(id))
 }
 
 // Read notifications even while the user is considering an approval.

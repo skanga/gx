@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,67 @@ func TestMalformedInputRound(t *testing.T) {
 		}
 		if _, err = inputRequestCount(result); !errors.Is(err, malformedRound) {
 			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+func TestCancelHTTPToolCall(t *testing.T) {
+	for _, modern := range []bool{false, true} {
+		c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+		c.modern = modern
+		c.http.session = "fixture"
+		requests := make(chan int, 1)
+		started := make(chan struct{})
+		c.http.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var msg struct {
+				Method string
+				Params struct{ RequestID int }
+			}
+			if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+				return nil, err
+			}
+			if msg.Method == "notifications/cancelled" {
+				if req.Header.Get("Mcp-Session-Id") != "fixture" {
+					return nil, errors.New("missing session")
+				}
+				requests <- msg.Params.RequestID
+				return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+			}
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil {
+				trace.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			close(started)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan error, 1)
+		go func() {
+			result <- c.withContext(ctx, func() error {
+				_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"))
+				return err
+			})
+		}()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			cancel()
+			t.Fatal("call did not start")
+		}
+		cancel()
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		c.close()
+		select {
+		case id := <-requests:
+			if modern || id != 1 {
+				t.Fatalf("modern %v cancelled id %d", modern, id)
+			}
+		default:
+			if !modern {
+				t.Fatal("legacy cancellation missing")
+			}
 		}
 	}
 }

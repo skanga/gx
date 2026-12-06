@@ -115,11 +115,21 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	server, release := o.acquire(a, changes)
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(release)
+	finished := make(chan struct{})
+	defer close(finished)
 	done := make(chan struct{})
 	requests := make(chan ownerRequest, 1)
 	go func() {
-		defer releaseOnce.Do(release)
-		defer close(done)
+		defer func() {
+			close(done)
+			// Let the active exchange send its upstream cancellation before
+			// releasing the last peer. A stalled write still needs teardown.
+			select {
+			case <-finished:
+			case <-time.After(250 * time.Millisecond):
+				releaseOnce.Do(release)
+			}
+		}()
 		for scan.Scan() {
 			var next ownerRequest
 			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call") {

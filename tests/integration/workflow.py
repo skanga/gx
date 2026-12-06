@@ -5065,6 +5065,23 @@ if can_share:
         assert sorted(lifecycle.read_text().splitlines()) == sorted(starts + [x.replace("start", "stop") for x in starts])
     del cfg["shared"], cfg["env"]["LIFECYCLE"]
 
+# A server operation deadline cancels the outstanding wire request. The
+# model receives the timeout and can finish the same conversation.
+cancelled_call = tmp / "cancelled-call"
+cfg["env"].update(MODE="timeout", CANCELLED=str(cancelled_call))
+cfg["operation_timeout_ms"] = 300
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+wire.write_text("")
+requests.clear()
+steps = [("toolbox", {"run": alias, "arguments": typed})]
+t = Terminal(flags=("ask", "--json", "--no-save", "--yolo", "Call the stalled fixture."), first_output=b"Session continued.")
+t.close(finished=True)
+failure = requests[-1]["messages"][-1]["content"]
+assert "gx stopped waiting for MCP server 'fixture': it did not answer within its operation timeout." in failure, failure
+assert "The tool may have run." in failure and "Raise operation_timeout_ms" in failure
+assert cancelled_call.read_text().isdigit() and wire.read_text().splitlines().count("tools/call") == 1
+del cfg["operation_timeout_ms"], cfg["env"]["CANCELLED"]
+
 # Interrupting an active call reaps its process and permits a fresh connection.
 started_call = tmp / "started-call"
 cfg["env"].update(MODE="stall-once", STARTED_CALL=str(started_call))

@@ -35,6 +35,7 @@ type rpcClient struct {
 	dead             atomic.Bool
 	changed          func()
 	nextID           atomic.Int64
+	sentToolID       atomic.Int64
 	http             *httpWire
 	in               io.Writer
 	writeMu          sync.Mutex
@@ -56,7 +57,11 @@ func (c *rpcClient) send(value map[string]any) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return encodeMessage(c.in, value)
+	err := encodeMessage(c.in, value)
+	if err == nil && value["method"] == "tools/call" {
+		c.sentToolID.Store(int64(value["id"].(int)))
+	}
+	return err
 }
 
 // Preserve raw JSON string tokens when echoing an opaque MCP requestState.
@@ -418,7 +423,18 @@ func (c *connection) withTimeout(parent context.Context, timeout time.Duration, 
 
 func (c *connection) withContext(ctx context.Context, fn func() error) error {
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { c.dead.Store(true); c.interrupt(); close(done) })
+	stop := context.AfterFunc(ctx, func() {
+		c.dead.Store(true)
+		if id := c.sentToolID.Load(); id > 0 && c.attach == nil {
+			if c.http == nil {
+				c.cancelStdio(int(id))
+			} else if !c.modern {
+				c.http.cancelCall(int(id))
+			}
+		}
+		c.interrupt()
+		close(done)
+	})
 	err := fn()
 	if !stop() {
 		<-done

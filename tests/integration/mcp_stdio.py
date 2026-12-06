@@ -30,6 +30,7 @@ def change_catalog(listen_id):
     send(dict(id="observed-change", method="ping", params={}))
 
 
+held_id = None
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
@@ -39,6 +40,10 @@ for line in sys.stdin:
     with Path(os.environ["WIRE"]).open("a") as wire:
         print(method, file=wire)
     mode = os.environ["MODE"]
+    if method == "notifications/cancelled" and "CANCELLED" in os.environ:
+        assert "id" not in msg and msg["params"]["requestId"] == held_id
+        Path(os.environ["CANCELLED"]).write_text(str(held_id))
+        continue
     if method == "server/discover":
         assert "GX_FIXTURE_PRIVATE" not in os.environ
         assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
@@ -70,6 +75,12 @@ for line in sys.stdin:
             result["tools"].append(dict(tool, name="second"))
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "timeout" or ("CANCELLED" in os.environ and msg["params"]["arguments"].get("hold")):
+            assert held_id is None
+            held_id = msg["id"]
+            if "STARTED_CALL" in os.environ:
+                Path(os.environ["STARTED_CALL"]).write_text(str(held_id))
+            continue
         if mode == "lose-owner" and not Path(os.environ["STARTED_CALL"]).exists():
             Path(os.environ["STARTED_CALL"]).write_text(f"{os.getpid()} {os.getppid()}")
             # Leave the request pending until the parent's stdin closes.
