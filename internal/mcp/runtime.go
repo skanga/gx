@@ -17,6 +17,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	Confirm      Confirmation
 	releaseMods  func()
 	AgentServers profile.NameList
 	ctx          context.Context
@@ -105,7 +106,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{AgentServers: r.AgentServers}
+		*r = Runtime{AgentServers: r.AgentServers, Confirm: r.Confirm}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -259,7 +260,7 @@ func (r *Runtime) load(s *Server) error {
 			return nil
 		}
 	} else {
-		c, err = startServer(r.ctx, r.storage, r.cwd, &copy)
+		c, err = startServer(r.ctx, r.storage, r.cwd, &copy, r.Confirm != nil)
 		if err != nil {
 			r.failures[s.Name] = err
 			return err
@@ -440,14 +441,35 @@ func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema s
 	if ms := r.server(m.Server).operationTimeout; ms > 0 {
 		timeout = time.Duration(min(ms, int64(1<<63-1)/int64(time.Millisecond))) * time.Millisecond
 	}
-	opCtx, cancel := context.WithTimeoutCause(ctx, timeout, errOperationTimeout)
-	defer cancel()
+	opCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(timeout, func() { cancel(errOperationTimeout) })
+	defer timer.Stop()
+	// The operation timeout measures time spent waiting for the server.
+	var ask Confirmation
+	if confirm := r.Confirm; confirm != nil {
+		remaining := timeout
+		started := time.Now()
+		ask = func(ctx context.Context, server, message, field string) (string, error) {
+			if !timer.Stop() {
+				return "", errOperationTimeout
+			}
+			remaining -= time.Since(started)
+			answer, err := confirm(ctx, server, message, field)
+			started = time.Now()
+			timer.Reset(remaining)
+			return answer, err
+		}
+	}
 	err = c.withContext(opCtx, func() error {
 		var e error
-		result, e = c.callTool(opCtx, m, json.RawMessage(args))
+		result, e = c.callTool(opCtx, m, json.RawMessage(args), ask)
 		return e
 	})
 	if err != nil {
+		if errors.Is(err, ErrInputCancelled) {
+			return "", err
+		}
 		var round inputRoundError
 		if errors.As(err, &round) {
 			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)

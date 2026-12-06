@@ -989,6 +989,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	inputFile, inputOK := in.(*os.File)
 	outputFile, outputOK := t.Out.(*os.File)
 	interactiveTTY := inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
+	if interactiveTTY {
+		t.Agent.MCP.Confirm = t.confirmMCP
+	}
 	if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {

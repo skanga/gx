@@ -810,7 +810,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		status = "error"
 		edit = nil
 		output = strings.TrimSpace(output + "\n" + runErr.Error())
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(runErr, mcp.ErrInputCancelled) {
 			status = "cancelled"
 		}
 		if errors.Is(runErr, workspace.ErrEditDurability) {
@@ -833,6 +833,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, action.Target, status, output, summary)
+	}
+	if errors.Is(runErr, mcp.ErrInputCancelled) {
+		return context.Canceled
 	}
 	if a.groupsTool(call) {
 		return nil

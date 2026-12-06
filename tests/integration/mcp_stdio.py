@@ -47,6 +47,8 @@ for line in sys.stdin:
         Path(os.environ["CANCELLED"]).write_text(str(held_id))
         continue
     if method == "server/discover":
+        if mode.startswith("confirm-"):
+            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}}}
         assert "GX_FIXTURE_PRIVATE" not in os.environ
         assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
@@ -138,6 +140,25 @@ for line in sys.stdin:
                             "items": ["x", 2], "filter": {"key": "01"}, "either": "40"}, args
         else:
             assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
+        if mode.startswith("confirm-"):
+            params = msg["params"]
+            caps = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
+            assert caps == {"elicitation": {"form": {}}}, caps
+            if "inputResponses" not in params:
+                request = {"method": "elicitation/create", "params": {"message": "Continue?", "requestedSchema": {
+                    "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}
+                reply = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"resultType": "input_required",
+                    "requestState": "opaque", "inputRequests": {"confirm": request}}})
+                print(reply.replace('"confirm":', r'"conf\u0069rm":'), flush=True)
+                continue
+            action = mode.removeprefix("confirm-")
+            answer = {"action": action}
+            if action in ("yes", "no"):
+                answer = {"action": "accept", "content": {"confirmed": action == "yes"}}
+            assert params["inputResponses"] == {"confirm": answer} and params["requestState"] == "opaque"
+            assert r'"conf\u0069rm":' in line
+            with Path(os.environ["WIRE"]).open("a") as wire:
+                print("answered", file=wire)
         if mode == "input":
             send(dict(id=msg["id"], result={"resultType": "input_required", "inputRequests": {
                 "team": {"method": "elicitation/create", "params": {"message": "Team?", "requestedSchema": {"type": "object"}}}}}))

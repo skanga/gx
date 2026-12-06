@@ -150,7 +150,7 @@ func TestStateOnlyRoundLimits(t *testing.T) {
 			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"resultType":"input_required","requestState":%s}}`, calls, token)
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})
-		_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"))
+		_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"), nil)
 		if cancelEarly && (!errors.Is(err, context.Canceled) || calls != 1) || !cancelEarly && (!errors.Is(err, tooManyRounds) || calls != 10) {
 			t.Errorf("cancel %t: %d calls, %v", cancelEarly, calls, err)
 		}
@@ -167,7 +167,7 @@ func TestMalformedInputRound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = inputRequestCount(result); !errors.Is(err, malformedRound) {
+		if _, err = inputRequests(result); !errors.Is(err, malformedRound) {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
@@ -206,7 +206,7 @@ func TestCancelHTTPToolCall(t *testing.T) {
 		result := make(chan error, 1)
 		go func() {
 			result <- c.withContext(ctx, func() error {
-				_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"))
+				_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"), nil)
 				return err
 			})
 		}()

@@ -30,6 +30,7 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	forms            bool
 	dead             atomic.Bool
 	changed          func()
 	nextID           atomic.Int64
@@ -74,7 +75,11 @@ func (c *rpcClient) request(method string, params map[string]any) map[string]any
 	meta := map[string]any{"progressToken": id}
 	if c.modern {
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
-		meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{}
+		caps := map[string]any{}
+		if c.forms {
+			caps["elicitation"] = map[string]any{"form": struct{}{}}
+		}
+		meta["io.modelcontextprotocol/clientCapabilities"] = caps
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()
 	}
 	params["_meta"] = meta
@@ -333,7 +338,7 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
-func startServer(parent context.Context, storage, cwd string, s *Server) (*connection, error) {
+func startServer(parent context.Context, storage, cwd string, s *Server, forms bool) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -353,6 +358,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server) (*conne
 	if err != nil {
 		return nil, err
 	}
+	c.forms = forms
 	err = c.withTimeout(parent, startupTimeout(s), func() error {
 		var version string
 		var hasTools bool

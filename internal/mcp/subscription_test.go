@@ -309,7 +309,7 @@ func TestHTTPSubscriptionReconnectAndServerCancel(t *testing.T) {
 	if got := c.generation.Load(); got != 1 {
 		t.Fatalf("got %d list changes", got)
 	}
-	result, err := c.callTool(context.Background(), Match{wireName: "echo"}, json.RawMessage("{}"))
+	result, err := c.callTool(context.Background(), Match{wireName: "echo"}, json.RawMessage("{}"), nil)
 	if err != nil || string(result["content"]) != "[]" {
 		t.Fatalf("tool result %v, %v", result, err)
 	}

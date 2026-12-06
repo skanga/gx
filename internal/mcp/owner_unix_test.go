@@ -3,7 +3,9 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 
 	"os"
 	"os/exec"
@@ -160,5 +162,41 @@ func TestSharedOwnerLifecycle(t *testing.T) {
 	}
 	if got := read(wire); strings.Count(got, "server/discover") != 1 || strings.Count(got, "tools/call") != 5 || strings.Count(got, "notifications/cancelled") != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestModernConfirmationThroughSharedOwner(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	env := map[string]string{"MODE": "confirm-no", "WIRE": filepath.Join(dir, "wire"), "EXPECTED_DIR": dir}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	upstream, peer := net.Pipe()
+	go owner.serve(upstream)
+	c := sharedConnection(peer, a)
+	defer c.close()
+	c.forms = true
+	_, _, err = c.attach()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = c.withContext(ctx, func() error {
+		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(context.Context, string, string, string) (string, error) { return "no", nil })
+		if err == nil && !strings.Contains(string(result["content"]), "STDIO_ECHO_OK") {
+			t.Errorf("result: %v", result)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

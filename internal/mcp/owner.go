@@ -32,7 +32,7 @@ type ownedServer struct {
 	peers   map[chan struct{}]bool
 }
 
-func (o *sharedOwner) acquire(a attachment, peer chan struct{}) (*ownedServer, func()) {
+func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ownedServer, func()) {
 	data, _ := json.Marshal(a)
 	key := sha256.Sum256(data)
 	o.mu.Lock()
@@ -54,6 +54,7 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}) (*ownedServer, f
 				}
 			})
 			if s.err == nil {
+				s.conn.forms = forms
 				s.err = s.conn.withTimeout(ctx, a.Startup, func() error {
 					var err error
 					s.version, s.tools, err = s.conn.discover()
@@ -112,7 +113,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		return
 	}
 	changes := make(chan struct{}, 1)
-	server, release := o.acquire(a, changes)
+	server, release := o.acquire(a, changes, string(req.Params["forms"]) == "true")
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(release)
 	finished := make(chan struct{})
@@ -186,6 +187,12 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				params[k] = v
 			}
 			upstream := server.conn.request(next.Method, params)
+			if server.conn.modern {
+				var meta map[string]json.RawMessage
+				if json.Unmarshal(next.Params["_meta"], &meta) == nil && meta["io.modelcontextprotocol/clientCapabilities"] != nil {
+					params["_meta"].(map[string]any)["io.modelcontextprotocol/clientCapabilities"] = meta["io.modelcontextprotocol/clientCapabilities"]
+				}
+			}
 			response, err := server.conn.exchangeStdio(upstream, next.Method, done)
 			if err != nil {
 				return
@@ -218,7 +225,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms})
 		if err != nil {
 			return "", false, err
 		}

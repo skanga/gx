@@ -13,6 +13,7 @@ import (
 )
 
 type questionBatch struct {
+	choicesOnly                 bool
 	entries                     []agent.Question
 	current                     int
 	selected                    []int
@@ -24,7 +25,11 @@ type questionBatch struct {
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
-	b := &questionBatch{entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
+	return t.questionAnswers(ctx, entries, false)
+}
+
+func (t *Terminal) questionAnswers(ctx context.Context, entries []agent.Question, choicesOnly bool) ([]string, error) {
+	b := &questionBatch{choicesOnly: choicesOnly, entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
 	answer, err := t.awaitQuestion(question{ctx: ctx, batch: b, response: make(chan string, 1)})
 	if err != nil || answer == "" {
 		return nil, err
@@ -38,7 +43,9 @@ func (b *questionBatch) status() string {
 	for i, opt := range q.Options {
 		fmt.Fprintf(&choices, " [%d] %s", i+1, statusLine(opt.Label, 160))
 	}
-	fmt.Fprintf(&choices, " [%d] Other (free text)", len(q.Options)+1)
+	if !b.choicesOnly {
+		fmt.Fprintf(&choices, " [%d] Other (free text)", len(q.Options)+1)
+	}
 	head := fmt.Sprintf("Q%d of %d: ", b.current+1, len(b.entries))
 	message := head + statusLine(q.Text, 2048-len(head)-choices.Len()) + choices.String()
 	return blockedStatus("question", message)
@@ -48,6 +55,10 @@ func (b *questionBatch) status() string {
 func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	i := b.current
 	opts := b.entries[i].Options
+	count := len(opts)
+	if !b.choicesOnly {
+		count++
+	}
 	draft := &b.drafts[i]
 	at := b.selected[i]
 	switch {
@@ -58,12 +69,14 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 		return false, false
 	case ev.submit:
 		if ev.line != "" {
-			if n, err := strconv.Atoi(ev.line); err == nil && n >= 1 && n <= len(opts)+1 && at != len(opts) {
+			if n, err := strconv.Atoi(ev.line); err == nil && n >= 1 && n <= count && at != len(opts) {
 				at = n - 1
 				b.selected[i] = at
 				if at == len(opts) {
 					return false, false
 				}
+			} else if b.choicesOnly {
+				return false, false
 			} else {
 				at = len(opts)
 				b.selected[i] = at
@@ -80,7 +93,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 		if ev.key == up {
 			delta = -1
 		}
-		b.selected[i] = (at + delta + len(opts) + 1) % (len(opts) + 1)
+		b.selected[i] = (at + delta + count) % count
 		return false, false
 	case ev.key == '\n':
 		return false, false
@@ -88,7 +101,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	case at == len(opts):
 		draft.edit(ev.key)
 		return false, false
-	case ev.key >= '1' && ev.key <= '1'+key(len(opts)):
+	case ev.key >= '1' && ev.key < '1'+key(count):
 		at = int(ev.key - '1')
 		b.selected[i] = at
 		if at == len(opts) {
@@ -138,7 +151,7 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	}
 	lines := strings.Split(head+b.questionText, "\n")
 	selectedLine := 0
-	for n := 0; n <= len(q.Options); n++ {
+	for n := 0; n < len(q.Options) || n == len(q.Options) && !b.choicesOnly; n++ {
 		label := "Other (free text)"
 		desc := ""
 		if n < len(q.Options) {
@@ -206,4 +219,31 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		cursorRow = selectedRow - start
 	}
 	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn, width, height)
+}
+
+func (t *Terminal) confirmMCP(ctx context.Context, server, message, field string) (string, error) {
+	text := fmt.Sprintf("MCP server %s requests %s. %s", statusLine(server, 128), statusLine(field, 256), statusLine(message, 1024))
+	options := []agent.QuestionOption{{Label: "Yes"}, {Label: "No"}, {Label: "Decline"}}
+	for {
+		answers, err := t.questionAnswers(ctx, []agent.Question{{Text: text, Options: options}}, true)
+		if err != nil || len(answers) == 0 {
+			return "cancel", err
+		}
+		choice := strings.ToLower(answers[0])
+		switch choice {
+		case "decline", "cancel":
+			return choice, nil
+		case "yes", "no":
+			review, err := t.questionAnswers(ctx, []agent.Question{{Text: "Send " + choice + " to MCP server " + statusLine(server, 128) + " for " + statusLine(field, 256) + "?", Options: []agent.QuestionOption{{Label: "Submit"}, {Label: "Edit"}, {Label: "Decline"}}}}, true)
+			if err != nil || len(review) == 0 {
+				return "cancel", err
+			}
+			switch review[0] {
+			case "Submit":
+				return choice, nil
+			case "Decline":
+				return "decline", nil
+			}
+		}
+	}
 }

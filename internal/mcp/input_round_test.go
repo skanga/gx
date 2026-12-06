@@ -1,0 +1,57 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+)
+
+func TestConfirmationRoundOrder(t *testing.T) {
+	const form = `{"method":"elicitation/create","params":{"message":"Continue?","requestedSchema":{"type":"object","required":["confirmed"],"properties":{"confirmed":{"type":"boolean"}}}}}`
+	raw := fmt.Sprintf(`{"inputRequests":{"z":%s, "a\u0062":%s, "c":%s}}`, form, form, form)
+	result, err := object([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := inputRequests(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	responses, cancelled, err := answerConfirmations(context.Background(), "fixture", items, func(_ context.Context, server, message, field string) (string, error) {
+		if server != "fixture" || message != "Continue?" || field != "confirmed" {
+			t.Fatalf("prompt: %q %q %q", server, message, field)
+		}
+		calls++
+		if calls == 1 {
+			return "no", nil
+		}
+		return "cancel", nil
+	})
+	const want = `{"z":{"action":"accept","content":{"confirmed":false}},"a\u0062":{"action":"cancel"},"c":{"action":"cancel"}}`
+	if err != nil || !cancelled || calls != 2 || string(responses) != want {
+		t.Fatalf("calls=%d cancelled=%v response=%s err=%v", calls, cancelled, responses, err)
+	}
+	items[2].raw = json.RawMessage(`{"method":"roots/list"}`)
+	_, _, err = answerConfirmations(context.Background(), "fixture", items, func(context.Context, string, string, string) (string, error) {
+		t.Fatal("showed a partial round")
+		return "", nil
+	})
+	if err != unsupportedInput {
+		t.Fatal(err)
+	}
+}
+
+func TestConfirmationSecretNames(t *testing.T) {
+	for _, s := range []string{"userAccessToken", "APIKey", "my_PRIVATE_KEY", "OAuthCredentials", "Social security number", "pin"} {
+		if !secretFieldText(s) {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	for _, s := range []string{"shippingAddress", "tokenized", "spinning"} {
+		if secretFieldText(s) {
+			t.Errorf("rejected %q", s)
+		}
+	}
+}

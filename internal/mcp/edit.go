@@ -473,7 +473,7 @@ func editConfig(ctx context.Context, storage, cwd, op string, args []string, out
 	}
 	action, prep := "Added", "to"
 	if op == "add" {
-		target.servers = append(target.servers, entry{r.name, r.definition})
+		target.servers = append(target.servers, entry{name: r.name, raw: r.definition})
 	} else {
 		action, prep = "Removed", "from"
 		target.servers = slices.Delete(target.servers, index, index+1)

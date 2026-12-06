@@ -51,6 +51,7 @@ type Server struct {
 }
 
 type entry struct {
+	key  json.RawMessage
 	name string
 	raw  json.RawMessage
 }
@@ -65,11 +66,13 @@ func members(data []byte) ([]entry, error) {
 	seen := map[string]bool{}
 	var result []entry
 	for dec.More() {
+		start := dec.InputOffset()
 		t, err = dec.Token()
 		if err != nil {
 			return nil, err
 		}
 		name := t.(string)
+		key := bytes.TrimLeft(data[start:dec.InputOffset()], ", \r\t\n")
 		if seen[name] {
 			return nil, errDuplicate
 		}
@@ -78,7 +81,7 @@ func members(data []byte) ([]entry, error) {
 		if err = dec.Decode(&value); err != nil {
 			return nil, err
 		}
-		result = append(result, entry{name, value})
+		result = append(result, entry{name: name, raw: value, key: key})
 	}
 	if _, err = dec.Token(); err != nil {
 		return nil, err

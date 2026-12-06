@@ -5000,6 +5000,28 @@ for mode, count, expected in [
     t.close(finished=True)
     assert expected in requests[-1]["messages"][-1]["content"], requests[-1]["messages"][-1]
     assert wire.read_text().splitlines().count("tools/call") == count
+for action, key in [("yes", b"1"), ("no", b"2"), ("decline", b"3"), ("cancel", b"\x03")]:
+    cfg["env"]["MODE"] = "confirm-" + action
+    cfg["operation_timeout_ms"] = 500
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("--full-access",))
+    t.send(b"Call the confirmation fixture.")
+    t.expect(b"MCP server fixture requests confirmed")
+    if action == "yes":
+        time.sleep(.65)
+    os.write(t.fd, key)
+    if action in ("yes", "no"):
+        t.expect(b"Submit")
+        os.write(t.fd, b"1")
+    t.expect(b"Interrupted." if action == "cancel" else b"Session continued.")
+    t.expect(b"gx> ")
+    assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
+    assert len(requests) == (1 if action == "cancel" else 2), len(requests)
+    t.close()
+cfg.pop("operation_timeout_ms")
 cfg["env"]["MODE"] = "modern"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 
