@@ -363,6 +363,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		history = c.projectVisionReferences(name, history)
 	}
 	var usable uint64
+	var supported *bool
 	if rebuilt || hasToolImages(history) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
@@ -371,7 +372,10 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if rebuilt {
 			usable = usableInputTokens(caps)
 		}
-		history = projectToolImages(history, caps.ImageInput)
+		supported = caps.ImageInput
+	}
+	if format == nil {
+		history = projectRequestImages(history, supported)
 	}
 	options := object{}
 	if ultra {

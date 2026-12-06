@@ -30,7 +30,7 @@ func (a *Action) readFile() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const maxRaw = (5 << 20) / 4 * 3
+	const maxRaw = attachment.MaxEncodedImageBytes / 4 * 3
 	rel, _ := a.workspace.relative(a.Target)
 	if mime == "" {
 		return a.readLines(r, info.Size(), rel)
@@ -56,7 +56,7 @@ func (a *Action) readFile() (string, error) {
 			reason = "the file changed while it was being read"
 		case width == 0 || height == 0:
 			reason = "the image dimensions could not be verified"
-		case width > 8000 || height > 8000:
+		case width > attachment.MaxImageDimension || height > attachment.MaxImageDimension:
 			reason = "the image exceeds 8000 pixels per side"
 		}
 	}
@@ -67,7 +67,6 @@ func (a *Action) readFile() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	img.Width, img.Height = width, height
 	a.FullFileView = true
 	a.ReadImage = &img
 	return fmt.Sprintf("<path>%s</path>\n<content>image attached (%s, %d bytes)</content>", rel, mime, len(data)), nil

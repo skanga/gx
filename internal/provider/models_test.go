@@ -104,7 +104,7 @@ func TestRebuiltRequestCapacity(t *testing.T) {
 					io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[]}}`))
 				}
 			}))}
-			h := []model.Message{{Role: "user", Content: "retain this request", Images: []model.Image{{MediaType: "image/png", Base64: strings.Repeat("A", 4096)}}}}
+			h := []model.Message{{Role: "user", Content: "retain this request", Images: []model.Image{{MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}}}
 			tools := []model.Tool{{Name: "large_schema", Description: strings.Repeat("definition ", 100)}}
 			// The envelope includes tool definitions and image framing. Encoded
 			// pixels use transport bytes and do not enter the text estimate.
