@@ -479,6 +479,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                         for m in request.get("messages", [])):
             self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
             return
+        terminal_tasks = ("Delegate terminal input.", "Read two lines in the terminal.")
+        if request.get("tools") and any(m.get("content") in terminal_tasks for m in request.get("messages", [])):
+            requests.append(request)
+            last = request["messages"][-1]
+            step = len(steps)
+            if prompt in terminal_tasks:
+                step = terminal_tasks.index(prompt)
+            elif last["role"] == "tool" and last["tool_call_id"] in ("call1", "call2", "call3", "call4"):
+                step = 1 + int(last["tool_call_id"][4:])
+            self.mcp_reply(200, stream("chat", step), "text/event-stream")
+            return
         delegated = ("Check delegated approval.", "Run the same command twice.")
         if request.get("tools") and any(m.get("content") in delegated for m in request.get("messages", [])):
             requests.append(request)
@@ -926,6 +937,61 @@ def editor_delegated_permission(choice):
             assert [u["status"] for u in updates if u.get("toolCallId") == call_id] == ["pending", end_status]
 
 
+def editor_terminal_grant(saved_rule):
+    workspace = tmp / ("saved-terminal-rule" if saved_rule else "terminal-grant")
+    state = tmp / (workspace.name + "-state")
+    if saved_rule:
+        state.mkdir()
+        (state / "allowlist.json").write_text(json.dumps({"global": [
+            {"permission": "terminal", "pattern": "*", "action": "allow"}]}))
+    workspace.mkdir()
+
+    def control(action, **fields):
+        def arguments(request):
+            launch = next(m for m in request["messages"] if m.get("tool_call_id") == "call1")
+            job = json.loads(launch["content"])
+            assert job["backend"] == "tty" and job["state"] == "running", job
+            return dict(action=action, session_id=job["session_id"], **fields)
+        return arguments
+
+    steps[:] = [("subagent", {"request": {"action": "message", "agent": "term",
+                                          "message": "Read two lines in the terminal."}}),
+                ("shell", {"command": "cat", "tty": True, "yield_time_ms": 100}),
+                ("shell", control("interact", chars="first line\n", yield_time_ms=100)),
+                ("shell", control("interact", chars="second line\n", yield_time_ms=100)),
+                ("shell", control("stop", force=True)),
+                ("shell", {"command": "touch unexpected-launch"})]
+    requests.clear()
+    asked = []
+    with editor_process(workspace, state, server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            call = card["toolCallId"]
+            asked.append(call)
+            if call == "subagent:term:call2":
+                assert "send input to, poll, and stop shell jobs in this session" in card["content"][0]["content"]["text"]
+            choices = {"subagent:term:call1": "allow_once", "subagent:term:call2": "allow_always",
+                       "subagent:term:call5": "reject_once"}
+            return {"result": {"outcome": {"outcome": "selected", "optionId": choices[call]}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Delegate terminal input."}]}, "prompt")
+        reply, _ = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        expected = [1, 5] if saved_rule else [1, 2, 5]
+        assert asked == [f"subagent:term:call{i}" for i in expected], asked
+        results = {m["tool_call_id"]: m["content"] for r in requests for m in r["messages"]
+                   if m.get("role") == "tool"}
+        for call, line in (("call2", "first line"), ("call3", "second line")):
+            assert line in json.loads(results[call])["output_delta"], results[call]
+        assert json.loads(results["call4"])["state"] == "stopped"
+        assert not (workspace / "unexpected-launch").exists()
+
+
 def editor_parallel_approvals():
     workspace = tmp / "parallel-approvals"
     workspace.mkdir()
@@ -1160,6 +1226,8 @@ editor_permission_grants()
 editor_delegated_permission("allow_always")
 editor_delegated_permission("reject_once")
 editor_parallel_approvals()
+editor_terminal_grant(False)
+editor_terminal_grant(True)
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

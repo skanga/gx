@@ -64,7 +64,7 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 		switch r.Permission {
 		case "bash":
 			valid = r.Pattern != ""
-		case "read", "edit", "glob", "grep", "skill":
+		case "read", "edit", "glob", "grep", "skill", "terminal":
 			valid = r.Pattern == "*"
 		}
 		if !valid || r.Action != "allow" {

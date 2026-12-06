@@ -33,7 +33,10 @@ func within(root, path string) bool {
 }
 
 func Offer(root string, a *workspace.Action) Grant {
-	if a.Call.Name == "shell" {
+	switch a.PermissionTool() {
+	case "terminal":
+		return Grant{kind: "terminal"}
+	case "shell":
 		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand()}
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
@@ -50,8 +53,11 @@ func Offer(root string, a *workspace.Action) Grant {
 }
 
 func (g Grant) Allows(a *workspace.Action) bool {
-	if g.kind == "shell" {
-		return a.Call.Name == "shell" && a.Target == g.target && a.ShellCommand() == g.command
+	switch g.kind {
+	case "terminal":
+		return a.PermissionTool() == "terminal"
+	case "shell":
+		return a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
 		return (g.kind == "workspace files" || g.kind == kind) && within(g.target, a.Target)
@@ -61,6 +67,8 @@ func (g Grant) Allows(a *workspace.Action) bool {
 
 func (g Grant) String() string {
 	switch g.kind {
+	case "terminal":
+		return "send input to, poll, and stop shell jobs in this session"
 	case "workspace files":
 		return fmt.Sprintf("read, list, search and edit files under %q", g.target)
 	case "shell":
