@@ -320,7 +320,7 @@ func TestInitializeProtocolVersion(t *testing.T) {
 		{`{}`, false},
 	} {
 		t.Run(tc.params, func(t *testing.T) {
-			input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + tc.params + "}"
+			input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + tc.params + "}\n"
 			var output strings.Builder
 			opts := Options{Authenticate: func(context.Context) error { return nil }}
 			if err := Serve(context.Background(), strings.NewReader(input), &output, opts); err != nil {
@@ -341,5 +341,36 @@ func TestInitializeProtocolVersion(t *testing.T) {
 				t.Fatal(output.String())
 			}
 		})
+	}
+}
+
+func TestEditorFrameBoundaries(t *testing.T) {
+	const limit = 8 << 20
+	request := `{"jsonrpc":"2.0","id":6,"method":"session/new"}`
+	exact := request + strings.Repeat(" ", limit-len(request))
+	input := "\n" + exact + "\n" + exact + " \n" + request + "\n" + request
+	var output strings.Builder
+	if err := Serve(context.Background(), strings.NewReader(input), &output, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(output.String()))
+	for _, want := range []struct {
+		id   string
+		code int
+	}{
+		{"6", -32600},
+		{"null", -32000},
+		{"6", -32600},
+	} {
+		var reply packet
+		if err := dec.Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if string(reply.ID) != want.id || reply.Error == nil || reply.Error.Code != want.code {
+			t.Fatalf("id %s, error %+v, want %+v", reply.ID, reply.Error, want)
+		}
+	}
+	if dec.Decode(new(packet)) != io.EOF {
+		t.Fatal("unexpected reply after last complete frame")
 	}
 }

@@ -85,6 +85,33 @@ type server struct {
 	workers        sync.WaitGroup
 }
 
+// readFrame consumes one newline-delimited frame, draining an oversized frame
+// so the next request can still be read on the same connection.
+func readFrame(r *bufio.Reader) ([]byte, bool, error) {
+	const limit = 8 << 20
+	var frame []byte
+	var overflow bool
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if err == nil {
+			chunk = chunk[:len(chunk)-1]
+		}
+		if !overflow {
+			if len(chunk) > limit-len(frame) {
+				frame = nil
+				overflow = true
+			} else if err == nil && frame == nil {
+				return chunk, false, nil
+			} else {
+				frame = append(frame, chunk...)
+			}
+		}
+		if err != bufio.ErrBufferFull {
+			return frame, overflow, err
+		}
+	}
+}
+
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
@@ -94,16 +121,31 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		s.endSession("exit")
 		s.sessionHooks.Close()
 	}()
-	lines := bufio.NewScanner(in)
-	lines.Buffer(make([]byte, 4096), 32<<20)
-	for lines.Scan() {
+	lines := bufio.NewReader(in)
+	for {
+		frame, overflow, err := readFrame(lines)
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if overflow {
+			if err := s.reply(nil, nil, &rpcError{-32000, "Request frame too large"}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if len(frame) == 0 {
+			continue
+		}
 		var p packet
 		var issue *rpcError
 		var result any
 		switch {
-		case !json.Valid(lines.Bytes()):
+		case !json.Valid(frame):
 			issue = &rpcError{-32700, "Parse error"}
-		case json.Unmarshal(lines.Bytes(), &p) != nil || p.Version != "2.0":
+		case json.Unmarshal(frame, &p) != nil || p.Version != "2.0":
 			issue = &rpcError{-32600, "Invalid request"}
 		case p.Method == "" && (p.Result != nil || p.Error != nil):
 			if reply, ok := s.pending.LoadAndDelete(string(p.ID)); ok {
@@ -130,7 +172,6 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 			}
 		}
 	}
-	return lines.Err()
 }
 
 // Stop the session's worker before releasing its tools and writer lease.
