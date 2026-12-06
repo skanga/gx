@@ -75,6 +75,9 @@ summary_replies = []
 
 mcp_http_methods = []
 mcp_direct_reply = threading.Event()
+mcp_first_completion = threading.Event()
+mcp_listener_resumed = threading.Event()
+mcp_final_completion = threading.Event()
 
 codex_recovery_endings = {
     "Recover an explicit server error.": {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
@@ -103,6 +106,32 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/mcp/"):
+            assert self.headers["Accept"] == "text/event-stream"
+            assert self.headers.get("Mcp-Session-Id") == "legacy-session"
+            if self.path == "/mcp/direct-required":
+                assert self.headers["Authorization"] == "Bearer fixture-private"
+                assert self.headers["X-Workspace"] == "http-workspace"
+                assert self.headers["Mcp-Protocol-Version"] == "2025-11-25"
+                assert "Mcp-Method" not in self.headers
+                mcp_http_methods.append("GET")
+                if mcp_http_methods.count("GET") == 1:
+                    assert "Last-Event-ID" not in self.headers
+                    assert mcp_first_completion.wait(10)
+                    ids = ["unknown", "private-first", "private-first"]
+                else:
+                    assert self.headers.get("Last-Event-ID") == "cursor-2"
+                    mcp_listener_resumed.set()
+                    assert mcp_final_completion.wait(10)
+                    ids = ["private-second"]
+                frames = []
+                for i, eid in enumerate(ids):
+                    notice = {"jsonrpc": "2.0", "method": "notifications/elicitation/complete", "params": {"elicitationId": eid}}
+                    frames.append("id: cursor-%d\ndata: %s\n\n" % (i, json.dumps(notice)))
+                self.mcp_reply(200, "".join(frames).encode(), "text/event-stream")
+            else:
+                self.mcp_reply(405)
+            return
         if self.path.startswith(("/v1/report?", "/ai-gateway/usage-report?")):
             assert self.headers.get("Authorization") == "Bearer team-grant"
             query = parse_qs(self.path.partition("?")[2])
@@ -256,7 +285,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if modern:
             result["resultType"] = "complete"
         body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-        if direct and method == "tools/call":
+        if mode == "direct-required" and method == "tools/call":
+            assert "requestState" not in request["params"] and "inputResponses" not in request["params"]
+            if mcp_http_methods.count("tools/call") == 1:
+                urls = [{"mode": "url", "message": "Authorize", "url": "https://example.test/" + eid, "elicitationId": eid}
+                        for eid in ("private-first", "private-second")]
+                body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
+                    "code": -32042, "message": "URL required", "data": {"elicitations": urls}}}).encode()
+            self.mcp_reply(200, body)
+        elif direct and method == "tools/call":
             params = {"message": "Choose a key", "requestedSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}
             if mode == "direct-url":
                 params = {"mode": "url", "url": "https://example.test/authorize", "message": "Authorize", "elicitationId": "private-http-id"}
@@ -5651,6 +5688,32 @@ for wire_mode in ("direct-form", "direct-url"):
     assert mcp_http_methods.count("tools/call") == 1 and mcp_http_methods.count(None) == 1, mcp_http_methods
     assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
     assert "fixture-answer" not in json.dumps(requests) and "private-http-id" not in json.dumps(requests)
+# Resume the independent HTTP listener between URL completions.
+mcp_file.write_text(json.dumps({"mcpServers": {"web": {
+    "type": "http", "url": f"http://127.0.0.1:{port}/mcp/direct-required",
+    "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
+    "operation_timeout_ms": 500,
+}}}))
+mcp_http_methods.clear()
+requests.clear()
+steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+open_log.write_text("prepare opener\n")
+t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Call the HTTP tool."), first_output=b"gx ask --help",
+             second_http=True, extra_env=open_env)
+for eid in ("private-first", "private-second"):
+    t.expect(("Complete URL: https://example.test/" + eid).encode())
+    t.send(b"1")
+t.expect(b"I completed it / Retry")
+mcp_first_completion.set()
+assert mcp_listener_resumed.wait(5)
+assert mcp_http_methods.count("tools/call") == 1
+mcp_final_completion.set()
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert mcp_http_methods.count("GET") == 2 and mcp_http_methods.count("tools/call") == 2
+assert mcp_http_methods.count("initialize") == 1 and mcp_http_methods.count("DELETE") == 1
+assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+assert "private-first" not in json.dumps(requests) and "private-second" not in json.dumps(requests)
 mcp_file.unlink()
 del os.environ["GX_MCP_HTTP_TEST_BEARER"], os.environ["GX_MCP_HTTP_TEST_WORKSPACE"]
 

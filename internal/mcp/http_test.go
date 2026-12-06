@@ -481,3 +481,55 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyHTTPListenerOnlyDeliversNotifications(t *testing.T) {
+	c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	w, release := c.completions.watch(3)
+	defer release()
+	frames := []string{
+		`{"jsonrpc":"2.0","id":3,"error":{"code":-32042,"data":{"elicitations":[{"mode":"url","url":"https://example.test","message":"Choose","elicitationId":"pending"}]}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"pending"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/tools/list_changed","id":10}`,
+		`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`,
+	}
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.Header.Get("Last-Event-ID") != "previous" {
+			t.Fatalf("listen: %v", r)
+		}
+		var wire strings.Builder
+		wire.WriteString("id: valid-id\n\n")
+		for _, frame := range frames {
+			fmt.Fprintf(&wire, "id: invalid\x00id\ndata: %s\n\n", frame)
+		}
+		wire.WriteString("id: incomplete\n")
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire.String()))}, nil
+	})
+	var last string
+	lost := c.http.legacyListenOnce(context.Background(), c.rpcClient, "previous", func(id string) {
+		if id != "" {
+			last = id
+		}
+	})
+	if !lost || last != "valid-id" || c.generation.Load() != 1 || w.ctx.Err() != nil || w.missing != nil {
+		t.Fatalf("lost=%t cursor=%q generation=%d waiter=%v", lost, last, c.generation.Load(), w)
+	}
+}
+
+func TestLegacyHTTPListenRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		session string
+		expired bool
+	}{{405, "session", false}, {404, "", false}, {404, "session", true}, {401, "session", false}} {
+		c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+		c.http.session = tc.session
+		c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
+		})
+		if c.http.legacyListenOnce(context.Background(), c.rpcClient, "", nil) || c.dead.Load() != tc.expired {
+			t.Errorf("refusal %+v: expired=%t", tc, c.dead.Load())
+		}
+		c.close()
+	}
+}

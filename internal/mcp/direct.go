@@ -114,7 +114,7 @@ func (c *rpcClient) legacyTool(ctx context.Context, server string, params map[st
 func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error, bool) {
 	req := c.request("tools/call", params)
 	var wait *urlWait
-	if c.http == nil && c.legacyVersion == "2025-11-25" {
+	if c.legacyVersion == "2025-11-25" {
 		var release func()
 		wait, release = c.completions.watch(req["id"].(int))
 		defer release()

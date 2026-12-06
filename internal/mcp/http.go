@@ -29,6 +29,7 @@ type httpWire struct {
 	sentToolID       *atomic.Int64
 	notice           func(map[string]json.RawMessage) bool
 	listener         sync.WaitGroup
+	stopLegacy       context.CancelFunc
 	projections      map[string][]projection
 	ctx              context.Context
 	client           *http.Client
@@ -45,6 +46,10 @@ func openHTTP(parent context.Context, s *Server) *connection {
 	w.sentToolID = &c.sentToolID
 	return &connection{rpcClient: c, interrupt: cancel, close: func() {
 		defer func() { cancel(); w.listener.Wait() }()
+		if w.stopLegacy != nil {
+			w.stopLegacy()
+			w.listener.Wait()
+		}
 		if w.session == "" || ctx.Err() != nil {
 			return
 		}
@@ -275,10 +280,15 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 }
 
 func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
+	return readEventStream(body, visit, nil)
+}
+
+// Commit an event ID only once its complete SSE event has arrived.
+func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, onEvent func(string)) error {
 	reader := bufio.NewReader(body)
 	var line, data bytes.Buffer
 	skipLF := false
-	event := ""
+	event, eventID := "", ""
 	for n := 0; n <= 4<<20; n++ {
 		b, err := reader.ReadByte()
 		if err != nil {
@@ -296,6 +306,9 @@ func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) err
 		}
 		skipLF = b == '\r'
 		if line.Len() == 0 {
+			if onEvent != nil && (data.Len() > 0 || eventID != "") {
+				onEvent(eventID)
+			}
 			if data.Len() > 0 && (event == "" || event == "message") {
 				msg, err := object(data.Bytes())
 				if err != nil {
@@ -307,7 +320,7 @@ func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) err
 			}
 			n = 0
 			data.Reset()
-			event = ""
+			event, eventID = "", ""
 			continue
 		}
 		field, value, _ := strings.Cut(line.String(), ":")
@@ -318,6 +331,10 @@ func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) err
 			data.WriteByte('\n')
 		case "event":
 			event = value
+		case "id":
+			if len(value) <= 1024 && strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r > 0x7e }) < 0 {
+				eventID = value
+			}
 		}
 		line.Reset()
 	}

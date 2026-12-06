@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -145,8 +147,7 @@ func (w *httpWire) listenOnce(ctx context.Context, message map[string]any, c *rp
 		return ctx.Err() == nil
 	}
 	defer resp.Body.Close()
-	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if resp.StatusCode != 200 || typ != "text/event-stream" || (resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
+	if !isEventStream(resp) {
 		return false
 	}
 	return errors.Is(readEvents(resp.Body, c.observe), io.ErrUnexpectedEOF)
@@ -156,4 +157,72 @@ func (c *rpcClient) listenRequest() map[string]any {
 	req := c.request("subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}})
 	c.notices.start(req["id"].(int))
 	return req
+}
+
+// Legacy remote servers may offer a separate GET stream for session
+// notifications. Reconnect only the listener when its stream breaks.
+func (w *httpWire) listenLegacy(c *rpcClient) {
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.stopLegacy = cancel
+	w.listener.Add(1)
+	go func() {
+		defer w.listener.Done()
+		lastID := ""
+		for attempts := 0; ctx.Err() == nil; attempts++ {
+			lost := w.legacyListenOnce(ctx, c, lastID, func(id string) {
+				attempts = 0
+				if id != "" {
+					lastID = id
+				}
+			})
+			if !lost {
+				return
+			}
+			if attempts >= 8 {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(30*time.Second, time.Second<<attempts)):
+			}
+		}
+	}()
+}
+
+func isEventStream(resp *http.Response) bool {
+	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	encoding := resp.Header.Get("Content-Encoding")
+	return resp.StatusCode == http.StatusOK && typ == "text/event-stream" && (encoding == "" || strings.EqualFold(encoding, "identity"))
+}
+
+func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID string, onEvent func(string)) bool {
+	req, err := w.newRequest(ctx, http.MethodGet, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if lastID != "" {
+		req.Header.Set("Last-Event-ID", lastID)
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return ctx.Err() == nil
+	}
+	defer resp.Body.Close()
+	if !isEventStream(resp) {
+		if resp.StatusCode == http.StatusNotFound && w.session != "" {
+			c.dead.Store(true)
+		}
+		return false
+	}
+	err = readEventStream(resp.Body, func(msg map[string]json.RawMessage) bool {
+		// Only the response on the original exchange can arm a tool's waiter.
+		if msg["id"] == nil && msg["method"] != nil && msg["error"] == nil && msg["result"] == nil {
+			c.completions.observe(msg)
+			c.observe(msg)
+		}
+		return false
+	}, onEvent)
+	return errors.Is(err, io.ErrUnexpectedEOF)
 }

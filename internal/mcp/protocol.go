@@ -130,6 +130,9 @@ func (c *rpcClient) callRequest(req map[string]any, method string) (map[string]j
 		if err != nil {
 			return nil, err
 		}
+		if !c.modern && method == "tools/call" {
+			c.completions.observe(msg)
+		}
 		return rpcResult(msg)
 	}
 	return c.callStdio(req, method)
@@ -218,6 +221,9 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	caps, err := object(desc["capabilities"])
 	if err != nil {
 		return "", false, errors.New("invalid server capabilities")
+	}
+	if legacy && c.http != nil {
+		c.http.listenLegacy(c)
 	}
 	if caps["tools"] == nil {
 		return version, false, nil
