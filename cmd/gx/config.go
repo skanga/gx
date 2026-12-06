@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
 	ws "gx/internal/workspace"
@@ -543,7 +544,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		var saved string
 		saved, changed, err = profile.SetTheme(root, raw)
 		if err != nil {
-			return fail("InvalidConfigValue", err.Error())
+			return fail("InvalidConfigValue", gateway.SafeLine(err.Error()))
 		}
 		if op == "set" {
 			value = saved

@@ -93,6 +93,63 @@ func TestThemeFallbackNoticeForSibling(t *testing.T) {
 	}
 }
 
+func TestConfigThemeChecksDarkVariantBeforeSaving(t *testing.T) {
+	storage := t.TempDir()
+	if _, _, err := SetTheme(storage, "off"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(storage, "settings.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pair-light.json"), []byte(`{"type":"light","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pair-dark.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLORFGBG", "0;15")
+	if _, _, err := SetTheme(storage, "pair-light"); err == nil || !strings.Contains(err.Error(), "pair-dark.json is not valid JSON") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("setting changed: %s %v", after, err)
+	}
+	light := true
+	selection, err := SelectTheme(storage, "pair-light", &light)
+	if err != nil || !selection.Palette.Light || selection.OtherMode {
+		t.Fatal(selection, err)
+	}
+}
+
+func TestThemeFilesCanUseBuiltinPaletteNames(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fx-dark.json")
+	if err := os.WriteFile(path, []byte(`{"type":"dark","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLORTERM", "truecolor")
+	dark := false
+	selected, err := SelectTheme(root, "fx-dark", &dark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	painter := selected.Palette.Painter("go")
+	if !strings.Contains(painter.Line("var"), "38;2;170;187;204") || !NamedThemeFollowsBackground("fx-dark") || !strings.Contains(ThemeChoices(ThemeCatalog(root)), "fx-dark") {
+		t.Fatal("expected the profile's fx-dark theme")
+	}
+}
+
 func TestModThemeResolution(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("COLORFGBG", "15;0")

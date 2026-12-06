@@ -55,7 +55,7 @@ func ThemeFollowsBackground(storage string) bool {
 
 func NamedThemeFollowsBackground(name string) bool {
 	switch strings.ToLower(name) {
-	case "light", "dark", "fx-light", "fx-dark":
+	case "light", "dark":
 		return false
 	}
 	return true
@@ -86,7 +86,7 @@ func StartupPalette(storage, name, source string, color bool, background *bool) 
 // the displayed theme when a replacement fails, or empty at startup.
 func ReadThemePalette(storage, name, source string, color bool, background *bool, files *ThemeFiles, kept string) (syntax.Palette, string) {
 	p, err := resolvePalette(storage, name, color, background, files)
-	if err == nil {
+	if err == nil || errors.Is(err, errThemeOtherMode) {
 		return p, ""
 	}
 	if kept != "" && kept == name {
@@ -119,6 +119,7 @@ func ReadThemePalette(storage, name, source string, color bool, background *bool
 	return p, fmt.Sprintf("theme: %s names %s, %s, so %s · %s", source, name, detail, outcome, fix)
 }
 
+var errThemeOtherMode = errors.New("theme is for the other terminal background")
 var errThemeClash = errors.New("more than one mod has it")
 
 // ThemeFiles stores a snapshot before the corresponding reads, so an edit
@@ -173,9 +174,9 @@ func resolvePalette(storage, name string, color bool, background *bool, files *T
 		p := syntax.Off()
 		p.Light = light
 		return p, nil
-	case "light", "fx-light":
+	case "light":
 		return syntax.Builtin(true), nil
-	case "dark", "fx-dark":
+	case "dark":
 		return syntax.Builtin(false), nil
 	case "", "fx":
 		return fallback, nil
@@ -183,34 +184,40 @@ func resolvePalette(storage, name string, color bool, background *bool, files *T
 	if !filepath.IsLocal(name) || !ValidThemeName(name) {
 		return fallback, fs.ErrNotExist
 	}
-	var clash bool
+	var clash error
 	truecolor := TerminalTruecolor()
 	if storage != "" {
 		src := themeSource{dir: filepath.Join(storage, "themes")}
 		files.watchVariants(src.dir, name, light)
-		if p, err := src.variant(name, light, truecolor); err == nil {
-			return p, nil
+		if p, err := src.variant(name, light, truecolor); err == nil || errors.Is(err, errThemeOtherMode) {
+			return p, err
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return fallback, err
 		}
 		mods, release := modThemeFiles(storage, name)
 		defer release()
 		sources := mods[name]
-		clash = len(sources) > 1
+		if len(sources) > 1 {
+			owners := make([]string, 0, len(sources))
+			for _, src := range sources {
+				owners = append(owners, src.mod)
+			}
+			clash = fmt.Errorf("%w (%s)", errThemeClash, strings.Join(owners, ", "))
+		}
 		if len(sources) == 1 {
 			files.watchVariants(filepath.Join(storage, "mods", sources[0].mod, "themes"), name, light)
 			p, err := sources[0].variant(name, light, truecolor)
-			if err != nil {
+			if err != nil && !errors.Is(err, errThemeOtherMode) {
 				return fallback, err
 			}
-			return p, nil
+			return p, err
 		}
 	}
 	if p, ok := syntax.ShippedPalette(name, light, truecolor); ok {
 		return p, nil
 	}
-	if clash {
-		return fallback, errThemeClash
+	if clash != nil {
+		return fallback, clash
 	}
 	return fallback, fs.ErrNotExist
 }
@@ -259,7 +266,7 @@ func (src themeSource) variant(name string, light, truecolor bool) (syntax.Palet
 		}
 	}
 	// An existing source owns both variants, even when its sibling is absent.
-	return syntax.Builtin(light), nil
+	return syntax.Builtin(light), errThemeOtherMode
 }
 
 var (
