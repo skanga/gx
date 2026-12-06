@@ -2416,9 +2416,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					cancelFromInput()
 					continue
 				}
-				if prompt, handled := list.editChild(ev, done != nil); handled {
+				if prompt, handled := list.editChild(ev); handled {
 					if prompt != "" {
 						row := list.rows[list.index(list.selected)].agent
+						if done != nil {
+							if err := t.Agent.SteerChild(row.ID, prompt); err != nil {
+								list.notice = clean(err.Error())
+							} else {
+								list.draft().remember(prompt)
+								list.notice = "Sent to " + row.Name
+							}
+							pager.render(t, 0)
+							continue
+						}
+						list.draft().remember(prompt)
 						ctx := startTurnContext()
 						done = make(chan error, 1)
 						directChildID = row.ID

@@ -309,7 +309,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err != nil {
 		return err
 	}
-	h.schedule(child, task, req.Message)
+	a.scheduleChild(child, task, req.Message)
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, name, "completed", text, nil)
 	}
@@ -321,7 +321,8 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 
 // The parent schedules and stops work. The lock orders a stop against the
 // worker publishing its finished report, including while the parent is busy.
-func (h *askChildren) schedule(child *askChild, task session.ChildTask, message string) {
+func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message string) {
+	h := a.children
 	if child.ctx == nil {
 		child.ctx, child.cancel = context.WithCancel(h.ctx)
 	}
@@ -343,7 +344,7 @@ func (h *askChildren) schedule(child *askChild, task session.ChildTask, message 
 		if ctx.Err() != nil {
 			return
 		}
-		report := runChild(ctx, child.agent, task, message)
+		report := a.runChild(ctx, child.agent, task, message)
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if ctx.Err() != nil {
@@ -626,7 +627,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	c.childWorkID = task.WorkID
 	c.Confirm = confirm
 	c.AskQuestions = a.AskQuestions
-	err = c.Run(ctx, prompt)
+	err = a.runAddressedTurn(ctx, c, prompt)
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 		return err
 	}
@@ -643,11 +644,27 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	return errors.Join(err, a.Session.SaveChildReport(task, ""))
 }
 
-func runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {
+// SteerChild saves input on the writer for the selected child's current turn.
+func (a *Agent) SteerChild(id, text string) error {
+	writer, ok := a.runningChildren.Load(id)
+	if !ok {
+		return errors.New("This child has no running turn. Your draft is still here.")
+	}
+	return writer.(*session.Session).QueueSteering(text, nil, "")
+}
+
+func (a *Agent) runAddressedTurn(ctx context.Context, child *Agent, prompt string) error {
+	id := child.Session.ID()
+	a.runningChildren.Store(id, child.Session)
+	defer a.runningChildren.Delete(id)
+	return child.Run(ctx, prompt)
+}
+
+func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
-	err := child.Run(ctx, prompt)
+	err := a.runAddressedTurn(ctx, child, prompt)
 	outcome, output := "completed", ""
 	if err != nil {
 		outcome, output = "failed", err.Error()

@@ -46,6 +46,7 @@ type ApprovalPrompt struct {
 
 type Agent struct {
 	ChildProvider           func(profile.AgentProfile) (Provider, string)
+	runningChildren         sync.Map // child session ID -> *session.Session during an addressed turn
 	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)

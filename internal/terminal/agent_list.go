@@ -62,7 +62,7 @@ func (l *agentList) draft() *composer {
 	return c
 }
 
-func (l *agentList) editChild(ev inputEvent, busy bool) (string, bool) {
+func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	if l.browsing || l.index(l.selected) <= 0 {
 		return "", false
 	}
@@ -75,12 +75,6 @@ func (l *agentList) editChild(ev inputEvent, busy bool) (string, bool) {
 		if strings.TrimSpace(prompt) == "" {
 			return "", true
 		}
-		if busy {
-			l.notice = "A turn is running. Press Enter to send this draft when it finishes."
-			return "", true
-		}
-		c.remember(prompt)
-		l.notice = ""
 		return prompt, true
 	case ev.key == down && len(c.text) == 0 && c.index == len(c.history):
 		l.browsing = true

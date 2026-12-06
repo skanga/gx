@@ -1157,7 +1157,7 @@ t.expect(b"Session continued.")
 t.expect(b"Session continued.")
 t.close()
 steps = []
-t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"))
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
 assert "main ↓".encode() in t.output
 os.write(t.fd, b"\x1b[B")
 t.expect(b"Agents 2")
@@ -1187,6 +1187,24 @@ for allow in (False, True):
     assert (repo / "direct-child-result").exists() == allow
     t.expect(b"Child turn finished.")
 steps = []
+requests.clear()
+prompt = "Hold this child request until I steer."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    t.send(b"Prioritize the failing test.")
+    t.expect(b"Sent to reviewer")
+    t.expect(b"Child turn finished.")
+    assert len(requests) == 1, requests
+    last = requests[0]["messages"][-1]
+    assert last["role"] == "user" and "<user_steering>" in last["content"] and "Prioritize the failing test." in last["content"], last
+    assert any(m.get("content") == prompt for m in requests[0]["messages"])
+finally:
+    release.set()
+    del suspended_requests[prompt]
 os.write(t.fd, b"\x1b")
 t.expect(b"\x1b[?1049l")
 os.write(t.fd, b"pending draft")
