@@ -22,6 +22,10 @@ type httpStatusError int
 
 func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returned HTTP %d", int(s)) }
 
+// This marker is returned only for a rejected original POST. A 404 while
+// fetching its response cannot establish whether the tool already ran.
+var errSessionRejected = fmt.Errorf("expired MCP session: %w", httpStatusError(http.StatusNotFound))
+
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
@@ -34,6 +38,8 @@ type httpWire struct {
 	ctx              context.Context
 	client           *http.Client
 	server           *Server
+	sessionMu        sync.RWMutex
+	expired          atomic.Bool
 	version, session string
 }
 
@@ -46,11 +52,8 @@ func openHTTP(parent context.Context, s *Server) *connection {
 	w.sentToolID = &c.sentToolID
 	return &connection{rpcClient: c, interrupt: cancel, close: func() {
 		defer func() { cancel(); w.listener.Wait() }()
-		if w.stopLegacy != nil {
-			w.stopLegacy()
-			w.listener.Wait()
-		}
-		if w.session == "" || ctx.Err() != nil {
+		w.stopLegacyListener()
+		if w.session == "" || w.expired.Load() || ctx.Err() != nil {
 			return
 		}
 		end, stop := context.WithTimeout(ctx, time.Second)
@@ -78,6 +81,8 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	w.sessionMu.RLock()
+	defer w.sessionMu.RUnlock()
 	if w.version != "" {
 		req.Header.Set("Mcp-Protocol-Version", w.version)
 	}
@@ -158,6 +163,10 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 	defer resp.Body.Close()
 	status := resp.StatusCode
 	statusErr := httpStatusError(status)
+	if status == http.StatusNotFound && !modern && req.Header.Get("Mcp-Session-Id") != "" && (method == "tools/call" || method == "tools/list") {
+		w.expired.Store(true)
+		return nil, errSessionRejected
+	}
 	if status < 200 || status >= 300 {
 		if method != "server/discover" || (status != 400 && status != 404 && status != 405) {
 			return nil, statusErr
@@ -209,7 +218,9 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 		if len(session) > 1024 || strings.IndexFunc(session, func(c rune) bool { return c < 33 || c > 126 }) >= 0 {
 			return nil, errors.New("invalid MCP session ID")
 		}
+		w.sessionMu.Lock()
 		w.session = session
+		w.sessionMu.Unlock()
 	}
 	return msg, nil
 }
@@ -292,6 +303,9 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 			break
 		}
 		if !isEventStream(resp) {
+			if resp.StatusCode == http.StatusNotFound && req.Header.Get("Mcp-Session-Id") != "" {
+				w.expired.Store(true)
+			}
 			resp.Body.Close()
 			break
 		}

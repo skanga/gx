@@ -161,6 +161,14 @@ func (c *rpcClient) listenRequest() map[string]any {
 
 // Legacy remote servers may offer a separate GET stream for session
 // notifications. Reconnect only the listener when its stream breaks.
+func (w *httpWire) stopLegacyListener() {
+	if w.stopLegacy != nil {
+		w.stopLegacy()
+		w.listener.Wait()
+		w.stopLegacy = nil
+	}
+}
+
 func (w *httpWire) listenLegacy(c *rpcClient) {
 	ctx, cancel := context.WithCancel(w.ctx)
 	w.stopLegacy = cancel
@@ -211,8 +219,9 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 	}
 	defer resp.Body.Close()
 	if !isEventStream(resp) {
-		if resp.StatusCode == http.StatusNotFound && w.session != "" {
-			c.dead.Store(true)
+		if resp.StatusCode == http.StatusNotFound && req.Header.Get("Mcp-Session-Id") != "" {
+			w.expired.Store(true)
+			c.generation.Add(1)
 		}
 		return false
 	}

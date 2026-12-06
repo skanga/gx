@@ -314,7 +314,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 			return "", false, errors.New("invalid MCP owner response")
 		}
 		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
-		client.legacyVersion = version
+		client.version = version
 		client.modern = version == modernVersion
 		return version, tools, nil
 	}}

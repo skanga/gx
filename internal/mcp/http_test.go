@@ -296,8 +296,8 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 			defer cancel()
 			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
 			defer c.close()
-			c.legacyVersion = "2025-11-25"
-			c.http.version = c.legacyVersion
+			c.version = "2025-11-25"
+			c.http.version = c.version
 			openQuestion := make(chan struct{})
 			posted := make(chan map[string]json.RawMessage, 2)
 			closedQuestion := make(chan struct{})
@@ -422,7 +422,7 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 			ctx := context.Background()
 			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
 			defer c.close()
-			c.legacyVersion = tc.version
+			c.version = tc.version
 			c.http.version = tc.version
 			calls, questions := 0, 0
 			firstID := ""
@@ -527,8 +527,8 @@ func TestLegacyHTTPListenRefusal(t *testing.T) {
 		c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
 		})
-		if c.http.legacyListenOnce(context.Background(), c.rpcClient, "", nil) || c.dead.Load() != tc.expired {
-			t.Errorf("refusal %+v: expired=%t", tc, c.dead.Load())
+		if c.http.legacyListenOnce(context.Background(), c.rpcClient, "", nil) || c.http.expired.Load() != tc.expired {
+			t.Errorf("refusal %+v: expired=%t", tc, c.http.expired.Load())
 		}
 		c.close()
 	}
@@ -653,5 +653,76 @@ func TestCancelResumedHTTPToolCall(t *testing.T) {
 		}
 	default:
 		t.Fatal("original call was not cancelled")
+	}
+}
+
+func TestLegacySessionRenewalBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, session        string
+		repeat404, initFails bool
+		calls, inits         int
+	}{
+		{"sessionless", "", true, false, 1, 0},
+		{"second refusal", "old", true, false, 2, 1},
+		{"failed initialization", "old", false, true, 1, 1},
+		{"renegotiated version", "old", false, false, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+			defer c.close()
+			c.version, c.http.version, c.http.session = "2025-06-18", "2025-06-18", tc.session
+			var calls, inits int
+			var firstID string
+			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				response := func(status int, body string) *http.Response {
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"application/json"}}}
+				}
+				if r.Method != "POST" {
+					return response(405, ""), nil
+				}
+				var msg struct {
+					ID     json.RawMessage
+					Method string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+					return nil, err
+				}
+				r.Body.Close()
+				switch msg.Method {
+				case "initialize":
+					inits++
+					if r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("Mcp-Protocol-Version") != "" {
+						return nil, errors.New("stale session on initialize")
+					}
+					if tc.initFails {
+						return response(503, ""), nil
+					}
+					resp := response(200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}`, msg.ID))
+					resp.Header.Set("Mcp-Session-Id", "new")
+					return resp, nil
+				case "notifications/initialized":
+					return response(202, ""), nil
+				case "tools/call":
+					calls++
+					if calls == 1 {
+						firstID = string(msg.ID)
+						return response(404, ""), nil
+					}
+					if calls != 2 || string(msg.ID) != firstID || r.Header.Get("Mcp-Session-Id") != "new" || r.Header.Get("Mcp-Protocol-Version") != "2025-11-25" {
+						return nil, errors.New("invalid retry")
+					}
+					if tc.repeat404 {
+						return response(404, ""), nil
+					}
+					return response(200, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}`, msg.ID)), nil
+				default:
+					return nil, fmt.Errorf("unexpected request %s", msg.Method)
+				}
+			})
+			_, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)})
+			if tc.repeat404 && !errors.Is(err, httpStatusError(404)) || tc.initFails && !errors.Is(err, httpStatusError(503)) || !tc.repeat404 && !tc.initFails && err != nil || calls != tc.calls || inits != tc.inits {
+				t.Fatalf("calls=%d inits=%d err=%v", calls, inits, err)
+			}
+		})
 	}
 }

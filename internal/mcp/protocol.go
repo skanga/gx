@@ -31,7 +31,7 @@ type omissions struct {
 
 type rpcClient struct {
 	forms               bool
-	legacyVersion       string
+	version             string
 	direct              directSlot
 	completions         urlCompletions
 	sharedPeer          bool
@@ -126,7 +126,13 @@ func (c *rpcClient) call(method string, params map[string]any) (map[string]json.
 }
 func (c *rpcClient) callRequest(req map[string]any, method string) (map[string]json.RawMessage, error) {
 	if c.http != nil {
-		msg, err := c.http.exchange(req, c.modern)
+		var msg map[string]json.RawMessage
+		var err error
+		if !c.modern && c.version != "" && (method == "tools/call" || method == "tools/list") {
+			msg, err = c.legacyExchange(req, method)
+		} else {
+			msg, err = c.http.exchange(req, c.modern)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -149,6 +155,41 @@ func rpcResult(msg map[string]json.RawMessage) (map[string]json.RawMessage, erro
 	return object(msg["result"])
 }
 
+// The runtime serializes catalog and tool operations on this connection.
+func (c *rpcClient) legacyExchange(req map[string]any, method string) (map[string]json.RawMessage, error) {
+	w := c.http
+	if !w.expired.Load() {
+		msg, err := w.exchange(req, false)
+		if err != errSessionRejected {
+			return msg, err
+		}
+	}
+	w.stopLegacyListener()
+	w.sessionMu.Lock()
+	w.session, w.version = "", ""
+	w.sessionMu.Unlock()
+	w.expired.Store(false)
+	c.generation.Add(1)
+	desc, err := c.initializeLegacy(c.version)
+	if err != nil {
+		c.dead.Store(true)
+		return nil, err
+	}
+	caps, err := object(desc["capabilities"])
+	if err != nil || caps["tools"] == nil {
+		c.dead.Store(true)
+		return nil, errors.New("renewed MCP session did not advertise tools")
+	}
+	w.listenLegacy(c)
+	if method == "tools/list" && req["params"].(map[string]any)["cursor"] != nil {
+		return nil, errInvalidCursor
+	}
+	// Reuse the original JSON-RPC ID and arguments exactly once.
+	return w.exchange(req, false)
+}
+
+var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
+
 func (c *rpcClient) discover() (version string, tools bool, err error) {
 	c.modern = true
 	desc, err := c.call("server/discover", map[string]any{})
@@ -162,7 +203,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 			return modernVersion, true, nil
 		}
 	}
-	legacyVersions := []string{"2025-11-25", "2025-06-18", "2025-03-26"}
+
 	var offered []string
 	legacy := false
 	if errors.As(err, &rpc) {
@@ -191,27 +232,8 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	}
 	if legacy {
 		c.modern = false
-		caps := map[string]any{}
-		if c.forms && supportsDirect(requested) {
-			modes := map[string]any{}
-			if requested == "2025-11-25" {
-				modes["form"] = struct{}{}
-				modes["url"] = struct{}{}
-			}
-			caps["elicitation"] = modes
-		}
-		desc, err = c.call("initialize", map[string]any{"protocolVersion": requested, "capabilities": caps, "clientInfo": clientInfo()})
-		if err != nil {
-			return "", false, err
-		}
-		if json.Unmarshal(desc["protocolVersion"], &version) != nil || !slices.Contains(legacyVersions, version) {
-			return "", false, errors.New("unsupported MCP version")
-		}
-		c.legacyVersion = version
-		if c.http != nil {
-			c.http.version = version
-		}
-		err = c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{}})
+		desc, err = c.initializeLegacy(requested)
+		version = c.version
 	} else if err == nil && version == "" {
 		return "", false, errors.New("unsupported MCP discovery response")
 	}
@@ -237,6 +259,34 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 		}
 	}
 	return version, true, err
+}
+
+func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessage, error) {
+	caps := map[string]any{}
+	if c.forms && supportsDirect(requested) {
+		modes := map[string]any{}
+		if requested == "2025-11-25" {
+			modes["form"] = struct{}{}
+			modes["url"] = struct{}{}
+		}
+		caps["elicitation"] = modes
+	}
+	desc, err := c.call("initialize", map[string]any{"protocolVersion": requested, "capabilities": caps, "clientInfo": clientInfo()})
+	if err != nil {
+		return nil, err
+	}
+	var version string
+	if json.Unmarshal(desc["protocolVersion"], &version) != nil || !slices.Contains(legacyVersions, version) {
+		return nil, errors.New("unsupported MCP version")
+	}
+	c.version = version
+	if c.http != nil {
+		c.http.sessionMu.Lock()
+		c.http.version = version
+		c.http.sessionMu.Unlock()
+	}
+	err = c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{}})
+	return desc, err
 }
 
 func (c *rpcClient) list(s *Server) error {
@@ -271,7 +321,7 @@ func (c *rpcClient) listPages(s *Server) error {
 				}
 				return errors.New("the server answered the list with an error")
 			}
-			if errors.Is(err, errDuplicate) {
+			if errors.Is(err, errDuplicate) || errors.Is(err, errInvalidCursor) {
 				return err
 			}
 			return errListUnreadable
@@ -353,7 +403,6 @@ type connection struct {
 	*rpcClient
 	close     func()
 	interrupt func()
-	version   string
 }
 
 func startupTimeout(s *Server) time.Duration {

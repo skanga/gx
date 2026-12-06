@@ -75,6 +75,7 @@ summary_replies = []
 
 mcp_http_methods = []
 mcp_resume_ids = {}
+mcp_renewed_calls = []
 mcp_direct_reply = threading.Event()
 mcp_first_completion = threading.Event()
 mcp_listener_resumed = threading.Event()
@@ -109,6 +110,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/mcp/"):
             assert self.headers["Accept"] == "text/event-stream"
+            if self.path == "/mcp/direct-expire":
+                assert self.headers.get("Mcp-Session-Id") in ("legacy-1", "legacy-2")
+                self.mcp_reply(405)
+                return
             assert self.headers.get("Mcp-Session-Id") == "legacy-session"
             if self.path.startswith("/mcp/direct-resume-") and self.headers.get("Last-Event-ID") is not None:
                 assert self.headers["Last-Event-ID"] == "call-event-1"
@@ -231,7 +236,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         assert self.path == "/mcp/legacy" or self.path.startswith("/mcp/direct-")
-        assert self.headers.get("Mcp-Session-Id") == "legacy-session"
+        assert self.headers.get("Mcp-Session-Id") == ("legacy-2" if self.path == "/mcp/direct-expire" else "legacy-session")
         mcp_http_methods.append("DELETE")
         self.mcp_reply(204)
 
@@ -256,7 +261,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert self.headers.get("Mcp-Protocol-Version") == "2026-07-28"
             assert request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
         elif method != "initialize":
-            assert self.headers.get("Mcp-Session-Id") == "legacy-session"
+            expected_session = ("legacy-%d" % mcp_http_methods.count("initialize")) if mode == "direct-expire" else "legacy-session"
+            assert self.headers.get("Mcp-Session-Id") == expected_session
             assert self.headers.get("Mcp-Protocol-Version") == version
         if direct and method is None:
             expected = {"action": "accept", "content": {"key": "fixture-answer"}} if mode == "direct-form" else {"action": "decline"}
@@ -275,6 +281,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
         elif method == "initialize":
             extra["Mcp-Session-Id"] = "legacy-session"
+            if mode == "direct-expire":
+                assert "Mcp-Session-Id" not in self.headers
+                assert "Mcp-Protocol-Version" not in self.headers
+                extra["Mcp-Session-Id"] = "legacy-%d" % mcp_http_methods.count("initialize")
             if direct:
                 assert request["params"]["capabilities"] == {"elicitation": {"form": {}, "url": {}}}
             result = {"protocolVersion": version, "capabilities": {"tools": {}}}
@@ -298,7 +308,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if modern:
             result["resultType"] = "complete"
         body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-        if mode.startswith("direct-resume-") and method == "tools/call":
+        if mode == "direct-expire" and method == "tools/call":
+            mcp_renewed_calls.append((self.headers["Mcp-Session-Id"], request["id"], request["params"]))
+            if len(mcp_renewed_calls) == 1:
+                self.mcp_reply(404)
+            else:
+                self.mcp_reply(200, body)
+        elif mode.startswith("direct-resume-") and method == "tools/call":
             assert self.path not in mcp_resume_ids, "tool executed twice"
             mcp_resume_ids[self.path] = request["id"]
             notice = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": request["id"], "progress": 1}}
@@ -5707,6 +5723,25 @@ for wire_mode in ("direct-form", "direct-url"):
     assert mcp_http_methods.count("tools/call") == 1 and mcp_http_methods.count(None) == 1, mcp_http_methods
     assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
     assert "fixture-answer" not in json.dumps(requests) and "private-http-id" not in json.dumps(requests)
+# A session-specific POST refusal permits one retry of that request.
+mcp_file.write_text(json.dumps({"mcpServers": {"web": {
+    "type": "http", "url": f"http://127.0.0.1:{port}/mcp/direct-expire",
+    "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
+}}}))
+mcp_http_methods.clear()
+requests.clear()
+steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})] * 2
+t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Call the session fixture twice."),
+             first_output=b"gx ask --help", second_http=True)
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert mcp_http_methods.count("server/discover") == 1 and mcp_http_methods.count("initialize") == 2, mcp_http_methods
+assert mcp_http_methods.count("notifications/initialized") == 2 and mcp_http_methods.count("DELETE") == 1
+assert [call[0] for call in mcp_renewed_calls] == ["legacy-1", "legacy-2", "legacy-2"], mcp_renewed_calls
+assert mcp_renewed_calls[0][1:] == mcp_renewed_calls[1][1:] and mcp_renewed_calls[1][1] != mcp_renewed_calls[2][1]
+second = mcp_http_methods.index("tools/call", mcp_http_methods.index("tools/call") + 1)
+assert "tools/list" in mcp_http_methods[second + 1:mcp_http_methods.index("tools/call", second + 1)], mcp_http_methods
+assert len(requests) == 3 and all("HTTP_ECHO_OK" in r["messages"][-1]["content"] for r in requests[1:])
 # Each supported legacy version resumes a broken tool response by GET.
 for version in ("2025-03-26", "2025-06-18", "2025-11-25"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

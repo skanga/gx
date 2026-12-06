@@ -114,14 +114,14 @@ func (c *rpcClient) legacyTool(ctx context.Context, server string, params map[st
 func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error, bool) {
 	req := c.request("tools/call", params)
 	var wait *urlWait
-	if c.legacyVersion == "2025-11-25" {
+	if c.http != nil || c.version == "2025-11-25" {
 		var release func()
 		wait, release = c.completions.watch(req["id"].(int))
 		defer release()
 	}
 	result, err := c.legacyToolOnce(ctx, server, req, confirm)
 	var failure *responseError
-	if !errors.As(err, &failure) || failure.Code != -32042 || c.legacyVersion != "2025-11-25" {
+	if !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
 		return result, err, false
 	}
 	if c.ownerURLCompletions {
@@ -187,7 +187,7 @@ func requiredURLForms(raw json.RawMessage) []Form {
 func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
 	var cancelled atomic.Bool
 	finish := c.direct.begin(ctx, func(questionCtx context.Context, raw json.RawMessage) map[string]any {
-		form, err := parseInputParams(raw, c.legacyVersion)
+		form, err := parseInputParams(raw, c.version)
 		if err != nil {
 			return directError(-32602, "Invalid elicitation parameters")
 		}
