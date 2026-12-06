@@ -106,7 +106,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 			return ErrUnsafeRecoveryPath
 		}
 		switch e.Name() {
-		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "owner.live", "tool-results", "logs":
+		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "owner.live", "tool-results", "logs", "images":
 		case "permissions.json":
 			if err := checkLegacyRules(filepath.Join(dir, e.Name())); err != nil {
 				return err
@@ -193,16 +193,20 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 			case "user":
 				var user struct {
 					Text   *string
-					Images []json.RawMessage
+					Images []legacyPromptImage
 					Work   *string `json:"work_id"`
 				}
 				if prompt != nil || json.Unmarshal(data, &user) != nil || user.Text == nil {
 					return ErrInvalidSessionFormat
 				}
-				if len(user.Images) > 0 || user.Work != nil {
-					return errors.New("gx cannot import this legacy user attachment or child task yet")
+				if user.Work != nil {
+					return errors.New("gx cannot import this legacy child task yet")
 				}
-				prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: frame.Stamp}
+				images, err := restoreLegacyImages(dir, user.Images)
+				if err != nil {
+					return err
+				}
+				prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: frame.Stamp, Images: images}
 			case "assistant":
 				var answer struct {
 					Text       *string
@@ -237,9 +241,6 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 				if err := json.Unmarshal(data, &extra); err != nil {
 					return err
 				}
-				if extra.Image != nil {
-					return errors.New("gx cannot import this legacy tool image yet")
-				}
 				call := step.Calls[0]
 				for _, c := range step.Calls {
 					if c.ID == result.ID {
@@ -250,6 +251,12 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 				op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay)
 				if err != nil {
 					return err
+				}
+				if extra.Image != nil {
+					msg.ToolImageHandle = *extra.Image
+					if err := s.importLegacyToolImages(dir, *extra.Image); err != nil {
+						return err
+					}
 				}
 				if op.Legacy.Replay != "" {
 					if err := s.importLegacyReplay(dir, op.Legacy); err != nil {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
 	"path/filepath"
 	"strings"
 
@@ -20,9 +19,10 @@ import (
 const imageHandlePrefix = "image-result-"
 
 type storedToolImage struct {
-	Type      string `json:"type"`
-	MediaType string `json:"mimeType"`
-	Data      string `json:"data"`
+	Type      string        `json:"type"`
+	MediaType string        `json:"mimeType"`
+	Data      string        `json:"data"`
+	SourceRef savedImageRef `json:"source_ref,omitempty"`
 }
 
 func imageResultNotice(handle string) string {
@@ -30,7 +30,7 @@ func imageResultNotice(handle string) string {
 }
 
 func toolImagePayload(image model.Image) ([]byte, error) {
-	return json.Marshal([]storedToolImage{{"image", image.MediaType, image.Base64}})
+	return json.Marshal([]storedToolImage{{Type: "image", MediaType: image.MediaType, Data: image.Base64, SourceRef: savedImageRef(image.SourceRef)}})
 }
 
 func (s *Session) storeToolImage(image model.Image) (string, error) {
@@ -49,17 +49,31 @@ func (s *Session) storeToolImage(image model.Image) (string, error) {
 	return imageHandlePrefix + filepath.Base(path) + ".txt", nil
 }
 
+// Old image packs keep the call name and a shortened content digest in their
+// handle. New packs use the full digest as their filename.
+func imageResultFile(handle string) (name, digest string, ok bool) {
+	if !strings.HasPrefix(handle, imageHandlePrefix) {
+		return "", "", false
+	}
+	if match := legacyResultName.FindStringSubmatch(strings.TrimPrefix(handle, "image-")); match != nil {
+		return handle, match[1], true
+	}
+	digest, ext := strings.CutSuffix(strings.TrimPrefix(handle, imageHandlePrefix), ".txt")
+	if !ext || len(digest) != 64 {
+		return "", "", false
+	}
+	raw, err := hex.DecodeString(digest)
+	return digest, digest, err == nil && hex.EncodeToString(raw) == digest
+}
+
+var errImageResultDigest = errors.New("image result failed its digest check")
+
 func readImageResult(dir, handle string) ([]byte, error) {
-	digest, ok := strings.CutPrefix(handle, imageHandlePrefix)
-	digest, ext := strings.CutSuffix(digest, ".txt")
-	if !ok || !ext || len(digest) != 64 {
+	name, digest, ok := imageResultFile(handle)
+	if !ok {
 		return nil, errors.New("invalid image result handle")
 	}
-	decoded, err := hex.DecodeString(digest)
-	if err != nil || hex.EncodeToString(decoded) != digest {
-		return nil, errors.New("invalid image result handle")
-	}
-	f, err := openSnapshotFile(filepath.Join(dir, digest))
+	f, err := openSnapshotFile(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}
@@ -69,8 +83,8 @@ func readImageResult(dir, handle string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > limit || fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
-		return nil, errors.New("image result failed its digest check")
+	if len(data) > limit || !strings.HasPrefix(fmt.Sprintf("%x", sha256.Sum256(data)), digest) {
+		return nil, errImageResultDigest
 	}
 	return data, nil
 }
@@ -101,7 +115,7 @@ func (s *Session) loadToolImages(handle string) ([]model.Image, error) {
 			return nil, errors.New("invalid stored tool image")
 		}
 		w, h := attachment.Dimensions(raw, im.MediaType)
-		images = append(images, model.Image{Name: handle, MediaType: im.MediaType, Base64: im.Data, Width: w, Height: h})
+		images = append(images, model.Image{Name: handle, SourceRef: string(im.SourceRef), MediaType: im.MediaType, Base64: im.Data, Width: w, Height: h})
 	}
 	return images, nil
 }
@@ -187,7 +201,8 @@ func (s *Session) copyToolImages(sourceRoot, source string, messages []model.Mes
 		if err != nil {
 			return false, err
 		}
-		if _, err = saveImageBytes(dst, data); err != nil {
+		name, _, _ := imageResultFile(h) // readImageResult validated this handle.
+		if _, err = saveImageBytesAt(filepath.Join(dst, name), data, sha256.Sum256(data)); err != nil {
 			return false, err
 		}
 	}

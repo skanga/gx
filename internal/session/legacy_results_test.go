@@ -47,6 +47,9 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 	for _, call := range []string{"left", "right"} {
 		event("tool_call", map[string]any{"call_id": call, "tool_name": "shell", "arguments_json": "{}"})
 	}
+	pack := []byte(`[{"type":"image","mimeType":"image/gif","data":"R0lGODlhAQABAA==","source_ref":"editor-image"}]`)
+	imageHandle := "image-result-shell-" + digest([]byte("left")) + "-" + digest(pack) + ".txt"
+	save("tool-results/"+imageHandle, pack)
 	handles := map[string]string{}
 	for _, call := range []string{"right", "left"} {
 		body := []byte("body of " + call)
@@ -55,6 +58,7 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 		save("tool-results/"+handle, body)
 		data := map[string]any{"call_id": call, "tool_name": "shell", "status": "success", "artifact_ref": handle, "stored_bytes": len(body), "preview": "body", "completeness": "complete"}
 		if call == "left" {
+			data["tool_image_handle"] = imageHandle
 			data["command_replay_ref"] = replayHandle
 			data["completeness"] = "partial"
 		}
@@ -84,6 +88,19 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 			t.Fatalf("lookup %s: %q, %v", h, got, err)
 		}
 	}
+	requireOK(t, s.RecallToolImages(imageHandle))
+	if got := s.ContextMessages()[3]; len(got.Images) != 1 || got.Images[0].SourceRef != "editor-image" || got.Images[0].Base64 != "R0lGODlhAQABAA==" {
+		t.Fatalf("imported images: %+v", got.Images)
+	}
+	fork, err := ForkID(root, repo, id)
+	requireOK(t, err)
+	if !fork.FilesComplete {
+		t.Fatal("fork lost image pack")
+	}
+	child, err := OpenID(root, repo, fork.ForkID)
+	requireOK(t, err)
+	requireOK(t, child.RecallToolImages(imageHandle))
+	requireOK(t, child.Close())
 	f, err := s.OpenShellReplay(replayHandle)
 	requireOK(t, err)
 	defer f.Close()

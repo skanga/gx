@@ -178,3 +178,50 @@ func TestAskImageResume(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeLegacyImageRequest(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	const id = "legacyImages"
+	dir := filepath.Join(storage, "sessions", id)
+	if err := os.MkdirAll(filepath.Join(dir, "images"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta, err := json.Marshal(map[string]any{"schema_version": 4, "id": id, "workspace_root": repo, "origin_workspace_root": repo, "created_at_ms": 1, "updated_at_ms": 2, "conversation_language": "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("session.json", meta)
+	var images []map[string]any
+	for i, data := range []string{decodedPixel(pngPixel), decodedPixel(gifPixel)} {
+		leaf := fmt.Sprintf("images/image-%d.bin", i+1)
+		write(leaf, []byte(data))
+		images = append(images, map[string]any{"id": i + 1, "path": fmt.Sprintf("old-%d", i+1), "media_type": []string{"image/png", "image/gif"}[i], "snapshot_path": leaf, "snapshot_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(data)))})
+	}
+	var log bytes.Buffer
+	for i, event := range []any{map[string]any{"user": map[string]any{"text": "compare", "images": images}}, map[string]any{"assistant": map[string]any{"text": "first reply"}}, map[string]any{"turn_completed": map[string]any{"files": []any{}}}} {
+		if err := json.NewEncoder(&log).Encode(map[string]any{"schema_version": 3, "seq": i + 1, "timestamp_ms": 2, "event": event}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("events.jsonl", log.Bytes())
+	for i, protocol := range []string{"chat", "codex"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", protocol, "--json", "compare again")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_IMAGE_FIXTURE=1", "GX_HOME="+storage, "GX_PROVIDER="+protocol, "GX_MODEL=image-fixture", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "Images received") {
+			t.Fatalf("%s: %s (%v)", protocol, out, err)
+		}
+		if i == 0 {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

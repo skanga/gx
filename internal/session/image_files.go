@@ -46,6 +46,11 @@ func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) e
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			// Missing legacy snapshots keep their metadata in the transcript.
+			// The provider projects an unavailable image as a text notice.
+			if im.Base64 == "" {
+				continue
+			}
 			path, err := saveImageFile(dir, im)
 			if err != nil {
 				return fmt.Errorf("save image attachment: %w", err)
@@ -107,7 +112,11 @@ func saveImageFile(dir string, img model.Image) (string, error) {
 
 func saveImageBytes(dir string, data []byte) (string, error) {
 	hash := sha256.Sum256(data)
-	path := filepath.Join(dir, hex.EncodeToString(hash[:]))
+	return saveImageBytesAt(filepath.Join(dir, hex.EncodeToString(hash[:])), data, hash)
+}
+
+func saveImageBytesAt(path string, data []byte, hash [sha256.Size]byte) (string, error) {
+	dir := filepath.Dir(path)
 	existing, err := openSnapshotFile(path)
 	if err == nil {
 		h := sha256.New()
