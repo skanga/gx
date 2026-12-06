@@ -22,6 +22,7 @@ import tempfile
 import termios
 import threading
 import time
+import zlib
 from urllib.parse import parse_qs
 
 if sys.platform == "darwin":
@@ -2414,7 +2415,8 @@ def checked_image_prompt(parts, images):
 first_file = repo / "pasted image.PNG"
 first_file.write_bytes(base64.b64decode(pixel))
 typed_file = repo / "typed.gif"
-typed_file.write_bytes(b"GIF89a")
+gif_pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+typed_file.write_bytes(gif_pixel)
 t = Terminal()
 os.write(t.fd, b'\x1b[200~inspect "pasted image.PNG", then \x1b[201~')
 t.expect(b"gx> inspect [Image 1], then ")
@@ -2422,11 +2424,41 @@ first_file.unlink()
 t.send(b"typed.gif?! and missing.png")
 t.expect(b"Session continued.")
 parts = requests.pop()["messages"][-1]["content"]
-assert checked_image_prompt(parts, [(1, "image/png", base64.b64decode(pixel)), (2, "image/gif", b"GIF89a")]) == "inspect [Image #1], then [Image #2]?! and missing.png", parts
+assert checked_image_prompt(parts, [(1, "image/png", base64.b64decode(pixel)), (2, "image/gif", gif_pixel)]) == "inspect [Image #1], then [Image #2]?! and missing.png", parts
 assert [p["image_url"]["url"] for p in parts[1:]] == [
-    "data:image/png;base64," + pixel, "data:image/gif;base64," + base64.b64encode(b"GIF89a").decode()]
+    "data:image/png;base64," + pixel, "data:image/gif;base64," + base64.b64encode(gif_pixel).decode()]
 typed_file.unlink()
 t.close()
+
+# A native request keeps the usable sibling and names the original snapshot
+# when a very wide (but small on disk) attachment exceeds the dimension limit.
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+wide_png = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 8001, 1, 8, 0, 0, 0, 0)) +
+            png_chunk(b"IDAT", zlib.compress(bytes(8002))) + png_chunk(b"IEND", b""))
+wide_env = {"GX_HOME":str(tmp / "wide-image-state")}
+(repo / "wide.png").write_bytes(wide_png)
+(repo / "small.png").write_bytes(base64.b64decode(pixel))
+t = Terminal(extra_env=wide_env)
+for name in (b"wide.png", b"small.png"):
+    t.send(b"/image " + name)
+    t.expect(b"attached image: " + name)
+    (repo / name.decode()).unlink()
+for resumed in (False, True):
+    if resumed:
+        t = Terminal(resume=True,extra_env=wide_env)
+    requests.clear()
+    t.send(b"Inspect both attachments.")
+    t.expect(b"Session continued.")
+    attachment_parts = next(m["content"] for m in requests[-1]["messages"]
+                            if m["role"] == "user" and isinstance(m["content"], list))
+    note = attachment_parts[0]["text"]
+    assert "Image #1 not sent: image/png is 8001x1 pixels" in note
+    saved = json.JSONDecoder().raw_decode(note.split("The original is saved at ",1)[1])[0]
+    assert Path(saved).read_bytes() == wide_png
+    assert [p["image_url"]["url"] for p in attachment_parts[1:]] == ["data:image/png;base64," + pixel]
+    t.close()
+requests.clear()
 
 # Re-open a session copy through the normal read_file approval/execution
 # path. The digest filename has no extension and the source is already gone.

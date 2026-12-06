@@ -84,7 +84,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	}
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = c.projectVisionReferences(c.Model, messages)
-		messages = projectToolImages(messages, caps.ImageInput)
+		messages = projectRequestImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {
 			body, err := c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions)
 			if err != nil {

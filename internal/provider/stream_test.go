@@ -264,12 +264,12 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 		t.Fatal(messages)
 	}
 	textOnly := false
-	projected := projectToolImages(h, &textOnly)
+	projected := projectRequestImages(h, &textOnly)
 	if len(projected[1].Images) != 0 || !strings.Contains(projected[1].Content, "does not accept image input") || len(h[1].Images) != 1 {
 		t.Fatal(projected)
 	}
 	h = append(h, model.Message{Role: "user", Images: make([]model.Image, 19)})
-	projected = projectToolImages(h, nil)
+	projected = projectRequestImages(h, nil)
 	if len(projected[2].Images) != 0 || !strings.Contains(projected[2].Content, "2000 per side") || len(h[2].Images) != 1 {
 		t.Fatal(projected)
 	}

@@ -14,7 +14,18 @@ import (
 	"gx/internal/model"
 )
 
-const MaxImageBytes = 20 << 20
+const (
+	MaxImageBytes        = 20 << 20
+	MaxEncodedImageBytes = 5 << 20
+	MaxImageDimension    = 8000
+)
+
+func RequestMaxDimension(count int) uint32 {
+	if count > 20 {
+		return 2000
+	}
+	return MaxImageDimension
+}
 
 var ErrUnsupportedImage = errors.New("UnsupportedImageType")
 
@@ -84,6 +95,7 @@ func ImageFromBytes(name string, data []byte) (model.Image, error) {
 	if img.MediaType == "" {
 		return img, ErrUnsupportedImage
 	}
+	img.Width, img.Height = Dimensions(data, img.MediaType)
 	img.Name = name
 	img.Base64 = base64.StdEncoding.EncodeToString(data)
 	return img, nil

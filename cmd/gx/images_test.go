@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,17 @@ import (
 )
 
 // Verify both the live request and a resumed request after deleting its files.
+const pngPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
+const gifPixel = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+
+func decodedPixel(s string) string {
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
 type imageFixture struct{}
 
 func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -62,7 +74,7 @@ func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	var notes strings.Builder
-	for i, im := range []struct{ mime, data string }{{"image/png", "\x89PNG\r\n\x1a\n"}, {"image/gif", "GIF89a"}} {
+	for i, im := range []struct{ mime, data string }{{"image/png", decodedPixel(pngPixel)}, {"image/gif", decodedPixel(gifPixel)}} {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(im.data)))
 		matches, err := filepath.Glob(filepath.Join(os.Getenv("GX_HOME"), "session-files", "*", "images", digest))
 		if err != nil || len(matches) != 1 {
@@ -76,7 +88,7 @@ func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		fmt.Fprintf(&notes, "[Image #%d (%s) is saved at %s.]\n", i+1, im.mime, quoted)
 	}
 	want := []map[string]any{{"type": textType, "text": notes.String() + "compare"}}
-	for _, url := range []string{"data:image/png;base64,iVBORw0KGgo=", "data:image/gif;base64,R0lGODlh"} {
+	for _, url := range []string{"data:image/png;base64," + pngPixel, "data:image/gif;base64," + gifPixel} {
 		part := map[string]any{"type": imageType, "image_url": url}
 		if !codex {
 			part["image_url"] = map[string]any{"url": url}
@@ -117,7 +129,7 @@ func TestAskImageResume(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			for path, data := range map[string]string{"first.bin": "\x89PNG\r\n\x1a\n", "second": "GIF89a"} {
+			for path, data := range map[string]string{"first.bin": decodedPixel(pngPixel), "second": decodedPixel(gifPixel)} {
 				if err := os.WriteFile(filepath.Join(repo, path), []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -148,7 +160,7 @@ func TestAskImageResume(t *testing.T) {
 				}
 			}
 			// The session snapshot is authoritative when a derived copy is lost.
-			for i, data := range []string{"\x89PNG\r\n\x1a\n", "GIF89a"} {
+			for i, data := range []string{decodedPixel(pngPixel), decodedPixel(gifPixel)} {
 				path := filepath.Join(profile, "session-files", id, "images", fmt.Sprintf("%x", sha256.Sum256([]byte(data))))
 				var err error
 				if i == 0 {
