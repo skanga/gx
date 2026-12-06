@@ -1068,6 +1068,26 @@ t = Terminal(True, extra_env=job_env)
 assert completed_job in t.output
 t.close()
 script.unlink()
+# A job's label follows commands across a here-document and an output filter.
+command = ("cat > compound-note <<'GX_NOTE'\nPRIVATE_DOCUMENT's content; bogus_program\n"
+           "GX_NOTE\nsleep 0.3; printf done | tail -1")
+steps = [("shell", {"command":command, "yield_time_ms":0}),
+         ("shell", story_followup("interact", yield_time_ms=2000))]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Write the fixture note and check the result.")
+t.expect(b"Running cat, sleep, printf")
+t.expect(b"Still running cat, sleep, printf")
+completed_steps = "● Ran cat, sleep, printf · 2 calls ✓".encode()
+t.expect(completed_steps)
+t.expect(b"Session continued.")
+assert b"PRIVATE_DOCUMENT" not in t.output and b"bogus_program" not in t.output
+assert (repo / "compound-note").read_text() == "PRIVATE_DOCUMENT's content; bogus_program\n"
+t.close()
+t = Terminal(True, extra_env=job_env)
+assert completed_steps in t.output and b"PRIVATE_DOCUMENT" not in t.output
+t.close()
+(repo / "compound-note").unlink()
 (repo / "job-story.txt").unlink()
 steps = []
 requests.clear()

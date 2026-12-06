@@ -50,7 +50,7 @@ type shellStoryRow struct {
 
 func (g *toolGroup) shellName(run workspace.ShellRun) string {
 	if run.Action == "run" {
-		return statusLine(ShellProgram(run.Command), 100)
+		return statusLine(shellSteps(run.Command), 100)
 	}
 	if name := g.programs[run.SessionID]; name != "" {
 		return name

@@ -8,3 +8,5 @@ Terminal text width measurement uses github.com/rivo/uniseg. Its license is in u
 Terminal Markdown rendering uses github.com/yuin/goldmark. Its license is in goldmark-LICENSE. Fenced-code language profiles are ported from fx.
 
 Interactive shell jobs use github.com/creack/pty. Its license is in creack-pty-LICENSE.
+
+Terminal command summaries use the shell parser from mvdan.cc/sh/v3. Its license is in mvdan-sh-LICENSE.
