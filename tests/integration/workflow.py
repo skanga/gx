@@ -647,6 +647,47 @@ if os.environ.get("GX_FIXTURE_RACE") == "1":
 subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/gx"], check=True, cwd=root)
 
 
+def editor_lifecycle():
+    workspace = tmp / "editor-workspace"
+    workspace.mkdir()
+    env = dict(os.environ, GX_HOME=str(tmp / "editor-state"))
+    session_id = None
+    for method in ("session/new", "session/resume"):
+        with subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture", "--ask"],
+                              cwd=workspace, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as process:
+            try:
+                def request(name, params):
+                    message = dict(jsonrpc="2.0", id=name, method=name, params=params)
+                    process.stdin.write(json.dumps(message) + "\n")
+                    process.stdin.flush()
+                    assert select.select([process.stdout], [], [], 10)[0], name
+                    reply = json.loads(process.stdout.readline())
+                    assert reply["id"] == name, reply
+                    return reply
+
+                init = request("initialize", {"protocolVersion": 1})["result"]
+                assert init["protocolVersion"] == 1 and init["agentInfo"]["name"] == "gx", init
+                params = {"cwd": str(workspace), "mcpServers": []}
+                if session_id:
+                    params["sessionId"] = session_id
+                reply = request(method, params)
+                if method == "session/new":
+                    result = reply["result"]
+                    assert result["modes"]["currentModeId"] == "ask", result
+                    session_id = result["sessionId"]
+                    assert request("session/set_mode", {"sessionId": session_id, "modeId": "auto"})["result"] is None
+                    assert request("session/close", {"sessionId": session_id})["result"] == {}
+                else:
+                    assert reply["error"] == {"code": -32602, "message": "Session not found"}, reply
+            finally:
+                process.stdin.close()
+            assert process.wait(timeout=10) == 0
+
+
+editor_lifecycle()
+
+
 def plain_file_links(output):
     return re.sub(rb"\x1b\]8;;file://[^\x1b]*\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\", rb"\1", output)
 

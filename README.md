@@ -161,6 +161,10 @@ To put a built-in behind toolbox for one launch, use `gx --tool-placement read_f
 
 Use `/skills` to list available skills. To share a skill across repositories, put its `SKILL.md` in `skills/<name>/` inside the gx profile. gx also reads the user skill directories for Codex, Claude, OpenCode, Claw, and `~/.agents/skills`. The list shows each skill’s path so you can select a particular copy when names overlap. The model receives a scoped location for each listed copy. It can search skill names and descriptions with `toolbox search`, then pass a matching location to `toolbox open` to load the instructions or add a relative `resource` path to read a supporting file. In ask mode, gx shows the target file for approval.
 
+## Connect an editor over ACP
+
+Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Save the session ID to continue the conversation with `session/resume`.
+
 ## Run one request from a script
 
 ```sh

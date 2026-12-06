@@ -83,7 +83,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
+	"":      "help ask acp login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
@@ -93,6 +93,7 @@ var completionCommands = map[string]string{
 }
 
 var completionFlags = map[string]string{
+	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
 	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",

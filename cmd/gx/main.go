@@ -170,6 +170,18 @@ func run() error {
 	if len(command) > 1 {
 		subcommand = command[1]
 	}
+	if verb == "help" && subcommand == "acp" || verb == "acp" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(acpHelp)
+		return nil
+	}
+	if verb == "acp" {
+		if err := cli.Parse(command[1:]); err != nil {
+			return err
+		}
+		if cli.NArg() != 0 {
+			return &usageError{acpHelp}
+		}
+	}
 	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
@@ -264,7 +276,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx acp | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -343,7 +355,7 @@ func run() error {
 	}
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
 			if err != nil && verb == "doctor" {
 				configErr = err
@@ -482,6 +494,9 @@ func run() error {
 		if ultra == nil {
 			ultra = &v
 		}
+	}
+	if verb == "acp" {
+		return runACP(storage, *mode, effort, fast, ultra, func() *provider.Client { return newClient(*protocol) })
 	}
 	if isAsk {
 		ask.directories = directories

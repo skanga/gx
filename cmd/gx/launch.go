@@ -145,9 +145,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
 			case "setup":
 				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
-			case "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
+			case "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
 				command = args[i:]
-			case "pr", "issue", "hook", "slack", "upgrade", "update", "acp":
+			case "pr", "issue", "hook", "slack", "upgrade", "update":
 				return launch, nil, fmt.Errorf("gx command %q is not implemented", word)
 			}
 			if command != nil {
