@@ -75,7 +75,7 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		current := v.a.Session.FastMode(nil, false)
 		label := "Fast Mode"
 		if speed == "ultrafast" {
-			current = v.a.Session.UltrafastMode(nil)
+			current = v.a.EditorUltrafastMode()
 			label = "Ultrafast Mode"
 		}
 		options = append(options, object{"id": speed, "name": label, "category": "model_config", "type": "select", "currentValue": strconv.FormatBool(current), "options": []object{{"value": "false", "name": "off"}, {"value": "true", "name": "on"}}})
@@ -161,7 +161,7 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 		}
 		current := v.a.Session.FastMode(nil, false)
 		if key == "ultrafast" {
-			current = v.a.Session.UltrafastMode(nil)
+			current = v.a.EditorUltrafastMode()
 		}
 		if enabled && key == "fast" && !caps.Fast {
 			return &rpcError{-32602, "Fast mode is unavailable for the active model"}
@@ -182,6 +182,9 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 			err = v.a.Session.SetFast(enabled, profile.FastBinding(c.ConnectionID(), c.Model))
 		} else {
 			err = v.a.Session.SetUltrafast(enabled)
+		}
+		if err == nil && (key == "ultrafast" || enabled) {
+			v.a.EditorUltrafastOverride.Store(nil)
 		}
 	default:
 		return s.selectRoute(ctx, v, key, value)
@@ -261,15 +264,20 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 		}
 	}
 	caps := routeCapabilities(catalog, target, selected)
-	var fast, ultra *bool
+	var fast *bool
 	if v.a.Session.FastMode(nil, false) {
 		fast = &caps.Fast
 	}
-	if v.a.Session.UltrafastMode(nil) {
-		ultra = &caps.Ultrafast
+	ultra := v.a.Session.UltrafastMode(nil)
+	dropUltra := v.a.EditorUltrafastMode() && !caps.Ultrafast
+	if dropUltra {
+		ultra = false
 	}
-	if err := v.a.Session.SetModelSpeed(target.SessionConnectionID(), selected, "", fast, ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
+	if err := v.a.Session.SetModelSpeed(target.SessionConnectionID(), selected, "", fast, &ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
 		return &rpcError{-32603, "Failed to persist session model"}
+	}
+	if dropUltra {
+		v.a.EditorUltrafastOverride.Store(nil)
 	}
 	target.Model = selected
 	if target != client {

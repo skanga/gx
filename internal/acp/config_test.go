@@ -31,8 +31,20 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 			t.Fatal(failure)
 		}
 	}
+	enabled := true
+	v.a.EditorUltrafastOverride.Store(&enabled)
+	_, choices := s.configOptions(ctx, v)
+	found := false
+	for _, choice := range choices {
+		if choice["id"] == "ultrafast" {
+			found = choice["currentValue"] == "true"
+		}
+	}
+	if !found || saved.UltrafastMode(nil) {
+		t.Fatal("launch override missing from editor or persisted to session")
+	}
 	set("fast", "true")
-	if !saved.FastMode(nil, false) {
+	if !saved.FastMode(nil, false) || v.a.EditorUltrafastMode() {
 		t.Fatal("fast selection lost")
 	}
 	set("ultrafast", "true")

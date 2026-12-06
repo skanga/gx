@@ -52,6 +52,8 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	// EditorUltrafastOverride applies only to this activation of the saved session.
+	EditorUltrafastOverride atomic.Pointer[bool]
 	ContextNotice           func(string)
 	ChildProvider           func(profile.AgentProfile) (Provider, string)
 	parentAgent             *Agent
@@ -153,6 +155,10 @@ func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
 	}
 	return nil
 }
+func (a *Agent) EditorUltrafastMode() bool {
+	return a.Session.UltrafastMode(a.EditorUltrafastOverride.Load())
+}
+
 func (a *Agent) PermissionMode() string {
 	if a.Session != nil {
 		if mode := a.Session.AgentProfile().Mode; mode != "" {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gx/internal/acp"
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
@@ -217,5 +218,50 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	}
 	if !slices.Equal(sent, []string{"remote.invalid unlisted high"}) {
 		t.Fatal(sent)
+	}
+}
+
+func TestEditorUltrafastLaunchOverride(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	ctx := context.Background()
+	off, on := false, true
+	for _, baseline := range []bool{false, true} {
+		for _, override := range []*bool{nil, &off, &on} {
+			root, store := t.TempDir(), t.TempDir()
+			if err := profile.SetUltrafastDefault(store, root, baseline); err != nil {
+				t.Fatal(err)
+			}
+			factory := func(string) *provider.Client { return &provider.Client{Protocol: "gateway", Model: "openai/demo"} }
+			expected := baseline
+			if override != nil {
+				expected = *override
+			}
+			options := editorOptions(store, "ask", true, "", nil, override, "gateway", "gateway", []string{"gateway"}, factory, nil)
+			id := ""
+			for i := 0; i < 3; i++ {
+				if i == 2 {
+					options = editorOptions(store, "ask", true, "", nil, nil, "gateway", "gateway", []string{"gateway"}, factory, nil)
+					expected = baseline
+				}
+				a, err := options.Open(ctx, root, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = a.Session.ID()
+				got := a.Provider.(*provider.Client).UltrafastMode()
+				if got != expected || a.Session.UltrafastMode(nil) != baseline {
+					t.Errorf("open %d: active=%v saved=%v want %v/%v", i, got, a.Session.UltrafastMode(nil), expected, baseline)
+				}
+				if err := a.Session.Append(model.Message{Role: "user", Content: "saved"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.Session.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := profile.SetUltrafastDefault(store, root, !baseline); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
 }
