@@ -67,23 +67,24 @@ func (c *askChild) close() error {
 type askChildren struct {
 	// The terminal may schedule a child while the foreground is using the
 	// provider or a workspace tool. Reclaim the scheduler before continuing.
-	directMu     sync.Mutex
-	acceptDirect bool
-	direct       chan func()
-	ctx          context.Context
-	cancel       context.CancelFunc
-	named        map[string]*askChild
-	approvals    chan *childApproval
-	waiting      *childApproval
-	mu           sync.Mutex
-	reports      []finishedReport
-	parent       *session.Session
-	nextPrompt   *model.Message
-	heldWaitID   string
-	delivering   bool
-	ready        chan struct{}
-	pending      int
-	workers      sync.WaitGroup
+	directMu        sync.Mutex
+	acceptDirect    bool
+	direct          chan func()
+	ctx             context.Context
+	cancel          context.CancelFunc
+	named           map[string]*askChild
+	approvals       chan *childApproval
+	waiting         *childApproval
+	advertisedTools []model.Tool
+	mu              sync.Mutex
+	reports         []finishedReport
+	parent          *session.Session
+	nextPrompt      *model.Message
+	heldWaitID      string
+	delivering      bool
+	ready           chan struct{}
+	pending         int
+	workers         sync.WaitGroup
 }
 
 type finishedReport struct {
@@ -171,7 +172,11 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	}
 	for err == nil {
 		if h.waiting != nil {
-			h.waiting.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
+			reply := approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
+			if a.HookSurface == "acp" {
+				reply = a.checkChildApproval(ctx, h.waiting)
+			}
+			h.waiting.answer <- reply
 			h.waiting = nil
 		}
 		prompt, wake := a.Session.WatchNextPrompt()
@@ -1416,6 +1421,7 @@ func limitChildOutput(output string, limit uint64) string {
 }
 
 type childApproval struct {
+	ctx               context.Context
 	agent, id, reason string
 	action            *workspace.Action
 	answer            chan approvalAnswer
@@ -1433,7 +1439,7 @@ func (r *childApproval) notice() string {
 }
 
 func (h *askChildren) requestApproval(ctx context.Context, agent, id string, action *workspace.Action, reason string) (bool, string, error) {
-	request := &childApproval{agent: agent, id: id, reason: reason, action: action, answer: make(chan approvalAnswer, 1)}
+	request := &childApproval{ctx: ctx, agent: agent, id: id, reason: reason, action: action, answer: make(chan approvalAnswer, 1)}
 	select {
 	case h.approvals <- request:
 	case <-ctx.Done():
@@ -1446,6 +1452,44 @@ func (h *askChildren) requestApproval(ctx context.Context, agent, id string, act
 		return false, "", ctx.Err()
 	}
 }
+
+// A delegated check uses the parent's grants and stops if either turn ends.
+func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approvalAnswer {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(r.ctx, cancel)
+	defer stop()
+	if r.ctx.Err() != nil {
+		cancel()
+	}
+	mode := a.PermissionMode()
+	decision := ""
+	if a.HookSurface == "acp" {
+		ctx = context.WithValue(ctx, approvalAgentKey{}, r.agent)
+		if r.action.IsMCPCall() {
+			name := r.action.Call.Name
+			if !slices.ContainsFunc(a.children.advertisedTools, func(t model.Tool) bool { return t.Name == name }) {
+				return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
+			}
+			rules, err := a.mcpRules(a.Workspace, mode)
+			if err != nil {
+				return approvalAnswer{reason: err.Error()}
+			}
+			decision = rules.Decision(name, name)
+			if decision == "deny" {
+				return approvalAnswer{reason: permissions.PolicyDenied(name)}
+			}
+		}
+	}
+	var turn permissions.Turn
+	ok, why, err := a.authorize(ctx, mode, decision, "", "", r.action, &turn)
+	if err != nil {
+		return approvalAnswer{reason: "Parent permission check: " + err.Error()}
+	}
+	return approvalAnswer{allow: ok, reason: "Parent permission check: " + why}
+}
+
+type approvalAgentKey struct{}
 
 func (a *Agent) answerChildApproval(ctx context.Context, call model.Call, lifecycle *toolHooks, name, verb, message string) error {
 	h := a.children
@@ -1461,13 +1505,7 @@ func (a *Agent) answerChildApproval(ctx context.Context, call model.Call, lifecy
 		reply.reason += " " + message
 	}
 	if verb == "approve" {
-		var turn permissions.Turn
-		ok, why, err := a.authorize(ctx, a.PermissionMode(), "", "", "", r.action, &turn)
-		if err != nil {
-			why = err.Error()
-			ok = false
-		}
-		reply = approvalAnswer{allow: ok, reason: "Parent permission check: " + why}
+		reply = a.checkChildApproval(ctx, r)
 	}
 	status := "completed"
 	if verb == "approve" && !reply.allow {

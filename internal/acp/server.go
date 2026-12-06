@@ -586,13 +586,26 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		update(toolUpdate(c, status, result))
 	}
-	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (answer string, err error) {
 		seq := s.sequence.Add(1)
 		key := fmt.Sprint(seq)
 		ch := make(chan packet, 1)
 		s.pending.Store(key, ch)
 		defer s.pending.Delete(key)
 		card := toolUpdate(p.Call, "started", "")
+		if p.AgentName != "" {
+			card["title"] = p.AgentName + ": " + p.Call.Name
+			if err := s.update(id, card); err != nil {
+				return "", err
+			}
+			defer func() {
+				status, result := "denied", "The parent's check refused this call."
+				if err == nil && (answer == "yes" || answer == "session") {
+					status, result = "completed", "The parent's check allowed this call."
+				}
+				update(toolUpdate(p.Call, status, result))
+			}()
+		}
 		delete(card, "sessionUpdate")
 		card["title"] = p.Label
 		explanation := p.Explanation
@@ -605,7 +618,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			card["content"] = []object{{"type": "content", "content": object{"type": "text", "text": explanation}}}
 		}
 		options = append(options, object{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"})
-		err := s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": card, "options": options}})
+		err = s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": card, "options": options}})
 		if err != nil {
 			return "", err
 		}

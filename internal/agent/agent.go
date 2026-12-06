@@ -39,6 +39,7 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type ApprovalPrompt struct {
+	AgentName    string
 	Call         model.Call
 	Explanation  string
 	Text         string
@@ -189,7 +190,12 @@ func (a *Agent) rememberGrant(grant permissions.Grant) {
 }
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
-	request, prior, older := a.Session.PermissionReviewContext(action.Call.ID)
+	callID := action.Call.ID
+	if _, delegated := ctx.Value(approvalAgentKey{}).(string); delegated {
+		// A child and its parent can use the same provider call ID.
+		callID = ""
+	}
+	request, prior, older := a.Session.PermissionReviewContext(callID)
 	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
 	data, err := reviewProposal(request, action, evidence)
 	if err != nil {
@@ -263,6 +269,10 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		Explanation: reason,
 		Label:       action.Call.Name + " " + label,
 		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+	}
+	if name, ok := ctx.Value(approvalAgentKey{}).(string); ok {
+		prompt.AgentName = name
+		prompt.Call.ID = "subagent:" + name + ":" + action.Call.ID
 	}
 	if action.Edit != nil {
 		prompt.Text += "\n" + session.FormatEdit(*action.Edit)
@@ -696,6 +706,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			defer a.AssistantTextDone()
 		}
 		if h := a.children; h != nil {
+			if a.HookSurface == "acp" {
+				h.advertisedTools = requestTools
+			}
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
 		}

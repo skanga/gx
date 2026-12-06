@@ -440,6 +440,8 @@ func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 	return a.workspace.MCP.RunCommand(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema, gate)
 }
 
+func (a *Action) IsMCPCall() bool { return a.mcpRun }
+
 func (a *Action) CanRemember() bool {
 	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
 }

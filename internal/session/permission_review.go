@@ -24,7 +24,14 @@ func (s *Session) PermissionReviewContext(callID string) (request string, result
 	if start < 0 {
 		return "", nil, false
 	}
-	request = messages[start].Content
+	// Report turns and child approval notices have a user role for scheduling.
+	// Only a human-authored prompt supplies the reviewer's request.
+	for i := start; i >= 0; i-- {
+		if messages[i].Role == "user" && !messages[i].ChildMail {
+			request = messages[i].Content
+			break
+		}
+	}
 	if callID == "" {
 		return request, nil, false
 	}

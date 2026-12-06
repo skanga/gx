@@ -446,6 +446,21 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        delegated = ("Check delegated approval.", "Run the same command twice.")
+        if request.get("tools") and any(m.get("content") in delegated for m in request.get("messages", [])):
+            requests.append(request)
+            history = request["messages"]
+            step = len(steps)
+            if prompt == delegated[0]:
+                step = 0
+            elif prompt == delegated[1]:
+                step = 1
+            elif history[-1].get("role") == "tool" and history[-1].get("tool_call_id") == "call1":
+                step = 2
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                step = 3
+            self.mcp_reply(200, stream("chat", step, "Finished this turn."), "text/event-stream")
+            return
         nested_prompts = ("Launch nested review.", "Lead the nested review.", "Check the nested fixture.")
         if request.get("tools") and any(m.get("content") in nested_prompts for m in request.get("messages", [])):
             requests.append(request)
@@ -837,6 +852,47 @@ def editor_permission_grants():
             assert (target.read_text() if target.exists() else None) == expected
 
 
+def editor_delegated_permission(choice):
+    workspace = tmp / ("child-permission-" + choice)
+    workspace.mkdir()
+    command = {"command": "echo approved >> approvals.txt"}
+    steps[:] = [("subagent", {"request": {"action": "message", "agent": "runner",
+                                          "message": "Run the same command twice."}}),
+                ("shell", command), ("shell", command), ("shell", command)]
+    requests.clear()
+    with editor_process(workspace, tmp / "child-permission-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+        asked = []
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            asked.append(card["toolCallId"])
+            assert card["name"] == "shell" and card["rawInput"] == command
+            pending = next(u for u in updates if u.get("toolCallId") == card["toolCallId"])
+            assert pending["status"] == "pending"
+            if card["toolCallId"].startswith("subagent:"):
+                assert "runner" in pending["title"]
+            return {"result": {"outcome": {"outcome": "selected", "optionId": choice}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Check delegated approval."}]}, "prompt")
+        reply, updates = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        target = workspace / "approvals.txt"
+        if choice == "allow_always":
+            assert asked == ["subagent:runner:call1"], asked
+            assert target.read_text().splitlines() == ["approved"] * 3
+            end_status = "completed"
+        else:
+            assert asked == ["subagent:runner:call1", "subagent:runner:call2", "call3"], asked
+            assert not target.exists()
+            end_status = "failed"
+        for call_id in asked:
+            assert [u["status"] for u in updates if u.get("toolCallId") == call_id] == ["pending", end_status]
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -1037,6 +1093,8 @@ steps = [("toolbox", {"open": "mcp_web_echo"}),
          ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
 editor_crash_during_mcp()
 editor_permission_grants()
+editor_delegated_permission("allow_always")
+editor_delegated_permission("reject_once")
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
