@@ -225,7 +225,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "steering":
 			flush("", false)
 			steering++
-			entries = append(entries, transcriptEntry{userPrefix: "steering> ", text: m.Content, skillSpans: m.SkillSpans})
+			prefix := "steering> "
+			if m.ChildMail {
+				prefix = "subagent> "
+			}
+			entries = append(entries, transcriptEntry{userPrefix: prefix, text: m.Content, skillSpans: m.SkillSpans})
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {

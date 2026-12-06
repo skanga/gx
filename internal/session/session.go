@@ -1128,6 +1128,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	ChildMail                                    string // Mail delivered by a wait is committed with its tool result.
 	Text, DisplayError, ContextNote, ImageHandle string
 	FullFileView                                 bool
 	Edit                                         *model.Edit
@@ -1176,6 +1177,9 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			msg.Images = []model.Image{*image}
 		}
 		next.Messages = append(slices.Clip(next.Messages), msg)
+		if r.ChildMail != "" {
+			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})
+		}
 		if err := s.save(next); err != nil {
 			return err
 		}

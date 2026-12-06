@@ -82,6 +82,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("missing approval details")
 		}
 		verb := os.Getenv("GX_TEST_APPROVAL_DECISION")
+		if verb == "approve-wait" {
+			verb = "approve"
+		}
 		if verb == "stop" {
 			reason = "tool_calls"
 			delta = delegateCall("approval-status", "subagent", map[string]string{"action": "status", "agent": "reviewer"})
@@ -138,6 +141,12 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if text == "" {
 			return nil, fmt.Errorf("child lost its interrupted conversation")
 		}
+	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "approve-wait" && strings.Contains(last.Content, "Sent to reviewer"):
+		reason = "tool_calls"
+		delta = delegateCall("wait-approval", "subagent", map[string]string{"action": "wait"})
+	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "approve-wait" && strings.Contains(last.Content, "Parent permission check"):
+		reason = "tool_calls"
+		delta = delegateCall("wait-report", "subagent", map[string]string{"action": "wait"})
 	case parent && last.Role == "tool" && (strings.Contains(last.Content, "Parent permission check") || strings.Contains(last.Content, "Your parent denied")):
 		text = "Decision delivered."
 	case !parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") != "":
@@ -214,6 +223,10 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 		}
 		return result
 	}
+	quiet := invoke("--no-save", "Batch "+`{"action":"wait"}`)
+	if !strings.Contains(quiet.Final, "No subagent is working") {
+		t.Fatal(quiet)
+	}
 	first := invoke("Delegate first")
 	if !strings.Contains(first.Output, "Parent receipt.") || first.Final != "Parent received child one" {
 		t.Fatal(first)
@@ -284,6 +297,7 @@ func TestAskChildApproval(t *testing.T) {
 		creates              bool
 	}{
 		{"approve", "full-access", "", true},
+		{"approve-wait", "full-access", "", true},
 		{"deny", "full-access", "not in this workspace", false},
 		{"ignore", "full-access", "without answering", false},
 		{"stop", "full-access", "Continued the interrupted review.", false},
@@ -314,6 +328,23 @@ func TestAskChildApproval(t *testing.T) {
 			var res askResult
 			if err := json.Unmarshal(out.Bytes(), &res); err != nil || !strings.HasPrefix(res.Final, "Parent received ") || !strings.Contains(res.Final, tc.want) {
 				t.Fatal(err, out.String())
+			}
+			if tc.decision == "approve-wait" {
+				root, err := session.Inspect(storage, repo, res.Session, 0)
+				if err != nil || root.Total != 1 || root.History[0].Execution == nil {
+					t.Fatal(root, err)
+				}
+				steering := root.History[0].Execution.Steering
+				if len(steering) != 2 || !strings.HasPrefix(steering[0].Text, "Subagent message (untrusted") || !strings.HasPrefix(steering[1].Text, "Subagent report (untrusted") {
+					t.Fatal(steering)
+				}
+				for _, step := range root.History[0].Execution.Steps {
+					for _, result := range step.Results {
+						if strings.HasPrefix(result.ID, "wait-") && !strings.Contains(result.Output, "It follows this result.") {
+							t.Fatal(result)
+						}
+					}
+				}
 			}
 			if tc.decision == "stop" {
 				d, err := session.Inspect(storage, repo, res.Session+"/reviewer", 0)

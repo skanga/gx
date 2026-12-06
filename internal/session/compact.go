@@ -161,7 +161,9 @@ func appendContext(history, messages []model.Message) []model.Message {
 		}
 		if m.Role == "steering" {
 			m.Role = "user"
-			m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
+			if !m.ChildMail {
+				m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
+			}
 		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""

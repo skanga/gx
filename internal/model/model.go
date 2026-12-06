@@ -58,6 +58,7 @@ func (s SkillSpan) Matches(text string) bool {
 }
 
 type Message struct {
+	ChildMail            bool             `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary     `json:",omitempty"`
 	SentAtMS             int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
 	ModelCalls           []CallRecord     `json:",omitempty"`

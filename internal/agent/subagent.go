@@ -20,7 +20,7 @@ import (
 
 var subagentTool = model.Tool{
 	Name:        "subagent",
-	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order. Use status with an optional agent name to inspect current work.",
+	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order. Use status with an optional agent name to inspect current work. Use wait to receive a child report or approval request during this turn.",
 	Parameters: map[string]any{
 		"type":                 "object",
 		"required":             []string{"request"},
@@ -31,7 +31,7 @@ var subagentTool = model.Tool{
 				"required":             []string{"action"},
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close", "status"}},
+					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close", "status", "wait"}},
 					"agent":   map[string]string{"type": "string"},
 					"agents":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
 					"message": map[string]string{"type": "string"},
@@ -83,37 +83,45 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 		a.children = nil
 	}()
 	err := a.RunWithImages(ctx, prompt, images)
-	for err == nil && h.pending > 0 {
-		select {
-		case request := <-h.approvals:
-			h.waiting = request
-			if a.AssistantText != nil {
-				a.AssistantText("\n")
-			}
-			err = a.Run(ctx, request.notice())
-			if h.waiting != nil {
-				request.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
-				h.waiting = nil
-			}
-		case <-h.ready:
-			h.mu.Lock()
-			report := h.reports[0]
-			h.reports[0] = ""
-			h.reports = h.reports[1:]
-			if len(h.reports) > 0 {
-				h.ready <- struct{}{}
-			}
-			h.mu.Unlock()
-			h.pending--
-			if a.AssistantText != nil {
-				a.AssistantText("\n")
-			}
-			err = a.Run(ctx, report)
-		case <-ctx.Done():
-			return ctx.Err()
+	for err == nil {
+		if h.waiting != nil {
+			h.waiting.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
+			h.waiting = nil
 		}
+		if h.pending == 0 {
+			break
+		}
+		mail, errMail := h.nextMail(ctx)
+		if errMail != nil {
+			return errMail
+		}
+		if a.AssistantText != nil {
+			a.AssistantText("\n")
+		}
+		err = a.Run(ctx, mail)
 	}
 	return err
+}
+
+func (h *askChildren) nextMail(ctx context.Context) (string, error) {
+	select {
+	case request := <-h.approvals:
+		h.waiting = request
+		return request.notice(), nil
+	case <-h.ready:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		report := h.reports[0]
+		h.reports[0] = ""
+		h.reports = h.reports[1:]
+		if len(h.reports) > 0 {
+			h.ready <- struct{}{}
+		}
+		h.pending--
+		return report, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
@@ -144,6 +152,12 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 			return a.recordSkipped(call, "invalid", err.Error())
 		}
 		return a.endChildWork(ctx, call, lifecycle, names, true, true)
+	}
+	if req.Action == "wait" {
+		if req.Agent != nil || req.Message != "" || req.Profile != "" {
+			return a.recordSkipped(call, "invalid", "wait takes no other fields")
+		}
+		return a.waitForChild(ctx, call, lifecycle)
 	}
 	if req.Action == "status" {
 		if req.Message != "" || req.Profile != "" || req.Agent != nil && !session.ValidChildName(*req.Agent) {
@@ -315,12 +329,12 @@ func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *to
 		status = "error"
 		response["error_code"] = code
 	}
-	return a.finishChildAction(ctx, call, lifecycle, strings.Join(names, ", "), status, response)
+	return a.finishChildAction(ctx, call, lifecycle, strings.Join(names, ", "), status, response, "")
 }
 
-func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycle *toolHooks, target, status string, response map[string]any) error {
+func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycle *toolHooks, target, status string, response map[string]any, childMail string) error {
 	encoded, _ := json.Marshal(response)
-	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded)})
+	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded), ChildMail: childMail})
 	if err != nil {
 		return err
 	}
@@ -616,7 +630,7 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 		target = *wanted
 		if !slices.Contains(names, target) {
 			response = map[string]any{"ok": false, "error_code": "child_unavailable", "result": fmt.Sprintf("No open subagent is named %q.\n%s", target, openRoster(names))}
-			return a.finishChildAction(ctx, call, lifecycle, target, "error", response)
+			return a.finishChildAction(ctx, call, lifecycle, target, "error", response, "")
 		}
 		names = []string{target}
 	} else {
@@ -626,7 +640,7 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 	for _, name := range names {
 		line, err := a.childStatusLine(name)
 		if err != nil {
-			return a.finishChildAction(ctx, call, lifecycle, target, "error", map[string]any{"ok": false, "result": err.Error(), "error_code": "host_failure"})
+			return a.finishChildAction(ctx, call, lifecycle, target, "error", map[string]any{"ok": false, "result": err.Error(), "error_code": "host_failure"}, "")
 		}
 		lines = append(lines, line)
 	}
@@ -634,7 +648,7 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 		lines = append(lines, "No subagents yet.")
 	}
 	response["result"] = strings.Join(lines, "\n")
-	return a.finishChildAction(ctx, call, lifecycle, target, "completed", response)
+	return a.finishChildAction(ctx, call, lifecycle, target, "completed", response, "")
 }
 
 func (a *Agent) childStatusLine(name string) (string, error) {
@@ -676,4 +690,50 @@ func (a *Agent) childStatusLine(name string) (string, error) {
 		state += ". For: " + work.Purpose
 	}
 	return name + ": " + state, nil
+}
+
+func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
+	if err := a.Session.Start(call, "Wait for child mail"); err != nil {
+		return err
+	}
+	h := a.children
+	response := map[string]any{"ok": true}
+	status := "completed"
+	var mail string
+	switch {
+	case a.Session.HasQueuedChildMail():
+		response["result"] = "A report or message arrived. It follows this result."
+	case h.waiting != nil:
+		response["result"] = "Answer the pending approval request for " + h.waiting.agent + " before waiting for more work."
+	case h.pending == 0:
+		response["result"] = "No subagent is working and no message is waiting, so no report or message will arrive. If shell returned running, call shell with action interact and the session_id from that result. Otherwise continue, or end your turn."
+	default:
+		var names []string
+		open := a.Session.OpenChildNames()
+		h.mu.Lock()
+		for _, name := range open {
+			child := h.named[name]
+			working := child != nil && child.outstanding > 0
+			if working {
+				names = append(names, name)
+			}
+		}
+		h.mu.Unlock()
+		if len(names) > 0 {
+			response["subagents"] = names
+		}
+		var err error
+		mail, err = h.nextMail(ctx)
+		if err != nil {
+			status = "error"
+			if ctx.Err() != nil {
+				status = "cancelled"
+			}
+			response["ok"] = false
+			response["result"] = err.Error()
+		} else {
+			response["result"] = "A report or message arrived. It follows this result."
+		}
+	}
+	return a.finishChildAction(ctx, call, lifecycle, "", status, response, mail)
 }

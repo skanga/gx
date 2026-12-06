@@ -34,6 +34,13 @@ func (s *Session) QueueSteering(text string, images []model.Image, skills string
 	return nil
 }
 
+// HasQueuedChildMail covers repeated waits in a single model tool batch.
+func (s *Session) HasQueuedChildMail() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.state.PendingSteering, func(m model.Message) bool { return m.ChildMail })
+}
+
 // WatchSteering reports queued input or signals when new input arrives.
 func (s *Session) WatchSteering() (bool, <-chan struct{}) {
 	s.mu.Lock()
