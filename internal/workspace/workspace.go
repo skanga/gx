@@ -367,25 +367,26 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
-	VisionResult *model.VisionResult
-	Usage        *model.Usage
-	find         *findInput
-	vision       *visionPaths
-	ReadImage    *model.Image
-	FullFileView bool
-	lines        readRange
-	shell        ShellRun
-	mcpSchema    string
-	mcpRun       bool
-	mcpOpen      string
-	definition   string
-	lookup       *toolboxSearch
-	install      *skillSource
-	skill        *skillRead
-	Call         model.Call
-	Edit         *model.Edit
-	Instructions string
-	Routine      bool
+	mutationEntries []mutationEntry
+	VisionResult    *model.VisionResult
+	Usage           *model.Usage
+	find            *findInput
+	vision          *visionPaths
+	ReadImage       *model.Image
+	FullFileView    bool
+	lines           readRange
+	shell           ShellRun
+	mcpSchema       string
+	mcpRun          bool
+	mcpOpen         string
+	definition      string
+	lookup          *toolboxSearch
+	install         *skillSource
+	skill           *skillRead
+	Call            model.Call
+	Edit            *model.Edit
+	Instructions    string
+	Routine         bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
 	Target    string
 	workspace *Workspace
@@ -550,7 +551,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if call.Name == "shell" {
 		raw = args["cwd"]
 	}
-	target, err := w.resolve(raw)
+	target, err := w.resolveToolTarget(call.Name, raw)
 	if err != nil {
 		return nil, fileFailure(call.Name, raw, err)
 	}
@@ -605,10 +606,32 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if rel, e := filepath.Rel(protected, target); e == nil && rel == "." {
 			return nil, errors.New("the hooks trust file changes only through gx hook trust")
 		}
-		before, err := w.readText(target)
-		created := errors.Is(err, os.ErrNotExist)
-		if err != nil && !(created && call.Name == "write_file") {
+		if err := a.prepareMutationEntries(); err != nil {
 			return nil, err
+		}
+		created := !a.mutationEntries[0].present
+		var before string
+		if !created || call.Name == "edit_file" {
+			f, err := w.openTextFile(target)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			id, err := mutationIdentity(target, info)
+			if err != nil {
+				return nil, err
+			}
+			if id != a.mutationEntries[0].id {
+				return nil, errMutationChanged
+			}
+			before, err = readTextFrom(f, target)
+			if err != nil {
+				return nil, err
+			}
 		}
 		after := args["content"]
 		if call.Name == "edit_file" {
@@ -649,7 +672,7 @@ func sensitive(path string) bool {
 }
 
 func (a *Action) checkTarget() error {
-	target, err := a.workspace.resolve(a.rawPath)
+	target, err := a.workspace.resolveToolTarget(a.Call.Name, a.rawPath)
 	if err != nil {
 		return err
 	}
@@ -696,6 +719,9 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		if err := a.apply(ctx); err != nil {
 			return "", err
 		}
+		if a.Edit.Unchanged() {
+			return "No changes to " + a.Edit.Path + "; it already contains the requested content", nil
+		}
 		return "edited " + a.Edit.Path, nil
 	case "skill", "toolbox":
 		return a.loadSkill(a.workspace.MaxToolResultBytes)
@@ -735,7 +761,8 @@ func (a *Action) apply(ctx context.Context) error {
 		return err
 	}
 	dir := filepath.Dir(a.Target)
-	if err := ensureEditDir(dir); err != nil {
+	entries, err := prepareEditDirectories(a.mutationEntries)
+	if err != nil {
 		return err
 	}
 	var info os.FileInfo
@@ -745,11 +772,15 @@ func (a *Action) apply(ctx context.Context) error {
 			return err
 		}
 	}
-	tmp, err := stageFileEdit(dir, a.Edit.After, info)
-	if err != nil {
-		return err
+	noop := a.Edit.Unchanged()
+	var tmp string
+	if !noop {
+		tmp, err = stageFileEdit(dir, a.Edit.After, info)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp)
 	}
-	defer os.Remove(tmp)
 	if err := a.checkTarget(); err != nil {
 		return err
 	}
@@ -759,11 +790,17 @@ func (a *Action) apply(ctx context.Context) error {
 			return err
 		}
 		if before != a.Edit.Before {
-			return errors.New("file changed after preview; read it and request a new edit")
+			return errMutationChanged
 		}
+	}
+	if err := checkMutationEntries(entries); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if noop {
+		return nil
 	}
 	if a.Edit.Created {
 		// A hard link publishes the complete file only if the destination remains absent.
@@ -780,29 +817,6 @@ func (a *Action) apply(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", ErrEditDurability, err)
 	}
 	return nil
-}
-
-// A new directory must itself be reachable after a crash before its contents
-// can be considered durable.
-func ensureEditDir(path string) error {
-	info, err := os.Stat(path)
-	if err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a directory", path)
-		}
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	parent := filepath.Dir(path)
-	if err := ensureEditDir(parent); err != nil {
-		return err
-	}
-	if err := os.Mkdir(path, 0755); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return filelock.SyncDir(parent)
 }
 
 func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {

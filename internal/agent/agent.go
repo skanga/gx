@@ -958,7 +958,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	allowed := false
 	reason := "Approved session grant"
-	if ownSession && (mode != "full-access" || hookDecision == "ask") {
+	if ownSession && (action.Edit != nil || mode != "full-access" || hookDecision == "ask") && a.Session.HasSavedRules() {
 		if key, grantable := permissions.ExactActionKey(action); key.Kind != "" {
 			switch a.Session.RuleDecision(key) {
 			case "deny":
@@ -1174,6 +1174,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	status := "completed"
 	edit := action.Edit
+	if edit.Unchanged() {
+		edit = nil
+	}
 	var protocol *mcp.ToolProtocolError
 	modelOutput := output
 	if runErr != nil {

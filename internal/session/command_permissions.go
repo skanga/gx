@@ -113,6 +113,12 @@ func (r savedPermissionRule) key() permissions.ExactKey {
 	return permissions.ExactKey{Kind: r.Kind, Canonical: string(r.Canonical)}
 }
 
+func (s *Session) HasSavedRules() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.SavedPermissions != nil && len(s.state.SavedPermissions.Rules) > 0
+}
+
 func (s *Session) RuleDecision(key permissions.ExactKey) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

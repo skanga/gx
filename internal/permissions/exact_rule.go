@@ -42,6 +42,13 @@ func IsFileQuery(name string) bool {
 
 // For structured tools fx includes the original JSON bytes, even whitespace.
 func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
+	if a.Edit != nil {
+		fields := a.MutationPermissionFields()
+		if len(fields) == 0 {
+			return ExactKey{}, false
+		}
+		return encodeKey("file_mutation", fields...), true
+	}
 	if IsFileQuery(a.Call.Name) {
 		return encodeKey("structured_tool", "fx-permission-state-v1", a.Call.Name, a.Call.Arguments, "target", a.Target), true
 	}
@@ -52,7 +59,7 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 	return CommandKey(command, a.Target, execution), grantable
 }
 
-// Import a structured rule only when gx implements its full target contract.
+// Stored keys are length-prefixed byte fields. Restrict imports to target contracts gx implements.
 func (key ExactKey) Supported() bool {
 	if key.Canonical == "" || len(key.Canonical) > 4096 {
 		return false
@@ -60,21 +67,75 @@ func (key ExactKey) Supported() bool {
 	if key.Kind == "command" {
 		return true
 	}
-	if key.Kind != "structured_tool" {
-		return false
-	}
 	data := key.Canonical
-	var fields [5]string
-	for i := range fields {
+	next := func() string {
 		if len(data) < 8 {
-			return false
+			data = ""
+			return ""
 		}
 		n := binary.BigEndian.Uint64([]byte(data[:8]))
 		data = data[8:]
 		if n > uint64(len(data)) {
+			data = ""
+			return ""
+		}
+		field := data[:n]
+		data = data[n:]
+		return field
+	}
+	version, tool := next(), next()
+	switch key.Kind {
+	case "structured_tool":
+		return version == "fx-permission-state-v1" && IsFileQuery(tool) && next() != "" && next() == "target" && next() != "" && data == ""
+	case "file_mutation":
+		if version != "fx-permission-state-file-v1" || (tool != "write_file" && tool != "edit_file") || len(next()) != 32 || next() == "" {
 			return false
 		}
-		fields[i], data = data[:n], data[n:]
+		kind := next()
+		if (tool == "write_file" && kind != "write") || (tool == "edit_file" && kind != "edit") {
+			return false
+		}
+		switch next() {
+		case "preimage-absent":
+			if kind != "write" {
+				return false
+			}
+		case "preimage-present":
+			if len(next()) != 32 {
+				return false
+			}
+		default:
+			return false
+		}
+		if len(next()) != 32 {
+			return false
+		}
+		count := 0
+		for data != "" {
+			if next() == "" {
+				return false
+			}
+			role, disposition := next(), next()
+			if count == 0 {
+				if role != "target" || disposition != "target_entry" {
+					return false
+				}
+			} else if role != "parent" || (disposition != "existing_parent" && disposition != "create_parent") {
+				return false
+			}
+			id := next()
+			if id != "identity-absent" {
+				if len(id) != 8 || len(next()) != 8 {
+					return false
+				}
+				typ := next()
+				if (role == "target" && typ != "file") || (role == "parent" && typ != "directory") {
+					return false
+				}
+			}
+			count++
+		}
+		return count >= 2
 	}
-	return data == "" && fields[0] == "fx-permission-state-v1" && IsFileQuery(fields[1]) && fields[2] != "" && fields[3] == "target" && fields[4] != ""
+	return false
 }

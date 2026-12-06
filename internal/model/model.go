@@ -209,6 +209,9 @@ type Edit struct {
 	Created             bool
 }
 
+// Unchanged reports a request that leaves an existing file intact.
+func (e *Edit) Unchanged() bool { return e != nil && !e.Created && e.Before == e.After }
+
 func (u *Usage) Add(v *Usage) {
 	if v == nil {
 		return

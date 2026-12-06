@@ -38,7 +38,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		decision, args := nextWord(rest)
 		decision = strings.ToLower(decision)
 		tool, args := nextWord(args)
-		if (decision != "allow" && decision != "deny") || (tool != "shell" && !permissions.IsFileQuery(tool)) || args == "" {
+		if (decision != "allow" && decision != "deny") || (tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool)) || args == "" {
 			return errors.New(permissionUsage)
 		}
 		action, e := t.Agent.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
@@ -50,7 +50,10 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New("this action does not support saved permission rules")
 		}
 		var display string
-		if tool == "shell" {
+		if action.Edit != nil {
+			display = action.MutationPermissionLabel()
+			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
+		} else if tool == "shell" {
 			_, execution, _ := action.PermissionCommand()
 			display = "shell.run " + action.ShellCommand()
 			scope = "\nDirectory: " + gateway.SafeLine(action.Target) + "\nExecution: " + execution

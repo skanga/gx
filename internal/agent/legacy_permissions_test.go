@@ -12,6 +12,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 func TestResumedCommandRulesAtAdmission(t *testing.T) {
@@ -201,4 +202,99 @@ func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
 		}
 		check("read_file", readArgs, false, true)
 	})
+}
+
+func TestSavedMutationDecisionUsesPreparedFile(t *testing.T) {
+	a, store := newTestAgent(t, "ask")
+	root := a.Workspace.Root
+	path := filepath.Join(root, "file")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	prepare := func(tool, args string) *workspace.Action {
+		t.Helper()
+		act, err := a.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return act
+	}
+	const edit = `{"path":"file","old_string":"old","new_string":"new"}`
+	const write = `{"path":"deep/new/file","content":"created"}`
+	remember := func(tool, args, decision string) {
+		t.Helper()
+		act := prepare(tool, args)
+		key, ok := permissions.ExactActionKey(act)
+		if !ok || !key.Supported() {
+			t.Fatal("missing mutation identity")
+		}
+		c, err := a.Session.PrepareRule(key, act.MutationPermissionLabel(), decision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.Apply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remember("edit_file", edit, "allow")
+	remember("write_file", write, "deny")
+	if _, _, err := a.Session.Rename("saved mutations"); err != nil {
+		t.Fatal(err)
+	}
+	id := a.Session.ID()
+	a.Session.Close()
+	var err error
+	a.Session, err = session.OpenStoredID(store, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(tool, args, mode string, wantAllow, wantAsk bool) *workspace.Action {
+		t.Helper()
+		act := prepare(tool, args)
+		asked := false
+		a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { asked = true; return "no", nil }
+		allowed, _, err := a.authorize(ctx, mode, "", "", "", act, new(permissions.Turn), true)
+		if err != nil || allowed != wantAllow || asked != wantAsk {
+			t.Fatalf("%s %s allowed %v asked %v err %v", tool, args, allowed, asked, err)
+		}
+		return act
+	}
+	check("write_file", write, "ask", false, false)
+	check("write_file", write, "full-access", false, false)
+	if err := os.Mkdir(filepath.Join(root, "deep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	check("write_file", write, "ask", false, true)
+	check("edit_file", edit+" ", "ask", false, true)
+	if err := os.WriteFile(path, []byte("old and extra"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("edit_file", edit, "ask", false, true)
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := check("edit_file", edit, "ask", true, false)
+	if err := os.Rename(path, path+".prior"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("edit_file", edit, "ask", false, true)
+	if _, err := original.Execute(ctx); err == nil {
+		t.Fatal("stale action ran")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".prior", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check("edit_file", edit, "ask", true, false).Execute(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "new" {
+		t.Fatal(string(got), err)
+	}
 }

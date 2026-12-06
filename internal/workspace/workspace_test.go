@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gx/internal/filelock"
 	"gx/internal/model"
@@ -176,8 +177,8 @@ func TestSymlinkChangedAfterApproval(t *testing.T) {
 	if _, err := a.Execute(context.Background()); err == nil {
 		t.Fatal("approved retargeted symlink")
 	}
-	if current := prep(t, w, "write_file", map[string]string{"path": "alias/a", "content": "replacement"}); current.Routine || current.Target != filepath.Join(outside.Root, "a") {
-		t.Fatal(current)
+	if _, err := w.Prepare(context.Background(), model.Call{Name: "write_file", Arguments: `{"path":"alias/a","content":"replacement"}`}); err == nil {
+		t.Fatal("relative alias escaped the workspace")
 	}
 	data, err := os.ReadFile(filepath.Join(outside.Root, "a"))
 	if err != nil || string(data) != "same" {
@@ -234,7 +235,7 @@ func TestExternalRulesAndAliases(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	a := prep(t, w, "write_file", map[string]string{"path": "alias/../existing", "content": "changed"})
-	if a.Routine || a.Instructions != "" || a.Target != filepath.Join(outside.Root, "existing") {
+	if !a.Routine || a.Target != filepath.Join(w.Root, "existing") {
 		t.Fatal(a)
 	}
 	put(t, w, "nested/file", "")
@@ -583,5 +584,66 @@ func TestFileToolsCannotChangeHookTrust(t *testing.T) {
 		if _, err := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(raw)}); err == nil || !strings.Contains(err.Error(), "gx hook trust") {
 			t.Fatal(tool, err)
 		}
+	}
+}
+
+func TestApprovedMutationChecksFileAndParentIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace func(*testing.T, string)
+	}{
+		{"same content in new file", func(t *testing.T, dir string) {
+			if err := os.Rename(filepath.Join(dir, "file"), filepath.Join(dir, "previous")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "file"), []byte("same"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"same file in new directory", func(t *testing.T, dir string) {
+			if err := os.Rename(dir, dir+"-before"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(dir+"-before", "file"), filepath.Join(dir, "file")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorkspace(t)
+			put(t, w, "dir/file", "same")
+			change := prep(t, w, "write_file", map[string]string{"path": "dir/file", "content": "edited"})
+			dir := filepath.Join(w.Root, "dir")
+			tc.replace(t, dir)
+			if _, err := change.Execute(context.Background()); !errors.Is(err, errMutationChanged) {
+				t.Fatalf("stale approval returned %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "file"))
+			if err != nil || string(data) != "same" {
+				t.Fatalf("file %q err %v", data, err)
+			}
+		})
+	}
+}
+
+func TestNoopWriteKeepsFileIdentity(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "same", "old")
+	path := filepath.Join(w.Root, "same")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := prep(t, w, "write_file", map[string]string{"path": "same", "content": "old"})
+	out, err := action.Execute(context.Background())
+	if err != nil || !strings.Contains(out, "already contains") {
+		t.Fatalf("%q %v", out, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("no-op replaced the file: %v", err)
 	}
 }
