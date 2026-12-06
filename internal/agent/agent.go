@@ -26,7 +26,9 @@ type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
 
-const defaultSystemPrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+const codingGuidance = " Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+
+const defaultSystemPrompt = "You are gx, a terminal coding agent." + codingGuidance
 
 var hookTurnNumber atomic.Uint64
 
@@ -103,6 +105,7 @@ type Agent struct {
 	TokenProgress           func(phase string, input, output uint64)
 	RequestStarted          func()
 	PlaceSteering           func(string) (bool, error)
+	EmbeddedClient          bool
 	SystemPrompt            string
 	ShellTimeout            time.Duration
 	grantMu                 sync.Mutex
@@ -336,6 +339,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	turnID := hookTurnNumber.Add(1)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
+	identity := defaultSystemPrompt
+	if a.EmbeddedClient {
+		identity = "You are gx, a coding agent with tool access. A client application hosts this conversation and displays your replies." + codingGuidance
+	}
 	basePrompt := a.SystemPrompt
 	if resume {
 		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue)
@@ -490,7 +497,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				basePrompt = ap.Prompt
 			} else {
 				if basePrompt == "" {
-					basePrompt = defaultSystemPrompt
+					basePrompt = identity
 				}
 				basePrompt += "\n\n" + ap.Prompt
 			}
@@ -525,7 +532,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		startNote += note
 	}
 	if basePrompt == "" {
-		basePrompt = defaultSystemPrompt
+		basePrompt = identity
 	}
 	if a.parentAgent != nil {
 		parentName := a.parentAgent.agentName
@@ -571,8 +578,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		basePrompt += "</toolbox>"
 	}
 	basePrompt += turnWorkspace.MCP.Menu()
+	system := basePrompt + "\n" + instructions
+	if prompt := a.Session.ClientPrompt(); prompt != "" {
+		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
+	}
 	requestHistory := func() []model.Message {
-		history := []model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}
+		history := []model.Message{{Role: "system", Content: system}}
 		if startNote != "" {
 			history = append(history, model.Message{Role: "system", Content: startNote})
 		}

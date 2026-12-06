@@ -797,7 +797,7 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port, *, flags=(), capabilities=None):
+def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None):
     env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
     child_fds = ()
@@ -839,8 +839,10 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None):
         raise AssertionError((request_id, updates))
 
     try:
-        send("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {}}, 1)
-        assert "result" in receive(1)[0]
+        send("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {},
+                            "_meta": initialize_meta or {}}, 1)
+        init = receive(1)[0]["result"]
+        assert init["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] == {}
         yield proc, send, receive
     finally:
         proc.stdin.close()
@@ -1083,6 +1085,78 @@ def editor_instruction_notice(structured):
             assert 'name="project_instruction_file_bytes"' in system
             if structured:
                 assert 'name="project_instructions_total_bytes"' in system
+
+
+def editor_system_prompt():
+    workspace = tmp / "editor-client-instructions"
+    workspace.mkdir()
+    state = workspace / "state"
+    port = server.server_port if server else 80
+    marker = "GX_CLIENT_SYSTEM_MARKER"
+    blocks = [{"type": "text", "text": marker}, {"type": "text", "text": "Use the browser."}]
+    wrapped = f"<client_instructions>\n{marker}\n\nUse the browser.\n</client_instructions>"
+    bad = [
+        ({"systemPromptMode": "append"}, "systemPromptMode requires systemPrompt"),
+        ({"systemPrompt": blocks, "systemPromptMode": "override"}, 'systemPromptMode supports only "append"'),
+        ({"systemPrompt": blocks, "_meta": {"fx": {"systemPrompt": blocks}}},
+         "Send systemPrompt or _meta.fx.systemPrompt, not both"),
+        ({"systemPrompt": None}, "systemPrompt must be an array of content blocks"),
+        ({"systemPrompt": []}, "systemPrompt must contain at least one content block"),
+        ({"systemPrompt": [{"type": "image"}]}, "systemPrompt supports text content blocks only"),
+        ({"systemPrompt": [{"type": "text", "text": " \n"}]}, "systemPrompt text cannot be empty"),
+        ({"systemPrompt": [{"type": "text", "text": "a" * 65535}, {"type": "text", "text": ""}]},
+         "systemPrompt exceeds the 64 KiB limit"),
+        ({"systemPrompt": [{"type": "text", "text": "x\0"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
+        ({"systemPrompt": [{"type": "text", "text": "\ud800"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
+    ]
+    steps.clear()
+    for method in ("new", "load", "resume"):
+        embedded = method == "new"
+        with editor_process(workspace, state, port, initialize_meta={"fx": {"terminal": False}} if embedded else {}) as (_, send, receive):
+            params = {"cwd": str(workspace)}
+            if embedded:
+                for fields, message in bad:
+                    send("session/new", {**params, **fields}, 2)
+                    assert receive(2)[0]["error"] == {"code": -32602, "message": message}, message
+                assert not list(state.glob("sessions/*/*.json"))
+                params.update(systemPrompt=blocks, systemPromptMode="append")
+            else:
+                params["sessionId"] = sid
+            send("session/" + method, params, 3)
+            reply = receive(3)[0]["result"]
+            if embedded:
+                sid = reply["sessionId"]
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Who are you?"}]}, 4)
+            assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+            messages = requests[0]["messages"]
+            assert messages[0]["role"] == "system" and messages[0]["content"].count(wrapped) == 1
+            assert ("A client application hosts this conversation" in messages[0]["content"]) == embedded
+            assert all(marker not in str(m) for m in messages[1:])
+    with editor_process(workspace, state, port) as (_, send, receive):
+        # An astral character consumes four UTF-8 bytes even if JSON uses surrogate escapes.
+        exact = "😀" * 16384
+        send("session/new", {"cwd": str(workspace), "systemPrompt": [{"type": "text", "text": exact}]}, 2)
+        boundary_id = receive(2)[0]["result"]["sessionId"]
+        boundary_file, = state.glob(f"sessions/*/{boundary_id}.json")
+        assert json.loads(boundary_file.read_text())["ClientPrompt"] == exact
+    saved, = state.glob(f"sessions/*/{sid}.json")
+    snapshot = json.loads(saved.read_text())
+    assert snapshot["ClientPrompt"] == marker + "\n\nUse the browser."
+    for invalid in ([255], [27, 91, 50, 74], None):
+        saved.write_text(json.dumps({**snapshot, "ClientPrompt": invalid}))
+        with editor_process(workspace, state, port) as (_, send, receive):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+            assert receive(2)[0]["error"]["message"] == "Session client system prompt could not be restored"
+    with editor_process(workspace, state, port) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace), "_meta": {"fx": {"systemPrompt": blocks}}}, 2)
+        other = receive(2)[0]["result"]["sessionId"]
+        send("session/new", {"cwd": str(workspace), "systemPrompt": []}, 3)
+        assert receive(3)[0]["error"]["code"] == -32602
+        requests.clear()
+        send("session/prompt", {"sessionId": other, "prompt": [{"type": "text", "text": "Are you there?"}]}, 4)
+        assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+        assert wrapped in requests[0]["messages"][0]["content"]
 
 
 def editor_resource_context():
@@ -1372,6 +1446,7 @@ editor_context_notice(False)
 editor_instruction_notice(False)
 editor_instruction_notice(True)
 editor_resource_context()
+editor_system_prompt()
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

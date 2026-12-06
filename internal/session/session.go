@@ -39,6 +39,7 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	ClientPrompt    clientPrompt          `json:",omitempty"`
 	Children        map[string]string     `json:",omitempty"`
 	ChildOrder      []string              `json:",omitempty"`
 	ChildWork       *ChildWork            `json:",omitempty"`

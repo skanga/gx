@@ -75,6 +75,7 @@ type server struct {
 	permissionMode string
 	sessionHooks   agent.SessionHooks
 	opts           Options
+	embeddedClient bool
 	notices        bool
 	initialized    bool
 	active         *active
@@ -182,6 +183,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var a struct {
 			ProtocolVersion    uint32
 			ClientCapabilities any
+			Meta               struct {
+				FX struct{ Terminal json.RawMessage }
+			} `json:"_meta"`
 		}
 		if json.Unmarshal(p.Params, &a) != nil || a.ProtocolVersion == 0 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
@@ -192,8 +196,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		caps, _ := a.ClientCapabilities.(map[string]any)
 		sessionCaps, _ := caps["session"].(map[string]any)
 		_, s.notices = sessionCaps["notices"].(map[string]any)
+		s.embeddedClient = string(a.Meta.FX.Terminal) == "false"
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -206,11 +211,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
-		SessionID  string
-		Cwd        string
-		MCPServers json.RawMessage
-		Meta       struct {
+		SessionID                      string
+		Cwd                            string
+		MCPServers                     json.RawMessage
+		SystemPrompt, SystemPromptMode json.RawMessage
+		Meta                           struct {
 			FX struct {
+				SystemPrompt             json.RawMessage
 				ProfileMCPServers, Steer bool
 				Rerun                    []string
 			}
@@ -230,6 +237,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	switch p.Method {
 	case "session/new", "session/resume", "session/load":
+		var prompt string
+		if p.Method == "session/new" {
+			var err error
+			prompt, err = clientInstructions(a.SystemPrompt, a.Meta.FX.SystemPrompt, a.SystemPromptMode)
+			if err != nil {
+				return nil, &rpcError{-32602, err.Error()}
+			}
+		}
 		if a.Cwd == "" {
 			var err error
 			a.Cwd, err = os.Getwd()
@@ -278,6 +293,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 				return nil, &rpcError{-32602, err.Error()}
 			}
+			if prompt != "" {
+				if err := run.Session.SetClientPrompt(prompt); err != nil {
+					run.Session.Close()
+					return nil, &rpcError{-32603, err.Error()}
+				}
+			}
+			run.EmbeddedClient = s.embeddedClient
 			if err := s.releaseSession(); err != nil {
 				run.Session.Close()
 				return nil, &rpcError{-32603, err.Error()}
