@@ -288,3 +288,119 @@ func TestCatalogCursorRestartKeepsLastGoodList(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
+	for _, scenario := range []string{"server-cancel", "user-cancel", "reply-refused", "headless"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+			defer c.close()
+			c.legacyVersion = "2025-11-25"
+			c.http.version = c.legacyVersion
+			openQuestion := make(chan struct{})
+			posted := make(chan map[string]json.RawMessage, 2)
+			closedQuestion := make(chan struct{})
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			context.AfterFunc(ctx, func() { reader.CloseWithError(ctx.Err()) })
+			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var msg map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+					return nil, err
+				}
+				r.Body.Close()
+				if msg["method"] == nil {
+					posted <- msg
+					code := 202
+					if scenario == "reply-refused" {
+						code = 409
+					}
+					return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+				}
+				context.AfterFunc(r.Context(), func() { reader.CloseWithError(context.Canceled) })
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: reader}, nil
+			})
+			var confirm Confirmation
+			if scenario != "headless" {
+				confirm = func(questionCtx context.Context, _ string, _ Form) (FormAnswer, error) {
+					close(openQuestion)
+					if scenario == "server-cancel" {
+						<-questionCtx.Done()
+						close(closedQuestion)
+						return FormAnswer{}, questionCtx.Err()
+					}
+					if scenario == "user-cancel" {
+						return FormAnswer{Action: "cancel"}, nil
+					}
+					return FormAnswer{Action: "decline"}, nil
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.callTool(ctx, Match{Server: "test", wireName: "echo"}, json.RawMessage(`{}`), confirm)
+				done <- err
+			}()
+			event := func(frame string) {
+				t.Helper()
+				if _, err := fmt.Fprintf(writer, "data: %s\n\n", frame); err != nil {
+					t.Fatal(err)
+				}
+			}
+			event(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean"}}}}}`)
+			if scenario == "server-cancel" {
+				select {
+				case <-openQuestion:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				event(`{"jsonrpc":"2.0","method":"ping","id":17}`)
+			}
+			var reply map[string]json.RawMessage
+			select {
+			case reply = <-posted:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var want error
+			switch scenario {
+			case "server-cancel":
+				if string(reply["id"]) != "17" || string(reply["result"]) != "{}" {
+					t.Fatalf("ping: %s", reply)
+				}
+				event(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"q"}}`)
+				select {
+				case <-closedQuestion:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			case "headless":
+				var failure responseError
+				if json.Unmarshal(reply["error"], &failure) != nil || failure.Code != -32601 {
+					t.Fatalf("headless: %s", reply)
+				}
+			case "user-cancel":
+				if string(reply["result"]) != `{"action":"cancel"}` {
+					t.Fatalf("cancel: %s", reply)
+				}
+				want = ErrInputCancelled
+			case "reply-refused":
+				want = httpStatusError(409)
+			}
+			if scenario != "reply-refused" {
+				event(`{"jsonrpc":"2.0","id":1,"result":{"content":[]}}`)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, want) {
+					t.Fatalf("call error %v, want %v", err, want)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if len(posted) != 0 {
+				t.Fatal("unexpected extra reply")
+			}
+		})
+	}
+}

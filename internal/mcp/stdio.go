@@ -203,25 +203,11 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 			return
 		}
 		if method := msg["method"]; method != nil {
-			if id := msg["id"]; id != nil {
-				if string(method) == `"elicitation/create"` && c.direct.dispatch(c, id, msg["params"]) {
-					continue
-				}
-				reply := map[string]any{"id": id, "jsonrpc": "2.0"}
-				if string(method) == `"ping"` {
-					reply["result"] = map[string]any{}
-				} else {
-					reply["error"] = map[string]any{"code": -32601, "message": "Method not found"}
-				}
-				if err := c.send(reply); err != nil {
-					terminalErr = err
-					return
-				}
-			} else {
-				if string(method) == `"notifications/cancelled"` {
-					p, _ := object(msg["params"])
-					c.direct.cancelRequest(p["requestId"])
-				}
+			if err := c.direct.route(context.Background(), msg, func(_ context.Context, reply map[string]any) error { return c.send(reply) }); err != nil {
+				terminalErr = err
+				return
+			}
+			if msg["id"] == nil {
 				before := c.generation.Load()
 				c.observe(msg)
 				if c.changed != nil && c.generation.Load() != before {

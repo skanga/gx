@@ -29,7 +29,7 @@ const (
 // original arguments and the latest opaque state on the same connection.
 func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage, confirm Confirmation) (map[string]json.RawMessage, error) {
 	params := map[string]any{"name": m.wireName, "arguments": args}
-	if !c.modern && c.http == nil && confirm != nil && supportsDirect(c.legacyVersion) {
+	if !c.modern && confirm != nil && supportsDirect(c.legacyVersion) {
 		return c.legacyTool(ctx, m.Server, params, confirm)
 	}
 	cancelled := false

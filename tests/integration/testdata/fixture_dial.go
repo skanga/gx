@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,14 +31,28 @@ func (c fixtureConn) SetDeadline(t time.Time) error {
 func init() {
 	transport := http.DefaultTransport.(*http.Transport)
 	transport.Proxy = nil
-	// The fallback fixture provides one connection per child.
+	// A streamed tool call needs a second connection to post its answer.
 	transport.MaxConnsPerHost = 1
+	var connections atomic.Int32
+	if os.Getenv("GX_FIXTURE_READ2") != "" {
+		transport.MaxConnsPerHost = 2
+	}
 	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
-		r, err := strconv.Atoi(os.Getenv("GX_FIXTURE_READ"))
+		suffix := ""
+		if transport.MaxConnsPerHost == 2 {
+			switch connections.Add(1) {
+			case 1:
+			case 2:
+				suffix = "2"
+			default:
+				return nil, errors.New("fixture connections exhausted")
+			}
+		}
+		r, err := strconv.Atoi(os.Getenv("GX_FIXTURE_READ" + suffix))
 		if err != nil {
 			return nil, err
 		}
-		w, err := strconv.Atoi(os.Getenv("GX_FIXTURE_WRITE"))
+		w, err := strconv.Atoi(os.Getenv("GX_FIXTURE_WRITE" + suffix))
 		if err != nil {
 			return nil, err
 		}

@@ -74,6 +74,7 @@ summary_replies = []
 
 
 mcp_http_methods = []
+mcp_direct_reply = threading.Event()
 
 codex_recovery_endings = {
     "Recover an explicit server error.": {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
@@ -189,14 +190,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_DELETE(self):
-        assert self.path == "/mcp/legacy"
+        assert self.path == "/mcp/legacy" or self.path.startswith("/mcp/direct-")
         assert self.headers.get("Mcp-Session-Id") == "legacy-session"
         mcp_http_methods.append("DELETE")
         self.mcp_reply(204)
 
     def handle_mcp(self, request):
         mode = self.path.removeprefix("/mcp/")
-        method = request["method"]
+        direct = mode.startswith("direct-")
+        version = "2025-06-18" if mode == "direct-form" else "2025-11-25" if direct else "2025-03-26"
+        method = request.get("method")
         mcp_http_methods.append(method)
         assert self.headers.get("Authorization") == "Bearer fixture-private"
         assert self.headers.get("X-Workspace") == "http-workspace"
@@ -204,27 +207,35 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if mode == "redirect":
             self.mcp_reply(307, Location="/mcp/redirect-target")
             return
-        assert mode in ("json", "sse", "legacy"), mode
-        modern = mode != "legacy" or method == "server/discover"
+        assert direct or mode in ("json", "sse", "legacy"), mode
+        modern = (not direct and mode != "legacy") or method == "server/discover"
         if modern:
             assert self.headers.get("Mcp-Method") == method
             assert self.headers.get("Mcp-Protocol-Version") == "2026-07-28"
             assert request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
         elif method != "initialize":
             assert self.headers.get("Mcp-Session-Id") == "legacy-session"
-            assert self.headers.get("Mcp-Protocol-Version") == "2025-03-26"
+            assert self.headers.get("Mcp-Protocol-Version") == version
+        if direct and method is None:
+            expected = {"action": "accept", "content": {"key": "fixture-answer"}} if mode == "direct-form" else {"action": "decline"}
+            assert request == {"jsonrpc": "2.0", "id": 9001, "result": expected}, request
+            self.mcp_reply(202)
+            mcp_direct_reply.set()
+            return
         extra = {}
         if method == "subscriptions/listen":
             self.mcp_reply(405)
             return
-        if method == "server/discover" and mode == "legacy":
+        if method == "server/discover" and (direct or mode == "legacy"):
             self.mcp_reply(400, b'{"jsonrpc":"2.0","error":{"code":-32600,"message":"Missing Mcp-Session-Id"}}')
             return
         if method == "server/discover":
             result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
         elif method == "initialize":
             extra["Mcp-Session-Id"] = "legacy-session"
-            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+            if direct:
+                assert request["params"]["capabilities"] == {"elicitation": {"form": {}, "url": {}}}
+            result = {"protocolVersion": version, "capabilities": {"tools": {}}}
         elif method == "notifications/initialized":
             self.mcp_reply(202)
             return
@@ -245,7 +256,24 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if modern:
             result["resultType"] = "complete"
         body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-        if mode == "sse":
+        if direct and method == "tools/call":
+            params = {"message": "Choose a key", "requestedSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}
+            if mode == "direct-url":
+                params = {"mode": "url", "url": "https://example.test/authorize", "message": "Authorize", "elicitationId": "private-http-id"}
+            question = json.dumps({"jsonrpc": "2.0", "id": 9001, "method": "elicitation/create", "params": params}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            def send_event(data):
+                chunk = b"data: " + data + b"\n\n"
+                self.wfile.write(("%x\r\n" % len(chunk)).encode() + chunk + b"\r\n")
+                self.wfile.flush()
+            send_event(question)
+            assert mcp_direct_reply.wait(10), "server never received its answer"
+            send_event(body)
+            self.wfile.write(b"0\r\n\r\n")
+        elif mode == "sse":
             self.mcp_reply(200, b": keepalive\r\nevent: message\rdata: " + body + b"\n\r", "text/event-stream")
         else:
             self.mcp_reply(200, body, **extra)
@@ -550,13 +578,19 @@ def plain_file_links(output):
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
         env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
                    GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
+        extra_pipe = None
+        if second_http and not server:
+            extra_read, extra_write = os.pipe()
+            extra_reply, extra_send = os.pipe()
+            extra_pipe = (extra_read, extra_send)
+            env.update(GX_FIXTURE_READ2=str(extra_reply), GX_FIXTURE_WRITE2=str(extra_write))
         if extra_env:
             env.update(extra_env)
         ready, start = os.pipe()
@@ -575,7 +609,7 @@ class Terminal:
             os.close(start)
             os.read(ready, 1)
             os.close(ready)
-            for fd in (reply_read, request_write):
+            for fd in (reply_read, request_write) + ((extra_reply, extra_write) if extra_pipe else ()):
                 os.set_blocking(fd, False)
                 os.set_inheritable(fd, True)
             os.chdir(workdir or repo)
@@ -589,13 +623,17 @@ class Terminal:
         os.close(reply_read)
         os.close(request_write)
         if not server:
-            def serve():
+            def serve(request_read, reply_write):
                 class PipeFixture(Fixture):
                     def setup(self):
                         self.rfile = os.fdopen(request_read, "rb")
                         self.wfile = os.fdopen(reply_write, "wb", buffering=0)
                 PipeFixture(None, ("localhost", 0), None)
-            threading.Thread(target=serve, daemon=True).start()
+            threading.Thread(target=serve, args=(request_read, reply_write), daemon=True).start()
+            if extra_pipe:
+                os.close(extra_reply)
+                os.close(extra_write)
+                threading.Thread(target=serve, args=extra_pipe, daemon=True).start()
         else:
             os.close(request_read)
             os.close(reply_write)
@@ -5535,6 +5573,29 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
     t.close(terminate=True)
     if wire_mode=="legacy":
         assert mcp_http_methods.count("DELETE")==1, mcp_http_methods
+for wire_mode in ("direct-form", "direct-url"):
+    mcp_file.write_text(json.dumps({"mcpServers": {"web": {
+        "type": "http", "url": f"http://127.0.0.1:{port}/mcp/{wire_mode}",
+        "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
+    }}}))
+    mcp_http_methods.clear()
+    mcp_direct_reply.clear()
+    requests.clear()
+    steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+    t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Call the HTTP tool."), first_output=b"gx ask --help", second_http=True)
+    if wire_mode == "direct-form":
+        t.expect(b"requests key")
+        t.send(b"fixture-answer")
+        t.expect(b"Current values:")
+        t.send(b"1")
+    else:
+        t.expect(b"Complete URL: https://example.test/authorize")
+        t.send(b"2")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    assert mcp_http_methods.count("tools/call") == 1 and mcp_http_methods.count(None) == 1, mcp_http_methods
+    assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+    assert "fixture-answer" not in json.dumps(requests) and "private-http-id" not in json.dumps(requests)
 mcp_file.unlink()
 del os.environ["GX_MCP_HTTP_TEST_BEARER"], os.environ["GX_MCP_HTTP_TEST_WORKSPACE"]
 

@@ -25,6 +25,7 @@ func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returne
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
+	direct           *directSlot
 	sentToolID       *atomic.Int64
 	notice           func(map[string]json.RawMessage) bool
 	listener         sync.WaitGroup
@@ -39,6 +40,7 @@ func openHTTP(parent context.Context, s *Server) *connection {
 	ctx, cancel := context.WithCancel(parent)
 	w := &httpWire{projections: map[string][]projection{}, ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	c := &rpcClient{http: w}
+	w.direct = &c.direct
 	w.notice = c.observe
 	w.sentToolID = &c.sentToolID
 	return &connection{rpcClient: c, interrupt: cancel, close: func() {
@@ -121,7 +123,12 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 			}
 		}
 	}
+	var cancelStream context.CancelCauseFunc
 	if method == "tools/call" && !modern {
+		var streamCtx context.Context
+		streamCtx, cancelStream = context.WithCancelCause(req.Context())
+		defer cancelStream(nil)
+		req = req.WithContext(streamCtx)
 		id := int64(message["id"].(int))
 		// A transport may report WroteRequest after Do has returned.
 		// Claim this ID before sending and only publish it while still active.
@@ -173,7 +180,10 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 			return nil, err
 		}
 	case "text/event-stream":
-		msg, err = w.readEventResponse(resp.Body, id)
+		msg, err = w.readEventResponse(resp.Body, id, req.Context(), cancelStream)
+		if cause := context.Cause(req.Context()); cause != nil {
+			return nil, cause
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -233,10 +243,25 @@ func discoveryFailure(status int, r io.Reader, id int) error {
 
 // SSE accepts CR, LF and CRLF. Return as soon as the matching event finishes,
 // including when the server keeps its response body open.
-func (w *httpWire) readEventResponse(body io.Reader, id string) (map[string]json.RawMessage, error) {
+func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Context, cancel context.CancelCauseFunc) (map[string]json.RawMessage, error) {
 	var result map[string]json.RawMessage
 	err := readEvents(io.LimitReader(body, (4<<20)+1), func(msg map[string]json.RawMessage) bool {
 		if msg["method"] != nil {
+			if cancel != nil && supportsDirect(w.version) && string(msg["jsonrpc"]) == `"2.0"` {
+				err := w.direct.route(ctx, msg, func(replyCtx context.Context, reply map[string]any) error {
+					err := w.postReply(replyCtx, reply)
+					if err != nil && replyCtx.Err() == nil {
+						cancel(err)
+					}
+					return err
+				})
+				if err != nil {
+					return true
+				}
+				if msg["id"] != nil {
+					return false
+				}
+			}
 			w.notice(msg)
 			return false
 		}
@@ -297,4 +322,27 @@ func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) err
 		line.Reset()
 	}
 	return errors.New("MCP event stream exceeds 4 MiB")
+}
+
+// A response to a server request is a separate POST on the same session.
+// It has no method or client request ID and cannot start a new tool call.
+func (w *httpWire) postReply(ctx context.Context, reply map[string]any) error {
+	var body bytes.Buffer
+	if err := encodeMessage(&body, reply); err != nil {
+		return err
+	}
+	req, err := w.newRequest(ctx, "POST", &body)
+	if err != nil {
+		return err
+	}
+	req.GetBody = nil
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return errors.New("could not send MCP response")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return httpStatusError(resp.StatusCode)
+	}
+	return nil
 }

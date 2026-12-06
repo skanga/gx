@@ -35,7 +35,30 @@ func (s *directSlot) begin(ctx context.Context, handle directHandler) func() {
 	}
 }
 
-func (s *directSlot) dispatch(c *rpcClient, id, params json.RawMessage) bool {
+// route handles server requests and cancellation while the transport keeps
+// reading the original tools/call stream. Only an active call can prompt.
+func (s *directSlot) route(ctx context.Context, msg map[string]json.RawMessage, send func(context.Context, map[string]any) error) error {
+	method := string(msg["method"])
+	id := msg["id"]
+	if id == nil {
+		if method == `"notifications/cancelled"` {
+			p, _ := object(msg["params"])
+			s.cancelRequest(p["requestId"])
+		}
+		return nil
+	}
+	if method == `"elicitation/create"` && s.dispatch(id, msg["params"], send) {
+		return nil
+	}
+	reply := directError(-32601, "Method not found")
+	if method == `"ping"` {
+		reply = map[string]any{"result": struct{}{}}
+	}
+	reply["id"], reply["jsonrpc"] = id, "2.0"
+	return send(ctx, reply)
+}
+
+func (s *directSlot) dispatch(id, params json.RawMessage, send func(context.Context, map[string]any) error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.handle == nil {
@@ -54,12 +77,12 @@ func (s *directSlot) dispatch(c *rpcClient, id, params json.RawMessage) bool {
 		s.mu.Lock()
 		delete(s.pending, key)
 		active := ctx.Err() == nil
-		stop()
 		s.mu.Unlock()
+		defer stop()
 		if active {
 			reply["id"] = id
 			reply["jsonrpc"] = "2.0"
-			_ = c.send(reply)
+			_ = send(ctx, reply)
 		}
 	}(s.handle)
 	return true

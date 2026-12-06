@@ -181,7 +181,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	if legacy {
 		c.modern = false
 		caps := map[string]any{}
-		if c.forms && c.http == nil && supportsDirect(requested) {
+		if c.forms && supportsDirect(requested) {
 			modes := map[string]any{}
 			if requested == "2025-11-25" {
 				modes["form"] = struct{}{}
