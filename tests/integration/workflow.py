@@ -3505,6 +3505,31 @@ for esc in (b"\x1b", b"\x1b[27u"):
     t.expect(b"gx> ")
     t.close()
 
+# A fresh session command cancels a live provider request and redraws the banner.
+for command in ("/new", "/clear", "/reset"):
+    prompt = "Hold the current turn for " + command
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = held, release
+    fresh = Terminal()
+    try:
+        previous = fresh.status(0, False)
+        fresh.send(prompt.encode())
+        assert held.wait(10)
+        fresh.send(command.encode())
+        fresh.expect(b"\x1b[2J\x1b[H")
+        fresh.expect(b"/help for commands")
+        fresh.expect(b"Started a new session.")
+        fresh.expect(b"gx> ")
+        assert fresh.status(0, False) != previous
+        saved = subprocess.run([binary, "session", previous, "--tail", "1", "--json"],
+                               cwd=repo, env=dict(os.environ, GX_HOME=str(repo.parent / "state")),
+                               capture_output=True, check=True)
+        assert json.loads(saved.stdout)["history"][-1]["kind"] == "interrupted"
+    finally:
+        release.set()
+        del suspended_requests[prompt]
+        fresh.close(terminate=True)
+
 # During a live request the first Escape arms a one-second window. Typing
 # or expiry disarms it. A key release leaves it armed and the draft survives.
 steps = []

@@ -67,6 +67,7 @@ const help = `/help                 Show commands and keys
 /close                Close the current conversation
 /new                  Start a fresh session
 /clear                Clear the screen and start a fresh session
+/reset                Reset the current session context
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
 /logout [provider]    Sign out of Vercel or Codex
@@ -225,6 +226,10 @@ func (t *Terminal) printToolResult(s string, failed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.printWithLayoutLocked(render(t.display.width), render)
+}
+
+func (t *Terminal) banner() {
+	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
 }
 
 func (t *Terminal) print(s string) {
@@ -1108,7 +1113,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		} else {
 			t.print(fmt.Sprintf("renamed to %q\n", title))
 		}
-	case "/new", "/clear":
+	case "/new", "/clear", "/reset":
 		if len(fields) != 1 {
 			t.print("usage: " + fields[0] + "\n")
 			break
@@ -1144,8 +1149,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print(err.Error() + "\n")
 			break
 		}
-		if fields[0] == "/clear" && t.raw {
+		if t.raw {
 			fmt.Fprint(t.Out, "\x1b[2J\x1b[H")
+			t.banner()
 		}
 		t.print("Started a new session.\n")
 	case "/resume":
@@ -1418,7 +1424,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.assistantStream = stream
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
-	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
+	t.banner()
 	if themeNotice != "" {
 		t.print(gateway.SafeLine(themeNotice) + "\n")
 	}
@@ -3687,10 +3693,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			spans := input.skillSpans(line)
 			fieldsForSwitch := strings.Fields(line)
+			freshSession := workingTurn && len(fieldsForSwitch) == 1 &&
+				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/clear" || fieldsForSwitch[0] == "/reset")
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
-				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
+				(fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
-			if done != nil && waiting == nil && !switchWhileDelegating {
+			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating {
 				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
 					t.hide()
