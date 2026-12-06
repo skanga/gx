@@ -495,7 +495,9 @@ func TestAssistantTextFinishesBeforeToolAndAfterProviderError(t *testing.T) {
 	var output strings.Builder
 	a.AssistantText = func(text string) { output.WriteString(text) }
 	a.AssistantTextDone = func() { output.WriteString("[end]") }
-	a.ToolEvent = func(_ model.Call, _, status, _ string, _ *session.EditSummary) { output.WriteString("[" + status + "]") }
+	a.ToolEvent = func(_ model.Call, _, status, _ string, _ *session.EditSummary) {
+		output.WriteString("[" + status + "]")
+	}
 	broken := errors.New("stream ended")
 	calls := 0
 	a.Provider = turnFunc(func(_ context.Context, _ []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {
@@ -527,5 +529,72 @@ func TestRepeatedOutputLimitEndsTurn(t *testing.T) {
 	})
 	if err := a.Run(context.Background(), "continue"); !errors.Is(err, model.ErrOutputLimit) || n != 3 {
 		t.Fatalf("attempts %d, error %v", n, err)
+	}
+}
+
+func TestTurnPreservesReviewerCautionAcrossModelSteps(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	target := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, value string) model.Call {
+		return toolCall(id, "write_file", map[string]string{"path": target, "content": value})
+	}
+	reviews := 0
+	review := func([]model.Message) (model.Message, error) {
+		reviews++
+		if reviews == 1 {
+			return model.Message{Content: `{"allow":false,"reason":"Check this change"}`}, nil
+		}
+		return model.Message{Content: `{"allow":true,"reason":"Approved change"}`}, nil
+	}
+	a.Provider = scripted(t, []model.Call{write("first", "one"), write("repeat", "one"), write("changed", "two")}, review)
+	if err := a.Run(context.Background(), "update"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if reviews != 2 || len(ops) != 3 || ops[0].Status != "denied" || ops[1].Status != "denied" || ops[0].Result != ops[1].Result || ops[2].Status != "completed" {
+		t.Fatalf("reviews=%d operations=%#v", reviews, ops)
+	}
+	a.Provider = scripted(t, []model.Call{write("next", "one")}, review)
+	if err := a.Run(context.Background(), "reconsider"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(target)
+	if reviews != 3 || err != nil || string(body) != "one" {
+		t.Fatal(reviews, string(body), err)
+	}
+}
+
+func TestExternalDeclineUsesCanonicalTargetAndRequestedChange(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	dir := t.TempDir()
+	target := filepath.Join(dir, "outside")
+	if err := os.WriteFile(target, []byte("initial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, path, value string) model.Call {
+		return toolCall(id, "write_file", map[string]string{"path": path, "content": value})
+	}
+	prompts := 0
+	a.Confirm = func(context.Context, ApprovalPrompt) (string, error) {
+		prompts++
+		if prompts == 1 {
+			return "n", nil
+		}
+		return "y", nil
+	}
+	a.Provider = scripted(t, []model.Call{write("first", target, "one"), write("alias", dir+string(filepath.Separator)+"."+string(filepath.Separator)+"outside", "one"), write("new", target, "two")}, nil)
+	if err := a.Run(context.Background(), "update"); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if prompts != 2 || len(ops) != 3 || ops[0].Status != "denied" || ops[1].Status != "denied" || ops[2].Status != "completed" {
+		t.Fatal(prompts, ops)
+	}
+	body, err := os.ReadFile(target)
+	if err != nil || string(body) != "two" {
+		t.Fatal(string(body), err)
 	}
 }

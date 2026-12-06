@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -360,6 +361,27 @@ type Action struct {
 	rawPath   string
 	args      map[string]string
 	direct    []string
+}
+
+// ExternalMutationIdentity identifies the requested change even when a repeat
+// names a different alias for the same external target.
+func (a *Action) ExternalMutationIdentity() ([sha256.Size]byte, bool) {
+	var key [sha256.Size]byte
+	if a.Edit == nil || a.workspace.containingRoot(a.Target) != "" {
+		return key, false
+	}
+	h := sha256.New()
+	// Resolved paths and the validated mutation fields contain no NUL bytes.
+	first, second := a.args["content"], ""
+	if a.Call.Name == "edit_file" {
+		first, second = a.args["old_string"], a.args["new_string"]
+	}
+	for _, field := range []string{a.Call.Name, a.Target, first, second} {
+		io.WriteString(h, field)
+		io.WriteString(h, "\x00")
+	}
+	h.Sum(key[:0])
+	return key, true
 }
 
 // PermissionTool names the operation covered by a saved tool rule.

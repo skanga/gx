@@ -410,6 +410,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
 		return history
 	}
+	var permissionTurn permissions.Turn
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
 	var silentSteps int
@@ -645,7 +646,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					continue
 				}
 			}
-			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned, &permissionTurn); err != nil {
 				return err
 			}
 		}
@@ -658,7 +659,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	return ErrStepLimit
 }
 
-func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool) error {
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn) error {
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
@@ -722,6 +723,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
+	if result := permissionTurn.Preserved(mode, action); result != "" {
+		return a.recordSkipped(call, "denied", result)
+	}
 	allowed := false
 	reason := "Approved session grant"
 	if retry == "" && action.CanRemember() {
@@ -746,7 +750,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		}
 	}
 	if !allowed {
-		allowed, reason, err = permissions.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
 			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
 		})
 	}

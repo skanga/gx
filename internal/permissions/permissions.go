@@ -13,7 +13,7 @@ import (
 type Reviewer func(context.Context, *workspace.Action) (bool, string, error)
 type Prompt func(context.Context, *workspace.Action, string) (bool, error)
 
-func Decide(ctx context.Context, mode string, a *workspace.Action, review Reviewer, prompt Prompt) (bool, string, error) {
+func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, review Reviewer, prompt Prompt) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
@@ -28,14 +28,17 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 			return true, "Routine action", nil
 		}
 		reason = "Safety review unavailable"
-		if review != nil {
+		if t.unavailable >= maxUnavailableReviews {
+			reviewErr = errReviewBudget
+			reason += ": " + reviewErr.Error()
+		} else if review != nil {
 			clear, why, err := review(ctx, a)
 			if ctx.Err() != nil {
 				return false, "", ctx.Err()
 			}
 			if err == nil {
 				if !clear {
-					return false, reviewHeld(a.Call.Name, why), nil
+					return false, t.hold(a, why), nil
 				}
 				if why == "" {
 					why = "Reviewer cleared this action"
@@ -50,7 +53,7 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 	}
 	if prompt == nil {
 		if mode == "auto" {
-			return false, reviewUnavailable(a.Call.Name, reviewErr), nil
+			return false, t.unavailableResult(a.Call.Name, reviewErr), nil
 		}
 		return false, ApprovalRequired(a.Call.Name), nil
 	}
@@ -59,7 +62,7 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 		return false, reason, ctx.Err()
 	}
 	if errors.Is(err, ErrApprovalUnavailable) && mode == "auto" {
-		return false, reviewUnavailable(a.Call.Name, reviewErr), nil
+		return false, t.unavailableResult(a.Call.Name, reviewErr), nil
 	}
 	if err != nil {
 		return false, reason, err
@@ -67,5 +70,5 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 	if allow {
 		return true, reason + "; approved by user", nil
 	}
-	return false, denied(a.Call.Name, "user_denied", "Permission denied by user", "The tool did not run. Do not retry unchanged; explain the denial or use a safer allowed alternative."), nil
+	return false, t.decline(a), nil
 }

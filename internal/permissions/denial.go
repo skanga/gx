@@ -10,6 +10,7 @@ import (
 )
 
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
+var errReviewBudget = errors.New("this turn used all of its safety reviews")
 var ErrInvalidReview = errors.New("invalid permission review")
 
 type permissionFailure struct {
@@ -67,6 +68,9 @@ func reviewUnavailable(tool string, err error) string {
 		Suggestion: "The action did not run because safety review was unavailable. Wait, then try the same action again.",
 	}
 	switch {
+	case errors.Is(err, errReviewBudget):
+		result.ReviewCause = "turn_review_budget_exhausted"
+		result.Suggestion = "The action did not run because this turn used all of its safety reviews. Continue with a different safe action or explain the blocker."
 	case err == nil:
 		result.ReviewCause = "reviewer_unconfigured"
 	case errors.Is(err, ErrInvalidReview):

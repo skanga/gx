@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	"gx/internal/model"
@@ -44,7 +45,7 @@ func TestGate(t *testing.T) {
 				}
 				return true, nil
 			}
-			allow, _, err := Decide(context.Background(), tc.mode, a, review, prompt)
+			allow, _, err := new(Turn).Decide(context.Background(), tc.mode, a, review, prompt)
 			if err != nil || allow != tc.wantAllow || reviewed != tc.wantReview || prompted != tc.wantPrompt {
 				t.Fatalf("allow=%v reviewed=%v prompted=%v error=%v", allow, reviewed, prompted, err)
 			}
@@ -57,7 +58,7 @@ func TestReviewHoldSeparatesAdviceFromPermissionDenial(t *testing.T) {
 	review := func(context.Context, *workspace.Action) (bool, string, error) {
 		return false, "inspect token=sensitive first", nil
 	}
-	allow, result, err := Decide(context.Background(), "auto", action, review, nil)
+	allow, result, err := new(Turn).Decide(context.Background(), "auto", action, review, nil)
 	var envelope permissionResult
 	if json.Unmarshal([]byte(result), &envelope) != nil || allow || err != nil {
 		t.Fatalf("unexpected decision %v %s %v", allow, result, err)
@@ -76,11 +77,67 @@ func TestUnavailableReviewWithoutInteractivePrompt(t *testing.T) {
 	for _, prompt := range []Prompt{nil, func(context.Context, *workspace.Action, string) (bool, error) {
 		return false, ErrApprovalUnavailable
 	}} {
-		allow, result, err := Decide(context.Background(), "auto", action, review, prompt)
+		allow, result, err := new(Turn).Decide(context.Background(), "auto", action, review, prompt)
 		var envelope permissionResult
 		if allow || err != nil || json.Unmarshal([]byte(result), &envelope) != nil ||
 			!envelope.Error.Held || envelope.Error.Reason != "review_unavailable" || envelope.Error.ReviewCause != "arguments_decision" {
 			t.Fatalf("got %v %s %v", allow, result, err)
 		}
+	}
+}
+
+func TestUnavailableReviewBudgetAndRecovery(t *testing.T) {
+	var turn Turn
+	action := &workspace.Action{Call: model.Call{Name: "shell", Arguments: "{}"}}
+	attempts := 0
+	review := func(context.Context, *workspace.Action) (bool, string, error) {
+		attempts++
+		return false, "", context.DeadlineExceeded
+	}
+	for i := 0; i <= maxUnavailableReviews; i++ {
+		allow, result, err := turn.Decide(context.Background(), "auto", action, review, nil)
+		var envelope permissionResult
+		if allow || err != nil || json.Unmarshal([]byte(result), &envelope) != nil {
+			t.Fatal(allow, result, err)
+		}
+		cause := "transport_timed_out"
+		if i == maxUnavailableReviews {
+			cause = "turn_review_budget_exhausted"
+		}
+		if envelope.Error.ReviewCause != cause || turn.Preserved("auto", action) != "" {
+			t.Fatal(i, result)
+		}
+	}
+	if attempts != maxUnavailableReviews {
+		t.Fatal(attempts)
+	}
+	action.Routine = true
+	if allow, _, err := turn.Decide(context.Background(), "auto", action, review, nil); !allow || err != nil || attempts != maxUnavailableReviews {
+		t.Fatal(allow, err, attempts)
+	}
+}
+
+func TestReviewHoldCacheBoundAndIdentity(t *testing.T) {
+	var turn Turn
+	action := &workspace.Action{Call: model.Call{Name: "shell", Arguments: "{}"}}
+	first := turn.hold(action, "first")
+	action.Call.ID = "retry"
+	if turn.Preserved("auto", action) != first || turn.Preserved("ask", action) != "" {
+		t.Fatal("incorrect scope")
+	}
+	action.Call.Arguments = "{ }"
+	if turn.Preserved("auto", action) != "" {
+		t.Fatal("different argument bytes matched")
+	}
+	for i := 1; i <= maxReviewHolds; i++ {
+		action.Call.Arguments = strconv.Itoa(i)
+		turn.hold(action, "next")
+	}
+	if len(turn.holds) != maxReviewHolds || turn.Preserved("auto", action) != "" {
+		t.Fatal("cache exceeded capacity")
+	}
+	action.Call.Arguments = "{}"
+	if turn.Preserved("auto", action) != first {
+		t.Fatal("first decision was evicted")
 	}
 }
