@@ -200,8 +200,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 		return version, false, nil
 	}
 	if c.modern {
-		req := c.request("subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}})
-		c.notices.start(req["id"].(int))
+		req := c.listenRequest()
 		if c.http == nil {
 			err = c.send(req)
 		} else {

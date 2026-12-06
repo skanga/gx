@@ -4874,7 +4874,7 @@ fixture_dir = tmp / "server cwd"
 fixture_dir.mkdir()
 mcp_env["GX_FIXTURE_PRIVATE"] = "private"
 mcp_env["GX_FIXTURE_SCRIPT"] = str(root / "tests/integration/mcp_stdio.py")
-for mode in ("modern", "legacy", "refuse", "stall"):
+for mode in ("modern", "legacy", "refuse", "partial-ack", "stall"):
     wire.write_text("")
     cfg = {"command": sys.executable, "args": ["${GX_FIXTURE_SCRIPT}"], "cwd": str(fixture_dir),
            "env": {"MODE": mode, "WIRE": str(wire), "EXPECTED_DIR": str(fixture_dir)}}
@@ -4895,7 +4895,8 @@ for mode in ("modern", "legacy", "refuse", "stall"):
     assert shown["tools"] == [{"name": k, "description": "Echo text."} for k in ("echo", "second")]
     assert shown["tools_left_out"] == {"count": 1, "reason": "a name is used by two tools"}
     handshake = ["initialize", "notifications/initialized"] if mode == "legacy" else ["subscriptions/listen"]
-    assert wire.read_text().splitlines() == ["server/discover", *handshake, "tools/list", "tools/list"]
+    ending = ["notifications/cancelled"] if mode == "partial-ack" else []
+    assert wire.read_text().splitlines() == ["server/discover", *handshake, "tools/list", "tools/list", *ending]
 # Interrupt a live discovery and return to the same terminal session.
 wire.write_text("")
 cfg["startup_timeout_ms"] = 30000

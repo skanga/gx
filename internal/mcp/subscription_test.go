@@ -213,3 +213,94 @@ func TestCatalogExpiryAcrossPages(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPSubscriptionReconnectAndServerCancel(t *testing.T) {
+	c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+	c.modern = true
+	defer c.close()
+	type listen struct {
+		id     int
+		writer *io.PipeWriter
+		done   <-chan struct{}
+	}
+	listens := make(chan listen, 4)
+	var current int
+	c.http.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var msg struct {
+			ID     int
+			Method string
+		}
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		header := http.Header{"Content-Type": {"text/event-stream"}}
+		if msg.Method == "subscriptions/listen" {
+			reader, writer := io.Pipe()
+			context.AfterFunc(req.Context(), func() { reader.Close() })
+			listens <- listen{msg.ID, writer, req.Context().Done()}
+			return &http.Response{StatusCode: 200, Header: header, Body: reader}, nil
+		}
+		// The server sends a cancel for this tool (ignored), then ends the
+		// subscription on the same stream, before answering the tool.
+		data := fmt.Sprintf("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":%d}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":%d}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"content\":[]}}\n\n", msg.ID, current, msg.ID)
+		return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})
+	next := func() listen {
+		t.Helper()
+		select {
+		case l := <-listens:
+			return l
+		case <-time.After(4 * time.Second):
+			t.Fatal("missing listen")
+			return listen{}
+		}
+	}
+	c.http.listen(c.listenRequest(), c.rpcClient)
+	first := next()
+	dropped := time.Now()
+	first.writer.Close()
+	second := next()
+	defer second.writer.Close()
+	if second.id == first.id || time.Since(dropped) < time.Second {
+		t.Fatal("reconnect reused ID or skipped backoff")
+	}
+	current = second.id
+	for _, n := range []struct {
+		method string
+		id     int
+		filter string
+	}{
+		{"subscriptions/acknowledged", second.id, `,"notifications":{"toolsListChanged":true}`},
+		{"tools/list_changed", first.id, ""},
+		{"subscriptions/acknowledged", second.id, `,"notifications":{}`},
+		{"tools/list_changed", second.id, ""},
+	} {
+		_, err := fmt.Fprintf(second.writer, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/%s\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":%d}%s}}\n\n", n.method, n.id, n.filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(second.writer, ": barrier\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.generation.Load(); got != 1 {
+		t.Fatalf("got %d list changes", got)
+	}
+	result, err := c.callTool(context.Background(), Match{wireName: "echo"}, json.RawMessage("{}"))
+	if err != nil || string(result["content"]) != "[]" {
+		t.Fatalf("tool result %v, %v", result, err)
+	}
+	select {
+	case <-second.done:
+	case <-time.After(time.Second):
+		t.Fatal("server cancellation left the listener open")
+	}
+	// A clean end exits the worker while the connection is still live.
+	exited := make(chan struct{})
+	go func() { c.http.listener.Wait(); close(exited) }()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("server cancellation scheduled another listen")
+	}
+}

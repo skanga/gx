@@ -31,6 +31,7 @@ def change_catalog(listen_id):
 
 
 held_id = None
+listen_id = None
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
@@ -54,6 +55,11 @@ for line in sys.stdin:
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
             send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}))
+    elif method == "subscriptions/listen" and mode == "partial-ack":
+        listen_id = msg["id"]
+    elif method == "notifications/cancelled" and mode == "partial-ack":
+        assert msg["params"]["requestId"] == listen_id and "id" not in msg
+        send(pending_page)
     elif method == "subscriptions/listen" and mode == "changing":
         send(dict(method="notifications/subscriptions/acknowledged",
                   params={"_meta": {"io.modelcontextprotocol/subscriptionId": msg["id"]},
@@ -73,6 +79,11 @@ for line in sys.stdin:
             result["nextCursor"] = "another"
         else:
             result["tools"].append(dict(tool, name="second"))
+            if mode == "partial-ack":
+                pending_page = dict(id=msg["id"], result=result)
+                send(dict(method="notifications/subscriptions/acknowledged",
+                          params={"_meta": {"io.modelcontextprotocol/subscriptionId": listen_id}, "notifications": {}}))
+                continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
         if mode == "timeout" or ("CANCELLED" in os.environ and msg["params"]["arguments"].get("hold")):
