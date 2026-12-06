@@ -165,6 +165,12 @@ Use `/skills` to list available skills. To share a skill across repositories, pu
 
 Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Use the editor’s session settings to switch providers or models and to select reasoning effort or speed on models that offer them. gx saves those choices with the conversation. Use `session/list` to find saved conversations across workspaces or in a specific directory. Open one with `session/load` to replay messages, images, and tool activity. Use `session/resume` to continue a conversation already displayed in the editor.
 
+### Compaction hooks
+
+Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable compaction hooks. Define commands in `.gx/hooks.json` in the launch directory or in `$GX_HOME/hooks.json`. Run `gx hook list` to inspect the commands, then `gx hook trust` to approve their current definitions. Use `gx hook untrust` to revoke the folder’s approval.
+
+A `PreCompact` command can exit with status 2 and write a reason to stderr to block compaction. On success, its text output supplies instructions to the summary model. A `PostCompact` command receives the number of archived turns and the summary size after gx saves the checkpoint. Both commands receive JSON on stdin with the session ID and a `manual` or `auto` trigger.
+
 ## Run one request from a script
 
 ```sh

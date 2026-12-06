@@ -1,0 +1,419 @@
+package profile
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gx/internal/filelock"
+	"gx/internal/safepath"
+)
+
+const HooksTrustFile = "hooks-trust.json"
+
+type Hook struct {
+	ID        string   `json:"id"`
+	Event     string   `json:"event"`
+	Matcher   *string  `json:"matcher"`
+	Command   string   `json:"command"`
+	Layer     string   `json:"layer"`
+	File      string   `json:"file"`
+	Status    string   `json:"status"`
+	Argv      []string `json:"-"`
+	TimeoutMS int      `json:"-"`
+	OnFailure string   `json:"-"`
+	pattern   *regexp.Regexp
+}
+type HookApproval struct {
+	Path   string `json:"path"`
+	Digest string `json:"hooks_sha256"`
+}
+type disabledHook struct {
+	Workspace string `json:"workspace"`
+	ID        string `json:"id"`
+}
+type hookTrust struct {
+	Trusted  []json.RawMessage `json:"trusted"`
+	Disabled []disabledHook    `json:"disabled"`
+	Version  int               `json:"version"`
+	Folders  []string          `json:"folders"`
+	Approved []HookApproval    `json:"approved"`
+}
+type HookInventory struct {
+	Enabled       bool     `json:"enabled"`
+	Workspace     string   `json:"workspace"`
+	Refused       bool     `json:"trust_refused"`
+	Hooks         []Hook   `json:"hooks"`
+	Problems      []string `json:"problems"`
+	FolderTrusted bool     `json:"-"`
+	files         []HookApproval
+	trust         hookTrust
+}
+
+var hookID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+var plainHookArg = regexp.MustCompile(`^[a-zA-Z0-9_./:=+@%-]+$`)
+
+var hookNames = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
+var hookEvents = strings.Fields("SessionStart SessionEnd UserPromptSubmit InstructionsLoaded PreModelRequest PostModelRequest PreToolUse PermissionRequest PermissionDenied PostToolUse PostToolUseFailure PostToolBatch Stop StopFailure Interrupt SubagentStart SubagentStop PreCompact PostCompact Notification ConfigChange PreModelSwitch PostModelSwitch")
+
+func (h Hook) Matches(value string) bool {
+	if h.Matcher == nil || *h.Matcher == "*" {
+		return true
+	}
+	if h.pattern != nil {
+		return h.pattern.MatchString(value)
+	}
+	return value != "" && slices.Contains(strings.Split(*h.Matcher, "|"), value)
+}
+func parseHook(event, matcher string, raw json.RawMessage) (Hook, [32]byte, error) {
+	var v struct {
+		ID           *string
+		Type         string
+		Command      json.RawMessage
+		Args         []string
+		Timeout      *float64
+		OnFailure    string `json:"on_failure"`
+		CamelFailure string `json:"onFailure"`
+	}
+	var h Hook
+	var hash [32]byte
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return h, hash, err
+	}
+	if v.Type != "command" {
+		return h, hash, fmt.Errorf("type must be command")
+	}
+	h.Event = event
+	if matcher != "" {
+		h.Matcher = &matcher
+		if len(matcher) > 1024 {
+			return h, hash, errors.New("matcher is longer than 1024 bytes")
+		}
+		if matcher != "*" && !hookNames.MatchString(matcher) {
+			pattern, err := regexp.Compile(matcher)
+			if err != nil {
+				return h, hash, err
+			}
+			h.pattern = pattern
+		}
+	}
+	fields := []string{event, matcher}
+	var shell string
+	if err := json.Unmarshal(v.Command, &shell); err == nil && shell != "" {
+		if v.Args == nil {
+			h.Command = shell
+			fields = append(fields, "shell", shell)
+		} else {
+			h.Argv = append([]string{shell}, v.Args...)
+		}
+	} else if v.Args != nil || json.Unmarshal(v.Command, &h.Argv) != nil || len(h.Argv) == 0 || h.Argv[0] == "" {
+		return h, hash, errors.New("invalid hook command")
+	}
+	if h.Argv != nil {
+		fields = append(fields, "argv")
+		fields = append(fields, h.Argv...)
+		quoted := slices.Clone(h.Argv)
+		for i, arg := range quoted {
+			if !plainHookArg.MatchString(arg) {
+				quoted[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+			}
+		}
+		h.Command = strings.Join(quoted, " ")
+	}
+	for _, f := range fields {
+		if strings.ContainsRune(f, 0) {
+			return h, hash, errors.New("NUL in hook definition")
+		}
+	}
+	h.TimeoutMS = 60000
+	if v.Timeout != nil {
+		if *v.Timeout <= 0 {
+			return h, hash, errors.New("timeout must be positive")
+		}
+		h.TimeoutMS = int(max(1, min(600000, math.Round(*v.Timeout*1000))))
+	}
+	h.OnFailure = "proceed"
+	for _, f := range []string{v.OnFailure, v.CamelFailure} {
+		switch f {
+		case "", "continue", "proceed":
+		case "block":
+			h.OnFailure = "block"
+		default:
+			return h, hash, errors.New("invalid on_failure")
+		}
+	}
+	if v.OnFailure != "" && v.CamelFailure != "" && (v.OnFailure == "block") != (v.CamelFailure == "block") {
+		return h, hash, errors.New("conflicting on_failure settings")
+	}
+	fields = append(fields, strconv.Itoa(h.TimeoutMS), h.OnFailure)
+	hash = sha256.Sum256([]byte(strings.Join(fields, "\x00")))
+	h.ID = hex.EncodeToString(hash[:6])
+	if v.ID != nil {
+		if !hookID.MatchString(*v.ID) {
+			return h, hash, errors.New("invalid hook id")
+		}
+		h.ID = *v.ID
+	}
+	return h, hash, nil
+}
+
+func readHookFile(path string, private bool) ([]byte, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	real, err = filepath.Abs(real)
+	if err != nil {
+		return nil, err
+	}
+	f, err := safepath.Open(real, false)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || private && runtime.GOOS != "windows" && st.Mode().Perm()&0022 != 0 {
+		return nil, fmt.Errorf("unsafe hook file %s", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if len(data) > 1<<20 {
+		return nil, errors.New("hook file exceeds 1 MiB")
+	}
+	return data, err
+}
+
+func HooksEnabled(root string) (bool, error) {
+	var settings struct{ Experimental struct{ Hooks bool } }
+	data, err := readHookFile(filepath.Join(root, SettingsFile), false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	err = json.Unmarshal(data, &settings)
+	return settings.Experimental.Hooks, err
+}
+
+func (list *HookInventory) readFile(path, layer string) error {
+	var doc struct{ Hooks json.RawMessage }
+	data, err := readHookFile(path, layer == "profile")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	if len(doc.Hooks) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Hooks))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return errors.New("hooks must be an object")
+	}
+	digest := sha256.New()
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		event := token.(string)
+		var groups []struct {
+			Matcher string
+			Hooks   []json.RawMessage
+		}
+		var eventData json.RawMessage
+		if err := dec.Decode(&eventData); err != nil {
+			return err
+		}
+		if !slices.Contains(hookEvents, event) {
+			list.Problems = append(list.Problems, path+": unknown event "+event)
+			continue
+		}
+		if err := json.Unmarshal(eventData, &groups); err != nil {
+			list.Problems = append(list.Problems, path+": "+event+" must be a list of hook groups")
+			continue
+		}
+		for gi, group := range groups {
+			switch event {
+			case "UserPromptSubmit", "PreModelRequest", "PostModelRequest", "PostToolBatch", "Stop", "StopFailure", "Interrupt", "SubagentStart", "SubagentStop", "PreModelSwitch", "PostModelSwitch":
+				if group.Matcher != "" && group.Matcher != "*" {
+					list.Problems = append(list.Problems, path+": "+event+" has no matcher")
+					group.Matcher = ""
+				}
+			}
+			for hi, raw := range group.Hooks {
+				where := fmt.Sprintf("%s hooks.%s[%d].hooks[%d]", path, event, gi, hi)
+				if len(seen) >= 256 {
+					list.Problems = append(list.Problems, "more than 256 hooks in "+path)
+					break
+				}
+				h, hash, err := parseHook(event, group.Matcher, raw)
+				if err != nil {
+					list.Problems = append(list.Problems, where+": "+err.Error())
+					continue
+				}
+				if seen[h.ID] {
+					list.Problems = append(list.Problems, where+": duplicate hook id "+h.ID)
+					continue
+				}
+				seen[h.ID] = true
+				h.File, h.Layer = path, layer
+				list.Hooks = append(list.Hooks, h)
+				digest.Write(binary.LittleEndian.AppendUint64(nil, uint64(len(h.ID))))
+				digest.Write([]byte(h.ID))
+				digest.Write(hash[:])
+			}
+		}
+	}
+	if len(seen) > 0 {
+		list.files = append(list.files, HookApproval{path, hex.EncodeToString(digest.Sum(nil))})
+	}
+	return nil
+}
+
+func LoadHooks(root, workspace string) (HookInventory, error) {
+	result := HookInventory{Hooks: []Hook{}, Problems: []string{}, trust: hookTrust{Version: 1, Trusted: []json.RawMessage{}, Disabled: []disabledHook{}, Folders: []string{}, Approved: []HookApproval{}}}
+	var err error
+	workspace, err = filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return result, err
+	}
+	result.Workspace = workspace
+	home, _ := os.UserHomeDir()
+	if real, e := filepath.EvalSymlinks(home); e == nil {
+		home = real
+	}
+	realRoot, e := filepath.EvalSymlinks(root)
+	if e != nil {
+		realRoot = root
+	}
+	inside := func(parent, child string) bool {
+		rel, e := filepath.Rel(parent, child)
+		return e == nil && filepath.IsLocal(rel)
+	}
+	if root == "" {
+		return result, errors.New("missing profile root")
+	}
+	result.Refused = filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != workspace && inside(workspace, home)
+	result.Enabled, err = HooksEnabled(root)
+	if err != nil {
+		return result, err
+	}
+	if data, e := readHookFile(filepath.Join(root, HooksTrustFile), true); e == nil {
+		result.trust.Version = 0
+		if err := json.Unmarshal(data, &result.trust); err != nil {
+			return result, err
+		}
+		if result.trust.Version != 1 {
+			return result, errors.New("invalid hooks trust version")
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return result, e
+	}
+	result.FolderTrusted = slices.Contains(result.trust.Folders, workspace)
+	seenPaths := map[string]bool{}
+	for _, source := range []struct{ path, layer string }{{filepath.Join(root, "hooks.json"), "profile"}, {filepath.Join(workspace, ".gx", "hooks.json"), "project"}} {
+		if real, e := filepath.EvalSymlinks(source.path); e == nil {
+			if seenPaths[real] {
+				continue
+			}
+			seenPaths[real] = true
+		}
+		start := len(result.Hooks)
+		if e := result.readFile(source.path, source.layer); e != nil {
+			result.Problems = append(result.Problems, source.path+": "+e.Error())
+			result.Hooks = result.Hooks[:start]
+			continue
+		}
+		if len(result.Hooks) == start {
+			continue
+		}
+		state := "waiting"
+		if source.layer == "profile" || !result.Refused && slices.Contains(result.trust.Folders, workspace) {
+			for _, a := range result.trust.Approved {
+				if a.Path == source.path {
+					state = "changed"
+					if a == result.files[len(result.files)-1] {
+						state = "trusted"
+					}
+					break
+				}
+			}
+		}
+		for i := start; i < len(result.Hooks); i++ {
+			result.Hooks[i].Status = state
+			if slices.Contains(result.trust.Disabled, disabledHook{workspace, result.Hooks[i].ID}) {
+				result.Hooks[i].Status = "disabled"
+			}
+		}
+	}
+	return result, nil
+}
+
+// ChangeHookTrust serializes updates from separate gx processes and approves exactly the parsed file contents.
+func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) (HookInventory, error) {
+	var empty HookInventory
+	if os.Getenv("AI_AGENT") == "gx" {
+		verb := "trust"
+		if !approve {
+			verb = "untrust"
+		}
+		return empty, fmt.Errorf("gx hook %s needs a person, so it does not run inside gx's own agent.", verb)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return empty, err
+	}
+	path := filepath.Join(root, HooksTrustFile)
+	lock, err := filelock.ForPath(ctx, path)
+	if err != nil {
+		return empty, err
+	}
+	defer lock.Close()
+	list, err := LoadHooks(root, workspace)
+	if err != nil {
+		return list, err
+	}
+	if approve && list.Refused {
+		return list, fmt.Errorf("cannot trust %s as a workspace folder", workspace)
+	}
+	store := list.trust
+	if approve {
+		if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return h.Layer == "project" }) && !list.FolderTrusted {
+			store.Folders = append(store.Folders, list.Workspace)
+		}
+		for _, a := range list.files {
+			store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.Path == a.Path })
+			store.Approved = append(store.Approved, a)
+		}
+	} else {
+		store.Folders = slices.DeleteFunc(store.Folders, func(p string) bool { return p == list.Workspace })
+		store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool { return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") })
+	}
+	data, err := json.Marshal(store)
+	if err != nil {
+		return list, err
+	}
+	return list, replaceFile(path, data)
+}

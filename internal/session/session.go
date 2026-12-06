@@ -803,6 +803,8 @@ func (s *Session) InOriginalWorkspace(repo string) bool {
 	return s.state.Repository == repo
 }
 
+func (s *Session) TranscriptPath() string { return s.path }
+
 func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()

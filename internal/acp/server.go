@@ -382,6 +382,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		defer cancel()
 		var usage model.Usage
 		var contextUsed uint64
+		v.a.HookNotice = func(severity, text string) {
+			data := object{"sessionUpdate": "notice", "severity": severity, "title": text}
+			if !s.notices {
+				data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}}
+			}
+			s.update(v.a.Session.ID(), data)
+		}
 		v.a.ReportModelUsage = func(u *model.Usage) {
 			usage.Add(u)
 			if u.Input != nil && u.Output != nil && *u.Input >= 0 && *u.Output >= 0 {
@@ -473,6 +480,9 @@ func (s *server) compact(ctx context.Context, v *active) *rpcError {
 		}
 	}
 	changed, err := a.Compact(ctx, "")
+	if errors.Is(err, agent.ErrCompactHookBlocked) {
+		return &rpcError{-32600, err.Error()}
+	}
 	if err != nil {
 		return &rpcError{-32603, "Compaction failed. Try /compact again."}
 	}

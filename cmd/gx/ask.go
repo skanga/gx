@@ -398,7 +398,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return strings.TrimSpace(line), err
 	}
-	a := agent.Agent{RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
+	a := agent.Agent{HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
 	if display != nil && stdinTTY && term.IsTerminal(os.Stderr.Fd()) {
 		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, display.finishLine)}
 		defer a.MCP.Close()

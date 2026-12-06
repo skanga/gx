@@ -276,7 +276,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx acp | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
+		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx acp | gx hook | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
 		cli.PrintDefaults()
 		return nil
 	}
@@ -330,6 +330,13 @@ func run() error {
 	}
 	if verb == "workspace" {
 		return workspaceCommand(storage, command[1:], os.Stdout)
+	}
+	if verb == "help" && (subcommand == "hook" || subcommand == "hooks") || (verb == "hook" || verb == "hooks") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(hookHelp)
+		return nil
+	}
+	if verb == "hook" || verb == "hooks" {
+		return hookCommand(storage, command[1:], os.Stdout)
 	}
 	if verb == "config" {
 		return configCommand(storage, command[1:], os.Stdout)
@@ -602,7 +609,7 @@ func run() error {
 			effort = ap.Effort
 		}
 	}
-	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+	a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 	term := terminal.Terminal{ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {

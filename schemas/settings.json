@@ -8,6 +8,12 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "experimental": {
+      "type": "object",
+      "properties": {
+        "hooks": {"type": "boolean", "default": false, "description": "Run approved command hooks during compaction."}
+      }
+    },
     "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
     "status_line": {
       "type": "object",

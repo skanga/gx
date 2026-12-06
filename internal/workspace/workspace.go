@@ -40,6 +40,7 @@ type Workspace struct {
 	AutoCompactPercent    uint64
 	MaxToolResultBytes    uint64
 	skillAuthorities      []string
+	hookTrustPath         string
 	authPath              string
 }
 
@@ -63,7 +64,7 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
@@ -72,6 +73,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
+	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
 	w.LaunchDirectory = cwd
 	primary, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
@@ -564,6 +566,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		a.Routine = inside && len(a.direct) > 0
 	case "write_file", "edit_file":
+		protected, e := w.resolve(w.hookTrustPath)
+		if e != nil {
+			return nil, e
+		}
+		if rel, e := filepath.Rel(protected, target); e == nil && rel == "." {
+			return nil, errors.New("the hooks trust file changes only through gx hook trust")
+		}
 		before, err := w.readText(target)
 		created := errors.Is(err, os.ErrNotExist)
 		if err != nil && !(created && call.Name == "write_file") {

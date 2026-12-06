@@ -40,6 +40,8 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	HookSurface             string
+	HookNotice              func(severity, text string)
 	DiscardUnansweredPrompt bool
 	ReportModelUsage        func(*model.Usage)
 	Notice                  func(string)
@@ -485,7 +487,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	compact := func(ctx context.Context, keep int) (bool, error) {
 		start := time.Now()
 		defer func() { progress.compaction += time.Since(start) }()
-		return a.compact(ctx, keep, "")
+		changed, err := a.compact(ctx, keep, "", "auto")
+		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
+			return false, nil
+		}
+		return changed, err
 	}
 	var submitted, visionRequired bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
