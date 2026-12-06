@@ -299,10 +299,10 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
-	return c.turnWithLimit(ctx, history, tools, emit, name, effort, fast, rebuilt, format, 0)
+	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false)
 }
 
-func (c *Client) turnWithLimit(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, maxOutput int) (model.Message, error) {
+func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title bool) (model.Message, error) {
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -414,7 +414,16 @@ func (c *Client) turnWithLimit(ctx context.Context, history []model.Message, too
 		if err != nil {
 			return nil, err
 		}
-		if maxOutput > 0 {
+		if title && c.Connection == nil {
+			switch c.Protocol {
+			case "gateway":
+				request["toolChoice"] = object{"type": "none"}
+			case "codex":
+				request["tool_choice"] = "none"
+				request["parallel_tool_calls"] = true
+			}
+		}
+		if title && (c.Protocol != "codex" || c.Connection != nil) {
 			field := "max_tokens"
 			switch {
 			case c.Protocol == "gateway":
@@ -424,7 +433,7 @@ func (c *Client) turnWithLimit(ctx context.Context, history []model.Message, too
 			case c.Connection != nil && c.Connection.ModelMetadata(name).OutputField != "":
 				field = c.Connection.ModelMetadata(name).OutputField
 			}
-			request[field] = maxOutput
+			request[field] = 128
 		}
 		maps.Copy(request, options)
 		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {
@@ -468,7 +477,7 @@ func (c *Client) turnWithLimit(ctx context.Context, history []model.Message, too
 				return zero, fmt.Errorf("compacted request exceeds the model context window (estimated %d input tokens, %d available)", cost.TextTokens, usable)
 			}
 		}
-		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name)
+		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title)
 		if err == nil {
 			break
 		}
@@ -582,9 +591,9 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
-	return c.requestModel(ctx, method, suffix, accept, body, c.Model)
+	return c.requestModel(ctx, method, suffix, accept, body, c.Model, false)
 }
-func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string) (*http.Response, error) {
+func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
 	subscription := codex && c.APIKey == ""
@@ -593,7 +602,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, errors.New("subscription credentials require the Codex endpoint")
 		}
 		var err error
-		cred, err = c.access(ctx, "")
+		if title {
+			cred, err = c.load()
+		} else {
+			cred, err = c.access(ctx, "")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -607,7 +620,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if err != nil {
 			return nil, err
 		}
-		gatewayAuth, err = gateway.RequestCredential(ctx)
+		if title {
+			gatewayAuth = gateway.LocalRequestAuth()
+		} else {
+			gatewayAuth, err = gateway.RequestCredential(ctx)
+		}
 		cred.AccessToken = gatewayAuth.Key
 		if err != nil {
 			return nil, err
@@ -700,7 +717,26 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if overflow {
 				return nil, model.ErrContextOverflow
 			}
-			if resp.StatusCode == 401 && subscription && attempt == 0 {
+			if resp.StatusCode == 401 && title && attempt == 0 {
+				switch {
+				case c.Protocol == "gateway":
+					if next, ok := gatewayAuth.StoredReplacement(); ok {
+						gatewayAuth = next
+						cred.AccessToken = next.Key
+						requestTeam.credential = next.Fingerprint()
+						continue
+					}
+				case subscription:
+					if next, e := c.load(); e == nil && next.AccountID == cred.AccountID && next.AccessToken != cred.AccessToken {
+						cred = next
+						continue
+					}
+				case lease != nil:
+					c.rejectHelper(lease)
+					continue
+				}
+			}
+			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
 				cred, err = c.access(ctx, cred.AccessToken)
 				if err != nil {
 					return nil, err

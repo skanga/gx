@@ -273,6 +273,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200,json.dumps(body).encode())
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        # Return an unusable title in workflows that assert the derived session title.
+        if "Generate a short title for a conversation" in json.dumps(request) and not request.get("tools"):
+            self.mcp_reply(403,b"")
+            return
         if self.path == "/v4/ai/language-model":
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"

@@ -48,6 +48,16 @@ func (a RequestAuth) Fingerprint() [sha256.Size]byte {
 	}
 	return sha256.Sum256([]byte(a.Key + "\x00" + a.Team))
 }
+
+// StoredReplacement finds a rotated token for the same saved login and team.
+func (a RequestAuth) StoredReplacement() (RequestAuth, bool) {
+	if a.loginID == "" {
+		return RequestAuth{}, false
+	}
+	next := LocalRequestAuth()
+	return next, next.loginID == a.loginID && next.Team == a.Team && next.Key != "" && next.Key != a.Key
+}
+
 func LocalRequestAuth() RequestAuth {
 	auth, _ := resolveCredential(context.Background(), false)
 	return auth

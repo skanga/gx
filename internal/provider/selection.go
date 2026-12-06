@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"time"
 
 	"gx/internal/gateway"
@@ -23,6 +24,21 @@ type gatewayTeam struct {
 func (client *Client) teamHasNoPass() bool {
 	team := client.noTokenPass.Load()
 	return team != nil && team.connection == client.ConnectionID() && team.credential == client.catalogCredential()
+}
+
+func (c *Client) passCoversPair(primary, side string) bool {
+	catalog := c.currentCatalog()
+	if catalog == nil || c.teamHasNoPass() {
+		return false
+	}
+	var primaryPaid, sidePaid bool
+	for id, caps := range catalog.models {
+		if caps.TokenPass {
+			primaryPaid = primaryPaid || strings.EqualFold(id, primary)
+			sidePaid = sidePaid || strings.EqualFold(id, side)
+		}
+	}
+	return primaryPaid && sidePaid
 }
 
 // Model replies and denials are newer evidence than a credits lookup already in flight.
