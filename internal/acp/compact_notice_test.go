@@ -55,7 +55,7 @@ func TestEditorCompactionNotice(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + `{"choices":[{"delta":{"content":"summary notes"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"))}, nil
 			})}
 			s := server{out: json.NewEncoder(&wire), opts: Options{Authenticate: func(context.Context) error { return nil }}, active: &active{a: &agent.Agent{Provider: c, Session: ss, Workspace: w, Mode: "full-access"}}}
-			caps := object{}
+			caps := object{"session": object{"notices": false}}
 			if tc.notices {
 				caps["session"] = object{"notices": object{}}
 			}
@@ -99,6 +99,30 @@ func TestEditorCompactionNotice(t *testing.T) {
 				t.Fatal(lastRequest, wire.String())
 			}
 
+		})
+	}
+}
+
+func TestInitializeNoticeCapability(t *testing.T) {
+	for _, tc := range []struct {
+		caps    string
+		notices bool
+	}{
+		{`{"session":{"notices":{}}}`, true},
+		{`{"session":{"notices":{"_meta":{}}}}`, true},
+		{`{}`, false}, {`false`, false}, {`{"session":null}`, false},
+		{`{"session":{}}`, false}, {`{"session":[]}`, false},
+		{`{"session":{"notices":null}}`, false}, {`{"session":{"notices":false}}`, false},
+		{`{"session":{"notices":true}}`, false}, {`{"session":{"notices":"yes"}}`, false},
+		{`{"session":{"notices":[]}}`, false},
+	} {
+		t.Run(tc.caps, func(t *testing.T) {
+			s := server{opts: Options{Authenticate: func(context.Context) error { return nil }}}
+			params := json.RawMessage(`{"protocolVersion":1,"clientCapabilities":` + tc.caps + `}`)
+			_, issue := s.dispatch(context.Background(), packet{Method: "initialize", Params: params})
+			if issue != nil || s.notices != tc.notices {
+				t.Fatalf("initialize error %v, notices %t", issue, s.notices)
+			}
 		})
 	}
 }

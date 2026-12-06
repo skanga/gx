@@ -1,4 +1,5 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
+from contextlib import contextmanager
 import base64
 import errno
 import faulthandler
@@ -75,6 +76,8 @@ summary_requests = []
 summary_replies = []
 
 
+mcp_held_call = threading.Event()
+mcp_release_held_call = threading.Event()
 mcp_http_methods = []
 mcp_resume_ids = {}
 mcp_renewed_calls = []
@@ -256,7 +259,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if mode == "redirect":
             self.mcp_reply(307, Location="/mcp/redirect-target")
             return
-        assert direct or mode in ("json", "sse", "legacy"), mode
+        assert direct or mode in ("json", "sse", "legacy", "hold"), mode
         modern = (not direct and mode != "legacy") or method == "server/discover"
         if modern:
             assert self.headers.get("Mcp-Method") == method
@@ -304,6 +307,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert request["params"]["arguments"]["text"] == "hello"
             assert self.headers.get("Mcp-Param-Text") == ("hello" if modern else None)
             assert self.headers.get("Mcp-Name") == ("echo" if modern else None)
+            if mode == "hold":
+                mcp_held_call.set()
+                assert mcp_release_held_call.wait(20)
+                self.close_connection = True
+                return
             result = {"content": [{"type": "text", "text": "HTTP_ECHO_OK"}]}
         else:
             raise AssertionError(method)
@@ -718,6 +726,114 @@ def plain_file_links(output):
     return re.sub(rb"\x1b\]8;;file://[^\x1b]*\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\", rb"\1", output)
 
 
+def serve_fixture_pipe(request_read, reply_write):
+    class PipeFixture(Fixture):
+        def setup(self):
+            self.rfile = os.fdopen(request_read, "rb")
+            self.wfile = os.fdopen(reply_write, "wb", buffering=0)
+    PipeFixture(None, ("localhost", 0), None)
+
+
+@contextmanager
+def editor_process(workspace, state, port):
+    env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
+               GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
+    child_fds = ()
+    if not server:
+        reader, write_request = os.pipe()
+        read_reply, writer = os.pipe()
+        child_fds = (read_reply, write_request)
+        env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
+        threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
+    try:
+        proc = subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture"],
+                                cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                pass_fds=child_fds, bufsize=0)
+    finally:
+        for fd in child_fds:
+            os.close(fd)
+
+    def send(method, params, request_id=None):
+        msg = dict(jsonrpc="2.0", method=method, params=params)
+        if request_id is not None:
+            msg["id"] = request_id
+        proc.stdin.write((json.dumps(msg) + "\n").encode())
+
+    def receive(request_id):
+        updates = []
+        deadline = time.monotonic() + 10
+        while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+            msg = json.loads(proc.stdout.readline())
+            if msg.get("id") == request_id:
+                return msg, updates
+            if msg.get("method") == "session/update":
+                updates.append(msg["params"]["update"])
+        raise AssertionError((request_id, updates))
+
+    try:
+        send("initialize", {"protocolVersion": 1}, 1)
+        assert "result" in receive(1)[0]
+        yield proc, send, receive
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+
+def editor_crash_during_mcp():
+    workspace = tmp / "held-mcp-workspace"
+    workspace.mkdir()
+    state = tmp / "held-mcp-state"
+    port = server.server_port if server else 80
+    params = {"cwd": str(workspace), "mcpServers": [{"name": "web", "type": "http",
+              "url": f"http://127.0.0.1:{port}/mcp/hold",
+              "headers": [{"name": "Authorization", "value": "Bearer fixture-private"},
+                          {"name": "X-Workspace", "value": "http-workspace"}]}]}
+    kept, withdrawn = "Follow up after the held call.", "Withdraw this follow-up."
+    try:
+        with editor_process(workspace, state, port) as (proc, send, receive):
+            send("session/new", params, 2)
+            sid = receive(2)[0]["result"]["sessionId"]
+            send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+            assert "result" in receive(3)[0]
+
+            def prompt(request_id, text, steer=False):
+                send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}],
+                                        "_meta": {"fx": {"steer": steer}}}, request_id)
+
+            prompt(4, "Call the held MCP tool.")
+            assert mcp_held_call.wait(10), (requests, mcp_http_methods)
+            prompt(5, kept, True)
+            prompt(6, withdrawn, True)
+            prompt(7, "Barrier")
+            assert receive(7)[0]["error"]["code"] == -32600
+            send("$/cancel_request", {"requestId": 6})
+            dropped = receive(6)[0]["result"]
+            assert dropped["stopReason"] == "cancelled" and dropped["_meta"]["fx"]["steering"] == "dropped"
+            assert len(requests) == 2
+            proc.kill()
+            assert proc.wait(timeout=5) == -signal.SIGKILL
+    finally:
+        mcp_release_held_call.set()
+    with editor_process(workspace, state, port) as (_, send, receive):
+        for request_id in (8, 9):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid, "mcpServers": []}, request_id)
+            reply, updates = receive(request_id)
+            assert "result" in reply, reply
+            notices = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"
+                       and "not delivered:" in u["content"]["text"]]
+            assert notices == (["1 prompt you sent before gx stopped was not delivered:\n\n" + kept]
+                               if request_id == 8 else []), updates
+            assert withdrawn not in str(updates)
+            assert sum(str(u).count(kept) for u in updates) == len(notices)
+        assert len(requests) == 2 and mcp_http_methods.count("tools/call") == 1
+
+
 class Terminal:
     def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
         request_read, request_write = os.pipe()
@@ -766,17 +882,11 @@ class Terminal:
         os.close(reply_read)
         os.close(request_write)
         if not server:
-            def serve(request_read, reply_write):
-                class PipeFixture(Fixture):
-                    def setup(self):
-                        self.rfile = os.fdopen(request_read, "rb")
-                        self.wfile = os.fdopen(reply_write, "wb", buffering=0)
-                PipeFixture(None, ("localhost", 0), None)
-            threading.Thread(target=serve, args=(request_read, reply_write), daemon=True).start()
+            threading.Thread(target=serve_fixture_pipe, args=(request_read, reply_write), daemon=True).start()
             if extra_pipe:
                 os.close(extra_reply)
                 os.close(extra_write)
-                threading.Thread(target=serve, args=extra_pipe, daemon=True).start()
+                threading.Thread(target=serve_fixture_pipe, args=extra_pipe, daemon=True).start()
         else:
             os.close(request_read)
             os.close(reply_write)
@@ -868,6 +978,13 @@ class Terminal:
         else:
             assert kill or status == 0, status
 
+
+requests = []
+original_steps = steps
+steps = [("toolbox", {"open": "mcp_web_echo"}),
+         ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+editor_crash_during_mcp()
+steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     requests, reviews = [], []

@@ -180,9 +180,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		var a struct {
 			ProtocolVersion    uint32
-			ClientCapabilities struct {
-				Session struct{ Notices map[string]json.RawMessage }
-			}
+			ClientCapabilities any
 		}
 		if json.Unmarshal(p.Params, &a) != nil || a.ProtocolVersion == 0 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
@@ -190,7 +188,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if err := s.opts.Authenticate(ctx); err != nil {
 			return nil, &rpcError{-32600, err.Error()}
 		}
-		s.notices = a.ClientCapabilities.Session.Notices != nil
+		caps, _ := a.ClientCapabilities.(map[string]any)
+		sessionCaps, _ := caps["session"].(map[string]any)
+		_, s.notices = sessionCaps["notices"].(map[string]any)
 		s.initialized = true
 		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
