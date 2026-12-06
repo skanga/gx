@@ -54,6 +54,7 @@ type snapshot struct {
 	TurnSeals       []turnSeal      `json:",omitempty"`
 	Operations      []Operation
 	Messages        []model.Message
+	Ultrafast       *bool           `json:",omitempty"`
 	FastBinding     string          `json:",omitempty"`
 	Fast            *bool           `json:",omitempty"`
 	Effort          string          `json:",omitempty"`
@@ -545,16 +546,28 @@ func (s *Session) SetModel(connection, id string) error {
 
 // SetModelOptions commits a picker choice in one session snapshot.
 func (s *Session) SetModelOptions(connection, id, effort string, fast *bool, binding string) error {
+	return s.SetModelSpeed(connection, id, effort, fast, nil, binding)
+}
+
+func (s *Session) SetModelSpeed(connection, id, effort string, fast, ultra *bool, binding string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
 	pref := modelPreference{connection, id}
-	if old := s.state.Model; old != nil && *old == pref && effort == "" && fast == nil {
+	if old := s.state.Model; old != nil && *old == pref && effort == "" && fast == nil && ultra == nil {
 		return nil
 	}
 	next := s.state
+	if next.Ultrafast != nil && (next.Model != nil && *next.Model != pref || fast != nil && *fast) {
+		off := false
+		next.Ultrafast = &off
+	}
+	if ultra != nil {
+		v := *ultra
+		next.Ultrafast = &v
+	}
 	next.Model = &pref
 	if effort != "" {
 		next.Effort = effort
@@ -566,6 +579,42 @@ func (s *Session) SetModelOptions(connection, id, effort string, fast *bool, bin
 		if value {
 			next.FastBinding = binding
 		}
+	}
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
+	return s.saveMetadata(next)
+}
+
+func (s *Session) UltrafastMode(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Ultrafast != nil && *s.state.Ultrafast
+}
+
+// InitializeUltrafast snapshots the durable default only for sessions without a saved choice.
+func (s *Session) InitializeUltrafast(enabled bool) error { return s.setUltrafast(enabled, true) }
+func (s *Session) SetUltrafast(enabled bool) error        { return s.setUltrafast(enabled, false) }
+
+func (s *Session) setUltrafast(enabled, initial bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.memory && s.lock == nil {
+		return os.ErrClosed
+	}
+	if saved := s.state.Ultrafast; saved != nil && (initial || *saved == enabled && !(enabled && s.state.Fast != nil && *s.state.Fast)) {
+		return nil
+	}
+	next := s.state
+	next.Ultrafast = &enabled
+	if enabled && !initial {
+		off := false
+		next.Fast = &off
+		next.FastBinding = ""
 	}
 	if next.ActiveAt == 0 {
 		s.state = next
@@ -604,10 +653,14 @@ func (s *Session) SetFast(enabled bool, binding string) error {
 	if !enabled {
 		binding = ""
 	}
-	if s.state.Fast != nil && *s.state.Fast == enabled && binding == s.state.FastBinding {
+	if s.state.Fast != nil && *s.state.Fast == enabled && binding == s.state.FastBinding && !(enabled && s.state.Ultrafast != nil && *s.state.Ultrafast) {
 		return nil
 	}
 	next := s.state
+	if enabled {
+		off := false
+		next.Ultrafast = &off
+	}
 	next.FastBinding = binding
 	next.Fast = &enabled
 	if next.ActiveAt == 0 {

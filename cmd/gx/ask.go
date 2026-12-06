@@ -198,7 +198,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 	return errors.Join(errReported, &askFailure{code, errors.New(message)})
 }
 
-func (o askOptions) run(args []string, storage string, client *provider.Client, mode, effort string, fast *bool) error {
+func (o askOptions) run(args []string, storage string, client *provider.Client, mode, effort string, fast, ultra *bool) error {
 	result := askResult{Calls: []askCall{}, Notices: []string{}}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
@@ -314,6 +314,19 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return fail(1, "SessionError", err)
 		}
 	}
+	ultraDefault, err := profile.UltrafastDefault(storage, repo)
+	if err != nil {
+		return fail(1, "ConfigError", err)
+	}
+	if err = s.InitializeUltrafast(ultraDefault); err != nil {
+		return fail(1, "SessionError", err)
+	}
+	client.UltrafastMode = func() bool { return s.UltrafastMode(ultra) }
+	if client.UltrafastMode() {
+		if err := client.CheckUltrafast(ctx); err != nil {
+			return fail(1, "UltrafastUnavailable", err)
+		}
+	}
 	defaultFast, _, err := profile.BoolSetting(storage, profile.FastSetting)
 	if err != nil {
 		return fail(1, "ConfigError", err)
@@ -332,7 +345,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
 		display = &askTerminal{out: os.Stdout}
 		display.restoreOutputSources(ops)
-		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
+		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 		defer display.finishLine()
 	}
 	in := bufio.NewReader(os.Stdin)

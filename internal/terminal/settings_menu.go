@@ -26,6 +26,7 @@ var settingsRows = []settingRow{
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
+	{"ultrafast", "Ultrafast mode", "Agent", "Request the highest-speed mode when the model supports it"},
 	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
 	{profile.SessionTitles, "Session titles", "Agent", "Generate a short session title from the first prompt"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
@@ -116,13 +117,15 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 	case "model":
 		return t.Model
 	case "fast":
-		return onOff(t.Agent.Session.FastMode(t.FastOverride, t.fastDefault))
+		return onOff(!t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault))
 	case "effort":
 		effort := model.EffectiveEffort(t.effortLevels(p.catalog), t.Agent.Session.ReasoningEffort())
 		if effort == "auto" {
 			return "default"
 		}
 		return effort
+	case "ultrafast":
+		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
 	case profile.SessionTitles:
@@ -136,7 +139,7 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 }
 
 func needsModelCatalog(key string) bool {
-	return key == "model" || key == "fast" || key == "effort"
+	return key == "model" || key == "fast" || key == "ultrafast" || key == "effort"
 }
 
 func (p *settingsPanel) supportsFast(id string) bool {
@@ -165,13 +168,22 @@ func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) er
 		}
 		_, err := profile.SetEffort(t.Storage, next)
 		return err
+	case "ultrafast":
+		enabled := !t.ultrafastMode()
+		if enabled && !slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast }) {
+			return nil
+		}
+		return t.setUltrafast(enabled, true)
 	case "fast":
-		enabled := !t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+		enabled := t.ultrafastMode() || !t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
 		if enabled && !p.supportsFast(t.Model) {
 			return nil
 		}
 		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
 			return err
+		}
+		if enabled {
+			t.UltrafastOverride = nil
 		}
 		t.saveFastDefault(enabled, true)
 	}
@@ -191,7 +203,11 @@ func (t *Terminal) settingsModelInput(p *settingsPanel, client *provider.Client,
 	if chosen {
 		id := p.picker.items[p.picker.selected].id
 		fast := p.supportsFast(id) && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
-		t.applyModel(client, id, t.Agent.Session.ReasoningEffort(), &fast)
+		ultra := t.ultrafastMode() && slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == id && m.Capabilities != nil && m.Ultrafast })
+		if ultra {
+			fast = false
+		}
+		t.applyModelSpeed(client, id, t.Agent.Session.ReasoningEffort(), &fast, ultra)
 		p.picker = nil
 	}
 }

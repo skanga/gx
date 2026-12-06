@@ -162,6 +162,7 @@ func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
+	Ultrafast               *bool
 	StatusLine              map[string]bool
 	EffortWarning           string
 	Effort                  string
@@ -174,6 +175,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	Ultrafast   *bool           `json:"ultrafast_mode"`
 	StatusLine  json.RawMessage `json:"status_line"`
 	Directories json.RawMessage `json:"additional_directories"`
 	Effort      json.RawMessage `json:"effort"`
@@ -222,6 +224,38 @@ func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
 	return []settingsLayer{settings.settingsLayer, local}, nil
 }
 
+const UltrafastSetting = "ultrafast_mode"
+
+func UltrafastDefault(root, repo string) (bool, error) {
+	layers, err := readSettingsLayers(root, repo)
+	if err != nil {
+		return false, err
+	}
+	enabled := false
+	for _, layer := range layers {
+		if layer.Ultrafast != nil {
+			enabled = *layer.Ultrafast
+		}
+	}
+	return enabled, nil
+}
+
+// SetUltrafastDefault updates an existing workspace override or the global preference.
+func SetUltrafastDefault(root, repo string, enabled bool) error {
+	_, err := editSettings(root, nil, true, func(doc map[string]any) (bool, error) {
+		settings := doc
+		workspaces, _ := doc["workspaces"].(map[string]any)
+		local, _ := workspaces[repo].(map[string]any)
+		if _, ok := local[UltrafastSetting]; ok {
+			settings = local
+		}
+		changed := settings[UltrafastSetting] != enabled
+		settings[UltrafastSetting] = enabled
+		return changed, nil
+	})
+	return err
+}
+
 func ValidAuthority(path string) bool {
 	return filepath.IsAbs(path) && !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../")
 }
@@ -234,7 +268,7 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
 		entry.StatusLine, err = statusLineFields(layer.StatusLine, index == 0)
 		if err != nil {
 			return nil, err

@@ -38,6 +38,7 @@ type Client struct {
 	gatewayMu                                  sync.Mutex
 	gatewayObservations                        uint64
 	gatewayProfile                             string
+	UltrafastMode                              func() bool
 	FastMode                                   func() bool
 	ReasoningEffort                            func() string
 	Protocol, BaseURL, Model, APIKey, AuthPath string
@@ -290,19 +291,43 @@ func (c *Client) TurnAfterCompaction(ctx context.Context, history []model.Messag
 	return c.conversationTurn(ctx, history, tools, emit, true)
 }
 
+var ErrUltrafastUnavailable = errors.New("UltrafastUnavailable")
+
+func (c *Client) CheckUltrafast(ctx context.Context) error {
+	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
+		return ErrUltrafastUnavailable
+	}
+	caps, err := c.modelCapabilities(ctx, c.Model)
+	if err != nil {
+		return err
+	}
+	if !caps.Ultrafast {
+		return ErrUltrafastUnavailable
+	}
+	return nil
+}
+
+func (c *Client) ValidateTurnSpeed(ctx context.Context) error {
+	if c.UltrafastMode != nil && c.UltrafastMode() {
+		return c.CheckUltrafast(ctx)
+	}
+	return nil
+}
+
 func (c *Client) conversationTurn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), rebuilt bool) (model.Message, error) {
 	effort := ""
 	if c.ReasoningEffort != nil {
 		effort = c.ReasoningEffort()
 	}
-	return c.turn(ctx, history, tools, emit, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil)
+	ultra := c.UltrafastMode != nil && c.UltrafastMode()
+	return c.turnRequest(ctx, history, tools, emit, c.Model, effort, !ultra && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil, false, ultra)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
-	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false)
+	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false, false)
 }
 
-func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title bool) (model.Message, error) {
+func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title, ultra bool) (model.Message, error) {
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -349,6 +374,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		history = projectToolImages(history, caps.ImageInput)
 	}
 	options := object{}
+	if ultra {
+		if err := c.CheckUltrafast(ctx); err != nil {
+			return zero, err
+		}
+		options["providerOptions"] = object{"gateway": object{"only": []string{"openai"}}, "openai": object{"serviceTier": "ultrafast"}}
+	}
 	recovery := model.RecoveryFrom(ctx)
 	if recovery.RaiseLimit || recovery.LowerEffort {
 		caps, capErr := c.modelCapabilities(ctx, name)
@@ -498,6 +529,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var msg model.Message
 	if c.Protocol == "gateway" {
 		msg, err = readGatewayReply(resp.Body, emit, name)
+		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))
 		if msg.Anthropic != nil {

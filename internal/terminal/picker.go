@@ -302,33 +302,61 @@ func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.Catal
 		effort = choice
 	}
 	var fast *bool
-	if candidate.Capabilities != nil && candidate.Fast && !candidate.TokenPass {
+	if candidate.Capabilities != nil && (candidate.Fast && !candidate.TokenPass || candidate.Ultrafast) {
 		if p.label != "Speed" {
 			current := "normal"
 			if t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) {
 				current = "fast"
 			}
-			return t.modelStage(p, candidate, "Speed", []string{"normal", "fast"}, current, effort)
+			choices := []string{"normal"}
+			if candidate.Fast && !candidate.TokenPass {
+				choices = append(choices, "fast")
+			}
+			if candidate.Ultrafast {
+				choices = append(choices, "ultrafast")
+				if t.ultrafastMode() {
+					current = "ultrafast"
+				}
+			}
+			return t.modelStage(p, candidate, "Speed", choices, current, effort)
 		}
 		enabled := choice == "fast"
 		fast = &enabled
 	}
-	t.applyModel(client, candidate.ID, effort, fast)
+	t.applyModelSpeed(client, candidate.ID, effort, fast, choice == "ultrafast")
 	return nil
 }
 
 func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *bool) {
+	t.applyModelSpeed(client, id, effort, fast, false)
+}
+
+func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, fast *bool, ultra bool) {
+	wasUltra := t.ultrafastMode()
+	oldModel := t.Model
 	binding := profile.FastBinding(client.ConnectionID(), id)
-	if err := t.Agent.Session.SetModelOptions(client.ConnectionID(), id, effort, fast, binding); err != nil {
+	var selectedUltra *bool
+	if ultra || wasUltra && (oldModel != id || fast != nil) {
+		selectedUltra = &ultra
+	}
+	if err := t.Agent.Session.SetModelSpeed(client.ConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
 		t.print(err.Error() + "\n")
 		return
 	}
 	client.Model, t.Model = id, id
+	if oldModel != id || fast != nil {
+		t.UltrafastOverride = nil
+	}
 	t.refreshContextLabel()
 	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {
 		t.print("Could not save the default model: " + err.Error() + "\n")
 	} else {
 		t.profileModel = id
+	}
+	if selectedUltra != nil {
+		if err := t.saveUltrafastDefault(ultra, false); err != nil {
+			t.print(err.Error() + "\n")
+		}
 	}
 	if fast != nil {
 		t.saveFastDefault(*fast, false)
@@ -347,7 +375,7 @@ func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogM
 			text = "default"
 		}
 		item := pickerItem{id: id, text: text, search: text}
-		if label == "Speed" && id == "fast" {
+		if label == "Speed" && (id == "fast" || id == "ultrafast") {
 			item.text += " · ⚡︎"
 		}
 		if current == id {
@@ -362,7 +390,7 @@ func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogM
 }
 
 func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, args []string) {
-	const usage = "usage: /model <id> <effort> [normal|fast]\n"
+	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]\n"
 	id := args[0]
 	if len(id) > 1024 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 		t.print("Invalid model ID.\n")
@@ -394,20 +422,21 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 		t.print(usage)
 		return
 	}
-	var enabled bool
+	var enabled, ultra bool
 	if len(args) == 3 {
 		speed := strings.ToLower(args[2])
-		if !caps.Fast || (speed != "fast" && speed != "normal") {
+		if !(speed == "ultrafast" && caps.Ultrafast || speed == "fast" && caps.Fast || speed == "normal" && (caps.Fast || caps.Ultrafast)) {
 			t.print(usage)
 			return
 		}
 		enabled = speed == "fast"
+		ultra = speed == "ultrafast"
 	}
 	var fast *bool
-	if caps.Fast {
+	if caps.Fast || caps.Ultrafast {
 		fast = &enabled
 	}
-	t.applyModel(client, id, effort, fast)
+	t.applyModelSpeed(client, id, effort, fast, ultra)
 }
 
 func (t *Terminal) providerNames() []string {

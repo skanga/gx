@@ -71,17 +71,29 @@ func run() error {
 	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
-	var fast *bool
-	for _, name := range []string{"fast", "no-fast"} {
-		cli.BoolFunc(name, "override fast mode for this launch", func(raw string) error {
+	var fast, ultra *bool
+	for _, name := range []string{"fast", "no-fast", "ultrafast", "no-ultrafast"} {
+		cli.BoolFunc(name, "override "+strings.TrimPrefix(name, "no-")+" mode for this launch", func(raw string) error {
 			value, err := strconv.ParseBool(raw)
 			if err != nil {
 				return err
 			}
-			if name == "no-fast" {
+			if strings.HasPrefix(name, "no-") {
 				value = !value
 			}
-			fast = &value
+			if strings.HasSuffix(name, "ultrafast") {
+				ultra = &value
+				if value {
+					off := false
+					fast = &off
+				}
+			} else {
+				fast = &value
+				if value {
+					off := false
+					ultra = &off
+				}
+			}
 			return nil
 		})
 	}
@@ -441,11 +453,28 @@ func run() error {
 		defer stop()
 		return listModels(ctx, client, connections, command[1:], os.Stdout)
 	}
+	if raw, ok := os.LookupEnv("GX_ULTRAFAST"); ok {
+		var v bool
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "1", "on", "yes", "true":
+			v = true
+		case "0", "off", "no", "false":
+		default:
+			err := errors.New("GX_ULTRAFAST must be a boolean")
+			if isAsk {
+				return ask.inputFailure(1, "InvalidUltrafastMode", err.Error())
+			}
+			return err
+		}
+		if ultra == nil {
+			ultra = &v
+		}
+	}
 	if isAsk {
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
-		return ask.run(cli.Args(), storage, client, *mode, effort, fast)
+		return ask.run(cli.Args(), storage, client, *mode, effort, fast, ultra)
 	}
 	resumeID := launch.resumeID
 	if verb == "session" && subcommand == "resume" {
@@ -541,7 +570,7 @@ func run() error {
 	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+	term := terminal.Terminal{Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {
 		term.ModCommand = sessionMods
 	}

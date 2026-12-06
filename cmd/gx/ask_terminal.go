@@ -27,7 +27,7 @@ type askTerminal struct {
 	markdown      *terminal.MarkdownStream
 }
 
-func (t *askTerminal) header(model, effort string, fast, color bool) {
+func (t *askTerminal) header(model, effort string, fast, ultra, color bool) {
 	t.color = color
 	theme := os.Getenv("GX_THEME")
 	t.markdown = terminal.NewMarkdownStream(t.out, color, theme == "light" || theme == "fx-light", t.columns)
@@ -41,7 +41,9 @@ func (t *askTerminal) header(model, effort string, fast, color bool) {
 		if effort != "" {
 			fmt.Fprint(t.out, " · ", printableSetting(effort))
 		}
-		if fast {
+		if ultra {
+			fmt.Fprint(t.out, " · ultrafast")
+		} else if fast {
 			fmt.Fprint(t.out, " · fast")
 		}
 	}

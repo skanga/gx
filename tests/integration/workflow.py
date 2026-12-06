@@ -133,6 +133,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer ultra-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
+                return
             if self.headers.get("Authorization") in ("Bearer device-native","Bearer team-grant"):
                 if self.path.endswith("?teamId=team_denied"):
                     self.mcp_reply(403, b"{}")
@@ -152,6 +155,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
+            if self.headers.get("Authorization") == "Bearer ultra-fixture":
+                self.mcp_reply(200,b'{"token_pass":null}')
+                return
             assert self.headers.get("Authorization") != "Bearer device-native"
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"token_pass":{}}')
@@ -278,6 +284,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(403,b"")
             return
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer ultra-fixture":
+                ultrafast_requests.append(request)
+                reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
+                if "Check downgrade" not in json.dumps(request["prompt"][-1]):
+                    reply[-1]["providerMetadata"] = {"gateway":{"serviceTier":"ultrafast"}}
+                self.mcp_reply(200,"".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(),"text/event-stream")
+                return
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"
                 assert "providerOptions" not in request
@@ -3359,6 +3372,78 @@ assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] =
 ]
 assert configure("get", "provider")["entries"][0]["value"] == "chat"
 t.close(terminate=True)
+
+# Gateway speed choices affect foreground calls and survive a saved session.
+ultrafast_requests = []
+ultra_home = tmp / "ultrafast-state"
+ultra_home.mkdir()
+ultra_file = ultra_home / "settings.json"
+ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}))
+ultra_env = {"GX_PROVIDER":"gateway", "GX_HOME":str(ultra_home), "VERCEL_OIDC_TOKEN":"",
+             "AI_GATEWAY_API_KEY":"ultra-fixture", "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
+ultra_options = {"gateway":{"only":["openai"]},"openai":{"serviceTier":"ultrafast"}}
+t = Terminal(model="openai/fixture",extra_env=ultra_env)
+t.send(b"/ultrafast")
+t.expect(b"requested: off")
+t.expect(b"gx> ")
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"ultra\x1b[C")
+t.expect(b"> Ultrafast mode          on")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+assert json.loads(ultra_file.read_text())["ultrafast_mode"] and not ultrafast_requests
+def speed_turn(t,want):
+    t.send(b"Check speed.")
+    t.expect(b"Fixture speed reply.")
+    t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+    assert ultrafast_requests[-1].get("providerOptions") == want
+speed_turn(t,ultra_options)
+t.close()
+ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}))
+t = Terminal(True,model="openai/fixture",extra_env=ultra_env)
+speed_turn(t,ultra_options)
+t.send(b"/fast on")
+t.expect(b"Fast mode: on")
+t.expect(b"gx> ")
+speed_turn(t,{"gateway":{"speed":"fast"}})
+t.send(b"/ultrafast on")
+t.expect(b"requested on")
+t.expect(b"gx> ")
+speed_turn(t,ultra_options)
+t.send(b"/ultrafast off")
+t.expect(b"requested off")
+t.expect(b"gx> ")
+speed_turn(t,None)
+t.send(b"/model openai/fixture default ultrafast")
+t.expect(b"Model: openai/fixture")
+t.expect(b"gx> ")
+t.send(b"Check downgrade.")
+t.expect(b"Gateway did not confirm it was served")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+assert ultrafast_requests[-1]["providerOptions"] == ultra_options
+t.send(b"/model openai/plain")
+t.expect(b"Model: openai/plain")
+t.expect(b"gx> ")
+speed_turn(t,None)
+t.close()
+assert not json.loads(ultra_file.read_text())["ultrafast_mode"]
+for override,flags,want in [("yes",[],ultra_options),("1",["--ultrafast","--no-ultrafast"],None),("off",["--ultrafast"],ultra_options)]:
+    t = Terminal(model="openai/fixture",extra_env=dict(ultra_env,GX_ULTRAFAST=override),
+                 flags=("ask","--no-save","--json",*flags,"Check launch speed."),first_output=b"Fixture speed reply.")
+    t.close(finished=True)
+    assert ultrafast_requests[-1].get("providerOptions") == want
+ultra_file.write_text(json.dumps({"session_titles":False,"workspaces":{str(repo):{"ultrafast_mode":True}}}))
+t = Terminal(model="openai/fixture",extra_env=ultra_env,flags=("ask","--json","--no-save","Workspace speed."),
+             first_output=b"Fixture speed reply.")
+t.close(finished=True)
+assert ultrafast_requests[-1]["providerOptions"]==ultra_options
+before = len(ultrafast_requests)
+t = Terminal(model="openai/plain",extra_env=ultra_env,flags=("ask","--ultrafast","--json","Unsupported."),
+             first_output=b"UltrafastUnavailable")
+assert len(ultrafast_requests)==before
+assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1])==1
+os.close(t.fd)
 
 # A live chat session switches to the native Gateway protocol and completes a tool turn.
 (repo / "gateway-fixture.txt").write_text("native file contents")

@@ -169,6 +169,10 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			}
 			msg := assistantReply(text.String(), generation, name, served)
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
+			var tier struct{ Gateway struct{ ServiceTier string } }
+			if json.Unmarshal(event.ProviderMetadata, &tier) == nil {
+				msg.UltrafastServed = tier.Gateway.ServiceTier == "ultrafast"
+			}
 			in, out := event.Usage.InputTokens, event.Usage.OutputTokens
 			for _, count := range []*int64{in.Total, in.CacheRead, in.CacheWrite, out.Total} {
 				if count != nil && *count < 0 {

@@ -66,6 +66,7 @@ const help = `/help                 Show commands and keys
 /login [provider]     Choose a provider or switch Vercel teams
 /provider [name]      Choose a model connection (/login also opens the picker)
 /fast [on|off]        Toggle priority service for supported models
+/ultrafast [on|off|status]  Request the Gateway Ultrafast tier
 /effort [level]       Choose a reasoning level for the current model
 /allowlist             Inspect or change configured allow rules
 /permissions [mode]   Inspect permissions or save ask, auto, full-access or reset
@@ -95,6 +96,7 @@ type Terminal struct {
 	NewProvider        func(string) *provider.Client
 	launchModel        string
 	profileModel       string
+	UltrafastOverride  *bool
 	FastOverride       *bool
 	fastDefault        bool
 	defaultBinding     string
@@ -254,7 +256,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		if effort := t.Agent.Session.ReasoningEffort(); effort != "" && effort != "auto" {
 			label += " · " + effort
 		}
-		if t.hasFastIndicator() {
+		if t.hasFastIndicator() || t.ultrafastMode() {
 			label += " · ⚡︎"
 		}
 		decorated := label + "  " + prefix
@@ -297,7 +299,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	hintWidth := uniseg.StringWidth(hint)
 	draft, back := c.viewport(available - hintWidth)
-	frame := prefix + draft
+	displayPrefix := prefix
+	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
+		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
+	}
+	frame := displayPrefix + draft
 	if hint != "" {
 		frame += "\x1b[2m" + hint + "\x1b[0m"
 		back += hintWidth
@@ -540,6 +546,8 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 		return err
 	}
 	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
+	next.UltrafastMode = t.ultrafastMode
+	t.UltrafastOverride = nil
 	next.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 	t.Model, t.Agent.Provider = id, next
 	t.refreshContextLabel()
@@ -563,10 +571,39 @@ func (t *Terminal) setSavedPermissionMode(selected string) error {
 	return t.Agent.SetPermissionMode(selected)
 }
 
+func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
+
+func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
+	if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
+		return err
+	}
+	return t.saveUltrafastDefault(enabled, fromSettings)
+}
+
+func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
+	t.UltrafastOverride = nil
+	if enabled {
+		t.FastOverride = nil
+	}
+	if fromSettings || t.Model != "" && t.Model != t.launchModel {
+		if err := profile.SetUltrafastDefault(t.Storage, t.Repo, enabled); err != nil {
+			return err
+		}
+	}
+	if enabled && t.fastDefault {
+		t.saveFastDefault(false, fromSettings)
+	}
+	t.print("Ultrafast mode: requested " + onOff(enabled) + "\n")
+	return nil
+}
+
 func (t *Terminal) setFast(enabled bool) bool {
 	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
 		t.print(err.Error() + "\n")
 		return false
+	}
+	if enabled {
+		t.UltrafastOverride = nil
 	}
 	t.saveFastDefault(enabled, false)
 	if enabled {
@@ -580,6 +617,14 @@ func (t *Terminal) setFast(enabled bool) bool {
 func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 	t.FastOverride = nil
 	if t.Model != "" && (includeLaunch || t.Model != t.launchModel) {
+		if enabled {
+			t.UltrafastOverride = nil
+			if previous, err := profile.UltrafastDefault(t.Storage, t.Repo); err == nil && previous {
+				if err = profile.SetUltrafastDefault(t.Storage, t.Repo, false); err != nil {
+					t.print(err.Error() + "\n")
+				}
+			}
+		}
 		if err := profile.SaveFast(t.Storage, enabled, t.fastBinding()); err != nil {
 			t.print("Could not save the fast mode default: " + err.Error() + "\n")
 		} else {
@@ -709,6 +754,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
 				err = next.SetFast(*pref, binding)
 			}
+			if err == nil {
+				err = next.InitializeUltrafast(t.Agent.Session.UltrafastMode(nil))
+			}
 			effort := t.Agent.Workspace.DefaultEffort
 			if t.Agent.Session.AgentProfile().Effort != "" {
 				effort = t.Agent.Session.ReasoningEffort()
@@ -830,6 +878,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if err != nil {
 			return err
 		}
+		ultraDefault, err := profile.UltrafastDefault(t.Storage, t.Repo)
+		if err != nil {
+			return err
+		}
+		if err := t.Agent.Session.InitializeUltrafast(ultraDefault); err != nil {
+			return err
+		}
+		client.UltrafastMode = t.ultrafastMode
 		client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 	}
 	t.launchModel = t.Model
@@ -1272,6 +1328,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				shortcutModel = false
 			} else if query != "" {
 				picker.filter(query)
+			}
+		case "/ultrafast status", "/ultrafast on":
+			supported := client.Protocol == "gateway" && slices.ContainsFunc(catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast })
+			if !supported && !t.ultrafastMode() {
+				t.print("This model does not come with an Ultrafast mode.\n")
+			} else if command == "/ultrafast on" {
+				if err := t.setUltrafast(true, false); err != nil {
+					t.print(err.Error() + "\n")
+				}
+			} else {
+				t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
 			}
 		case "/fast on":
 			var caps *provider.Capabilities
@@ -1756,6 +1823,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			message := ""
 			var summaryErr agent.SummaryError
 			switch {
+			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast status":
+				t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
+				catalogCommand = ""
+				err = nil
+			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast on":
+				err = errors.New("gx cannot confirm that this model has an Ultrafast mode")
 			case errors.Is(err, agent.ErrCompactionCancelled):
 				message = "Compaction cancelled. Try /compact again when ready."
 			case wasManual && err == nil && !compacted:
@@ -1950,7 +2023,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					} else {
 						head, _, args := strings.Cut(action, " ")
 						switch head {
-						case "/fast", "/status", "/usage", "/help":
+						case "/fast", "/ultrafast", "/status", "/usage", "/help":
 							shortcutCommand = true
 						case "/effort":
 							shortcutCommand = args
@@ -2723,12 +2796,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			if len(fields) > 0 && fields[0] == "/ultrafast" {
+				arg := strings.ToLower(strings.Join(fields[1:], " "))
+				switch arg {
+				case "off":
+					if err := t.setUltrafast(false, false); err != nil {
+						t.print(err.Error() + "\n")
+					}
+				case "", "status", "on":
+					if arg == "" {
+						arg = "status"
+					}
+					switch {
+					case client == nil || client.Protocol != "gateway":
+						t.print("This model does not come with an Ultrafast mode.\n")
+					case catalog == nil:
+						loadCatalog("/ultrafast " + arg)
+						continue
+					default:
+						applyCatalog("/ultrafast " + arg)
+						continue
+					}
+				default:
+					t.print("usage: /ultrafast [on|off|status]\n")
+				}
+				t.draw(prefix, &input)
+				continue
+			}
 			if len(fields) > 0 && fields[0] == "/fast" {
 				arg := strings.ToLower(strings.Join(fields[1:], " "))
 				switch {
 				case arg != "" && arg != "on" && arg != "off":
 					t.print("usage: /fast [on|off]\n")
-				case arg == "off" || (arg == "" && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
+				case arg == "off" || (arg == "" && !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
 					t.setFast(false)
 				case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
 					t.print("This model does not offer fast mode.\n")

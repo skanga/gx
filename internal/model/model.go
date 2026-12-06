@@ -38,17 +38,19 @@ const SummaryRequestRole = "summary_request"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
-	TurnSummary     *TurnSummary     `json:",omitempty"`
-	SentAtMS        int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
-	ModelCalls      []CallRecord     `json:",omitempty"`
-	GenerationID    string           `json:",omitempty"`
-	RequestedModel  string           `json:",omitempty"`
-	ServedBy        string           `json:",omitempty"`
-	ServedModel     string           `json:",omitempty"`
-	OutputCut       *OutputCut       `json:",omitempty"`
-	ToolFailed      bool             `json:",omitempty"`
-	Anthropic       *AnthropicReplay `json:",omitempty"`
-	RequestEstimate *RequestEstimate `json:",omitempty"`
+	TurnSummary          *TurnSummary     `json:",omitempty"`
+	SentAtMS             int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
+	ModelCalls           []CallRecord     `json:",omitempty"`
+	GenerationID         string           `json:",omitempty"`
+	RequestedModel       string           `json:",omitempty"`
+	UltrafastUnconfirmed bool             `json:",omitempty"`
+	UltrafastServed      bool             `json:"-"`
+	ServedBy             string           `json:",omitempty"`
+	ServedModel          string           `json:",omitempty"`
+	OutputCut            *OutputCut       `json:",omitempty"`
+	ToolFailed           bool             `json:",omitempty"`
+	Anthropic            *AnthropicReplay `json:",omitempty"`
+	RequestEstimate      *RequestEstimate `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string  `json:",omitempty"`
 	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.

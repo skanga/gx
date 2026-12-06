@@ -140,7 +140,7 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		return s, false, ErrRecoveryBoundary
 	}
 	seen := map[string]bool{}
-	fields := map[string]any{"Workspace": &s.Workspace, "Version": &s.Version, "Repository": &s.Repository, "Summary": &s.Summary, "Title": &s.Title, "ActiveAt": &s.ActiveAt, "Model": &s.Model, "Interrupted": &s.Interrupted, "Fast": &s.Fast, "FastBinding": &s.FastBinding, "Effort": &s.Effort, "Language": &s.Language}
+	fields := map[string]any{"Workspace": &s.Workspace, "Version": &s.Version, "Repository": &s.Repository, "Summary": &s.Summary, "Title": &s.Title, "ActiveAt": &s.ActiveAt, "Model": &s.Model, "Interrupted": &s.Interrupted, "Fast": &s.Fast, "FastBinding": &s.FastBinding, "Ultrafast": &s.Ultrafast, "Effort": &s.Effort, "Language": &s.Language}
 	for d.More() {
 		key, err := d.Token()
 		if err != nil {

@@ -76,6 +76,14 @@ func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
 	if err := a.Session.AppendReply(reply); err != nil {
 		return err
 	}
+	if reply.UltrafastUnconfirmed {
+		const notice = "Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier."
+		if a.Notice != nil {
+			a.Notice(notice)
+		} else if a.Print != nil {
+			a.Print("[notice] " + notice + "\n")
+		}
+	}
 	if announce {
 		text := fmt.Sprintf(`requested model "%s", but the server answered with "%s"`, reply.RequestedModel, reply.ServedModel)
 		if a.Notice != nil {
@@ -221,6 +229,11 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
+	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
+		if err := p.ValidateTurnSpeed(ctx); err != nil {
+			return err
+		}
+	}
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
 	basePrompt := a.SystemPrompt
 	if resume {
