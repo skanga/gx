@@ -11,7 +11,7 @@ import (
 // ConfigChange checks a session setting before it is applied. A dispatch failure
 // permits the change, while a hook's deny carries a user-visible refusal.
 func (a *Agent) ConfigChange(ctx context.Context, source, key, oldValue, newValue string) (string, []hooks.Notice) {
-	if a.Profile == "" || oldValue == newValue {
+	if a.Profile == "" {
 		return "", nil
 	}
 	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{

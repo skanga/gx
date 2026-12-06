@@ -99,6 +99,9 @@ func routeCapabilities(rows []provider.CatalogModel, c *provider.Client, id stri
 }
 
 func (s *server) checkConfigChange(ctx context.Context, v *active, source, key, oldValue, newValue string) *rpcError {
+	if oldValue == newValue {
+		return nil
+	}
 	refusal, notices := v.a.ConfigChange(ctx, source, key, oldValue, newValue)
 	return s.reportChange(v, refusal, notices)
 }

@@ -163,6 +163,7 @@ const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
 	Ultrafast               *bool
+	Sound                   map[string]bool
 	StatusLine              map[string]bool
 	EffortWarning           string
 	Effort                  string
@@ -175,6 +176,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	Sound       json.RawMessage `json:"sound"`
 	Permission  json.RawMessage `json:"permission"`
 	Ultrafast   *bool           `json:"ultrafast_mode"`
 	StatusLine  json.RawMessage `json:"status_line"`
@@ -270,6 +272,10 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
 		entry := SettingsLayer{Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry.Sound, err = soundFields(layer.Sound)
+		if err != nil {
+			return nil, err
+		}
 		entry.StatusLine, err = statusLineFields(layer.StatusLine, index == 0)
 		if err != nil {
 			return nil, err

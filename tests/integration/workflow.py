@@ -2372,6 +2372,86 @@ for label, key in [(b"Collapse tool calls", "collapse_tool_calls"),
     t.expect(b"gx> ")
 t.close(terminate=True)
 
+# Sound preferences take effect in the current terminal and survive a restart.
+# A custom pair can change even when the level label seen by the hook stays "off".
+sound_home = tmp / "sound-profile"
+sound_home.mkdir()
+sound_file = sound_home / "settings.json"
+sound_file.write_text(json.dumps({"experimental":{"hooks":True},
+                                 "sound":{"turn_end":False,"attention_required":True}}))
+sound_env = {"GX_HOME":str(sound_home),"GX_SOUND":"","AI_AGENT":""}
+(sound_home / "hooks.json").write_text((mode_home / "hooks.json").read_text())
+(sound_home / "release").touch()
+(sound_home / "deny").touch()
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **sound_env),
+               capture_output=True, check=True)
+def sound_config(*args, env=sound_env):
+    reply = subprocess.run([binary, "config", *args, "--json"], cwd=repo,
+                           env=dict(os.environ, **env), capture_output=True, check=True)
+    return json.loads(reply.stdout)
+initial = {e["key"]: (e["value"],e["origin"]) for e in sound_config("get","sound")["entries"]}
+assert initial == {"sound.max":(False,"default"), "sound.turn_end":(False,"global"),
+                   "sound.attention_required":(True,"global")}
+assert sound_config("set","sound.max","true")["changed"]
+assert sound_config("unset","sound.max")["changed"]
+from_env = sound_config("get","sound",env=dict(sound_env,GX_SOUND=" MAX "))["entries"]
+assert len(from_env) == 3 and all(e["origin"]=="env" and e["value"] for e in from_env)
+requests.clear()
+prior_steps = steps
+(repo / "sound-test.txt").write_text("attention")
+steps = [("read_file", {"path": "sound-test.txt"})]
+t = Terminal(flags=("--ask",), extra_env=sound_env)
+start = len(t.output)
+t.send(b"Read the file after approval.")
+t.expect(b"Allow? [y/N]")
+assert t.output[start:].count(b"\a") == 1
+os.write(t.fd,b"n\r")
+t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+assert t.output[start:].count(b"\a") == 1
+t.close(terminate=True)
+steps = prior_steps
+requests.clear()
+t = Terminal(extra_env=sound_env)
+t.send(b"/sound off")
+t.expect(b"A hook refused this setting change: locked")
+event = json.loads((sound_home / "events").read_text().strip())
+assert (event["source"], event["key"], event["old_value"], event["new_value"]) == ("settings","sound_level","off","off")
+assert json.loads(sound_file.read_text())["sound"]["attention_required"]
+(sound_home / "deny").unlink()
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"Sound level")
+t.expect(b"> Sound level             custom")
+os.write(t.fd,b"\x1b[C")
+t.expect(b"> Sound level             on")
+os.write(t.fd,b"\x1b[C")
+t.expect(b"> Sound level             max")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+assert json.loads(sound_file.read_text())["sound"] == {"turn_end":True,"attention_required":True,"max":True}
+t.close(terminate=True)
+t = Terminal(extra_env=sound_env)
+if sys.platform != "darwin":
+    assert b"\a" in t.output
+    start = len(t.output)
+    t.send(b"Check completion sound.")
+    t.expect(b"Session continued.")
+    t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+    assert t.output[start:].count(b"\a") == 1
+t.send(b"/sound")
+t.expect(b"sound: off")
+count = len((sound_home / "events").read_text().splitlines())
+t.send(b"/sound off")
+t.expect(b"sound: off")
+assert len((sound_home / "events").read_text().splitlines()) == count
+start = len(t.output)
+t.send(b"Check silent completion.")
+t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+assert b"\a" not in t.output[start:]
+t.close(terminate=True)
+
 # The picker and the typed command use the same model checks. A post-switch
 # hook observes the committed choice and supplies context for just one turn.
 switch_home = tmp / "model-switch-hooks"

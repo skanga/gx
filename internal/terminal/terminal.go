@@ -42,6 +42,7 @@ const modHelp = "/mods                 List, inspect, install, update, enable, d
 
 const help = `/help                 Show commands and keys
 /settings             Browse and change preferences
+/sound [on|off|max]   Toggle sounds and terminal bells
 /theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
 /version              Show the gx build version
@@ -119,6 +120,7 @@ type Terminal struct {
 	Storage, Repo      string
 	Version            string
 	sessionTitles      bool
+	sound              profile.Sound
 	collapseTools      bool
 	group              toolGroup
 	rexSessionRename   bool
@@ -724,7 +726,11 @@ func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
 		if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
 			return err
 		}
-		return t.saveUltrafastDefault(enabled, fromSettings)
+		err := t.saveUltrafastDefault(enabled, fromSettings)
+		if err == nil {
+			t.playSound("click")
+		}
+		return err
 	})
 }
 
@@ -755,6 +761,7 @@ func (t *Terminal) setFast(enabled, fromSettings, tokenPass bool) error {
 			t.UltrafastOverride = nil
 		}
 		t.saveFastDefault(enabled, fromSettings)
+		t.playSound("click")
 		if !fromSettings {
 			t.print("Fast mode: " + onOff(enabled) + "\n")
 			if enabled && tokenPass {
@@ -817,6 +824,7 @@ func (t *Terminal) changeEffort(choice string, save bool) error {
 			return err
 		}
 		t.showEffort("")
+		t.playSound("click")
 		return nil
 	})
 }
@@ -851,6 +859,16 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print(help)
 		} else {
 			t.print(strings.Replace(help, modHelp, "", 1))
+		}
+	case "/sound":
+		level := onOff(!t.sound.TurnEnd)
+		if len(fields) == 2 {
+			level = fields[1]
+		}
+		if len(fields) > 2 || !slices.Contains(soundLevels, level) {
+			t.print("usage: /sound [on|off|max]\n")
+		} else if err := t.setSound(level); err != nil {
+			t.print(err.Error() + "\n")
 		}
 	case "/theme":
 		t.themeCommand(fields[1:])
@@ -1141,6 +1159,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
 		}()
 	}
+	t.sound, runErr = profile.SoundPreferences(t.Storage, t.Repo)
+	if runErr != nil {
+		t.print("Sound settings: " + runErr.Error() + "\n")
+	}
+	t.playSound("bloom")
 	t.collapseTools, _, runErr = profile.JSONBoolSetting(t.Storage, profile.CollapseToolCalls)
 	if runErr != nil {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
@@ -1313,14 +1336,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	var cancel context.CancelFunc
 	var cancelTurn context.CancelCauseFunc
+	var turnCtx context.Context
 	startTurnContext := func() context.Context {
 		ctx, stop := context.WithCancelCause(turns)
-		cancelTurn = stop
+		turnCtx, cancelTurn = ctx, stop
 		cancel = func() { stop(nil) }
 		return ctx
 	}
 	cancelFromInput := func() {
 		if cancelTurn != nil {
+			if turnCtx.Err() == nil {
+				t.playSound("press")
+			}
 			cancelTurn(agent.ErrUserInterrupt)
 		} else if cancel != nil {
 			cancel()
@@ -1996,6 +2023,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			savedDraft = input
 			input = composer{}
 			waiting = &q
+			t.playSound("attention")
 			if q.batch != nil {
 				waiting.status = q.batch.status()
 				t.drawQuestion(q.batch)
@@ -2016,6 +2044,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.refreshContextLabel()
 			}
 			if workingTurn && t.raw {
+				if err == nil {
+					t.playSound("success")
+				} else if !errors.Is(err, context.Canceled) {
+					t.playSound("error")
+				}
 				if err == nil {
 					if summary, ops, ok := t.Agent.Session.LatestCompletedTurn(); ok {
 						var recap turnRecap
@@ -2311,7 +2344,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					} else {
 						head, _, args := strings.Cut(action, " ")
 						switch head {
-						case "/fast", "/ultrafast", "/status", "/usage", "/help":
+						case "/sound", "/fast", "/ultrafast", "/status", "/usage", "/help":
 							shortcutCommand = true
 						case "/effort":
 							shortcutCommand = args
@@ -2468,7 +2501,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					settingsMenu.attempted = true
 					loadCatalog("settings")
 				}
-				if needsModelCatalog(key) || key == "permission_mode" {
+				if needsModelCatalog(key) || key == "permission_mode" || key == "sound_level" {
 					delta := 1
 					if ev.key == left {
 						delta = -1
@@ -2809,6 +2842,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.draw(prefix, &input)
 					case done == nil && (len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != ""):
 						if confirmEscape("esc again to clear", 500*time.Millisecond) {
+							t.playSound("release")
 							input.clear()
 							t.images = nil
 						}
@@ -2842,7 +2876,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					if t.raw && waiting == nil {
 						refreshFiles()
+						wasVisible := len(input.slash.items) > 0
 						input.slash.update(&input)
+						if !wasVisible && len(input.slash.items) > 0 {
+							t.playSound("toggle")
+						}
 						input.updateWorkspaceActions()
 						input.updateInline(t.Agent.Workspace)
 					}

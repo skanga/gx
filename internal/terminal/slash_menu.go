@@ -73,7 +73,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && !(name == "/mods" && c.mods) && name != "/hook" && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" {
+	if hasArg && !(name == "/mods" && c.mods) && name != "/hook" && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" && name != "/sound" {
 		m.dismissed = false
 		return
 	}
@@ -163,8 +163,12 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 		m.allowlistArguments(query)
 		return
 	}
-	if m.command == "/permissions" {
-		for _, mode := range []string{"ask", "auto", "full-access", "reset"} {
+	if m.command == "/permissions" || m.command == "/sound" {
+		options := []string{"ask", "auto", "full-access", "reset"}
+		if m.command == "/sound" {
+			options = []string{"on", "off", "max"}
+		}
+		for _, mode := range options {
 			if strings.HasPrefix(mode, strings.ToLower(strings.TrimSpace(query))) {
 				m.items = append(m.items, slashCommand{name: mode})
 			}

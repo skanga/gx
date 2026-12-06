@@ -17,7 +17,7 @@ var helpGroups = []struct {
 	{"Session", "/new /resume /rename /fork /undo /copy /diff /compact"},
 	{"Account", "/login /logout /provider /usage /credits"},
 	{"Model", "/model /effort /fast /ultrafast"},
-	{"Appearance", "/settings /statusline /theme"},
+	{"Appearance", "/settings /statusline /theme /sound"},
 	{"Security", "/permissions /allowlist /mode"},
 	{"Workspace", "/workspace"},
 	{"Media", "/image /images /paste"},

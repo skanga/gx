@@ -171,6 +171,8 @@ Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool an
 
 A `SessionStart` hook runs before the first prompt in a saved session. Use the `startup` matcher for a new session and `resume` when reopening one. Its output becomes system context for subsequent requests in that session. A `SessionEnd` hook receives `reason=other` when switching or closing a session and `reason=exit` when quitting gx. A switch runs the hook in the background. Exit hooks share a 1.5-second budget. `--no-save` skips both session hooks.
 
+Use `/sound [on|off|max]` or the Sound level row in `/settings` to change notification sounds. On macOS gx plays chimes and rings the terminal bell for attention requests. Other platforms use the terminal bell and start with sound off. Max adds cues when slash completion opens and when double Escape clears a draft. Set `GX_SOUND` to override the saved preference at launch.
+
 In the terminal, Shift+Tab cycles through ask, auto, and full access. Changes to permission mode, reasoning effort, inference speed, status line items, prompt history, session titles, Rex session names, and tool-call grouping wait for matching `ConfigChange` hooks while the composer remains editable. Press Escape twice to cancel a pending check.
 
 A model selection checks its requested effort and speed before running `PreModelSwitch`. If a hook refuses any step, the previous model, effort, and speed stay active. After a successful model change, `PostModelSwitch` can supply context for the session’s next turn.

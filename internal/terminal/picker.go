@@ -409,6 +409,7 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 		t.print(err.Error() + "\n")
 	}
 	t.print("Model: " + id + "\n")
+	t.playSound("click")
 	return nil
 }
 

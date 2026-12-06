@@ -30,10 +30,12 @@ var settingsRows = []settingRow{
 	{"ultrafast", "Ultrafast mode", "Agent", "Request the highest-speed mode when the model supports it"},
 	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
 	{profile.SessionTitles, "Session titles", "Agent", "Generate a short session title from the first prompt"},
+	{"sound_level", "Sound level", "Notifications", "Choose off, on, or max sounds and terminal bells"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
 	{profile.RexSessionRename, "Rex session names", "Advanced", "In a Rex tab, name the Rex session after the chat title when Rex lets agents rename sessions"},
 }
-var settingsCategories = []string{"All", "Interface", "Agent", "Advanced"}
+var soundLevels = []string{"off", "on", "max"}
+var settingsCategories = []string{"All", "Interface", "Agent", "Notifications", "Advanced"}
 
 type settingsPanel struct {
 	catalog            []provider.CatalogModel
@@ -115,6 +117,8 @@ type settingChange struct {
 
 func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) string {
 	switch key {
+	case "sound_level":
+		return t.sound.Level()
 	case "model":
 		return t.Model
 	case "fast":
@@ -156,6 +160,9 @@ func (p *settingsPanel) supportsFast(id string) bool {
 
 func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
 	switch change.key {
+	case "sound_level":
+		i := max(0, slices.Index(soundLevels, t.sound.Level()))
+		return t.setSound(soundLevels[(i+change.delta+len(soundLevels))%len(soundLevels)])
 	case "permission_mode":
 		return t.changePermissionMode(nextPermissionMode(t.Agent.PermissionMode(), change.delta), permissionChange{save: true})
 	case "model":

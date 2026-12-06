@@ -15,6 +15,14 @@
       }
     },
     "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
+    "sound": {
+      "type": "object",
+      "properties": {
+        "attention_required": {"type": "boolean"},
+        "turn_end": {"type": "boolean"},
+        "max": {"type": "boolean"}
+      }
+    },
     "status_line": {
       "type": "object",
       "properties": {
@@ -83,6 +91,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "sound": {"$ref": "#/properties/sound"},
         "status_line": {
           "type": "object",
           "description": "Legacy overrides for context and session visibility.",

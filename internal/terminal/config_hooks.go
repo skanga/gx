@@ -58,7 +58,11 @@ func (c *settingCheck) stop() {
 }
 
 func (t *Terminal) changeSetting(source, key, oldValue, newValue, label string, apply func() error) error {
-	return t.checkChange("ConfigChange", source, label, oldValue != newValue, func(ctx context.Context) settingAnswer {
+	return t.checkSetting(source, key, oldValue, newValue, label, oldValue != newValue, apply)
+}
+
+func (t *Terminal) checkSetting(source, key, oldValue, newValue, label string, changed bool, apply func() error) error {
+	return t.checkChange("ConfigChange", source, label, changed, func(ctx context.Context) settingAnswer {
 		refusal, notices := t.Agent.ConfigChange(ctx, source, key, oldValue, newValue)
 		return settingAnswer{refusal: refusal, notices: notices}
 	}, apply)
