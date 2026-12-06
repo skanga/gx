@@ -10,9 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/profile"
 	"gx/internal/session"
 
 	"github.com/charmbracelet/x/term"
@@ -21,34 +24,40 @@ import (
 // Each instance runs its own terminal event loop. Only the foreground instance
 // receives keyboard input and writes to the physical terminal.
 type instanceHost struct {
-	out           io.Writer
-	file          *os.File
-	raw           bool
-	cooked        *term.State
-	requests      chan instanceRequest
-	exits         chan instanceExit
-	stopped       chan struct{}
-	workers       sync.WaitGroup
-	rows          []*terminalInstance
-	mu            sync.Mutex // serializes physical writes and changes of foreground
-	active        *terminalInstance
-	menu          bool
-	selected      string
-	selectCurrent bool
-	armed         string
-	editKey       key
-	roster        []instanceMenuRow
-	snapshots     chan instanceSnapshot
-	lastFrame     string
-	search        composer
-	previewID     string
-	preview       transcriptPager
-	generation    os.FileInfo
-	number, total int // foreground position under mu
+	storage        string
+	group          profile.HostGroup
+	changed        chan struct{}
+	awaitingPicker bool
+	recordError    string
+	out            io.Writer
+	file           *os.File
+	raw            bool
+	cooked         *term.State
+	requests       chan instanceRequest
+	exits          chan instanceExit
+	stopped        chan struct{}
+	workers        sync.WaitGroup
+	rows           []*terminalInstance
+	mu             sync.Mutex // serializes physical writes and changes of foreground
+	active         *terminalInstance
+	menu           bool
+	selected       string
+	selectCurrent  bool
+	armed          string
+	editKey        key
+	roster         []instanceMenuRow
+	snapshots      chan instanceSnapshot
+	lastFrame      string
+	search         composer
+	previewID      string
+	preview        transcriptPager
+	generation     os.FileInfo
+	number, total  int // foreground position under mu
 }
 
 type terminalInstance struct {
 	host     *instanceHost
+	root     atomic.Pointer[session.Session]
 	refresh  chan struct{}
 	snapshot instanceSnapshot
 	events   chan inputEvent
@@ -107,8 +116,8 @@ func (i *terminalInstance) command(command, argument string) error {
 
 // RunInstances shares a terminal between independent sessions. The factory opens
 // each additional session with the requested agent profile.
-func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create func(string) (*Terminal, error)) (runErr error) {
-	h := &instanceHost{out: first.Out, requests: make(chan instanceRequest), exits: make(chan instanceExit), snapshots: make(chan instanceSnapshot), stopped: make(chan struct{})}
+func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create func(name, resumeID string) (*Terminal, error)) (runErr error) {
+	h := &instanceHost{storage: first.Storage, awaitingPicker: first.PickSession, changed: make(chan struct{}, 1), out: first.Out, requests: make(chan instanceRequest), exits: make(chan instanceExit), snapshots: make(chan instanceSnapshot), stopped: make(chan struct{})}
 	h.file, _ = first.Out.(*os.File)
 	tty := h.file != nil && term.IsTerminal(in.Fd()) && term.IsTerminal(h.file.Fd())
 	h.raw = runtime.GOOS != "windows" && tty
@@ -131,9 +140,27 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			close(row.stop)
 		}
 		h.workers.Wait()
+		h.syncGroup()
+		if runErr == nil && h.active != nil {
+			id := h.active.root.Load().SavedID()
+			for _, row := range h.rows {
+				if id != "" {
+					break
+				}
+				id = row.root.Load().SavedID()
+			}
+			if id != "" {
+				newline := "\n"
+				if h.raw {
+					newline = "\r\n"
+				}
+				fmt.Fprintf(h.out, "Resume this session with:%sgx --resume %s%s", newline, id, newline)
+			}
+		}
 	}()
 	start := func(t *Terminal, resume, focus bool) {
 		i := &terminalInstance{host: h, refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
 		h.rows = append(h.rows, i)
@@ -155,15 +182,49 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		}()
 	}
 	start(first, resumed, true)
-	for n := 1; n < count; n++ {
-		t, err := create("")
-		if err != nil {
+	startup := func(resumeID string) error {
+		if resumeID != "" {
+			group, others, err := profile.RestoreHostGroup(h.storage, resumeID)
+			if err != nil {
+				fmt.Fprintf(first.instance, "Could not read session groups: %v\r\n", err)
+			}
+			h.group = group
+			for _, other := range others {
+				t, err := create(other.Profile, other.ID)
+				if err != nil {
+					if errors.Is(err, filelock.ErrBusy) {
+						// Another live host owns this sibling and may still update its record.
+						h.group = profile.HostGroup{}
+					}
+					if !errors.Is(err, os.ErrNotExist) {
+						fmt.Fprintf(first.instance, "Couldn't bring back session %s with this one: %v\r\n", other.ID, err)
+					}
+					continue
+				}
+				start(t, true, false)
+			}
+		}
+		for len(h.rows) < count {
+			t, err := create("", "")
+			if err != nil {
+				return err
+			}
+			start(t, false, false)
+		}
+		if len(h.rows) > 1 {
+			h.focus(h.rows[0])
+		}
+		h.syncGroup()
+		return nil
+	}
+	if !h.awaitingPicker {
+		var id string
+		if resumed {
+			id = h.rows[0].root.Load().ID()
+		}
+		if err := startup(id); err != nil {
 			return err
 		}
-		start(t, false, false)
-	}
-	if count > 1 {
-		h.focus(h.rows[0])
 	}
 	var refresh *time.Ticker
 	defer func() {
@@ -193,6 +254,8 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			read = nil
 		}
 		select {
+		case <-h.changed:
+			h.syncGroup()
 		case <-tick:
 			h.refreshMenu()
 		case snapshot := <-h.snapshots:
@@ -231,9 +294,14 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			}
 			var err error
 			switch req.command {
+			case "startup":
+				if h.awaitingPicker {
+					h.awaitingPicker = false
+					err = startup(req.argument)
+				}
 			case "/launch":
 				var next *Terminal
-				next, err = create(req.argument)
+				next, err = create(req.argument, "")
 				if err == nil {
 					start(next, false, false)
 					h.focus(h.rows[len(h.rows)-1])
@@ -253,6 +321,35 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 	}
 }
 
+func (i *terminalInstance) sessionChanged(s *session.Session) {
+	i.root.Store(s)
+	select {
+	case i.host.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (h *instanceHost) syncGroup() {
+	if h.awaitingPicker {
+		return
+	}
+	var members []profile.HostMember
+	for _, row := range h.rows {
+		s := row.root.Load()
+		if id := s.SavedID(); id != "" {
+			members = append(members, profile.HostMember{ID: id, Profile: s.AgentProfile().Name})
+		}
+	}
+	if err := h.group.Save(h.storage, members); err != nil {
+		if h.recordError != err.Error() && h.active != nil {
+			fmt.Fprintf(h.active, "Could not save session group: %v\r\n", err)
+			h.recordError = err.Error()
+		}
+	} else {
+		h.recordError = ""
+	}
+}
+
 // remove closes one of two or more roots and returns its surviving neighbor.
 func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
 	idx := slices.Index(h.rows, row)
@@ -265,6 +362,7 @@ func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
 	h.number, h.total = slices.Index(h.rows, h.active)+1, len(h.rows)
 	h.mu.Unlock()
 	close(row.stop)
+	h.syncGroup()
 	return next
 }
 

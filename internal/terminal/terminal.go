@@ -1477,6 +1477,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.PickSession {
 		picker = t.openResumePicker()
 	}
+	startupPicker := picker
+	waitingStartup := t.PickSession && t.instance != nil
 	launchProfile := t.Agent.Session.AgentProfile()
 	pendingProfile := t.PickProfile && picker != nil
 	pendingEffort := t.LaunchEffort
@@ -1629,7 +1631,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			<-done
 		}
 		t.hide()
-		if id := t.Agent.Session.SavedID(); runErr == nil && id != "" {
+		if id := t.Agent.Session.SavedID(); t.instance == nil && runErr == nil && id != "" {
 			t.print("Resume this session with:\ngx --resume " + id + "\n")
 		}
 	}()
@@ -2001,16 +2003,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	for {
-		if t.raw && observed != t.Agent.Session {
+		if (t.raw || t.instance != nil) && observed != t.Agent.Session {
 			settledStatus = programIdle
 			tab.base = tabBase("", fallbackTab)
 			lastTitle = ""
 			observed = t.Agent.Session
 			saved = observed.WhenSaved()
+			if t.instance != nil {
+				t.instance.sessionChanged(observed)
+			}
 			select {
 			case <-saved:
 				saved = nil
-				reportResume()
+				if t.raw {
+					reportResume()
+				}
 			default:
 			}
 		}
@@ -2040,6 +2047,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.Agent.MCP.AgentServers = launchProfile.Servers
 			pendingProfile = false
+		}
+		if waitingStartup && picker == nil {
+			waitingStartup = false
+			id := ""
+			if startupPicker != nil && t.Agent.Session.SavedID() != "" {
+				id = t.Agent.Session.ID()
+				if pendingEffort == "" {
+					pendingEffort = t.Agent.Session.AgentProfile().Effort
+				}
+			}
+			if err := t.instance.command("startup", id); err != nil {
+				return err
+			}
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
@@ -2351,7 +2371,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case <-saved:
 			saved = nil
-			reportResume()
+			if t.instance != nil {
+				t.instance.sessionChanged(observed)
+			}
+			if t.raw {
+				reportResume()
+			}
 		case <-wireClipboard.timeout:
 			if notice := wireClipboard.expire(); notice != "" {
 				t.print(notice + "\n")

@@ -727,7 +727,9 @@ func run() error {
 		}
 		client.Routing = w.Routing.With(client.Routing)
 		ap := s.AgentProfile()
-		if agentName != "" {
+		// Restored siblings already carry their profile definition in the session.
+		storedGroupProfile := resumeID != "" && !launch.resume && ap.Name == agentName
+		if agentName != "" && !storedGroupProfile {
 			ap, err = profile.LoadAgent(storage, repo, agentName)
 			if err == nil {
 				err = s.SetAgentProfile(ap)
@@ -749,7 +751,7 @@ func run() error {
 					return nil, err
 				}
 			}
-			if instanceEffort == "" && ap.Effort != "" && (!launch.resume || agentName != "" || s.ReasoningEffort() == "auto") {
+			if instanceEffort == "" && ap.Effort != "" {
 				instanceEffort = ap.Effort
 			}
 		}
@@ -766,11 +768,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	return terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name string) (*terminal.Terminal, error) {
-		if name == "" {
+	return terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name, id string) (*terminal.Terminal, error) {
+		if id == "" && name == "" {
 			name = agentName
 		}
-		return openInstance(launchOptions{}, name, "", nil)
+		return openInstance(launchOptions{}, name, id, nil)
 	})
 }
 func main() {

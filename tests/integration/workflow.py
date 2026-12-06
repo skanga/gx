@@ -5917,6 +5917,93 @@ finally:
     del suspended_requests[prompt]
     host.close(terminate=True)
 
+# Resume a saved group from a different member. An unsaved instance has no
+# record, but quitting from it still gives a usable resume command.
+group_state = tmp / "group-state"
+group_env = {"GX_HOME": str(group_state)}
+host = Terminal(extra_env=group_env)
+exchange(host, "First grouped conversation.")
+first = host.status(1, True)
+host.send(b"/launch")
+host.expect(b"gx 2/2")
+host.expect(b"gx> ")
+assert not list(group_state.glob("hosts/*.json"))
+exchange(host, "Second grouped conversation.")
+second = host.status(1, True)
+host.send(b"/launch")
+host.expect(b"gx 3/3")
+host.expect(b"gx> ")
+host.close(resume_id=first)
+record, = group_state.glob("hosts/*.json")
+assert json.loads(record.read_bytes())["sessions"] == [first, second]
+
+# In-app resume opens only the requested conversation, preserving the group
+# record for a later startup. A missing sibling is omitted on that startup.
+solo = Terminal(extra_env=group_env)
+solo.send(("/resume " + first).encode())
+solo.expect(b"Resumed " + first.encode())
+solo.expect(b"gx> ")
+assert solo.status(1, True) == first and b"gx 1/2" not in solo.output
+solo.close(resume_id=first)
+stored = json.loads(record.read_bytes())
+assert stored["sessions"] == [first, second]
+stored["sessions"].append("f" * 32)
+stored["profiles"].append("main")
+record.write_text(json.dumps(stored))
+
+host = Terminal(flags=("--resume", second), extra_env=group_env, first_output=b"gx 1/2")
+host.expect(b"gx> ")
+assert host.status(1, True) == second and b"Couldn't bring back" not in host.output
+exchange(host, "Back in the second conversation.")
+texts = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
+assert texts == ["Second grouped conversation.", "Back in the second conversation."], texts
+host.close(resume_id=second)
+assert json.loads(record.read_bytes())["sessions"] == [second, first]
+
+host = Terminal(pick=True, extra_env=group_env)
+host.send(b"First grouped conversation.")
+host.expect(b"gx 1/2")
+host.expect(b"gx> ")
+assert host.status(1, True) == first
+host.send(b"/close")
+host.expect(b"gx> ")
+assert host.status(2, True) == second
+host.close(resume_id=second)
+assert not list(group_state.glob("hosts/*.json"))
+
+# Each restored member uses its own saved profile and model. The effort
+# override from the first process lasts for that launch.
+for name, model_id, level in [("reader", "reader-model", "low"), ("writer", "writer-model", "high")]:
+    folder = group_state / "agents" / name
+    folder.mkdir(parents=True)
+    (folder / "profile.json").write_text(json.dumps({"description": name, "model": model_id, "effort": level}))
+host = Terminal(flags=("--profile", "reader", "--effort", "medium"), model="", extra_env=group_env)
+exchange(host, "Use the reader profile.")
+first = host.status(1, True)
+assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "medium"
+host.send(b"/launch writer")
+host.expect(b"gx 2/2")
+host.expect(b"gx> ")
+exchange(host, "Use the writer profile.")
+second = host.status(1, True)
+host.close(resume_id=second)
+record, = group_state.glob("hosts/*.json")
+assert json.loads(record.read_bytes())["profiles"] == ["reader", "writer"]
+host = Terminal(flags=("--resume", second), model="", extra_env=group_env, first_output=b"gx 1/2")
+host.expect(b"gx> ")
+assert host.status(1, True) == second
+exchange(host, "Continue writing.")
+assert requests[-1]["model"] == "writer-model" and requests[-1]["reasoning_effort"] == "high", (requests[-1]["model"], requests[-1].get("reasoning_effort"), requests[-1]["messages"][-1]["content"])
+host.send(b"/agents")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[B\r")
+host.expect(b"gx 2/2")
+host.expect(b"gx> ")
+assert host.status(1, True) == first
+exchange(host, "Continue reading.")
+assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "low"
+host.close(resume_id=first)
+
 t = Terminal()
 exchange(t, "First turn on chat.")
 t.send(b"/login")
