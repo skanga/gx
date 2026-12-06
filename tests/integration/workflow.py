@@ -2239,7 +2239,16 @@ requests.clear()
 prompt = "Wait for the Escape interrupt fixture."
 held, release = threading.Event(), threading.Event()
 suspended_requests[prompt] = held, release
-t = Terminal()
+interrupt_home = tmp / "interrupt-hook-profile"
+interrupt_home.mkdir()
+interrupt_env = {"GX_HOME": str(interrupt_home), "AI_AGENT": ""}
+(interrupt_home / "settings.json").write_text(json.dumps({"experimental": {"hooks": True}}))
+(interrupt_home / "hooks.json").write_text(json.dumps({"hooks": {"Interrupt": [{"hooks": [
+    {"type": "command", "command": 'cat >> "$GX_HOME/interrupts"; echo >> "$GX_HOME/interrupts"'}
+]}]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **interrupt_env),
+               capture_output=True, check=True)
+t = Terminal(extra_env=interrupt_env)
 try:
     t.send(prompt.encode())
     assert held.wait(10)
@@ -2259,6 +2268,11 @@ finally:
     release.set()
     del suspended_requests[prompt]
 t.close(terminate=True)
+interrupt_event, = [json.loads(line) for line in (interrupt_home / "interrupts").read_text().splitlines()]
+assert interrupt_event == {"session_id": interrupt_event["session_id"], "transcript_path": None,
+                           "cwd": str(repo), "permission_mode": "ask", "hook_event_name": "Interrupt",
+                           "fx_surface": "interactive", "fx_turn_id": 1}
+assert interrupt_event["session_id"]
 
 # At idle the same gesture clears the draft. An intervening Meta chord
 # cancels the first press, and neither the clear nor the chord submits text.

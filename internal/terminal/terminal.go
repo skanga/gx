@@ -1277,6 +1277,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		<-revocationsDone
 	}()
 	var cancel context.CancelFunc
+	var cancelTurn context.CancelCauseFunc
+	startTurnContext := func() context.Context {
+		ctx, stop := context.WithCancelCause(turns)
+		cancelTurn = stop
+		cancel = func() { stop(nil) }
+		return ctx
+	}
+	cancelFromInput := func() {
+		if cancelTurn != nil {
+			cancelTurn(agent.ErrUserInterrupt)
+		} else if cancel != nil {
+			cancel()
+		}
+	}
 	statusOffset := -1
 	var helpMenu *commandHelp
 	var settingsMenu *settingsPanel
@@ -1355,7 +1369,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if cancel != nil {
 			stopping := t.raw && t.showCompactionStopping()
-			cancel()
+			cancelFromInput()
 			return stopping
 		} else {
 			input.clear()
@@ -1697,8 +1711,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			checkedSession = t.Agent.Session
 			if t.Agent.Session.HasPendingTurn() {
 				t.hide()
-				ctx, stop := context.WithCancel(turns)
-				cancel = stop
+				ctx := startTurnContext()
 				done = make(chan error, 1)
 				workingTurn = true
 				if t.raw {
@@ -2001,6 +2014,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			cancel()
 			cancel = nil
+			cancelTurn = nil
 			done = nil
 			if pager != nil {
 				pager.render(t, 0)
@@ -2709,10 +2723,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						if confirmEscape("esc again to interrupt", time.Second) {
 							t.hide()
 							if t.raw && t.showCompactionStopping() {
-								cancel()
+								cancelFromInput()
 								continue
 							}
-							cancel()
+							cancelFromInput()
 						}
 						t.draw(prefix, &input)
 					case done == nil && (len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != ""):
@@ -3209,8 +3223,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			ctx, stop := context.WithCancel(turns)
-			cancel = stop
+			ctx := startTurnContext()
 			done = make(chan error, 1)
 			images := slices.Concat(t.images, draftImages)
 			t.images = nil

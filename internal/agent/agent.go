@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/mcp"
@@ -26,6 +27,10 @@ type Provider interface {
 }
 
 const defaultSystemPrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+
+var hookTurnNumber atomic.Uint64
+
+var ErrUserInterrupt = errors.New("user interrupted turn")
 
 var ErrSessionClosing = errors.New("session closing")
 
@@ -275,6 +280,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
+	turnID := hookTurnNumber.Add(1)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
 	basePrompt := a.SystemPrompt
 	if resume {
@@ -318,6 +324,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				summary.CancellationOrigin = "compaction"
 			}
 			saveErr = a.Session.InterruptTurn(partial.String(), summary)
+			if saveErr == nil && errors.Is(context.Cause(ctx), ErrUserInterrupt) && a.Profile != "" {
+				a.interruptHook(context.WithoutCancel(ctx), turnID)
+			}
 		}
 		if saveErr != nil {
 			runErr = errors.Join(runErr, saveErr)
