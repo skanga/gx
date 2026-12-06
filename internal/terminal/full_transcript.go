@@ -277,6 +277,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	agents        *agentList
 	messageMarker string
 	messageFill   string
 	palette       syntax.Palette
@@ -403,8 +404,43 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		w, h = 80, 24
 	}
 	w, h = max(1, w), max(1, h)
-	body := max(1, h-2)
-	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
+	title := "Full transcript"
+	footer := []string{"↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close"}
+	revision := p.revision
+	var messages []model.Message
+	var ops []session.Operation
+	main := true
+	if list := p.agents; list != nil {
+		list.refresh(t.Agent.Session)
+		index := list.index(list.selected)
+		row := list.rows[index].agent
+		main = index == 0
+		title = row.Name
+		footer = list.footer(h)
+		if list.sourceID != row.ID {
+			list.sourceID = row.ID
+			list.generation = nil
+			p.revision, revision = 0, 0
+			p.entries, p.cache = nil, nil
+			p.follow = true
+		}
+		if !main {
+			info, msgs, operations, err := row.Transcript(list.generation)
+			if err != nil {
+				title += " · transcript unavailable"
+				p.entries, p.cache = nil, nil
+				list.generation = nil
+			} else if list.generation != info {
+				revision++
+				messages, ops = msgs, operations
+				list.generation = info
+			}
+		}
+	}
+	if main {
+		revision, messages, ops = t.Agent.Session.TranscriptSince(p.revision)
+	}
+	body := max(1, h-1-len(footer))
 	resized := w != p.width
 	marker, fill := t.userMessageMarker(), t.userMessageFill()
 	if resized || p.cache == nil || fill != p.messageFill || marker != p.messageMarker {
@@ -425,7 +461,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	t.mu.Lock()
 	liveText := ""
-	if live := t.activeReply; live != nil {
+	if live := t.activeReply; main && live != nil {
 		liveText = live.source.String()
 	}
 	t.mu.Unlock()
@@ -438,7 +474,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-	b.WriteString(wrapRows("Full transcript", w)[0])
+	b.WriteString(wrapRows(title, w)[0])
 	for _, s := range p.viewport(k, body) {
 		if h > 1 {
 			b.WriteString("\r\n")
@@ -446,7 +482,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 	}
 	if h > 2 {
-		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, wrapRows("↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close", w)[0])
+		for i, line := range footer {
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, clipPanelText(line, w))
+		}
 	}
 	frame := b.String()
 	if frame != p.lastFrame || resized || p.height != h || k == 12 {

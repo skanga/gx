@@ -67,3 +67,36 @@ func TestInterruptedChildReportEvidence(t *testing.T) {
 		t.Fatal("queued work looked started")
 	}
 }
+
+func TestAgentRosterReadsActiveWriter(t *testing.T) {
+	parent := newSession(t, t.TempDir(), t.TempDir())
+	idle, err := parent.OpenChild("idle")
+	requireOK(t, err)
+	requireOK(t, idle.Close())
+	writer, err := parent.OpenChild("writer")
+	requireOK(t, err)
+	defer writer.Close()
+	requireOK(t, writer.TrackLive("example"))
+	requireOK(t, writer.BeginTurn(model.Message{Role: "user", Content: "child prompt"}, "", false))
+	requireOK(t, writer.SetWorking(true))
+	rows := parent.AgentRoster()
+	if len(rows) != 2 || rows[0].ID != writer.ID() || rows[0].State != "working" {
+		t.Fatal(rows)
+	}
+	stamp, msgs, _, err := rows[0].Transcript(nil)
+	requireOK(t, err)
+	if len(msgs) != 1 || msgs[0].Content != "child prompt" {
+		t.Fatal(msgs)
+	}
+	same, msgs, _, err := rows[0].Transcript(stamp)
+	requireOK(t, err)
+	if same != stamp || msgs != nil {
+		t.Fatal("unchanged transcript was reloaded")
+	}
+	requireOK(t, writer.AppendReply(model.Message{Role: "assistant", Content: "finished"}))
+	_, msgs, _, err = rows[0].Transcript(stamp)
+	requireOK(t, err)
+	if len(msgs) != 2 || msgs[1].Content != "finished" {
+		t.Fatal(msgs)
+	}
+}

@@ -1146,6 +1146,40 @@ t.close()
 steps = []
 requests.clear()
 
+# Agent navigation previews the selected transcript without submitting the
+# parent draft. Enter keeps the child visible and Escape returns to main.
+agent_list_env = dict(env, GX_HOME=str(tmp / "agent-list"), NO_COLOR="1")
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Inspect child fixture."}})]
+requests.clear()
+t = Terminal(extra_env=agent_list_env)
+t.send(b"Delegate the inspection.")
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.close()
+steps = []
+t = Terminal(True, extra_env=agent_list_env)
+assert "main ↓".encode() in t.output
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Agents 2")
+t.expect(b"reviewer  idle")
+t.expect(b"Enter switch")
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Inspect child fixture.")
+t.expect(b"Enter switch")
+os.write(t.fd, b"\r")
+t.expect(b"Ctrl+X agents")
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+os.write(t.fd, b"pending draft")
+t.expect(b"pending draft")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b")
+t.expect(b"pending draft")
+os.write(t.fd, b"\x15")
+t.close()
+requests.clear()
+
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
 recap_file = repo / "recap-test"

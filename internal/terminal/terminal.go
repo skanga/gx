@@ -426,6 +426,10 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
 		}
+		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
+			feedback = append(feedback, palette.Paint("statusline", agentDraftShortcut(c)))
+			spare--
+		}
 		if spare > 0 && len(t.statusItems) > 0 {
 			if line := t.statusSegments(width); line != "" {
 				segments := []string{line}
@@ -2370,12 +2374,43 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
+			if !ev.eof && pager != nil && pager.agents != nil {
+				list := pager.agents
+				wasBrowsing := list.browsing
+				if list.input(ev.key) {
+					closePager()
+					t.draw(prefix, &input)
+				} else {
+					k := ev.key
+					if wasBrowsing || list.browsing {
+						k = 0
+					}
+					pager.render(t, k)
+				}
+				continue
+			}
 			if !ev.eof && pager != nil {
 				if ev.key == 15 || ev.key == 27 || ev.key == 3 {
 					closePager()
 					t.draw(prefix, &input)
 				} else if ev.key != 0 {
 					pager.render(t, ev.key)
+				}
+				continue
+			}
+			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
+			if t.raw && agentShortcut && !ev.pasted && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
+				list := &agentList{browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
+				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
+				disarmExit()
+				disarmEscape()
+				clipboard.stop()
+				wireClipboard.abandon()
+				t.openTranscript()
+				pager.render(t, 0)
+				if done != nil {
+					pagerTimer = time.NewTicker(400 * time.Millisecond)
+					pagerTick = pagerTimer.C
 				}
 				continue
 			}

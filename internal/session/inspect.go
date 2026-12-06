@@ -215,9 +215,14 @@ func readSnapshot(root, repo, id string) (snapshot, error) {
 	if err != nil {
 		return state, err
 	}
-	path := f.Name()
 	defer f.Close()
-	if err = json.NewDecoder(f).Decode(&state); err != nil {
+	return decodeSnapshot(f, id)
+}
+
+func decodeSnapshot(f *os.File, id string) (snapshot, error) {
+	var state snapshot
+	path := f.Name()
+	if err := json.NewDecoder(f).Decode(&state); err != nil {
 		return state, err
 	}
 	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {

@@ -12,14 +12,17 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/model"
 )
 
 type LiveAgent struct {
-	Name    string      `json:"name"`
-	Address string      `json:"address"`
-	ID      string      `json:"id"`
-	State   string      `json:"state"`
-	Agents  []LiveAgent `json:"agents"`
+	snapshotPath string
+	updated      int64
+	Name         string      `json:"name"`
+	Address      string      `json:"address"`
+	ID           string      `json:"id"`
+	State        string      `json:"state"`
+	Agents       []LiveAgent `json:"agents"`
 }
 
 type LiveSession struct {
@@ -272,6 +275,8 @@ func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
 			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
+			entry.snapshotPath = filepath.Join(dir, child+".json")
+			entry.updated = info.ModTime().UnixNano()
 			if live, err := readLiveSession(dir, child); err == nil && live != nil {
 				entry.State = live.State
 			}
@@ -283,4 +288,54 @@ func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
 		agents = append(agents, entry)
 	}
 	return agents
+}
+
+// AgentRoster returns children belonging to this open root. Within each branch,
+// working children come first, then the most recently updated conversations.
+func (s *Session) AgentRoster() []LiveAgent {
+	s.mu.Lock()
+	path, id := s.path, s.id
+	hasChildren := len(s.state.Children) > 0
+	s.mu.Unlock()
+	if !hasChildren || path == "" {
+		return nil
+	}
+	bucket := filepath.Dir(path)
+	root := filepath.Dir(filepath.Dir(bucket))
+	rows := liveAgents(root, bucket, id, id, 1)
+	sortAgentRoster(rows)
+	return rows
+}
+func sortAgentRoster(rows []LiveAgent) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].State != rows[j].State {
+			return rows[i].State == "working"
+		}
+		return rows[i].updated > rows[j].updated
+	})
+	for i := range rows {
+		sortAgentRoster(rows[i].Agents)
+	}
+}
+
+// Transcript reads an immutable snapshot without acquiring the child's writer
+// lock. Atomic replacement gives each saved generation its own file identity.
+func (a LiveAgent) Transcript(previous os.FileInfo) (os.FileInfo, []model.Message, []Operation, error) {
+	f, err := openSnapshotFile(a.snapshotPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if previous != nil && os.SameFile(previous, info) && previous.ModTime() == info.ModTime() && previous.Size() == info.Size() {
+		return previous, nil, nil, nil
+	}
+	state, err := decodeSnapshot(f, a.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return info, state.Messages, state.Operations, nil
 }
