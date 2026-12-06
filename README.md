@@ -171,6 +171,8 @@ Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool an
 
 Use `PostToolBatch` to check a whole model step after its tools finish. The hook receives an ordered `tool_calls` array with each call’s ID, name, and effective input. It can add context for the next request or stop the turn.
 
+A `Stop` hook can ask gx to continue after an answer. Return `{"decision":"block","reason":"Run the tests first"}` to send that reason to the model. gx allows up to three hook continuations per turn. Use `PreModelRequest` and `PostModelRequest` to observe individual attempts, including retries. `StopFailure` reports the provider error when the turn ends on a failed request.
+
 A `PreCompact` command can exit with status 2 and write a reason to stderr to block compaction. On success, its text output supplies instructions to the summary model. A `PostCompact` command receives the number of archived turns and the summary size after gx saves the checkpoint. Both commands receive JSON on stdin with the session ID and a `manual` or `auto` trigger.
 
 ## Run one request from a script

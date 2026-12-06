@@ -538,7 +538,7 @@ func (t *Terminal) transcript() {
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole && m.Role != model.HookContextRole {
 			t.flushGroup()
 			q, question := questions[m.ToolCallID]
-			if m.Role == "assistant" {
+			if m.Role == "assistant" || m.Role == model.StopContinuationRole {
 				t.replayAssistant(m.Content)
 			} else if m.Role != "tool" || !question || q.Result != m.Content || !t.showQuestionResult(q.Status, m.Content) {
 				if m.Role == "tool" {

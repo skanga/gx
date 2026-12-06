@@ -452,12 +452,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	var permissionTurn permissions.Turn
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
-	var silentSteps int
+	var silentSteps, stopContinuations int
 	var askedSummary, continuedText bool
 	observe := func(m model.Message) {
 		switch m.Role {
 		case "user":
 			silentSteps, askedSummary, continuedText = 0, false, false
+			stopContinuations = 0
+		case model.StopContinuationRole:
+			stopContinuations++
+			continuedText = false
 		case "steering":
 			continuedText = false
 		case model.SummaryRequestRole:
@@ -496,6 +500,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	var submitted, visionRequired bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
+		progress.providerFailure = nil
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
 			return model.Message{}, err
@@ -645,6 +650,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			err = nil
 		}
 		if err != nil {
+			if a.Profile != "" && progress.providerFailure != nil && errors.Is(err, progress.providerFailure) {
+				a.stopFailure(ctx, err)
+			}
 			return err
 		}
 		if visionRequired && len(reply.Calls) == 0 && reply.OutputCut == nil {
@@ -665,6 +673,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				placeholder = true
 			}
 		}
+		if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && !placeholder &&
+			(a.Workspace.MaxAgentSteps == 0 || step+1 < a.Workspace.MaxAgentSteps) {
+			if err := a.checkStopHook(ctx, &reply, stopContinuations); err != nil {
+				return err
+			}
+		}
 		if err = a.appendReply(reply, progress); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
@@ -674,7 +688,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		observe(reply)
 		recovery.Observe(reply)
 		partial.Reset()
-		if reply.Role == model.SummaryRequestRole {
+		if reply.Role == model.StopContinuationRole && a.AssistantText != nil {
+			a.AssistantText("\n")
+		}
+		if reply.Role == model.SummaryRequestRole || reply.Role == model.StopContinuationRole {
 			step++
 			continue
 		}

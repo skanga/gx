@@ -17,10 +17,11 @@ type requestAttempt struct {
 }
 
 type turnProgress struct {
-	priorMS       int64
-	start         time.Time
-	compaction    time.Duration
-	input, output uint64
+	providerFailure error
+	priorMS         int64
+	start           time.Time
+	compaction      time.Duration
+	input, output   uint64
 }
 
 func (p *turnProgress) summaryAt(now time.Time) *model.TurnSummary {
@@ -84,6 +85,18 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 		summaryModel = primary
 		if attempt.summaryFallback {
 			summaryModel, name = fallback, fallback
+		}
+	}
+	observeRequest := purpose == "turn" && a.Profile != ""
+	if observeRequest {
+		count := len(history)
+		// gx carries the system instructions as the first history message.
+		if count > 0 && history[0].Role == "system" {
+			count--
+		}
+		a.observeHook(ctx, "PreModelRequest", map[string]any{"model": name, "message_count": count})
+		if err := ctx.Err(); err != nil {
+			return model.Message{}, err
 		}
 	}
 	start := time.Now()
@@ -174,6 +187,16 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 		} else if errors.Is(err, model.ErrContextOverflow) {
 			r.Failure = "request_too_large"
 		}
+	}
+	if observeRequest && ctx.Err() == nil {
+		var input, output *int64
+		if r.Outcome == "completed" {
+			input, output = r.Input, r.Output
+		}
+		a.observeHook(ctx, "PostModelRequest", map[string]any{"model": name, "outcome": r.Outcome, "input_tokens": input, "output_tokens": output})
+	}
+	if progress != nil {
+		progress.providerFailure = err
 	}
 	if provider != "" || name != "" {
 		var snapshot *model.TurnSummary

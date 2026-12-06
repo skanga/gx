@@ -503,16 +503,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	result.Output = output.String()
 	messages := s.Messages()[start:]
 	for i, m := range messages {
-		if m.Role == "assistant" || m.Role == model.SummaryRequestRole {
+		if m.Role == "assistant" || m.Role == model.SummaryRequestRole || m.Role == model.StopContinuationRole {
 			result.ServedModel = m.ServedModel
 			if m.ServedBy != "" {
 				result.Resolved = &m.ServedBy
 			}
 		}
-		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole {
+		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole || m.Role == model.StopContinuationRole {
 			result.Usage.Add(m.Usage)
 		}
-		if m.Role != "assistant" {
+		if m.Role != "assistant" && m.Role != model.StopContinuationRole {
 			continue
 		}
 		if len(m.Calls) == 0 {

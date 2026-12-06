@@ -1224,7 +1224,7 @@ func (s *Session) LastInputTokens() (int64, bool) {
 	defer s.mu.Unlock()
 	for i := len(s.state.Messages) - 1; i >= 0; i-- {
 		m := &s.state.Messages[i]
-		if m.Role == "assistant" && m.Usage != nil && m.Usage.Input != nil {
+		if (m.Role == "assistant" || m.Role == model.StopContinuationRole) && m.Usage != nil && m.Usage.Input != nil {
 			return *m.Usage.Input, true
 		}
 	}

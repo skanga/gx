@@ -89,6 +89,8 @@ type httpFailure struct {
 	detail string
 }
 
+func (e httpFailure) HTTPStatus() int { return e.status }
+
 func (e httpFailure) Error() string {
 	if e.detail != "" {
 		return e.detail

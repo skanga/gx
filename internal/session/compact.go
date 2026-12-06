@@ -150,6 +150,12 @@ func appendContext(history, messages []model.Message) []model.Message {
 			}
 			m = model.Message{Role: "user", Content: model.ToolSummaryPrompt, InterruptedReply: m.InterruptedReply}
 		}
+		if m.Role == model.StopContinuationRole {
+			replay := m.Clone()
+			replay.Role, replay.ContextNote, replay.InterruptedReply = "assistant", "", ""
+			history = append(history, replay)
+			m = model.Message{Role: "user", Content: m.ContextNote, InterruptedReply: m.InterruptedReply}
+		}
 		if m.Role == model.HookContextRole {
 			m.Role = "user"
 		}
@@ -264,6 +270,8 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 			continue
 		}
 		switch {
+		case m.Role == model.StopContinuationRole:
+			fmt.Fprintf(&b, "assistant: %s\n%s\n", m.Content, m.ContextNote)
 		case m.Role == "user", m.Role == "steering", m.Role == model.HookContextRole, m.Role == "assistant" && len(m.Calls) == 0:
 			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 		case m.Role == "tool":

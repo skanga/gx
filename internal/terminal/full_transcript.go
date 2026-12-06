@@ -219,7 +219,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			flush("", false)
 			steering++
 			add("steering> " + m.Content)
-		case "assistant", model.SummaryRequestRole:
+		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
 				add("[" + call.Name + "] " + call.Arguments)

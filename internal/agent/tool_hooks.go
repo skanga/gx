@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -98,6 +100,57 @@ func (h *toolHooks) finishBatch(ctx context.Context, calls []model.Call) error {
 		h.postNotes = append(h.postNotes, "<hook-context event=\"PostToolBatch\">\n"+*outcome.Context+"\n</hook-context>")
 	}
 	return h.agent.Session.AppendHookContext(append(h.preNotes, h.postNotes...))
+}
+
+// Model-request hooks observe the request without changing its result.
+func (a *Agent) observeHook(ctx context.Context, event string, fields map[string]any) {
+	if _, err := a.dispatchHook(ctx, event, "", false, fields); err != nil && ctx.Err() == nil {
+		a.notifyHook("warning", err.Error())
+	}
+}
+
+func (a *Agent) stopFailure(ctx context.Context, err error) {
+	status := http.StatusBadGateway
+	var response interface{ HTTPStatus() int }
+	var retry *model.RetryFailure
+	switch {
+	case errors.As(err, &response):
+		status = response.HTTPStatus()
+	case errors.Is(err, model.ErrContextOverflow):
+		status = http.StatusRequestEntityTooLarge
+	case errors.As(err, &retry) && retry.Cause == "rate_limited":
+		status = http.StatusTooManyRequests
+	case errors.As(err, &retry) && retry.Cause == "server":
+		status = http.StatusInternalServerError
+	}
+	a.observeHook(ctx, "StopFailure", map[string]any{"status": status, "error": model.RedactDiagnostic(err.Error())})
+}
+
+// A completed reply and its continuation are saved as one message so recovery
+// cannot end a turn between the hook's decision and the next request.
+func (a *Agent) checkStopHook(ctx context.Context, reply *model.Message, continuations int) error {
+	if a.Profile == "" || continuations >= 3 {
+		return nil
+	}
+	event := "Stop"
+	if a.HookSurface == "subagent" {
+		event = "SubagentStop"
+	}
+	outcome, err := a.dispatchHook(ctx, event, "", false, map[string]any{
+		"last_assistant_message": reply.Content, "stop_hook_active": continuations > 0,
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		a.notifyHook("warning", err.Error())
+		return nil
+	}
+	if outcome.Continue != nil {
+		reply.Role = model.StopContinuationRole
+		reply.ContextNote = fmt.Sprintf("<hook-context event=%q>\n%s\n</hook-context>", event, *outcome.Continue)
+	}
+	return nil
 }
 
 func visionRecord(v model.VisionResult) session.ToolResultRecord {

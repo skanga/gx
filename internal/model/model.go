@@ -39,6 +39,9 @@ const SummaryRequestRole = "summary_request"
 
 // HookContextRole stores provider-facing hook guidance within an existing turn.
 const HookContextRole = "hook_context"
+
+// StopContinuationRole retains an assistant reply and the hook note that continued its turn.
+const StopContinuationRole = "stop_continuation"
 const ToolSummaryPrompt = "Summarize what you just did."
 
 type Message struct {
@@ -58,7 +61,7 @@ type Message struct {
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string  `json:",omitempty"`
 	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
-	ContextNote      string  `json:",omitempty"` // Local guidance appended only to the provider-facing tool result.
+	ContextNote      string  `json:",omitempty"` // Local hook or tool guidance projected into provider history.
 	ToolImageHandle  string  `json:",omitempty"`
 	Images           []Image `json:",omitempty"`
 	Usage            *Usage  `json:",omitempty"`
