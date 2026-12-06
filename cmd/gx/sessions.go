@@ -155,7 +155,6 @@ func writeSavedSessions(w io.Writer, page session.Page, all bool) error {
 			style.hint(&out, "More", "gx sessions "+flags+"--cursor "+page.Cursor)
 		}
 		style.hint(&out, "Read a session", "gx session <session id> --tail 5")
-		style.hint(&out, "Read a subagent", "gx session <session id>/<name> --tail 5")
 		style.hint(&out, "Running now", "gx sessions --live")
 	}
 	if page.Skipped > 0 {

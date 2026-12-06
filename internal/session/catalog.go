@@ -278,6 +278,16 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 	if err != nil {
 		return p, err
 	}
+	native := make(map[string]bool)
+	include := func(s Summary) {
+		if s.Title == "" || (!all && s.Workspace != repo) {
+			return
+		}
+		if afterID != "" && (s.Updated > after || (s.Updated == after && s.ID >= afterID)) {
+			return
+		}
+		p.Sessions = append(p.Sessions, s)
+	}
 	for _, bucket := range dirs {
 		entries, err := os.ReadDir(bucket)
 		if errors.Is(err, os.ErrNotExist) {
@@ -291,6 +301,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 			if !ok || !validID(id) || !e.Type().IsRegular() {
 				continue
 			}
+			native[id] = true
 			s, err := readSummary(filepath.Join(bucket, e.Name()), id)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -299,14 +310,37 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 				p.Skipped++
 				continue
 			}
-			if s.Title == "" || (!all && s.Workspace != repo) {
-				continue
-			}
-			if afterID != "" && (s.Updated > after || (s.Updated == after && s.ID >= afterID)) {
-				continue
-			}
-			p.Sessions = append(p.Sessions, s)
+			include(s)
 		}
+	}
+	base := filepath.Dir(dir)
+	entries, err := os.ReadDir(base)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return p, err
+	}
+	for _, entry := range entries {
+		id := entry.Name()
+		if !entry.IsDir() || native[id] || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
+			continue
+		}
+		path := filepath.Join(base, id)
+		if _, err := os.Lstat(filepath.Join(path, "session.json")); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(path, "subagent", "owner.json")); err == nil {
+			continue
+		}
+		s, err := legacyCatalogSummary(path, id)
+		if err != nil {
+			info, statErr := entry.Info()
+			if !all || statErr != nil {
+				p.Skipped++
+				continue
+			}
+			stamp := info.ModTime().UnixMilli()
+			s = Summary{ID: id, Updated: stamp, Language: "und", displaySummary: displaySummary{Created: stamp, Title: "Untitled session"}}
+		}
+		include(s)
 	}
 	sort.Slice(p.Sessions, func(i, j int) bool {
 		a, b := p.Sessions[i], p.Sessions[j]
@@ -337,4 +371,16 @@ func catalogDirs(dir string) ([]string, error) {
 		}
 	}
 	return dirs, nil
+}
+
+func (s Summary) MarshalJSON() ([]byte, error) {
+	type fields Summary
+	if s.Workspace != "" {
+		return json.Marshal(fields(s))
+	}
+	return json.Marshal(struct {
+		fields
+		Workspace *string `json:"workspace_root"`
+		Origin    *string `json:"origin_workspace_root"`
+	}{fields: fields(s)})
 }

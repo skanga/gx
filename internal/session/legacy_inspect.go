@@ -11,6 +11,36 @@ import (
 	"strings"
 )
 
+type legacyHeader struct {
+	Version   int    `json:"schema_version"`
+	ID        string `json:"id"`
+	Child     bool   `json:"subagent_child"`
+	Created   int64  `json:"created_at_ms"`
+	Updated   int64  `json:"updated_at_ms"`
+	Language  string `json:"conversation_language"`
+	Workspace string `json:"workspace_root"`
+	Origin    string `json:"origin_workspace_root"`
+	Title     string `json:"title"`
+}
+
+func readLegacyHeader(dir, id string) (legacyHeader, error) {
+	var meta legacyHeader
+	header, err := openSnapshotFile(filepath.Join(dir, "session.json"))
+	if err != nil {
+		return meta, err
+	}
+	defer header.Close()
+
+	decoder := json.NewDecoder(header)
+	if decoder.Decode(&meta) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
+		return meta, ErrInvalidSessionFormat
+	}
+	if meta.Version != 4 {
+		return meta, ErrUnsupportedVersion
+	}
+	return meta, nil
+}
+
 // inspectLegacy reads the v1 event log without modifying the old session.
 // Each terminal event commits a turn. A pending prompt is absent from history.
 func inspectLegacy(root, id string, tail int) (Detail, error) {
@@ -26,25 +56,9 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	if err := checkStoreDirectory(dir); err != nil {
 		return result, err
 	}
-	header, err := openSnapshotFile(filepath.Join(dir, "session.json"))
+	meta, err := readLegacyHeader(dir, id)
 	if err != nil {
 		return result, err
-	}
-	defer header.Close()
-	var meta struct {
-		Version  int    `json:"schema_version"`
-		ID       string `json:"id"`
-		Child    bool   `json:"subagent_child"`
-		Created  int64  `json:"created_at_ms"`
-		Updated  int64  `json:"updated_at_ms"`
-		Language string `json:"conversation_language"`
-	}
-	decoder := json.NewDecoder(header)
-	if decoder.Decode(&meta) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
-		return result, ErrInvalidSessionFormat
-	}
-	if meta.Version != 4 {
-		return result, ErrUnsupportedVersion
 	}
 	if meta.Child {
 		return result, os.ErrNotExist
@@ -199,4 +213,58 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	}
 	result.trimHistory(tail)
 	return result, nil
+}
+
+// Catalog discovery counts committed turns without reconstructing their content.
+func legacyCatalogSummary(dir, id string) (Summary, error) {
+	var s Summary
+	m, err := readLegacyHeader(dir, id)
+	if err != nil || m.Child {
+		return s, err
+	}
+	if m.Workspace == "" || m.Origin == "" || m.Language == "" {
+		return s, ErrInvalidSessionFormat
+	}
+	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		return s, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return s, err
+	}
+	s = Summary{ID: id, Workspace: m.Workspace, Origin: m.Origin, Language: m.Language, Updated: m.Updated, displaySummary: displaySummary{Created: m.Created, Title: m.Title}}
+	if s.Title == "" {
+		s.Title = "Untitled session"
+	}
+	lines := bufio.NewReader(io.LimitReader(f, info.Size()))
+	for {
+		line, err := lines.ReadBytes('\n')
+		if err == io.EOF {
+			return s, nil
+		}
+		if err != nil {
+			return s, err
+		}
+		var frame struct {
+			Version int `json:"schema_version"`
+			Event   map[string]json.RawMessage
+		}
+		if json.Unmarshal(line, &frame) != nil || frame.Version < 1 || frame.Version > 3 || len(frame.Event) != 1 {
+			return s, ErrInvalidSessionFormat
+		}
+		for kind := range frame.Event {
+			switch kind {
+			case "turn_completed", "interrupted":
+				s.Turns++
+				fallthrough
+			case "context_checkpoint":
+				s.Updated = max(s.Updated, info.ModTime().UnixMilli())
+			case "user", "assistant", "tool_call", "tool_result", "steering":
+			default:
+				return s, ErrInvalidSessionFormat
+			}
+		}
+	}
 }
