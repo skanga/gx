@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -99,6 +100,50 @@ func directError(code int, msg string) map[string]any {
 }
 
 func (c *rpcClient) legacyTool(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		result, err := c.legacyToolOnce(ctx, server, params, confirm)
+		var failure *responseError
+		if !errors.As(err, &failure) || failure.Code != -32042 || c.legacyVersion != "2025-11-25" {
+			return result, err
+		}
+		forms := requiredURLForms(failure.Data.Elicitations)
+		if len(forms) == 0 {
+			return nil, err
+		}
+		// Consent to opening every destination precedes confirmation that the
+		// browser flow finished. Neither interaction sends a JSON-RPC reply.
+		for _, form := range append(forms, Form{ConfirmBrowserCompletion: true}) {
+			answer, askErr := confirm(ctx, server, form)
+			if askErr != nil {
+				return nil, askErr
+			}
+			if answer.Action != "accept" {
+				return nil, failure
+			}
+		}
+	}
+}
+
+func requiredURLForms(raw json.RawMessage) []Form {
+	var requests []json.RawMessage
+	if len(raw) > 128<<10 || json.Unmarshal(raw, &requests) != nil || len(requests) > 16 {
+		return nil
+	}
+	forms := make([]Form, 0, len(requests))
+	for _, params := range requests {
+		form, err := parseInputParams(params, "2025-11-25")
+		if err != nil || form.Browser == nil {
+			return nil
+		}
+		forms = append(forms, form)
+	}
+	return forms
+}
+
+func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
 	var cancelled atomic.Bool
 	finish := c.direct.begin(ctx, func(questionCtx context.Context, raw json.RawMessage) map[string]any {
 		form, err := parseInputParams(raw, c.legacyVersion)

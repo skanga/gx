@@ -188,6 +188,13 @@ func (p formPresenter) formValue(ctx context.Context, server, message string, fi
 }
 
 func (p formPresenter) confirmMCP(ctx context.Context, server string, form mcp.Form) (mcp.FormAnswer, error) {
+	if form.ConfirmBrowserCompletion {
+		choice, err := p.selectAnswer(ctx, fmt.Sprintf("Complete the browser flow requested by MCP server %s before retrying.", formLabel(server)), []string{"I completed it / Retry", "Cancel"}, false)
+		if err != nil || choice.index != 0 {
+			return mcp.FormAnswer{Action: "cancel"}, err
+		}
+		return mcp.FormAnswer{Action: "accept"}, nil
+	}
 	if form.Browser != nil {
 		return p.confirmURL(ctx, server, form.Browser)
 	}

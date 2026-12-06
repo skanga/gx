@@ -108,7 +108,10 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 
 type responseError struct {
 	Code int
-	Data struct{ Supported []string }
+	Data struct {
+		Supported    []string
+		Elicitations json.RawMessage
+	}
 }
 
 func (e *responseError) Error() string {

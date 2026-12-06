@@ -33,6 +33,7 @@ def change_catalog(listen_id):
 held_id = None
 listen_id = None
 catalog_page = 0
+required_call = None
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
@@ -170,6 +171,18 @@ for line in sys.stdin:
                             "items": ["x", 2], "filter": {"key": "01"}, "either": "40"}, args
         else:
             assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
+        if mode == "direct-required":
+            assert "inputResponses" not in msg["params"] and "requestState" not in msg["params"]
+            if required_call is None:
+                required_call = msg["id"]
+                urls = [{"mode": "url", "message": "Authorize", "url": os.environ["DESTINATION"] + suffix,
+                         "elicitationId": "private-id" + suffix} for suffix in ("", "#second")]
+                send(dict(id=required_call, error={"code": -32042, "message": "URL elicitation required",
+                                                   "data": {"elicitations": urls}}))
+            else:
+                assert required_call != msg["id"]
+                send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "AUTHORIZED_OK"}]}))
+            continue
         if mode.startswith("direct-"):
             assert held_id is None and "inputResponses" not in msg["params"]
             held_id = msg["id"]

@@ -15,9 +15,10 @@ import (
 )
 
 type Form struct {
-	Browser *BrowserRequest
-	Message string
-	Fields  []FormField
+	ConfirmBrowserCompletion bool
+	Browser                  *BrowserRequest
+	Message                  string
+	Fields                   []FormField
 }
 type FormField struct {
 	Name, Kind, Title, Description, Format string

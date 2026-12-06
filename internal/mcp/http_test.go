@@ -404,3 +404,80 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyHTTPURLRequired(t *testing.T) {
+	const target = `{"mode":"url","message":"Authorize","url":"https://example.test/private","elicitationId":"id1"}`
+	for _, tc := range []struct {
+		name, version, entries string
+		decisions              []string
+		retry                  bool
+	}{
+		{"confirmed", "2025-11-25", target, []string{"accept", "accept"}, true},
+		{"cancel after opening", "2025-11-25", target, []string{"accept", "cancel"}, false},
+		{"headless", "2025-11-25", target, nil, false},
+		{"unsupported version", "2025-06-18", target, nil, false},
+		{"invalid second URL", "2025-11-25", target + `,{"mode":"url","message":"Authorize","url":"file:///tmp/private","elicitationId":"id2"}`, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+			defer c.close()
+			c.legacyVersion = tc.version
+			c.http.version = tc.version
+			calls, questions := 0, 0
+			firstID := ""
+			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var request struct {
+					ID     json.RawMessage
+					Method string
+					Params map[string]json.RawMessage
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				if request.Method != "tools/call" || string(request.Params["arguments"]) != `{"x":1}` || request.Params["inputResponses"] != nil || request.Params["requestState"] != nil {
+					t.Fatalf("unexpected request: %+v", request)
+				}
+				calls++
+				payload := `"error":{"code":-32042,"message":"authorization","data":{"elicitations":[` + tc.entries + `]}}`
+				if calls == 1 {
+					firstID = string(request.ID)
+				} else {
+					if !tc.retry || calls != 2 || string(request.ID) == firstID {
+						t.Fatalf("unexpected retry %d id %s", calls, request.ID)
+					}
+					payload = `"result":{"content":[]}`
+				}
+				body := `{"jsonrpc":"2.0","id":` + string(request.ID) + "," + payload + "}"
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			var ask Confirmation
+			if tc.name != "headless" {
+				ask = func(ctx context.Context, server string, f Form) (FormAnswer, error) {
+					if questions >= len(tc.decisions) || server != "s" || (f.Browser != nil) != (questions == 0) || f.ConfirmBrowserCompletion != (questions == 1) {
+						t.Fatalf("unexpected prompt %d %+v", questions, f)
+					}
+					answer := tc.decisions[questions]
+					questions++
+					return FormAnswer{Action: answer}, nil
+				}
+			}
+			_, err := c.callTool(ctx, Match{Server: "s", wireName: "tool"}, json.RawMessage(`{"x":1}`), ask)
+			var rpc *responseError
+			switch {
+			case tc.retry:
+				if err != nil || calls != 2 {
+					t.Fatalf("retry: %v, %d calls", err, calls)
+				}
+			default:
+				if !errors.As(err, &rpc) || rpc.Code != -32042 {
+					t.Fatalf("expected original failure, got %v", err)
+				}
+			}
+			if questions != len(tc.decisions) {
+				t.Fatalf("got %d prompts", questions)
+			}
+		})
+	}
+}

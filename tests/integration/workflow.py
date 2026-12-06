@@ -5217,6 +5217,36 @@ for surface, decision in [("ask", "retry"), ("shell", "decline"), ("shell", "can
         t.close()
     else:
         t.close(finished=True)
+# A URL-required error holds the call until the user confirms completion.
+for action in ("retry", "decline"):
+    open_log.write_text("prepare opener\n")
+    cfg["env"].update(MODE="direct-required", LEGACY_VERSION="2025-11-25", DIRECT_ACTION=action, DESTINATION=destination)
+    cfg["operation_timeout_ms"] = 500
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    requests.clear()
+    wire.write_text("")
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("ask", "--no-color", "--yolo", "--no-save", "Call the legacy URL tool."),
+                 first_output=b"gx ask --help", extra_env=open_env)
+    t.expect(destination.encode())
+    t.send(b"1")
+    t.expect((destination + "#second").encode())
+    t.send(b"1" if action == "retry" else b"2")
+    if action == "retry":
+        t.expect(b"I completed it / Retry")
+        time.sleep(.6)
+        assert wire.read_text().splitlines().count("tools/call") == 1
+        t.send(b"1")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    assert wire.read_text().splitlines().count("tools/call") == (2 if action == "retry" else 1)
+    final_tool = requests[-1]["messages"][-1]["content"]
+    assert ("AUTHORIZED_OK" if action == "retry" else "-32042") in final_tool
+    assert "private-marker" not in json.dumps(requests) and "private-id" not in json.dumps(requests)
+    expected = [destination, destination + "#second"] if action == "retry" else [destination]
+    assert open_log.read_text().splitlines()[1:] == expected
+cfg.pop("operation_timeout_ms")
+del cfg["env"]["LEGACY_VERSION"], cfg["env"]["DIRECT_ACTION"]
 del cfg["env"]["DESTINATION"]
 
 cfg["env"]["MODE"] = "input"
