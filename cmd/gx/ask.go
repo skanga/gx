@@ -475,14 +475,18 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		display.restoreOutputSources(ops)
 		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 		var background *bool
-		theme := profile.RequestTheme(storage, o.overrides.theme)
+		theme, source := profile.RequestTheme(storage, o.overrides.theme)
 		if color && stdinTTY && profile.NamedThemeFollowsBackground(theme) {
 			background, readLine, err = terminal.ProbePromptBackground(ctx, os.Stdin, os.Stdout)
 			if err != nil {
 				return fail(1, "TerminalError", err)
 			}
 		}
-		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, profile.NamedPalette(storage, theme, color, background))
+		palette, notice := profile.StartupPalette(storage, theme, source, color, background)
+		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, palette)
+		if stdinTTY && notice != "" {
+			fmt.Fprintln(display.out, gateway.SafeLine(notice))
+		}
 		defer display.finishLine()
 	}
 	a := agent.Agent{HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}

@@ -1251,9 +1251,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.backgroundLight = &t.terminalBG.light
 		}
 	}
+	var themeNotice string
 	if interactiveTTY {
-		t.themeName = t.currentTheme()
-		palette := t.currentPalette(t.colorEnabled())
+		name, source := profile.RequestTheme(t.Storage, "")
+		t.themeName = name
+		palette, notice := profile.StartupPalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight)
+		themeNotice = notice
 		t.themePalette = &palette
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
@@ -1261,6 +1264,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
 	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
+	if themeNotice != "" {
+		t.print(gateway.SafeLine(themeNotice) + "\n")
+	}
 	if resumed {
 		t.transcript()
 	}

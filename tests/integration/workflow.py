@@ -3798,6 +3798,28 @@ for theme_env, override in (("", "geist"), ("geist", "dark")):
     t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
     t.expect(b"Done.")
     t.close(finished=True)
+# Unknown named themes report the source once, then render with the detected built-in palette.
+for source, env_theme in (("GX_THEME", "missing-test-theme"), ("--config", "")):
+    t = Terminal(flags=("ask", "--no-save", "--config", "theme=missing-test-theme", "Render a streamed Markdown fixture."),
+                 first_output=probe, extra_env=dict(ask_theme_env, GX_THEME=env_theme))
+    os.write(t.fd, light_reply + fence_reply)
+    notice = f"theme: {source} names missing-test-theme".encode()
+    t.expect(notice)
+    t.expect(b"\x1b[38;5;238mvar\x1b[39m")
+    t.expect(b"Done.")
+    t.close(finished=True)
+    assert t.output.count(notice) == 1
+
+fallback_home = tmp / "invalid-theme-profile"
+(fallback_home / "themes").mkdir(parents=True)
+(fallback_home / "themes" / "broken.json").write_text("{")
+(fallback_home / "settings.json").write_text('{"theme":"broken"}')
+t = Terminal(first_output=probe, extra_env=dict(ask_theme_env, GX_HOME=str(fallback_home), GX_THEME=""))
+os.write(t.fd, light_reply + fence_reply)
+t.expect(b"theme: settings.json names broken")
+t.expect(b"broken.json is not valid JSON")
+t.expect(b"gx> ")
+t.close()
 # The probe can share a read with typeahead; complete the approval only after its prompt.
 notification_home = tmp / "notification-profile"
 notification_home.mkdir()

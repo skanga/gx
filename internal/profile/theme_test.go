@@ -68,6 +68,31 @@ func TestProfileThemeOverridesAndSibling(t *testing.T) {
 	check("dark", "38;5;252")
 }
 
+func TestThemeFallbackNoticeForSibling(t *testing.T) {
+	storage := t.TempDir()
+	dir := filepath.Join(storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "demo-dark.json"), []byte(`{"type":"dark","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	light := true
+	if _, notice := StartupPalette(storage, "demo-dark", "settings.json", true, &light); notice != "" {
+		t.Fatal(notice)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "demo-light.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, notice := StartupPalette(storage, "demo-dark", "settings.json", true, &light)
+	if !p.Light || !strings.Contains(notice, "demo-light.json is not valid JSON") {
+		t.Fatal(notice)
+	}
+	if _, notice := StartupPalette(storage, "demo-dark", "settings.json", false, &light); notice != "" {
+		t.Fatal(notice)
+	}
+}
+
 func TestModThemeResolution(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("COLORFGBG", "15;0")
