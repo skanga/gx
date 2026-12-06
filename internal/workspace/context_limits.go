@@ -100,7 +100,7 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 }
 
 // Validate all input while retaining only the configured UTF-8 prefix.
-func (w *Workspace) instructionBlock(file, rel string) (string, error) {
+func (w *Workspace) instructionBlock(file, sourcePath, rel string) (string, error) {
 	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
 	f, err := w.openTextFile(file)
 	if err != nil {
@@ -118,6 +118,15 @@ func (w *Workspace) instructionBlock(file, rel string) (string, error) {
 	content, err := boundedFileText(f, info, limit)
 	if err != nil {
 		return "", err
+	}
+	if w.AllowInstruction != nil && strings.TrimSpace(content) != "" {
+		allow, err := w.AllowInstruction(sourcePath, info)
+		if err != nil {
+			return "", err
+		}
+		if !allow {
+			return fmt.Sprintf("\n<project-rules-omitted from=\"%s\" reason=\"a hook left it out\" />\n", html.EscapeString(filepath.ToSlash(rel))), nil
+		}
 	}
 	observed := int(info.Size())
 	marker := ""
@@ -159,7 +168,7 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
 		}
 		rel, _ := w.relative(file)
-		block, err := w.instructionBlock(resolved, rel)
+		block, err := w.instructionBlock(resolved, file, rel)
 		if err != nil {
 			return "", err
 		}

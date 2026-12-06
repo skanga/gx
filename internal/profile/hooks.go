@@ -378,6 +378,22 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 	return result, nil
 }
 
+// DecisionDigest changes when a hook file, trust decision, or enabled handler changes.
+func (list *HookInventory) DecisionDigest(event string) [32]byte {
+	h := sha256.New()
+	for _, file := range list.files {
+		fmt.Fprintf(h, "%s\x00%s\x00", file.Path, file.Digest)
+	}
+	for _, hook := range list.Hooks {
+		if hook.Event == event {
+			fmt.Fprintf(h, "%s\x00%s\x00", hook.ID, hook.Status)
+		}
+	}
+	var digest [32]byte
+	h.Sum(digest[:0])
+	return digest
+}
+
 type HookCommandError struct{ Code, Message string }
 
 func (e *HookCommandError) Error() string { return e.Message }

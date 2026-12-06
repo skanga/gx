@@ -102,6 +102,47 @@ func (h *toolHooks) finishBatch(ctx context.Context, calls []model.Call) error {
 	return h.agent.Session.AppendHookContext(append(h.preNotes, h.postNotes...))
 }
 
+var ErrPromptBlocked = errors.New("prompt blocked by hook")
+
+func (a *Agent) submitPrompt(ctx context.Context, prompt string) (string, string, error) {
+	if a.Profile == "" || a.HookSurface == "subagent" {
+		return prompt, "", nil
+	}
+	outcome, err := a.dispatchHook(ctx, "UserPromptSubmit", "", false, map[string]any{"prompt": prompt})
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	if err != nil {
+		a.notifyHook("warning", err.Error())
+		return prompt, "", nil
+	}
+	if outcome.Decision == "deny" || outcome.Stop != nil {
+		prefix, reason := "A hook blocked this prompt: ", outcome.Stop
+		if outcome.Decision == "deny" {
+			reason = outcome.Reason
+			for _, n := range outcome.Notices {
+				if n.Kind == "changed" && outcome.DecidedBy != nil && n.ID == *outcome.DecidedBy {
+					prefix = "Prompt stopped: "
+					break
+				}
+			}
+		}
+		detail := "no reason given"
+		if reason != nil {
+			detail = *reason
+		}
+		a.notifyHook("warning", prefix+detail)
+		return "", "", ErrPromptBlocked
+	}
+	if updated, ok := outcome.UpdatedInput.(string); ok {
+		prompt = updated
+	}
+	if outcome.Context == nil {
+		return prompt, "", nil
+	}
+	return prompt, "<hook-context event=\"UserPromptSubmit\">\n" + *outcome.Context + "\n</hook-context>", nil
+}
+
 // Model-request hooks observe the request without changing its result.
 func (a *Agent) observeHook(ctx context.Context, event string, fields map[string]any) {
 	if _, err := a.dispatchHook(ctx, event, "", false, fields); err != nil && ctx.Err() == nil {

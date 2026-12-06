@@ -166,7 +166,7 @@ func appendContext(history, messages []model.Message) []model.Message {
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""
 		if m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0 {
-			history = append(history, m.Clone())
+			history = appendPromptContext(history, m)
 		}
 		if m.OutputCut != nil {
 			note = m.CutNote()
@@ -181,6 +181,20 @@ func appendContext(history, messages []model.Message) []model.Message {
 		if partial != "" {
 			history = append(history, model.Message{Role: "assistant", Content: partial})
 		}
+	}
+	return history
+}
+
+// The user message owns its hook note on disk. Providers receive a separate
+// user-role message immediately after the prompt, including on session replay.
+func appendPromptContext(history []model.Message, m model.Message) []model.Message {
+	note := m.ContextNote
+	if m.Role == "user" {
+		m.ContextNote = ""
+	}
+	history = append(history, m.Clone())
+	if m.Role == "user" && note != "" {
+		history = append(history, model.Message{Role: "user", Content: note})
 	}
 	return history
 }
@@ -229,7 +243,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		}
 	}
 	if c.Folded && openUser >= 0 && openUser < start {
-		history = append(history, state.Messages[openUser].Clone())
+		history = appendPromptContext(history, state.Messages[openUser])
 	}
 	if c.Folded {
 		fmt.Fprintf(&b, "Earlier compactions L1 through L%d are available with read_tool_result. Search by text or open a record by ID.\n", index)
@@ -266,7 +280,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 			}
 		}
 		if start+i == openUser {
-			history = append(history, m.Clone())
+			history = appendPromptContext(history, m)
 			continue
 		}
 		switch {
@@ -397,7 +411,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 	if raw[start].Role != "user" {
 		for i := start - 1; i >= 0; i-- {
 			if raw[i].Role == "user" {
-				older = append(older, raw[i].Clone())
+				older = appendPromptContext(older, raw[i])
 				break
 			}
 		}

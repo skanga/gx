@@ -408,6 +408,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		case turn.Err() != nil:
 			issue = nil
 			reason = "cancelled"
+		case errors.Is(err, agent.ErrPromptBlocked):
+			reason = "refusal"
 		case errors.Is(err, agent.ErrStepLimit):
 			reason = "max_turn_requests"
 		case errors.Is(err, model.ErrOutputLimit):

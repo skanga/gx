@@ -149,7 +149,7 @@ type askResult struct {
 	Usage       model.Usage        `json:"usage"`
 	Error       string             `json:"error,omitempty"`
 	Partial     bool               `json:"partial,omitempty"`
-	Notices     []string           `json:"notices"`
+	Notices     []any              `json:"notices"`
 }
 
 func askContext() (context.Context, func()) {
@@ -203,7 +203,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
 		}
 	}
-	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []string{}})
+	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []any{}})
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 }
 
 func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
-	result := askResult{Calls: []askCall{}, Notices: []string{}}
+	result := askResult{Calls: []askCall{}, Notices: []any{}}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
 		result.Partial = result.Output != "" && result.Final == ""
@@ -437,7 +437,20 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			fmt.Fprintln(os.Stderr, "[notice]", message)
 		}
 	}
-	a.HookNotice = func(level, text string) { a.Notice(gateway.SafeLine(text)) }
+	a.HookNotice = func(level, text string) {
+		text = gateway.SafeLine(text)
+		tone := "neutral"
+		if level == "warning" {
+			tone = "warning"
+		}
+		result.Notices = append(result.Notices, map[string]string{"topic": "hooks", "tone": tone, "text": text})
+		if !o.quiet {
+			if display != nil {
+				display.finishLine()
+			}
+			fmt.Fprintln(os.Stderr, "[notice]", text)
+		}
+	}
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error
@@ -527,6 +540,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			status = "success"
 		}
 		result.Calls = append(result.Calls, askCall{op.Call.Name, status})
+	}
+	if errors.Is(err, agent.ErrPromptBlocked) {
+		result.Exit = 1
+		if writeErr := o.writeResult(result); writeErr != nil {
+			return writeErr
+		}
+		return errors.Join(errReported, &askFailure{1, err})
 	}
 	if errors.Is(err, agent.ErrStepLimit) {
 		result.Notices = append(result.Notices, err.Error())

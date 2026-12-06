@@ -20,6 +20,7 @@ import (
 )
 
 type Workspace struct {
+	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
 	ShellSteering         *ShellSteering

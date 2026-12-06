@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"gx/internal/profile"
 	"gx/internal/session"
 )
 
@@ -351,6 +353,46 @@ func TestAskRecoversAfterFirstResponseTimeout(t *testing.T) {
 		}
 		if err != nil || r.Final != "Verified." || len(r.Calls) != 1 || r.Steps != 1 || r.Recovery.State != "recovered" || r.Recovery.Attempt != 2 || r.Recovery.Cause != "dropped" || len(r.Notices) != 2 || !strings.Contains(diag.String(), "local did not send a first response within 60 ms") {
 			t.Fatal(r, err, diag.String())
+		}
+	}
+}
+
+func TestAskBlockedPromptNotice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	repo, storage := t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	if err := os.WriteFile(filepath.Join(storage, "hooks.json"), []byte(`{"hooks":{"UserPromptSubmit":[{"hooks":[{"id":"guard","type":"command","command":"echo policy >&2; exit 2"}]}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"experimental":{"hooks":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profile.ChangeHookTrust(context.Background(), storage, repo, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--json", "--stream-events"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--no-save", flag, "blocked")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		_ = cmd.Run()
+		var got struct {
+			Exit    int `json:"exit_code"`
+			Output  string
+			Notices []struct{ Topic, Tone, Text string }
+			Type    string
+			Calls   []askCall `json:"tool_calls"`
+		}
+		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal([]byte(lines[len(lines)-1]), &got) != nil || got.Exit != 1 || got.Output != "" || len(got.Calls) != 0 || len(got.Notices) != 1 {
+			t.Fatal(stdout.String(), stderr.String())
+		}
+		n := got.Notices[0]
+		if n.Topic != "hooks" || n.Tone != "warning" || n.Text != "A hook blocked this prompt: policy" || strings.TrimSpace(stderr.String()) != "[notice] "+n.Text || flag == "--stream-events" && got.Type != "result" {
+			t.Fatal(stdout.String(), stderr.String())
 		}
 	}
 }

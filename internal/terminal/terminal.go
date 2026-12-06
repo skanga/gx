@@ -2031,7 +2031,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				err = nil
 			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast on":
 				err = errors.New("gx cannot confirm that this model has an Ultrafast mode")
-			case wasManual && errors.Is(err, agent.ErrCompactHookBlocked):
+			case errors.Is(err, agent.ErrPromptBlocked), wasManual && errors.Is(err, agent.ErrCompactHookBlocked):
 				err = nil // The hook already displayed the reason.
 			case errors.Is(err, agent.ErrCompactionCancelled):
 				message = "Compaction cancelled. Try /compact again when ready."

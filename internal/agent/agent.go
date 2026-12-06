@@ -40,6 +40,8 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	instructionMu           sync.Mutex
+	instructionDecisions    []instructionDecision
 	HookSurface             string
 	HookNotice              func(severity, text string)
 	DiscardUnansweredPrompt bool
@@ -329,11 +331,21 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.RecoverPending(); err != nil {
 		return err
 	}
-	instructions, err := a.Workspace.Instructions(".")
+	var promptContext string
+	if !resume {
+		var err error
+		prompt, promptContext, err = a.submitPrompt(ctx, prompt)
+		if err != nil {
+			return err
+		}
+		progress.input = model.TextTokens(prompt)
+	}
+	turnWorkspace := *a.Workspace
+	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
+	instructions, err := turnWorkspace.Instructions(".")
 	if err != nil {
 		return err
 	}
-	turnWorkspace := *a.Workspace
 	if p, ok := a.Provider.(visionProvider); ok {
 		if name, fallback := p.VisionRoute(); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
@@ -397,7 +409,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		fresh := a.Session.CanGenerateTitle()
-		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt, a.RememberForContinue); err != nil {
+		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
 			return err
 		}
 		ownsTurn = true
