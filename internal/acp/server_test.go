@@ -481,3 +481,52 @@ func TestEditorFrameDepth(t *testing.T) {
 		t.Fatal("unexpected extra reply")
 	}
 }
+
+func TestRestoreRequestErrors(t *testing.T) {
+	store, repo := t.TempDir(), t.TempDir()
+	held, err := session.Open(store, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := held.Append(model.Message{Role: "user", Content: "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	s := server{initialized: true, workspaceRoot: repo, opts: Options{Storage: store, Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
+		saved, err := session.OpenWorkspaceID(store, cwd, id)
+		if err == nil {
+			saved.Close()
+			t.Fatal("unexpected successful open")
+		}
+		return nil, err
+	}}}
+	for _, method := range []string{"session/load", "session/resume"} {
+		for _, tc := range []struct {
+			params  string
+			code    int
+			message string
+		}{
+			{"", -32602, "Missing params"},
+			{"null", -32602, "Invalid hooks"},
+			{`{"cwd":"relative"}`, -32602, "Missing sessionId"},
+			{`{"sessionID":"x"}`, -32602, "Missing sessionId"},
+			{`{"sessionId":12}`, -32602, "Missing sessionId"},
+			{`{"sessionId":""}`, -32602, "Session not found"},
+			{`{"sessionId":"","cwd":"relative"}`, -32602, "cwd must be an absolute path"},
+			{`{"sessionId":"a/b"}`, -32602, "Session not found"},
+			{`{"hooks":null}`, -32602, "Invalid hooks"},
+			{`{"_meta":{"fx":{"hooks":{"captureContent":7}}}}`, -32602, "Invalid hooks"},
+			{`{"hooks":{},"_meta":{"fx":{"hooks":false}}}`, -32602, "Missing sessionId"},
+			{`{"sessionId":"` + held.ID() + `"}`, -32603, "Session is busy"},
+		} {
+			var raw json.RawMessage
+			if tc.params != "" {
+				raw = json.RawMessage(tc.params)
+			}
+			_, issue := s.dispatch(context.Background(), packet{Method: method, Params: raw})
+			if issue == nil || issue.Code != tc.code || issue.Message != tc.message {
+				t.Errorf("%s %s: got %+v, want %d %s", method, tc.params, issue, tc.code, tc.message)
+			}
+		}
+	}
+}

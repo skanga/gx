@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/filelock"
 	"gx/internal/jsonwire"
 	"gx/internal/mcp"
 	"gx/internal/model"
@@ -305,6 +306,46 @@ func (s *server) sessionWorkspace(raw json.RawMessage) (string, *rpcError) {
 	return "", &rpcError{-32602, "cwd must name an existing directory"}
 }
 
+type restoreParams struct {
+	sessionID      string
+	cwd, servers   json.RawMessage
+	profileServers bool
+}
+
+func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
+	var params restoreParams
+	if raw == nil {
+		return params, &rpcError{-32602, "Missing params"}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return params, &rpcError{-32602, "Invalid hooks"}
+	}
+	var meta, fx map[string]json.RawMessage
+	_ = json.Unmarshal(fields["_meta"], &meta)
+	_ = json.Unmarshal(meta["fx"], &fx)
+	hooks := fields["hooks"]
+	if hooks == nil {
+		hooks = fx["hooks"]
+	}
+	if hooks != nil {
+		var options map[string]json.RawMessage
+		if json.Unmarshal(hooks, &options) != nil || options == nil {
+			return params, &rpcError{-32602, "Invalid hooks"}
+		}
+		if capture := options["captureContent"]; capture != nil && string(capture) != "true" && string(capture) != "false" {
+			return params, &rpcError{-32602, "Invalid hooks"}
+		}
+	}
+	id := fields["sessionId"]
+	if len(id) == 0 || id[0] != '"' || json.Unmarshal(id, &params.sessionID) != nil {
+		return params, &rpcError{-32602, "Missing sessionId"}
+	}
+	params.cwd, params.servers = fields["cwd"], fields["mcpServers"]
+	params.profileServers = string(fx["profileMcpServers"]) == "true"
+	return params, nil
+}
+
 func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "initialize" {
 		if s.initialized {
@@ -360,7 +401,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		ConfigID, Value string
 		Prompt          []promptBlock
 	}
-	if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
+	if p.Method == "session/load" || p.Method == "session/resume" {
+		restore, issue := parseRestoreParams(p.Params)
+		if issue != nil {
+			return nil, issue
+		}
+		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
+		a.Meta.FX.ProfileMCPServers = restore.profileServers
+	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
 	switch p.Method {
@@ -385,7 +433,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if p.Method != "session/new" {
 			id = a.SessionID
 			if id == "" {
-				return nil, &rpcError{-32602, "Expected a session ID"}
+				return nil, &rpcError{-32602, "Session not found"}
 			}
 		}
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
@@ -409,7 +457,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
 					return nil, &rpcError{-32600, err.Error()}
 				}
-				if id != "" && errors.Is(err, os.ErrNotExist) {
+				if id != "" && errors.Is(err, filelock.ErrBusy) {
+					return nil, &rpcError{-32603, "Session is busy"}
+				}
+				if id != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrInvalidSessionID)) {
 					return nil, &rpcError{-32602, "Session not found"}
 				}
 				return nil, &rpcError{-32602, err.Error()}
