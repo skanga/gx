@@ -5049,6 +5049,57 @@ for variant in ("profile", "choice"):
     assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
     assert len(requests) == 2
     t.close()
+
+# One-shot terminal calls collect literal text and numbered choices on stderr.
+# Even a compact single-select has a review in ask.
+for variant in ("profile", "choice"):
+    cfg["env"]["MODE"] = "confirm-" + variant
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("ask", "--no-save", "--no-color", "--yolo", "Fill out the form."),
+                 first_output=b"gx ask --help")
+    if variant == "profile":
+        for prompt, line in [(b"requests name", b"xy"), (b"did not satisfy", b"1"), (b"requests name", b"Ana"),
+                             (b"requests age", b"23"), (b"requests ratio", b"0.3"),
+                             (b"requests enabled", b"2"), (b"requests color", b"2"),
+                             (b"include Alpha", b"2"), (b"include Beta", b"1"),
+                             (b"choose how to fill note", b"2")]:
+            t.expect(prompt)
+            t.send(line)
+    else:
+        t.expect(b"choose how to fill next")
+        t.send(b"1")
+        t.expect(b"requests next")
+        t.send(b"2")
+        t.expect(b"Current values:")
+        t.send(b"2")
+        t.expect(b"current value for next is Later")
+        t.send(b"2")
+        t.expect(b"choose how to fill next")
+        t.send(b"1")
+        t.expect(b"requests next")
+        t.send(b"1")
+    t.expect(b"Current values:")
+    assert wire.read_text().splitlines().count("tools/call") == 1
+    t.send(b"1")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
+
+cfg["env"]["MODE"] = "input"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+for mode in ("--json", "--stream-events", "--quiet"):
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("ask", mode, "--prompt-permissions", "--yolo", "--no-save", "Call the fixture."),
+                 first_output=b"[")
+    t.close(finished=True)
+    assert "asked for input gx can't give" in requests[-1]["messages"][-1]["content"]
+    assert wire.read_text().splitlines().count("tools/call") == 1
+
 cfg["env"]["MODE"] = "modern"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 

@@ -41,7 +41,12 @@ func (t *Terminal) selectFormAnswer(ctx context.Context, text string, options []
 	return formSelection{b.selected[0], b.answers[0]}, nil
 }
 
-func (t *Terminal) formValue(ctx context.Context, server, message string, field mcp.FormField, previous json.RawMessage) (json.RawMessage, string, error) {
+type formPresenter struct {
+	selectAnswer func(context.Context, string, []string, bool) (formSelection, error)
+	lineMode     bool
+}
+
+func (p formPresenter) formValue(ctx context.Context, server, message string, field mcp.FormField, previous json.RawMessage) (json.RawMessage, string, error) {
 	requirement := "optional"
 	if field.Required {
 		requirement = "required"
@@ -67,6 +72,18 @@ func (t *Terminal) formValue(ctx context.Context, server, message string, field 
 	}
 	for _, control := range []string{"Done", "Decline", "Skip", "Cancel", "Keep " + string(previous)} {
 		titles[control]++
+	}
+	if p.lineMode && (!field.Required || previous != nil) {
+		action, err := p.fillAction(ctx, server, message, field)
+		if err != nil || action == "cancel" {
+			return nil, "cancel", err
+		}
+		switch action {
+		case "Use default":
+			return previous, "", nil
+		case "Skip":
+			return nil, "", nil
+		}
 	}
 	var problem string
 	for {
@@ -106,7 +123,21 @@ func (t *Terminal) formValue(ctx context.Context, server, message string, field 
 		decline := len(labels)
 		labels = append(labels, "Decline", "Cancel")
 		free := field.Kind != "boolean" && field.Options == nil
-		selection, err := t.selectFormAnswer(ctx, head+problem, labels, free)
+		var selection formSelection
+		var err error
+		if p.lineMode && field.Kind == "array" {
+			selection.index = done
+			for i, opt := range field.Options {
+				q := fmt.Sprintf("MCP server %s: include %s in %s?\nReason: %s", formLabel(server), formLabel(opt.Label), formLabel(field.Name), formLabel(message))
+				answer, e := p.selectAnswer(ctx, q, []string{"Include", "Exclude"}, false)
+				if e != nil || answer.index < 0 {
+					return nil, "cancel", e
+				}
+				chosen[i] = answer.index == 0
+			}
+		} else {
+			selection, err = p.selectAnswer(ctx, head+problem, labels, free)
+		}
 		if err != nil || selection.index < 0 {
 			return nil, "cancel", err
 		}
@@ -142,6 +173,12 @@ func (t *Terminal) formValue(ctx context.Context, server, message string, field 
 			value = json.RawMessage(strings.TrimSpace(selection.text))
 		}
 		if err := field.Check(value); err != nil {
+			if p.lineMode {
+				retry, e := p.selectAnswer(ctx, "The answer did not satisfy the requested form constraints. "+err.Error(), []string{"Edit", "Cancel"}, false)
+				if e != nil || retry.index != 0 {
+					return nil, "cancel", e
+				}
+			}
 			problem = "\n" + err.Error()
 			continue
 		}
@@ -149,16 +186,28 @@ func (t *Terminal) formValue(ctx context.Context, server, message string, field 
 	}
 }
 
-func (t *Terminal) confirmMCP(ctx context.Context, server string, form mcp.Form) (mcp.FormAnswer, error) {
+func (p formPresenter) confirmMCP(ctx context.Context, server string, form mcp.Form) (mcp.FormAnswer, error) {
 	values := make(map[string]json.RawMessage, len(form.Fields))
 	for _, f := range form.Fields {
 		if f.Default != nil {
 			values[f.Name] = f.Default
 		}
 	}
+	editing := false
 	for {
 		for _, f := range form.Fields {
-			v, action, err := t.formValue(ctx, server, form.Message, f, values[f.Name])
+			if editing && p.lineMode {
+				q := fmt.Sprintf("MCP server %s: current value for %s is %s. Keep it or edit it?", formLabel(server), formLabel(f.Name), reviewValue(f, values[f.Name]))
+				selection, err := p.selectAnswer(ctx, q, []string{"Keep current", "Edit value", "Cancel"}, false)
+				if err != nil || selection.index < 0 || selection.index == 2 {
+					return mcp.FormAnswer{Action: "cancel"}, err
+				}
+				if selection.index == 0 {
+					continue
+				}
+				values[f.Name] = f.Default
+			}
+			v, action, err := p.formValue(ctx, server, form.Message, f, values[f.Name])
 			if err != nil || action != "" {
 				return mcp.FormAnswer{Action: action}, err
 			}
@@ -169,27 +218,25 @@ func (t *Terminal) confirmMCP(ctx context.Context, server string, form mcp.Form)
 			}
 		}
 		// fx submits a compact single-select directly.
-		if len(form.Fields) == 1 && form.Fields[0].Kind == "string" && len(form.Fields[0].Options) > 0 && len(form.Fields[0].Options) <= 3 {
+		if !p.lineMode && len(form.Fields) == 1 && form.Fields[0].Kind == "string" && len(form.Fields[0].Options) > 0 && len(form.Fields[0].Options) <= 3 {
 			return mcp.FormAnswer{Action: "accept", Content: values}, nil
 		}
 		var reviewText strings.Builder
-		fmt.Fprintf(&reviewText, "MCP server %s. %s\nCurrent values:", formLabel(server), formLabel(form.Message))
-		for _, field := range form.Fields {
-			value := "(skipped)"
-			if raw := values[field.Name]; raw != nil {
-				value = string(raw)
-			}
-			fmt.Fprintf(&reviewText, "\n%s = %s", formLabel(field.Name), formLabel(value))
+		fmt.Fprintf(&reviewText, "Review the completed form requested by MCP server %s.\nReason: %s\nCurrent values:", formLabel(server), formLabel(form.Message))
+		for _, f := range form.Fields {
+			fmt.Fprintf(&reviewText, "\n- %s: %s", formLabel(f.Name), reviewValue(f, values[f.Name]))
 		}
 		options := []string{"Submit", "Edit", "Decline", "Cancel"}
 		if len(form.Fields) == 0 {
 			options = []string{"Submit", "Decline", "Cancel"}
 		}
-		review, err := t.selectFormAnswer(ctx, reviewText.String(), options, false)
+		review, err := p.selectAnswer(ctx, reviewText.String(), options, false)
 		if err != nil || review.index < 0 {
 			return mcp.FormAnswer{Action: "cancel"}, err
 		}
 		switch options[review.index] {
+		case "Edit":
+			editing = true
 		case "Submit":
 			return mcp.FormAnswer{Action: "accept", Content: values}, nil
 		case "Cancel":
@@ -198,4 +245,55 @@ func (t *Terminal) confirmMCP(ctx context.Context, server string, form mcp.Form)
 			return mcp.FormAnswer{Action: "decline"}, nil
 		}
 	}
+}
+
+func reviewValue(f mcp.FormField, raw json.RawMessage) string {
+	if raw == nil {
+		return "(skipped)"
+	}
+	if f.Kind == "string" && len(f.Options) > 0 {
+		var value string
+		if json.Unmarshal(raw, &value) == nil {
+			for _, o := range f.Options {
+				if o.Value == value {
+					for _, other := range f.Options {
+						if other.Value != value && other.Label == o.Label {
+							return formLabel(o.Label + " (" + value + ")")
+						}
+					}
+					return formLabel(o.Label)
+				}
+			}
+		}
+	}
+	// JSON escapes ASCII controls. Replace nonprinting Unicode before display.
+	return strings.Map(func(r rune) rune {
+		if !strconv.IsGraphic(r) {
+			return '�'
+		}
+		return r
+	}, string(raw))
+}
+
+func (p formPresenter) fillAction(ctx context.Context, server, message string, field mcp.FormField) (string, error) {
+	labels := []string{"Enter a value"}
+	if field.Options != nil {
+		labels[0] = "Choose from list"
+	}
+	if field.Default != nil {
+		if field.Kind == "array" {
+			labels = append([]string{"Use default"}, labels...)
+		} else {
+			labels = append(labels, "Use default")
+		}
+	}
+	if !field.Required {
+		labels = append(labels, "Skip")
+	}
+	q := fmt.Sprintf("MCP server %s: choose how to fill %s.\nReason: %s", formLabel(server), formLabel(field.Name), formLabel(message))
+	selected, err := p.selectAnswer(ctx, q, labels, false)
+	if err != nil || selected.index < 0 {
+		return "cancel", err
+	}
+	return labels[selected.index], nil
 }

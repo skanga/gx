@@ -178,6 +178,7 @@ for line in sys.stdin:
             with Path(os.environ["WIRE"]).open("a") as wire:
                 print("answered", file=wire)
         if mode == "input":
+            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {}
             send(dict(id=msg["id"], result={"resultType": "input_required", "inputRequests": {
                 "team": {"method": "elicitation/create", "params": {"message": "Team?", "requestedSchema": {"type": "object"}}}}}))
             continue
