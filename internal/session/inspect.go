@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -361,9 +362,20 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			for _, call := range m.Calls {
 				step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
+					if op.Legacy != nil {
+						step.Calls[len(step.Calls)-1].ProviderResult = op.Legacy.ProviderResult
+						step.Results = append(step.Results, op.Legacy.InspectResult)
+						continue
+					}
 					turn.Execution.recordFile(op)
 					step.Results = append(step.Results, InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)})
 				}
+			}
+			if len(step.Results) > 1 && operations[step.Results[0].ID].Legacy != nil {
+				sort.SliceStable(step.Results, func(i, j int) bool {
+					a, b := operations[step.Results[i].ID].Legacy, operations[step.Results[j].ID].Legacy
+					return a != nil && (b == nil || a.Order < b.Order)
+				})
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
 		}

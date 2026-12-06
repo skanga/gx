@@ -13,6 +13,9 @@ import (
 const replayPrefix = "gx-replay-"
 
 func IsShellReplay(handle string) bool {
+	if legacyReplayName.MatchString(handle) {
+		return true
+	}
 	id, ok := strings.CutPrefix(handle, replayPrefix)
 	if !ok {
 		return false
@@ -67,35 +70,43 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 	if IsShellReplay(handle) {
 		for i := len(s.state.Operations) - 1; i >= 0; i-- {
 			op := s.state.Operations[i]
-			if op.Call.Name != "shell" || op.Status != "completed" {
+			if op.Call.Name != "shell" {
 				continue
 			}
 			var result struct {
 				Handle string `json:"full_output_handle"`
 			}
-			if json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) == nil && result.Handle == handle {
-				dir := s.replayDir()
-				info, err := os.Lstat(dir)
-				if err != nil {
-					return nil, err
+			filename := handle
+			if op.Legacy != nil {
+				if op.Legacy.Replay != handle || !strings.HasPrefix(op.Legacy.ReplayFile, replayPrefix) || !IsShellReplay(op.Legacy.ReplayFile) {
+					continue
 				}
-				if !info.IsDir() {
-					return nil, errors.New("invalid shell replay directory")
-				}
-				path := filepath.Join(dir, handle)
-				f, err := openSnapshotFile(path)
-				if err != nil {
-					return nil, err
-				}
-				opened, statErr := f.Stat()
-				entry, entryErr := os.Lstat(path)
-				parent, dirErr := os.Lstat(dir)
-				if statErr != nil || entryErr != nil || dirErr != nil || !entry.Mode().IsRegular() || !os.SameFile(entry, opened) || !os.SameFile(info, parent) {
-					f.Close()
-					return nil, ErrUnsafeRecoveryPath
-				}
-				return f, nil
+				filename = op.Legacy.ReplayFile
+			} else if op.Status != "completed" || !strings.HasPrefix(handle, replayPrefix) || json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) != nil || result.Handle != handle {
+				continue
 			}
+
+			dir := s.replayDir()
+			info, err := os.Lstat(dir)
+			if err != nil {
+				return nil, err
+			}
+			if !info.IsDir() {
+				return nil, errors.New("invalid shell replay directory")
+			}
+			path := filepath.Join(dir, filename)
+			f, err := openSnapshotFile(path)
+			if err != nil {
+				return nil, err
+			}
+			opened, statErr := f.Stat()
+			entry, entryErr := os.Lstat(path)
+			parent, dirErr := os.Lstat(dir)
+			if statErr != nil || entryErr != nil || dirErr != nil || !entry.Mode().IsRegular() || !os.SameFile(entry, opened) || !os.SameFile(info, parent) {
+				f.Close()
+				return nil, ErrUnsafeRecoveryPath
+			}
+			return f, nil
 		}
 	}
 	return nil, errors.New("ResultHandleNotFound: use a shell output handle from this conversation")

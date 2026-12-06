@@ -1,0 +1,153 @@
+package session
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/filelock"
+	"gx/internal/model"
+)
+
+// The preview and result order belong to the transcript. The authenticated
+// sidecar body in Operation.Result is available through the original handle.
+type legacyToolResult struct {
+	InspectResult
+	ProviderResult json.RawMessage
+	Order          int
+	HasBody        bool
+	Replay         string `json:",omitempty"`
+	ReplayFile     string `json:",omitempty"`
+}
+
+var legacyReplayName = regexp.MustCompile(`^fx-command-replay-[0-9a-f]{32}-([0-9a-f]{16})\.bin$`)
+var legacyResultName = regexp.MustCompile(`^result-[a-zA-Z0-9_-]{1,48}-[0-9a-f]{16}-([0-9a-f]{16})\.txt$`)
+
+func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, replay string) (Operation, model.Message, error) {
+	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
+	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
+	if msg.ToolFailed {
+		op.Status = "error"
+	}
+	match := legacyResultName.FindStringSubmatch(r.Handle)
+	if match == nil || r.StoredBytes > 8<<20 {
+		return op, msg, ErrInvalidSessionFormat
+	}
+	path := filepath.Join(dir, "tool-results")
+	if err := checkStoreDirectory(path); err != nil {
+		return op, msg, err
+	}
+	f, err := openSnapshotFile(filepath.Join(path, r.Handle))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return op, msg, err
+	}
+	if f != nil {
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, int64(r.StoredBytes)+1))
+		if err != nil {
+			return op, msg, err
+		}
+		sum := sha256.Sum256(data)
+		if len(data) == r.StoredBytes && hex.EncodeToString(sum[:8]) == match[1] && utf8.Valid(data) {
+			op.Result = string(data)
+			op.Legacy.HasBody = true
+		}
+	}
+	msg.Content = op.modelOutput()
+	return op, msg, nil
+}
+
+func (op Operation) modelOutput() string {
+	r := op.Legacy
+	if r == nil {
+		return op.Result
+	}
+	if r.Truncated {
+		return fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n%s\n</tool_result_preview>\n<tool_result_handle>%s</tool_result_handle>\nFull result is stored outside session JSON. Use read_tool_result with this handle to inspect a byte range or literal query.", r.Handle, r.StoredBytes, r.Output, r.Handle)
+	}
+	if len(r.Output) == r.StoredBytes {
+		return r.Output
+	}
+	if r.HasBody {
+		return op.Result
+	}
+	return "Saved tool-result content is unavailable. The complete output could not be restored."
+}
+
+// Decode a replay once so existing byte-offset and search readers work on the
+// original output stream. The destination is shared by forks and retries.
+func (s *Session) importLegacyReplay(dir string, r *legacyToolResult) error {
+	match := legacyReplayName.FindStringSubmatch(r.Replay)
+	if match == nil {
+		return nil
+	}
+	for _, part := range []string{"logs", "commands"} {
+		dir = filepath.Join(dir, part)
+		if err := checkStoreDirectory(dir); err != nil {
+			return err
+		}
+	}
+	f, err := openSnapshotFile(filepath.Join(dir, r.Replay))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tmp, err := s.NewShellReplay()
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	hash := sha256.New()
+	reader := bufio.NewReader(io.TeeReader(f, hash))
+	var magic [8]byte
+	if _, err = io.ReadFull(reader, magic[:]); err != nil || string(magic[:]) != "FXRPLY01" {
+		return nil
+	}
+	for {
+		var frame [9]byte
+		_, err = io.ReadFull(reader, frame[:])
+		if err == io.EOF {
+			break
+		}
+		n := binary.LittleEndian.Uint64(frame[1:])
+		if err != nil || frame[0] > 1 || n == 0 || n > 1<<20 {
+			return nil
+		}
+		if _, err = io.CopyN(tmp, reader, int64(n)); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	if !strings.HasPrefix(digest, match[1]) {
+		return nil
+	}
+	if err = tmp.Sync(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	r.ReplayFile = replayPrefix + digest[:32] + ".bin"
+	path := filepath.Join(filepath.Dir(tmp.Name()), r.ReplayFile)
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return filelock.SyncDir(filepath.Dir(path))
+}

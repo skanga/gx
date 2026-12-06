@@ -47,6 +47,12 @@ func (s *Session) ToolResult(handle string) (string, error) {
 		}
 		return "", errors.New(missing)
 	}
+	for i := len(s.state.Operations) - 1; i >= 0; i-- {
+		op := s.state.Operations[i]
+		if op.Legacy != nil && op.Legacy.ResultMetadata != nil && op.Legacy.Handle == handle && op.Legacy.HasBody {
+			return op.Result, nil
+		}
+	}
 	if len(handle) != len("result-")+sha256.Size*2+len(".txt") || !strings.HasPrefix(handle, "result-") || !strings.HasSuffix(handle, ".txt") {
 		return "", errors.New(missing)
 	}

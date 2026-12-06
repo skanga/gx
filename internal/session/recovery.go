@@ -207,7 +207,7 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 func recoveryLedger(s *snapshot) bool {
 	ops := map[string]Operation{}
 	for _, op := range s.Operations {
-		if _, dup := ops[op.Call.ID]; dup {
+		if _, dup := ops[op.Call.ID]; dup || (op.Legacy != nil && op.Legacy.ResultMetadata == nil) {
 			return false
 		}
 		ops[op.Call.ID] = op
@@ -244,7 +244,7 @@ func recoveryLedger(s *snapshot) bool {
 		case "tool":
 			c, found := pending[m.ToolCallID]
 			op, ok := ops[m.ToolCallID]
-			if !found || !ok || op.Call != c || op.Status == "" || op.Status == "started" || op.Result != m.Content {
+			if !found || !ok || op.Call != c || op.Status == "" || op.Status == "started" || op.modelOutput() != m.Content {
 				return false
 			}
 			kept = append(kept, op)

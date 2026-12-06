@@ -24,9 +24,10 @@ import (
 )
 
 type Operation struct {
-	DisplayError             string `json:",omitempty"`
-	ShellOwner               string `json:",omitempty"`
-	FullFileView             bool   `json:",omitempty"`
+	Legacy                   *legacyToolResult `json:",omitempty"`
+	DisplayError             string            `json:",omitempty"`
+	ShellOwner               string            `json:",omitempty"`
+	FullFileView             bool              `json:",omitempty"`
 	Call                     model.Call
 	Approval, Status, Result string
 	Target, RepeatOf         string
