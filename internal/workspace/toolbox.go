@@ -397,7 +397,7 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 	previews := make([]string, len(remote))
 	for i, m := range remote {
 		previews[i] = m.Description
-		remote[i] = w.MCP.Selected(m)
+		remote[i] = w.MCP.SearchRow(m)
 	}
 	allTools := len(tools)
 	for {
@@ -438,12 +438,18 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 			continue
 		}
 		if len(remote) > 0 {
-			last := len(remote) - 1
-			if remote[last].Arguments != nil {
-				remote[last].Arguments = nil
-				remote[last].Description = previews[last]
-			} else {
-				remote = remote[:last]
+			removed := false
+			for i := len(remote) - 1; i >= 0; i-- {
+				if remote[i].Arguments != nil {
+					remote[i].Arguments = nil
+					remote[i].OpenForArguments = true
+					remote[i].Description = previews[i]
+					removed = true
+					break
+				}
+			}
+			if !removed {
+				remote = remote[:len(remote)-1]
 			}
 			continue
 		}

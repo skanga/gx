@@ -19,6 +19,8 @@ import (
 type Runtime struct {
 	InstructionBytes       int
 	InstructionLimitSource string
+	SchemaBytes            int
+	SchemaLimitSource      string
 	Notice                 func(string)
 	Confirm                Confirmation
 	releaseMods            func()
@@ -41,12 +43,13 @@ func (e catalogRefusal) Error() string { return string(e) }
 type toolIdentity struct{ server, name string }
 
 type Match struct {
-	Name            string          `json:"name"`
-	Server          string          `json:"server"`
-	Description     string          `json:"description"`
-	Arguments       json.RawMessage `json:"arguments,omitempty"`
-	fullDescription string
-	wireName        string
+	Name             string          `json:"name"`
+	Server           string          `json:"server"`
+	Description      string          `json:"description"`
+	Arguments        json.RawMessage `json:"arguments,omitempty"`
+	OpenForArguments bool            `json:"open_for_arguments,omitempty"`
+	fullDescription  string
+	wireName         string
 }
 
 func sameServer(s, v *Server) bool {
@@ -195,19 +198,11 @@ func (r *Runtime) ReviewSchema(alias string) string {
 	if !ok || len(m.Arguments) == 0 {
 		return ""
 	}
-	var schema strings.Builder
-	encoder := json.NewEncoder(&schema)
-	encoder.SetEscapeHTML(false)
-	err := encoder.Encode(struct {
-		Type        string          `json:"type"`
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		InputSchema json.RawMessage `json:"inputSchema"`
-	}{"function", alias, r.Selected(m).Description, m.Arguments})
+	schema, err := r.selectedSchema(r.Selected(m))
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSuffix(schema.String(), "\n")
+	return schema
 }
 
 func (r *Runtime) KnownTool(alias string) bool {
@@ -319,7 +314,6 @@ func (r *Runtime) find(alias string) (Match, error) {
 }
 
 func (r *Runtime) Open(name string) (string, error) {
-	var result any
 	if s := r.server(name); s != nil {
 		if err := r.load(s); err != nil {
 			return "", err
@@ -333,15 +327,22 @@ func (r *Runtime) Open(name string) (string, error) {
 		sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 		if len(tools) > 0 && len(tools) <= 10 {
 			selected := slices.Clone(tools)
+			complete := true
 			for i, m := range selected {
-				selected[i] = r.Selected(m)
+				selected[i] = r.SearchRow(m)
+				if selected[i].OpenForArguments {
+					complete = false
+					break
+				}
 			}
-			page, err := json.Marshal(map[string]any{"tools": selected, "count": len(tools), "total_matches": len(tools)})
-			if err != nil {
-				return "", err
-			}
-			if len(page) <= 8192 {
-				return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, page), nil
+			if complete {
+				page, err := json.Marshal(map[string]any{"tools": selected, "count": len(tools), "total_matches": len(tools)})
+				if err != nil {
+					return "", err
+				}
+				if len(page) <= 8192 {
+					return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, page), nil
+				}
 			}
 		}
 		var b strings.Builder
@@ -351,14 +352,16 @@ func (r *Runtime) Open(name string) (string, error) {
 		}
 		fmt.Fprintf(&b, "Search this server with toolbox search and server %q for tool arguments.", name)
 		return b.String(), nil
-	} else {
-		m, err := r.find(name)
-		if err != nil {
-			return "", err
-		}
-		result = r.Selected(m)
 	}
-	data, err := json.Marshal(result)
+	m, err := r.find(name)
+	if err != nil {
+		return "", err
+	}
+	selected := r.Selected(m)
+	if _, err := r.selectedSchema(selected); err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(selected)
 	return string(data), err
 }
 
@@ -427,9 +430,15 @@ func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
 
 // PrepareArguments uses an already discovered definition for the review
 // screen. It does not start a server before the user approves the call.
-func (r *Runtime) PrepareArguments(alias, args string) (string, string) {
-	schema := r.aliases[alias].Arguments
-	return repairArguments(schema, args), string(schema)
+func (r *Runtime) PrepareArguments(alias, args string) (string, string, error) {
+	m, ok := r.aliases[alias]
+	if !ok {
+		return args, "", nil
+	}
+	if _, err := r.selectedSchema(r.Selected(m)); err != nil {
+		return "", "", err
+	}
+	return repairArguments(m.Arguments, args), string(m.Arguments), nil
 }
 
 func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
@@ -442,6 +451,9 @@ func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema s
 	}
 	m, err := r.find(alias)
 	if err != nil {
+		return "", err
+	}
+	if _, err := r.selectedSchema(r.Selected(m)); err != nil {
 		return "", err
 	}
 	if reviewedSchema == "" {

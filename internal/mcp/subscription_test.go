@@ -161,7 +161,10 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 		}
 	}
 	reject = 0
-	args, schema := r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	args, schema, prepErr := r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 	phase = "changed-schema"
 	notice("notifications/tools/list_changed", listen.id, "")
 	if _, err := io.WriteString(listen.w, ": barrier\n\n"); err != nil {
@@ -171,7 +174,10 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 	if _, err := r.RunPrepared(context.Background(), "mcp_remote_fresh", args, schema); err == nil || !strings.Contains(err.Error(), "changed after review") || len(calls) != before {
 		t.Fatalf("changed definition: calls %v, err %v", calls, err)
 	}
-	args, schema = r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	args, schema, prepErr = r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 	if args != `{"n":40}` {
 		t.Fatalf("review arguments: %s", args)
 	}

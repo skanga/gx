@@ -5095,12 +5095,64 @@ for mode in ("modern", "legacy"):
         assert "catalog" not in description
     else:
         assert description.endswith("Use &lt;catalog&gt; &amp; café.")
+        schema_json = json.dumps({"type":"function", "name":alias, "description":description, "inputSchema":found["arguments"]},
+                                 ensure_ascii=False, separators=(",", ":"))
+        selected_bytes = len(schema_json.encode())
     assert outputs[2] == {"server": "fixture", "tool": alias,
                           "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "isError": False}}
     assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 1
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
+
+# Search measures the compact input schema. Opening and executing measure the complete
+# selected function, including the UTF-8 description, instructions and JSON envelope.
+cfg["env"]["MODE"] = "modern"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+for budget in (selected_bytes, selected_bytes - 1, 1):
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"search":"echo", "server":"fixture", "limit":1}),
+             ("toolbox", {"open":alias}), ("toolbox", {"run":alias, "arguments":typed})]
+    t = Terminal(flags=("--full-access", "--context-limit", f"mcp_selected_schema_bytes={budget}"))
+    exchange(t, "Search, open and run the fixture under the configured schema limit.")
+    results = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+    row = results[0]["mcp_tools"][0]
+    if budget == 1:
+        assert row["open_for_arguments"] and "arguments" not in row
+    else:
+        assert row["arguments"] == {"type":"object"}
+    if budget == selected_bytes:
+        assert results[1]["name"] == alias and "result" in results[2]
+        assert wire.read_text().splitlines().count("tools/call") == 1
+    else:
+        expected = {"name":"mcp_selected_schema_bytes", "tool":alias, "action":"rejected",
+                    "observed_bytes":selected_bytes, "effective_bytes":budget, "source":"command line",
+                    "override":"--context-limit mcp_selected_schema_bytes=BYTES|off"}
+        assert results[1] == results[2] == {"context_limit_rejection":expected}, results
+        assert "tools/call" not in wire.read_text()
+    t.close(terminate=True)
+
+# A cold run applies the profile setting before sending tools/call. An explicit
+# launch override can lift it even when the profile rejects every schema.
+saved_profile = profile_settings.read_bytes()
+settings = json.loads(saved_profile)
+settings.setdefault("context_limits", {})["mcp_selected_schema_bytes"] = 0
+profile_settings.write_text(json.dumps(settings))
+for override in ((), ("--context-limit", "mcp_selected_schema_bytes=off")):
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run":alias, "arguments":typed})]
+    t = Terminal(flags=("--full-access", *override))
+    exchange(t, "Call the fixture directly.")
+    output = json.loads(requests[-1]["messages"][-1]["content"])
+    if override:
+        assert "result" in output and wire.read_text().splitlines().count("tools/call") == 1
+    else:
+        assert output["context_limit_rejection"]["source"] == "global settings"
+        assert "tools/call" not in wire.read_text()
+    t.close(terminate=True)
+profile_settings.write_bytes(saved_profile)
 
 # The selected schema types the arguments shown for approval and sent to
 # the server. A direct cold call gets the same repair after discovery.

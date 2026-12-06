@@ -429,7 +429,10 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if err != nil {
 			return nil, err
 		}
-		args, schema := w.MCP.PrepareArguments(call.Name, call.Arguments)
+		args, schema, err := w.MCP.PrepareArguments(call.Name, call.Arguments)
+		if err != nil {
+			return nil, err
+		}
 		call.Arguments = args
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
 	}

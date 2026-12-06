@@ -340,6 +340,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		diagnostics = append(diagnostics, notes...)
 		runtime.InstructionBytes, runtime.InstructionLimitSource = turnWorkspace.ContextLimits.MCPInstructionLimit()
+		runtime.SchemaBytes, runtime.SchemaLimitSource = turnWorkspace.ContextLimits.MCPSchemaLimit()
 		if runtime.Configured() {
 			turnWorkspace.MCP = runtime
 		} else {

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -77,4 +78,53 @@ func (r *Runtime) Selected(m Match) Match {
 	}
 	m.Description = modelScalar(strings.TrimRight(desc, " \t\r\n\v\f")) + "\n\nServer instructions: " + modelScalar(prefix) + marker
 	return m
+}
+
+func (r *Runtime) schemaLimit() (int, string) {
+	if r.SchemaLimitSource == "" {
+		return 64 << 10, "compiled default"
+	}
+	return r.SchemaBytes, r.SchemaLimitSource
+}
+
+// Search rows carry an input schema. Opening or running the tool selects
+// the entire function definition, including its name and description.
+func (r *Runtime) SearchRow(m Match) Match {
+	limit, _ := r.schemaLimit()
+	if len(m.Arguments) > limit {
+		m.Arguments = nil
+		m.OpenForArguments = true
+		return m
+	}
+	selected := r.Selected(m)
+	if _, err := r.selectedSchema(selected); err != nil {
+		return m
+	}
+	return selected
+}
+
+func (r *Runtime) selectedSchema(m Match) (string, error) {
+	var schema strings.Builder
+	encoder := json.NewEncoder(&schema)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(struct {
+		Type        string          `json:"type"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		InputSchema json.RawMessage `json:"inputSchema"`
+	}{"function", m.Name, m.Description, m.Arguments})
+	if err != nil {
+		return "", err
+	}
+	definition := strings.TrimSuffix(schema.String(), "\n")
+	limit, source := r.schemaLimit()
+	if len(definition) > limit {
+		rejection, _ := json.Marshal(map[string]any{"context_limit_rejection": map[string]any{
+			"name": "mcp_selected_schema_bytes", "tool": m.Name, "action": "rejected",
+			"observed_bytes": len(definition), "effective_bytes": limit, "source": source,
+			"override": "--context-limit mcp_selected_schema_bytes=BYTES|off",
+		}})
+		return "", errors.New(string(rejection))
+	}
+	return definition, nil
 }

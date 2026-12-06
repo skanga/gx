@@ -148,6 +148,9 @@
         "project_instructions_total_bytes": {
           "$ref": "#/$defs/byte_limit"
         },
+        "mcp_selected_schema_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
         "mcp_server_instructions_bytes": {
           "$ref": "#/$defs/byte_limit"
         },

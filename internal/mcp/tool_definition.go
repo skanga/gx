@@ -99,6 +99,11 @@ func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
 		return Tool{}, "a name is used by two tools"
 	}
 	description, _ := def["description"].(string)
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, t.schema); err != nil {
+		return Tool{}, unusableTool
+	}
+	t.schema = compact.Bytes()
 	t.fullDescription = description
 	first, _, _ := strings.Cut(description, "\n")
 	t.Description = strings.Trim(first, " \t\v\f\r")
