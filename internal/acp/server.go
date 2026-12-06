@@ -47,11 +47,12 @@ type packet struct {
 	Error   *rpcError       `json:"error"`
 }
 type active struct {
-	catalog        []provider.CatalogModel
-	catalogChecked time.Time
-	a              *agent.Agent
-	cancel         context.CancelFunc
-	done           chan struct{}
+	recoveryVisible bool
+	catalog         []provider.CatalogModel
+	catalogChecked  time.Time
+	a               *agent.Agent
+	cancel          context.CancelFunc
+	done            chan struct{}
 }
 
 func (s *active) busy() bool {
@@ -343,7 +344,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	go func() {
 		defer s.workers.Done()
 		defer cancel()
-		err := s.prompt(turn, v.a, prompt, images)
+		err := s.prompt(turn, v, prompt, images)
 		reason := "end_turn"
 		var issue *rpcError
 		if turn.Err() != nil {
@@ -364,10 +365,21 @@ func modeOptions(current string) (object, []object) {
 	}
 	return object{"currentModeId": current, "availableModes": modes}, []object{{"id": "mode", "category": "mode", "name": "Session Mode", "type": "select", "currentValue": current, "options": options}}
 }
-func (s *server) prompt(ctx context.Context, a *agent.Agent, text string, images []model.Image) error {
+func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image) error {
+	a := v.a
 	id := a.Session.ID()
 	update := func(data object) {
 		s.update(id, data)
+	}
+	a.RetryStatus = func(status model.RetryStatus) {
+		var recovery any
+		if status.State != "" {
+			recovery = status
+		} else if !v.recoveryVisible {
+			return
+		}
+		v.recoveryVisible = status.State != ""
+		update(object{"sessionUpdate": "session_info_update", "_meta": object{"fx": object{"modelResponseRecovery": recovery}}})
 	}
 	a.Print = func(string) {}
 	a.AssistantText = func(t string) {
