@@ -55,6 +55,25 @@ func buildVersion() string {
 	return "(devel)"
 }
 
+func launchUltrafast(override *bool) (*bool, error) {
+	raw, ok := os.LookupEnv("GX_ULTRAFAST")
+	if !ok {
+		return override, nil
+	}
+	var enabled bool
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "on", "yes", "true":
+		enabled = true
+	case "0", "off", "no", "false":
+	default:
+		return override, errors.New("GX_ULTRAFAST must be a boolean")
+	}
+	if override != nil {
+		return override, nil
+	}
+	return &enabled, nil
+}
+
 func run() error {
 	programResume := terminal.TakeProgramResume()
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
@@ -518,7 +537,7 @@ func run() error {
 		return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
 	}
 	if verb == "status" {
-		return showStatus(storage, *mode, effort, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
+		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
 	}
 	if verb == "provider" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -530,22 +549,12 @@ func run() error {
 		defer stop()
 		return listModels(ctx, client, connections, command[1:], os.Stdout)
 	}
-	if raw, ok := os.LookupEnv("GX_ULTRAFAST"); ok {
-		var v bool
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "1", "on", "yes", "true":
-			v = true
-		case "0", "off", "no", "false":
-		default:
-			err := errors.New("GX_ULTRAFAST must be a boolean")
-			if isAsk {
-				return ask.inputFailure(1, "InvalidUltrafastMode", err.Error())
-			}
-			return err
+	ultra, err := launchUltrafast(ultra)
+	if err != nil {
+		if isAsk {
+			return ask.inputFailure(1, "InvalidUltrafastMode", err.Error())
 		}
-		if ultra == nil {
-			ultra = &v
-		}
+		return err
 	}
 	if verb == "acp" {
 		return runACP(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)

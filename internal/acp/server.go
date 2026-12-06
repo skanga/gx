@@ -275,8 +275,13 @@ func bareCompact(blocks []promptBlock, rerun json.RawMessage) bool {
 	return found
 }
 
+// AvailableCommands lists slash commands an editor can send in a prompt.
+func AvailableCommands() []map[string]any {
+	return []object{{"name": "compact", "description": "Summarize context into a fresh window"}}
+}
+
 func (s *server) commands() error {
-	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact", "description": "Summarize context into a fresh window"}}})
+	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": AvailableCommands()})
 }
 
 // An editor connection retains its last successfully activated workspace,

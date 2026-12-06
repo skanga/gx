@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/acp"
 	"gx/internal/mcp"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -62,7 +63,7 @@ func statusText(value string) string {
 	return b.String()
 }
 
-func showStatus(storage, mode, effort string, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
+func showStatus(storage, mode, effort string, ultra *bool, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -147,6 +148,7 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	field("permission_mode", mode)
 	data["mode"] = mode
 	data["modes"] = profile.ModeChoices()
+	data["commands"] = acp.AvailableCommands()
 	field("workspace", w.Root)
 	if inventory, err := profile.LoadHooks(storage, w.Root); err == nil {
 		summary := summarizeHooks(inventory)
@@ -160,6 +162,18 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	field("history_turns", 0)
 	field("session_permission_grants", 0)
 	field("agent_step_limit", w.MaxAgentSteps)
+	requested, err := profile.UltrafastDefault(storage, w.Root)
+	if err != nil {
+		return err
+	}
+	override, err := launchUltrafast(ultra)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gx: config user: invalid_ultrafast_mode_override;", err)
+	}
+	if override != nil {
+		requested = *override
+	}
+	field("ultrafast_requested", requested)
 	health := mcp.LocalHealth(storage, cwd)
 	data["mcp"] = health
 	if asJSON {
