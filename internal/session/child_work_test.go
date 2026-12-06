@@ -99,6 +99,19 @@ func TestAgentRosterReadsActiveWriter(t *testing.T) {
 	if len(msgs) != 2 || msgs[1].Content != "finished" {
 		t.Fatal(msgs)
 	}
+	labels := rows[0].SearchLabels(AgentSearchLabels{})
+	if labels.Purpose != "child prompt" || labels.info == nil {
+		t.Fatal(labels)
+	}
+	if same := rows[0].SearchLabels(labels); same.info != labels.info {
+		t.Fatal("unchanged search labels were reloaded")
+	}
+	_, _, err = writer.Rename("Parser review")
+	requireOK(t, err)
+	labels = rows[0].SearchLabels(labels)
+	if labels.Title != "Parser review" || labels.Purpose != "child prompt" {
+		t.Fatal(labels)
+	}
 }
 
 func TestChildReportOutcomeTable(t *testing.T) {

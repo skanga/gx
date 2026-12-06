@@ -318,6 +318,32 @@ func sortAgentRoster(rows []LiveAgent) {
 	}
 }
 
+// AgentSearchLabels holds the title and purpose from one saved generation.
+type AgentSearchLabels struct {
+	Title, Purpose string
+	info           os.FileInfo
+}
+
+func (a LiveAgent) SearchLabels(previous AgentSearchLabels) AgentSearchLabels {
+	f, err := openSnapshotFile(a.snapshotPath)
+	if err != nil {
+		return AgentSearchLabels{}
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return AgentSearchLabels{}
+	}
+	if previous.info != nil && os.SameFile(previous.info, info) && previous.info.ModTime() == info.ModTime() && previous.info.Size() == info.Size() {
+		return previous
+	}
+	state, err := decodeSnapshot(f, a.ID)
+	if err != nil {
+		return AgentSearchLabels{}
+	}
+	return AgentSearchLabels{Title: state.currentTitle(), Purpose: state.childWork().Purpose, info: info}
+}
+
 // Transcript reads an immutable snapshot without acquiring the child's writer
 // lock. Atomic replacement gives each saved generation its own file identity.
 func (a LiveAgent) Transcript(previous os.FileInfo) (os.FileInfo, []model.Message, []Operation, error) {

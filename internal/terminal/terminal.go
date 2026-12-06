@@ -2441,6 +2441,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
+			if ev.pasted && pager != nil && pager.agents != nil && pager.agents.browsing {
+				list := pager.agents
+				list.browsing = false
+				list.search = composer{}
+				if list.selected == t.Agent.Session.ID() {
+					closePager()
+				}
+			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
 				if list.approval != nil {

@@ -12,6 +12,7 @@ import (
 type agentListRow struct {
 	agent  session.LiveAgent
 	branch string
+	label  string
 }
 
 type agentList struct {
@@ -22,6 +23,9 @@ type agentList struct {
 	rows             []agentListRow
 	selected, origin string
 	browsing         bool
+	search           composer
+	matches          []agentListRow
+	labels           map[string]session.AgentSearchLabels
 	sourceID         string
 	generation       os.FileInfo
 }
@@ -36,6 +40,44 @@ func (l *agentList) refresh(s *session.Session) {
 	if l.index(l.selected) < 0 {
 		l.selected = root.ID
 	}
+	l.matches = l.rows
+	query := foldAgentSearch(string(l.search.text))
+	if !l.browsing || query == "" {
+		return
+	}
+	if l.labels == nil {
+		l.labels = make(map[string]session.AgentSearchLabels)
+	}
+	l.matches = nil
+	for _, row := range l.rows {
+		var labels session.AgentSearchLabels
+		if row.agent.ID == root.ID {
+			labels.Title = s.CurrentTitle()
+		} else {
+			labels = row.agent.SearchLabels(l.labels[row.agent.ID])
+			l.labels[row.agent.ID] = labels
+		}
+		if strings.Contains(foldAgentSearch(row.agent.Name), query) || strings.Contains(foldAgentSearch(labels.Title), query) || strings.Contains(foldAgentSearch(labels.Purpose), query) {
+			row.branch = ""
+			row.label = labels.Title
+			if row.label == "" {
+				row.label = labels.Purpose
+			}
+			l.matches = append(l.matches, row)
+		}
+	}
+	if len(l.matches) > 0 && l.matchIndex() < 0 {
+		l.selected = l.matches[0].agent.ID
+	}
+}
+
+func foldAgentSearch(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 func (l *agentList) addChildren(children []session.LiveAgent, indent string) {
@@ -44,7 +86,7 @@ func (l *agentList) addChildren(children []session.LiveAgent, indent string) {
 		if i == len(children)-1 {
 			branch, next = "└ ", "  "
 		}
-		l.rows = append(l.rows, agentListRow{child, indent + branch})
+		l.rows = append(l.rows, agentListRow{agent: child, branch: indent + branch})
 		l.addChildren(child.Agents, indent+next)
 	}
 }
@@ -111,7 +153,10 @@ func (l *agentList) approvalInput(k key) (string, bool) {
 	return "", false
 }
 
-// A return to main closes the alternate screen and restores its composer.
+func (l *agentList) matchIndex() int {
+	return slices.IndexFunc(l.matches, func(row agentListRow) bool { return row.agent.ID == l.selected })
+}
+
 func (l *agentList) input(k key) bool {
 	if !l.browsing {
 		switch k {
@@ -123,23 +168,41 @@ func (l *agentList) input(k key) bool {
 		}
 		return false
 	}
-	i := l.index(l.selected)
+	i := l.matchIndex()
 	switch k {
-	case up:
+	case up, 11:
 		if i > 0 {
-			l.selected = l.rows[i-1].agent.ID
+			l.selected = l.matches[i-1].agent.ID
 			return false
 		}
-		fallthrough
-	case 27, 3, 24:
-		l.selected = l.origin
-		l.browsing = false
-	case down:
-		if i+1 < len(l.rows) {
-			l.selected = l.rows[i+1].agent.ID
+		if i < 0 {
+			return false
 		}
-	case '\r', '\n':
 		l.browsing = false
+	case 27, 3, 24:
+		if k == 27 && len(l.search.text) != 0 {
+			l.search = composer{}
+			return false
+		}
+		if l.index(l.origin) >= 0 {
+			l.selected = l.origin
+		}
+		l.browsing = false
+	case down, '\n':
+		if i+1 < len(l.matches) {
+			l.selected = l.matches[i+1].agent.ID
+		}
+	case '\r':
+		l.browsing = false
+	case left, right, 8, 127, del:
+		l.search.edit(k)
+	default:
+		if k >= 32 && k <= 0x10ffff {
+			l.search.edit(k)
+		}
+	}
+	if !l.browsing {
+		l.search = composer{}
 	}
 	return !l.browsing && l.index(l.selected) <= 0
 }
@@ -153,16 +216,24 @@ func (l *agentList) footer(height, width int) []string {
 		}
 		return lines
 	}
-	count := len(l.rows)
+	count := len(l.matches)
 	limit := min(count, max(0, height-4))
-	start := max(0, min(l.index(l.selected)-limit/2, count-limit))
-	lines := []string{fmt.Sprintf("Agents %d", count)}
-	for _, row := range l.rows[start : start+limit] {
+	start := max(0, min(l.matchIndex()-limit/2, count-limit))
+	query, _ := l.search.viewport(max(1, width-8))
+	lines := []string{fmt.Sprintf("Agents %d", count), "Search: " + clean(query)}
+	for _, row := range l.matches[start : start+limit] {
 		marker := "  "
 		if row.agent.ID == l.selected {
 			marker = "› "
 		}
-		lines = append(lines, marker+row.branch+row.agent.Name+"  "+row.agent.State)
+		line := marker + row.branch + row.agent.Name + "  " + row.agent.State
+		if row.label != "" {
+			line += "  " + strings.Join(strings.Fields(clean(row.label)), " ")
+		}
+		lines = append(lines, line)
+	}
+	if len(l.search.text) > 0 {
+		return append(lines, "↑/↓ preview · Enter switch · Esc clear")
 	}
 	return append(lines, "↑/↓ preview · Enter switch · Esc back")
 }
