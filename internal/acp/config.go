@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -96,6 +97,25 @@ func routeCapabilities(rows []provider.CatalogModel, c *provider.Client, id stri
 	return caps
 }
 
+func (s *server) checkConfigChange(ctx context.Context, v *active, source, key, oldValue, newValue string) *rpcError {
+	refusal, notices := v.a.ConfigChange(ctx, source, key, oldValue, newValue)
+	if s.notices {
+		for _, n := range notices {
+			severity, text := "warning", "Hook "+n.Text
+			if n.Kind == "message" {
+				severity, text = "info", "Hook "+n.ID+": "+n.Text
+			}
+			if err := s.update(v.a.Session.ID(), object{"sessionUpdate": "notice", "severity": severity, "title": gateway.SafeLine(text)}); err != nil {
+				return &rpcError{-32603, err.Error()}
+			}
+		}
+	}
+	if refusal != "" {
+		return &rpcError{-32602, refusal}
+	}
+	return nil
+}
+
 func (s *server) selectConfig(ctx context.Context, v *active, key, value string) *rpcError {
 	c, ok := v.a.Provider.(*provider.Client)
 	if !ok {
@@ -115,21 +135,41 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 		if level != "auto" && !slices.Contains(caps.Efforts, level) {
 			return &rpcError{-32602, "Reasoning effort is not available for the active model"}
 		}
+		current := v.a.Session.ReasoningEffort()
+		if current == "" {
+			current = "auto"
+		}
+		if issue := s.checkConfigChange(ctx, v, "effort", "effort", current, level); issue != nil {
+			return issue
+		}
 		err = v.a.Session.SetEffort(level)
 	case "fast", "ultrafast":
 		enabled := value == "true"
 		if !enabled && value != "false" {
 			return &rpcError{-32602, "Expected a boolean speed setting"}
 		}
-		if key == "fast" {
-			if !caps.Fast && enabled {
-				return &rpcError{-32602, "Fast mode is unavailable for the active model"}
+		current := v.a.Session.FastMode(nil, false)
+		if key == "ultrafast" {
+			current = v.a.Session.UltrafastMode(nil)
+		}
+		if enabled && key == "fast" && !caps.Fast {
+			return &rpcError{-32602, "Fast mode is unavailable for the active model"}
+		}
+		if enabled && key == "ultrafast" && !caps.Ultrafast {
+			return &rpcError{-32602, "Ultrafast mode is unavailable for the active model"}
+		}
+		if current != enabled {
+			oldValue, newValue := "off", "on"
+			if !enabled {
+				oldValue, newValue = "on", "off"
 			}
+			if issue := s.checkConfigChange(ctx, v, "settings", key+"_mode", oldValue, newValue); issue != nil {
+				return issue
+			}
+		}
+		if key == "fast" {
 			err = v.a.Session.SetFast(enabled, profile.FastBinding(c.ConnectionID(), c.Model))
 		} else {
-			if !caps.Ultrafast && enabled {
-				return &rpcError{-32602, "Ultrafast mode is unavailable for the active model"}
-			}
 			err = v.a.Session.SetUltrafast(enabled)
 		}
 	default:

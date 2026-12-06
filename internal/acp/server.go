@@ -69,16 +69,17 @@ func (s *active) busy() bool {
 }
 
 type server struct {
-	sessionHooks agent.SessionHooks
-	opts         Options
-	notices      bool
-	initialized  bool
-	active       *active
-	out          *json.Encoder
-	writeMu      sync.Mutex
-	pending      sync.Map
-	sequence     atomic.Uint64
-	workers      sync.WaitGroup
+	permissionMode string
+	sessionHooks   agent.SessionHooks
+	opts           Options
+	notices        bool
+	initialized    bool
+	active         *active
+	out            *json.Encoder
+	writeMu        sync.Mutex
+	pending        sync.Map
+	sequence       atomic.Uint64
+	workers        sync.WaitGroup
 }
 
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
@@ -258,6 +259,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				run.Session.Close()
 				return nil, &rpcError{-32603, err.Error()}
 			}
+			if s.permissionMode != "" {
+				run.Mode = s.permissionMode
+			}
 			id = run.Session.ID()
 			v = &active{a: run}
 			s.active = v
@@ -338,8 +342,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if !profile.ValidMode(a.ModeID) {
 			return nil, &rpcError{-32602, "Invalid modeId"}
 		}
+		if issue := s.checkConfigChange(ctx, v, "permissions", "permission_mode", v.a.PermissionMode(), a.ModeID); issue != nil {
+			return nil, issue
+		}
 		if err := v.a.SetPermissionMode(a.ModeID); err != nil {
 			return nil, &rpcError{-32603, err.Error()}
+		}
+		s.permissionMode = a.ModeID
+		if v.a.Profile != "" {
+			_ = profile.SavePermissionMode(v.a.Profile, a.ModeID)
 		}
 		if p.Method == "session/set_config_option" {
 			_, opts := s.configOptions(ctx, v)
