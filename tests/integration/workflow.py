@@ -1087,6 +1087,61 @@ def editor_instruction_notice(structured):
                 assert 'name="project_instructions_total_bytes"' in system
 
 
+def editor_durable_recovery(crashes):
+    workspace = tmp / f"editor-recovery-{crashes}"
+    workspace.mkdir()
+    state = workspace / "state"
+    port = server.server_port if server else 80
+    original = "Continue this interrupted editor request."
+    notice = "Resuming from unexpected session interruption."
+    recover = {"prompt": [], "_meta": {"fx": {"continueRecovery": True, "rerun": ["old-call"]}}}
+    steps.clear()
+    requests.clear()
+    for attempt in range(crashes + 1):
+        with editor_process(workspace, state, port) as (proc, send, receive):
+            if attempt == 0:
+                send("session/new", {"cwd": str(workspace)}, 2)
+                sid = receive(2)[0]["result"]["sessionId"]
+                for blocks, meta in ((["", " /compact ", " \n"], {}), (["/compact"], {"rerun": False})):
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": t} for t in blocks],
+                                            "_meta": {"fx": meta}}, 3)
+                    assert receive(3)[0]["error"] == {"code": -32600, "message": "No context to compact."}
+                send("session/prompt", {"sessionId": sid, **recover}, 3)
+                assert receive(3)[0]["error"]["message"] == "No interrupted turn to resume"
+                params = {"prompt": [{"type": "text", "text": original}]}
+            else:
+                send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+                assert "result" in receive(2)[0]
+                send("session/prompt", {"sessionId": sid, **recover, "prompt": [{"type": "text", "text": "foreign input"}]}, 3)
+                assert receive(3)[0]["error"]["message"] == "Recovery continuation cannot include a new prompt"
+                params = recover
+            if attempt < crashes:
+                prompt = notice if attempt else original
+                held, release = threading.Event(), threading.Event()
+                suspended_requests[prompt] = held, release
+                try:
+                    send("session/prompt", {"sessionId": sid, **params}, 4)
+                    assert held.wait(10), (attempt, requests)
+                    proc.kill()
+                    assert proc.wait(timeout=5) == -signal.SIGKILL
+                finally:
+                    release.set()
+                    del suspended_requests[prompt]
+            else:
+                send("session/prompt", {"sessionId": sid, **params}, 4)
+                reply, _ = receive(4)
+                if crashes == 1:
+                    assert reply["result"]["stopReason"] == "end_turn"
+                    assert len(requests) == 1
+                    user = [m["content"] for m in requests[0]["messages"] if m["role"] == "user"]
+                    assert user == [original, notice], user
+                else:
+                    assert reply["error"]["code"] == -32001 and reply["error"]["data"] == {"code": "crash_loop"}, reply
+                    assert not requests
+                send("session/prompt", {"sessionId": sid, **recover}, 5)
+                assert receive(5)[0]["error"] == {"code": -32602, "message": "No interrupted turn to resume"}
+
+
 def editor_image_references():
     workspace = tmp / "editor-image-refs"
     workspace.mkdir()
@@ -1332,6 +1387,15 @@ def editor_crash_during_mcp():
             assert withdrawn not in str(updates)
             assert sum(str(u).count(kept) for u in updates) == len(notices)
         assert len(requests) == 2 and mcp_http_methods.count("tools/call") == 1
+        send("session/prompt", {"sessionId": sid, "prompt": [],
+                                "_meta": {"fx": {"continueRecovery": True, "rerun": ["call1"]}}}, 10)
+        reply, _ = receive(10)
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        assert len(requests) == 3 and mcp_http_methods.count("tools/call") == 1
+        messages = requests[-1]["messages"]
+        assert messages[-1]["content"] == "Resuming from unexpected session interruption."
+        assert messages[-2]["role"] == "tool" and "uncertain" in messages[-2]["content"].lower(), messages[-2]
+        assert sum(m.get("content") == "Call the held MCP tool." for m in messages) == 1
 
 
 class Terminal:
@@ -1497,6 +1561,8 @@ editor_instruction_notice(True)
 editor_resource_context()
 editor_system_prompt()
 editor_image_references()
+editor_durable_recovery(1)
+editor_durable_recovery(3)
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

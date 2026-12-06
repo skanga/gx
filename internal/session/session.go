@@ -1000,7 +1000,7 @@ func (s *Session) HasPendingTurn() bool {
 
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
-func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped bool, err error) {
+func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, stopped bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -1016,6 +1016,24 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 			return "", true, s.saveMetadata(next)
 		}
 		next.TurnCrashes++
+	}
+	if editor {
+		const notice = "Resuming from unexpected session interruption."
+		// A notice is model context within the open turn, including after a second crash.
+		seen := false
+		for i := len(next.Messages) - 1; i >= 0; i-- {
+			m := next.Messages[i]
+			if m.Role == "user" {
+				break
+			}
+			if m.Role == model.HookContextRole && m.Content == notice {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			next.Messages = append(slices.Clip(next.Messages), model.Message{Role: model.HookContextRole, Content: notice})
+		}
 	}
 	next.TurnRunning = true
 	if interactive {

@@ -162,13 +162,39 @@ func (s *server) send(m object) error {
 }
 func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
 	v := object{"id": id}
-	if e != nil {
+	if e == crashLoopError {
+		v["error"] = object{"code": e.Code, "message": e.Message, "data": object{"code": "crash_loop"}}
+	} else if e != nil {
 		v["error"] = e
 	} else {
 		v["result"] = result
 	}
 	return s.send(v)
 }
+
+var crashLoopError = &rpcError{-32001, agent.ErrTurnCrashLoop.Error()}
+
+func bareCompact(blocks []promptBlock, rerun json.RawMessage) bool {
+	if rerun != nil && string(rerun) != "false" && string(rerun) != "null" {
+		return false
+	}
+	found := false
+	for _, b := range blocks {
+		if b.Type != "text" || b.Text == nil {
+			return false
+		}
+		value := strings.Trim(*b.Text, " \t\r\n")
+		if value == "" {
+			continue
+		}
+		if found || value != "/compact" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func (s *server) commands() error {
 	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact", "description": "Summarize context into a fresh window"}}})
 }
@@ -215,9 +241,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
-				SystemPrompt             json.RawMessage
-				ProfileMCPServers, Steer bool
-				Rerun                    []string
+				SystemPrompt                         json.RawMessage
+				ProfileMCPServers, Steer             bool
+				Rerun, FreshOutput, ContinueRecovery json.RawMessage
 			}
 		} `json:"_meta"`
 		ModeID          string
@@ -446,19 +472,34 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			continue
 		}
 		if b.Type != "text" {
-			return nil, &rpcError{-32602, "Expected text, image or resource prompt content"}
+			continue
 		}
-		parts = append(parts, b.Text)
+		if b.Text == nil {
+			continue
+		}
+		parts = append(parts, *b.Text)
 	}
 	images = v.a.Session.NumberAttachments(images)
 	for i, pos := range imagePositions {
 		parts[pos] = images[i].Placeholder()
 	}
-	prompt := strings.Join(parts, "\n")
-	if len(images) == 0 && strings.TrimSpace(prompt) == "" {
-		return nil, &rpcError{-32602, "Prompt is empty"}
+	// fx inserts a separator only after accumulated nonempty content.
+	for len(parts) > 0 && parts[0] == "" {
+		parts = parts[1:]
 	}
-	compact := len(a.Prompt) == 1 && a.Prompt[0].Type == "text" && len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
+	prompt := strings.Join(parts, "\n")
+	recovery := string(a.Meta.FX.ContinueRecovery) == "true"
+	if recovery {
+		if prompt != "" {
+			return nil, &rpcError{-32602, "Recovery continuation cannot include a new prompt"}
+		}
+		if !v.a.Session.HasPendingTurn() {
+			return nil, &rpcError{-32602, "No interrupted turn to resume"}
+		}
+	} else if prompt == "" {
+		return nil, &rpcError{-32602, "Empty prompt"}
+	}
+	compact := !recovery && string(a.Meta.FX.FreshOutput) != "true" && bareCompact(a.Prompt, a.Meta.FX.Rerun)
 	v.compacting = compact
 	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
 	v.steering = steering
@@ -491,7 +532,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if compact {
 			issue = s.compact(turn, v)
 		} else {
-			err = s.prompt(turn, v, prompt, images, resources...)
+			err = s.prompt(turn, v, prompt, images, resources, recovery)
 		}
 		v.a.ReportModelUsage = nil
 		reason := "end_turn"
@@ -499,6 +540,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		case turn.Err() != nil:
 			issue = nil
 			reason = "cancelled"
+		case errors.Is(err, agent.ErrTurnCrashLoop):
+			issue = crashLoopError
 		case errors.Is(err, agent.ErrPromptBlocked):
 			reason = "refusal"
 		case errors.Is(err, agent.ErrStepLimit):
@@ -599,7 +642,7 @@ func (s *server) compact(ctx context.Context, v *active) *rpcError {
 	return nil
 }
 
-func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources ...string) error {
+func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources []string, recovery bool) error {
 	a := v.a
 	a.DiscardUnansweredPrompt = true
 	id := a.Session.ID()
@@ -699,6 +742,9 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			}
 			return "no", nil
 		}
+	}
+	if recovery {
+		return a.ResumeRequest(ctx)
 	}
 	return a.RunWithResources(ctx, text, images, resources)
 }

@@ -37,7 +37,7 @@ func TestEditorRecoveryUpdates(t *testing.T) {
 	var buffer bytes.Buffer
 	s := server{out: json.NewEncoder(&buffer)}
 	for _, prompt := range []string{"first", "second"} {
-		if err := s.prompt(ctx, v, prompt, nil); err != nil {
+		if err := s.prompt(ctx, v, prompt, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}
 	}

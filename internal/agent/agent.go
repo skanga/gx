@@ -32,6 +32,8 @@ const defaultSystemPrompt = "You are gx, a terminal coding agent." + codingGuida
 
 var hookTurnNumber atomic.Uint64
 
+var ErrTurnCrashLoop = errors.New("This turn crashed gx three times, so gx stopped it. Send a message to go on.")
+
 var ErrUserInterrupt = errors.New("user interrupted turn")
 
 var ErrSessionClosing = errors.New("session closing")
@@ -345,12 +347,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	basePrompt := a.SystemPrompt
 	if resume {
-		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue)
+		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue, a.HookSurface == "acp")
 		if err != nil {
 			return err
 		}
 		if stopped {
-			a.Print("This turn crashed gx three times, so gx stopped it. Send a message to go on.\n")
+			if a.HookSurface == "acp" {
+				return ErrTurnCrashLoop
+			}
+			a.Print(ErrTurnCrashLoop.Error() + "\n")
 			return nil
 		}
 		saved := a.Session.PendingTurnProgress()

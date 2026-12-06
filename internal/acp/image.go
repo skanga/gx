@@ -11,7 +11,8 @@ import (
 )
 
 type promptBlock struct {
-	Type, Text                string
+	Type                      string
+	Text                      *string
 	Data, MimeType, SourceRef json.RawMessage
 	Meta                      struct {
 		FX struct{ Attachment, Stored json.RawMessage }
