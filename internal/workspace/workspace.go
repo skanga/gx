@@ -379,6 +379,7 @@ type Action struct {
 	lines           readRange
 	shell           ShellRun
 	shellEpoch      uint64
+	implicitProfile bool
 	mcpSchema       string
 	mcpRun          bool
 	mcpOpen         string
@@ -576,10 +577,6 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
 	case "shell":
-		if run.Reload && !run.TTY && run.Profile == "" {
-			run.Profile = "user"
-			a.shell.Profile = "user"
-		}
 		info, err := os.Stat(target)
 		if err != nil {
 			return nil, err
@@ -590,11 +587,22 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if run.TTY && !supportsShellTTY {
 			return nil, shellProblem("Interactive shell terminals are unavailable on this platform.", nil)
 		}
-		if run.Profile != "" {
+		if skillInstallCommand(args["command"]) {
+			if run.TTY || run.Profile != "" || run.Reload {
+				return nil, shellProblem("Skill installation requires an ordinary captured shell command.", nil)
+			}
+			a.install, err = w.prepareInstall(args["command"], "", target)
+			return a, err
+		}
+		if (supportsShellTTY || run.Reload) && a.shell.Profile == "" {
+			a.implicitProfile = !run.Reload
+			a.shell.Profile = "user"
+		}
+		if a.shell.Profile != "" {
 			if !supportsShellTTY {
 				return nil, shellProblem("Shell profiles require a supported Unix host.", nil)
 			}
-			if run.ShellPath == "" {
+			if a.shell.ShellPath == "" {
 				a.shell.ShellPath, err = loginShell(ctx)
 				if err != nil {
 					return nil, err
@@ -602,18 +610,11 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			}
 		}
 		var snapshotShell string
-		if a.shell.Profile == "user" && !a.shell.TTY {
+		if a.shell.Profile == "user" && !run.TTY {
 			snapshotShell = a.shell.ShellPath
 		}
 		a.shellEpoch = startupCache.revision(snapshotShell)
-		if skillInstallCommand(args["command"]) {
-			if run.TTY || run.Profile != "" {
-				return nil, shellProblem("Skill installation requires an ordinary captured shell command.", nil)
-			}
-			a.install, err = w.prepareInstall(args["command"], "", target)
-			return a, err
-		}
-		if run.TTY || run.Profile != "" {
+		if run.TTY || run.Profile != "" || run.Reload || startupCache.needsReview(snapshotShell, run.Command) {
 			break
 		}
 		a.direct = directCommand(args["command"], target)

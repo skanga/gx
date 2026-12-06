@@ -251,6 +251,7 @@ func reviewProposal(request string, action *workspace.Action, prior string) ([]b
 			return nil, err
 		}
 		if run.Action == "run" {
+			run.Profile, run.ShellPath = action.ShellStartup()
 			review.Shell = &run
 			review.TargetOS = runtime.GOOS
 			review.Executable = action.CommandExecutable()

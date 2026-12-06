@@ -1012,11 +1012,28 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	if ownSession && (action.Edit != nil || mode != "full-access" || hookDecision == "ask") && a.Session.HasSavedRules() {
 		if key, grantable := permissions.ExactActionKey(action); key.Kind != "" {
-			switch a.Session.RuleDecision(key) {
+			decision := a.Session.RuleDecision(key)
+			legacy := action.LegacyShellAction()
+			if legacy != nil {
+				previousKey, _ := permissions.ExactActionKey(legacy)
+				previousDecision := a.Session.RuleDecision(previousKey)
+				if previousDecision == "deny" {
+					return false, permissions.PolicyDenied(action.Call.Name), nil
+				}
+				if decision == "" {
+					decision = previousDecision
+				} else {
+					legacy = nil
+				}
+			}
+			switch decision {
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
 				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+					if legacy != nil {
+						*action = *legacy
+					}
 					return true, "Approved saved-session rule", nil
 				}
 			}

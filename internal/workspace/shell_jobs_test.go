@@ -146,7 +146,7 @@ func TestTTYTimeoutResult(t *testing.T) {
 	w := testWorkspace(t)
 	defer w.CloseShellJobs()
 	ctx := context.Background()
-	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"printf ready; exec sleep 30","tty":true,"timeout_ms":250}`})
+	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"printf ready; exec sleep 30","tty":true,"profile":"clean","timeout_ms":250}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestNestedTTYDeadline(t *testing.T) {
 	}
 	w := testWorkspace(t)
 	defer w.CloseShellJobs()
-	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"bash --norc --noprofile -i -c 'touch ready; sleep 1; touch finished'","tty":true,"timeout_ms":250}`})
+	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"bash --norc --noprofile -i -c 'touch ready; sleep 1; touch finished'","tty":true,"profile":"clean","timeout_ms":250}`})
 	if err != nil {
 		t.Fatal(err)
 	}

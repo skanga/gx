@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gx/internal/model"
 )
 
 func TestBashStartupSnapshot(t *testing.T) {
@@ -70,6 +72,9 @@ export GX_FIXTURE_EXPORT='before'
 		}()
 	}
 	wg.Wait()
+	if !cache.needsReview(shell, "snap_alias -a") || !cache.needsReview(shell, "echo $(snap_fn)") || cache.needsReview(shell, "snap_fn_suffix") {
+		t.Fatal("unexpected alias or function review decision")
+	}
 	count := func(want int) {
 		t.Helper()
 		buf, err := os.ReadFile(filepath.Join(home, "count"))
@@ -127,8 +132,39 @@ printf fallback-ok
 			t.Fatal(out, err)
 		}
 	}
+	if !startupCache.needsReview(path, "pwd") {
+		t.Fatal("a failed capture should require review")
+	}
 	got, err := os.ReadFile(filepath.Join(home, "calls"))
 	if err != nil || string(got) != "capture\nrun\nrun\n" {
 		t.Fatal(string(got), err)
+	}
+}
+
+func TestDefaultShellReviewsRedefinedCommand(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires a native shell")
+	}
+	w := testWorkspace(t)
+	defer w.CloseShellJobs()
+	ctx := context.Background()
+	shell, err := loginShell(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ReloadShellStartup() })
+	startupCache.mu.Lock()
+	startupCache.current = &shellSnapshot{path: shell, files: startupFiles(shell, ""), names: map[string]struct{}{"pwd": {}}, env: childEnvironment(), replay: "pwd() { printf fixture-pwd; }"}
+	startupCache.mu.Unlock()
+	action, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"pwd"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action.Routine || len(action.direct) != 0 {
+		t.Fatal("redefined pwd bypassed shell review")
+	}
+	out, err := action.Execute(ctx)
+	if err != nil || !strings.Contains(out, "fixture-pwd") {
+		t.Fatal(out, err)
 	}
 }

@@ -273,6 +273,19 @@ func (a *Action) ShellStartup() (string, string) {
 	return a.shell.Profile, a.shell.ShellPath
 }
 
+// LegacyShellAction reproduces the shell used by a saved rule from before
+// an omitted profile selected the user login shell.
+func (a *Action) LegacyShellAction() *Action {
+	if !a.implicitProfile {
+		return nil
+	}
+	previous := *a
+	previous.implicitProfile = false
+	previous.shell.Profile = ""
+	previous.shell.ShellPath = ""
+	return &previous
+}
+
 // PermissionCommand identifies a prepared local shell run for a saved fx rule.
 func (a *Action) PermissionCommand() (command, execution string, grantable bool) {
 	if a.Call.Name != "shell" || a.shell.Action != "run" {

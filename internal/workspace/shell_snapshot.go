@@ -25,6 +25,7 @@ var bashCapture string
 var zshCapture string
 
 type shellSnapshot struct {
+	names                 map[string]struct{}
 	path, replay, zdotdir string
 	env                   []string
 	files                 []startupFile
@@ -105,6 +106,26 @@ func (c *shellSnapshotCache) revision(shell string) uint64 {
 		c.invalidateLocked()
 	}
 	return c.epoch
+}
+
+// A failed capture leaves aliases unknown. A ready capture can identify
+// redefinitions even when the word appears inside a compound command.
+func (c *shellSnapshotCache) needsReview(shell, command string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.current
+	if s == nil || s.path != shell {
+		return false
+	}
+	if s.env == nil {
+		return true
+	}
+	for _, word := range strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\r\n;|&()<>'\"`$\\{}!", r) }) {
+		if _, ok := s.names[word]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *shellSnapshotCache) acquire(ctx context.Context, shell, dir string, approved uint64) (*shellSnapshot, error) {
@@ -198,7 +219,7 @@ func captureStartup(ctx context.Context, shell, dir string) *shellSnapshot {
 	if !ok {
 		return s
 	}
-	_, rest, ok = strings.Cut(rest, tag+"REPLAY\x00")
+	names, rest, ok := strings.Cut(rest, tag+"REPLAY\x00")
 	if !ok {
 		return s
 	}
@@ -223,6 +244,12 @@ func captureStartup(ctx context.Context, shell, dir string) *shellSnapshot {
 	if s.zdotdir != "" {
 		extended := startupFiles(shell, s.zdotdir)
 		s.files = append(s.files, extended[len(s.files):]...)
+	}
+	s.names = make(map[string]struct{})
+	for _, name := range strings.Split(names, "\x00") {
+		if name != "" {
+			s.names[name] = struct{}{}
+		}
 	}
 	s.env, s.replay = kept, replay
 	return s
