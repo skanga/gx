@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -122,6 +123,51 @@ func TestCallResultEnvelope(t *testing.T) {
 		}
 		if (err != nil) != tc.failed || got != want {
 			t.Errorf("%s: got %q, %v", tc.raw, got, err)
+		}
+	}
+}
+
+func TestStateOnlyRoundLimits(t *testing.T) {
+	const token = `"<&\u0061  é\t\/"`
+	for _, cancelEarly := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+		c.modern = true
+		calls := 0
+		c.http.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			calls++
+			if strings.Contains(string(raw), `"requestState":`+token) != (calls > 1) || strings.Contains(string(raw), "inputResponses") {
+				t.Fatalf("wrong continuation: %s", raw)
+			}
+			if cancelEarly {
+				cancel()
+			}
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"resultType":"input_required","requestState":%s}}`, calls, token)
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		_, err := c.callTool(ctx, Match{wireName: "echo"}, json.RawMessage("{}"))
+		if cancelEarly && (!errors.Is(err, context.Canceled) || calls != 1) || !cancelEarly && (!errors.Is(err, tooManyRounds) || calls != 10) {
+			t.Errorf("cancel %t: %d calls, %v", cancelEarly, calls, err)
+		}
+		c.close()
+		cancel()
+	}
+}
+
+func TestMalformedInputRound(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"requestState":{}}`, `{"inputRequests":{}}`, `{"inputRequests":[]}`,
+		`{"inputRequests":{"x":{"method":"other"}}}`,
+		`{"inputRequests":{"a":{"method":"roots/list"},"\u0061":{"method":"roots/list"}}}`} {
+		result, err := object([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = inputRequestCount(result); !errors.Is(err, malformedRound) {
+			t.Errorf("%s: %v", raw, err)
 		}
 	}
 }

@@ -4939,6 +4939,24 @@ for mode in ("modern", "legacy"):
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
 
+# An input request ends a call without an invented answer. A state-only
+# continuation returns the opaque token to the same server.
+for mode, count, expected in [
+    ("input", 1, "MCP server 'fixture' ended the call: the server asked for input gx can't give."),
+    ("state", 2, "STDIO_ECHO_OK"),
+]:
+    cfg["env"]["MODE"] = mode
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("ask", "--json", "--no-save", "--yolo", "Call the fixture."), first_output=b"Session continued.")
+    t.close(finished=True)
+    assert expected in requests[-1]["messages"][-1]["content"], requests[-1]["messages"][-1]
+    assert wire.read_text().splitlines().count("tools/call") == count
+cfg["env"]["MODE"] = "modern"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+
 # Port the fx mixed toolbox header, including an open whose result identifies a skill.
 requests.clear()
 steps = [("toolbox", {"search": "echo", "server": "fixture"}),

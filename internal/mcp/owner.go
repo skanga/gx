@@ -144,7 +144,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		defer writeMu.Unlock()
 		peer.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		msg["jsonrpc"] = "2.0"
-		return json.NewEncoder(peer).Encode(msg)
+		return encodeMessage(peer, msg)
 	}
 	if server.err != nil {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})

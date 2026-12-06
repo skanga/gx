@@ -77,11 +77,11 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 }
 
 func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]json.RawMessage, error) {
-	payload, err := json.Marshal(message)
-	if err != nil {
+	var payload bytes.Buffer
+	if err := encodeMessage(&payload, message); err != nil {
 		return nil, err
 	}
-	req, err := w.newRequest(w.ctx, "POST", bytes.NewReader(payload))
+	req, err := w.newRequest(w.ctx, "POST", &payload)
 	if err != nil {
 		return nil, err
 	}

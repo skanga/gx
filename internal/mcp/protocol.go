@@ -56,8 +56,16 @@ func (c *rpcClient) send(value map[string]any) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return json.NewEncoder(c.in).Encode(value)
+	return encodeMessage(c.in, value)
 }
+
+// Preserve raw JSON string tokens when echoing an opaque MCP requestState.
+func encodeMessage(w io.Writer, message map[string]any) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(message)
+}
+
 func (c *rpcClient) request(method string, params map[string]any) map[string]any {
 	id := int(c.nextID.Add(1))
 	meta := map[string]any{"progressToken": id}
@@ -405,6 +413,10 @@ func startServer(parent context.Context, storage, cwd string, s *Server) (*conne
 func (c *connection) withTimeout(parent context.Context, timeout time.Duration, fn func() error) error {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	return c.withContext(ctx, fn)
+}
+
+func (c *connection) withContext(ctx context.Context, fn func() error) error {
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { c.dead.Store(true); c.interrupt(); close(done) })
 	err := fn()

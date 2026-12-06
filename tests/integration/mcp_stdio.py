@@ -80,6 +80,17 @@ for line in sys.stdin:
         assert msg["params"]["name"] == ("fresh" if mode == "changing" else "echo")
         args = msg["params"]["arguments"]
         assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
+        if mode == "input":
+            send(dict(id=msg["id"], result={"resultType": "input_required", "inputRequests": {
+                "team": {"method": "elicitation/create", "params": {"message": "Team?", "requestedSchema": {"type": "object"}}}}}))
+            continue
+        if mode == "state":
+            state = r'"<&\u0061  é\t\/"'
+            if "requestState" not in msg["params"]:
+                print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"input_required","requestState":%s}}' %
+                      (msg["id"], state), flush=True)
+                continue
+            assert '"requestState":' + state in line and "inputResponses" not in msg["params"]
         result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "_meta": {"fixture": "server-only"}}
         if mode != "legacy":
             result["resultType"] = "complete"

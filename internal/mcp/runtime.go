@@ -424,12 +424,18 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 	if ms := r.server(m.Server).operationTimeout; ms > 0 {
 		timeout = time.Duration(min(ms, int64(1<<63-1)/int64(time.Millisecond))) * time.Millisecond
 	}
-	err = c.withTimeout(ctx, timeout, func() error {
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err = c.withContext(opCtx, func() error {
 		var e error
-		result, e = c.call("tools/call", map[string]any{"name": m.wireName, "arguments": json.RawMessage(args)})
+		result, e = c.callTool(opCtx, m, json.RawMessage(args))
 		return e
 	})
 	if err != nil {
+		var round inputRoundError
+		if errors.As(err, &round) {
+			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)
+		}
 		var lost *lostToolCall
 		if errors.As(err, &lost) {
 			err = fmt.Errorf("MCP server '%s' ended the call: the server went away. %w", m.Server, lost)
