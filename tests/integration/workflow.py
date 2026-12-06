@@ -3112,6 +3112,20 @@ t.expect(b"gx> ")
 assert requests[-1]["model"] == "gpt-5.6-luna" and "service_tier" not in requests[-1]
 t.close(terminate=True)
 
+# The Session titles row shares the CLI preference across launches.
+title_settings_env = {"GX_HOME":str(tmp / "menu-session-titles")}
+t = Terminal(extra_env=title_settings_env)
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"session titles")
+t.expect(b"> Session titles          on")
+os.write(t.fd,b"\x1b[D")
+t.expect(b"> Session titles          off")
+t.close(terminate=True)
+title_setting = subprocess.check_output([binary,"config","get","session_titles","--json"],
+                                       cwd=repo,env=dict(os.environ,**title_settings_env))
+assert json.loads(title_setting)["entries"][0]["value"] is False
+
 # Permission mode changes take effect in the open session and on the next launch.
 mode_env = {"GX_HOME":str(tmp / "menu-mode"), "GX_MODE":""}
 t = Terminal(extra_env=mode_env)

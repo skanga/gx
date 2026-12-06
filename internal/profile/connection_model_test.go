@@ -45,6 +45,19 @@ func TestConfiguredVisionModel(t *testing.T) {
 	}
 }
 
+func TestConfiguredTitleModel(t *testing.T) {
+	for _, raw := range []string{`"small/title"`, "null", `""`, "7", `"bad\nmodel"`} {
+		providers, problem := modProviders(json.RawMessage(`{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost/v1","auth":{"type":"none"},"title_model":`+raw+`}}`), "")
+		if raw == `"small/title"` {
+			if problem != nil || len(providers) != 1 || providers[0].TitleModel != "small/title" {
+				t.Fatal(providers, problem)
+			}
+		} else if problem == nil || !strings.Contains(*problem, "local.title_model") {
+			t.Fatal(raw, problem)
+		}
+	}
+}
+
 func TestConfiguredTimeoutSettings(t *testing.T) {
 	parse := func(raw string) ([]ModProvider, *string) {
 		return modProviders(json.RawMessage(`{"local":{"protocol":"openai-responses","base_url":"http://localhost/v1","auth":{"type":"none"},"timeouts":`+raw+`}}`), "")

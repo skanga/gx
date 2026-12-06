@@ -333,10 +333,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
+		fresh := a.Session.CanGenerateTitle()
 		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt, a.RememberForContinue); err != nil {
 			return err
 		}
 		ownsTurn = true
+		if fresh {
+			if finish := a.startTitle(ctx, prompt); finish != nil {
+				defer finish()
+			}
+		}
 	}
 	if basePrompt == "" {
 		basePrompt = defaultSystemPrompt

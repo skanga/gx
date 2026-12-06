@@ -108,6 +108,7 @@ type Terminal struct {
 	Agent              *agent.Agent
 	Storage, Repo      string
 	Version            string
+	sessionTitles      bool
 	rexSessionRename   bool
 	statusItems        map[string]bool
 	workspaceLabel     string
@@ -931,7 +932,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
-	t.rexSessionRename, _, err = profile.RexSetting(t.Storage, profile.RexSessionRename)
+	t.sessionTitles, _, err = profile.JSONBoolSetting(t.Storage, profile.SessionTitles)
+	if err != nil {
+		t.print("Session title generation disabled: " + err.Error() + "\n")
+		t.sessionTitles = false
+	}
+	t.rexSessionRename, _, err = profile.JSONBoolSetting(t.Storage, profile.RexSessionRename)
 	if err != nil {
 		t.print("Rex session naming disabled: " + err.Error() + "\n")
 		t.rexSessionRename = false
@@ -2127,11 +2133,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								loadHistory()
 							}
 						}
-					} else if key == profile.RexSessionRename {
-						v := !t.rexSessionRename
-						_, err = profile.SetRexSetting(t.Storage, key, &v)
+					} else if key == profile.RexSessionRename || key == profile.SessionTitles {
+						setting := &t.rexSessionRename
+						if key == profile.SessionTitles {
+							setting = &t.sessionTitles
+						}
+						v := !*setting
+						_, err = profile.SetJSONBoolSetting(t.Storage, key, &v)
 						if err == nil {
-							t.rexSessionRename = v
+							*setting = v
 						}
 					} else {
 						err = t.toggleStatusItem(key)

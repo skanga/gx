@@ -1,0 +1,55 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"gx/internal/profile"
+)
+
+type titleProvider interface {
+	TitleModel() string
+	GenerateTitle(context.Context, string, string) (string, error)
+}
+
+func (a *Agent) startTitle(ctx context.Context, prompt string) func() {
+	p, ok := a.Provider.(titleProvider)
+	if !ok {
+		return nil
+	}
+	name := p.TitleModel()
+	if name == "" {
+		return nil
+	}
+	if a.Profile != "" {
+		enabled, _, err := profile.JSONBoolSetting(a.Profile, profile.SessionTitles)
+		if !enabled || err != nil {
+			return nil
+		}
+	}
+	excerpt := strings.Trim(prompt, " \t\r\n")
+	if excerpt == "" || !utf8.ValidString(excerpt) || strings.HasPrefix(excerpt, "/") && !strings.ContainsAny(excerpt, " \t\r\n") {
+		return nil
+	}
+	if len(excerpt) > 2048 {
+		end := 2048
+		for !utf8.RuneStart(excerpt[end]) {
+			end--
+		}
+		excerpt = excerpt[:end]
+	}
+	s := a.Session
+	titleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		raw, err := p.GenerateTitle(titleCtx, name, excerpt)
+		if err == nil && titleCtx.Err() == nil {
+			_ = s.InstallGeneratedTitle(raw)
+		}
+	}()
+	return func() { cancel(); <-done }
+}

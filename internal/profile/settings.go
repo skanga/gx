@@ -274,9 +274,10 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 
 const RexResumeRule = "rex_resume_rule"
 
+const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
-func RexSetting(storage, key string) (bool, bool, error) {
+func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	data, err := SettingsJSON(storage)
 	if err != nil || data == nil {
 		return true, false, err
@@ -297,7 +298,7 @@ func RexSetting(storage, key string) (bool, bool, error) {
 	}
 }
 
-func SetRexSetting(root, key string, value *bool) (bool, error) {
+func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
 		old, exists := node[key]
 		if value == nil {

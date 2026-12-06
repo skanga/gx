@@ -53,7 +53,7 @@ Up and Down recall recent interactive input from the current repository across l
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 
-Open `/settings` to choose a model, adjust reasoning effort or fast mode, select a permission mode, and configure prompt history, Rex session names, or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`.
+Open `/settings` to choose a model, adjust reasoning effort or fast mode, select a permission mode, and configure prompt history, Rex session names, or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`. A configured provider can declare a `title_model` to name new sessions from the first prompt. Disable this with `gx config set session_titles false` to keep the prompt excerpt as the title.
 
 In the terminal, `/help` opens a searchable list of commands. Tab changes the category. Enter opens the selected command or puts it in the draft for arguments. Escape closes help.
 

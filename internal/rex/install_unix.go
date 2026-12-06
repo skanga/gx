@@ -195,7 +195,7 @@ func Install(ctx context.Context, storage, workspace, sessions string) bool {
 	if !ok {
 		return false
 	}
-	enabled, _, err := profile.RexSetting(storage, profile.RexResumeRule)
+	enabled, _, err := profile.JSONBoolSetting(storage, profile.RexResumeRule)
 	if err != nil {
 		return false
 	}

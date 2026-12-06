@@ -27,6 +27,7 @@ var settingsRows = []settingRow{
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
 	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
+	{profile.SessionTitles, "Session titles", "Agent", "Generate a short session title from the first prompt"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
 	{profile.RexSessionRename, "Rex session names", "Advanced", "In a Rex tab, name the Rex session after the chat title when Rex lets agents rename sessions"},
 }
@@ -124,6 +125,8 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return effort
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.SessionTitles:
+		return onOff(t.sessionTitles)
 	case profile.RexSessionRename:
 		return onOff(t.rexSessionRename)
 	case "history":

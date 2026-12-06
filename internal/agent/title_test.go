@@ -1,0 +1,107 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+)
+
+func TestConfiguredSessionTitle(t *testing.T) {
+	for _, tc := range []string{"generate", "manual rename", "disabled", "slow"} {
+		t.Run(tc, func(t *testing.T) {
+			a, store := newTestAgent(t, "auto")
+			a.Profile = store
+			if tc == "disabled" {
+				off := false
+				if _, err := profile.SetJSONBoolSetting(store, profile.SessionTitles, &off); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls atomic.Int32
+			started := make(chan struct{})
+			c := &provider.Client{Model: "coding", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", TitleModel: "short"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c.HTTP = &http.Client{Transport: visionTransport(func(r *http.Request) (*http.Response, error) {
+				var req struct {
+					Model    string
+					Limit    int `json:"max_tokens"`
+					Tools    []json.RawMessage
+					Messages []struct{ Role, Content string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				if req.Model == "short" {
+					if calls.Add(1) == 1 {
+						close(started)
+					}
+					if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || len(req.Messages[1].Content) > 2048 || !utf8.ValidString(req.Messages[1].Content) || len(req.Tools) > 0 || req.Limit != 128 {
+						t.Errorf("invalid title request %+v", req)
+					}
+					switch tc {
+					case "slow":
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					case "manual rename":
+						if _, _, err := a.Session.Rename("My title"); err != nil {
+							return nil, err
+						}
+					}
+					return chatReply(" \"Fix renderer crash\"\nMore text", nil), nil
+				}
+				if tc != "disabled" {
+					select {
+					case <-started:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					if tc == "generate" || tc == "manual rename" {
+						for a.Session.CurrentTitle() != "Fix renderer crash" && a.Session.CurrentTitle() != "My title" {
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(time.Millisecond):
+							}
+						}
+					}
+				}
+				return chatReply("answer", nil), nil
+			})}
+			a.Provider = c
+			prompt := "Fix the renderer " + strings.Repeat("界", 1000)
+			if err := a.Run(ctx, prompt); err != nil {
+				t.Fatal(err)
+			}
+			want := "Fix renderer crash"
+			switch tc {
+			case "manual rename":
+				want = "My title"
+			case "slow", "disabled":
+				want = a.Session.CurrentTitle()
+				if !strings.HasPrefix(want, "Fix the renderer ") {
+					t.Fatal(want)
+				}
+			}
+			if err := a.Run(ctx, "second prompt"); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 1 && tc != "disabled" || calls.Load() != 0 && tc == "disabled" {
+				t.Fatal(calls.Load())
+			}
+			page, err := session.SavedPage(store, a.Workspace.Root, false, 10, "")
+			if err != nil || len(page.Sessions) != 1 || page.Sessions[0].Title != want {
+				t.Fatal(page, err)
+			}
+		})
+	}
+}

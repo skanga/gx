@@ -28,20 +28,59 @@ func (s *Session) Rename(raw string) (title string, unchanged bool, err error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unchanged = s.state.Summary != nil && s.state.Summary.Title == title
+	err = s.saveTitle(title)
+	return
+}
+
+func (s *Session) CanGenerateTitle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.Messages) == 0 && s.state.Title == ""
+}
+
+// InstallGeneratedTitle preserves a title pinned while the request was running.
+func (s *Session) InstallGeneratedTitle(raw string) error {
+	line, _, _ := strings.Cut(raw, "\n")
+	title := strings.Trim(line, " \t\r\"'`")
+	if len(title) > 60 {
+		end := 60
+		for end > 0 && !utf8.RuneStart(title[end]) {
+			end--
+		}
+		title = title[:end]
+	}
+	title = strings.Trim(strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, title), " \t\"'`")
+	if title == "" || !utf8.ValidString(line) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Title != "" {
+		return nil
+	}
+	return s.saveTitle(title)
+}
+
+func (s *Session) saveTitle(title string) error {
 	next := s.state
-	unchanged = next.Summary != nil && next.Summary.Title == title
 	next.Title = title
 	if err := s.saveMetadata(next); err != nil {
-		return "", false, err
+		return err
 	}
 	if s.liveLease != nil {
 		s.live.Title = title
 		s.live.Updated = time.Now().UnixMilli()
 		if err := s.publishLive(); err != nil {
-			return title, unchanged, err
+			return err
 		}
 	}
-	return title, unchanged, nil
+	return nil
 }
 
 // CurrentTitle returns a pinned or derived chat title once one is available.

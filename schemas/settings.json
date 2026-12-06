@@ -38,6 +38,7 @@
         ]
       }
     },
+    "session_titles": { "type": "boolean", "default": true },
     "rex_session_rename": {
       "type": "boolean",
       "default": true,

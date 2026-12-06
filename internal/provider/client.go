@@ -299,6 +299,10 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
+	return c.turnWithLimit(ctx, history, tools, emit, name, effort, fast, rebuilt, format, 0)
+}
+
+func (c *Client) turnWithLimit(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, maxOutput int) (model.Message, error) {
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -409,6 +413,18 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 		request, err := c.buildRequest(name, endpointHash, effort, messages, tools)
 		if err != nil {
 			return nil, err
+		}
+		if maxOutput > 0 {
+			field := "max_tokens"
+			switch {
+			case c.Protocol == "gateway":
+				field = "maxOutputTokens"
+			case c.responses():
+				field = "max_output_tokens"
+			case c.Connection != nil && c.Connection.ModelMetadata(name).OutputField != "":
+				field = c.Connection.ModelMetadata(name).OutputField
+			}
+			request[field] = maxOutput
 		}
 		maps.Copy(request, options)
 		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {

@@ -40,6 +40,7 @@ type ModProvider struct {
 	Models      []ConnectionModel  `json:"-"`
 	Defaults    ConnectionModel    `json:"-"`
 	Reviewer    string             `json:"-"`
+	TitleModel  string             `json:"-"`
 	VisionModel string             `json:"-"`
 	HasDefaults bool               `json:"-"`
 
@@ -131,6 +132,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			Metadata    json.RawMessage `json:"model_metadata"`
 			Defaults    json.RawMessage `json:"model_defaults"`
 			Reviewer    string          `json:"reviewer_model"`
+			TitleModel  string          `json:"-"`
 			VisionModel string          `json:"-"`
 			Timeouts    json.RawMessage `json:"timeouts"`
 			Protocol    string
@@ -156,9 +158,15 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail("", "this must be a JSON object")
 		}
 		for _, field := range fields {
-			if field.name == "vision_model" {
-				if err := json.Unmarshal(field.raw, &cfg.VisionModel); err != nil || cfg.VisionModel == "" || len(cfg.VisionModel) > 1024 || strings.TrimSpace(cfg.VisionModel) != cfg.VisionModel || strings.IndexFunc(cfg.VisionModel, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
-					return fail(".vision_model", "expected a model ID")
+			if field.name == "vision_model" || field.name == "title_model" {
+				var id string
+				if err := json.Unmarshal(field.raw, &id); err != nil || id == "" || len(id) > 1024 || strings.TrimSpace(id) != id || strings.IndexFunc(id, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+					return fail("."+field.name, "expected a model ID")
+				}
+				if field.name == "title_model" {
+					cfg.TitleModel = id
+				} else {
+					cfg.VisionModel = id
 				}
 			}
 			if !slices.Contains([]string{"protocol", "base_url", "auth", "tool_choice_mode", "reviewer_model", "title_model", "vision_model", "headers", "timeouts", "fetch_models", "model_defaults", "model_metadata"}, field.name) {
@@ -211,6 +219,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			}
 		}
 		p.ToolChoice = cfg.ToolChoice
+		p.TitleModel = cfg.TitleModel
 		p.VisionModel = cfg.VisionModel
 		p.HasDefaults = len(cfg.Defaults) > 0
 		p.FetchModels, p.Reviewer = cfg.FetchModels, cfg.Reviewer
