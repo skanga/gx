@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,13 +39,39 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 type packet struct {
-	Version string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-	Result  json.RawMessage `json:"result"`
-	Error   *rpcError       `json:"error"`
+	ID                    json.RawMessage
+	Method                string
+	Params, Result, Error json.RawMessage
 }
+
+func parsePacket(frame []byte) (packet, *rpcError) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(frame, &fields); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return packet{}, &rpcError{-32700, "Parse error"}
+		}
+		return packet{}, &rpcError{-32600, "Parse error"}
+	}
+	p := packet{ID: fields["id"], Params: fields["params"], Result: fields["result"], Error: fields["error"]}
+	if p.ID != nil && p.ID[0] != '"' && string(p.ID) != "null" {
+		if _, err := strconv.ParseInt(string(p.ID), 10, 64); err != nil {
+			return packet{}, &rpcError{-32600, "Parse error"}
+		}
+	}
+	if method := fields["method"]; method != nil {
+		if method[0] != '"' || json.Unmarshal(method, &p.Method) != nil {
+			return packet{}, &rpcError{-32600, "Parse error"}
+		}
+	}
+	request := p.Method != "" && p.Result == nil && p.Error == nil
+	reply := p.Method == "" && p.ID != nil && ((p.Result != nil) != (p.Error != nil))
+	if !request && !reply {
+		return packet{}, &rpcError{-32600, "Parse error"}
+	}
+	return p, nil
+}
+
 type active struct {
 	contextNotices  sync.Map
 	steering        *editorSteering
@@ -139,29 +166,25 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		if len(frame) == 0 {
 			continue
 		}
-		var p packet
-		var issue *rpcError
-		var result any
-		switch {
-		case !json.Valid(frame):
-			issue = &rpcError{-32700, "Parse error"}
-		case json.Unmarshal(frame, &p) != nil || p.Version != "2.0":
-			issue = &rpcError{-32600, "Invalid request"}
-		case p.Method == "" && (p.Result != nil || p.Error != nil):
+		p, issue := parsePacket(frame)
+		if issue != nil {
+			if err := s.reply(nil, nil, issue); err != nil {
+				return err
+			}
+			continue
+		}
+		if p.Method == "" {
 			if reply, ok := s.pending.LoadAndDelete(string(p.ID)); ok {
 				reply.(chan packet) <- p
 			}
 			continue
-		case p.Method == "":
-			issue = &rpcError{-32600, "Invalid request"}
-		default:
-			if p.ID == nil && p.Method != "session/cancel" && p.Method != "$/cancel_request" {
-				continue
-			}
-			result, issue = s.dispatch(ctx, p)
-			if p.ID == nil || result == nil && issue == nil {
-				continue
-			}
+		}
+		if p.ID == nil && p.Method != "session/cancel" && p.Method != "$/cancel_request" {
+			continue
+		}
+		result, issue := s.dispatch(ctx, p)
+		if p.ID == nil || result == nil && issue == nil {
+			continue
 		}
 		if err := s.reply(p.ID, result, issue); err != nil {
 			return err

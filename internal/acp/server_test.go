@@ -362,7 +362,10 @@ func TestEditorFrameBoundaries(t *testing.T) {
 		{"null", -32000},
 		{"6", -32600},
 	} {
-		var reply packet
+		var reply struct {
+			ID    json.RawMessage
+			Error *rpcError
+		}
 		if err := dec.Decode(&reply); err != nil {
 			t.Fatal(err)
 		}
@@ -372,5 +375,50 @@ func TestEditorFrameBoundaries(t *testing.T) {
 	}
 	if dec.Decode(new(packet)) != io.EOF {
 		t.Fatal("unexpected reply after last complete frame")
+	}
+}
+
+func TestEditorEnvelope(t *testing.T) {
+	const pendingInit = "Not initialized. Call initialize first."
+	for _, tc := range []struct {
+		frame, id, message string
+	}{
+		{`{"id":1,"method":"session/new"}`, "1", pendingInit},
+		{`{"jsonrpc":3,"id":2,"method":"session/new"}`, "2", pendingInit},
+		{`{"id":null,"method":"session/new"}`, "null", pendingInit},
+		{`{"id":"r","method":"session/new"}`, `"r"`, pendingInit},
+		{`{"id":1.5,"method":"session/new"}`, "null", "Parse error"},
+		{`{"id":{},"method":"session/new"}`, "null", "Parse error"},
+		{`{"id":9223372036854775808,"method":"session/new"}`, "null", "Parse error"},
+		{`{"id":3,"method":"session/new","result":null}`, "null", "Parse error"},
+		{`{"id":4,"method":null}`, "null", "Parse error"},
+		{`{"id":4,"result":{},"error":null}`, "null", "Parse error"},
+		{`{"result":{}}`, "null", "Parse error"},
+		{`{"id":5,"error":"declined"}`, "", ""},
+		{`{"id":5,"error":null}`, "", ""},
+		{`{"method":"session/new"}`, "", ""},
+	} {
+		t.Run(tc.frame, func(t *testing.T) {
+			var output strings.Builder
+			if err := Serve(context.Background(), strings.NewReader(tc.frame+"\n"), &output, Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.id == "" {
+				if output.Len() > 0 {
+					t.Fatalf("unexpected reply %s", output.String())
+				}
+				return
+			}
+			var reply struct {
+				ID    json.RawMessage
+				Error *rpcError
+			}
+			if err := json.Unmarshal([]byte(output.String()), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if string(reply.ID) != tc.id || reply.Error == nil || reply.Error.Code != -32600 || reply.Error.Message != tc.message {
+				t.Fatalf("unexpected reply %s", output.String())
+			}
+		})
 	}
 }
