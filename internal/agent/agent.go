@@ -873,6 +873,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if len(reply.Calls) > 0 {
 			reply, err = projectCallIDs(reply, a.Session.Messages())
+			for i, call := range reply.Calls {
+				if call.Name == "shell" && call.ArgumentError == "" {
+					reply.Calls[i].Arguments = workspace.NormalizeShellArguments(call.Arguments)
+				}
+			}
 		}
 		if err != nil {
 			return err
@@ -1077,6 +1082,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
+		if outerName == "toolbox" && call.Name == "shell" {
+			call.Arguments = workspace.NormalizeShellArguments(call.Arguments)
+		}
 		*effective = call
 	}
 	if a.ToolEvent != nil {

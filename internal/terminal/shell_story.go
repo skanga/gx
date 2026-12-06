@@ -276,7 +276,7 @@ func ordinalRun(n int) string {
 // label from the saved request without changing execution-time validation.
 func shellRunForDisplay(arguments string) workspace.ShellRun {
 	run, err := workspace.ParseShellRun(arguments)
-	if err == nil || run.Action != "run" {
+	if err == nil || (run.Action != "" && run.Action != "run") {
 		return run
 	}
 	var args struct {
@@ -288,6 +288,9 @@ func shellRunForDisplay(arguments string) workspace.ShellRun {
 			run.Command = args.Request.Command
 		} else {
 			run.Command = args.Command
+		}
+		if run.Command != "" {
+			run.Action = "run"
 		}
 	}
 	return run

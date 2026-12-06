@@ -934,7 +934,7 @@ def editor_delegated_permission(choice):
         def decide(params, updates):
             card = params["toolCall"]
             asked.append(card["toolCallId"])
-            assert card["name"] == "shell" and card["rawInput"] == command
+            assert card["name"] == "shell" and card["rawInput"] == {"action": "run", **command}
             pending = next(u for u in updates if u.get("toolCallId") == card["toolCallId"])
             assert pending["status"] == "pending"
             if card["toolCallId"].startswith("subagent:"):
@@ -2816,13 +2816,16 @@ t.close()
 requests.clear()
 
 # Follow a captured process from a second turn, then stop it in a third.
-steps = [("shell", {"command": "printf job-ready; sleep 60", "yield_time_ms": 0})]
+launch_job = {"command": "printf job-ready; sleep 60", "yield_time_ms": 0, "force": False, "session_id": ""}
+steps = [("shell", {"request": json.dumps(launch_job)})]
 t = Terminal(extra_env={"GX_HOME": str(tmp / "jobs-state"), "GX_TEST_SHELL_QUIET_NOTICE_MS":"300"}, flags=("-mode", "full-access"))
 t.send(b"Start the background job.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 started = json.loads(requests[-1]["messages"][-1]["content"])
 assert started["state"] == "running", started
+recorded = requests[-1]["messages"][-2]["tool_calls"][0]["function"]["arguments"]
+assert json.loads(recorded) == {"action": "run", **launch_job}
 job_id = started["session_id"]
 requests.clear()
 steps = [("shell", {"action": "interact", "session_id": job_id, "yield_time_ms": 50})]
