@@ -211,6 +211,13 @@ func TestSessionArgumentErrors(t *testing.T) {
 		{[]string{"sessions", "--limit=abc"}, "--limit takes a whole number from 1 to 100, not abc"},
 		{[]string{"sessions", "--cursor=bad"}, "invalid arguments"},
 		{[]string{"sessions", "--cursor=v1:+1:example"}, "invalid arguments"},
+		{[]string{"sessions", "--cursor=bad", "--cursor=v1:1:a"}, "invalid arguments"},
+		{[]string{"sessions", "--live", "--cursor=v1:1:a", "--limit=2"}, "--live lists every live session, so it takes no --cursor"},
+		{[]string{"sessions", "--limit=0", "--unknown"}, "unknown flag --unknown"},
+		{[]string{"sessions", "--limit=0", "--all=x"}, "--all doesn't take a value"},
+		{[]string{"sessions", "--cursor=bad", "--limit=0"}, "--limit takes a whole number from 1 to 100, not 0"},
+		{[]string{"sessions", "--limit=1\t2"}, "--limit takes a whole number from 1 to 100, not 1\\x092"},
+		{[]string{"session", "last", "--tail=1\u202e"}, "--tail takes a whole number from 1 to 1000, not 1\\u{202e}"},
 	}
 	for _, tc := range cases {
 		for _, jsonOutput := range []bool{false, true} {

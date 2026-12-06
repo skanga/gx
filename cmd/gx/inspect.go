@@ -80,6 +80,7 @@ type parsedSessionArgs struct {
 	values      map[string]string
 	words       []string
 	tail, limit int
+	pagingFlag  string
 }
 
 // Read through the argument list after a bad flag so a later --json still
@@ -87,7 +88,8 @@ type parsedSessionArgs struct {
 func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
 	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
 
-	var issue error
+	var issue, countError error
+	badCursor := false
 	allowed := strings.Fields(completionFlags[command])
 	for i := 0; i < len(args); i++ {
 		word := args[i]
@@ -127,22 +129,38 @@ func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
 			}
 		}
 		options.values[key] = value
-		if issue == nil {
+		if options.pagingFlag == "" && (key == "--cursor" || key == "--limit") {
+			options.pagingFlag = key
+		}
+		if countError == nil {
 			switch key {
 			case "--tail":
-				options.tail, issue = sessionCount(key, value, 1000)
+				options.tail, countError = sessionCount(key, value, 1000)
 			case "--limit":
-				options.limit, issue = sessionCount(key, value, 100)
+				options.limit, countError = sessionCount(key, value, 100)
+			case "--cursor":
+				if _, _, err := session.ParseCursor(value); err != nil {
+					badCursor = true
+				}
 			}
 		}
 	}
-	return options, issue
+	if issue != nil {
+		return options, issue
+	}
+	if countError != nil {
+		return options, countError
+	}
+	if badCursor {
+		return options, errors.New("invalid arguments")
+	}
+	return options, nil
 }
 
 func sessionCount(key, value string, max int) (int, error) {
 	n, err := strconv.ParseUint(strings.ReplaceAll(value, "_", ""), 10, 16)
 	if err != nil || n < 1 || n > uint64(max) || strings.HasPrefix(value, "_") || strings.HasSuffix(value, "_") {
-		return 0, fmt.Errorf("%s takes a whole number from 1 to %d, not %s", key, max, tableText(value))
+		return 0, fmt.Errorf("%s takes a whole number from 1 to %d, not %s", key, max, transcriptLabel(value))
 	}
 	return int(n), nil
 }

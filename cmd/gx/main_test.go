@@ -59,3 +59,39 @@ func TestHelpOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileHomeBeforeDispatch(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(home, "new", "parent", "profile")
+	for _, tc := range []struct{ profile, reason string }{
+		{"relative", "must be an absolute path"},
+		{filepath.VolumeName(home) + string(os.PathSeparator), "can't be the root folder"},
+		{home + string(os.PathSeparator), "can't be your home folder"},
+		{file, "must name a folder"},
+		{filepath.Join(file, "profile"), "must name a folder"},
+		{nested, ""},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--version")
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "HOME="+home, "USERPROFILE="+home, "GX_HOME="+tc.profile)
+		var out, diag bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &diag
+		err := cmd.Run()
+		if tc.reason == "" {
+			if err != nil || out.Len() == 0 || diag.Len() != 0 {
+				t.Fatal(err, out.String(), diag.String())
+			}
+		} else if err == nil || cmd.ProcessState.ExitCode() != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "GX_HOME "+tc.reason) {
+			t.Errorf("%q: %v %s%s", tc.profile, err, out.String(), diag.String())
+		}
+	}
+	if info, err := os.Stat(filepath.Dir(nested)); err != nil || !info.IsDir() {
+		t.Fatal(info, err)
+	}
+	if _, err := os.Stat(nested); !os.IsNotExist(err) {
+		t.Fatalf("version created a profile: %v", err)
+	}
+}

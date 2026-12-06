@@ -23,6 +23,8 @@ For a packaged build, extract the executable from the archive for your OS and CP
 
 ## Connect a model
 
+To keep settings and sessions in a separate profile, set `GX_HOME` to an absolute directory such as `"$HOME/.gx-work"`. gx reserves the filesystem root and your home directory. It creates the profile on first use.
+
 For a local OpenAI-compatible server, supply its API base URL and the name of a model it serves. For example, with a tool-capable model installed in Ollama:
 
 ```sh

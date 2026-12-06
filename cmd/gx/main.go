@@ -74,10 +74,43 @@ func launchUltrafast(override *bool) (*bool, error) {
 	return &enabled, nil
 }
 
+// Prepare the enclosing directory. Commands create the profile on first use.
+func prepareProfileHome(path string) error {
+	if path == "" {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("GX_HOME must be an absolute path")
+	}
+	path = filepath.Clean(path)
+	if filepath.Dir(path) == path {
+		return errors.New("GX_HOME can't be the root folder")
+	}
+	if home, err := os.UserHomeDir(); err == nil && path == filepath.Clean(home) {
+		return errors.New("GX_HOME can't be your home folder; gx keeps its folder private")
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil && !info.IsDir() || errors.Is(err, syscall.ENOTDIR) {
+			return errors.New("GX_HOME must name a folder, but it or a folder above it is a file")
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	// Like fx, leave other filesystem errors to the command that uses the profile.
+	_ = os.MkdirAll(filepath.Dir(path), 0700)
+	return nil
+}
+
 func run() error {
 	programResume := terminal.TakeProgramResume()
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
 		return mcp.ServeOwner(os.Args[2])
+	}
+	storage := os.Getenv("GX_HOME")
+	if err := prepareProfileHome(storage); err != nil {
+		return err
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
 		if len(os.Args) != 2 {
@@ -336,7 +369,6 @@ func run() error {
 	if verb == "help" {
 		return writeCLIHelp(os.Stdout, cli, false)
 	}
-	storage := os.Getenv("GX_HOME")
 	if storage == "" {
 		config, err := os.UserConfigDir()
 		if err != nil {

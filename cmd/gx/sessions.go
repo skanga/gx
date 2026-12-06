@@ -34,22 +34,12 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	_, asJSON := options.values["--json"]
 	_, all := options.values["--all"]
 	_, live := options.values["--live"]
-	cursor, hasCursor := options.values["--cursor"]
+	cursor := options.values["--cursor"]
 	if err == nil && len(options.words) > 0 {
 		err = errors.New("invalid arguments")
 	}
-	if err == nil && hasCursor {
-		if _, _, e := session.ParseCursor(cursor); e != nil {
-			err = errors.New("invalid arguments")
-		}
-	}
-	if err == nil && live {
-		for _, key := range []string{"--limit", "--cursor"} {
-			if _, present := options.values[key]; present {
-				err = fmt.Errorf("--live lists every live session, so it takes no %s", key)
-				break
-			}
-		}
+	if err == nil && live && options.pagingFlag != "" {
+		err = fmt.Errorf("--live lists every live session, so it takes no %s", options.pagingFlag)
 	}
 	if err != nil {
 		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", usage, err)
