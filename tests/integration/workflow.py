@@ -677,6 +677,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     any(m.get("content") in ("Read the resize fixture.", "Read the sample.") for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            if prompt == "Resuming from unexpected session interruption." and any(
+                    m["content"] == "Test saving a large recovered reply." for m in request.get("messages", [])):
+                answer = "failed-snapshot-" * 8192
             if len(requests) == 3 and any(m.get("content") == "Read the instructions twice and summarize."
                                           for m in request.get("messages", [])):
                 answer = " \t\r\n"
@@ -797,7 +800,7 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None):
+def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None, file_limit=None):
     env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
     child_fds = ()
@@ -808,7 +811,15 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
         env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
         threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
     try:
-        proc = subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture", *flags],
+        command = [binary, "acp", "--provider", "chat", "--model", "fixture", *flags]
+        if file_limit:
+            # Constrain only the child process. Pipes carrying provider and ACP traffic stay unrestricted.
+            command = [sys.executable, "-c",
+                       "import os,resource,signal,sys; limit=int(sys.argv[1]); "
+                       "resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit)); "
+                       "signal.signal(signal.SIGXFSZ,signal.SIG_IGN); os.execv(sys.argv[2],sys.argv[2:])",
+                       str(file_limit), *command]
+        proc = subprocess.Popen(command,
                                 cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 pass_fds=child_fds, bufsize=0)
     finally:
@@ -1087,21 +1098,33 @@ def editor_instruction_notice(structured):
                 assert 'name="project_instructions_total_bytes"' in system
 
 
-def editor_durable_recovery(crashes):
-    workspace = tmp / f"editor-recovery-{crashes}"
+def editor_durable_recovery(crashes, save_failure=None):
+    workspace = tmp / f"editor-recovery-{crashes}-{save_failure}"
     workspace.mkdir()
     state = workspace / "state"
     port = server.server_port if server else 80
     original = "Continue this interrupted editor request."
+    if save_failure == "follow-up":
+        original = "Test saving a large recovered reply."
+    follow_up = "Continue with a fresh question."
     notice = "Resuming from unexpected session interruption."
     recover = {"prompt": [], "_meta": {"fx": {"continueRecovery": True, "rerun": ["old-call"]}}}
+    with_step = save_failure == "reload"
+    evidence = "<path>notes.txt</path>\n<content>\n1\tDURABLE_TOOL_EVIDENCE\n</content>"
     steps.clear()
+    if with_step:
+        (workspace / "notes.txt").write_text("DURABLE_TOOL_EVIDENCE\n")
+        steps.append(("read_file", {"path": "notes.txt"}))
     requests.clear()
-    for attempt in range(crashes + 1):
-        with editor_process(workspace, state, port) as (proc, send, receive):
+    for attempt in range(crashes + 1 + (save_failure == "reload")):
+        limited = save_failure and attempt == crashes
+        with editor_process(workspace, state, port, file_limit=65536 if limited else None) as (proc, send, receive):
             if attempt == 0:
                 send("session/new", {"cwd": str(workspace)}, 2)
                 sid = receive(2)[0]["result"]["sessionId"]
+                if with_step:
+                    send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+                    assert "result" in receive(3)[0]
                 for blocks, meta in ((["", " /compact ", " \n"], {}), (["/compact"], {"rerun": False})):
                     send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": t} for t in blocks],
                                             "_meta": {"fx": meta}}, 3)
@@ -1116,7 +1139,7 @@ def editor_durable_recovery(crashes):
                 assert receive(3)[0]["error"]["message"] == "Recovery continuation cannot include a new prompt"
                 params = recover
             if attempt < crashes:
-                prompt = notice if attempt else original
+                prompt = notice if attempt else (evidence if with_step else original)
                 held, release = threading.Event(), threading.Event()
                 suspended_requests[prompt] = held, release
                 try:
@@ -1128,13 +1151,35 @@ def editor_durable_recovery(crashes):
                     release.set()
                     del suspended_requests[prompt]
             else:
+                if limited:
+                    # The full assistant tool request exceeds the snapshot limit. The previously saved turn fits.
+                    failed_args = "failed-snapshot-" * 8192
+                    for retry in range(3):
+                        requests.clear()
+                        steps[:] = [] if save_failure == "follow-up" else [("read_file", {"path": failed_args})]
+                        send("session/prompt", {"sessionId": sid, **params}, 4)
+                        error = receive(4)[0]["error"]
+                        assert error == {"code": -32603, "message": "Session could not be saved: a file-size limit was reached"}, error
+                        assert len(requests) == 1
+                        snap, = state.glob(f"sessions/*/{sid}.json")
+                        saved = json.loads(snap.read_text())
+                        assert "SuspendedSystem" in saved and not saved.get("TurnRunning")
+                        assert saved.get("TurnCrashes") == 1 and failed_args not in str(saved)
+                    steps.clear()
+                    requests.clear()
+                    if save_failure == "reload":
+                        continue
+                    if save_failure == "follow-up":
+                        params = {"prompt": [{"type": "text", "text": follow_up}]}
                 send("session/prompt", {"sessionId": sid, **params}, 4)
                 reply, _ = receive(4)
                 if crashes == 1:
                     assert reply["result"]["stopReason"] == "end_turn"
                     assert len(requests) == 1
                     user = [m["content"] for m in requests[0]["messages"] if m["role"] == "user"]
-                    assert user == [original, notice], user
+                    assert user == [original, notice] + ([follow_up] if save_failure == "follow-up" else []), user
+                    tools = [m["content"] for m in requests[0]["messages"] if m["role"] == "tool"]
+                    assert tools == ([evidence] if with_step else []), tools
                 else:
                     assert reply["error"]["code"] == -32001 and reply["error"]["data"] == {"code": "crash_loop"}, reply
                     assert not requests
@@ -1563,6 +1608,9 @@ editor_system_prompt()
 editor_image_references()
 editor_durable_recovery(1)
 editor_durable_recovery(3)
+editor_durable_recovery(1, "same process")
+editor_durable_recovery(1, "reload")
+editor_durable_recovery(1, "follow-up")
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

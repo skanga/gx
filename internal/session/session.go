@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gx/internal/filelock"
@@ -483,7 +484,31 @@ func (s *Session) saveMetadata(next snapshot) error {
 	return s.saveAt(next, next.ActiveAt)
 }
 
-func (s *Session) saveAt(next snapshot, activity int64) error {
+// SaveError reports an error writing a session snapshot, retaining its filesystem cause.
+type SaveError struct{ Cause error }
+
+func (e *SaveError) Unwrap() error { return e.Cause }
+func (e *SaveError) Error() string {
+	reason := e.Cause.Error()
+	switch {
+	case errors.Is(e.Cause, os.ErrPermission):
+		reason = "permission denied"
+	case errors.Is(e.Cause, syscall.EROFS):
+		reason = "the disk is read-only"
+	case errors.Is(e.Cause, syscall.ENOSPC):
+		reason = "the disk is full"
+	case errors.Is(e.Cause, syscall.EFBIG):
+		reason = "a file-size limit was reached"
+	}
+	return "Session could not be saved: " + reason
+}
+
+func (s *Session) saveAt(next snapshot, activity int64) (saveErr error) {
+	defer func() {
+		if saveErr != nil {
+			saveErr = &SaveError{Cause: saveErr}
+		}
+	}()
 	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}

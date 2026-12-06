@@ -382,7 +382,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			failure.Kept = true
 		}
 		var saveErr error
-		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
+		var storageError *session.SaveError
+		retrySave := resume && a.HookSurface == "acp" && errors.As(runErr, &storageError)
+		if retrySave || errors.Is(context.Cause(ctx), ErrSessionClosing) {
 			saveErr = a.Session.SuspendRequest(savedSystem, *progress.summaryAt(time.Now()))
 		} else {
 			summary := progress.summaryAt(time.Now())
