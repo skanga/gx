@@ -10,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -29,16 +33,43 @@ type instanceHost struct {
 	mu            sync.Mutex // serializes physical writes and changes of foreground
 	active        *terminalInstance
 	menu          bool
-	selected      int
+	selected      string
+	selectCurrent bool
+	armed         string
+	editKey       key
+	roster        []instanceMenuRow
+	snapshots     chan instanceSnapshot
+	lastFrame     string
+	search        composer
+	previewID     string
+	preview       transcriptPager
+	generation    os.FileInfo
 	number, total int // foreground position under mu
 }
 
 type terminalInstance struct {
-	host   *instanceHost
-	events chan inputEvent
-	stop   chan struct{}
-	redraw chan struct{}
+	host     *instanceHost
+	refresh  chan struct{}
+	snapshot instanceSnapshot
+	events   chan inputEvent
+	stop     chan struct{}
+	redraw   chan struct{}
 }
+
+// The terminal event loop snapshots its roster so the host never reads a
+// changing model, session selection, or child view from another goroutine.
+type instanceSnapshot struct {
+	owner   *terminalInstance
+	root    *session.Session
+	rows    []agentListRow
+	current string
+}
+
+type instanceMenuRow struct {
+	agentListRow
+	owner *terminalInstance
+}
+
 type instanceRequest struct {
 	from              *terminalInstance
 	command, argument string
@@ -77,7 +108,7 @@ func (i *terminalInstance) command(command, argument string) error {
 // RunInstances shares a terminal between independent sessions. The factory opens
 // each additional session with the requested agent profile.
 func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create func(string) (*Terminal, error)) (runErr error) {
-	h := &instanceHost{out: first.Out, requests: make(chan instanceRequest), exits: make(chan instanceExit), stopped: make(chan struct{})}
+	h := &instanceHost{out: first.Out, requests: make(chan instanceRequest), exits: make(chan instanceExit), snapshots: make(chan instanceSnapshot), stopped: make(chan struct{})}
 	h.file, _ = first.Out.(*os.File)
 	tty := h.file != nil && term.IsTerminal(in.Fd()) && term.IsTerminal(h.file.Fd())
 	h.raw = runtime.GOOS != "windows" && tty
@@ -102,7 +133,9 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		h.workers.Wait()
 	}()
 	start := func(t *Terminal, resume, focus bool) {
-		i := &terminalInstance{host: h, events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i := &terminalInstance{host: h, refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		id := t.Agent.Session.ID()
+		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
 		h.rows = append(h.rows, i)
 		if focus {
 			h.mu.Lock()
@@ -132,11 +165,27 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 	if count > 1 {
 		h.focus(h.rows[0])
 	}
+	var refresh *time.Ticker
+	defer func() {
+		if refresh != nil {
+			refresh.Stop()
+		}
+	}()
 	input := make(chan inputEvent)
 	go readInput(in, h.raw, input, h.stopped)
 	var pending inputEvent
 	havePending := false
 	for {
+		var tick <-chan time.Time
+		if h.menu {
+			if refresh == nil {
+				refresh = time.NewTicker(400 * time.Millisecond)
+			}
+			tick = refresh.C
+		} else if refresh != nil {
+			refresh.Stop()
+			refresh = nil
+		}
 		var send chan inputEvent
 		read := input
 		if havePending {
@@ -144,9 +193,23 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			read = nil
 		}
 		select {
+		case <-tick:
+			h.refreshMenu()
+		case snapshot := <-h.snapshots:
+			snapshot.owner.snapshot = snapshot
+			if h.menu {
+				if h.selectCurrent && snapshot.owner == h.active {
+					h.selected = snapshot.current
+					h.selectCurrent = false
+				}
+				h.drawMenu()
+			}
 		case ev := <-read:
 			if h.menu && !ev.eof {
-				h.menuInput(ev)
+				if id := h.menuInput(ev); id != "" {
+					pending = inputEvent{agentID: id}
+					havePending = true
+				}
 				continue
 			}
 			if len(h.rows) > 1 && ev.key == 24 && !ev.pasted {
@@ -180,20 +243,29 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 					req.reply <- nil
 					return nil
 				}
-				idx := slices.Index(h.rows, req.from)
-				h.rows = slices.Delete(h.rows, idx, idx+1)
-				h.focus(h.rows[max(0, idx-1)])
-				close(req.from.stop)
+				next := h.remove(req.from)
+				h.focus(next)
 			case "/agents":
-				if len(h.rows) == 1 {
-					err = errors.New("One gx instance is open. Use /launch to start another.")
-				} else {
-					h.showMenu()
-				}
+				h.showMenu()
 			}
 			req.reply <- err
 		}
 	}
+}
+
+// remove closes one of two or more roots and returns its surviving neighbor.
+func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
+	idx := slices.Index(h.rows, row)
+	h.rows = slices.Delete(h.rows, idx, idx+1)
+	next := h.rows[max(0, idx-1)]
+	h.mu.Lock()
+	if h.active == row {
+		h.active = next
+	}
+	h.number, h.total = slices.Index(h.rows, h.active)+1, len(h.rows)
+	h.mu.Unlock()
+	close(row.stop)
+	return next
 }
 
 func (h *instanceHost) focus(i *terminalInstance) {
@@ -212,44 +284,178 @@ func (h *instanceHost) showMenu() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.menu = true
-	h.selected = slices.Index(h.rows, h.active)
+	h.armed, h.editKey = "", 0
+	h.selectCurrent = true
+	h.selected = h.active.snapshot.current
+	h.lastFrame, h.previewID = "", ""
+	h.search = composer{}
+	h.refreshMenu()
 	h.drawMenu()
 }
 
-func (h *instanceHost) drawMenu() {
-	if h.raw {
-		fmt.Fprint(h.out, "\x1b[H\x1b[2J")
-	}
-	fmt.Fprintf(h.out, "Agents %d\r\n", len(h.rows))
-	for n := range h.rows {
-		mark := " "
-		if n == h.selected {
-			mark = ">"
+func (h *instanceHost) refreshMenu() {
+	for _, i := range h.rows {
+		select {
+		case i.refresh <- struct{}{}:
+		default:
 		}
-		fmt.Fprintf(h.out, "%s gx %d\r\n", mark, n+1)
 	}
-	fmt.Fprint(h.out, "↑/↓ select · Enter switch · Esc cancel\r\n")
 }
-func (h *instanceHost) menuInput(ev inputEvent) {
+
+func (h *instanceHost) drawMenu() {
+	h.roster = h.roster[:0]
+	var rows []agentListRow
+	query := foldAgentSearch(string(h.search.text))
+	for n, owner := range h.rows {
+		for idx, row := range owner.snapshot.rows {
+			if !h.raw && idx > 0 {
+				continue
+			}
+			if idx == 0 {
+				row.cells[0] = "main"
+				if len(h.rows) > 1 {
+					row.cells[0] = fmt.Sprintf("gx %d", n+1)
+				}
+			}
+			if query != "" && !strings.Contains(foldAgentSearch(row.cells[0]+" "+row.cells[1]), query) {
+				continue
+			}
+			h.roster = append(h.roster, instanceMenuRow{row, owner})
+			rows = append(rows, row)
+		}
+	}
+	selected := slices.IndexFunc(h.roster, func(r instanceMenuRow) bool { return r.agent.ID == h.selected })
+	if selected < 0 && len(rows) > 0 {
+		selected = 0
+		h.selected = h.roster[0].agent.ID
+	}
+	w, hgt := 80, 24
+	if h.raw {
+		if width, height, err := term.GetSize(h.file.Fd()); err == nil && width > 0 && height > 0 {
+			w, hgt = width, height
+		}
+	}
+	var lines []string
+	limit := min(len(rows), max(1, hgt-5))
+	start := max(0, min(selected-limit/2, len(rows)-limit))
+	if h.raw && selected >= 0 {
+		lines = h.previewRows(h.roster[selected], w, max(1, hgt-limit-4))
+	}
+	lines = append(lines, fmt.Sprintf("Agents %d", len(rows)))
+	if h.raw {
+		lines = append(lines, "Search: "+clean(string(h.search.text)))
+	}
+	cols := agentColumnWidths(rows, w)
+	for idx, row := range rows[start : start+limit] {
+		lines = append(lines, row.line(cols, idx+start == selected))
+	}
+	hint := "↑/↓ preview · Enter switch · Esc back"
+	if selected >= 0 && len(h.rows) > 1 && h.roster[selected].agent.ID == h.roster[selected].owner.snapshot.root.ID() {
+		hint = "↑/↓ preview · Enter switch · Delete close · Esc back"
+		if h.armed == h.selected {
+			hint = "Press Delete again to close this instance"
+		}
+	}
+	lines = append(lines, hint)
+	frame := strings.Join(lines, "\r\n") + "\r\n"
+	if h.raw {
+		frame = "\x1b[H\x1b[2J" + frame
+	}
+	if frame != h.lastFrame {
+		fmt.Fprint(h.out, frame)
+		h.lastFrame = frame
+	}
+}
+
+func (h *instanceHost) previewRows(row instanceMenuRow, width, height int) []string {
+	if row.agent.ID != h.previewID || h.preview.width != width {
+		h.previewID = row.agent.ID
+		h.preview = transcriptPager{width: width, follow: true}
+		h.generation = nil
+	}
+	var messages []model.Message
+	var ops []session.Operation
+	changed := false
+	if root := row.owner.snapshot.root; row.agent.ID == root.ID() {
+		revision, m, o := root.TranscriptSince(h.preview.revision)
+		changed = revision != h.preview.revision
+		h.preview.revision, messages, ops = revision, m, o
+	} else {
+		info, m, o, err := row.agent.Transcript(h.generation)
+		if err != nil {
+			return []string{"Transcript unavailable"}
+		}
+		changed = info != h.generation
+		h.generation, messages, ops = info, m, o
+	}
+	if changed {
+		h.preview.entries = transcriptEntries(messages, ops)
+		h.preview.cache = make(map[int][]string)
+	}
+	return h.preview.viewport(0, height)
+}
+
+func (h *instanceHost) menuInput(ev inputEvent) string {
+	h.selectCurrent = false
+	idx := slices.IndexFunc(h.roster, func(r instanceMenuRow) bool { return r.agent.ID == h.selected })
+	k := ev.key
+	if k == 8 {
+		k = 127
+	}
+	if k != h.editKey {
+		h.editKey = 0
+	}
+	if k != del && k != 127 {
+		h.armed = ""
+	}
 	switch {
-	case ev.key == 27 || ev.key == 24:
+	case k == del || k == 127:
+		if len(h.search.text) > 0 || h.editKey == k {
+			h.editKey = k
+			h.armed = ""
+			h.search.edit(k)
+		} else if idx >= 0 && len(h.rows) > 1 && h.roster[idx].agent.ID == h.roster[idx].owner.snapshot.root.ID() {
+			if h.armed == h.selected {
+				next := h.remove(h.roster[idx].owner)
+				h.selected = next.snapshot.root.ID()
+				h.armed = ""
+			} else {
+				h.armed = h.selected
+			}
+		}
+	case ev.key == 27 && len(h.search.text) > 0:
+		h.search = composer{}
+	case ev.key == 27 || ev.key == 24 || ev.key == 3:
 		h.focus(h.active)
-	case ev.key == up:
-		h.selected = (h.selected + len(h.rows) - 1) % len(h.rows)
-		h.drawMenu()
-	case ev.key == down:
-		h.selected = (h.selected + 1) % len(h.rows)
-		h.drawMenu()
+		return ""
+	case ev.key == up && idx > 0:
+		h.selected = h.roster[idx-1].agent.ID
+	case ev.key == up && idx == 0:
+		row := h.roster[idx]
+		h.focus(row.owner)
+		return row.agent.ID
+	case ev.key == down && idx+1 < len(h.roster):
+		h.selected = h.roster[idx+1].agent.ID
 	case ev.submit || ev.key == '\r' || ev.key == '\n':
 		if s := strings.TrimSpace(ev.line); s != "" {
 			n, err := strconv.Atoi(s)
-			if err != nil || n < 1 || n > len(h.rows) {
-				return
+			if err != nil {
+				return ""
 			}
-			h.selected = n - 1
+			idx = n - 1
 		}
-		h.focus(h.rows[h.selected])
+		if idx >= 0 && idx < len(h.roster) {
+			row := h.roster[idx]
+			h.focus(row.owner)
+			return row.agent.ID
+		}
+	default:
+		if h.raw && (ev.key >= 32 && ev.key <= 0x10ffff || ev.key == 8 || ev.key == del || ev.key == left || ev.key == right) {
+			h.search.edit(ev.key)
+		}
 	}
+	h.drawMenu()
+	return ""
 }
 
 func (i *terminalInstance) position() (int, int) {

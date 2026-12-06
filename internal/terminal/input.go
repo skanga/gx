@@ -11,6 +11,7 @@ import (
 )
 
 type inputEvent struct {
+	agentID             string
 	background          *terminalBackground
 	deviceAttributes    bool
 	schemeLight         *bool

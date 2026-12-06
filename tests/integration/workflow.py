@@ -5845,6 +5845,7 @@ try:
     host.send(prompt.encode())
     assert held.wait(10)
     os.write(host.fd, b"\x18")
+    host.expect(b"working")
     host.expect(b"Enter switch")
     os.write(host.fd, b"\x1b[B\r")
     host.expect(b"gx 2/2")
@@ -5863,12 +5864,54 @@ try:
     assert host.status(1, True) == second
     host.send(b"/agents")
     host.expect(b"Enter switch")
-    os.write(host.fd, b"\x1b[A\r")
+    os.write(host.fd, b"\x1b[A")
+    host.expect(prompt.encode())
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"\x1b")
+    host.expect(b"gx 2/2")
+    host.expect(b"gx> ")
+    host.send(b"/agents")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"gx 1")
+    host.expect(b"Search: gx 1")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"\r")
     host.expect(b"gx 1/2")
     host.expect(b"gx> ")
     exchange(host, "Continue the first instance.")
     messages = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
     assert messages == [prompt, "Continue the first instance."], messages
+    requests.clear()
+    steps = [("subagent", {"request": {"action": "message", "agent": "reviewer",
+                                      "message": "Inspect the first instance."}})]
+    host.send(b"Delegate within the first instance.")
+    host.expect(b"Session continued.")
+    host.expect(b"Session continued.")
+    host.send(b"/agents")
+    host.expect(b"Agents 3")
+    os.write(host.fd, b"reviewer")
+    host.expect(b"Search: reviewer")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"\r")
+    host.expect(b"Ctrl+X agents")
+    steps = []
+    host.send(b"Follow up with the reviewer.")
+    host.expect(b"Child turn finished.")
+    child_history = json.dumps(requests[-1]["messages"])
+    assert "Inspect the first instance." in child_history and "Only in the second instance." not in child_history
+    os.write(host.fd, b"\x18")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"gx 2")
+    host.expect(b"Search: gx 2")
+    # Escape clears the filter while retaining the selected instance.
+    os.write(host.fd, b"\x1b")
+    host.expect(b"Agents 3")
+    os.write(host.fd, b"\x7f")
+    host.expect(b"Press Delete again to close this instance")
+    os.write(host.fd, b"\x7f")
+    host.expect(b"Agents 2")
+    host.expect(b"main  ")
+    host.expect(b"Enter switch")
 finally:
     release.set()
     del suspended_requests[prompt]

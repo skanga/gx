@@ -1356,8 +1356,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	stopInput := make(chan struct{})
 	defer close(stopInput)
 	events := make(chan inputEvent)
-	var instanceStop, instanceRedraw <-chan struct{}
+	var instanceStop, instanceRedraw, instanceRefresh <-chan struct{}
+	hostList := agentList{browsing: true}
 	if t.instance != nil {
+		instanceRefresh = t.instance.refresh
 		events = t.instance.events
 		instanceStop, instanceRedraw = t.instance.stop, t.instance.redraw
 	} else {
@@ -2254,6 +2256,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		}
 		select {
+		case <-instanceRefresh:
+			current := t.Agent.Session.ID()
+			if pager != nil && pager.agents != nil {
+				current = pager.agents.selected
+			}
+			hostList.selected = current
+			hostList.refresh(t)
+			snapshot := instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, current}
+			select {
+			case t.instance.host.snapshots <- snapshot:
+			case <-instanceStop:
+				closeTurns(agent.ErrSessionClosing)
+				return nil
+			}
 		case <-instanceStop:
 			closeTurns(agent.ErrSessionClosing)
 			return nil
@@ -2275,6 +2291,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				fmt.Fprintf(t.Out, "gx %d/%d\r\n", n, count)
 			}
 			if t.viewerOpen {
+				if pager != nil {
+					pager.lastFrame = ""
+				}
 				fmt.Fprint(t.Out, enterTranscriptScreen)
 			}
 			t.mu.Unlock()
@@ -2643,6 +2662,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.agentID != "" {
+				if !t.raw || (pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == ev.agentID) {
+					continue
+				}
+				if pager != nil {
+					if pager.agents != nil {
+						leaveAgentView()
+					} else {
+						closePager()
+					}
+				}
+				statusOffset = -1
+				settingsMenu = nil
+				helpMenu = nil
+				usage.close()
+				if ev.agentID != t.Agent.Session.ID() {
+					list := &agentList{drafts: childDrafts, selected: ev.agentID}
+					list.refresh(t)
+					if list.selected == ev.agentID {
+						pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
+						if waiting != nil && waiting.childID == ev.agentID && waiting.approval != nil {
+							list.approval = waiting
+						}
+						t.openTranscript()
+						pager.render(t, 0)
+						pagerTimer = time.NewTicker(400 * time.Millisecond)
+						pagerTick = pagerTimer.C
+					}
+				} else {
+					redraw()
+				}
+				continue
+			}
 			if cooked != nil && !ev.pasted && (ev.key == 26 || ev.chord == "ctrl+z") {
 				clear := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
 				if tab.progress {
