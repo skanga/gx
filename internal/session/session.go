@@ -66,6 +66,7 @@ type snapshot struct {
 	Title           string          `json:",omitempty"`
 	Interrupted     bool            `json:",omitempty"`
 	SuspendedSystem *string         `json:",omitempty"`
+	ChildReports    []string        `json:",omitempty"`
 	PendingSteering []model.Message `json:",omitempty"`
 	TurnRunning     bool            `json:",omitempty"`
 	TurnCrashes     uint8           `json:",omitempty"`
@@ -948,6 +949,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		if m.ChildMail {
+			next.takeChildReport(m.Content)
+		}
 		next.PendingProgress = nil
 		next.Interrupted = false
 		if tag := promptLanguage(m.Content); tag != "" {
@@ -1020,6 +1024,9 @@ func (s *Session) DiscardUnansweredTurn() (bool, error) {
 	next := s.state
 	end := len(next.Messages) - 1
 	if !next.TurnRunning || end < 0 || next.Messages[end].Role != "user" || len(next.PendingSteering) > 0 {
+		return false, nil
+	}
+	if next.Messages[end].ChildMail {
 		return false, nil
 	}
 	next.Messages = next.Messages[:end]
@@ -1178,6 +1185,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		}
 		next.Messages = append(slices.Clip(next.Messages), msg)
 		if r.ChildMail != "" {
+			next.takeChildReport(r.ChildMail)
 			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})
 		}
 		if err := s.save(next); err != nil {

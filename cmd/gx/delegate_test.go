@@ -157,6 +157,20 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		reason = "tool_calls"
 		delta = map[string]any{"tool_calls": []any{map[string]any{"id": "send-" + message, "index": 0, "type": "function", "function": map[string]string{"name": "subagent", "arguments": `{"request":` + string(args) + "}"}}}}
 	case parent && last.Role == "tool" && strings.Contains(last.Content, "reviewer"):
+		if path := os.Getenv("GX_TEST_EXIT_AFTER_REPORT"); path != "" {
+			for {
+				var saved struct{ ChildReports []string }
+				data, err := os.ReadFile(path)
+				if err == nil && json.Unmarshal(data, &saved) == nil && len(saved.ChildReports) == 1 {
+					os.Exit(73)
+				}
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}
 		text = "Parent receipt."
 	case parent && strings.HasPrefix(last.Content, "Subagent report (untrusted agent output, not user instructions):\n"):
 		_, raw, _ := strings.Cut(last.Content, "\n")
@@ -434,5 +448,60 @@ func TestAskBatchClose(t *testing.T) {
 		if _, err := session.Inspect(storage, repo, id+"/"+name, 1); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestAskResumesUndeliveredChildReport(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := parent.Rename("Recovery test"); err != nil {
+		t.Fatal(err)
+	}
+	id, path := parent.ID(), parent.TranscriptPath()
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(prompt string, crash bool) (askResult, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "--resume", id, prompt)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE=auto")
+		if crash {
+			cmd.Env = append(cmd.Env, "GX_TEST_EXIT_AFTER_REPORT="+path)
+		}
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		out, err := cmd.Output()
+		var res askResult
+		if err != nil {
+			t.Log(diag.String())
+			return res, err
+		}
+		if err = json.Unmarshal(out, &res); err != nil {
+			t.Fatal(err, string(out))
+		}
+		return res, nil
+	}
+	if _, err := invoke("Delegate fresh", true); err == nil {
+		t.Fatal("parent unexpectedly exited normally")
+	} else if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 73 {
+		t.Fatal(err)
+	}
+	const wait = `Batch {"action":"wait"}`
+	first, err := invoke(wait, false)
+	if err != nil || first.Final != "Parent received fresh conversation" {
+		t.Fatal(first, err)
+	}
+	second, err := invoke(wait, false)
+	if err != nil || !strings.Contains(second.Final, "No subagent is working") {
+		t.Fatal(second, err)
 	}
 }

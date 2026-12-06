@@ -54,16 +54,23 @@ type askChild struct {
 }
 
 type askChildren struct {
-	ctx       context.Context
-	provider  func(profile.AgentProfile) (Provider, string)
-	named     map[string]*askChild
-	approvals chan *childApproval
-	waiting   *childApproval
-	mu        sync.Mutex
-	reports   []string
-	ready     chan struct{}
-	pending   int
-	workers   sync.WaitGroup
+	ctx        context.Context
+	provider   func(profile.AgentProfile) (Provider, string)
+	named      map[string]*askChild
+	approvals  chan *childApproval
+	waiting    *childApproval
+	mu         sync.Mutex
+	reports    []finishedReport
+	parent     *session.Session
+	delivering bool
+	ready      chan struct{}
+	pending    int
+	workers    sync.WaitGroup
+}
+
+type finishedReport struct {
+	text string
+	err  error
 }
 
 // RunAsk keeps the command alive until every scheduled child has reported and
@@ -72,6 +79,14 @@ type askChildren struct {
 func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image, provider func(profile.AgentProfile) (Provider, string)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	h := &askChildren{ctx: ctx, provider: provider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
+	h.parent = a.Session
+	for _, report := range a.Session.PendingChildReports() {
+		h.reports = append(h.reports, finishedReport{text: report})
+	}
+	h.pending = len(h.reports)
+	if h.pending > 0 {
+		h.ready <- struct{}{}
+	}
 	a.children = h
 	defer func() {
 		cancel()
@@ -98,7 +113,9 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 		if a.AssistantText != nil {
 			a.AssistantText("\n")
 		}
+		h.delivering = true
 		err = a.Run(ctx, mail)
+		h.delivering = false
 	}
 	return err
 }
@@ -112,13 +129,13 @@ func (h *askChildren) nextMail(ctx context.Context) (string, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		report := h.reports[0]
-		h.reports[0] = ""
+		h.reports[0] = finishedReport{}
 		h.reports = h.reports[1:]
 		if len(h.reports) > 0 {
 			h.ready <- struct{}{}
 		}
 		h.pending--
-		return report, nil
+		return report.text, report.err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
@@ -254,7 +271,7 @@ func (h *askChildren) schedule(child *askChild, name, workID, message string) {
 			return
 		}
 		child.outstanding--
-		h.reports = append(h.reports, report)
+		h.reports = append(h.reports, finishedReport{text: report, err: h.parent.SaveChildReport(report)})
 		if len(h.reports) == 1 {
 			h.ready <- struct{}{}
 		}

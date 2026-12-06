@@ -80,6 +80,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 }
 
 func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool, error) {
+	state.ChildReports = nil
 	state.PendingSteering = nil
 	state.RequestRetry = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0

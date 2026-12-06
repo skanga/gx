@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -94,4 +95,27 @@ func (s *Session) SavedChildWork(name string) (ChildWork, error) {
 		return ChildWork{}, err
 	}
 	return state.childWork(), nil
+}
+
+// SaveChildReport records a finished report before waking the parent.
+func (s *Session) SaveChildReport(text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.ChildReports = append(slices.Clip(next.ChildReports), text)
+	return s.saveMetadata(next)
+}
+
+func (s *Session) PendingChildReports() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.ChildReports)
+}
+
+// Reports arrive in completion order. Approval notices can interleave with
+// them and have no entry in the finished-report queue.
+func (s *snapshot) takeChildReport(text string) {
+	if len(s.ChildReports) > 0 && s.ChildReports[0] == text {
+		s.ChildReports = s.ChildReports[1:]
+	}
 }
