@@ -265,8 +265,8 @@ func (s *Session) PostParentFeedback(workID, callID, text, rule string) (string,
 		work.Report = rule
 		next.ChildWork = &work
 	}
-	body := "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\n" + text + "\n</parent_agent_steering>"
-	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, ParentFeedbackID: callID, Content: body, SentAtMS: time.Now().UnixMilli()})
+	body := parentFeedbackOpen + text + parentFeedbackClose
+	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, ParentFeedbackID: callID, ChildWorkID: workID, Content: body, SentAtMS: time.Now().UnixMilli()})
 	if err := s.save(next); err != nil {
 		return "", err
 	}
@@ -275,6 +275,24 @@ func (s *Session) PostParentFeedback(workID, callID, text, rule string) (string,
 		s.steeringQueued = nil
 	}
 	return "queued", nil
+}
+
+const parentFeedbackOpen = "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\n"
+const parentFeedbackClose = "\n</parent_agent_steering>"
+
+// FeedbackAfter returns messages the child had not read when its work finished.
+// Starting their successor consumes them in the same write as its opening prompt.
+func (s *Session) FeedbackAfter(task ChildTask) []ChildTask {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var waiting []ChildTask
+	for _, m := range s.state.DeferredFeedback {
+		if m.ChildWorkID == task.WorkID {
+			prompt := strings.TrimSuffix(strings.TrimPrefix(m.Content, parentFeedbackOpen), parentFeedbackClose)
+			waiting = append(waiting, ChildTask{Agent: task.Agent, ChildID: task.ChildID, WorkID: m.ParentFeedbackID, Followup: prompt})
+		}
+	}
+	return waiting
 }
 
 func (s *Session) UnreadParentFeedback() int {
@@ -292,7 +310,7 @@ func (s *Session) CancelChildTurn(cancel context.CancelCauseFunc, cause error) i
 }
 
 func (s snapshot) unreadParentFeedback() int {
-	n := 0
+	n := len(s.DeferredFeedback)
 	for _, m := range s.PendingSteering {
 		if m.ParentFeedbackID != "" {
 			n++

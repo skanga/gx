@@ -35,19 +35,26 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 					return model.Message{}, ctx.Err()
 				}
 			} else {
-				want := fmt.Sprintf("Message %d", count)
-				if last.Content != want {
-					return model.Message{}, fmt.Errorf("child got %q, want %q", last.Content, want)
-				}
 				if count == 0 {
+					var parts []string
+					for i := 0; i < 64; i++ {
+						parts = append(parts, fmt.Sprintf("Message %d", i))
+					}
+					if last.Content != strings.Join(parts, "\n\n") {
+						return model.Message{}, fmt.Errorf("unexpected joined prompt %q", last.Content)
+					}
+					count = 64
 					close(draining)
 					select {
 					case <-retried:
 					case <-ctx.Done():
 						return model.Message{}, ctx.Err()
 					}
+				} else if last.Content == "Message 64" && count == 64 {
+					count++
+				} else {
+					return model.Message{}, fmt.Errorf("unexpected follow-up %q", last.Content)
 				}
-				count++
 			}
 			return model.Message{Role: "assistant", Content: "Done."}, nil
 		}), "fixture"
@@ -83,7 +90,7 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 			return model.Message{Role: "assistant", Calls: []model.Call{call}}, nil
 		}
 		if last.ToolCallID == "retry" {
-			if !strings.Contains(last.Content, `"ok":true`) || !strings.Contains(last.Content, "the message waits") {
+			if !strings.Contains(last.Content, `"ok":true`) || !strings.Contains(last.Content, `"delivery":"queued"`) {
 				return model.Message{}, fmt.Errorf("retry receipt %q", last.Content)
 			}
 			close(retried)

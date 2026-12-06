@@ -52,6 +52,7 @@ var subagentTool = model.Tool{
 }
 
 type askChild struct {
+	waiting     []session.ChildTask // Protected by askChildren.mu.
 	agent       *Agent
 	done        chan struct{}
 	ctx         context.Context
@@ -169,7 +170,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 			h.ready <- struct{}{}
 		}
 		for _, task := range resume {
-			a.scheduleChild(h.named[task.Agent], task, "")
+			a.scheduleChild(h.named[task.Agent], task, task.Followup)
 		}
 	}
 	if run != nil {
@@ -266,7 +267,12 @@ func (a *Agent) closeChildHost(cause error) error {
 // the parent. The parent receipt and the task were saved together.
 func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 	var resume []session.ChildTask
-	for _, task := range a.Session.PendingChildTasks() {
+	tasks := a.Session.PendingChildTasks()
+	absorbed := map[string]bool{}
+	for _, task := range tasks {
+		if absorbed[task.WorkID] {
+			continue
+		}
 		var work session.ChildWork
 		starter := task
 		outcome, output := "lost", "gx stopped before this message reached the subagent, so it never ran. Send it again if it is still needed."
@@ -288,6 +294,40 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					starter = turnStarter(task, child.Messages())
 				}
 				evidence := child.ChildTaskEvidence(task.WorkID)
+				waiting := child.FeedbackAfter(task)
+				if (evidence.Completed || len(waiting) > 0) && !owned && a.children != nil {
+					for _, w := range tasks {
+						if w.ChildID == task.ChildID && w.WorkID != task.WorkID && w.WaitingMessage != "" {
+							absorbed[w.WorkID] = true
+							w.Followup, w.WaitingMessage = w.WaitingMessage, ""
+							waiting = append(waiting, w)
+						}
+					}
+					if len(waiting) > 0 {
+						joinWaitingMessages(waiting)
+						result, reason := "completed", evidence.Reply
+						if !evidence.Completed {
+							result = "interrupted"
+							reason = evidence.EndedOutput("gx stopped before the report was saved.", "What it had written")
+						}
+						report := work.TurnReport(starter, result, limitChildOutput(reason, a.Workspace.MaxToolResultBytes))
+						if _, err := a.Session.FinishChildBatch(task, report, waiting); err != nil {
+							return nil, errors.Join(err, child.Close())
+						}
+						task = waiting[0]
+						evidence = session.ChildTurnEvidence{}
+					}
+				}
+				if task.Followup != "" && !evidence.Found && !owned && a.children != nil {
+					worker, err := a.configureChild(task.Agent, "", a.Session.AgentProfile(), child)
+					if err != nil {
+						return nil, err
+					}
+					a.children.observeChild(task.Agent, worker)
+					a.children.named[task.Agent] = worker
+					resume = append(resume, task)
+					continue
+				}
 				if !owned && a.children != nil && a.parentAgent == nil && (evidence.Found || task.RecoveredChildren) && child.HasPendingForegroundWork() {
 					if child.HasPendingTurn() {
 						err = child.MarkInterrupted("")
@@ -301,6 +341,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					}
 					a.children.observeChild(task.Agent, lead)
 					a.children.named[task.Agent] = lead
+					task.Followup = "" // Drain descendants without repeating the accepted prompt.
 					resume = append(resume, task)
 					continue
 				}
@@ -631,6 +672,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	}{true, receipt})
 	text := string(encoded)
 	task := session.ChildTask{Agent: name, ChildID: child.agent.Session.ID(), WorkID: call.ID}
+	if busy {
+		task.WaitingMessage = message
+	}
 	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text, ChildTask: &task})
 	if err != nil {
 		return err
@@ -710,7 +754,29 @@ func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
 // The parent schedules and stops work. The lock orders a stop against the
 // worker publishing its finished report, including while the parent is busy.
 func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message string) {
+	h := a.children
+	h.mu.Lock()
+	if child.outstanding > 0 {
+		task.Followup = message
+		task.WaitingMessage = ""
+		child.waiting = append(child.waiting, task)
+		child.outstanding++
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
 	a.startChildWork(child, task, func(ctx context.Context) session.ChildReport { return a.runChild(ctx, child.agent, task, message) })
+}
+
+func joinWaitingMessages(waiting []session.ChildTask) {
+	if len(waiting) < 2 {
+		return
+	}
+	parts := make([]string, len(waiting))
+	for i, w := range waiting {
+		parts[i] = w.Followup
+	}
+	waiting[0].Followup = strings.Join(parts, "\n\n")
 }
 
 func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func(context.Context) session.ChildReport) {
@@ -719,46 +785,56 @@ func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func
 		child.ctx, child.cancel = context.WithCancelCause(h.ctx)
 	}
 	ctx := child.ctx
-	prev := child.done
 	done := make(chan struct{})
 	child.done = done
 	h.mu.Lock()
 	child.lastTask = task
-	child.outstanding++
-	h.mu.Unlock()
+	child.outstanding = 1
 	h.pending++
+	h.mu.Unlock()
 	h.workers.Add(1)
 	go func() {
 		defer h.workers.Done()
 		defer close(done)
-		if prev != nil {
-			<-prev
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		child.agent.reportWhileWaiting = child.agent.pendingTurnReporter(task, func(text string, count int) error {
+		for ctx.Err() == nil {
+			child.agent.reportWhileWaiting = child.agent.pendingTurnReporter(task, func(text string, count int) error {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := h.parent.SaveChildTurnReport(task, text, count); err != nil {
+					return err
+				}
+				h.enqueueReport(finishedReport{text: text, intermediate: true})
+				return nil
+			})
+			report := run(ctx)
+			child.agent.reportWhileWaiting = nil
 			h.mu.Lock()
-			defer h.mu.Unlock()
-			if err := ctx.Err(); err != nil {
-				return err
+			if ctx.Err() != nil {
+				h.mu.Unlock()
+				return
 			}
-			if err := h.parent.SaveChildTurnReport(task, text, count); err != nil {
-				return err
+			waiting := append(child.agent.Session.FeedbackAfter(task), child.waiting...)
+			child.waiting = nil
+			joinWaitingMessages(waiting)
+			text, err := h.parent.FinishChildBatch(task, report, waiting)
+			more := err == nil && len(waiting) > 0
+			h.enqueueReport(finishedReport{text: text, err: err, intermediate: more})
+			if !more {
+				child.outstanding = 0
+				h.mu.Unlock()
+				return
 			}
-			h.enqueueReport(finishedReport{text: text, intermediate: true})
-			return nil
-		})
-		report := run(ctx)
-		child.agent.reportWhileWaiting = nil
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if ctx.Err() != nil {
-			return
+			task = waiting[0]
+			child.outstanding = 1
+			child.lastTask = task
+			h.mu.Unlock()
+			run = func(ctx context.Context) session.ChildReport {
+				return a.runChild(ctx, child.agent, task, task.Followup)
+			}
 		}
-		child.outstanding--
-		text, err := h.parent.SaveChildReport(task, report)
-		h.enqueueReport(finishedReport{text: text, err: err})
 	}()
 }
 
@@ -1081,8 +1157,11 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			h.waiting = slices.Delete(h.waiting, i, i+1)
 		}
 		child.outstanding = 0
+		child.waiting = nil
+		if n > 0 {
+			h.pending--
+		}
 		h.mu.Unlock()
-		h.pending -= n
 		if child.done != nil {
 			<-child.done
 		}

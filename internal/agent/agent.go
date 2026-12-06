@@ -412,7 +412,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if errors.Is(runErr, ErrCompactionCancelled) {
 				summary.CancellationOrigin = "compaction"
 			}
-			saveErr = a.Session.InterruptTurn(partial.String(), summary)
+			if a.parentAgent != nil && ctx.Err() == nil && !errors.Is(runErr, ErrCompactionCancelled) {
+				saveErr = a.Session.FailChildTurn(partial.String(), summary)
+			} else {
+				saveErr = a.Session.InterruptTurn(partial.String(), summary)
+			}
 			if saveErr == nil && errors.Is(context.Cause(ctx), ErrUserInterrupt) && a.Profile != "" {
 				a.interruptHook(context.WithoutCancel(ctx), turnID)
 			}

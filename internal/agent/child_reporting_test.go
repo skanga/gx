@@ -332,22 +332,36 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 	}
 }
 
-// Parent feedback stays in the delegated turn, including its failure evidence.
+// Unread feedback starts the next work after the first reply finishes.
 func TestChildReportAfterParentFeedback(t *testing.T) {
+	for _, end := range []string{"completed", "failed", "tool"} {
+		t.Run(end, func(t *testing.T) { testChildReportAfterFeedback(t, end) })
+	}
+}
+
+func testChildReportAfterFeedback(t *testing.T, end string) {
 	a, store := newTestAgent(t, "full-access")
+	started := make(chan struct{})
 	release := make(chan struct{})
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := msgs[len(msgs)-1]
 			switch {
 			case last.Content == "First":
+				close(started)
 				select {
 				case <-release:
 				case <-ctx.Done():
 					return model.Message{}, ctx.Err()
 				}
+				switch end {
+				case "failed":
+					return model.Message{}, errors.New("first request failed")
+				case "tool":
+					return model.Message{Role: "assistant", Calls: []model.Call{toolCall("probe", "list_files", map[string]string{})}}, nil
+				}
 				return model.Message{Role: "assistant", Content: "First finished."}, nil
-			case last.Content == "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\nSecond\n</parent_agent_steering>":
+			case last.Content == "Second" && end != "tool" || end == "tool" && strings.Contains(last.Content, "<parent_agent_steering>") && strings.Contains(last.Content, "Second"):
 				return model.Message{Role: "assistant", Content: "Recording the findings.", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "findings.txt", "content": "observed"})}}, nil
 			case last.ToolCallID == "edit":
 				return model.Message{}, errors.New("fixture request failed")
@@ -356,11 +370,16 @@ func TestChildReportAfterParentFeedback(t *testing.T) {
 			}
 		}), "fixture"
 	}
-	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	a.Provider = turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		last := msgs[len(msgs)-1]
 		if last.Content == "Delegate." || last.ToolCallID == "First" {
 			task := "First"
 			if last.ToolCallID == "First" {
+				select {
+				case <-started:
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				}
 				task = "Second"
 			}
 			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(task, "subagent", map[string]string{"action": "message", "agent": "writer", "message": task})}}, nil
@@ -399,10 +418,17 @@ func TestChildReportAfterParentFeedback(t *testing.T) {
 		}
 		reports = append(reports, r)
 	}
-	if len(reports) != 1 || reports[0].WorkID != "First" {
+	lastID := "Second"
+	if end == "tool" {
+		lastID = "First"
+		if len(reports) != 1 {
+			t.Fatalf("feedback started another turn: %+v", reports)
+		}
+	} else if len(reports) != 2 || reports[0].WorkID != "First" || reports[0].Outcome != end || reports[0].Next != "" ||
+		end == "completed" && reports[0].Output != "First finished." {
 		t.Fatalf("unexpected reports: %+v", reports)
 	}
-	if r := reports[0]; r.Outcome != "failed" || !strings.HasPrefix(r.Next, "writer is idle now and keeps this conversation.") ||
+	if r := reports[len(reports)-1]; r.WorkID != lastID || r.Outcome != "failed" || !strings.HasPrefix(r.Next, "writer is idle now and keeps this conversation.") ||
 		!strings.Contains(r.Output, "fixture request failed") || !strings.Contains(r.Output, "Partial result:\nRecording the findings.") ||
 		!strings.Contains(r.Output, "Files it changed before it ended: findings.txt") {
 		t.Fatal(r)

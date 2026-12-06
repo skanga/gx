@@ -76,6 +76,7 @@ type snapshot struct {
 	ChildReports        []string        `json:",omitempty"`
 	PendingPrompts      []model.Message `json:",omitempty"`
 	PendingEditorInputs []string        `json:",omitempty"`
+	DeferredFeedback    []model.Message `json:",omitempty"`
 	PendingSteering     []model.Message `json:",omitempty"`
 	TurnRunning         bool            `json:",omitempty"`
 	TurnCrashes         uint8           `json:",omitempty"`
@@ -983,8 +984,8 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if source == appendProviderReply && len(s.state.PendingSteering) > 0 {
-		// Pending parent feedback can follow an already generated tool batch.
-		if len(m.Calls) == 0 || slices.ContainsFunc(s.state.PendingSteering, func(input model.Message) bool { return input.ParentFeedbackID == "" }) {
+		// Parent feedback waits for the next step or the next turn if this reply ends the work.
+		if slices.ContainsFunc(s.state.PendingSteering, func(input model.Message) bool { return input.ParentFeedbackID == "" }) {
 			return ErrSteered
 		}
 	}
@@ -1037,7 +1038,15 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.RequestRetry = nil
 	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
-		next.Messages = append(slices.Clip(next.Messages), next.PendingSteering...)
+		next.DeferredFeedback = slices.Clip(next.DeferredFeedback)
+		next.Messages = slices.Clip(next.Messages)
+		for _, input := range next.PendingSteering {
+			if input.ParentFeedbackID != "" {
+				next.DeferredFeedback = append(next.DeferredFeedback, input)
+			} else {
+				next.Messages = append(next.Messages, input)
+			}
+		}
 		next.PendingSteering = nil
 	}
 	if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil || m.Role == "user" {
@@ -1046,6 +1055,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		if len(next.DeferredFeedback) > 0 && m.ChildWorkID == next.DeferredFeedback[0].ParentFeedbackID {
+			next.DeferredFeedback = nil
+		}
 		if m.ChildMail {
 			next.takeChildReport(m.Content)
 		}
@@ -1208,6 +1220,15 @@ func (s *Session) MarkInterrupted(partial string) error {
 }
 
 func (s *Session) InterruptTurn(partial string, summary *model.TurnSummary) error {
+	return s.endInterruptedTurn(partial, summary, false)
+}
+
+// FailChildTurn preserves unread parent messages for the worker's successor.
+func (s *Session) FailChildTurn(partial string, summary *model.TurnSummary) error {
+	return s.endInterruptedTurn(partial, summary, true)
+}
+
+func (s *Session) endInterruptedTurn(partial string, summary *model.TurnSummary, keepFeedback bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -1222,6 +1243,14 @@ func (s *Session) InterruptTurn(partial string, summary *model.TurnSummary) erro
 		if summary != nil {
 			v := *summary
 			last.TurnSummary = &v
+		}
+	}
+	if keepFeedback {
+		next.DeferredFeedback = slices.Clip(next.DeferredFeedback)
+		for _, m := range next.PendingSteering {
+			if m.ParentFeedbackID != "" {
+				next.DeferredFeedback = append(next.DeferredFeedback, m)
+			}
 		}
 	}
 	next.PendingSteering = nil

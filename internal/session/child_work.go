@@ -144,6 +144,8 @@ func (s *Session) SavedChildWork(name string) (ChildWork, error) {
 
 // ChildTask identifies a message accepted by the parent for one child.
 type ChildTask struct {
+	WaitingMessage         string `json:",omitempty"`
+	Followup               string `json:",omitempty"` // Joined prompt committed before starting the next delegated turn.
 	Agent, ChildID, WorkID string
 	UserStarted            bool `json:",omitempty"`
 	RecoveredChildren      bool `json:",omitempty"`
@@ -292,11 +294,12 @@ func (s *Session) DropChildTasks(childID string) error {
 func (s *Session) DiscardChildMail() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.state.hasPendingForegroundWork() {
+	if !s.state.hasPendingForegroundWork() && len(s.state.DeferredFeedback) == 0 {
 		return nil
 	}
 	next := s.state
 	next.ChildTasks, next.ChildReports, next.PendingPrompts = nil, nil, nil
+	next.DeferredFeedback = nil
 	return s.saveMetadata(next)
 }
 
@@ -314,14 +317,26 @@ func (s *Session) BeginChildPrompt(task ChildTask) error {
 
 // SaveChildReport records a finished report before waking the parent.
 func (s *Session) SaveChildReport(task ChildTask, report ChildReport) (string, error) {
+	return s.FinishChildBatch(task, report, nil)
+}
+
+// FinishChildBatch saves the report and its successor together. A resumed parent
+// sees either the old work or the joined prompt and the report that preceded it.
+func (s *Session) FinishChildBatch(task ChildTask, report ChildReport, waiting []ChildTask) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	i := slices.IndexFunc(next.ChildTasks, func(entry ChildTask) bool {
-		return entry.ChildID == task.ChildID && entry.WorkID == task.WorkID
-	})
-	if i >= 0 {
-		next.ChildTasks = slices.Delete(slices.Clone(next.ChildTasks), i, i+1)
+	removed := map[string]bool{task.WorkID: true}
+	for _, w := range waiting {
+		removed[w.WorkID] = true
+	}
+	next.ChildTasks = make([]ChildTask, 0, len(s.state.ChildTasks))
+	for _, entry := range s.state.ChildTasks {
+		if entry.ChildID != task.ChildID || !removed[entry.WorkID] {
+			next.ChildTasks = append(next.ChildTasks, entry)
+		} else if entry.WorkID == task.WorkID && len(waiting) > 0 {
+			next.ChildTasks = append(next.ChildTasks, waiting[0])
+		}
 	}
 	idle := task.ChildID != "" && next.Children[task.Agent] == task.ChildID &&
 		!slices.ContainsFunc(next.ChildTasks, func(entry ChildTask) bool { return entry.ChildID == task.ChildID })
