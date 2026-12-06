@@ -105,6 +105,11 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	h.direct = make(chan func())
 	h.parent = a.Session
 	a.interactiveHost.Store(h)
+	if a.parentAgent != nil {
+		root := a.rootAgent()
+		root.childHosts.Store(a.Session.ID(), a)
+		defer root.childHosts.Delete(a.Session.ID())
+	}
 	defer a.interactiveHost.Store(nil)
 	a.children = h
 	defer func() {
@@ -990,10 +995,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 
 // The same writer can return to delegated work after the direct turn.
 func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
-	root := a
-	for root.parentAgent != nil {
-		root = root.parentAgent
-	}
+	root := a.rootAgent()
 	ctx, cancel := context.WithCancelCause(ctx)
 	root.directCancels.Store(c.Session.ID(), cancel)
 	defer func() {
@@ -1106,6 +1108,12 @@ func (a *Agent) HiddenActivity(selected string) ActivityNote {
 	var waiting, working int
 	var note ActivityNote
 	var owner *Agent
+	if selected == "" || a.Session.ID() == selected {
+		owner = a
+	} else if host, ok := a.childHosts.Load(selected); ok {
+		owner = host.(*Agent)
+	}
+	var live map[string]bool
 	observe := func(turn *rosterTurn, name string, child bool) {
 		if turn == nil {
 			return
@@ -1132,16 +1140,17 @@ func (a *Agent) HiddenActivity(selected string) ActivityNote {
 			observe(turn, child.agentName, true)
 		}
 		parent := child.parentAgent
-		if turn != nil && parent != nil && ((selected == "" && parent == a) || parent.Session.ID() == selected) {
-			owner = parent
-			note.WaitingOn++
+		if turn != nil && parent != nil && parent == owner {
+			if live == nil {
+				live = make(map[string]bool)
+			}
+			live[child.Session.ID()] = true
 		}
 		return true
 	})
-	if owner != nil {
-		if owner.rosterTurn.Load() != nil {
-			note.WaitingOn = 0
-		} else {
+	if owner != nil && owner.Session != nil && owner.rosterTurn.Load() == nil && owner.interactiveHost.Load() != nil {
+		note.WaitingOn = owner.Session.WaitingChildren(live)
+		if note.WaitingOn > 0 {
 			note.WaitAge = -1
 			if ended := owner.Session.NewestTurnEndMS(); ended > 0 {
 				if age := time.Since(time.UnixMilli(ended)); age >= 0 {
@@ -1210,12 +1219,16 @@ func (a *Agent) SteerChild(id, text string) error {
 	return writer.(*Agent).Session.QueueSteering(text, nil, "")
 }
 
+func (a *Agent) rootAgent() *Agent {
+	for a.parentAgent != nil {
+		a = a.parentAgent
+	}
+	return a
+}
+
 func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	id := child.Session.ID()
-	root := a
-	for root.parentAgent != nil {
-		root = root.parentAgent
-	}
+	root := a.rootAgent()
 	root.runningChildren.Store(id, child)
 	defer root.runningChildren.Delete(id)
 	return run()

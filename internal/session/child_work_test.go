@@ -175,3 +175,20 @@ func TestNewestTurnEndMSDoesNotReuseEarlierReply(t *testing.T) {
 		t.Fatalf("interrupted turn supplied %d", got)
 	}
 }
+
+func TestWaitingChildrenCountsDistinctOpenHelpers(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	lead := ChildTask{Agent: "lead", ChildID: "lead-id"}
+	helper := ChildTask{Agent: "helper", ChildID: "helper-id"}
+	closed := ChildTask{Agent: "closed", ChildID: "former-id"}
+	s.state.Children = map[string]string{"lead": lead.ChildID, "helper": helper.ChildID, "closed": "new-id"}
+	s.state.ChildTasks = []ChildTask{lead, {ChildID: "host-id", RecoveredChildren: true}}
+	s.state.ChildReports = []string{
+		lead.Report("completed", "First result"), helper.Report("completed", "Another result"),
+		lead.Report("completed", "Later result"), closed.Report("completed", "Already closed"),
+		ChildMessageHeader + "Ordinary mail",
+	}
+	if got := s.WaitingChildren(map[string]bool{lead.ChildID: true}); got != 2 {
+		t.Fatalf("counted %d waiting helpers, want 2", got)
+	}
+}

@@ -51,6 +51,7 @@ type Agent struct {
 	reportWhileWaiting      func() error
 	interactiveHost         atomic.Pointer[askChildren]
 	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
+	childHosts              sync.Map // child session ID -> *Agent while it can receive helper reports
 	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
 	rosterTurn              atomic.Pointer[rosterTurn]
 	endedTurns              atomic.Uint64

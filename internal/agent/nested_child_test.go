@@ -15,6 +15,15 @@ import (
 func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 	a, _ := newTestAgent(t, "full-access")
 	leadReported := make(chan struct{})
+	var pendingHandoffs int
+	a.AssistantText = func(text string) {
+		if text == "\n" && len(a.Session.PendingChildReports()) > 0 && a.rosterTurn.Load() == nil {
+			pendingHandoffs++
+			if note := a.HiddenActivity(""); note.WaitingOn != 1 {
+				t.Errorf("waiting row during report handoff: %+v", note)
+			}
+		}
+	}
 	mainSawHelper := false
 	helperSawFollowup := false
 	delegate := func(name string) model.Message {
@@ -70,6 +79,12 @@ func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := a.Session.AgentRoster()
+	if pendingHandoffs == 0 {
+		t.Fatal("did not observe a report between child completion and parent turn start")
+	}
+	if note := a.HiddenActivity(""); note.WaitingOn != 0 {
+		t.Fatalf("settled parent still waiting: %+v", note)
+	}
 	if !mainSawHelper || len(tree) != 1 || len(tree[0].Agents) != 1 {
 		t.Fatalf("main heard helper through lead = %v, agents = %v", mainSawHelper, tree)
 	}
