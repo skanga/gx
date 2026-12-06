@@ -70,6 +70,13 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 	return p
 }
 func (p *sessionPicker) showRows(t *Terminal) {
+	if p.label == "Fork" {
+		render := func(width int) string { return forkPickerRows(p.items, width) }
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.printWithLayoutLocked(render(t.display.width), render)
+		return
+	}
 	for i, item := range p.items {
 		c := composer{}
 		c.set(item.text)
@@ -124,6 +131,13 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		}
 		if len(p.items) > 0 {
 			text = p.items[p.selected].text
+			if p.label == "Fork" {
+				width := t.display.width
+				if width < 1 {
+					width = 80
+				}
+				text, _, _ = strings.Cut(forkPromptPreview(text, width), "\n")
+			}
 		}
 		if p.query != "" {
 			text = p.query + " → " + text
