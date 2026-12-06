@@ -342,6 +342,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		runtime.ResolveLimit = turnWorkspace.ContextLimits.Resolve
 		if runtime.Configured() {
 			turnWorkspace.MCP = runtime
+			turnWorkspace.ShellSteering.Lookup = runtime.Lookup
 		} else {
 			turnWorkspace.MCP = nil
 		}
@@ -699,7 +700,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	mode := a.PermissionMode()
 	mcpDecision := ""
-	if w.MCP != nil && (call.Name == "toolbox" || strings.HasPrefix(call.Name, "mcp_")) {
+	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
 		var rules profile.MCPRules
 		if a.Profile != "" && mode != "full-access" {
 			var err error

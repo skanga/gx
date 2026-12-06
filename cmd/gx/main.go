@@ -20,6 +20,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
+	"gx/internal/mcpbridge"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -282,6 +283,26 @@ func run() error {
 		return usageCommand(ctx, storage, *protocol, command[1:], os.Stdout)
 	}
 	if verb == "mcp" {
+		if subcommand == "call" {
+			args := command[2:]
+			const usage = "usage: gx mcp call list SERVER | search QUERY... | help TOOL"
+			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+				fmt.Println(usage)
+				return nil
+			}
+			if len(args) < 2 || (args[0] != "search" && (len(args) != 2 || (args[0] != "list" && args[0] != "help"))) {
+				return &usageError{usage}
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			result := mcpbridge.Query(ctx, args[0], strings.Join(args[1:], " "))
+			if result.Code != 0 {
+				fmt.Fprintln(os.Stderr, "gx mcp call:", result.Text)
+				return errors.Join(errReported, &askFailure{result.Code, errors.New(result.Text)})
+			}
+			_, err := fmt.Fprint(os.Stdout, result.Text)
+			return err
+		}
 		cwd, err := os.Getwd()
 		if err != nil {
 			return err

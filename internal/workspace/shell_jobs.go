@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/mcpbridge"
 )
 
 // ShellSteering belongs to a single turn. Only newly started jobs that yield
 // for steering follow that turn's cancellation.
 type ShellSteering struct {
+	Lookup   func(string, string) (string, error)
 	Watch    func() (bool, <-chan struct{})
 	detached []*shellJob
 }
@@ -42,6 +44,7 @@ type shellJobs struct {
 	finished []*shellJob
 }
 type shellJob struct {
+	bridge                    *mcpbridge.Bridge
 	id, target, launchCommand string
 	reviewTail                []byte
 	reviewOutputOmitted       bool
@@ -189,11 +192,20 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		child, cancel = context.WithCancel(parent)
 	}
 	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
+		var err error
+		j.bridge, err = mcpbridge.New()
+		if err != nil {
+			cancel()
+			return "", err
+		}
+	}
 	j.quietLimit = quietLimit()
 	s.mu.Lock()
 	if len(s.entries) >= 64 {
 		s.mu.Unlock()
 		cancel()
+		j.bridge.Close()
 		return "", errors.New("shell session limit reached; collect or stop a previous command")
 	}
 	if s.entries == nil {
@@ -206,6 +218,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	s.mu.Unlock()
 	go func() {
 		defer close(j.done)
+		defer j.bridge.Close()
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
 		j.duration = time.Since(j.launched)
@@ -333,11 +346,25 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 		grace = t.C
 	}
 	steered := false
+	var requests <-chan mcpbridge.Request
+	if j.bridge != nil && steering != nil && steering.Lookup != nil {
+		requests = j.bridge.Requests
+	}
 waiting:
 	for {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
+		case req := <-requests:
+			select {
+			case <-j.done:
+				req.Respond("", errors.New("The shell command has ended."))
+				break waiting
+			default:
+			}
+			text, err := steering.Lookup(req.Verb, req.Target)
+			req.Respond(text, err)
+			continue
 		case <-j.done:
 			break waiting
 		case <-timer.C:

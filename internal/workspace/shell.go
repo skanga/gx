@@ -94,6 +94,7 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	}
 	// os/exec keeps the last value when the parent already set AI_AGENT.
 	cmd.Env = append(cmd.Env, "AI_AGENT=gx")
+	job.bridge.Attach(cmd)
 	cmd.Dir = a.Target
 	configureProcess(cmd)
 	cmd.WaitDelay = time.Second
@@ -139,7 +140,7 @@ func childEnvironment() []string {
 		if runtime.GOOS == "windows" {
 			key = strings.ToUpper(key)
 		}
-		if key != "GX_API_KEY" && key != "OPENAI_API_KEY" {
+		if key != "GX_MCP_LOOKUP_V1" && key != "GX_API_KEY" && key != "OPENAI_API_KEY" {
 			kept = append(kept, entry)
 		}
 	}

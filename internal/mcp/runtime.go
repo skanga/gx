@@ -139,7 +139,7 @@ func (r *Runtime) Menu() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\nMCP servers (use toolbox open, or search with server):\n")
+	b.WriteString("\nShell commands can inspect the session catalog with gx mcp call list SERVER, search QUERY, or help TOOL.\nMCP servers (use toolbox open, or search with server):\n")
 	for _, s := range r.servers {
 		fmt.Fprintf(&b, "- %s (%s)\n", s.Name, r.display(s).Status)
 	}
@@ -412,6 +412,16 @@ func catalogCursor(query, server string, docs []retrieval.Document) string {
 	return fmt.Sprintf("m:%x:", sum.Sum(nil)[:12])
 }
 
+func (s *Server) failureMessage(err error) string {
+	why := err.Error()
+	// Process launch errors may quote a command or path expanded from the environment.
+	var refusal catalogRefusal
+	if s.Transport == "stdio" && !errors.As(err, &refusal) && !errors.Is(err, context.DeadlineExceeded) {
+		why = "the server did not complete startup or tool discovery"
+	}
+	return fmt.Sprintf("MCP server '%s' is unavailable: %s", s.Name, model.RedactDiagnostic(why))
+}
+
 func (r *Runtime) Search(query, server string) (SearchResult, error) {
 	if server != "" && !r.HasServer(server) {
 		return SearchResult{State: "server_not_found"}, nil
@@ -442,13 +452,7 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 			if r.ctx.Err() != nil {
 				return SearchResult{}, r.ctx.Err()
 			}
-			why := err.Error()
-			// Process launch errors may quote a command or path expanded from the environment.
-			var refusal catalogRefusal
-			if s.Transport == "stdio" && !errors.As(err, &refusal) && !errors.Is(err, context.DeadlineExceeded) {
-				why = "the server did not complete startup or tool discovery"
-			}
-			detail := modelScalar(fmt.Sprintf("MCP server '%s' is unavailable: %s", s.Name, model.RedactDiagnostic(why)))
+			detail := modelScalar(s.failureMessage(err))
 			if server != "" {
 				return SearchResult{State: "server_failed", Failure: detail}, nil
 			}

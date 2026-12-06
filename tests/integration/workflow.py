@@ -11,6 +11,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -5251,6 +5252,61 @@ for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.expect(b"Configured rules")
     t.expect(b"gx> ")
 t.close()
+
+# A command reads the calling agent's catalog. Lookups go to its stdout,
+# with no tools/call and no second permission prompt for metadata.
+client = shlex.quote(str(binary)) + " mcp call"
+outside = subprocess.run([binary,"mcp","call","list","fixture"], capture_output=True)
+assert outside.returncode == 3 and not outside.stdout
+t = Terminal()
+t.send(b"/allowlist workspace add mcp deny mcp_fixture_list")
+t.expect(b"Configured rules (workspace)")
+t.expect(b"gx> ")
+t.close()
+for mode in ("--ask", "--yolo"):
+    wire.write_text("")
+    requests.clear()
+    command = (f"{client} list fixture; echo LIST=$?; {client} search quasar ledger; "
+               f"{client} help mcp_fixture_fetch; {client} help mcp_fixture_list; echo HELP=$?")
+    steps = [("shell", {"command":command, "yield_time_ms":10000})]
+    t = Terminal(flags=("ask",mode,"--no-save","--no-color","Inspect the tools from a shell command."),
+                 first_output=b"gx ask --help")
+    if mode == "--ask":
+        t.expect(b"Allow? [y/N]")
+        t.send(b"y")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    output = json.loads(requests[-1]["messages"][-1]["content"])["output_delta"]
+    assert "LIST=0" in output and "mcp_fixture_fetch\t" in output, output
+    assert "Server instructions: Handbook" in output and "quasar_ledger?: string" in output
+    if mode == "--ask":
+        assert "mcp_fixture_list\t" not in output and "HELP=1" in output
+    else:
+        assert "mcp_fixture_list\t" in output and "HELP=0" in output
+    assert "tools/call" not in wire.read_text()
+t = Terminal()
+t.send(b"/allowlist workspace remove mcp deny mcp_fixture_list")
+t.expect(b"Configured rules")
+t.expect(b"gx> ")
+t.close()
+
+# A lookup started after yielding is served when the same job is followed.
+wire.write_text("")
+requests.clear()
+def follow_lookup(request):
+    job = json.loads(request["messages"][-1]["content"])
+    assert job["state"] == "running" and wire.read_text() == ""
+    return {"action":"interact", "session_id":job["session_id"], "yield_time_ms":10000}
+steps = [("shell", {"command":f"sleep .1; {client} search quasar ledger & {client} help mcp_fixture_list & wait",
+                    "yield_time_ms":0}), ("shell",follow_lookup)]
+t = Terminal(flags=("ask","--yolo","--no-save","--no-color","Follow the lookup."),
+             first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+followed = json.loads(requests[-1]["messages"][-1]["content"])
+assert followed["state"] == "completed" and followed["exit_code"] == 0, followed
+assert "mcp_fixture_fetch\t" in followed["output_delta"] and "Arguments: none" in followed["output_delta"]
+assert "tools/call" not in wire.read_text()
 
 # Missing, held and failed MCP servers have different recovery paths. A
 # scoped lookup must never start another configured process.
