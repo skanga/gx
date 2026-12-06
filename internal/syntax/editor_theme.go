@@ -89,6 +89,10 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		{"diff_removed_marker", []string{"editorGutter.deletedBackground", "terminal.ansiRed"}},
 		{"link", []string{"textLink.foreground"}},
 		{"inline_code", []string{"terminal.ansiCyan", "editor.foreground", "foreground"}},
+		{"hint", []string{"editor.foreground", "foreground"}},
+		{"statusline", []string{"statusBar.foreground", "editor.foreground", "foreground"}},
+		{"tool_stdout", []string{"terminal.foreground", "editor.foreground", "foreground"}},
+		{"tool_stderr", []string{"editorWarning.foreground", "terminal.foreground", "editor.foreground"}},
 		{"task_completed", []string{"terminal.ansiGreen", "editor.foreground", "foreground"}},
 	} {
 		for _, key := range slot.sources {

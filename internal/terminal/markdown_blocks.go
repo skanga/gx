@@ -61,7 +61,7 @@ func quotePrefix(line string) (prefix, body string) {
 }
 
 func (m *MarkdownStream) themed(text, slot, open, close string) string {
-	open, close = m.palette.MarkdownStyle(slot, open, close)
+	open, close = m.palette.Style(slot, open, close)
 	return m.styled(text, open, close)
 }
 
@@ -110,7 +110,7 @@ func (m *MarkdownStream) blockLine(line string) {
 	switch {
 	case heading != nil:
 		styles := [...]string{"", "\x1b[1;4m", "\x1b[1m", "\x1b[4m", "\x1b[1;2m", "\x1b[2;4m", "\x1b[2m"}
-		open, close := m.palette.MarkdownStyle("heading", styles[len(heading[1])], "\x1b[0m")
+		open, close := m.palette.Style("heading", styles[len(heading[1])], "\x1b[0m")
 		content := m.inlineMarkdown(closingHashes.ReplaceAllString(heading[2], ""))
 		if m.color {
 			content = strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+open)

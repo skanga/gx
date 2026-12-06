@@ -13,16 +13,19 @@ type Palette struct {
 	keyword, literal, number, comment, function, variable, operator string
 	constant, typeName, punctuation, call, added, removed           string
 	closing                                                         map[string]string
-	markdown                                                        map[string]string
+	styles                                                          map[string]string
 }
 
 func Builtin(light bool) Palette {
 	keyword, literal, comment := "\x1b[38;5;252m", "\x1b[38;5;250m", "\x1b[38;5;245m"
+	hint, status := "\x1b[38;5;255m", "\x1b[38;5;245m"
 	if light {
+		hint, status = "\x1b[38;5;235m", "\x1b[38;5;241m"
 		keyword, literal, comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
 	}
 	return Palette{
-		Light: light, keyword: keyword, literal: literal,
+		styles: map[string]string{"hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
+		Light:  light, keyword: keyword, literal: literal,
 		number: literal, comment: comment, function: keyword,
 		variable: keyword, operator: keyword, constant: literal,
 		added: "\x1b[38;5;71m", removed: "\x1b[38;5;167m",
@@ -32,6 +35,7 @@ func Builtin(light bool) Palette {
 // Off uses the terminal's own ANSI colors.
 func Off() Palette {
 	return Palette{
+		styles:  map[string]string{"hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
 		keyword: "\x1b[35m", literal: "\x1b[32m", number: "\x1b[33m",
 		constant: "\x1b[33m", comment: "\x1b[90m", function: "\x1b[34m",
 		call: "\x1b[34m", variable: reset, operator: reset,
@@ -47,12 +51,20 @@ func (p Palette) closeStyle(open string) string {
 	return reset
 }
 
-// MarkdownStyle returns the theme's overrides for a rendered Markdown element.
-func (p Palette) MarkdownStyle(slot, open, close string) (string, string) {
-	if themed := p.markdown[slot]; themed != "" {
+// Style returns the theme's overrides for a rendered element.
+func (p Palette) Style(slot, open, close string) (string, string) {
+	if themed := p.styles[slot]; themed != "" {
 		return themed, p.closeStyle(themed)
 	}
 	return open, close
+}
+
+func (p Palette) Paint(slot, text string) string {
+	if text == "" {
+		return ""
+	}
+	open, close := p.Style(slot, "", "")
+	return open + text + close
 }
 
 func ansi256(rgb []byte) int {
@@ -191,11 +203,8 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
-				if p.markdown == nil {
-					p.markdown = make(map[string]string)
-				}
-				p.markdown[key] = open
+			case "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+				p.styles[key] = open
 				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":
 				if close != reset {

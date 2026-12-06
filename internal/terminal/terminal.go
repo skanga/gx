@@ -314,9 +314,13 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
 		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
 	}
+	var palette syntax.Palette
+	if t.themePalette != nil {
+		palette = *t.themePalette
+	}
 	frame := displayPrefix + draft
 	if hint != "" {
-		frame += "\x1b[2m" + hint + "\x1b[0m"
+		frame += palette.Paint("hint", hint)
 		back += hintWidth
 	}
 	rows := c.files.rows(width-1, height-1)
@@ -338,7 +342,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			if line := t.statusSegments(width); line != "" {
 				segments := []string{line}
 				clipPanelLines(segments, width-1)
-				feedback = append(feedback, segments[0])
+				feedback = append(feedback, palette.Paint("statusline", segments[0]))
 				spare--
 			}
 		}
@@ -1042,6 +1046,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.backgroundLight = detectBackground(t.Out, events, initialEvent)
 	}
 	if interactiveTTY {
+		palette := t.currentPalette(t.colorEnabled())
+		t.themePalette = &palette
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
 		t.assistantStream = stream
@@ -2042,7 +2048,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				disarmEscape()
 				clipboard.stop()
 				wireClipboard.abandon()
-				pager = &transcriptPager{follow: true, color: t.colorEnabled()}
+				pager = &transcriptPager{follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
 				t.openTranscript()
 				pager.render(t, 0)
 				if done != nil {

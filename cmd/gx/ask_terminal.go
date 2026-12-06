@@ -29,7 +29,8 @@ type askTerminal struct {
 
 func (t *askTerminal) header(model, effort string, fast, ultra, color bool, background *bool) {
 	t.color = color
-	t.markdown = terminal.NewMarkdownStream(t.out, color, profile.SyntaxPalette(t.storage, color, background), t.columns)
+	palette := profile.SyntaxPalette(t.storage, color, background)
+	t.markdown = terminal.NewMarkdownStream(t.out, color, palette, t.columns)
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"
@@ -46,7 +47,7 @@ func (t *askTerminal) header(model, effort string, fast, ultra, color bool, back
 			fmt.Fprint(t.out, " · fast")
 		}
 	}
-	fmt.Fprint(t.out, " · gx ask --help\n\n")
+	fmt.Fprint(t.out, " · ", palette.Paint("hint", "gx ask --help"), "\n\n")
 }
 
 func (t *askTerminal) columns() int {

@@ -2600,10 +2600,10 @@ assert t.output.count(b"The paste stopped before it finished") == 1
 t.close()
 
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
-t = Terminal()
+t = Terminal(extra_env={"GX_THEME":"dark","TERM":"xterm-256color","NO_COLOR":""})
 for accept in (b"\t", b"\x1b[C", b""):
     os.write(t.fd, b"explain /he")
-    t.expect(b"gx> explain /he\x1b[2mlp\x1b[0m")
+    t.expect(b"gx> explain /he\x1b[38;5;255mlp\x1b[39m")
     if accept:
         os.write(t.fd, accept)
         t.expect(b"gx> explain /help")
@@ -6547,13 +6547,13 @@ t.close(terminate=True)
 (repo / ".gx" / "skills" / "second-copy" / "SKILL.md").write_text(
     "---\nname: picker-twin\ndescription: second-copy\n---\nSECOND_PICKER_BODY")
 requests.clear()
-t = Terminal()
+t = Terminal(extra_env={"NO_COLOR":"1"})
 os.write(t.fd, b"Use $picker-tw")
 t.expect(b"[1/2] picker-twin")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Use $picker-twin ")
 os.write(t.fd, b" and $PICKER-tw")
-t.expect(b"and $PICKER-tw\x1b[2min")
+t.expect(b"and $PICKER-twin")
 os.write(t.fd, b"\x1b[C")
 t.expect(b"and $picker-twin ")
 # Cut the entire draft, then restore both independently bound skill locations.

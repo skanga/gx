@@ -303,7 +303,7 @@ func (m *MarkdownStream) renderInline(n ast.Node, src []byte, color bool) string
 				style = "\x1b[1m"
 			}
 		case *ast.CodeSpan:
-			style, _ = m.palette.MarkdownStyle("inline_code", "\x1b[36m", "")
+			style, _ = m.palette.Style("inline_code", "\x1b[36m", "")
 		case *tableast.Strikethrough:
 			style = "\x1b[9m"
 		case *ast.Link:
@@ -312,7 +312,7 @@ func (m *MarkdownStream) renderInline(n ast.Node, src []byte, color bool) string
 			if color && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && strings.IndexFunc(target, unicode.IsControl) < 0 {
 				link = "\x1b]8;;" + target + "\x1b\\"
 			}
-			style, _ = m.palette.MarkdownStyle("link", "\x1b[4m", "")
+			style, _ = m.palette.Style("link", "\x1b[4m", "")
 		}
 		if !color {
 			style = ""

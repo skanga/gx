@@ -132,6 +132,7 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
+	slot      string
 	text      string
 	assistant bool
 	metadata  bool
@@ -232,10 +233,12 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			if label == "" {
 				label = m.ToolCallID
 			}
+			slot := "tool_stdout"
 			if op.Status != "" && op.Status != "completed" {
+				slot = "tool_stderr"
 				label += " " + op.Status
 			}
-			add("[" + label + " result] " + m.Content)
+			entries = append(entries, transcriptEntry{text: "[" + label + " result] " + m.Content, slot: slot})
 			if op.Edit != nil {
 				add(session.FormatEdit(*op.Edit))
 			}
@@ -265,6 +268,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	palette       syntax.Palette
 	revision      uint64
 	entries       []transcriptEntry
 	cache         map[int][]string
@@ -293,6 +297,11 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	if entry.metadata && p.color {
 		for i := range rows {
 			rows[i] = "\x1b[2m" + rows[i] + "\x1b[0m"
+		}
+	}
+	if entry.slot != "" && p.color {
+		for i := range rows {
+			rows[i] = p.palette.Paint(entry.slot, rows[i])
 		}
 	}
 	p.cache[index] = rows

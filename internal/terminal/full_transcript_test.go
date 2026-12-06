@@ -9,6 +9,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/syntax"
 )
 
 func TestFullTranscriptCallOrderAndControlText(t *testing.T) {
@@ -123,6 +124,30 @@ func TestFullTranscriptTurnTotals(t *testing.T) {
 	} {
 		if got := turnTotalLine(tc.s, 0); got != tc.want {
 			t.Errorf("got %q want %q", got, tc.want)
+		}
+	}
+}
+
+func TestTranscriptThemesEachWrappedToolRow(t *testing.T) {
+	palette, ok := syntax.ParsePalette([]byte(`{"colors":{"tool_stdout":"#112233","tool_stderr":"#445566"}}`), true)
+	if !ok {
+		t.Fatal("invalid fixture theme")
+	}
+	for _, tc := range []struct{ status, open string }{
+		{"completed", "\x1b[38;2;17;34;51m"},
+		{"failed", "\x1b[38;2;68;85;102m"},
+	} {
+		entries := transcriptEntries([]model.Message{{Role: "tool", ToolCallID: "a", Content: "a long result"}},
+			[]session.Operation{{Call: model.Call{ID: "a", Name: "read_file"}, Status: tc.status}})
+		p := transcriptPager{entries: entries, cache: make(map[int][]string), width: 8, color: true, palette: palette}
+		rows := p.rowsAt(0)
+		if len(rows) < 2 {
+			t.Fatalf("expected wrapped rows, got %q", rows)
+		}
+		for _, row := range rows {
+			if !strings.HasPrefix(row, tc.open) || !strings.HasSuffix(row, "\x1b[39m") {
+				t.Errorf("%s row %q", tc.status, row)
+			}
 		}
 	}
 }
