@@ -569,3 +569,25 @@ func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestOpenRefusesLinkedSessionBucket(t *testing.T) {
+	root, repo, target := t.TempDir(), t.TempDir(), t.TempDir()
+	bucket, _, err := location(root, repo)
+	requireOK(t, err)
+	requireOK(t, os.MkdirAll(filepath.Dir(bucket), 0700))
+	if err := os.Symlink(target, bucket); err != nil {
+		t.Skip(err)
+	}
+	s, err := Open(root, repo, false)
+	if s != nil {
+		s.Close()
+	}
+	if !errors.Is(err, ErrUnsafeRecoveryPath) {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(target)
+	requireOK(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("unexpected session files: %v", entries)
+	}
+}

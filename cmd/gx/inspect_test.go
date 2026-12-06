@@ -382,3 +382,43 @@ func TestInteractiveForkChildChoice(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionStoreDirectoryLinks(t *testing.T) {
+	base := t.TempDir()
+	dest := filepath.Join(base, "dest")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, code string }{
+		{"profile", "DurablePathUnsafe"}, {"parent", "InvalidSessionFormat"}, {"catalog", "DurablePathUnsafe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := filepath.Join(t.TempDir(), "profile")
+			link := profile
+			switch tc.name {
+			case "parent":
+				profile = filepath.Join(link, "profile")
+			case "catalog":
+				if err := os.Mkdir(profile, 0700); err != nil {
+					t.Fatal(err)
+				}
+				link = filepath.Join(profile, "sessions")
+			}
+			if err := os.Symlink(dest, link); err != nil {
+				t.Skip(err)
+			}
+			for _, args := range [][]string{{"sessions"}, {"sessions", "--live"}, {"session", "last"}, {"session", "missing"}, {"session", "fork", "xx/y"}, {"session", "recover", "missing"}} {
+				argv := append([]string{"-test.run=^TestAskProcess$", "--"}, args...)
+				cmd := exec.Command(os.Args[0], append(argv, "--json")...)
+				cmd.Env = append(os.Environ(), "GX_HOME="+profile, "GX_ASK_CHILD=1")
+				var out, diag strings.Builder
+				cmd.Stdout, cmd.Stderr = &out, &diag
+				err := cmd.Run()
+				var got struct{ Kind, Code string }
+				if err == nil || cmd.ProcessState.ExitCode() != 1 || diag.Len() != 0 || json.Unmarshal([]byte(out.String()), &got) != nil || got.Kind != args[0] || got.Code != tc.code {
+					t.Fatalf("%v: %v %s%s", args, err, out.String(), diag.String())
+				}
+			}
+		})
+	}
+}

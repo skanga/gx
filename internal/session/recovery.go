@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrInvalidStorePath   = errors.New("record is corrupt; run `gx doctor` for recovery guidance")
 	ErrRecoveryBoundary   = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
 	ErrUnsafeRecoveryPath = errors.New("durable session storage is unsafe or does not support required private permissions")
 )

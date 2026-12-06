@@ -51,13 +51,13 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if live {
 		rows, err := session.LiveSessions(storage, repositoryRoot(dir), all)
 		if err != nil {
-			return err
+			return sessionLookupError(out, asJSON, "sessions", err)
 		}
 		return writeLiveSessions(out, rows, all, asJSON)
 	}
 	page, err := session.SavedPage(storage, repositoryRoot(dir), all, options.limit, cursor)
 	if err != nil {
-		return err
+		return sessionLookupError(out, asJSON, "sessions", err)
 	}
 	if asJSON {
 		return json.NewEncoder(out).Encode(page)

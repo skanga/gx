@@ -48,6 +48,9 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 		}
 		return sessionUsageFailure(out, target.asJSON, "session", code, sessionUsage, err)
 	}
+	if err := session.CheckStorage(storage); err != nil {
+		return sessionLookupError(out, target.asJSON, "session", err)
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
@@ -202,7 +205,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		detail, err = session.Inspect(storage, repo, id, target.tail)
 	}
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
 	if target.asJSON {
 		if summaryOnly {
@@ -327,7 +330,7 @@ func escapeTranscript(s string, multiline bool) string {
 	return b.String()
 }
 
-func sessionLookupError(out io.Writer, asJSON bool, err error) error {
+func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) error {
 	code := "InvalidSessionFormat"
 	var addressErr *session.AgentAddressError
 	if errors.As(err, &addressErr) {
@@ -350,13 +353,13 @@ func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 		code = "DurablePathUnsafe"
 	}
 	if !asJSON {
-		if addressErr != nil {
+		if addressErr != nil || errors.Is(err, session.ErrUnsafeRecoveryPath) || errors.Is(err, session.ErrInvalidStorePath) {
 			fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
 			return errReported
 		}
 		return err
 	}
-	if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": err.Error(), "code": code}); err != nil {
+	if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": err.Error(), "code": code}); err != nil {
 		return err
 	}
 	return errReported
@@ -369,7 +372,7 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 	}
 	result, err := fork(storage, repo, target.id)
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
 	if target.asJSON {
 		return json.NewEncoder(out).Encode(result)
@@ -390,7 +393,7 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 func recoverSession(storage, repo string, target sessionTarget, out io.Writer) error {
 	result, err := session.Recover(storage, repo, target.id)
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
 	if target.asJSON {
 		return json.NewEncoder(out).Encode(result)

@@ -122,11 +122,41 @@ func location(root, repo string) (string, string, error) {
 }
 
 func sessionDir(root, repo string) (string, error) {
+	catalog, err := sessionCatalogDir(root)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(catalog, repositoryKey(repo))
+	return dir, checkStoreDirectory(dir)
+}
+
+// CheckStorage opens no session. Commands check the store before interpreting a session ID.
+func CheckStorage(root string) error {
+	_, err := sessionCatalogDir(root)
+	return err
+}
+
+func sessionCatalogDir(root string) (string, error) {
 	root, err := profileDir(root)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "sessions", repositoryKey(repo)), nil
+	dir := filepath.Join(root, "sessions")
+	return dir, checkStoreDirectory(dir)
+}
+
+func checkStoreDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return ErrUnsafeRecoveryPath
+	}
+	return nil
 }
 
 func profileDir(root string) (string, error) {
@@ -140,7 +170,11 @@ func profileDir(root string) (string, error) {
 		}
 		root = filepath.Join(cfg, "gx")
 	}
-	return root, nil
+	root = filepath.Clean(root)
+	if info, err := os.Lstat(filepath.Dir(root)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", ErrInvalidStorePath
+	}
+	return root, checkStoreDirectory(root)
 }
 
 func repositoryKey(repo string) string {
