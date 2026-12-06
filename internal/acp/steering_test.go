@@ -1,0 +1,180 @@
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/agent"
+	"gx/internal/model"
+	"gx/internal/session"
+	"gx/internal/workspace"
+)
+
+type steeringProvider struct {
+	calls            int
+	started, release chan struct{}
+	seen             []string
+}
+
+func (p *steeringProvider) Turn(ctx context.Context, history []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {
+	p.calls++
+	if p.calls == 1 {
+		close(p.started)
+		select {
+		case <-ctx.Done():
+			return model.Message{}, ctx.Err()
+		case <-p.release:
+		}
+		emit("first answer")
+		return model.Message{Role: "assistant", Content: "first answer"}, nil
+	}
+	for _, msg := range history {
+		if msg.Role == "steering" || msg.Role == "user" {
+			p.seen = append(p.seen, msg.Content)
+		}
+	}
+	emit("revised answer")
+	return model.Message{Role: "assistant", Content: "revised answer"}, nil
+}
+
+func TestEditorSteersRunningPrompt(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		name := "delivered"
+		if cancel {
+			name = "cancelled"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			ss, err := session.Open(t.TempDir(), root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			w, err := workspace.Open(root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &steeringProvider{started: make(chan struct{}), release: make(chan struct{})}
+			var wire bytes.Buffer
+			s := server{opts: Options{Authenticate: func(context.Context) error { return nil }}, out: json.NewEncoder(&wire), active: &active{a: &agent.Agent{Session: ss, Workspace: w, Provider: p, Mode: "auto"}}}
+			defer s.stopPrompt(nil)
+			init, issue := s.dispatch(context.Background(), packet{Method: "initialize", Params: json.RawMessage(`{"protocolVersion":1}`)})
+			if issue != nil || init.(object)["agentCapabilities"].(object)["_meta"].(object)["fx"].(object)["steering"] != true {
+				t.Fatal(init, issue)
+			}
+
+			send := func(id, method string, params object) *rpcError {
+				raw, e := json.Marshal(params)
+				if e != nil {
+					t.Fatal(e)
+				}
+				_, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage(id), Method: method, Params: raw})
+				return issue
+			}
+			prompt := func(id string, steer bool, texts ...string) *rpcError {
+				var blocks []object
+				for _, text := range texts {
+					blocks = append(blocks, object{"type": "text", "text": text})
+				}
+				return send(id, "session/prompt", object{"sessionId": ss.ID(), "prompt": blocks, "_meta": object{"fx": object{"steer": steer}}})
+			}
+			if e := prompt("1", false, "initial"); e != nil {
+				t.Fatal(e)
+			}
+			select {
+			case <-p.started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no provider request")
+			}
+			if e := prompt("2", false, "busy"); e == nil || e.Code != -32600 {
+				t.Fatal(e)
+			}
+			if e := prompt("2", true, "/compact"); e == nil || e.Message != "Compaction cannot steer a running turn" {
+				t.Fatal(e)
+			}
+			if e := prompt("2", true, "change", "direction"); e != nil {
+				t.Fatal(e)
+			}
+			if e := prompt(`"withdraw"`, true, "withdraw this"); e != nil {
+				t.Fatal(e)
+			}
+			send("", "$/cancel_request", object{"requestId": "withdraw"})
+			if cancel {
+				send("", "$/cancel_request", object{"requestId": 1})
+			} else {
+				close(p.release)
+			}
+			s.workers.Wait()
+			out := wire.String()
+			if !strings.Contains(out, `"steering":"dropped"`) {
+				t.Fatal(out)
+			}
+			if cancel {
+				if strings.Count(out, `"steering":"dropped"`) != 2 || strings.Contains(out, "user_message_chunk") {
+					t.Fatal(out)
+				}
+			} else {
+				if len(p.seen) == 0 || !strings.Contains(p.seen[len(p.seen)-1], "change\ndirection") {
+					t.Fatal(p.seen)
+				}
+				replay, answer, main, joined := strings.Index(out, `"requestId":2`), strings.Index(out, "revised answer"), strings.Index(out, `"id":1`), strings.Index(out, `"id":2`)
+				if replay < 0 || answer < replay || main < answer || joined < main || !strings.Contains(out, `"steering":"absorbed"`) {
+					t.Fatal(out)
+				}
+				wire.Reset()
+				if err := s.replay(ss); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(wire.String(), `"steering":{"requestId":null}`) {
+					t.Fatal(wire.String())
+				}
+				msgs := ss.Messages()
+				if len(msgs) != 3 || msgs[0].InterruptedReply != "first answer" || msgs[1].Role != "steering" {
+					t.Fatal(msgs)
+				}
+			}
+		})
+	}
+}
+
+func TestEditorSteeringQueueLimits(t *testing.T) {
+	packetFor := func(block any) packet {
+		params, err := json.Marshal(object{"prompt": []any{block}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packet{ID: json.RawMessage("1"), Params: params}
+	}
+	text := func(s string) packet { return packetFor(object{"type": "text", "text": s}) }
+	q := new(editorSteering)
+	for _, tc := range []struct {
+		input   packet
+		message string
+	}{
+		{packetFor(object{"type": "image", "data": "AA=="}), "Steering prompts accept text content blocks only"},
+		{packetFor(object{"type": "text"}), "Steering prompts accept text content blocks only"},
+		{text(""), "Steering prompt text cannot be empty"},
+		{text(strings.Repeat("é", 32769)), "Steering prompt text exceeds the 64 KiB limit"},
+	} {
+		if issue := q.enqueue(tc.input); issue == nil || issue.Code != -32602 || issue.Message != tc.message {
+			t.Fatal(issue)
+		}
+	}
+	for _, size := range []int{1, 64 << 10} {
+		q := new(editorSteering)
+		item := text(strings.Repeat("x", size))
+		count := min(64, (1<<20)/size)
+		for range count {
+			if issue := q.enqueue(item); issue != nil {
+				t.Fatal(issue)
+			}
+		}
+		if issue := q.enqueue(text("x")); issue == nil || issue.Code != -32600 || issue.Message != "Steering queue is full" {
+			t.Fatal(issue)
+		}
+	}
+}

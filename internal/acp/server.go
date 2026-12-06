@@ -47,6 +47,7 @@ type packet struct {
 	Error   *rpcError       `json:"error"`
 }
 type active struct {
+	steering        *editorSteering
 	compacting      bool
 	recoveryVisible bool
 	catalog         []provider.CatalogModel
@@ -111,7 +112,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		case p.Method == "":
 			issue = &rpcError{-32600, "Invalid request"}
 		default:
-			if p.ID == nil && p.Method != "session/cancel" {
+			if p.ID == nil && p.Method != "session/cancel" && p.Method != "$/cancel_request" {
 				continue
 			}
 			result, issue = s.dispatch(ctx, p)
@@ -191,10 +192,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		s.notices = a.ClientCapabilities.Session.Notices != nil
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
+	}
+	if p.Method == "$/cancel_request" {
+		s.cancelRequest(p.Params)
+		return nil, nil
 	}
 	if p.Method == "session/list" {
 		return s.list(p.Params)
@@ -340,13 +345,17 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return object{}, nil
 	}
 	if v.busy() {
-		if p.Method == "session/prompt" {
-			if !v.compacting && a.Meta.FX.Steer && len(a.Prompt) == 1 && a.Prompt[0].Type == "text" && strings.TrimSpace(a.Prompt[0].Text) == "/compact" {
-				return nil, &rpcError{-32600, "Compaction cannot steer a running turn"}
-			}
+		if p.Method != "session/prompt" {
+			return nil, &rpcError{-32600, "Session is busy"}
+		}
+		if v.compacting || !a.Meta.FX.Steer {
 			return nil, &rpcError{-32600, "Prompt already in progress"}
 		}
-		return nil, &rpcError{-32600, "Session is busy"}
+		if issue := v.steering.enqueue(p); issue != steeringClosed {
+			return nil, issue
+		}
+		// A finishing prompt already closed its input. Start this as the next turn.
+		s.workers.Wait()
 	}
 	switch p.Method {
 	case "session/set_mode", "session/set_config_option":
@@ -411,6 +420,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	compact := len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
 	v.compacting = compact
+	steering := &editorSteering{promptID: p.ID}
+	v.steering = steering
+	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
 	turn, cancel := context.WithCancelCause(ctx)
 	v.cancel = cancel
 	done := make(chan struct{})
@@ -477,8 +489,20 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if window, ok := v.a.Provider.(interface{ ContextWindow() uint32 }); ok && contextUsed > 0 && window.ContextWindow() > 0 {
 			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
+		v.a.PlaceSteering = nil
+		absorbed, dropped := steering.finish()
 		close(done)
 		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
+		for _, id := range absorbed {
+			s.reply(id, steeringOutcome(reason, "absorbed"), issue)
+		}
+		for _, msg := range dropped {
+			if reason == "cancelled" {
+				s.reply(msg.id, steeringOutcome(reason, "dropped"), nil)
+			} else {
+				s.reply(msg.id, nil, undeliveredSteer())
+			}
+		}
 	}()
 	return nil, nil
 }

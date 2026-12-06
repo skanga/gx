@@ -107,6 +107,27 @@ func (s *Session) WatchSteering() (bool, <-chan struct{}) {
 	return false, s.steeringQueued
 }
 
+// PlaceSteering saves editor input at a boundary between model requests. Its
+// first transcript index lets the editor identify the same messages on replay.
+func (s *Session) PlaceSteering(texts []string, precedingReply string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	first := len(next.Messages)
+	if !next.TurnRunning || first == 0 {
+		return 0, errors.New("no running turn")
+	}
+	next.Messages = slices.Clone(next.Messages)
+	if precedingReply != "" {
+		next.Messages[first-1].InterruptedReply = precedingReply
+	}
+	for _, text := range texts {
+		next.Messages = append(next.Messages, model.Message{Role: "steering", Content: text, SentAtMS: time.Now().UnixMilli()})
+	}
+	next.RequestRetry = nil
+	return first, s.save(next)
+}
+
 // StartRequest delivers any pending steering after the preceding tool batch.
 // The same snapshot both adds the messages and removes them from the queue.
 func (s *Session) StartRequest(parent context.Context, partial string) (context.Context, context.CancelFunc, error) {

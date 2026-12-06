@@ -98,6 +98,7 @@ type Agent struct {
 	CompactionProgress      func(CompactionStage, int)
 	TokenProgress           func(phase string, input, output uint64)
 	RequestStarted          func()
+	PlaceSteering           func(string) (bool, error)
 	SystemPrompt            string
 	ShellTimeout            time.Duration
 	grantMu                 sync.Mutex
@@ -602,6 +603,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
 		progress.providerFailure = nil
+		if a.PlaceSteering != nil {
+			if placed, err := a.PlaceSteering(partial.String()); err != nil {
+				return model.Message{}, err
+			} else if placed {
+				partial.Reset()
+			}
+		}
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
 			return model.Message{}, err
@@ -787,6 +795,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			(a.Workspace.MaxAgentSteps == 0 || step+1 < a.Workspace.MaxAgentSteps) {
 			if err := a.checkStopHook(ctx, &reply, stopContinuations); err != nil {
 				return err
+			}
+		}
+		if a.PlaceSteering != nil && reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil {
+			if placed, err := a.PlaceSteering(reply.Content); err != nil {
+				return err
+			} else if placed {
+				partial.Reset()
+				step++
+				continue
 			}
 		}
 		if err = a.appendReply(reply, progress); err != nil {

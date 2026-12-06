@@ -93,7 +93,11 @@ func (s *server) replay(saved *session.Session) error {
 	for i, m := range messages {
 		messageID := fmt.Sprintf("%s-%d", id, i)
 		chunk := func(kind string, content object) error {
-			return s.update(id, object{"sessionUpdate": kind, "messageId": messageID + "-" + kind, "content": content})
+			update := object{"sessionUpdate": kind, "messageId": messageID + "-" + kind, "content": content}
+			if kind == "user_message_chunk" && m.Role == "steering" && !m.ChildMail {
+				update["_meta"] = steeringMetadata(nil)
+			}
+			return s.update(id, update)
 		}
 		text := func(kind, value string) error {
 			if value == "" {
