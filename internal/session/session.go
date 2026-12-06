@@ -66,6 +66,7 @@ type snapshot struct {
 	Title           string          `json:",omitempty"`
 	Interrupted     bool            `json:",omitempty"`
 	SuspendedSystem *string         `json:",omitempty"`
+	ChildTasks      []ChildTask     `json:",omitempty"`
 	ChildReports    []string        `json:",omitempty"`
 	PendingSteering []model.Message `json:",omitempty"`
 	TurnRunning     bool            `json:",omitempty"`
@@ -1135,6 +1136,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	ChildTask                                    *ChildTask
 	ChildMail                                    string // Mail delivered by a wait is committed with its tool result.
 	Text, DisplayError, ContextNote, ImageHandle string
 	FullFileView                                 bool
@@ -1184,6 +1186,9 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			msg.Images = []model.Image{*image}
 		}
 		next.Messages = append(slices.Clip(next.Messages), msg)
+		if r.ChildTask != nil {
+			next.ChildTasks = append(slices.Clip(next.ChildTasks), *r.ChildTask)
+		}
 		if r.ChildMail != "" {
 			next.takeChildReport(r.ChildMail)
 			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})

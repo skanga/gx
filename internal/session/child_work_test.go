@@ -45,3 +45,25 @@ func TestChildWorkFromOlderTranscript(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestInterruptedChildReportEvidence(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	s.state.Messages = []model.Message{
+		{Role: "user", ChildWorkID: "older"}, {Role: "assistant", Calls: []model.Call{{ID: "unrelated"}}}, {Role: "assistant", Content: "Old reply."},
+		{Role: "user", ChildWorkID: "active"}, {Role: "assistant", Calls: []model.Call{{ID: "changed"}}}, {Role: "tool", ToolCallID: "changed", InterruptedReply: "I updated the test."},
+	}
+	s.state.Operations = []Operation{
+		{Call: model.Call{ID: "unrelated"}, Edit: &model.Edit{Path: "earlier.go"}},
+		{Call: model.Call{ID: "changed"}, Edit: &model.Edit{Path: "test.go"}},
+	}
+	found, completed, text := s.ChildTaskEvidence("active")
+	if !found || completed || text != "\n\nWhat it had written:\nI updated the test.\n\nFiles it changed before it ended: test.go" {
+		t.Fatal(found, completed, text)
+	}
+	if found, completed, text = s.ChildTaskEvidence("older"); !found || !completed || text != "Old reply." {
+		t.Fatal(found, completed, text)
+	}
+	if found, _, _ = s.ChildTaskEvidence("queued"); found {
+		t.Fatal("queued work looked started")
+	}
+}

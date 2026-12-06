@@ -45,6 +45,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
 	HookActivation          profile.HookActivation
@@ -431,7 +432,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		fresh := a.Session.CanGenerateTitle()
-		if err = a.Session.BeginTurn(model.Message{Role: "user", ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
+		if err = a.Session.BeginTurn(model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
 			return err
 		}
 		ownsTurn = true

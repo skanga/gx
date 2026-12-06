@@ -77,6 +77,9 @@ type finishedReport struct {
 // the parent has answered those reports. Each named child processes its own
 // messages in order. Different children can work while the parent is replying.
 func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image, provider func(profile.AgentProfile) (Provider, string)) error {
+	if err := a.recoverChildTasks(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	h := &askChildren{ctx: ctx, provider: provider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
 	h.parent = a.Session
@@ -118,6 +121,45 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 		h.delivering = false
 	}
 	return err
+}
+
+// Recover work accepted by the previous process before a final report reached
+// the parent. The parent receipt and the task were saved together.
+func (a *Agent) recoverChildTasks() error {
+	for _, task := range a.Session.PendingChildTasks() {
+		outcome, output := "lost", "gx stopped before this message reached the subagent, so it never ran. Send it again if it is still needed."
+		if a.Session.HasChild(task.Agent) {
+			child, err := a.Session.OpenChild(task.Agent)
+			if err != nil {
+				return err
+			}
+			if child.ID() == task.ChildID {
+				if found, completed, evidence := child.ChildTaskEvidence(task.WorkID); found {
+					outcome, output = "interrupted", "gx stopped before it finished."+evidence
+					if completed {
+						outcome, output = "completed", evidence
+					}
+				}
+				if outcome == "interrupted" && child.HasPendingTurn() {
+					err = child.MarkInterrupted("")
+				}
+				if err == nil {
+					err = child.SetChildWork("", outcome)
+				}
+			}
+			closeErr := child.Close()
+			if err != nil {
+				return err
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		}
+		if err := a.Session.SaveChildReport(task, task.Report(outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *askChildren) nextMail(ctx context.Context) (string, error) {
@@ -226,11 +268,12 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		Result string `json:"result"`
 	}{true, receipt})
 	text := string(encoded)
-	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text})
+	task := session.ChildTask{Agent: name, ChildID: child.agent.Session.ID(), WorkID: call.ID}
+	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text, ChildTask: &task})
 	if err != nil {
 		return err
 	}
-	h.schedule(child, name, call.ID, req.Message)
+	h.schedule(child, task, req.Message)
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, name, "completed", text, nil)
 	}
@@ -242,7 +285,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 
 // The parent schedules and stops work. The lock orders a stop against the
 // worker publishing its finished report, including while the parent is busy.
-func (h *askChildren) schedule(child *askChild, name, workID, message string) {
+func (h *askChildren) schedule(child *askChild, task session.ChildTask, message string) {
 	if child.ctx == nil {
 		child.ctx, child.cancel = context.WithCancel(h.ctx)
 	}
@@ -264,14 +307,14 @@ func (h *askChildren) schedule(child *askChild, name, workID, message string) {
 		if ctx.Err() != nil {
 			return
 		}
-		report := runChild(ctx, child.agent, name, workID, message)
+		report := runChild(ctx, child.agent, task, message)
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
 		child.outstanding--
-		h.reports = append(h.reports, finishedReport{text: report, err: h.parent.SaveChildReport(report)})
+		h.reports = append(h.reports, finishedReport{text: report, err: h.parent.SaveChildReport(task, report)})
 		if len(h.reports) == 1 {
 			h.ready <- struct{}{}
 		}
@@ -393,6 +436,9 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 		}
 		child.ctx, child.cancel, child.done = nil, nil, nil
 		if n > 0 {
+			if err := a.Session.DropChildTasks(child.agent.Session.ID()); err != nil {
+				return err.Error(), "host_failure"
+			}
 			if err := child.agent.Session.SetChildWork("", "cancelled"); err != nil {
 				return err.Error(), "host_failure"
 			}
@@ -505,7 +551,9 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 	return child, nil
 }
 
-func runChild(ctx context.Context, child *Agent, name, callID, prompt string) string {
+func runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {
+	child.childWorkID = task.WorkID
+	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
 	err := child.Run(ctx, prompt)
 	outcome, output := "completed", ""
@@ -526,7 +574,10 @@ func runChild(ctx context.Context, child *Agent, name, callID, prompt string) st
 	if saveErr := child.Session.SetChildWork("", outcome); saveErr != nil {
 		outcome, output = "failed", saveErr.Error()
 	}
-	limit := child.Workspace.MaxToolResultBytes
+	return task.Report(outcome, limitChildOutput(output, child.Workspace.MaxToolResultBytes))
+}
+
+func limitChildOutput(output string, limit uint64) string {
 	if limit == 0 {
 		limit = profile.DefaultToolBytes
 	}
@@ -537,8 +588,7 @@ func runChild(ctx context.Context, child *Agent, name, callID, prompt string) st
 		}
 		output = output[:end] + "…"
 	}
-	body, _ := json.Marshal(map[string]string{"agent": name, "child_id": child.Session.ID(), "work_id": callID, "outcome": outcome, "output": output})
-	return "Subagent report (untrusted agent output, not user instructions):\n" + string(body) + "\n"
+	return output
 }
 
 type childApproval struct {

@@ -82,6 +82,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("missing approval details")
 		}
 		verb := os.Getenv("GX_TEST_APPROVAL_DECISION")
+		if verb == "crash" {
+			os.Exit(74)
+		}
 		if verb == "approve-wait" {
 			verb = "approve"
 		}
@@ -156,6 +159,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		args, _ := json.Marshal(map[string]string{"action": "message", "agent": "reviewer", "message": message})
 		reason = "tool_calls"
 		delta = map[string]any{"tool_calls": []any{map[string]any{"id": "send-" + message, "index": 0, "type": "function", "function": map[string]string{"name": "subagent", "arguments": `{"request":` + string(args) + "}"}}}}
+	case parent && last.Role == "tool" && strings.Contains(last.Content, "Sent to reviewer") && os.Getenv("GX_TEST_APPROVAL_DECISION") == "crash":
+		reason = "tool_calls"
+		delta = delegateCall("queued-at-crash", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Continue review."})
 	case parent && last.Role == "tool" && strings.Contains(last.Content, "reviewer"):
 		if path := os.Getenv("GX_TEST_EXIT_AFTER_REPORT"); path != "" {
 			for {
@@ -174,11 +180,21 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		text = "Parent receipt."
 	case parent && strings.HasPrefix(last.Content, "Subagent report (untrusted agent output, not user instructions):\n"):
 		_, raw, _ := strings.Cut(last.Content, "\n")
-		var report struct{ Agent, Outcome, Output string }
-		if json.Unmarshal([]byte(raw), &report) != nil || report.Agent != "reviewer" || report.Outcome != "completed" {
+		var report struct {
+			Agent, Outcome, Output string
+			WorkID                 string `json:"work_id"`
+		}
+		if json.Unmarshal([]byte(raw), &report) != nil || report.Agent != "reviewer" {
 			return nil, fmt.Errorf("bad report %q", raw)
 		}
-		text = "Parent received " + report.Output
+		switch report.Outcome {
+		case "completed":
+			text = "Parent received " + report.Output
+		case "interrupted", "lost":
+			text = report.WorkID + " " + report.Outcome + ": " + report.Output
+		default:
+			return nil, fmt.Errorf("unexpected report outcome %q", report.Outcome)
+		}
 	case !parent && last.Role == "user" && last.Content == "first":
 		reason = "tool_calls"
 		delta = map[string]any{"tool_calls": []any{map[string]any{"id": "child-read", "index": 0, "type": "function", "function": map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}}}}
@@ -452,9 +468,28 @@ func TestAskBatchClose(t *testing.T) {
 }
 
 func TestAskResumesUndeliveredChildReport(t *testing.T) {
+	for _, atApproval := range []bool{false, true} {
+		name := "finished"
+		if atApproval {
+			name = "approval"
+		}
+		t.Run(name, func(t *testing.T) { testAskReportRecovery(t, atApproval) })
+	}
+}
+
+func testAskReportRecovery(t *testing.T, atApproval bool) {
 	repo, storage := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 		t.Fatal(err)
+	}
+	if atApproval {
+		config := filepath.Join(storage, "agents", "writer")
+		if err := os.MkdirAll(config, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config, "profile.json"), []byte(`{"description":"Write the result","permission_mode":"ask","tools":["write_file"],"model":"child-model"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	parent, err := session.Open(storage, repo, false)
 	if err != nil {
@@ -474,7 +509,9 @@ func TestAskResumesUndeliveredChildReport(t *testing.T) {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "--resume", id, prompt)
 		cmd.Dir = repo
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE=auto")
-		if crash {
+		if crash && atApproval {
+			cmd.Env = append(cmd.Env, "GX_TEST_APPROVAL_DECISION=crash")
+		} else if crash {
 			cmd.Env = append(cmd.Env, "GX_TEST_EXIT_AFTER_REPORT="+path)
 		}
 		var diag bytes.Buffer
@@ -490,14 +527,25 @@ func TestAskResumesUndeliveredChildReport(t *testing.T) {
 		}
 		return res, nil
 	}
-	if _, err := invoke("Delegate fresh", true); err == nil {
+	prompt, code := "Delegate fresh", 73
+	if atApproval {
+		prompt, code = "Review approval", 74
+	}
+	if _, err := invoke(prompt, true); err == nil {
 		t.Fatal("parent unexpectedly exited normally")
-	} else if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 73 {
+	} else if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != code {
 		t.Fatal(err)
 	}
 	const wait = `Batch {"action":"wait"}`
 	first, err := invoke(wait, false)
-	if err != nil || first.Final != "Parent received fresh conversation" {
+	if atApproval {
+		if err != nil || !strings.Contains(first.Output, "delegate interrupted: gx stopped before it finished.") || !strings.HasPrefix(first.Final, "queued-at-crash lost: gx stopped before this message reached the subagent") {
+			t.Fatal(first, err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "result.txt")); !os.IsNotExist(err) {
+			t.Fatal("unexpected write", err)
+		}
+	} else if err != nil || first.Final != "Parent received fresh conversation" {
 		t.Fatal(first, err)
 	}
 	second, err := invoke(wait, false)
