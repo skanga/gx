@@ -159,6 +159,8 @@ With experimental mods enabled, install a local folder containing `mod.json` wit
 
 To put a built-in behind toolbox for one launch, use `gx --tool-placement read_file=toolbox`. The model can find it with `toolbox search`, inspect its arguments with `toolbox open`, and execute it with `toolbox run`. The underlying tool keeps its usual permission checks. Save the choice for the current repository with `gx config set tool_placement.read_file toolbox --workspace`. Use `gx config unset tool_placement.read_file --workspace` to restore the inherited placement.
 
+Type `/` followed by part of a name to see matching commands and skills. The right column shows a command’s category or a skill’s source. Turn off **Slash menu categories** in `/settings` to hide that column. Tab or Enter on a skill inserts it into the draft and keeps the selected copy when names overlap.
+
 Use `/skills` to list available skills. To share a skill across repositories, put its `SKILL.md` in `skills/<name>/` inside the gx profile. gx also reads the user skill directories for Codex, Claude, OpenCode, Claw, and `~/.agents/skills`. The list shows each skill’s path so you can select a particular copy when names overlap. The model receives a scoped location for each listed copy. It can search skill names and descriptions with `toolbox search`, then pass a matching location to `toolbox open` to load the instructions or add a relative `resource` path to read a supporting file. In ask mode, gx shows the target file for approval.
 
 ## Connect an editor over ACP

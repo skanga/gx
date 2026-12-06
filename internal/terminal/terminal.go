@@ -95,55 +95,56 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
-	settingCheck       settingCheck
-	sessionHooks       agent.SessionHooks
-	ExplicitProvider   string
-	HookCommand        func(context.Context, string, []string, io.Writer) error
-	ModCommand         func(context.Context, string, []string, io.Writer) error
-	ProgramResume      *ProgramResume
-	ProviderNames      []string
-	NewProvider        func(string) *provider.Client
-	launchModel        string
-	profileModel       string
-	UltrafastOverride  *bool
-	FastOverride       *bool
-	fastDefault        bool
-	defaultBinding     string
-	overrideModel      string
-	LaunchEffort       string
-	PickSession        bool
-	PickProfile        bool
-	Model              string
-	InitialPrompt      string
-	images             []model.Image
-	Agent              *agent.Agent
-	Storage, Repo      string
-	Version            string
-	sessionTitles      bool
-	sound              profile.Sound
-	collapseTools      bool
-	group              toolGroup
-	rexSessionRename   bool
-	statusItems        map[string]bool
-	workspaceLabel     string
-	contextLabel       string
-	Out                io.Writer
-	mu                 sync.Mutex
-	questions          chan question
-	raw                bool
-	fd                 uintptr
-	compactionFeedback string
-	escapeHint         string
-	exitDeadline       time.Time
-	frameAbove         int
-	frame              string
-	tail               strings.Builder
-	lineOpen           bool
-	markdownOutput     *os.File
-	backgroundLight    *bool
-	themeName          string
-	themePalette       *syntax.Palette
-	assistantStream    *replyStream
+	settingCheck        settingCheck
+	sessionHooks        agent.SessionHooks
+	ExplicitProvider    string
+	HookCommand         func(context.Context, string, []string, io.Writer) error
+	ModCommand          func(context.Context, string, []string, io.Writer) error
+	ProgramResume       *ProgramResume
+	ProviderNames       []string
+	NewProvider         func(string) *provider.Client
+	launchModel         string
+	profileModel        string
+	UltrafastOverride   *bool
+	FastOverride        *bool
+	fastDefault         bool
+	defaultBinding      string
+	overrideModel       string
+	LaunchEffort        string
+	PickSession         bool
+	PickProfile         bool
+	Model               string
+	InitialPrompt       string
+	images              []model.Image
+	Agent               *agent.Agent
+	Storage, Repo       string
+	Version             string
+	sessionTitles       bool
+	sound               profile.Sound
+	slashMenuCategories bool
+	collapseTools       bool
+	group               toolGroup
+	rexSessionRename    bool
+	statusItems         map[string]bool
+	workspaceLabel      string
+	contextLabel        string
+	Out                 io.Writer
+	mu                  sync.Mutex
+	questions           chan question
+	raw                 bool
+	fd                  uintptr
+	compactionFeedback  string
+	escapeHint          string
+	exitDeadline        time.Time
+	frameAbove          int
+	frame               string
+	tail                strings.Builder
+	lineOpen            bool
+	markdownOutput      *os.File
+	backgroundLight     *bool
+	themeName           string
+	themePalette        *syntax.Palette
+	assistantStream     *replyStream
 
 	display      transcriptDisplay
 	progress     turnStatus
@@ -366,7 +367,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
 	}
 	if len(c.slash.items) > 0 {
-		rows = c.slash.rows(width-1, height-1, palette)
+		rows = c.slash.rows(width-1, height-1, palette, t.slashMenuCategories)
 	}
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.
@@ -1164,6 +1165,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Sound settings: " + runErr.Error() + "\n")
 	}
 	t.playSound("bloom")
+	t.slashMenuCategories, _, runErr = profile.JSONBoolSetting(t.Storage, profile.SlashMenuCategories)
+	if runErr != nil {
+		t.print("Slash menu categories: " + runErr.Error() + "\n")
+	}
 	t.collapseTools, _, runErr = profile.JSONBoolSetting(t.Storage, profile.CollapseToolCalls)
 	if runErr != nil {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
@@ -1202,6 +1207,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var input composer
 	input.mods = t.ModCommand != nil
+	input.loadSkills = t.Agent.Workspace.SkillCatalog
 	input.themeOptions = t.themeOptions
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.Server {
@@ -2530,10 +2536,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							return nil
 						})
-					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.CollapseToolCalls {
+					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls {
 						setting := &t.rexSessionRename
 						if key == profile.SessionTitles {
 							setting = &t.sessionTitles
+						} else if key == profile.SlashMenuCategories {
+							setting = &t.slashMenuCategories
 						} else if key == profile.CollapseToolCalls {
 							setting = &t.collapseTools
 						}

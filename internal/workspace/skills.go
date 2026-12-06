@@ -23,10 +23,26 @@ type Skill struct {
 	Name               string `json:"name"`
 	Description        string `json:"description,omitempty"`
 	Path               string `json:"path"`
+	MenuSource         string `json:"-"`
+	MenuDescription    string `json:"-"`
 	ModName            string `json:"mod,omitempty"`
 	location           string
 	candidate, primary string
 	identity           os.FileInfo
+}
+
+// MenuGroup orders equally ranked matches without changing discovery precedence.
+func (s Skill) MenuGroup() int {
+	switch s.MenuSource {
+	case "global .gx":
+		return 0
+	case "workspace .gx", "workspace .fx", "workspace skills/":
+		return 1
+	}
+	if s.ModName != "" {
+		return 2
+	}
+	return 3
 }
 
 // workspaceSkillParents follows fx's nearest-first discovery. Inside the
@@ -56,7 +72,7 @@ func isGitRoot(dir string) bool {
 	return err == nil && (info.IsDir() || info.Mode().IsRegular())
 }
 
-type skillRoot struct{ path, authority, modName string }
+type skillRoot struct{ path, authority, modName, label string }
 
 func (w *Workspace) skillRoots(modRoots []profile.ModSkillRoot) []skillRoot {
 	home, _ := os.UserHomeDir()
@@ -66,17 +82,21 @@ func (w *Workspace) skillRoots(modRoots []profile.ModSkillRoot) []skillRoot {
 	var roots []skillRoot
 	for _, parent := range workspaceSkillParents(w.Root, home) {
 		for _, name := range []string{".gx/skills", ".fx/skills", "skills", ".opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{path: filepath.Join(parent, name), authority: parent})
+			label := strings.TrimSuffix(name, "/skills")
+			if name == "skills" {
+				label = "skills/"
+			}
+			roots = append(roots, skillRoot{path: filepath.Join(parent, name), authority: parent, label: "workspace " + label})
 		}
 	}
 	// The CLI stores managed data alongside its Codex credential.
-	roots = append(roots, skillRoot{path: filepath.Join(filepath.Dir(w.authPath), "skills")})
+	roots = append(roots, skillRoot{path: filepath.Join(filepath.Dir(w.authPath), "skills"), label: "global .gx"})
 	for _, mod := range modRoots {
-		roots = append(roots, skillRoot{path: mod.Path, modName: mod.Name})
+		roots = append(roots, skillRoot{path: mod.Path, modName: mod.Name, label: "mod " + mod.Name})
 	}
 	if home != "" {
 		for _, name := range []string{".config/opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{path: filepath.Join(home, name), authority: home})
+			roots = append(roots, skillRoot{path: filepath.Join(home, name), authority: home, label: "global " + filepath.Base(filepath.Dir(name))})
 		}
 	}
 	return roots
@@ -161,13 +181,13 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 				}
 				continue
 			}
-			name, description, identity := w.skillMetadata(primary, entry.Name())
+			name, description, summary, identity := w.skillMetadata(primary, entry.Name())
 			if name == "" {
 				continue
 			}
 			seen[candidate] = true
 			location, _ := w.relative(filepath.Join(logical, "SKILL.md"))
-			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, candidate: candidate, primary: primary, identity: identity})
+			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, MenuSource: root.label, MenuDescription: summary, candidate: candidate, primary: primary, identity: identity})
 		}
 	}
 	assignSkillLocations(skills)
@@ -219,29 +239,30 @@ func (s Skill) modelLocation() string {
 	return s.Path
 }
 
-func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.FileInfo) {
+func (w *Workspace) skillMetadata(path, fallback string) (string, string, string, os.FileInfo) {
 	f, err := safepath.Open(path, false)
 	if err != nil {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	private, err := w.credential()
 	if err != nil || private.matches(path, info) {
-		return "", "", nil
+		return "", "", "", nil
 	}
 	const limit = 64 << 10
 	lines := bufio.NewScanner(io.LimitReader(f, limit+1))
 	if !lines.Scan() || lines.Text() != "---" {
 		if lines.Err() == nil && validSkillDirectoryName(fallback) {
-			return fallback, "", info
+			return fallback, "", "", info
 		}
-		return "", "", nil
+		return "", "", "", nil
 	}
-	var name, description string
+	var name, description, firstLine string
+	var literal bool
 	var inDescription, blockDescription, closed bool
 	for lines.Scan() {
 		line := lines.Text()
@@ -250,12 +271,15 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.Fil
 			break
 		}
 		if !utf8.ValidString(line) {
-			return "", "", nil
+			return "", "", "", nil
 		}
 		if strings.HasPrefix(line, " ") {
 			if inDescription {
 				if !blockDescription && strings.Contains(line, ": ") {
-					return "", "", nil
+					return "", "", "", nil
+				}
+				if literal && firstLine == "" {
+					firstLine = strings.TrimSpace(line)
 				}
 				description = strings.TrimSpace(description + " " + strings.TrimSpace(line))
 			}
@@ -272,6 +296,8 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.Fil
 		case "name":
 			name = value
 		case "description":
+			firstLine = ""
+			literal = value == "|" || value == "|-"
 			description = value
 			switch value {
 			case ">", ">-", "|", "|-":
@@ -281,9 +307,12 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.Fil
 		}
 	}
 	if !closed || len(name) > 256 || strings.IndexFunc(name+description, unicode.IsControl) >= 0 {
-		return "", "", nil
+		return "", "", "", nil
 	}
-	return name, description, info
+	if firstLine == "" {
+		firstLine = description
+	}
+	return name, description, firstLine, info
 }
 
 const skillHeader = "\nAvailable skills in discovery order (use toolbox open with the selected location):\n["

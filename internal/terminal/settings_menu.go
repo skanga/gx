@@ -23,6 +23,7 @@ var settingsRows = []settingRow{
 	{"context", "Status line context", "Interface", "Show context usage in the status line"},
 	{"session", "Status line session", "Interface", "Show the session title in the status line"},
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
+	{profile.SlashMenuCategories, "Slash menu categories", "Interface", "Show categories and skill sources in slash-command results"},
 	{profile.CollapseToolCalls, "Collapse tool calls", "Interface", "Show only a summary for each group of tool calls"},
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
@@ -133,6 +134,8 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.SlashMenuCategories:
+		return onOff(t.slashMenuCategories)
 	case profile.CollapseToolCalls:
 		return onOff(t.collapseTools)
 	case profile.SessionTitles:

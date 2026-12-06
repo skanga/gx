@@ -97,7 +97,7 @@ func skillScore(s workspace.Skill, query string) int {
 		return 10
 	case strings.Contains(name, query):
 		return 8
-	case strings.Contains(strings.ToLower(s.Description), query), strings.Contains(strings.ToLower(s.Path), query):
+	case strings.Contains(strings.ToLower(s.Description), query), strings.Contains(strings.ToLower(s.Path), query), strings.Contains(strings.ToLower(s.MenuSource), query):
 		return 6
 	}
 	// Keep trailing prose punctuation from acting as a fuzzy name match.

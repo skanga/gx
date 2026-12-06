@@ -2352,7 +2352,8 @@ t.close(terminate=True)
 
 # Refusing a settings row keeps its value; approving the retry updates the row.
 t = Terminal(flags=("--ask",), extra_env=mode_env)
-for label, key in [(b"Collapse tool calls", "collapse_tool_calls"),
+for label, key in [(b"Slash menu categories", "slash_menu_categories"),
+                   (b"Collapse tool calls", "collapse_tool_calls"),
                    (b"Session titles", "session_titles"),
                    (b"Rex session names", "rex_session_rename"),
                    (b"Prompt history", "prompt_history")]:
@@ -2371,6 +2372,55 @@ for label, key in [(b"Collapse tool calls", "collapse_tool_calls"),
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
 t.close(terminate=True)
+
+# Slash results keep command categories and each skill's origin in a separate
+# column. Hiding it preserves both duplicate choices and their source binding.
+menu_home = tmp / "slash-metadata-profile"
+menu_home.mkdir()
+menu_env = {"GX_HOME": str(menu_home)}
+for folder, first, body in [
+    (repo / ".gx/skills", "local selector", "body of workspace selection"),
+    (menu_home / "skills", "managed selector", "body of managed selection")]:
+    skill_dir = folder / "parity-selector"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: parity-selector\ndescription: |\n  " + first +
+        "\n  additional description line\n---\n" + body + "\n")
+def slash_preview(t, query, label, metadata, shown):
+    start = len(t.output)
+    os.write(t.fd, query)
+    t.expect(label)
+    t.expect(b"gx> " + query)
+    pane = t.output[start:]
+    assert (metadata in pane) == shown, pane[-2000:]
+    assert b"additional description line" not in pane, pane[-2000:]
+t = Terminal(extra_env=menu_env)
+slash_preview(t,b"/model",b"Pick a model or switch directly",b"Model",True)
+os.write(t.fd,b"\x15")
+slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",True)
+assert b"workspace .gx" in t.output
+os.write(t.fd,b"\x15")
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"Slash menu categories\x1b[D")
+t.expect(b"> Slash menu categories   off")
+assert json.loads((menu_home / "settings.json").read_text())["slash_menu_categories"] is False
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.close(terminate=True)
+t = Terminal(extra_env=menu_env)
+slash_preview(t,b"/model",b"Pick a model or switch directly",b"Model",False)
+os.write(t.fd,b"\x15")
+slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",False)
+os.write(t.fd,b"\x1b[B\t")
+t.expect(b"gx> $parity-selector ")
+t.send(b"inspect selection")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+request = json.dumps(requests[-1])
+assert "body of workspace selection" in request and "body of managed selection" not in request
+t.close(terminate=True)
+shutil.rmtree(repo / ".gx/skills/parity-selector")
+requests.clear()
 
 # Sound preferences take effect in the current terminal and survive a restart.
 # A custom pair can change even when the level label seen by the hook stays "off".

@@ -238,17 +238,21 @@ func (p *usagePanel) lines(width, height int) []string {
 
 func clipPanelLines(lines []string, width int) {
 	for i, line := range lines {
-		g := uniseg.NewGraphemes(line)
-		cells, end := 0, 0
-		for g.Next() {
-			cells += g.Width()
-			if cells > width {
-				break
-			}
-			_, end = g.Positions()
-		}
-		lines[i] = line[:end]
+		lines[i] = clipPanelText(line, width)
 	}
+}
+
+// Clip at a grapheme boundary so wide characters do not move the next column.
+func clipPanelText(line string, width int) string {
+	g := uniseg.NewGraphemes(line)
+	for g.Next() {
+		width -= g.Width()
+		if width < 0 {
+			start, _ := g.Positions()
+			return line[:start]
+		}
+	}
+	return line
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string

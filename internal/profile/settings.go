@@ -315,6 +315,7 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 
 const RexResumeRule = "rex_resume_rule"
 
+const SlashMenuCategories = "slash_menu_categories"
 const CollapseToolCalls = "collapse_tool_calls"
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"

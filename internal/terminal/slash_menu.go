@@ -7,13 +7,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rivo/uniseg"
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 type slashCommand struct {
-	name, description, usage string
-	rank                     int
+	name, description, usage, category string
+	skill                              *workspace.Skill
+	rank                               int
 }
 
 var slashCommands = func() []slashCommand {
@@ -23,12 +27,21 @@ var slashCommands = func() []slashCommand {
 			break
 		}
 		usage, description, _ := strings.Cut(line, "  ")
-		commands = append(commands, slashCommand{name: strings.Fields(usage)[0], usage: usage, description: strings.TrimSpace(description)})
+		item := slashCommand{name: strings.Fields(usage)[0], usage: usage, description: strings.TrimSpace(description)}
+		for _, g := range helpGroups {
+			if slices.Contains(strings.Fields(g.commands), item.name) {
+				item.category = g.label
+				break
+			}
+		}
+		commands = append(commands, item)
 	}
 	return commands
 }()
 
 type slashMenu struct {
+	skillCatalog    []workspace.Skill
+	hasSkills       bool
 	items           []slashCommand
 	selected, first int
 	dismissed       bool
@@ -45,6 +58,7 @@ type slashMenu struct {
 
 func (m *slashMenu) update(c *composer) {
 	m.items = nil
+	m.hasSkills = false
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	name, arg, hasArg := strings.Cut(query, " ")
@@ -55,6 +69,7 @@ func (m *slashMenu) update(c *composer) {
 	m.moreArguments = false
 	m.suffix, m.suffixVisible = "", false
 	if !strings.HasPrefix(query, "/") {
+		m.skillCatalog = nil
 		prefix := query[strings.LastIndexAny(query, " \t\r\n")+1:]
 		if c.cursor != len(c.text) || len(prefix) < 2 || prefix[0] != '/' {
 			m.dismissed = false
@@ -73,14 +88,15 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && !(name == "/mods" && c.mods) && name != "/hook" && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" && name != "/sound" {
+	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
+	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
 	}
 	if m.dismissed || c.cursor != len(c.text) {
 		return
 	}
-	if hasArg {
+	if argumentMenu {
 		m.command = name
 		if name == "/theme" && c.themeOptions != nil {
 			filter := strings.ToLower(strings.TrimSpace(arg))
@@ -135,6 +151,31 @@ func (m *slashMenu) update(c *composer) {
 		}
 	}
 	slices.SortStableFunc(m.items, func(a, b slashCommand) int { return cmp.Compare(b.rank, a.rank) })
+	if c.loadSkills == nil {
+		return
+	}
+	if m.skillCatalog == nil {
+		m.skillCatalog = c.loadSkills()
+		if m.skillCatalog == nil {
+			m.skillCatalog = []workspace.Skill{}
+		}
+	}
+	firstSkill := len(m.items)
+	skillQuery := strings.ToLower(query[1:])
+	for i := range m.skillCatalog {
+		s := &m.skillCatalog[i]
+		score := skillScore(*s, skillQuery)
+		if score > 0 {
+			m.items = append(m.items, slashCommand{name: gateway.SafeLine(s.Name), description: gateway.SafeLine(s.MenuDescription), category: gateway.SafeLine(s.MenuSource), skill: s, rank: score})
+		}
+	}
+	m.hasSkills = firstSkill < len(m.items)
+	slices.SortStableFunc(m.items[firstSkill:], func(a, b slashCommand) int {
+		if a.rank != b.rank {
+			return cmp.Compare(b.rank, a.rank)
+		}
+		return cmp.Compare(a.skill.MenuGroup(), b.skill.MenuGroup())
+	})
 }
 
 var mcpVerbs = []slashCommand{
@@ -211,7 +252,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 	}
 }
 
-func (m *slashMenu) rows(width, height int, palette syntax.Palette) []string {
+func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata bool) []string {
 	count := min(5, len(m.items), height-3)
 	if count < 1 || width < 1 {
 		return nil
@@ -219,16 +260,40 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette) []string {
 	m.first = min(m.first, m.selected, len(m.items)-count)
 	m.first = max(m.first, m.selected-count+1)
 	heading := "commands"
+	if m.hasSkills {
+		heading = "results"
+	}
 	if m.command != "" {
 		heading = m.command
 	}
 	rows := []string{heading}
-	for i, item := range m.items[m.first : m.first+count] {
+	visible := m.items[m.first : m.first+count]
+	nameWidth, categoryWidth := 13, 0
+	for _, item := range visible {
+		nameWidth = max(nameWidth, uniseg.StringWidth(item.name))
+		if metadata {
+			categoryWidth = max(categoryWidth, uniseg.StringWidth(item.category))
+		}
+	}
+	nameWidth = min(nameWidth, max(1, width/2))
+	if width-nameWidth-categoryWidth < 12 {
+		categoryWidth = 0
+	}
+	for i, item := range visible {
 		marker := "  "
 		if i+m.first == m.selected {
 			marker = "❯ "
 		}
-		rows = append(rows, fmt.Sprintf("%s%-13s  %s", marker, item.name, item.description))
+		name := clipPanelText(item.name, nameWidth)
+		line := marker + name + strings.Repeat(" ", nameWidth-uniseg.StringWidth(name)+2)
+		if categoryWidth > 0 {
+			room := width - uniseg.StringWidth(line) - categoryWidth - 2
+			desc := clipPanelText(item.description, room)
+			line += desc + strings.Repeat(" ", room-uniseg.StringWidth(desc)+2) + item.category
+		} else {
+			line += item.description
+		}
+		rows = append(rows, line)
 	}
 	if more := len(m.items) - m.first - count; more > 0 {
 		rows = append(rows, fmt.Sprintf("↓ %d more", more))
@@ -270,7 +335,16 @@ func (c *composer) slashKey(k key) bool {
 		m.dismissed = true
 		m.items = nil
 	case '\t', '\r', '\n':
-		command := m.items[m.selected].name
+		item := m.items[m.selected]
+		if item.skill != nil {
+			start := len(c.text) - len([]rune(strings.TrimLeft(string(c.text), " \t\r\n")))
+			skill := *item.skill
+			c.set(string(c.text[:start]) + "$" + skill.Name + " ")
+			c.bound = []boundSkill{{start: start, skill: skill, ownsSpace: true}}
+			c.autoSpaceCursor = c.cursor
+			return true
+		}
+		command := item.name
 		if m.command != "" {
 			command = m.command + " " + command
 		}
