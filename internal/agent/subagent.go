@@ -141,7 +141,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 				waiting := child.awaiting
 				h.mu.Unlock()
 				if waiting {
-					a.endOneChild(name, false)
+					a.endOneChild(name, stopByParent)
 				}
 			}
 			return
@@ -462,6 +462,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return a.recordSkipped(call, "invalid", "Expected action message, an agent name, and a nonempty message.")
 	}
 	h := a.children
+	wasUserClosed := slices.Contains(a.Session.UserClosedChildNames(), name)
 	child := h.named[name]
 	if child != nil && req.Profile != "" && req.Profile != child.agent.Session.AgentProfile().Name {
 		return a.recordSkipped(call, "invalid", "This child already has a different profile.")
@@ -489,6 +490,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	}
 	if child.agent.Session.CurrentChildWork().Reporting() == "never" {
 		receipt = fmt.Sprintf("Sent to %s. It will report only if its work fails.", name)
+	}
+	if wasUserClosed {
+		receipt += fmt.Sprintf(" The user closed the earlier %s, so this one starts with no history.", name)
 	}
 	encoded, _ := json.Marshal(struct {
 		OK     bool   `json:"ok"`
@@ -691,8 +695,12 @@ func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *to
 	lines := make([]string, 0, len(names)+2)
 	code := ""
 	missing, success := false, false
+	end := stopByParent
+	if closeChild {
+		end = closeByParent
+	}
 	for _, name := range names {
-		line, problem := a.endOneChild(name, closeChild)
+		line, problem := a.endOneChild(name, end)
 		lines = append(lines, line)
 		if problem == "" {
 			success = true
@@ -738,6 +746,13 @@ func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycl
 }
 
 func (c *askChild) cancelSavedWork(parent *session.Session) error {
+	if err := c.cancelWorkTree(); err != nil {
+		return err
+	}
+	return parent.DropChildTasks(c.agent.Session.ID())
+}
+
+func (c *askChild) cancelWorkTree() error {
 	s := c.agent.Session
 	for _, task := range s.PendingChildTasks() {
 		if !s.HasChild(task.Agent) {
@@ -757,13 +772,18 @@ func (c *askChild) cancelSavedWork(parent *session.Session) error {
 	if err := s.DiscardChildMail(); err != nil {
 		return err
 	}
-	if err := c.agent.Session.SetChildWork("", "cancelled"); err != nil {
-		return err
-	}
-	return parent.DropChildTasks(c.agent.Session.ID())
+	return s.SetChildWork("", "cancelled")
 }
 
-func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
+type childEnd int
+
+const (
+	stopByParent childEnd = iota
+	closeByParent
+	closeByUser
+)
+
+func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 	h := a.children
 	child := h.named[name]
 	if child == nil && !a.Session.HasChild(name) {
@@ -775,7 +795,9 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 		if i := h.approvalIndex(name); i >= 0 {
 			r := h.waiting[i]
 			reason := "Your parent stopped you before answering this request. Do not retry it."
-			if closeChild {
+			if end == closeByUser {
+				reason = "The person closed you before this request was answered. Do not retry it."
+			} else if end == closeByParent {
 				reason = "Your parent closed you before answering this request. Do not retry it."
 			}
 			r.answer <- approvalAnswer{reason: reason}
@@ -793,12 +815,18 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 		}
 		child.ctx, child.cancel, child.done = nil, nil, nil
 		if n > 0 {
-			if err := child.cancelSavedWork(a.Session); err != nil {
+			var err error
+			if end == stopByParent {
+				err = child.cancelSavedWork(a.Session)
+			} else {
+				err = child.cancelWorkTree()
+			}
+			if err != nil {
 				return err.Error(), "host_failure"
 			}
 		}
 	}
-	if !closeChild {
+	if end == stopByParent {
 		if n == 0 {
 			return name + " was not working.", ""
 		}
@@ -811,7 +839,25 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 		}
 		return result + ".", ""
 	}
-	if err := a.Session.ArchiveChild(name); err != nil {
+	var err error
+	if end == closeByUser {
+		// Serialize durable and live enqueue order with other children's reports.
+		var work session.ChildWork
+		if child != nil {
+			work = child.agent.Session.CurrentChildWork()
+		}
+		h.mu.Lock()
+		var report string
+		report, err = a.Session.ArchiveListedChild(name, work)
+		if err == nil && report != "" {
+			h.pending++
+			h.enqueueReport(finishedReport{text: report})
+		}
+		h.mu.Unlock()
+	} else {
+		err = a.Session.ArchiveChild(name)
+	}
+	if err != nil {
 		return fmt.Sprintf("The close of %s could not be saved: %v", name, err), "close_not_saved"
 	}
 	result := "Closed " + name
@@ -998,9 +1044,10 @@ func (a *Agent) closeListedPath(parent *session.Session, path, id string, host *
 	}
 	if !nested {
 		if host == nil {
-			return parent.ArchiveChild(name)
+			_, err := parent.ArchiveListedChild(name, session.ChildWork{})
+			return err
 		}
-		message, problem := a.endOneChild(name, true)
+		message, problem := a.endOneChild(name, closeByUser)
 		if problem != "" {
 			return errors.New(message)
 		}
@@ -1585,15 +1632,21 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 		return err
 	}
 	names := a.Session.OpenChildNames()
+	closed := a.Session.UserClosedChildNames()
 	response := map[string]any{"ok": true}
 	target := ""
 	if wanted != nil {
 		target = *wanted
-		if !slices.Contains(names, target) {
+		if slices.Contains(closed, target) {
+			closed = []string{target}
+			names = nil
+		} else if !slices.Contains(names, target) {
 			response = map[string]any{"ok": false, "error_code": "child_unavailable", "result": fmt.Sprintf("No open subagent is named %q.\n%s", target, openRoster(names))}
 			return a.finishChildAction(ctx, call, lifecycle, target, "error", response, "")
+		} else {
+			closed = nil
+			names = []string{target}
 		}
-		names = []string{target}
 	} else {
 		response["subagents"] = names
 	}
@@ -1604,6 +1657,9 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 			return a.finishChildAction(ctx, call, lifecycle, target, "error", map[string]any{"ok": false, "result": err.Error(), "error_code": "host_failure"}, "")
 		}
 		lines = append(lines, line)
+	}
+	for _, name := range closed {
+		lines = append(lines, name+": closed by the user; a message to it starts a new one with no history")
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "No subagents yet.")

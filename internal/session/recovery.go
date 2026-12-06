@@ -106,6 +106,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	state.Children = nil
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
+	state.UserClosedChildren = nil
 	state.rebindForkSeals(nil)
 	state.Summary = nil
 	state.Language = ""

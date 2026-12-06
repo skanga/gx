@@ -45,6 +45,9 @@ type instanceHost struct {
 	selectCurrent  bool
 	previewRoot    *terminalInstance // protected by mu while the picker is open
 	armed          string
+	closeError     string
+	closePrevious  string
+	closing        <-chan instanceCloseResult
 	editKey        key
 	roster         []instanceMenuRow
 	snapshots      chan instanceSnapshot
@@ -57,16 +60,17 @@ type instanceHost struct {
 }
 
 type terminalInstance struct {
-	host     *instanceHost
-	root     atomic.Pointer[session.Session]
-	notice   chan struct{}
-	activity instanceActivity // protected by host.mu
-	finished bool
-	refresh  chan struct{}
-	snapshot instanceSnapshot
-	events   chan inputEvent
-	stop     chan struct{}
-	redraw   chan struct{}
+	host          *instanceHost
+	root          atomic.Pointer[session.Session]
+	notice        chan struct{}
+	activity      instanceActivity // protected by host.mu
+	finished      bool
+	closeRequests chan instanceCloseRequest
+	refresh       chan struct{}
+	snapshot      instanceSnapshot
+	events        chan inputEvent
+	stop          chan struct{}
+	redraw        chan struct{}
 }
 
 // The terminal event loop snapshots its roster so the host never reads a
@@ -76,6 +80,15 @@ type instanceSnapshot struct {
 	root    *session.Session
 	rows    []agentListRow
 	current string
+}
+
+type instanceCloseRequest struct {
+	child session.LiveAgent
+	reply chan instanceCloseResult
+}
+type instanceCloseResult struct {
+	snapshot instanceSnapshot
+	err      error
 }
 
 type instanceMenuRow struct {
@@ -163,7 +176,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		}
 	}()
 	start := func(t *Terminal, resume, focus bool) {
-		i := &terminalInstance{host: h, notice: make(chan struct{}, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i := &terminalInstance{host: h, notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
@@ -253,11 +266,24 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		}
 		var send chan inputEvent
 		read := input
+		if h.closing != nil {
+			// Keep keystrokes in order until the owner returns the updated tree.
+			read = nil
+		}
 		if havePending {
 			send = h.active.events
 			read = nil
 		}
 		select {
+		case result := <-h.closing:
+			h.closing = nil
+			result.snapshot.owner.snapshot = result.snapshot
+			if result.err != nil {
+				h.closeError = clean(result.err.Error())
+			} else {
+				h.selected = h.closePrevious
+			}
+			h.drawMenu()
 		case <-h.changed:
 			h.syncGroup()
 		case <-tick:
@@ -390,7 +416,7 @@ func (h *instanceHost) showMenu() {
 	h.mu.Lock()
 	h.menu = true
 	h.mu.Unlock()
-	h.armed, h.editKey = "", 0
+	h.armed, h.editKey, h.closeError = "", 0, ""
 	h.selectCurrent = true
 	h.selected = h.active.snapshot.current
 	h.lastFrame, h.previewID = "", ""
@@ -406,6 +432,16 @@ func (h *instanceHost) refreshMenu() {
 		default:
 		}
 	}
+}
+
+func (row instanceMenuRow) closeKind(instances int) string {
+	if row.agent.ID != row.owner.snapshot.root.ID() {
+		return "subagent"
+	}
+	if instances > 1 {
+		return "instance"
+	}
+	return ""
 }
 
 func (h *instanceHost) drawMenu() {
@@ -475,11 +511,14 @@ func (h *instanceHost) drawMenu() {
 		lines = append(lines, row.line(cols, idx+start == selected))
 	}
 	hint := "↑/↓ preview · Enter switch · Esc back"
-	if selected >= 0 && len(h.rows) > 1 && h.roster[selected].agent.ID == h.roster[selected].owner.snapshot.root.ID() {
+	if selected >= 0 && h.roster[selected].closeKind(len(h.rows)) != "" {
 		hint = "↑/↓ preview · Enter switch · Delete close · Esc back"
 		if h.armed == h.selected {
-			hint = "Press Delete again to close this instance"
+			hint = "Press Delete again to close this " + h.roster[selected].closeKind(len(h.rows))
 		}
+	}
+	if h.closeError != "" {
+		hint = h.closeError
 	}
 	lines = append(lines, hint)
 	frame := strings.Join(lines, "\r\n") + "\r\n"
@@ -522,6 +561,7 @@ func (h *instanceHost) previewRows(row instanceMenuRow, width, height int) []str
 
 func (h *instanceHost) menuInput(ev inputEvent) string {
 	h.selectCurrent = false
+	h.closeError = ""
 	idx := slices.IndexFunc(h.roster, func(r instanceMenuRow) bool { return r.agent.ID == h.selected })
 	k := ev.key
 	if k == 8 {
@@ -539,13 +579,24 @@ func (h *instanceHost) menuInput(ev inputEvent) string {
 			h.editKey = k
 			h.armed = ""
 			h.search.edit(k)
-		} else if idx >= 0 && len(h.rows) > 1 && h.roster[idx].agent.ID == h.roster[idx].owner.snapshot.root.ID() {
-			if h.armed == h.selected {
-				next := h.remove(h.roster[idx].owner)
+		} else if idx >= 0 {
+			row := h.roster[idx]
+			switch kind := row.closeKind(len(h.rows)); {
+			case kind == "":
+			case h.armed != h.selected:
+				h.armed = h.selected
+			case kind == "instance":
+				next := h.remove(row.owner)
 				h.selected = next.snapshot.root.ID()
 				h.armed = ""
-			} else {
-				h.armed = h.selected
+			default:
+				reply := make(chan instanceCloseResult, 1)
+				row.owner.closeRequests <- instanceCloseRequest{row.agent, reply}
+				h.closing = reply
+				h.armed = ""
+				// A subagent follows its parent or another branch in the list.
+				// If the close fails, keep the original selection for retry.
+				h.closePrevious = h.roster[idx-1].agent.ID
 			}
 		}
 	case ev.key == 27 && len(h.search.text) > 0:

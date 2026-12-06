@@ -85,13 +85,51 @@ func (s *Session) ChildID(name string) string {
 
 // ArchiveChild keeps the last transcript address readable after a close.
 func (s *Session) ArchiveChild(name string) error {
+	_, err := s.archiveChild(name, nil)
+	return err
+}
+
+// ArchiveListedChild commits removal and the report owed for cancelled work
+// together, so recovery cannot restart the work or lose the close notice.
+func (s *Session) ArchiveListedChild(name string, work ChildWork) (string, error) {
+	return s.archiveChild(name, &work)
+}
+
+func (s *Session) archiveChild(name string, work *ChildWork) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.state.Children[name]
 	if !ok {
-		return os.ErrNotExist
+		return "", os.ErrNotExist
 	}
 	next := s.state
+	var report string
+	if work != nil {
+		var active ChildTask
+		dropped := 0
+		for _, task := range next.ChildTasks {
+			if task.ChildID != id {
+				continue
+			}
+			if active.WorkID == "" {
+				active = task
+			} else if !task.UserStarted {
+				dropped++
+			}
+		}
+		if active.WorkID != "" {
+			if active.ReportedThrough == 0 && work.reportsSuccess(active) {
+				report = active.report("cancelled", "", "user_close", dropped)
+			} else if dropped > 0 {
+				notice := ChildTask{Agent: name, ChildID: id}
+				output := fmt.Sprintf("The user closed it, and %d of your messages waiting for it were dropped.", dropped)
+				report = notice.report("cancelled", output, "user_close", dropped)
+			}
+		}
+		if report != "" {
+			next.ChildReports = append(slices.Clip(next.ChildReports), report)
+		}
+	}
 	next.Children = maps.Clone(next.Children)
 	delete(next.Children, name)
 	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(task ChildTask) bool { return task.ChildID == id })
@@ -101,7 +139,19 @@ func (s *Session) ArchiveChild(name string) error {
 		next.ClosedChildren = map[string]string{}
 	}
 	next.ClosedChildren[name] = id
-	return s.saveMetadata(next)
+	if work != nil {
+		next.UserClosedChildren = append(slices.Clip(next.UserClosedChildren), name)
+	}
+	if err := s.saveMetadata(next); err != nil {
+		return "", err
+	}
+	return report, nil
+}
+
+func (s *Session) UserClosedChildNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.UserClosedChildren)
 }
 
 // OpenChild opens the named conversation under this parent's writer lock.
@@ -129,6 +179,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		s.state.Children[name] = child.id
 		s.state.ChildOrder = append(s.state.ChildOrder, name)
 		delete(s.state.ClosedChildren, name)
+		s.state.UserClosedChildren = slices.DeleteFunc(s.state.UserClosedChildren, func(n string) bool { return n == name })
 		child.childDepth = s.childDepth + 1
 		return child, nil
 	}
@@ -166,6 +217,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		if _, ok := next.ClosedChildren[name]; ok {
 			next.ClosedChildren = maps.Clone(next.ClosedChildren)
 			delete(next.ClosedChildren, name)
+			next.UserClosedChildren = slices.DeleteFunc(slices.Clone(next.UserClosedChildren), func(n string) bool { return n == name })
 		}
 		err = s.saveMetadata(next)
 	}

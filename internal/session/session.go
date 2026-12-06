@@ -48,6 +48,8 @@ type snapshot struct {
 	PendingProgress *model.TurnSummary    `json:",omitempty"`
 	RequestRetry    *RequestRetry         `json:",omitempty"`
 	AgentProfile    *profile.AgentProfile `json:",omitempty"`
+	// Names remain visible to the parent until reused for a new child.
+	UserClosedChildren []string `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
 	Workspace           string           `json:",omitempty"`
 	InteractiveAt       int64            `json:",omitempty"`

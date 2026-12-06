@@ -148,6 +148,7 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	state.Children = nil
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
+	state.UserClosedChildren = nil
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0

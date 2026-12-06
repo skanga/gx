@@ -5958,6 +5958,7 @@ host.expect(b"Choose the report format.")
 os.write(host.fd, b"\r")
 host.expect(b"Session continued.")
 # A child waiting for its own approval is identified by name in another root.
+notice_parent = host.status(1, True)
 requests.clear()
 steps = [("subagent", {"request": {"action": "message", "agent": "writer", "message": "Prepare the note."}})]
 host.send(b"Ask the writer to prepare a note.")
@@ -5991,7 +5992,64 @@ steps = []
 os.write(host.fd, b"y\r")
 host.expect(b"Child turn finished.")
 assert (repo / "host-notice.txt").read_text() == "reviewed"
+# Close a working child from a different root while its next edit awaits approval.
+requests.clear()
+steps = [("write_file", {"path": "closed-child-edit", "content": "unexpected"})]
+host.send(b"Write a second note.")
+host.expect(b"Approval for writer")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"gx 3")
+host.expect(b"Search: gx 3")
+os.write(host.fd, b"\r")
+host.expect(b"writer needs approval")
+host.expect(b"draft")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"writer")
+host.expect(b"Search: writer")
+os.write(host.fd, b"\x1b")
+host.expect(b"Agents 4")
+os.write(host.fd, b"\x7f")
+host.expect(b"Press Delete again to close this subagent")
+os.write(host.fd, b"\x1b[A")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[B\x1b[3~")
+host.expect(b"Press Delete again to close this subagent")
+os.write(host.fd, b"\x1b[3~")
+host.expect(b"Agents 3")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b")
+host.expect(b"draft")
+assert not (repo / "closed-child-edit").exists()
 host.close(terminate=True)
+
+host = Terminal(flags=("--resume", notice_parent), extra_env=notice_env, first_output=b"gx 1/2")
+host.expect(b"gx> ")
+host.send(b"/agents")
+host.expect(b"Agents 2")
+host.expect(b"Enter switch")
+os.write(host.fd, b"writer")
+host.expect(b"Agents 0")
+os.write(host.fd, b"\x1b")
+host.expect(b"Agents 2")
+os.write(host.fd, b"\x1b")
+host.expect(b"gx> ")
+requests.clear()
+steps = [("subagent", {"request": {"action": "status", "agent": "writer"}})]
+exchange(host, "Check the writer's status.")
+status_receipt = next(m for m in requests[-1]["messages"] if m["role"] == "tool" and "closed by the user" in m["content"])
+assert json.loads(status_receipt["content"])["ok"]
+requests.clear()
+steps = [("subagent", {"request": {"action": "message", "agent": "writer", "message": "Start a fresh note."}})]
+host.send(b"Ask a new writer to start.")
+host.expect(b"Session continued.")
+host.expect(b"Session continued.")
+assert any("The user closed the earlier writer" in m["content"] for r in requests for m in r["messages"] if m["role"] == "tool")
+fresh = next(r for r in requests if r["messages"][-1]["content"] == "Start a fresh note.")
+assert "Prepare the note." not in json.dumps(fresh["messages"])
+host.close(terminate=True)
+steps = []
 
 # Resume a saved group from a different member. An unsaved instance has no
 # record, but quitting from it still gives a usable resume command.

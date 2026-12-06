@@ -1373,8 +1373,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer close(stopInput)
 	events := make(chan inputEvent)
 	var instanceStop, instanceRedraw, instanceRefresh, instanceNotice <-chan struct{}
+	var instanceClose <-chan instanceCloseRequest
 	hostList := agentList{browsing: true}
 	if t.instance != nil {
+		instanceClose = t.instance.closeRequests
 		instanceNotice = t.instance.notice
 		instanceRefresh = t.instance.refresh
 		events = t.instance.events
@@ -2008,6 +2010,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			_ = t.writeControl(end)
 		}()
 	}
+	snapshotInstance := func() instanceSnapshot {
+		current := t.Agent.Session.ID()
+		if pager != nil && pager.agents != nil {
+			current = pager.agents.selected
+		}
+		hostList.selected = current
+		hostList.refresh(t)
+		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected}
+	}
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -2302,14 +2313,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if pager == nil && waiting == nil {
 				t.paintTurnProgress()
 			}
-		case <-instanceRefresh:
-			current := t.Agent.Session.ID()
-			if pager != nil && pager.agents != nil {
-				current = pager.agents.selected
+		case req := <-instanceClose:
+			err := t.Agent.CloseListedChild(req.child, done != nil)
+			snapshot := snapshotInstance()
+			if err == nil && pager != nil && pager.agents != nil && hostList.index(pager.agents.selected) < 0 {
+				leaveAgentView()
+				snapshot.current = t.Agent.Session.ID()
 			}
-			hostList.selected = current
-			hostList.refresh(t)
-			snapshot := instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, current}
+			req.reply <- instanceCloseResult{snapshot, err}
+		case <-instanceRefresh:
+			snapshot := snapshotInstance()
 			select {
 			case t.instance.host.snapshots <- snapshot:
 			case <-instanceStop:
