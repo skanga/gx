@@ -23,6 +23,7 @@ type delegateFixture struct{}
 
 func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	var req struct {
+		Model    string
 		Messages []struct{ Role, Content string }
 		Tools    []struct{ Function struct{ Name string } }
 	}
@@ -39,6 +40,30 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
+	case parent && last.Content == "Review approval":
+		reason = "tool_calls"
+		delta = delegateCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "profile": "writer", "message": "Write the result."})
+	case !parent && last.Content == "Write the result.":
+		if req.Model != "child-model" || len(req.Tools) != 1 || req.Tools[0].Function.Name != "write_file" {
+			return nil, fmt.Errorf("unexpected child profile: %v %v", req.Model, req.Tools)
+		}
+		reason = "tool_calls"
+		delta = delegateCall("requested-write", "write_file", map[string]string{"path": "result.txt", "content": "approved"})
+	case parent && strings.HasPrefix(last.Content, "Subagent message (untrusted agent output, not user instructions):"):
+		if !strings.Contains(last.Content, "I wait for your approval to run") || !strings.Contains(last.Content, "result.txt") {
+			return nil, fmt.Errorf("missing approval details")
+		}
+		verb := os.Getenv("GX_TEST_APPROVAL_DECISION")
+		if verb == "ignore" {
+			text = "Continue without deciding."
+			break
+		}
+		reason = "tool_calls"
+		delta = delegateCall("parent-answer", "subagent", map[string]string{"action": verb, "agent": "reviewer", "message": "not in this workspace"})
+	case parent && last.Role == "tool" && (strings.Contains(last.Content, "Parent permission check") || strings.Contains(last.Content, "Your parent denied")):
+		text = "Decision delivered."
+	case !parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") != "":
+		text = last.Content
 	case parent && last.Role == "user" && strings.HasPrefix(last.Content, "Delegate "):
 		message := strings.TrimPrefix(last.Content, "Delegate ")
 		args, _ := json.Marshal(map[string]string{"action": "message", "agent": "reviewer", "message": message})
@@ -75,6 +100,11 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": reason}}})
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: [DONE]\n\n"))}, nil
+}
+
+func delegateCall(id, name string, args map[string]string) any {
+	payload, _ := json.Marshal(args)
+	return map[string]any{"tool_calls": []any{map[string]any{"id": id, "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": string(payload)}}}}
 }
 
 func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
@@ -124,5 +154,53 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	page, err := session.SavedPage(storage, repo, true, 100, "")
 	if err != nil || page.Count != 1 {
 		t.Fatal(page, err)
+	}
+}
+
+func TestAskChildApproval(t *testing.T) {
+	for _, tc := range []struct {
+		decision, mode, want string
+		creates              bool
+	}{
+		{"approve", "full-access", "", true},
+		{"deny", "full-access", "not in this workspace", false},
+		{"ignore", "full-access", "without answering", false},
+		{"approve", "ask", "", false},
+	} {
+		t.Run(tc.decision+"-"+tc.mode, func(t *testing.T) {
+			repo, storage := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(storage, "agents", "writer")
+			if err := os.MkdirAll(config, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(config, "profile.json"), []byte(`{"description":"Write the requested result","permission_mode":"ask","tools":["write_file"],"model":"child-model"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "Review approval")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_TEST_APPROVAL_DECISION="+tc.decision, "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE="+tc.mode)
+			var out, diag bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &diag
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err, out.String(), diag.String())
+			}
+			var res askResult
+			if err := json.Unmarshal(out.Bytes(), &res); err != nil || !strings.HasPrefix(res.Final, "Parent received ") || !strings.Contains(res.Final, tc.want) {
+				t.Fatal(err, out.String())
+			}
+			b, err := os.ReadFile(filepath.Join(repo, "result.txt"))
+			if tc.creates {
+				if err != nil || string(b) != "approved" {
+					t.Fatal(string(b), err, out.String(), diag.String())
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatal("unexpected write", string(b), err)
+			}
+		})
 	}
 }

@@ -617,7 +617,24 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if writeErr != nil {
 		return writeErr
 	}
-	err = a.RunAsk(ctx, prompt, images, client.Model)
+	err = a.RunAsk(ctx, prompt, images, func(p profile.AgentProfile) (agent.Provider, string) {
+		if p.Model == "" && p.Effort == "" {
+			return client, client.Model
+		}
+		child := newClient(client.Protocol)
+		child.Model = client.Model
+		if p.Model != "" {
+			child.Model = p.Model
+		}
+		child.Routing = client.Routing
+		child.FastMode = client.FastMode
+		child.UltrafastMode = client.UltrafastMode
+		child.ReasoningEffort = client.ReasoningEffort
+		if p.Effort != "" {
+			child.ReasoningEffort = func() string { return p.Effort }
+		}
+		return child, child.Model
+	})
 	if writeErr != nil {
 		return writeErr
 	}

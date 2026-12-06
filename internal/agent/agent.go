@@ -46,6 +46,7 @@ type ApprovalPrompt struct {
 
 type Agent struct {
 	children                *askChildren
+	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
 	HookActivation          profile.HookActivation
 	modeMu                  sync.RWMutex
 	heldHookNotices         map[string][2]string
@@ -792,15 +793,29 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 
 func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
 	var err error
+	decide := func(mode string, review permissions.Reviewer, remember bool) (bool, string, error) {
+		var parentReason string
+		allowed, why, err := permissionTurn.Decide(ctx, mode, action, review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+			if a.parentApproval == nil {
+				return a.prompt(ctx, action, reason, remember)
+			}
+			var ok bool
+			var e error
+			ok, parentReason, e = a.parentApproval(ctx, action, reason)
+			return ok, e
+		})
+		if parentReason != "" {
+			why = parentReason
+		}
+		return allowed, why, err
+	}
 	if result := permissionTurn.Preserved(mode, action); result != "" {
 		return false, result, nil
 	}
 	allowed := false
 	reason := "Approved session grant"
 	if hookDecision == "ask" {
-		return permissionTurn.Decide(ctx, "ask", action, nil, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
-			return a.prompt(ctx, action, reason, false)
-		})
+		return decide("ask", nil, false)
 	}
 	if mcpDecision == "ask" {
 		mode = "ask"
@@ -833,9 +848,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		return true, "Approved by PreToolUse hook", nil
 	}
 	if !allowed {
-		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
-			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
-		})
+		allowed, reason, err = decide(mode, a.review, retry == "" && action.CanRemember())
 	}
 	return allowed, reason, err
 }
