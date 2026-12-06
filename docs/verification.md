@@ -21,6 +21,8 @@ The terminal fixture copies a one-line bug into a temporary Git repository, stag
 
 ## Environment and limits
 
+A side-by-side terminal check on Linux used isolated repositories and profiles for the pinned fx executable and a fresh gx build. A pre-model hook recorded each request and held the first one long enough to press Ctrl-C. For both binaries, `session last --tail 1 --json` reported one interrupted turn containing the original prompt, with no assistant reply or completed tools. After restarting each binary with `--resume last`, the prompt appeared in the terminal and the hook count stayed at one. This comparison covers interruption before the first provider reply. The edit, test rerun and diff checks above run against gx.
+
 The development host is Linux amd64 under WSL2 with Go 1.26.1. The sandbox prohibits listening on loopback TCP ports. On unrestricted hosts the POSIX terminal test runs an ordinary production build against a local HTTP server. Here it uses a Go build overlay that changes only the HTTP client's dial function to connect the child to its fixture through inherited pipes. HTTP framing, streaming protocols, terminal input, process cancellation and disk persistence run end to end. The distributed executable uses the production network transport.
 
 The hosted CI workflow runs vet and native tests on Linux, macOS and Windows. It includes a separate Linux race job and six cgo-free build targets. Cross-compilation does not exercise the target operating system's terminal and process APIs. Only Linux amd64 has been run locally. Account-backed tests are opt-in and exercise real tool calling through tests/live/provider_test.go. No live credentials were configured for this verification run.
