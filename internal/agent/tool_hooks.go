@@ -13,12 +13,12 @@ import (
 	"gx/internal/session"
 )
 
-// A batch retains the first stop request while each tool result gets its own notes.
+// All pre-tool notes precede post-tool notes, followed by the batch note.
 type toolHooks struct {
-	agent   *Agent
-	notes   []string
-	carried bool
-	stop    *string
+	agent               *Agent
+	preNotes, postNotes []string
+	carried             bool
+	stop                *string
 }
 
 func (h *toolHooks) dispatch(ctx context.Context, event string, call model.Call, fields map[string]any) (hooks.Outcome, error) {
@@ -37,7 +37,23 @@ func (h *toolHooks) dispatch(ctx context.Context, event string, call model.Call,
 		return hooks.Outcome{}, nil
 	}
 	fields["tool_name"], fields["tool_input"], fields["tool_use_id"] = call.Name, input, call.ID
-	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Name: event, Match: call.Name, Surface: a.HookSurface, Carried: h.carried, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
+	outcome, err := a.dispatchHook(ctx, event, call.Name, h.carried, fields)
+	if outcome.Context != nil {
+		note := fmt.Sprintf("<hook-context event=%q tool=%q>\n%s\n</hook-context>", event, call.Name, *outcome.Context)
+		if event != "PreToolUse" {
+			h.postNotes = append(h.postNotes, note)
+		} else if outcome.Decision != "deny" && outcome.Stop == nil {
+			h.preNotes = append(h.preNotes, note)
+		}
+	}
+	if outcome.Stop != nil && h.stop == nil {
+		h.stop = outcome.Stop
+	}
+	return outcome, err
+}
+
+func (a *Agent) dispatchHook(ctx context.Context, event, match string, carried bool, fields map[string]any) (hooks.Outcome, error) {
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Name: event, Match: match, Surface: a.HookSurface, Carried: carried, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
 	for _, n := range outcome.Notices {
 		level := "warning"
 		if n.Kind == "message" {
@@ -45,13 +61,43 @@ func (h *toolHooks) dispatch(ctx context.Context, event string, call model.Call,
 		}
 		a.notifyHook(level, n.Text)
 	}
-	if outcome.Context != nil {
-		h.notes = append(h.notes, fmt.Sprintf("<hook-context event=%q tool=%q>\n%s\n</hook-context>", event, call.Name, *outcome.Context))
+	return outcome, err
+}
+
+func (h *toolHooks) finishBatch(ctx context.Context, calls []model.Call) error {
+	if len(calls) == 0 || h.agent.Profile == "" {
+		return nil
 	}
-	if outcome.Stop != nil && h.stop == nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	type batchCall struct {
+		Name  string          `json:"tool_name"`
+		ID    string          `json:"tool_use_id"`
+		Input json.RawMessage `json:"tool_input"`
+	}
+	batch := make([]batchCall, len(calls))
+	for i, call := range calls {
+		input := strings.TrimSpace(call.Arguments)
+		if call.ArgumentError != "" || !strings.HasPrefix(input, "{") || !json.Valid([]byte(input)) {
+			input = "{}"
+		}
+		batch[i] = batchCall{call.Name, call.ID, json.RawMessage(input)}
+	}
+	outcome, err := h.agent.dispatchHook(ctx, "PostToolBatch", "", false, map[string]any{"tool_calls": batch})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		h.agent.notifyHook("warning", err.Error())
+	}
+	if h.stop == nil {
 		h.stop = outcome.Stop
 	}
-	return outcome, err
+	if outcome.Context != nil {
+		h.postNotes = append(h.postNotes, "<hook-context event=\"PostToolBatch\">\n"+*outcome.Context+"\n</hook-context>")
+	}
+	return h.agent.Session.AppendHookContext(append(h.preNotes, h.postNotes...))
 }
 
 func visionRecord(v model.VisionResult) session.ToolResultRecord {
@@ -85,10 +131,6 @@ func (h *toolHooks) finish(ctx context.Context, call model.Call, status string, 
 			record.FullFileView, record.Image = false, nil
 		}
 	}
-	if record.ContextNote != "" {
-		h.notes = append(h.notes, record.ContextNote)
-	}
-	record.ContextNote = strings.Join(h.notes, "\n\n")
 	display := record.Text
 	if record.DisplayError != "" {
 		display = record.DisplayError

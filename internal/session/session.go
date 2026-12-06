@@ -1084,6 +1084,21 @@ func (s *Session) FinishWithUsage(id, status, result string, edit *model.Edit, u
 	return s.finish(id, status, result, edit, false, nil, "", usage, "", "")
 }
 
+// AppendHookContext publishes the batch's notes together without starting a new user turn.
+func (s *Session) AppendHookContext(notes []string) error {
+	if len(notes) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Messages = slices.Clip(next.Messages)
+	for _, note := range notes {
+		next.Messages = append(next.Messages, model.Message{Role: model.HookContextRole, Content: note})
+	}
+	return s.save(next)
+}
+
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
 	return s.finish(id, status, result, nil, fullFileView, image, "", nil, "", "")

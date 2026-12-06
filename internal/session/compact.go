@@ -150,6 +150,9 @@ func appendContext(history, messages []model.Message) []model.Message {
 			}
 			m = model.Message{Role: "user", Content: model.ToolSummaryPrompt, InterruptedReply: m.InterruptedReply}
 		}
+		if m.Role == model.HookContextRole {
+			m.Role = "user"
+		}
 		if m.Role == "steering" {
 			m.Role = "user"
 			m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
@@ -261,7 +264,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 			continue
 		}
 		switch {
-		case m.Role == "user", m.Role == "steering", m.Role == "assistant" && len(m.Calls) == 0:
+		case m.Role == "user", m.Role == "steering", m.Role == model.HookContextRole, m.Role == "assistant" && len(m.Calls) == 0:
 			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 		case m.Role == "tool":
 			handle := m.ToolImageHandle
@@ -370,7 +373,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 		end = len(raw)
 		// Steering queued after the last completed exchange belongs to the
 		// open turn. Leave that input available for the next request.
-		for end > start && raw[end-1].Role == "steering" {
+		for end > start && (raw[end-1].Role == "steering" || raw[end-1].Role == model.HookContextRole) {
 			end--
 		}
 		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0 && raw[end-1].OutputCut == nil) && !completedExchange(raw[:end]) {
@@ -457,6 +460,9 @@ func (s *Session) SaveCheckpoint(start, end int, notes string, follow Compaction
 // assistant tool batch, including when the provider requested multiple tools.
 func completedExchange(messages []model.Message) bool {
 	end := len(messages)
+	for end > 0 && messages[end-1].Role == model.HookContextRole {
+		end--
+	}
 	i := end
 	for i > 0 && messages[i-1].Role == "tool" {
 		i--

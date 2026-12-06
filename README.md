@@ -169,6 +169,8 @@ Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a s
 
 Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool and compaction hooks. Define commands in `.gx/hooks.json` in the launch directory or in `$GX_HOME/hooks.json`. Run `gx hook list` to inspect the commands, then `gx hook trust` to approve their current definitions. Use `gx hook show ID` to inspect one hook and `gx hook disable ID` to stop it in the current workspace. `gx hook enable ID` restores its previous trust status. To run a sample against matching commands, use `gx hook test PreToolUse --match shell --input '{"tool_name":"shell"}' --json`. A manual test can execute a command before you trust it. The terminal accepts the same verbs under `/hook`. Use `gx hook untrust` to revoke the folder’s approval.
 
+Use `PostToolBatch` to check a whole model step after its tools finish. The hook receives an ordered `tool_calls` array with each call’s ID, name, and effective input. It can add context for the next request or stop the turn.
+
 A `PreCompact` command can exit with status 2 and write a reason to stderr to block compaction. On success, its text output supplies instructions to the summary model. A `PostCompact` command receives the number of archived turns and the summary size after gx saves the checkpoint. Both commands receive JSON on stdin with the session ID and a `manual` or `auto` trigger.
 
 ## Run one request from a script

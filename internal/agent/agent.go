@@ -692,8 +692,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		learned := make(map[string]bool)
 		lifecycle := toolHooks{agent: a}
-		for _, call := range reply.Calls {
-			lifecycle.notes = nil
+		effectiveCalls := slices.Clone(reply.Calls)
+		for i, call := range effectiveCalls {
 			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
@@ -707,9 +707,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					continue
 				}
 			}
-			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
 				return err
 			}
+		}
+		if err := lifecycle.finishBatch(ctx, effectiveCalls); err != nil {
+			return err
 		}
 		if lifecycle.stop != nil {
 			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
@@ -781,10 +784,12 @@ func (a *Agent) mcpRules(w *workspace.Workspace) (profile.MCPRules, error) {
 	return profile.EffectiveMCPRules(a.Profile, w.Root)
 }
 
-func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
+	call := *effective
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
+		*effective = call
 	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "", "started", "", nil)
@@ -843,6 +848,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if raw, ok := pre.UpdatedInput.(json.RawMessage); ok {
 		call.Arguments = string(raw)
+		effective.Arguments = call.Arguments
 	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)

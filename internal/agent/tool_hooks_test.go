@@ -61,7 +61,7 @@ func TestReadFileLifecycleHooks(t *testing.T) {
 					if last.Role != "tool" || !strings.Contains(last.Content, "private module") {
 						t.Fatal(last)
 					}
-				} else if !strings.Contains(last.Content, "hook replacement") || !strings.Contains(last.Content, "audit note") || strings.Contains(last.Content, "module rewritten") {
+				} else if last.Role != "user" || !strings.Contains(last.Content, "audit note") || h[len(h)-2].Role != "tool" || h[len(h)-2].Content != "hook replacement" {
 					t.Fatal(last)
 				}
 				return model.Message{Role: "assistant", Content: "done"}, nil
