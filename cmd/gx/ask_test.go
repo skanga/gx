@@ -131,7 +131,7 @@ func TestAskProcess(t *testing.T) {
 	}
 	http.DefaultTransport = &askFixture{}
 	if os.Getenv("GX_TEST_DELEGATE") == "1" {
-		http.DefaultTransport = delegateFixture{}
+		http.DefaultTransport = delegateFixture{workingStatusRead: make(chan struct{})}
 	}
 	if os.Getenv("GX_GATEWAY_TURN_FIXTURE") == "1" {
 		http.DefaultTransport = &gatewayTurnFixture{}

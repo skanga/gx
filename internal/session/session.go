@@ -41,6 +41,7 @@ type modelPreference struct {
 type snapshot struct {
 	Children        map[string]string     `json:",omitempty"`
 	ChildOrder      []string              `json:",omitempty"`
+	ChildWork       *ChildWork            `json:",omitempty"`
 	ClosedChildren  map[string]string     `json:",omitempty"`
 	PendingProgress *model.TurnSummary    `json:",omitempty"`
 	RequestRetry    *RequestRetry         `json:",omitempty"`

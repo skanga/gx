@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/model"
@@ -19,7 +20,7 @@ import (
 
 var subagentTool = model.Tool{
 	Name:        "subagent",
-	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order.",
+	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order. Use status with an optional agent name to inspect current work.",
 	Parameters: map[string]any{
 		"type":                 "object",
 		"required":             []string{"request"},
@@ -30,7 +31,7 @@ var subagentTool = model.Tool{
 				"required":             []string{"action"},
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close"}},
+					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close", "status"}},
 					"agent":   map[string]string{"type": "string"},
 					"agents":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
 					"message": map[string]string{"type": "string"},
@@ -46,6 +47,9 @@ type askChild struct {
 	done        chan struct{}
 	ctx         context.Context
 	cancel      context.CancelFunc
+	awaiting    bool
+	toolName    string
+	toolStart   time.Time
 	outstanding int // protected by askChildren.mu
 }
 
@@ -141,6 +145,12 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		}
 		return a.endChildWork(ctx, call, lifecycle, names, true, true)
 	}
+	if req.Action == "status" {
+		if req.Message != "" || req.Profile != "" || req.Agent != nil && !session.ValidChildName(*req.Agent) {
+			return a.recordSkipped(call, "invalid", "status takes an optional child name")
+		}
+		return a.childStatus(ctx, call, lifecycle, req.Agent)
+	}
 	if req.Agent == nil || !session.ValidChildName(*req.Agent) {
 		return a.recordSkipped(call, "invalid", "Expected a child agent name.")
 	}
@@ -168,6 +178,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		h.named[name] = child
 	}
 	if err := a.Session.Start(call, "Send message to named child session"); err != nil {
+		return err
+	}
+	if err := child.agent.Session.SetChildWork(req.Message, ""); err != nil {
 		return err
 	}
 	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
@@ -262,7 +275,7 @@ func openRoster(names []string) string {
 	}
 	text := "Open subagents: " + strings.Join(names[:min(len(names), 8)], ", ")
 	if len(names) > 8 {
-		text += fmt.Sprintf(", and %d more", len(names)-8)
+		text += fmt.Sprintf(", and %d more; status lists every one", len(names)-8)
 	}
 	return text + "."
 }
@@ -302,13 +315,17 @@ func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *to
 		status = "error"
 		response["error_code"] = code
 	}
+	return a.finishChildAction(ctx, call, lifecycle, strings.Join(names, ", "), status, response)
+}
+
+func (a *Agent) finishChildAction(ctx context.Context, call model.Call, lifecycle *toolHooks, target, status string, response map[string]any) error {
 	encoded, _ := json.Marshal(response)
 	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded)})
 	if err != nil {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, strings.Join(names, ", "), status, text, nil)
+		a.ToolEvent(call, target, status, text, nil)
 	}
 	if !a.groupsTool(call) {
 		a.printToolResult(text+"\n", status != "completed")
@@ -344,6 +361,11 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 			<-child.done
 		}
 		child.ctx, child.cancel, child.done = nil, nil, nil
+		if n > 0 {
+			if err := child.agent.Session.SetChildWork("", "cancelled"); err != nil {
+				return err.Error(), "host_failure"
+			}
+		}
 	}
 	if !closeChild {
 		if n == 0 {
@@ -431,10 +453,24 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 		RetryBudget:    a.RetryBudget,
 		ShellTimeout:   a.ShellTimeout,
 		Print:          func(string) {},
-		parentApproval: func(ctx context.Context, action *workspace.Action, reason string) (bool, string, error) {
-			return h.requestApproval(ctx, name, s.ID(), action, reason)
-		},
 	}}
+	child.agent.parentApproval = func(ctx context.Context, action *workspace.Action, reason string) (bool, string, error) {
+		h.mu.Lock()
+		child.awaiting = true
+		h.mu.Unlock()
+		defer func() { h.mu.Lock(); child.awaiting = false; h.mu.Unlock() }()
+		return h.requestApproval(ctx, name, s.ID(), action, reason)
+	}
+	child.agent.ToolEvent = func(call model.Call, _ string, status, _ string, _ *session.EditSummary) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if status == "started" {
+			child.toolName = call.Name
+			child.toolStart = time.Now()
+		} else {
+			child.toolName = ""
+		}
+	}
 	return child, nil
 }
 
@@ -455,6 +491,9 @@ func runChild(ctx context.Context, child *Agent, name, callID, prompt string) st
 				break
 			}
 		}
+	}
+	if saveErr := child.Session.SetChildWork("", outcome); saveErr != nil {
+		outcome, output = "failed", saveErr.Error()
 	}
 	limit := child.Workspace.MaxToolResultBytes
 	if limit == 0 {
@@ -564,4 +603,77 @@ func intersectNames(child, parent profile.NameList) profile.NameList {
 		}
 	}
 	return out
+}
+
+func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *toolHooks, wanted *string) error {
+	if err := a.Session.Start(call, "Read child status"); err != nil {
+		return err
+	}
+	names := a.Session.OpenChildNames()
+	response := map[string]any{"ok": true}
+	target := ""
+	if wanted != nil {
+		target = *wanted
+		if !slices.Contains(names, target) {
+			response = map[string]any{"ok": false, "error_code": "child_unavailable", "result": fmt.Sprintf("No open subagent is named %q.\n%s", target, openRoster(names))}
+			return a.finishChildAction(ctx, call, lifecycle, target, "error", response)
+		}
+		names = []string{target}
+	} else {
+		response["subagents"] = names
+	}
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		line, err := a.childStatusLine(name)
+		if err != nil {
+			return a.finishChildAction(ctx, call, lifecycle, target, "error", map[string]any{"ok": false, "result": err.Error(), "error_code": "host_failure"})
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "No subagents yet.")
+	}
+	response["result"] = strings.Join(lines, "\n")
+	return a.finishChildAction(ctx, call, lifecycle, target, "completed", response)
+}
+
+func (a *Agent) childStatusLine(name string) (string, error) {
+	h := a.children
+	state := "idle"
+	var work session.ChildWork
+	if child := h.named[name]; child != nil {
+		h.mu.Lock()
+		n, awaiting, tool, started := child.outstanding, child.awaiting, child.toolName, child.toolStart
+		h.mu.Unlock()
+		work = child.agent.Session.CurrentChildWork()
+		if n > 0 {
+			state = "working"
+			if awaiting {
+				state = "waiting for an approval"
+			}
+			if tool != "" {
+				state += ", in " + tool + " for " + time.Since(started).Truncate(time.Second).String()
+			}
+		}
+		if n > 1 {
+			state += fmt.Sprintf(", %d waiting message", n-1)
+			if n > 2 {
+				state += "s"
+			}
+		}
+	} else {
+		var err error
+		work, err = a.Session.SavedChildWork(name)
+		if err != nil {
+			return "", err
+		}
+	}
+	if work.Outcome != "" {
+		state += ", last work " + work.Outcome
+	}
+	state += ", reports final"
+	if work.Purpose != "" {
+		state += ". For: " + work.Purpose
+	}
+	return name + ": " + state, nil
 }

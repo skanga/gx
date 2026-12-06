@@ -19,9 +19,9 @@ import (
 
 // Dispatch on the request rather than request number: the child and parent
 // are allowed to ask the provider at the same time.
-type delegateFixture struct{}
+type delegateFixture struct{ workingStatusRead chan struct{} }
 
-func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	var req struct {
 		Model    string
 		Messages []struct{ Role, Content string }
@@ -65,6 +65,13 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		reason = "tool_calls"
 		delta = delegateCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "profile": "writer", "message": "Write the result."})
 	case !parent && last.Content == "Write the result.":
+		if os.Getenv("GX_TEST_APPROVAL_DECISION") == "stop" {
+			select {
+			case <-f.workingStatusRead:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
 		if req.Model != "child-model" || len(req.Tools) != 1 || req.Tools[0].Function.Name != "write_file" {
 			return nil, fmt.Errorf("unexpected child profile: %v %v", req.Model, req.Tools)
 		}
@@ -75,6 +82,11 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("missing approval details")
 		}
 		verb := os.Getenv("GX_TEST_APPROVAL_DECISION")
+		if verb == "stop" {
+			reason = "tool_calls"
+			delta = delegateCall("approval-status", "subagent", map[string]string{"action": "status", "agent": "reviewer"})
+			break
+		}
 		if verb == "ignore" {
 			text = "Continue without deciding."
 			break
@@ -103,7 +115,17 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			reason = "tool_calls"
 			delta = delegateCall("queue-child", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "This message should be dropped."})
 		case strings.Contains(last.Content, "reviewer is busy"):
+			reason = "tool_calls"
+			delta = delegateCall("working-status", "subagent", map[string]string{"action": "status"})
+		case strings.Contains(last.Content, "reviewer: working, 1 waiting message, reports final. For: Write the result."):
+			close(f.workingStatusRead)
 			text = "Waiting for child."
+		case strings.Contains(last.Content, "reviewer: waiting for an approval, in write_file for "):
+			if !strings.Contains(last.Content, ", 1 waiting message, reports final") {
+				return nil, fmt.Errorf("missing queued work: %s", last.Content)
+			}
+			reason = "tool_calls"
+			delta = delegateCall("parent-answer", "subagent", map[string]string{"action": "stop", "agent": "reviewer"})
 		default:
 			return nil, fmt.Errorf("unexpected stop receipt: %s", last.Content)
 		}
@@ -204,9 +226,24 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	if err != nil || d.Total != 2 || d.History[0].Assistant == nil || *d.History[0].Assistant != "child two" {
 		t.Fatal(d, err)
 	}
+	checkStatus := func(request, want string, roster bool) {
+		t.Helper()
+		got := invoke("--resume", first.Session, "Batch "+request)
+		var res struct {
+			Result    string
+			Subagents []string
+		}
+		if err := json.Unmarshal([]byte(got.Final), &res); err != nil || res.Result != want || (res.Subagents != nil) != roster {
+			t.Fatal(err, got.Final)
+		}
+	}
+	checkStatus(`{"action":"status"}`, "reviewer: idle, last work completed, reports final. For: first", true)
+	checkStatus(`{"action":"status","agent":"reviewer"}`, "reviewer: idle, last work completed, reports final. For: first", false)
 	if got := invoke("--resume", first.Session, "Close reviewer"); got.Final != "Closed the child." {
 		t.Fatal(got)
 	}
+	checkStatus(`{"action":"status"}`, "No subagents yet.", true)
+	checkStatus(`{"action":"status","agent":"reviewer"}`, "No open subagent is named \"reviewer\".\nYou have no open subagents.", false)
 	closed, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
 	if err != nil || closed.ID != d.ID || closed.Total != 2 {
 		t.Fatal(closed, err)
