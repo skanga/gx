@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 	"unicode"
 
+	"github.com/charmbracelet/x/term"
+	"github.com/rivo/uniseg"
+
+	"gx/internal/gateway"
 	"gx/internal/session"
 )
 
@@ -67,54 +72,186 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if asJSON {
 		return json.NewEncoder(out).Encode(page)
 	}
+	return writeSavedSessions(out, page, all)
+}
+
+type sessionListStyle struct {
+	width int
+	color bool
+	home  string
+}
+
+func listStyle(out io.Writer) sessionListStyle {
+	var style sessionListStyle
+	style.home, _ = os.UserHomeDir()
+	if f, ok := out.(*os.File); ok && term.IsTerminal(f.Fd()) {
+		style.width, _, _ = term.GetSize(f.Fd())
+		style.color = os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	}
+	return style
+}
+
+func (s sessionListStyle) paint(text, code string) string {
+	if s.color && code != "" && text != "" {
+		return "\x1b[" + code + "m" + text + "\x1b[0m"
+	}
+	return text
+}
+
+func (s sessionListStyle) workspace(path string) string {
+	if s.home != "" && path != "" {
+		if rel, err := filepath.Rel(s.home, path); err == nil {
+			if rel == "." {
+				return "~"
+			}
+			if filepath.IsLocal(rel) {
+				path = filepath.Join("~", rel)
+			}
+		}
+	}
+	return gateway.SafeLine(path)
+}
+
+func pluralSessions(count int) string {
+	if count == 1 {
+		return "session"
+	}
+	return "sessions"
+}
+
+func (s sessionListStyle) hint(out *strings.Builder, label, command string) {
+	fmt.Fprintln(out, s.paint(fmt.Sprintf("%-18s%s", label, command), "2"))
+}
+
+func writeSavedSessions(w io.Writer, page session.Page, all bool) error {
+	style := listStyle(w)
+	var out strings.Builder
 	scope := "this workspace"
 	if all {
 		scope = "all workspaces"
 	}
-	noun := "sessions"
-	if page.Count == 1 {
-		noun = "session"
-	}
-	switch {
-	case page.Count == 0 && page.Skipped > 0:
-		fmt.Fprintf(out, "No readable saved sessions in %s.\n", scope)
-	case page.Count == 0:
-		fmt.Fprintf(out, "No saved sessions in %s.\n", scope)
-	case page.More:
-		fmt.Fprintf(out, "Newest %d saved %s in %s\n", page.Count, noun, scope)
-	default:
-		fmt.Fprintf(out, "%d saved %s in %s, newest first\n", page.Count, noun, scope)
-	}
-	if page.Count > 0 {
-		t := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprint(t, "\nTITLE\tTURNS\tUPDATED\tSESSION ID")
-		if all {
-			fmt.Fprint(t, "\tWORKSPACE")
+	if page.Count == 0 {
+		prefix := ""
+		if page.Skipped > 0 {
+			prefix = "readable "
 		}
-		fmt.Fprintln(t)
-		for _, s := range page.Sessions {
-			fmt.Fprintf(t, "%s\t%d\t%s\t%s", tableText(s.Title), s.Turns, sessionAge(time.UnixMilli(s.Updated)), s.ID)
+		fmt.Fprintf(&out, "No %ssaved sessions in %s.\n", prefix, scope)
+	} else {
+		head := fmt.Sprintf("%d saved %s in %s", page.Count, pluralSessions(page.Count), scope)
+		if page.More {
+			head = style.paint("Newest "+head, "1")
+		} else {
+			head = style.paint(head, "1") + style.paint(", newest first", "2")
+		}
+		fmt.Fprintf(&out, "%s\n\n", head)
+		cols := []string{"TITLE", "TURNS", "UPDATED", "SESSION ID"}
+		if all {
+			cols = append(cols, "WORKSPACE")
+		}
+		var rows [][]string
+		for _, r := range page.Sessions {
+			row := []string{gateway.SafeLine(r.Title), strconv.Itoa(r.Turns), sessionAge(time.UnixMilli(r.Updated)), gateway.SafeLine(r.ID)}
 			if all {
-				fmt.Fprintf(t, "\t%s", tableText(s.Workspace))
+				row = append(row, style.workspace(r.Workspace))
 			}
-			fmt.Fprintln(t)
+			rows = append(rows, row)
 		}
-		if err := t.Flush(); err != nil {
-			return err
+		style.table(&out, cols, rows)
+		out.WriteByte('\n')
+		if page.More {
+			flags := ""
+			if all {
+				flags = "--all "
+			}
+			style.hint(&out, "More", "gx sessions "+flags+"--cursor "+page.Cursor)
 		}
-	}
-	if page.More {
-		scopeFlag := ""
-		if all {
-			scopeFlag = " --all"
-		}
-		fmt.Fprintf(out, "\nMore  gx sessions%s --cursor %s\n", scopeFlag, page.Cursor)
+		style.hint(&out, "Read a session", "gx session <session id> --tail 5")
+		style.hint(&out, "Running now", "gx sessions --live")
 	}
 	if page.Skipped > 0 {
-		fmt.Fprintf(out, "Skipped unreadable saved sessions: %d\n", page.Skipped)
+		fmt.Fprintln(&out, style.paint(fmt.Sprintf("Skipped %d unreadable saved %s; run `gx doctor` for recovery guidance", page.Skipped, pluralSessions(page.Skipped)), "33"))
 	}
-	return nil
+	_, err := io.WriteString(w, out.String())
+	return err
 }
+
+func stateColor(state string) string {
+	switch state {
+	case "working":
+		return "32"
+	case "unknown":
+		return "33"
+	}
+	return "2"
+}
+
+func fitSessionTitle(text string, width int) string {
+	if uniseg.StringWidth(text) <= width {
+		return text
+	}
+	var b strings.Builder
+	g := uniseg.NewGraphemes(text)
+	for g.Next() {
+		width -= g.Width()
+		if width < 1 {
+			break
+		}
+		b.WriteString(g.Str())
+	}
+	return b.String() + "…"
+}
+
+func (s sessionListStyle) table(out *strings.Builder, columns []string, rows [][]string) {
+	widths := make([]int, len(columns))
+	all := append([][]string{columns}, rows...)
+	for _, row := range all {
+		for i, v := range row {
+			widths[i] = max(widths[i], uniseg.StringWidth(v))
+		}
+	}
+	if s.width > 0 {
+		room := s.width
+		for _, width := range widths[1:] {
+			room -= width + 2
+		}
+		widths[0] = min(widths[0], max(20, room))
+	}
+	for n, row := range all {
+		if n > 1 && columns[1] == "STATUS" && all[n-1][1] == "working" && row[1] != "working" {
+			out.WriteByte('\n')
+		}
+		last := len(row) - 1
+		for last > 0 && row[last] == "" {
+			last--
+		}
+		for i, v := range row[:last+1] {
+			if i > 0 {
+				out.WriteString("  ")
+			}
+			if i == 0 {
+				v = fitSessionTitle(v, widths[0])
+			}
+			pad := strings.Repeat(" ", max(0, widths[i]-uniseg.StringWidth(v)))
+			right := columns[i] == "TURNS"
+			if right {
+				out.WriteString(pad)
+			}
+			code := ""
+			switch {
+			case n == 0 || columns[i] == "UPDATED" || columns[i] == "WORKSPACE" || columns[i] == "MODEL":
+				code = "2"
+			case columns[i] == "STATUS":
+				code = stateColor(v)
+			}
+			out.WriteString(s.paint(v, code))
+			if !right && i != last {
+				out.WriteString(pad)
+			}
+		}
+		out.WriteByte('\n')
+	}
+}
+
 func tableText(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -123,6 +260,7 @@ func tableText(s string) string {
 		return r
 	}, s)
 }
+
 func sessionAge(updated time.Time) string {
 	age := time.Since(updated)
 	switch {
@@ -147,62 +285,83 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 			Sessions []session.LiveSession `json:"sessions"`
 		}{"live_sessions", len(rows), rows})
 	}
-	scope := "this workspace"
-	if all {
-		scope = "all workspaces"
-	}
+	style := listStyle(out)
 	if len(rows) == 0 {
-		_, err := fmt.Fprintf(out, "No live sessions in %s.\n", scope)
+		text := "No live sessions in this workspace."
+		if all {
+			text = "No live sessions."
+		}
+		_, err := fmt.Fprintln(out, text)
 		return err
 	}
-	counts := map[string]int{}
-	models := map[string]bool{}
+	rank := map[string]int{"working": 0, "unknown": 1, "idle": 2}
+	rows = slices.Clone(rows)
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.State != b.State {
+			return rank[a.State] < rank[b.State]
+		}
+		return a.Updated > b.Updated
+	})
+	counts, models := map[string]int{}, map[string]int{}
 	for _, r := range rows {
 		counts[r.State]++
 		if r.Model != nil {
-			models[*r.Model] = true
-		} else {
-			models[""] = true
+			models[*r.Model]++
 		}
 	}
-	noun := "sessions"
-	if len(rows) == 1 {
-		noun = "session"
-	}
-	fmt.Fprintf(out, "%d live %s in %s", len(rows), noun, scope)
-	for _, state := range []string{"working", "idle", "unknown"} {
-		if counts[state] > 0 {
-			fmt.Fprintf(out, "  ·  %d %s", counts[state], state)
-		}
-	}
-	fmt.Fprintln(out)
-	showModel := len(models) > 1
-	if !showModel && rows[0].Model != nil {
-		fmt.Fprintln(out, "Model", tableText(*rows[0].Model))
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].State == "working" && rows[j].State != "working" })
-	t := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprint(t, "\nTITLE\tSTATUS\tUPDATED\tSESSION ID")
-	if all {
-		fmt.Fprint(t, "\tWORKSPACE")
-	}
-	if showModel {
-		fmt.Fprint(t, "\tMODEL")
-	}
-	fmt.Fprintln(t)
+	common := ""
 	for _, r := range rows {
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s", tableText(r.Title), r.State, sessionAge(time.UnixMilli(r.Updated)), r.ID)
-		if all {
-			fmt.Fprintf(t, "\t%s", tableText(r.Workspace))
+		if r.Model != nil && models[*r.Model] > models[common] {
+			common = *r.Model
 		}
-		if showModel {
-			model := "unknown"
-			if r.Model != nil {
-				model = *r.Model
-			}
-			fmt.Fprintf(t, "\t%s", tableText(model))
-		}
-		fmt.Fprintln(t)
 	}
-	return t.Flush()
+	var buf strings.Builder
+	head := fmt.Sprintf("%d live %s", len(rows), pluralSessions(len(rows)))
+	if all {
+		head += " in all workspaces"
+	}
+	buf.WriteString(style.paint(head, "1"))
+	for _, state := range []string{"working", "idle", "unknown"} {
+		if n := counts[state]; n > 0 {
+			buf.WriteString("  ·  " + style.paint(fmt.Sprintf("%d %s", n, state), stateColor(state)))
+		}
+	}
+	buf.WriteByte('\n')
+	if common != "" {
+		line := "Model " + gateway.SafeLine(common)
+		if len(models) > 1 {
+			line += ", unless the MODEL column names another"
+		}
+		fmt.Fprintln(&buf, style.paint(line, "2"))
+	}
+	buf.WriteByte('\n')
+	cols := []string{"TITLE", "STATUS", "UPDATED", "SESSION ID"}
+	if all {
+		cols = append(cols, "WORKSPACE")
+	}
+	if len(models) > 1 {
+		cols = append(cols, "MODEL")
+	}
+	var cells [][]string
+	for _, r := range rows {
+		row := []string{gateway.SafeLine(r.Title), gateway.SafeLine(r.State), sessionAge(time.UnixMilli(r.Updated)), gateway.SafeLine(r.ID)}
+		if all {
+			row = append(row, style.workspace(r.Workspace))
+		}
+		if len(models) > 1 && r.Model != nil && *r.Model != common {
+			row = append(row, gateway.SafeLine(*r.Model))
+		}
+		cells = append(cells, row)
+	}
+	style.table(&buf, cols, cells)
+	buf.WriteByte('\n')
+	style.hint(&buf, "Read a session", "gx session <session id> --tail 5")
+	flags := ""
+	if all {
+		flags = " --all"
+	}
+	style.hint(&buf, "Every field", "gx sessions --live"+flags+" --json")
+	_, err := io.WriteString(out, buf.String())
+	return err
 }
