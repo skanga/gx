@@ -4956,6 +4956,35 @@ for mode in ("modern", "legacy"):
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
 
+# The selected schema types the arguments shown for approval and sent to
+# the server. A direct cold call gets the same repair after discovery.
+cfg["env"]["MODE"] = "typed"
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+as_text = {"text": "40", "count": "9007199254740993", "ratio": "2.5", "active": "false",
+           "items": '["x", 2]', "filter": '{"key":"01"}', "either": "40"}
+for selected in (True, False):
+    wire.write_text("")
+    requests.clear()
+    steps = ([("toolbox", {"open": alias, "kind": "tool"})] if selected else []) + [
+        ("toolbox", {"run": alias, "arguments": as_text})]
+    if selected:
+        t = Terminal(flags=("--ask",))
+        t.send(b"Call the typed fixture.")
+        t.expect(b"Allow? [y/N]")
+        t.send(b"y")  # open the tool definition
+        t.expect(b"[mcp_fixture_echo]")
+        t.expect(b'"count":9007199254740993')
+        t.expect(b"Allow? [y/N]")
+        assert "tools/call" not in wire.read_text()
+        t.send(b"y")
+        t.expect(b"Session continued.")
+    else:
+        t = Terminal(flags=("--full-access",))
+        exchange(t, "Call the typed fixture.")
+    assert "STDIO_ECHO_OK" in requests[-1]["messages"][-1]["content"]
+    assert wire.read_text().splitlines().count("tools/call") == 1
+    t.close(terminate=True)
+
 # An input request ends a call without an invented answer. A state-only
 # continuation returns the opaque token to the same server.
 for mode, count, expected in [

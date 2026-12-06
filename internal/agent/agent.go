@@ -735,7 +735,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		}
 	}
 	mode := a.PermissionMode()
-	retry := a.repeatOf(action)
+	// Session.StartAt records the submitted call. Compare that same call
+	// during recovery, even when preparation typed its arguments for review.
+	submitted := *action
+	submitted.Call = call
+	retry := a.repeatOf(&submitted)
 	if retry != "" {
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")

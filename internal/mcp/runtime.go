@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -409,13 +410,29 @@ func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
 	return matches, unavailable, nil
 }
 
+// PrepareArguments uses an already discovered definition for the review
+// screen. It does not start a server before the user approves the call.
+func (r *Runtime) PrepareArguments(alias, args string) (string, string) {
+	schema := r.aliases[alias].Arguments
+	return repairArguments(schema, args), string(schema)
+}
+
 func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
+	return r.RunPrepared(ctx, alias, args, "")
+}
+
+func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
 	if _, err := object([]byte(args)); err != nil {
 		return "", errors.New("MCP tool arguments must be an object with unique fields")
 	}
 	m, err := r.find(alias)
 	if err != nil {
 		return "", err
+	}
+	if reviewedSchema == "" {
+		args = repairArguments(m.Arguments, args)
+	} else if reviewedSchema != string(m.Arguments) && !reflect.DeepEqual(argumentValue(reviewedSchema), argumentValue(string(m.Arguments))) {
+		return "", fmt.Errorf("MCP tool %q changed after review; request a new action", alias)
 	}
 	c := r.connections[m.Server]
 	var result map[string]json.RawMessage

@@ -57,7 +57,11 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 			if phase != "" {
 				name = "fresh"
 			}
-			page := map[string]any{"resultType": "complete", "tools": []any{map[string]any{"name": name, "inputSchema": map[string]any{"type": "object"}}}, "ttlMs": 60000}
+			schema := map[string]any{"type": "object"}
+			if phase == "changed-schema" {
+				schema["properties"] = map[string]any{"n": map[string]string{"type": "integer"}}
+			}
+			page := map[string]any{"resultType": "complete", "tools": []any{map[string]any{"name": name, "inputSchema": schema}}, "ttlMs": 60000}
 			if phase == "unavailable" {
 				if msg.Params["cursor"] == nil {
 					page["nextCursor"] = "p2"
@@ -156,6 +160,25 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 			t.Errorf("code %d: lists %d, calls %v", code, lists, calls)
 		}
 	}
+	reject = 0
+	args, schema := r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	phase = "changed-schema"
+	notice("notifications/tools/list_changed", listen.id, "")
+	if _, err := io.WriteString(listen.w, ": barrier\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(calls)
+	if _, err := r.RunPrepared(context.Background(), "mcp_remote_fresh", args, schema); err == nil || !strings.Contains(err.Error(), "changed after review") || len(calls) != before {
+		t.Fatalf("changed definition: calls %v, err %v", calls, err)
+	}
+	args, schema = r.PrepareArguments("mcp_remote_fresh", `{"n":"40"}`)
+	if args != `{"n":40}` {
+		t.Fatalf("review arguments: %s", args)
+	}
+	if _, err := r.RunPrepared(context.Background(), "mcp_remote_fresh", args, schema); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestSubscriptionAcknowledgement(t *testing.T) {

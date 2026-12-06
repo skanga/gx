@@ -345,6 +345,7 @@ type Action struct {
 	FullFileView bool
 	lines        readRange
 	shell        ShellRun
+	mcpSchema    string
 	mcpRun       bool
 	mcpOpen      string
 	definition   string
@@ -428,7 +429,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if err != nil {
 			return nil, err
 		}
-		return &Action{Call: call, workspace: w, Target: target, mcpRun: true}, nil
+		args, schema := w.MCP.PrepareArguments(call.Name, call.Arguments)
+		call.Arguments = args
+		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
 	}
 	if call.Name == "vision" {
 		return w.prepareVision(call)
@@ -605,7 +608,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.inspectPaths(ctx)
 	}
 	if a.mcpRun {
-		return a.workspace.MCP.Run(ctx, a.Call.Name, a.Call.Arguments)
+		return a.workspace.MCP.RunPrepared(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
 	}
 	if a.mcpOpen != "" {
 		return a.workspace.MCP.Open(a.mcpOpen)
