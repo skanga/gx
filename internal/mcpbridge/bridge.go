@@ -12,6 +12,9 @@ import (
 )
 
 const Env = "GX_MCP_LOOKUP_V1"
+
+// Detached jobs can hold 64 accepted requests before clients wait in the transport.
+const pendingRequests = 64
 const maxRequest = 32 << 10
 const outside = "gx mcp call works only in a running command started by gx's shell tool."
 
@@ -45,6 +48,18 @@ type Bridge struct {
 	Requests <-chan Request
 	attach   func(*exec.Cmd)
 	close    func()
+}
+
+// The listener has stopped sending before shutdown releases unclaimed sockets.
+func discardPending(requests chan Request) {
+	for {
+		select {
+		case r := <-requests:
+			r.reply.Close()
+		default:
+			return
+		}
+	}
 }
 
 func (b *Bridge) Attach(cmd *exec.Cmd) {

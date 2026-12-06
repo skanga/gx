@@ -33,8 +33,10 @@ func listenLocal(network, address string) (*Bridge, error) {
 		return nil, err
 	}
 	done := make(chan struct{})
-	requests := make(chan Request)
+	requests := make(chan Request, pendingRequests)
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		for {
 			c, err := l.Accept()
 			if err != nil {
@@ -58,7 +60,12 @@ func listenLocal(network, address string) (*Bridge, error) {
 		}
 	}()
 	endpoint := network + ":" + l.Addr().String() + "/" + token
-	return &Bridge{Requests: requests, attach: func(cmd *exec.Cmd) { cmd.Env = append(cmd.Env, Env+"="+endpoint) }, close: func() { close(done); l.Close() }}, nil
+	return &Bridge{Requests: requests, attach: func(cmd *exec.Cmd) { cmd.Env = append(cmd.Env, Env+"="+endpoint) }, close: func() {
+		close(done)
+		l.Close()
+		<-finished
+		discardPending(requests)
+	}}, nil
 }
 
 func dialLocal(ctx context.Context, req Request) (channel, error) {

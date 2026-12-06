@@ -59,7 +59,8 @@ func New() (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	requests := make(chan Request)
+	requests := make(chan Request, pendingRequests)
+	finished := make(chan struct{})
 	done := make(chan struct{})
 	raw, err := host.SyscallConn()
 	if err != nil {
@@ -68,6 +69,7 @@ func New() (*Bridge, error) {
 		return nil, err
 	}
 	go func() {
+		defer close(finished)
 		payload := make([]byte, maxRequest)
 		control := make([]byte, unix.CmsgSpace(4))
 		for {
@@ -120,7 +122,13 @@ func New() (*Bridge, error) {
 	return &Bridge{Requests: requests, attach: func(cmd *exec.Cmd) {
 		cmd.Env = append(cmd.Env, Env+"="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 		cmd.ExtraFiles = append(cmd.ExtraFiles, child)
-	}, close: func() { close(done); host.Close(); child.Close() }}, nil
+	}, close: func() {
+		close(done)
+		host.Close()
+		child.Close()
+		<-finished
+		discardPending(requests)
+	}}, nil
 }
 
 func dial(ctx context.Context, req Request) (channel, error) {
