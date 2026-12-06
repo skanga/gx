@@ -104,6 +104,7 @@ func (s *Session) SavedChildWork(name string) (ChildWork, error) {
 type ChildTask struct {
 	Agent, ChildID, WorkID string
 	UserStarted            bool `json:",omitempty"`
+	ReportedThrough        int  `json:",omitempty"`
 }
 
 func (task ChildTask) Report(outcome, output string) string {
@@ -150,10 +151,24 @@ func (s *Session) BeginChildPrompt(task ChildTask) error {
 
 // SaveChildReport records a finished report before waking the parent.
 func (s *Session) SaveChildReport(task ChildTask, text string) error {
+	return s.SaveChildTurnReport(task, text, 0)
+}
+
+// SaveChildTurnReport keeps the task open when descendants can still wake
+// the child. The message count records which turn the parent already heard.
+func (s *Session) SaveChildTurnReport(task ChildTask, text string, through int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(entry ChildTask) bool { return entry == task })
+	next.ChildTasks = slices.Clone(next.ChildTasks)
+	i := slices.IndexFunc(next.ChildTasks, func(entry ChildTask) bool { return entry.ChildID == task.ChildID && entry.WorkID == task.WorkID })
+	if i >= 0 {
+		if through > 0 {
+			next.ChildTasks[i].ReportedThrough = through
+		} else {
+			next.ChildTasks = slices.Delete(next.ChildTasks, i, i+1)
+		}
+	}
 	if text != "" {
 		next.ChildReports = append(slices.Clip(next.ChildReports), text)
 	}
@@ -180,7 +195,10 @@ func (s *Session) ChildTaskEvidence(id string) (found, completed bool, evidence 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.state.Messages
-	start := slices.IndexFunc(msgs, func(m model.Message) bool { return m.Role == "user" && m.ChildWorkID == id })
+	start := len(msgs) - 1
+	for start >= 0 && (msgs[start].Role != "user" || msgs[start].ChildWorkID != id) {
+		start--
+	}
 	if start < 0 {
 		return false, false, ""
 	}

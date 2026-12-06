@@ -1839,9 +1839,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.resetTurnProgress()
 		}
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, cause) {
-			return cause.Stopped, err
+			return cause.Stopped(), err
 		}
-		return cause.Stopped, nil
+		return cause.Stopped(), nil
 	}
 	defer func() { t.joinForSessionSwitch = nil }()
 	var lastStatus string

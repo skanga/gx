@@ -35,7 +35,7 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	parent := false
 	for _, tool := range req.Tools {
 		if tool.Function.Name == "subagent" {
-			parent = true
+			parent = !strings.Contains(req.Messages[0].Content, "You are the subagent")
 		}
 	}
 	text, reason := "", "stop"

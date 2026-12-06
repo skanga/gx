@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -71,13 +72,16 @@ type askChildren struct {
 }
 
 type finishedReport struct {
-	text string
-	err  error
+	intermediate bool
+	text         string
+	err          error
 }
 
 // SessionSwitch stops work belonging to the old session. The terminal reads
 // Stopped only after the worker and its children have joined.
-type SessionSwitch struct{ Stopped int }
+type SessionSwitch struct{ stopped atomic.Int64 }
+
+func (s *SessionSwitch) Stopped() int { return int(s.stopped.Load()) }
 
 func (*SessionSwitch) Error() string { return "switching sessions" }
 
@@ -107,7 +111,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		switching, _ := context.Cause(ctx).(*SessionSwitch)
 		for _, c := range h.named {
 			if switching != nil && c.outstanding > 0 {
-				switching.Stopped++
+				switching.stopped.Add(1)
 				if err := c.cancelSavedWork(h.parent); err != nil {
 					runErr = err
 				}
@@ -133,8 +137,13 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 			h.nextPrompt = nil
 			continue
 		}
-		if h.pending == 0 {
+		if !h.hasWork() {
 			break
+		}
+		if a.reportWhileWaiting != nil {
+			if err := a.reportWhileWaiting(); err != nil {
+				return err
+			}
 		}
 		mail, errMail := h.nextMail(ctx, wake)
 		if errMail != nil {
@@ -170,6 +179,9 @@ func (a *Agent) recoverChildTasks() error {
 						outcome, output = "completed", evidence
 					}
 				}
+				if task.ReportedThrough > 0 && len(child.Messages()) <= task.ReportedThrough {
+					outcome, output = "interrupted", "gx stopped while the subagent was waiting for its own children."
+				}
 				if outcome == "interrupted" && child.HasPendingTurn() {
 					err = child.MarkInterrupted("")
 				}
@@ -196,6 +208,12 @@ func (a *Agent) recoverChildTasks() error {
 	return nil
 }
 
+func (h *askChildren) hasWork() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pending > 0 || len(h.reports) > 0
+}
+
 func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
 	select {
 	case <-steering:
@@ -212,7 +230,9 @@ func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (s
 		if len(h.reports) > 0 {
 			h.ready <- struct{}{}
 		}
-		h.pending--
+		if !report.intermediate {
+			h.pending--
+		}
 		return report.text, report.err
 	case <-ctx.Done():
 		return "", ctx.Err()
@@ -344,18 +364,47 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 		if ctx.Err() != nil {
 			return
 		}
+		lastReported := 0
+		child.agent.reportWhileWaiting = func() error {
+			msgs := child.agent.Session.Messages()
+			if len(msgs) <= lastReported || len(msgs) == 0 {
+				return nil
+			}
+			last := msgs[len(msgs)-1]
+			if last.Role != "assistant" || len(last.Calls) != 0 {
+				return nil
+			}
+			text := task.Report("completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), child.agent.Workspace.MaxToolResultBytes))
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := h.parent.SaveChildTurnReport(task, text, len(msgs)); err != nil {
+				return err
+			}
+			lastReported = len(msgs)
+			h.enqueueReport(finishedReport{text: text, intermediate: true})
+			return nil
+		}
 		report := a.runChild(ctx, child.agent, task, message)
+		child.agent.reportWhileWaiting = nil
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
 		child.outstanding--
-		h.reports = append(h.reports, finishedReport{text: report, err: h.parent.SaveChildReport(task, report)})
-		if len(h.reports) == 1 {
-			h.ready <- struct{}{}
-		}
+		h.enqueueReport(finishedReport{text: report, err: h.parent.SaveChildReport(task, report)})
 	}()
+}
+
+// Called with h.mu held so the signal and queue remain in sync.
+func (h *askChildren) enqueueReport(report finishedReport) {
+	h.reports = append(h.reports, report)
+	if len(h.reports) == 1 {
+		h.ready <- struct{}{}
+	}
 }
 
 func batchChildNames(raw json.RawMessage) ([]string, error) {
@@ -585,6 +634,8 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 		return nil, err
 	}
 	child := &askChild{agent: &Agent{
+		parentAgent:    a,
+		agentName:      name,
 		Session:        s,
 		Workspace:      a.Workspace.ChildWorkspace(),
 		Provider:       childProvider,
@@ -597,13 +648,34 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 		ShellTimeout:   a.ShellTimeout,
 		Print:          func(string) {},
 	}}
+	if a.parentAgent == nil {
+		child.agent.ChildProvider = a.ChildProvider
+	}
 	return child, nil
 }
 
 // RunChildPrompt runs a turn the user addressed to an existing child. Its
 // answers belong to that conversation. An interrupted task stays recoverable.
 func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
-	if row.Address != a.Session.ID()+"/"+row.Name || !a.Session.HasChild(row.Name) {
+	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
+	if !ok {
+		return errors.New("this child belongs to another session")
+	}
+	if parentName, childName, nested := strings.Cut(path, "/"); nested {
+		if childName != row.Name || !a.Session.HasChild(parentName) || a.parentAgent != nil {
+			return errors.New("this child is no longer available")
+		}
+		parent, err := a.openProfiledChild(parentName, "")
+		if err != nil {
+			return err
+		}
+		defer parent.agent.Session.Close()
+		defer parent.agent.Workspace.CloseShellJobs()
+		parent.agent.AskQuestions = a.AskQuestions
+		row.Address = parent.agent.Session.ID() + "/" + childName
+		return parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
+	}
+	if path != row.Name || !a.Session.HasChild(row.Name) || a.ChildProvider == nil {
 		return errors.New("this child is no longer available")
 	}
 	child, err := a.openProfiledChild(row.Name, "")
@@ -655,8 +727,12 @@ func (a *Agent) SteerChild(id, text string) error {
 
 func (a *Agent) runAddressedTurn(ctx context.Context, child *Agent, prompt string) error {
 	id := child.Session.ID()
-	a.runningChildren.Store(id, child.Session)
-	defer a.runningChildren.Delete(id)
+	root := a
+	for root.parentAgent != nil {
+		root = root.parentAgent
+	}
+	root.runningChildren.Store(id, child.Session)
+	defer root.runningChildren.Delete(id)
 	return child.Run(ctx, prompt)
 }
 
@@ -885,7 +961,7 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 		response["result"] = "A report or message arrived. It follows this result."
 	case h.waiting != nil:
 		response["result"] = "Answer the pending approval request for " + h.waiting.agent + " before waiting for more work."
-	case h.pending == 0:
+	case !h.hasWork():
 		response["result"] = "No subagent is working and no message is waiting, so no report or message will arrive. If shell returned running, call shell with action interact and the session_id from that result. Otherwise continue, or end your turn."
 	default:
 		var names []string

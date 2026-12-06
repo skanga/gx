@@ -438,6 +438,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        nested_prompts = ("Launch nested review.", "Lead the nested review.", "Check the nested fixture.")
+        if request.get("tools") and any(m.get("content") in nested_prompts for m in request.get("messages", [])):
+            requests.append(request)
+            step = nested_prompts.index(prompt) if prompt in nested_prompts[:2] else len(steps)
+            answer = "Nested step finished."
+            if prompt == "Continue the helper conversation.":
+                answer = "Helper continued."
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                answer = "Lead heard helper." if '"agent":"helper"' in prompt else "Main heard lead."
+                if "Lead heard helper." in prompt:
+                    answer = "Nested review settled."
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         ending = None
         if self.path == "/v1/responses":
             model_input = json.dumps(request.get("input", []))
@@ -1214,6 +1227,34 @@ t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b")
 t.expect(b"pending draft")
 os.write(t.fd, b"\x15")
+t.close()
+requests.clear()
+
+# Navigate two levels down and resume the helper's own model history.
+steps = [
+    ("subagent", {"request": {"action": "message", "agent": "lead", "message": "Lead the nested review."}}),
+    ("subagent", {"request": {"action": "message", "agent": "helper", "message": "Check the nested fixture."}}),
+]
+requests.clear()
+nested_env = dict(env, GX_HOME=str(tmp / "nested-agent-list"), NO_COLOR="1")
+t = Terminal(extra_env=nested_env)
+t.send(b"Launch nested review.")
+t.expect(b"Nested review settled.")
+t.close()
+steps = []
+t = Terminal(True, extra_env=nested_env)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[B\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+t.send(b"Continue the helper conversation.")
+t.expect(b"Helper continued.")
+t.expect(b"Child turn finished.")
+msgs = requests[-1]["messages"]
+assert any(m.get("content") == "Check the nested fixture." for m in msgs)
+assert not any(m.get("content") in ("Launch nested review.", "Lead the nested review.") for m in msgs)
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
 t.close()
 requests.clear()
 

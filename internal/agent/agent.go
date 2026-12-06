@@ -46,6 +46,9 @@ type ApprovalPrompt struct {
 
 type Agent struct {
 	ChildProvider           func(profile.AgentProfile) (Provider, string)
+	parentAgent             *Agent
+	agentName               string
+	reportWhileWaiting      func() error
 	runningChildren         sync.Map // child session ID -> *session.Session during an addressed turn
 	childWorkID             string
 	children                *askChildren
@@ -462,6 +465,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	if basePrompt == "" {
 		basePrompt = defaultSystemPrompt
+	}
+	if a.parentAgent != nil {
+		parentName := a.parentAgent.agentName
+		if parentName == "" {
+			parentName = "main"
+		}
+		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q.", a.agentName, parentName)
 	}
 	var contextWindow uint32
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
