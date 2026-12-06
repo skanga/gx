@@ -369,6 +369,8 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	CommandFailed   bool
+	CommandResult   *model.CommandResult
 	mutationEntries []mutationEntry
 	VisionResult    *model.VisionResult
 	Usage           *model.Usage
@@ -733,7 +735,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.install.install(ctx, a.workspace)
 	}
 	if a.shell.SessionID != "" {
-		return a.workspace.jobs.control(ctx, a.shell, a.workspace.ShellSteering)
+		return a.workspace.jobs.control(ctx, a)
 	}
 	if err := a.checkTarget(); err != nil {
 		return "", fileFailure(a.Call.Name, a.Target, err)

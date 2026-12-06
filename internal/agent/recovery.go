@@ -76,7 +76,7 @@ func repeatedAction(root string, op session.Operation, action *workspace.Action)
 func (a *Agent) EndedTerminals() []string {
 	running := map[string]bool{}
 	for _, op := range a.Session.Operations() {
-		if op.Call.Name != "shell" || op.Status != "completed" || (op.ShellOwner != "" && op.ShellOwner != a.Session.ID()) {
+		if !op.HasShellResult() || (op.ShellOwner != "" && op.ShellOwner != a.Session.ID()) {
 			continue
 		}
 		var result struct {

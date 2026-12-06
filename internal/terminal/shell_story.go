@@ -187,7 +187,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 			count.different = true
 		}
 	}
-	if id != "" && (parsed && status == "completed") {
+	reported := parsed && (status == "completed" || status == "error" && outcome.State != "")
+	if id != "" && reported {
 		g.command = commandAttempts{}
 		if g.jobs == nil {
 			g.jobs = map[string]shellStoryRow{}
@@ -210,7 +211,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		return
 	}
 	// Match the full launch command, never its abbreviated display label.
-	executed := id == "" && run.Action == "run" && status == "completed" && !stopped && (outcome.ExitCode != nil || outcome.Signal != 0)
+	executed := id == "" && run.Action == "run" && reported && !stopped && (outcome.ExitCode != nil || outcome.Signal != 0)
 	if executed && g.command.runs > 0 && g.command.source == run.Command {
 		prev := &g.command
 		if prev.lastFailed {

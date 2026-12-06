@@ -5,6 +5,7 @@ import (
 	"gx/internal/model"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 func toolUpdate(c model.Call, status, result string) object {
@@ -40,9 +41,46 @@ func toolUpdate(c model.Call, status, result string) object {
 		data["status"] = "completed"
 	}
 	if result != "" {
+		if c.Name == "shell" && status != "started" {
+			var snapshot struct {
+				State     string  `json:"state"`
+				Output    *string `json:"output_delta"`
+				Truncated bool    `json:"output_truncated"`
+				Notice    *string `json:"notice"`
+			}
+			if json.Unmarshal([]byte(result), &snapshot) == nil && snapshot.State != "" && snapshot.Output != nil {
+				result = shellPreview(*snapshot.Output, snapshot.Truncated, snapshot.Notice)
+			}
+		}
 		data["content"] = []object{{"type": "content", "content": object{"type": "text", "text": result}}}
 	}
 	return data
+}
+
+func shellPreview(output string, truncated bool, notice *string) string {
+	const limit = 200
+	if strings.ContainsRune(output, 0) || !utf8.ValidString(output) {
+		output = "binary or non-utf8 tool output omitted"
+	} else {
+		if len(output) > limit {
+			end := limit
+			for !utf8.RuneStart(output[end]) {
+				end--
+			}
+			output = output[:end]
+			truncated = true
+		}
+		if truncated {
+			if output != "" && !strings.HasSuffix(output, "\n") {
+				output += "\n"
+			}
+			output += "... output truncated ..."
+		}
+	}
+	if notice != nil {
+		output = *notice + "\n" + output
+	}
+	return output
 }
 
 var credentialSeparators = strings.NewReplacer("_", "", "-", "")

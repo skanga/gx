@@ -1277,6 +1277,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	var protocol *mcp.ToolProtocolError
 	modelOutput := output
+	if action.CommandFailed {
+		status = "error"
+	}
 	if runErr != nil {
 		status = "error"
 		edit = nil
@@ -1291,7 +1294,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			status = "uncertain"
 		}
 	}
-	record := session.ToolResultRecord{Text: output, Edit: edit, Usage: action.Usage}
+	record := session.ToolResultRecord{Text: output, Edit: edit, Usage: action.Usage, CommandResult: action.CommandResult}
 	if action.Call.Name == "read_file" {
 		record.FullFileView = runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes)
 		record.Image = action.ReadImage

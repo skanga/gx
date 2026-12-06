@@ -874,6 +874,52 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
             proc.stdout.close()
 
 
+def editor_shell_results():
+    workspace = tmp / "editor-command-result"
+    workspace.mkdir()
+    command = "printf abc; printf xy >&2; exit 7"
+    continued = "printf first; while [ ! -f release ]; do sleep 0.02; done; printf last"
+
+    def poll(request):
+        start = next(m for m in request["messages"] if m.get("tool_call_id") == "call1")
+        job = json.loads(start["content"])
+        assert job["state"] == "running", job
+        (workspace / "release").touch()
+        return {"action": "interact", "session_id": job["session_id"], "yield_time_ms": 5000}
+
+    steps[:] = [("shell", {"command": command}), ("shell", {"command": continued, "yield_time_ms": 5}),
+                ("shell", poll)]
+    requests.clear()
+    with editor_process(workspace, tmp / "command-result-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, "mode")
+        assert "result" in receive("mode")[0]
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Run the command."}]}, "prompt")
+        reply, updates = receive("prompt")
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        card = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update")
+        meta = card["command_result"].copy()
+        assert meta.pop("duration_ms") >= 0
+        assert meta == dict(kind="command", command=command, cwd=str(workspace), exit_code=7, signal=None,
+                            timed_out=False, stdout_bytes=3, stderr_bytes=2, truncated=False,
+                            output_file=None, stdout_file=None, stderr_file=None), meta
+        model_result = json.loads(next(m["content"] for m in requests[-1]["messages"] if m.get("tool_call_id") == "call0"))
+        assert model_result["output_delta"] in ("abcxy", "xyabc"), model_result
+        launch, finish = [next(u for u in updates if u.get("toolCallId") == cid and u["sessionUpdate"] == "tool_call_update")
+                          for cid in ("call1", "call2")]
+        assert "command_result" not in launch, launch
+        assert finish["status"] == "completed" and finish["command_result"]["command"] == continued, finish
+        assert finish["command_result"]["stdout_bytes"] == 9 and finish["command_result"]["exit_code"] == 0, finish
+        assert card["status"] == "failed"
+        assert card["content"][0]["content"]["text"].endswith(model_result["output_delta"]), card
+        send("session/load", {"cwd": str(workspace), "sessionId": sid}, "load")
+        reply, updates = receive("load")
+        assert "result" in reply, reply
+        replay = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update")
+        assert replay["content"] == card["content"] and replay["status"] == card["status"], replay
+
+
 def editor_permission_grants():
     workspace = tmp / "permission-workspace"
     workspace.mkdir()
@@ -1638,6 +1684,7 @@ original_steps = steps
 steps = [("toolbox", {"open": "mcp_web_echo"}),
          ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
 editor_crash_during_mcp()
+editor_shell_results()
 editor_permission_grants()
 editor_delegated_permission("allow_always")
 editor_delegated_permission("reject_once")

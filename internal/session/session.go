@@ -24,14 +24,20 @@ import (
 )
 
 type Operation struct {
-	Legacy                   *legacyToolResult `json:",omitempty"`
-	DisplayError             string            `json:",omitempty"`
-	ShellOwner               string            `json:",omitempty"`
-	FullFileView             bool              `json:",omitempty"`
+	CommandResult            *model.CommandResult `json:",omitempty"`
+	Legacy                   *legacyToolResult    `json:",omitempty"`
+	DisplayError             string               `json:",omitempty"`
+	ShellOwner               string               `json:",omitempty"`
+	FullFileView             bool                 `json:",omitempty"`
 	Call                     model.Call
 	Approval, Status, Result string
 	Target, RepeatOf         string
 	Edit                     *model.Edit
+}
+
+// HasShellResult includes failed processes as well as shell results saved by older versions.
+func (op Operation) HasShellResult() bool {
+	return op.Call.Name == "shell" && (op.Status == "completed" || op.CommandResult != nil)
 }
 
 type modelPreference struct {
@@ -924,6 +930,19 @@ func (s *Session) HasServedModel(requested, served string) bool {
 	defer s.mu.Unlock()
 	return slices.ContainsFunc(s.state.Messages, func(m model.Message) bool { return m.ServedModel == served && m.RequestedModel == requested })
 }
+
+// CommandResult returns process metadata for the most recent matching tool call.
+func (s *Session) CommandResult(id string) *model.CommandResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Operations) - 1; i >= 0; i-- {
+		if op := s.state.Operations[i]; op.Call.ID == id {
+			return op.CommandResult
+		}
+	}
+	return nil
+}
+
 func (s *Session) Operations() []Operation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1325,6 +1344,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	CommandResult                                *model.CommandResult
 	ChildTask                                    *ChildTask
 	ChildMail                                    string // Mail delivered by a wait is committed with its tool result.
 	Text, DisplayError, ContextNote, ImageHandle string
@@ -1359,6 +1379,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
+		op.CommandResult = r.CommandResult
 		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {
 			op.ShellOwner = s.id

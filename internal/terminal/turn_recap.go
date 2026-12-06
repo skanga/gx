@@ -19,7 +19,7 @@ type turnRecap struct {
 }
 
 func (r *turnRecap) observe(op session.Operation) {
-	if op.Status != "completed" {
+	if op.Status != "completed" && !op.HasShellResult() {
 		return
 	}
 	switch op.Call.Name {

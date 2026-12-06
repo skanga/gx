@@ -34,7 +34,7 @@ func (s *Session) ToolResult(handle string) (string, error) {
 	if strings.HasPrefix(handle, "shell-output-") && len(handle) == len("shell-output-")+sha256.Size*2+len(".txt") && strings.HasSuffix(handle, ".txt") {
 		for i := len(s.state.Operations) - 1; i >= 0; i-- {
 			op := s.state.Operations[i]
-			if op.Call.Name != "shell" || op.Status != "completed" {
+			if !op.HasShellResult() {
 				continue
 			}
 			var result struct {

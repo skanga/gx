@@ -82,7 +82,7 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 					continue
 				}
 				filename = op.Legacy.ReplayFile
-			} else if op.Status != "completed" || !strings.HasPrefix(handle, replayPrefix) || json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) != nil || result.Handle != handle {
+			} else if !op.HasShellResult() || !strings.HasPrefix(handle, replayPrefix) || json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) != nil || result.Handle != handle {
 				continue
 			}
 

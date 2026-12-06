@@ -113,3 +113,29 @@ func TestToolArgumentsShownToEditor(t *testing.T) {
 		t.Fatal(input)
 	}
 }
+
+func TestShellCardPreview(t *testing.T) {
+	const marker = "... output truncated ..."
+	prefix := strings.Repeat("x", 199)
+	for _, tc := range []struct {
+		delta string
+		cut   bool
+		want  string
+	}{
+		{"line\n", false, "line\n"},
+		{"", false, ""},
+		{"tail\n", true, "tail\n" + marker},
+		{prefix + "é", false, prefix + "\n" + marker},
+		{"binary\x00data", true, "binary or non-utf8 tool output omitted"},
+	} {
+		raw, err := json.Marshal(object{"state": "completed", "output_delta": tc.delta, "output_truncated": tc.cut, "notice": "startup notice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		card := toolUpdate(model.Call{Name: "shell"}, "completed", string(raw))
+		got := card["content"].([]object)[0]["content"].(object)["text"]
+		if got != "startup notice\n"+tc.want {
+			t.Errorf("preview for %q = %q", tc.delta, got)
+		}
+	}
+}

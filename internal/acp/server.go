@@ -876,7 +876,13 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			"content": []object{{"type": "content", "content": object{"type": "text", "text": text}}}})
 	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
-		update(toolUpdate(c, status, result))
+		card := toolUpdate(c, status, result)
+		if c.Name == "shell" && status != "started" {
+			if command := a.Session.CommandResult(c.ID); command != nil {
+				card["command_result"] = command
+			}
+		}
+		update(card)
 	}
 	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (answer string, err error) {
 		seq := s.sequence.Add(1)

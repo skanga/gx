@@ -157,7 +157,7 @@ func (a *Action) runProcess(ctx context.Context, job *shellJob, cmd *exec.Cmd) (
 		err = runShellTTY(cmd, job)
 	} else {
 		cmd.Stdout = job
-		cmd.Stderr = job
+		cmd.Stderr = shellStderr{job}
 		job.mu.Lock()
 		if job.stopped {
 			job.mu.Unlock()

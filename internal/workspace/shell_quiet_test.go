@@ -15,7 +15,7 @@ func TestQuietSnapshots(t *testing.T) {
 	var jobs shellJobs
 	snapshot := func(wait time.Duration) map[string]any {
 		t.Helper()
-		raw, err := jobs.collect(context.Background(), j, wait, nil, nil, false)
+		raw, err := jobs.collect(context.Background(), &Action{workspace: &Workspace{}, shell: ShellRun{Yield: wait}}, j, nil, false)
 		var r map[string]any
 		if err != nil || json.Unmarshal([]byte(raw), &r) != nil {
 			t.Fatal(raw, err)

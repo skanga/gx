@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"gx/internal/filelock"
 	"gx/internal/mcpbridge"
+	"gx/internal/model"
 )
 
 var mcpCallSlots = make(chan struct{}, 16)
@@ -86,7 +88,9 @@ type shellJobs struct {
 	entries  map[string]*shellJob
 	finished []*shellJob
 }
+
 type shellJob struct {
+	stdoutBytes, stderrBytes  int64
 	ctx                       context.Context
 	bridge                    *mcpbridge.Bridge
 	id, target, launchCommand string
@@ -119,9 +123,20 @@ type shellJob struct {
 	err                       error
 }
 
-func (j *shellJob) Write(p []byte) (int, error) {
+func (j *shellJob) Write(p []byte) (int, error) { return j.writeOutput(p, false) }
+
+type shellStderr struct{ job *shellJob }
+
+func (w shellStderr) Write(p []byte) (int, error) { return w.job.writeOutput(p, true) }
+
+func (j *shellJob) writeOutput(p []byte, stderr bool) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if stderr {
+		j.stderrBytes += int64(len(p))
+	} else {
+		j.stdoutBytes += int64(len(p))
+	}
 	if len(p) > 0 {
 		if j.tty {
 			const limit = 2048
@@ -274,7 +289,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		}
 		j.mu.Unlock()
 	}()
-	result, err := s.collect(ctx, j, a.shell.Yield, nil, a.workspace.ShellSteering, true)
+	result, err := s.collect(ctx, a, j, nil, true)
 	if ctx.Err() != nil {
 		cancel()
 		<-j.done
@@ -346,7 +361,8 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 	return nil
 }
 
-func (s *shellJobs) control(ctx context.Context, req ShellRun, steering *ShellSteering) (string, error) {
+func (s *shellJobs) control(ctx context.Context, a *Action) (string, error) {
+	req := a.shell
 	j := s.get(req.SessionID)
 	if j == nil {
 		return "", errors.New("shell session no longer exists")
@@ -379,9 +395,11 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun, steering *ShellSt
 		}
 		accepted = &n
 	}
-	return s.collect(ctx, j, req.Yield, accepted, steering, false)
+	return s.collect(ctx, a, j, accepted, false)
 }
-func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration, accepted *int, steering *ShellSteering, started bool) (string, error) {
+func (s *shellJobs) collect(ctx context.Context, a *Action, j *shellJob, accepted *int, started bool) (string, error) {
+	wait, steering := a.shell.Yield, a.workspace.ShellSteering
+	a.CommandResult, a.CommandFailed = nil, false
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var grace <-chan time.Time
@@ -499,10 +517,22 @@ waiting:
 		result.State = "completed"
 		ms := j.duration.Milliseconds()
 		result.Duration = &ms
-		if j.code >= 0 {
-			result.Code = &j.code
+		if code := j.code; code >= 0 {
+			result.Code = &code
 		}
 		result.Signal = j.signal
+		meta := &model.CommandResult{Kind: "command", Command: j.launchCommand, Cwd: j.target, ExitCode: result.Code,
+			DurationMS: ms, StdoutBytes: j.stdoutBytes, StderrBytes: j.stderrBytes, Truncated: result.Truncated,
+			TimedOut: errors.Is(j.err, context.DeadlineExceeded), OutputIncomplete: errors.Is(j.err, exec.ErrWaitDelay)}
+		if signal := j.signal; signal != 0 {
+			meta.Signal = &signal
+		}
+		meta.Indeterminate = j.process != nil && j.code < 0 && j.signal == 0 && j.err != nil
+		if j.process != nil || j.code >= 0 {
+			a.CommandResult = meta
+			a.CommandFailed = meta.Indeterminate || a.shell.Action != "stop" &&
+				(meta.OutputIncomplete || meta.TimedOut || j.stopped || j.signal != 0 || j.code > 0)
+		}
 		switch {
 		case j.stopped || errors.Is(j.err, context.Canceled):
 			result.State = "stopped"
@@ -538,6 +568,9 @@ waiting:
 	}
 	handle, replayErr := j.finishReplay(true)
 	result.FullOutput = handle
+	if a.CommandResult != nil && handle != "" {
+		a.CommandResult.OutputFile = &handle
+	}
 	if replayErr != nil {
 		result.ReplayError = "Exact output could not be saved: " + replayErr.Error()
 	}

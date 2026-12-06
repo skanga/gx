@@ -160,6 +160,11 @@ func TestTTYTimeoutResult(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.State != "completed" || result.Error != "TimeoutExpired" || result.Signal == 0 || result.ExitCode != nil || result.Duration < 200 || result.Output != "ready" {
 		t.Fatal(out, err)
 	}
+	meta := a.CommandResult
+	if !a.CommandFailed || meta == nil || !meta.TimedOut || meta.Signal == nil || *meta.Signal != result.Signal ||
+		meta.ExitCode != nil || meta.StdoutBytes != 5 || meta.StderrBytes != 0 || meta.DurationMS != result.Duration {
+		t.Fatalf("timeout metadata = %+v", meta)
+	}
 }
 
 // Ports fx's timeout test for a shell that starts its own foreground job group.
