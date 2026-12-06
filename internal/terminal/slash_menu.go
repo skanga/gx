@@ -205,7 +205,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 		return
 	}
 	if m.command == "/permissions" || m.command == "/sound" {
-		options := []string{"ask", "auto", "full-access", "reset"}
+		options := []string{"ask", "auto", "full-access", "reset", "remember", "revoke"}
 		if m.command == "/sound" {
 			options = []string{"on", "off", "max"}
 		}

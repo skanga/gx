@@ -67,7 +67,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if err == nil && state.Version > 1 {
 		return result, ErrUnsupportedVersion
 	}
-	if err != nil || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
+	if err != nil || !state.validPermissionHistory() || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
 		return result, ErrRecoveryBoundary
 	}
 
@@ -102,9 +102,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if state.Title == "" && state.Summary != nil {
 		state.Title = state.Summary.Title
 	}
-	if p := state.CommandPermissions; p != nil && len(state.Messages) <= p.AfterMessages {
-		state.CommandPermissions = nil
-	}
+	state.trimPermissionHistory(len(state.Messages))
 	state.Children = nil
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
@@ -173,11 +171,10 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		}
 		seen[name] = true
 		switch name {
+		case "PermissionHistory":
+			err = d.Decode(&s.PermissionHistory)
 		case "CommandPermissions":
 			err = d.Decode(&s.CommandPermissions)
-			if err == nil && s.CommandPermissions != nil && !s.CommandPermissions.valid() {
-				return s, false, ErrRecoveryBoundary
-			}
 		case "TurnSeals":
 			err = readRecoveryArray(d, &s.TurnSeals)
 		case "Messages":

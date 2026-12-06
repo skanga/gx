@@ -73,7 +73,8 @@ const help = `/help                 Show commands and keys
 /ultrafast [on|off|status]  Request the Gateway Ultrafast tier
 /effort [level]       Choose a reasoning level for the current model
 /allowlist             Inspect or change configured allow rules
-/permissions [mode]   Inspect permissions or save ask, auto, full-access or reset
+/permissions [mode]   Inspect rules or change permission mode
+/permissions remember|revoke   Manage a saved-session rule
 /mode [mode]          Show or change auto, ask, full-access
 /quit                 Save and exit
 /exit                 Save and exit
@@ -1175,7 +1176,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			selected = "full-access"
 		}
 		if len(fields) != 2 || !profile.ValidMode(selected) {
-			t.print("usage: /permissions [ask|auto|full-access|reset]\n")
+			t.print(permissionUsage + "\n")
 			break
 		}
 		if err := t.changePermissionMode(selected, permissionChange{save: true, reset: strings.EqualFold(fields[1], "reset"), announce: true}); err != nil {
@@ -3859,6 +3860,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					result <- err
 				}(done, fields[1:])
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == "/permissions" && (strings.EqualFold(fields[1], "remember") || strings.EqualFold(fields[1], "revoke")) {
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, command string) { result <- t.changeSavedRule(ctx, command) }(done, line)
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/skills" && (fields[1] == "add" || fields[1] == "install") {

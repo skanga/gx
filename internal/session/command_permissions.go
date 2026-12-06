@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"runtime"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -97,7 +99,7 @@ func readCommandPermissions(path string) (*commandPermissions, error) {
 	if len(data) > limit || !utf8.Valid(data) || d.Decode(&p) != nil || d.Decode(new(json.RawMessage)) != io.EOF || !p.valid() {
 		return nil, errors.New("gx cannot import these saved permission rules")
 	}
-	if len(p.Rules) == 0 {
+	if len(p.Rules) == 0 && p.Next == 1 {
 		return nil, nil
 	}
 	return &p, nil
@@ -110,17 +112,9 @@ func (s *Session) CommandDecision(command, cwd, execution string) string {
 	if p == nil {
 		return ""
 	}
-	osName := runtime.GOOS
-	if osName == "darwin" {
-		osName = "macos"
-	}
-	var key []byte
-	for _, field := range []string{"fx-permission-state-v2", command, cwd, execution, osName} {
-		key = binary.BigEndian.AppendUint64(key, uint64(len(field)))
-		key = append(key, field...)
-	}
+	key := commandKey(command, cwd, execution)
 	for _, r := range p.Rules {
-		if r.Canonical == permissionBytes(key) {
+		if r.Canonical == key {
 			return r.Decision
 		}
 	}
@@ -146,4 +140,132 @@ func (s *Session) SavedPermissionRules() []SavedPermissionRule {
 		rules[i] = SavedPermissionRule{ID: r.ID, Decision: r.Decision, Identity: string(r.Display)}
 	}
 	return rules
+}
+
+func commandKey(command, cwd, execution string) permissionBytes {
+	osName := runtime.GOOS
+	if osName == "darwin" {
+		osName = "macos"
+	}
+	var key []byte
+	for _, field := range []string{"fx-permission-state-v2", command, cwd, execution, osName} {
+		key = binary.BigEndian.AppendUint64(key, uint64(len(field)))
+		key = append(key, field...)
+	}
+	return permissionBytes(key)
+}
+
+func (s *snapshot) validPermissionHistory() bool {
+	last := -1
+	for _, p := range s.PermissionHistory {
+		if !p.valid() || p.AfterMessages <= last {
+			return false
+		}
+		last = p.AfterMessages
+	}
+	if p := s.CommandPermissions; p != nil {
+		return p.valid() && p.AfterMessages > last
+	}
+	return last < 0
+}
+
+func (s *snapshot) trimPermissionHistory(end int) {
+	for s.CommandPermissions != nil && end <= s.CommandPermissions.AfterMessages {
+		n := len(s.PermissionHistory)
+		if n == 0 {
+			s.CommandPermissions = nil
+			return
+		}
+		s.CommandPermissions = &s.PermissionHistory[n-1]
+		s.PermissionHistory = s.PermissionHistory[:n-1]
+	}
+}
+
+// PermissionChange holds the exact rule and generation presented for confirmation.
+type PermissionChange struct {
+	session *Session
+	rule    commandRule
+	revoke  bool
+}
+
+func (c PermissionChange) RuleID() uint64 { return c.rule.ID }
+
+func (c PermissionChange) Identity() string { return string(c.rule.Display) }
+
+func (s *Session) PrepareCommandRule(command, cwd, execution, display, decision string) (PermissionChange, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := commandKey(command, cwd, execution)
+	if command == "" || len(key) > 4096 || len(display) == 0 || len(display) > 4096 || (decision != "allow" && decision != "deny") {
+		return PermissionChange{}, errors.New("invalid saved-session command rule")
+	}
+	r := commandRule{Kind: "command", Canonical: key, Display: permissionBytes(display), Decision: decision}
+	if p := s.state.CommandPermissions; p != nil {
+		for _, old := range p.Rules {
+			if old.Canonical == key {
+				r.ID, r.Generation = old.ID, old.Generation
+				break
+			}
+		}
+	}
+	return PermissionChange{session: s, rule: r}, nil
+}
+
+func (s *Session) PrepareRevokeRule(id uint64) (PermissionChange, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.state.CommandPermissions; p != nil {
+		for _, r := range p.Rules {
+			if r.ID == id {
+				return PermissionChange{session: s, rule: r, revoke: true}, nil
+			}
+		}
+	}
+	return PermissionChange{}, errors.New("saved-session permission rule not found")
+}
+
+func (c PermissionChange) Apply() error {
+	s := c.session
+	if s == nil {
+		return errors.New("missing permission change")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memory {
+		return errors.New("saved-session permission rules require an active saved session")
+	}
+	next := s.state
+	p := commandPermissions{Version: 2, Next: 1, Rules: []commandRule{}}
+	if old := next.CommandPermissions; old != nil {
+		p = *old
+		p.Rules = slices.Clone(old.Rules)
+		if old.AfterMessages < len(next.Messages) {
+			next.PermissionHistory = append(slices.Clip(next.PermissionHistory), *old)
+		}
+	}
+	if p.Next == math.MaxUint64 {
+		return errors.New("saved-session permission rule generations exhausted")
+	}
+	r := c.rule
+	i := slices.IndexFunc(p.Rules, func(old commandRule) bool { return old.Canonical == r.Canonical })
+	if (i < 0 && r.ID != 0) || (i >= 0 && (r.ID != p.Rules[i].ID || r.Generation != p.Rules[i].Generation)) {
+		return errors.New("saved-session permission rule changed before confirmation")
+	}
+	switch {
+	case c.revoke:
+		p.Rules = slices.Delete(p.Rules, i, i+1)
+	case i >= 0:
+		r.Generation = p.Next
+		p.Rules[i] = r
+	default:
+		if len(p.Rules) >= 1024 {
+			return errors.New("saved-session permission rule limit reached")
+		}
+		r.ID, r.Generation = p.Next, p.Next
+		p.Rules = append(p.Rules, r)
+	}
+	p.Next++
+	p.AfterMessages = len(next.Messages)
+	next.CommandPermissions = &p
+	return s.saveMetadata(next)
 }

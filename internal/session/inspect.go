@@ -295,7 +295,7 @@ func readStoredSnapshot(f *os.File, id string) (snapshot, error) {
 	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
 		return state, fmt.Errorf("%w: saved turn checksum mismatch; use gx session recover %s", ErrInvalidSessionFormat, id)
 	}
-	if state.CommandPermissions != nil && !state.CommandPermissions.valid() {
+	if !state.validPermissionHistory() {
 		return state, ErrInvalidSessionFormat
 	}
 	if err := validateCheckpoints(state); err != nil {
