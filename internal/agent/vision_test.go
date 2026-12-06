@@ -32,14 +32,14 @@ func chatReply(content string, call *model.Call) *http.Response {
 }
 
 func TestConfiguredVisionFromAgent(t *testing.T) {
-	for _, source := range []string{"attachments", "path", "replaced path"} {
+	for _, source := range []string{"attachments", "path", "replaced path", "attachment outage", "path outage"} {
 		t.Run(source, func(t *testing.T) {
 			a, _ := newTestAgent(t, "ask")
 			img := model.Image{MediaType: "image/png", Name: "sample.png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\noriginal"))}
 			var images []model.Image
 			args := `{"focus":"visible text","paths":["sample.png"]}`
 			file := filepath.Join(a.Workspace.Root, "sample.png")
-			if source == "attachments" {
+			if source == "attachments" || source == "attachment outage" {
 				images = []model.Image{img, img}
 				args = `{"focus":"visible text","image_ids":[2,1]}`
 			} else {
@@ -65,6 +65,9 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 			native := false
 			c := &provider.Client{Model: "text", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", ToolChoice: "send", VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text", Vision: &native}}}}
 			main, vision := 0, 0
+			outage := strings.HasSuffix(source, "outage")
+			var notices []string
+			a.Notice = func(text string) { notices = append(notices, text) }
 			c.HTTP = &http.Client{Transport: visionTransport(func(r *http.Request) (*http.Response, error) {
 				b, err := io.ReadAll(r.Body)
 				if err != nil {
@@ -84,6 +87,9 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 					if !strings.Contains(raw, img.Base64) || !strings.Contains(raw, "fx_vision_evidence") || strings.Contains(raw, file) || strings.Contains(raw, "sample.png") {
 						t.Fatalf("wrong vision request: %s", raw)
 					}
+					if outage {
+						return &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
+					}
 					if vision == 1 {
 						return chatReply(`{"images":[{"image_id":99,"status":"failed","error":"vision_unavailable"}]}`, nil), nil
 					}
@@ -102,6 +108,9 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				if main != 2 || req.Choice == "required" {
 					t.Fatal("vision gate did not settle")
 				}
+				if outage != strings.Contains(raw, model.VisionOutageNotice) {
+					t.Fatalf("outage guidance in next request = %v", !outage)
+				}
 				return chatReply("done", nil), nil
 			})}
 			a.Provider = c
@@ -109,6 +118,20 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			op := a.Session.Operations()[0]
+			if outage {
+				if vision != 1 || len(notices) != 1 || op.Status != "error" || op.DisplayError != "Vision is unavailable right now" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "vision_unavailable") {
+					t.Fatal(vision, notices, op)
+				}
+				for _, m := range a.Session.Messages() {
+					if m.Role == "tool" && (m.ContextNote != model.VisionOutageNotice || !json.Valid([]byte(m.Content))) {
+						t.Fatal(m)
+					}
+				}
+				return
+			}
+			if len(notices) != 0 {
+				t.Fatal(notices)
+			}
 			if source == "replaced path" {
 				if vision != 0 || op.Status != "error" || !strings.Contains(op.Result, "changed") {
 					t.Fatal(vision, op)

@@ -338,6 +338,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	VisionResult *model.VisionResult
 	Usage        *model.Usage
 	find         *findInput
 	vision       *visionPaths

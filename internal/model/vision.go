@@ -12,8 +12,12 @@ func VisionRequired(ctx context.Context) bool {
 	return v
 }
 
+const VisionOutageNotice = "None of the requested images were read by Vision. You may retry Vision, change strategy, or answer without making visual claims."
+
 type VisionResult struct {
-	Content string
-	Success bool
-	Usage   *Usage
+	FailureDetail       string
+	ProviderUnavailable bool
+	Content             string
+	Success             bool
+	Usage               *Usage
 }

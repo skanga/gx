@@ -157,7 +157,7 @@ func (s *Session) RecallToolImages(handle string) error {
 }
 
 func (s *Session) FinishImageRecall(id, text, handle string) error {
-	return s.finish(id, "completed", text, nil, false, nil, handle, nil, "")
+	return s.finish(id, "completed", text, nil, false, nil, handle, nil, "", "")
 }
 
 func (s *Session) copyToolImages(source string, messages []model.Message) (bool, error) {

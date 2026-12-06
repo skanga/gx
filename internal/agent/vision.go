@@ -50,16 +50,36 @@ func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspa
 	if ctx.Err() != nil {
 		status = "cancelled"
 	}
-	if err := a.Session.FinishWithUsage(call.ID, status, out, nil, result.Usage); err != nil {
+	if err != nil || ctx.Err() != nil {
+		result = model.VisionResult{Content: out, Usage: result.Usage}
+	}
+	if err := a.Session.FinishVision(call.ID, status, result); err != nil {
 		return err
 	}
+	display := result.Content
+	if result.FailureDetail != "" {
+		display = result.FailureDetail
+	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, "", status, out, nil)
+		a.ToolEvent(call, "", status, display, nil)
 	}
 	if !a.groupsTool(call) {
-		a.Print(out + "\n")
+		a.printToolResult(display+"\n", status != "completed")
 	}
+	a.visionNotice(result)
 	return ctx.Err()
+}
+
+func (a *Agent) visionNotice(result model.VisionResult) {
+	if !result.ProviderUnavailable {
+		return
+	}
+	const tip = "Vision is unavailable right now. Try switching to a vision-capable model."
+	if a.Notice != nil {
+		a.Notice(tip)
+	} else if a.Print != nil {
+		a.Print("[notice] " + tip + "\n")
+	}
 }
 
 // Reconstruct the current turn's attachment gate from durable tool results, so a

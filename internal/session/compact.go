@@ -83,6 +83,10 @@ func appendContext(history, messages []model.Message) []model.Message {
 	var note string
 	left := 0
 	for _, m := range messages {
+		if m.Role == "tool" && m.ContextNote != "" {
+			m.Content += "\n\n" + m.ContextNote
+			m.ContextNote = ""
+		}
 		m.ModelCalls = nil
 		m.SentAtMS = 0
 		m.TurnSummary = nil

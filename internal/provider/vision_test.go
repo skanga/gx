@@ -28,7 +28,7 @@ func TestVisionBatchLimits(t *testing.T) {
 	}
 	images[9].MediaType = "image/jpeg"
 	result, err := c.InspectImages(context.Background(), "focus", images, 7)
-	if err != nil || result.Success || len(sizes) != 2 || sizes[0] != 8 || sizes[1] != 1 {
+	if err != nil || result.Success || result.ProviderUnavailable || result.FailureDetail != "some images were unavailable and the remaining Vision requests failed" || len(sizes) != 2 || sizes[0] != 8 || sizes[1] != 1 {
 		t.Fatal(sizes, result.Success, err)
 	}
 	var records struct {

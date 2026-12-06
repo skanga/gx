@@ -871,6 +871,15 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if action.Call.Name == "read_file" {
 		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
+	} else if action.VisionResult != nil && status != "cancelled" {
+		result := *action.VisionResult
+		err = a.Session.FinishVision(call.ID, status, result)
+		if result.FailureDetail != "" {
+			output = result.FailureDetail
+		}
+		if err == nil {
+			a.visionNotice(result)
+		}
 	} else if protocol != nil {
 		err = a.Session.FinishWithDiagnostic(call.ID, status, modelOutput, output, action.Usage)
 	} else {

@@ -101,6 +101,9 @@ func (a *Action) inspectPaths(ctx context.Context) (string, error) {
 	}
 	result, err := a.workspace.InspectImages(ctx, a.vision.focus, images, a.workspace.ContextLimits.VisionOutputBytes())
 	a.Usage = result.Usage
+	if err == nil {
+		a.VisionResult = &result
+	}
 	if !result.Success && err == nil {
 		return "", errors.New(result.Content)
 	}
