@@ -25,6 +25,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 type Options struct {
@@ -705,6 +706,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var usage model.Usage
 		var contextUsed uint64
 		v.a.HookNotice = func(severity, text string) {
+			text = plainEditorText(text)
 			data := object{"sessionUpdate": "notice", "severity": severity, "title": text}
 			if !s.notices {
 				data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}}
@@ -857,6 +859,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			return
 		}
 		if s.notices {
+			text = plainEditorText(text)
 			title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
 			if title == "" {
 				title = strings.Trim(text, " \t\r\n")
@@ -870,6 +873,9 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	}
 	if a.MCP != nil {
 		a.MCP.Notice = a.ContextNotice
+	}
+	a.NewShellOutput = func() workspace.ShellOutputObserver {
+		return &shellOutputProgress{update: update, tails: make(map[string][2]string)}
 	}
 	a.ChildReportDelivered = func(callID, text string) {
 		update(object{"sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "completed",

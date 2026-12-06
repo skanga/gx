@@ -840,7 +840,7 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
             msg["id"] = request_id
         proc.stdin.write((json.dumps(msg) + "\n").encode())
 
-    def receive(request_id, permission=None):
+    def receive(request_id, permission=None, on_update=None):
         updates = []
         deadline = time.monotonic() + 10
         while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
@@ -855,6 +855,8 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
                 return msg, updates
             if msg.get("method") == "session/update":
                 updates.append(msg["params"]["update"])
+                if on_update:
+                    on_update(updates[-1])
         raise AssertionError((request_id, updates))
 
     try:
@@ -874,11 +876,51 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
             proc.stdout.close()
 
 
+def editor_shell_progress():
+    workspace = tmp / "editor-shell-progress"
+    workspace.mkdir()
+    gate = "while [ ! -f {} ]; do sleep 0.02; done"
+    command = "; ".join([r"printf 'A\320'", gate.format("first"), r"printf 'B\360\237' >&2",
+                         gate.format("second"), r"printf '\257C'", gate.format("third"),
+                         r"printf '\230\200\377' >&2", gate.format("fourth"), r"printf '\342\202'"])
+    steps[:] = [("shell", {"command": command, "yield_time_ms": 30000, "timeout_ms": 8000}),
+                ("shell", {"command": gate.format("after") + "; printf late; touch ended", "yield_time_ms": 0})]
+    requests.clear()
+    with editor_process(workspace, tmp / "progress-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, "mode")
+        receive("mode")
+        seen = ""
+        gates = {"A": "first", "AB": "second", "ABЯC": "third", r"ABЯC😀\xff": "fourth"}
+
+        def observe(update):
+            nonlocal seen
+            if update.get("toolCallId") == "call0" and "status" not in update:
+                seen += update["content"][0]["content"]["text"]
+                if seen in gates:
+                    (workspace / gates[seen]).touch()
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Watch the command."}]}, "prompt")
+        reply, updates = receive("prompt", on_update=observe)
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        assert seen == r"ABЯC😀\xff\xe2\x82", seen
+        assert [u for u in updates if u.get("toolCallId") == "call0"][-1]["status"] == "completed"
+        (workspace / "after").touch()
+        deadline = time.monotonic() + 5
+        while not (workspace / "ended").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (workspace / "ended").exists()
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "barrier")
+        _, updates = receive("barrier")
+        assert all(u.get("toolCallId") != "call1" for u in updates), updates
+
+
 def editor_shell_results():
     workspace = tmp / "editor-command-result"
     workspace.mkdir()
     command = "printf abc; printf xy >&2; exit 7"
-    continued = "printf first; while [ ! -f release ]; do sleep 0.02; done; printf last"
+    continued = r"printf 'first\320'; while [ ! -f release ]; do sleep 0.02; done; printf '\257last'"
 
     def poll(request):
         start = next(m for m in request["messages"] if m.get("tool_call_id") == "call1")
@@ -898,7 +940,7 @@ def editor_shell_results():
         send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Run the command."}]}, "prompt")
         reply, updates = receive("prompt")
         assert reply["result"]["stopReason"] == "end_turn", reply
-        card = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update")
+        card = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update" and "status" in u)
         meta = card["command_result"].copy()
         assert meta.pop("duration_ms") >= 0
         assert meta == dict(kind="command", command=command, cwd=str(workspace), exit_code=7, signal=None,
@@ -906,17 +948,20 @@ def editor_shell_results():
                             output_file=None, stdout_file=None, stderr_file=None), meta
         model_result = json.loads(next(m["content"] for m in requests[-1]["messages"] if m.get("tool_call_id") == "call0"))
         assert model_result["output_delta"] in ("abcxy", "xyabc"), model_result
-        launch, finish = [next(u for u in updates if u.get("toolCallId") == cid and u["sessionUpdate"] == "tool_call_update")
+        launch, finish = [next(u for u in updates if u.get("toolCallId") == cid and u["sessionUpdate"] == "tool_call_update" and "status" in u)
                           for cid in ("call1", "call2")]
+        progress = [u for u in updates if u.get("toolCallId") == "call1" and "status" not in u]
+        assert "".join(u["content"][0]["content"]["text"] for u in progress) == "firstЯlast", progress
+        assert updates.index(progress[-1]) > updates.index(launch)
         assert "command_result" not in launch, launch
         assert finish["status"] == "completed" and finish["command_result"]["command"] == continued, finish
-        assert finish["command_result"]["stdout_bytes"] == 9 and finish["command_result"]["exit_code"] == 0, finish
+        assert finish["command_result"]["stdout_bytes"] == 11 and finish["command_result"]["exit_code"] == 0, finish
         assert card["status"] == "failed"
         assert card["content"][0]["content"]["text"].endswith(model_result["output_delta"]), card
         send("session/load", {"cwd": str(workspace), "sessionId": sid}, "load")
         reply, updates = receive("load")
         assert "result" in reply, reply
-        replay = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update")
+        replay = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update" and "status" in u)
         assert replay["content"] == card["content"] and replay["status"] == card["status"], replay
 
 
@@ -1684,6 +1729,7 @@ original_steps = steps
 steps = [("toolbox", {"open": "mcp_web_echo"}),
          ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
 editor_crash_during_mcp()
+editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()
 editor_delegated_permission("allow_always")

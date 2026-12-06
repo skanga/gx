@@ -45,9 +45,18 @@ func reserveMCPCall(ctx context.Context) error {
 	}
 }
 
+// ShellOutputObserver receives raw writes from jobs launched during a turn.
+// Jobs may outlive the turn. Close detaches their editor output.
+type ShellOutputObserver interface {
+	WriteOutput(callID string, stderr bool, data []byte)
+	FinishOutput(callID string)
+	Close()
+}
+
 // ShellSteering belongs to a single turn. Only newly started jobs that yield
 // for steering follow that turn's cancellation.
 type ShellSteering struct {
+	Output   ShellOutputObserver
 	review   sync.Mutex // Serializes approval prompts and MCP catalog access.
 	Call     func(context.Context, string, string) mcpbridge.Reply
 	Lookup   func(string, string) (string, error)
@@ -90,6 +99,8 @@ type shellJobs struct {
 }
 
 type shellJob struct {
+	observer                  ShellOutputObserver
+	callID                    string
 	stdoutBytes, stderrBytes  int64
 	ctx                       context.Context
 	bridge                    *mcpbridge.Bridge
@@ -130,6 +141,9 @@ type shellStderr struct{ job *shellJob }
 func (w shellStderr) Write(p []byte) (int, error) { return w.job.writeOutput(p, true) }
 
 func (j *shellJob) writeOutput(p []byte, stderr bool) (int, error) {
+	if j.observer != nil && len(p) > 0 {
+		j.observer.WriteOutput(j.callID, stderr, p)
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if stderr {
@@ -252,6 +266,9 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		child, cancel = context.WithCancel(parent)
 	}
 	j := &shellJob{ctx: child, owner: a.workspace.ShellOwner, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	if steering := a.workspace.ShellSteering; steering != nil {
+		j.observer, j.callID = steering.Output, a.Call.ID
+	}
 	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
@@ -281,6 +298,9 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		defer j.bridge.Close()
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
+		if j.observer != nil {
+			j.observer.FinishOutput(j.callID)
+		}
 		j.duration = time.Since(j.launched)
 		j.mu.Lock()
 		if j.baselineTimer != nil {

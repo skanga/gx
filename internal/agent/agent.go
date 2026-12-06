@@ -95,6 +95,7 @@ type Agent struct {
 	Profile                 string
 	PrintToolResult         func(text string, failed bool)
 	GroupToolOutput         func(model.Call) bool
+	NewShellOutput          func() workspace.ShellOutputObserver
 	ChildReportDelivered    func(callID, text string)
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider                Provider
@@ -514,6 +515,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	ap := a.Session.AgentProfile()
 	turnWorkspace.AgentTools = ap.Tools
 	turnWorkspace.ShellSteering = &workspace.ShellSteering{Watch: a.Session.WatchSteering}
+	if a.NewShellOutput != nil {
+		turnWorkspace.ShellSteering.Output = a.NewShellOutput()
+		defer turnWorkspace.ShellSteering.Output.Close()
+	}
 	defer func() {
 		if ctx.Err() != nil {
 			turnWorkspace.ShellSteering.StopDetached()
