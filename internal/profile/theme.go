@@ -72,16 +72,29 @@ func TerminalTruecolor() bool {
 }
 
 func NamedPalette(storage, name string, color bool, background *bool) syntax.Palette {
-	p, _ := resolvePalette(storage, name, color, background)
+	p, _ := resolvePalette(storage, name, color, background, nil)
 	return p
 }
 
 // StartupPalette returns a notice only when a configured theme is missing or
 // broken. A theme for the opposite background deliberately uses built-in colors.
 func StartupPalette(storage, name, source string, color bool, background *bool) (syntax.Palette, string) {
-	p, err := resolvePalette(storage, name, color, background)
+	return ReadThemePalette(storage, name, source, color, background, nil, "")
+}
+
+// ReadThemePalette optionally records the files used for live reload. kept is
+// the displayed theme when a replacement fails, or empty at startup.
+func ReadThemePalette(storage, name, source string, color bool, background *bool, files *ThemeFiles, kept string) (syntax.Palette, string) {
+	p, err := resolvePalette(storage, name, color, background, files)
 	if err == nil {
 		return p, ""
+	}
+	if kept != "" && kept == name {
+		reason := err.Error()
+		if errors.Is(err, fs.ErrNotExist) {
+			reason = name + "'s file is gone"
+		}
+		return p, fmt.Sprintf("theme: %s, so gx keeps %s's colors · fix the file, or pick another with /theme", reason, kept)
 	}
 	detail := "but " + err.Error()
 	fix := "fix the file, or pick another with /theme"
@@ -99,12 +112,54 @@ func StartupPalette(storage, name, source string, color bool, background *bool) 
 	} else if source == "--config" {
 		fix = "choose another theme with --config theme=<name>"
 	}
-	return p, fmt.Sprintf("theme: %s names %s, %s, so gx uses its own colors · %s", source, name, detail, fix)
+	outcome := "gx uses its own colors"
+	if kept != "" {
+		outcome = "gx keeps " + kept
+	}
+	return p, fmt.Sprintf("theme: %s names %s, %s, so %s · %s", source, name, detail, outcome, fix)
 }
 
 var errThemeClash = errors.New("more than one mod has it")
 
-func resolvePalette(storage, name string, color bool, background *bool) (syntax.Palette, error) {
+// ThemeFiles stores a snapshot before the corresponding reads, so an edit
+// during resolution will be picked up by the next poll.
+type ThemeFiles map[string]os.FileInfo
+
+func (f *ThemeFiles) Watch(path string) {
+	if f == nil {
+		return
+	}
+	if *f == nil {
+		*f = make(ThemeFiles)
+	}
+	(*f)[path], _ = os.Stat(path)
+}
+
+func (f ThemeFiles) Changed() bool {
+	for path, old := range f {
+		now, _ := os.Stat(path)
+		if old == nil || now == nil {
+			if old != now {
+				return true
+			}
+		} else if !os.SameFile(old, now) || old.Size() != now.Size() || !old.ModTime().Equal(now.ModTime()) || old.Mode() != now.Mode() {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *ThemeFiles) watchVariants(dir, name string, light bool) {
+	if f == nil {
+		return
+	}
+	f.Watch(filepath.Join(dir, name+".json"))
+	if sibling := siblingTheme(name, light); sibling != "" {
+		f.Watch(filepath.Join(dir, sibling+".json"))
+	}
+}
+
+func resolvePalette(storage, name string, color bool, background *bool, files *ThemeFiles) (syntax.Palette, error) {
 	if !color {
 		return syntax.Palette{}, nil
 	}
@@ -132,6 +187,7 @@ func resolvePalette(storage, name string, color bool, background *bool) (syntax.
 	truecolor := TerminalTruecolor()
 	if storage != "" {
 		src := themeSource{dir: filepath.Join(storage, "themes")}
+		files.watchVariants(src.dir, name, light)
 		if p, err := src.variant(name, light, truecolor); err == nil {
 			return p, nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -142,6 +198,7 @@ func resolvePalette(storage, name string, color bool, background *bool) (syntax.
 		sources := mods[name]
 		clash = len(sources) > 1
 		if len(sources) == 1 {
+			files.watchVariants(filepath.Join(storage, "mods", sources[0].mod, "themes"), name, light)
 			p, err := sources[0].variant(name, light, truecolor)
 			if err != nil {
 				return fallback, err

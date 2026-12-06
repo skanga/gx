@@ -146,6 +146,9 @@ type Terminal struct {
 	backgroundLight     *bool
 	themeName           string
 	themePalette        *syntax.Palette
+	themeSettings       profile.ThemeFiles
+	themeFiles          profile.ThemeFiles
+	themeShown          string
 	assistantStream     *replyStream
 
 	display      transcriptDisplay
@@ -1252,11 +1255,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var themeNotice string
+	var themeTick <-chan time.Time
 	if interactiveTTY {
+		t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
+		timer := time.NewTicker(2 * time.Second)
+		defer timer.Stop()
+		themeTick = timer.C
 		name, source := profile.RequestTheme(t.Storage, "")
 		t.themeName = name
-		palette, notice := profile.StartupPalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight)
+		palette, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &t.themeFiles, "")
 		themeNotice = notice
+		if notice == "" {
+			t.themeShown = name
+		}
 		t.themePalette = &palette
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
@@ -1924,6 +1935,41 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if waiting != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || done != nil {
 			visibleCredits = nil
 		}
+		redraw := func() {
+			if pager != nil {
+				pager.palette = t.currentPalette(t.colorEnabled())
+				pager.render(t, 0)
+				return
+			}
+			if waiting != nil && waiting.batch != nil {
+				t.drawQuestion(waiting.batch)
+				return
+			}
+			if workspacePicker != nil {
+				t.drawWorkspaceMenu(workspacePicker)
+				return
+			}
+			if statusOffset >= 0 {
+				statusOffset = drawStatus(statusOffset)
+				return
+			}
+			if picker != nil {
+				t.drawPicker(picker, prefix)
+				return
+			}
+			if t.raw {
+				t.mu.Lock()
+				hasFrame := t.frame != ""
+				t.mu.Unlock()
+				if done == nil || waiting != nil || len(input.text) > 0 || hasFrame {
+					t.draw(prefix, &input)
+				} else if w, h, err := term.GetSize(t.fd); err == nil {
+					t.mu.Lock()
+					t.resizeTranscriptLocked(w, h, 1)
+					t.mu.Unlock()
+				}
+			}
+		}
 		select {
 		case answer := <-t.settingCheck.ready(done != nil):
 			t.hide()
@@ -1941,6 +1987,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case <-questionDone:
 			dismissQuestion()
 			t.draw(prefix, &input)
+		case <-themeTick:
+			if t.refreshTheme() {
+				redraw()
+			}
 		case <-progressTick:
 			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
 				t.paintTurnProgress()
@@ -2024,35 +2074,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
-				if pager != nil {
-					pager.render(t, 0)
-					continue
-				}
-				if waiting != nil && waiting.batch != nil {
-					t.drawQuestion(waiting.batch)
-					continue
-				}
-				if workspacePicker != nil {
-					t.drawWorkspaceMenu(workspacePicker)
-					continue
-				}
-				if statusOffset >= 0 {
-					statusOffset = drawStatus(statusOffset)
-					continue
-				}
-				if picker != nil {
-					t.drawPicker(picker, prefix)
-					continue
-				}
-				if t.raw {
-					if done == nil || waiting != nil || len(input.text) > 0 || t.frame != "" {
-						t.draw(prefix, &input)
-					} else if w, h, err := term.GetSize(t.fd); err == nil {
-						t.mu.Lock()
-						t.resizeTranscriptLocked(w, h, 1)
-						t.mu.Unlock()
-					}
-				}
+				redraw()
 			} else if runtime.GOOS != "windows" {
 				closeTurns(agent.ErrSessionClosing)
 				return ExitSignal(s.(syscall.Signal))
