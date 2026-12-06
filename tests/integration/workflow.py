@@ -1169,6 +1169,38 @@ t.send(b"Delegate the inspection.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
 t.close()
+# The main shell stays blocked while the reviewer handles a user-started turn.
+# Seeing the child's provider request first proves that gx scheduled it immediately.
+shell_started = repo / "main-shell-started"
+shell_release = repo / "release-main-shell"
+requests.clear()
+steps = [("shell", {"action": "run", "command": "touch main-shell-started; while [ ! -f release-main-shell ]; do sleep 0.1; done", "timeout_ms": 30000})]
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="full-access"))
+t.send(b"Wait in the main shell.")
+try:
+    deadline = time.monotonic() + 10
+    while not shell_started.exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert shell_started.exists()
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    child_prompt = "Answer while the main shell is working."
+    t.send(child_prompt.encode())
+    t.expect(b"Sent to reviewer")
+    deadline = time.monotonic() + 10
+    while len(requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert len(requests) == 2 and requests[1]["messages"][-1]["content"] == child_prompt, requests
+    assert any(m.get("content") == "Inspect child fixture." for m in requests[1]["messages"])
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+finally:
+    shell_release.touch()
+t.expect(b"Session continued.")
+t.close()
+requests.clear()
 steps = []
 t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
 assert "main ↓".encode() in t.output

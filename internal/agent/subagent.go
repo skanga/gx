@@ -57,20 +57,24 @@ type askChild struct {
 }
 
 type askChildren struct {
-	direct     chan func()
-	ctx        context.Context
-	named      map[string]*askChild
-	approvals  chan *childApproval
-	waiting    *childApproval
-	mu         sync.Mutex
-	reports    []finishedReport
-	parent     *session.Session
-	nextPrompt *model.Message
-	heldWaitID string
-	delivering bool
-	ready      chan struct{}
-	pending    int
-	workers    sync.WaitGroup
+	// The terminal may schedule a child while the foreground is using the
+	// provider or a workspace tool. Reclaim the scheduler before continuing.
+	directMu     sync.Mutex
+	acceptDirect bool
+	direct       chan func()
+	ctx          context.Context
+	named        map[string]*askChild
+	approvals    chan *childApproval
+	waiting      *childApproval
+	mu           sync.Mutex
+	reports      []finishedReport
+	parent       *session.Session
+	nextPrompt   *model.Message
+	heldWaitID   string
+	delivering   bool
+	ready        chan struct{}
+	pending      int
+	workers      sync.WaitGroup
 }
 
 type finishedReport struct {
@@ -826,13 +830,25 @@ func (a *Agent) RunInteractiveChild(ctx, childContext context.Context, row sessi
 	})
 }
 
+func (h *askChildren) setAcceptDirect(active bool) {
+	h.directMu.Lock()
+	h.acceptDirect = active
+	h.directMu.Unlock()
+}
+
 // SubmitChildPrompt steers a running turn or starts a direct turn on the
-// foreground host while it is waiting for child mail.
+// foreground host while it waits for the model, a tool, or child mail.
 func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
 	if writer, ok := a.runningChildren.Load(row.ID); ok {
 		return writer.(*session.Session).QueueSteering(prompt, nil, "")
 	}
 	if h := a.interactiveHost.Load(); h != nil {
+		h.directMu.Lock()
+		if h.acceptDirect {
+			defer h.directMu.Unlock()
+			return a.startInteractiveChild(ctx, row, prompt, confirm, func(error) {})
+		}
+		h.directMu.Unlock()
 		result := make(chan error, 1)
 		select {
 		case h.direct <- func() { result <- a.startInteractiveChild(ctx, row, prompt, confirm, func(error) {}) }:

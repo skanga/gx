@@ -655,6 +655,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.AssistantTextDone != nil {
 			defer a.AssistantTextDone()
 		}
+		if h := a.children; h != nil {
+			h.setAcceptDirect(true)
+			defer h.setAcceptDirect(false)
+		}
 		return a.requestWithRetry(requestCtx, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
 			restart := func() {
@@ -961,6 +965,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if call.Name == "subagent" && a.children != nil {
 		return a.sendChildMessage(ctx, call, lifecycle)
+	}
+	if h := a.children; h != nil {
+		h.setAcceptDirect(true)
+		defer h.setAcceptDirect(false)
 	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)

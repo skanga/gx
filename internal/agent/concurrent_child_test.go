@@ -119,7 +119,15 @@ func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
 	}
 }
 
-func TestSecondChildAnswersWhileFirstChildWaits(t *testing.T) {
+func TestChildAnswersWhileAnotherRequestIsOpen(t *testing.T) {
+	for _, source := range []string{"sibling", "main"} {
+		t.Run(source, func(t *testing.T) {
+			testConcurrentChildPrompt(t, source)
+		})
+	}
+}
+
+func testConcurrentChildPrompt(t *testing.T, source string) {
 	a, _ := newTestAgent(t, "ask")
 	for _, name := range []string{"first", "second"} {
 		child, err := a.Session.OpenChild(name)
@@ -136,30 +144,34 @@ func TestSecondChildAnswersWhileFirstChildWaits(t *testing.T) {
 	}
 	first, second := make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
-		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
-			switch msgs[len(msgs)-1].Content {
-			case "Hold.":
-				close(first)
-				select {
-				case <-ctx.Done():
-					return model.Message{}, ctx.Err()
-				case <-release:
-				}
-			case "Answer now.":
-				close(second)
-			default:
-				return model.Message{}, errors.New("unexpected prompt")
+	provider := turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		switch msgs[len(msgs)-1].Content {
+		case "Hold.":
+			close(first)
+			select {
+			case <-ctx.Done():
+				return model.Message{}, ctx.Err()
+			case <-release:
 			}
-			return model.Message{Role: "assistant", Content: "Done."}, nil
-		}), "fixture"
-	}
+		case "Answer now.":
+			close(second)
+		default:
+			return model.Message{}, errors.New("unexpected prompt")
+		}
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	a.Provider = provider
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return provider, "fixture" }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
+		if source == "main" {
+			runErr = a.Run(ctx, "Hold.")
+		} else {
+			runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
+		}
 	}()
 	defer func() { cancel(); <-done }()
 	select {
