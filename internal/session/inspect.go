@@ -62,10 +62,11 @@ type InspectSteering struct {
 	After  int     `json:"after_tool_step_count"`
 }
 type TurnExecution struct {
-	ModelCalls []model.CallRecord `json:"model_calls,omitempty"`
-	Steering   []InspectSteering  `json:"steering"`
-	Files      []FileEvidence     `json:"files"`
-	Steps      []InspectStep      `json:"tool_steps"`
+	SchemaVersion int                `json:"schema_version"`
+	ModelCalls    []model.CallRecord `json:"model_calls,omitempty"`
+	Steering      []InspectSteering  `json:"steering"`
+	Files         []FileEvidence     `json:"files"`
+	Steps         []InspectStep      `json:"tool_steps"`
 }
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
@@ -276,6 +277,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 	}
 	var result Detail
 	s, err := readSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return inspectLegacyText(root, id, tail)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -296,7 +300,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
@@ -340,11 +344,15 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		turn.interrupt(operations)
 		result.History = append(result.History, *turn)
 	}
+	result.trimHistory(tail)
+	return result, nil
+}
+
+func (result *Detail) trimHistory(tail int) {
 	result.Total = len(result.History)
 	if tail > 0 {
 		start := max(0, result.Total-tail)
 		result.First = start + 1
 		result.History = result.History[start:]
 	}
-	return result, nil
 }

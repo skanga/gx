@@ -578,3 +578,60 @@ func TestSessionCommandHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectLegacyTextSession(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	root := t.TempDir()
+	folder := filepath.Join(root, "sessions", id)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"session.json", "events.jsonl"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "legacy-session", "sessions", id, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(args ...string) session.Detail {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "session", "--id", id, "--json"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root)
+		data, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, data)
+		}
+		var d session.Detail
+		if err := json.Unmarshal(data, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := read()
+	if d.ID != id || d.Language != "und-Latn" || d.Created != 1792257546118 || d.Updated != d.Created || d.Total != 2 || len(d.History) != 2 {
+		t.Fatal(d)
+	}
+	first := d.History[0]
+	if first.User.Text != "CONV_FIRST" || first.Assistant == nil || *first.Assistant != "CONV_FIRST_ANSWER" || first.Execution == nil || first.Execution.SchemaVersion != 3 {
+		t.Fatal(first)
+	}
+	d = read("--tail", "1")
+	if d.Total != 2 || d.First != 2 || len(d.History) != 1 || d.History[0].Kind != "interrupted" || d.History[0].Assistant == nil || *d.History[0].Assistant != "CONV_PARTIAL" {
+		t.Fatal(d)
+	}
+	logPath := filepath.Join(folder, "events.jsonl")
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fx publishes only newline-terminated records, even when the final
+	// object is already complete JSON.
+	if err = os.WriteFile(logPath, []byte(strings.TrimSuffix(string(data), "\n")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got.Total != 1 || got.History[0].User.Text != "CONV_FIRST" {
+		t.Fatal(got)
+	}
+}
