@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"gx/internal/filelock"
 )
@@ -56,6 +57,9 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 		rules = local
 	}
 	for _, r := range rules {
+		if strings.HasPrefix(r.Permission, "mcp_") && r.Pattern != "" && (r.Action == "deny" || r.Action == "allow" || r.Action == "ask") {
+			continue
+		}
 		valid := false
 		switch r.Permission {
 		case "bash":

@@ -19,6 +19,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	HiddenTool   func(string) bool
 	ResolveLimit func(string, int) (int, string)
 	Notice       func(string)
 	Confirm      Confirmation
@@ -315,6 +316,8 @@ func (r *Runtime) find(alias string) (Match, error) {
 	return m, nil
 }
 
+func (r *Runtime) hidden(alias string) bool { return r.HiddenTool != nil && r.HiddenTool(alias) }
+
 func (r *Runtime) Open(name string) (string, error) {
 	if s := r.server(name); s != nil {
 		if err := r.load(s); err != nil {
@@ -322,7 +325,7 @@ func (r *Runtime) Open(name string) (string, error) {
 		}
 		tools := []Match{}
 		for _, m := range r.aliases {
-			if m.Server == name {
+			if m.Server == name && !r.hidden(m.Name) {
 				tools = append(tools, m)
 			}
 		}
@@ -348,6 +351,9 @@ func (r *Runtime) Open(name string) (string, error) {
 		}
 		fmt.Fprintf(&b, "Search this server with toolbox search and server %q for tool arguments.", name)
 		return b.String(), nil
+	}
+	if r.hidden(name) {
+		return "", fmt.Errorf("no tool named %q in toolbox", name)
 	}
 	m, err := r.find(name)
 	if err != nil {
@@ -409,6 +415,9 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 			instructions = utf8Prefix(*p, defaultInstructionBytes)
 		}
 		for _, t := range r.connections[s.Name].catalog.Tools {
+			if r.hidden(t.alias) {
+				continue
+			}
 			m := r.aliases[t.alias]
 			document := retrieval.Document{
 				Key:        m.Name,

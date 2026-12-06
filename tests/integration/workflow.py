@@ -5212,6 +5212,46 @@ for page, (query, _, expected) in zip(pages, cases):
         assert names == expected, (query, names)
 t.close(terminate=True)
 
+# Exercise saved rules through gx ask, including a later target exception.
+# MCP permission targets are the prefixed tool names.
+t = Terminal()
+for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
+    t.send(("/allowlist workspace add mcp " + rule).encode())
+    t.expect(b"Configured rules (workspace)")
+    t.expect(b"gx> ")
+t.close()
+for mode in ("--ask", "--yolo"):
+    requests.clear()
+    wire.write_text("")
+    steps = [("toolbox", {"search":"", "server":"fixture"}),
+             ("toolbox", {"search":"mcp_fixture_list"}),
+             ("toolbox", {"run":"mcp_fixture_list", "arguments":{}}),
+             ("toolbox", {"run":"mcp_fixture_fetch", "arguments":{}})]
+    t = Terminal(flags=("ask", mode, "--no-save", "--no-color", "Search and call the fixture."),
+                 first_output=b"gx ask --help")
+    if mode == "--ask":
+        for _ in range(2):
+            t.expect(b"Allow? [y/N]")
+            t.send(b"y")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    inventory, exact, call, permitted = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+    assert "FETCH_OK" in str(permitted), permitted
+    if mode == "--ask":
+        assert [m["name"] for m in inventory["mcp_tools"]] == ["mcp_fixture_fetch"]
+        assert all(m["name"] == "mcp_fixture_fetch" for m in exact["mcp_tools"]), exact
+        assert call["error"]["reason"] == "policy_denied", call
+        assert wire.read_text().splitlines().count("tools/call") == 1
+    else:
+        assert len(inventory["mcp_tools"]) == 4 and exact["mcp_tools"] and "LIST_OK" in str(call)
+        assert wire.read_text().splitlines().count("tools/call") == 2
+t = Terminal()
+for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
+    t.send(("/allowlist workspace remove mcp " + rule).encode())
+    t.expect(b"Configured rules")
+    t.expect(b"gx> ")
+t.close()
+
 # The selected schema types the arguments shown for approval and sent to
 # the server. A direct cold call gets the same repair after discovery.
 cfg["env"]["MODE"] = "typed"

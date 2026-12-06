@@ -55,7 +55,7 @@ func (t *Terminal) allowlist(line string) error {
 	switch op {
 	case "add", "remove":
 		kind, pattern := nextWord(rest)
-		rule, err := permissions.AllowRule(kind, pattern)
+		rule, err := parseAllowlistRule(kind, pattern)
 		if err != nil {
 			return err
 		}
@@ -75,7 +75,7 @@ func (t *Terminal) allowlist(line string) error {
 		}
 		edit = func(rules []profile.Rule) []profile.Rule {
 			return slices.DeleteFunc(rules, func(r profile.Rule) bool {
-				return r.Action == "allow" && (rest == "all" || (rest == "commands") == (r.Permission == "bash"))
+				return rest == "all" || (rest == "commands") == (r.Permission == "bash")
 			})
 		}
 	default:
@@ -85,6 +85,21 @@ func (t *Terminal) allowlist(line string) error {
 		return err
 	}
 	return t.printRules(scope)
+}
+
+func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
+	if kind != "mcp" {
+		return permissions.AllowRule(kind, pattern)
+	}
+	action, rest := nextWord(pattern)
+	name, target := nextWord(rest)
+	if !strings.HasPrefix(name, "mcp_") || (action != "allow" && action != "ask" && action != "deny") {
+		return profile.Rule{}, fmt.Errorf("expected mcp allow|ask|deny <mcp_tool_pattern> [target_pattern]")
+	}
+	if target == "" {
+		target = "*"
+	}
+	return profile.Rule{Permission: name, Pattern: target, Action: action}, nil
 }
 
 // Only the word under the cursor is displayed. Earlier words form the prefix
@@ -116,7 +131,10 @@ func (m *slashMenu) allowlistArguments(query string) {
 			options = "effective workspace global"
 		}
 	case "add", "remove":
-		options = "command tool"
+		options = "command tool mcp"
+		m.moreArguments = true
+	case "add mcp", "remove mcp":
+		options = "allow ask deny"
 		m.moreArguments = true
 	case "add tool", "remove tool":
 		options = "read_file write_file edit_file list_files search skill"

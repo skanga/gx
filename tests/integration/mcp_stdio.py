@@ -178,6 +178,11 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "ranking":
+            name = msg["params"]["name"]
+            assert name in ("list", "fetch") and msg["params"]["arguments"] == {}
+            send(dict(id=msg["id"], result={"content":[{"type":"text","text":name.upper() + "_OK"}]}))
+            continue
         if mode == "timeout" or ("CANCELLED" in os.environ and msg["params"]["arguments"].get("hold")):
             assert held_id is None
             held_id = msg["id"]

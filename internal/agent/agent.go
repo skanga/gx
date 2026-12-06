@@ -697,6 +697,25 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 	}
+	mode := a.PermissionMode()
+	mcpDecision := ""
+	if w.MCP != nil && (call.Name == "toolbox" || strings.HasPrefix(call.Name, "mcp_")) {
+		var rules profile.MCPRules
+		if a.Profile != "" && mode != "full-access" {
+			var err error
+			rules, err = profile.Rules(a.Profile, w.Root, "effective")
+			if err != nil {
+				return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
+			}
+		}
+		w.MCP.HiddenTool = func(tool string) bool {
+			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
+		}
+		mcpDecision = rules.Decision(call.Name, call.Name)
+		if mcpDecision == "deny" {
+			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
+		}
+	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)
 		if err != nil {
@@ -735,7 +754,6 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			return a.recordSkipped(call, "cancelled", "Read the applicable project instructions below and revise or resubmit the edit.\n"+action.Instructions)
 		}
 	}
-	mode := a.PermissionMode()
 	// Session.StartAt records the submitted call. Compare that same call
 	// during recovery, even when preparation typed its arguments for review.
 	submitted := *action
@@ -750,7 +768,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	allowed := false
 	reason := "Approved session grant"
-	if retry == "" && action.CanRemember() {
+	if mcpDecision == "ask" {
+		mode = "ask"
+	}
+	if retry == "" && mcpDecision != "ask" && action.CanRemember() {
 		for _, g := range a.SessionGrants() {
 			if g.Allows(action) {
 				allowed = true
@@ -758,8 +779,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			}
 		}
 	}
-	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" {
-		rules, err := profile.Rules(a.Profile, a.Workspace.Root, "effective")
+	if retry == "" && mcpDecision == "allow" {
+		allowed, reason = true, "Configured MCP allow rule"
+	}
+	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" && !strings.HasPrefix(call.Name, "mcp_") {
+		rules, err := profile.Rules(a.Profile, w.Root, "effective")
 		if err != nil {
 			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
 		}

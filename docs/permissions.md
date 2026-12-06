@@ -25,6 +25,12 @@ Run `gx permissions` or `gx permissions --json` to inspect the configured mode. 
 - Writes to Git hooks and config, SSH config and authorized keys, shell startup profiles, LaunchAgents and LaunchDaemons, XDG autostart, and fish startup config require review, including creation.
 - Edit approval covers the resolved path and its exact previous contents. A changed path or file invalidates the preview. gx sessions serialize the final check and replacement for each target. Independent editors can still change a file between that check and replacement. On Unix, gx syncs the file and parent directory before reporting success. The applicable project instructions come from the workspace root and the target's ancestor directories. External instruction files and siblings are outside that scope.
 
+## MCP tool rules
+
+Use `/allowlist workspace add mcp deny mcp_fixture_*` to hide and deny every tool on the fixture server. To permit one tool, add `/allowlist workspace add mcp allow mcp_fixture_read` afterward. Replace `workspace` with `global` for a profile-wide rule, or `add` with `remove` to delete the same rule.
+
+Each rule takes an action (`allow`, `ask`, or `deny`), a tool pattern and an optional target pattern. Both patterns match the prefixed MCP tool name, such as `mcp_fixture_read`. A star matches any number of bytes and a question mark matches one byte. The target defaults to `*`. The last matching rule controls the call. A rule denying all targets also hides the tool from search and schema lookup unless a later rule permits a target. Full-access mode bypasses saved MCP rules.
+
 ## Shell
 
 The shell runs with the user's operating-system permissions. gx removes GX_API_KEY and OPENAI_API_KEY from its child processes’ environment. Command approval does not isolate processes or restrict which files they can read. Use ask mode when working with an unfamiliar project. An approved package test or build can execute its repository scripts and those scripts' dependencies.
