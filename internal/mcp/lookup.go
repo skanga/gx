@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"gx/internal/model"
+
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -14,10 +16,10 @@ import (
 var decodeScalar = func() *strings.Replacer {
 	pairs := []string{"&amp;", "&", "&lt;", "<", "&gt;", ">", "&quot;", "\""}
 	for r := rune(0); r < 32; r++ {
-		pairs = append(pairs, modelScalar(string(r)), string(r))
+		pairs = append(pairs, model.ContextScalar(string(r)), string(r))
 	}
 	for _, r := range []rune{127, 0x85, 0x2028, 0x2029} {
-		pairs = append(pairs, modelScalar(string(r)), string(r))
+		pairs = append(pairs, model.ContextScalar(string(r)), string(r))
 	}
 	return strings.NewReplacer(pairs...)
 }()

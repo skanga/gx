@@ -1045,6 +1045,46 @@ def editor_context_notice(structured):
         assert "mcp_web_echo" in advertised and "mcp_web_notes" not in advertised, advertised
 
 
+def editor_instruction_notice(structured):
+    workspace = tmp / ("editor-rule-notice" if structured else "editor-rule-text")
+    workspace.mkdir()
+    state = workspace / "state"
+    state.mkdir()
+    rule = workspace / "AGENTS.md"
+    body = "ACP_RULE_PREFIX\nACP_RULE_SECOND\nACP_RULE_TAIL_SENTINEL\n"
+    rule.write_text(body)
+    (state / "settings.json").write_text(json.dumps({
+        "context_limits": {"project_instruction_file_bytes": 96},
+        "workspaces": {str(workspace): {"context_limits": {"project_instruction_file_bytes": 24}}},
+    }))
+    flags = ("--context-limit", "project_instructions_total_bytes=0") if structured else ()
+    steps.clear()
+    with editor_process(workspace, state, server.server_port if server else 80, flags=flags,
+                        capabilities={"session": {"notices": {} if structured else False}}) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        for turn in (1, 2):
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Check the bounded rules."}]}, 3)
+            reply, updates = receive(3)
+            assert reply["result"]["stopReason"] == "end_turn"
+            kind = "notice" if structured else "agent_message_chunk"
+            notices = [u for u in updates if "project instruction" in str(u) and u["sessionUpdate"] in ("notice", "agent_message_chunk")]
+            assert len(notices) == ((2 if structured else 1) if turn == 1 else 0), notices
+            assert all(u["sessionUpdate"] == kind for u in notices)
+            if turn == 1:
+                text = notices[0]["title"] if structured else notices[0]["content"]["text"]
+                assert str(rule) in text and f"observed={len(body)} bytes effective=24 bytes source=workspace settings" in text, text
+                if structured:
+                    assert "omitted 1 source(s)" in notices[1]["title"] and "effective=0 bytes source=command line" in notices[1]["title"]
+            assert len(requests) == 1
+            system = requests[0]["messages"][0]["content"]
+            assert "ACP_RULE_TAIL_SENTINEL" not in system and ("ACP_RULE_PREFIX" in system) != structured
+            assert 'name="project_instruction_file_bytes"' in system
+            if structured:
+                assert 'name="project_instructions_total_bytes"' in system
+
+
 def editor_parallel_approvals():
     workspace = tmp / "parallel-approvals"
     workspace.mkdir()
@@ -1283,6 +1323,8 @@ editor_terminal_grant(False)
 editor_terminal_grant(True)
 editor_context_notice(True)
 editor_context_notice(False)
+editor_instruction_notice(False)
+editor_instruction_notice(True)
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

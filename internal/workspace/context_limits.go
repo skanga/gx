@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+	"gx/internal/model"
 	"io"
 	"maps"
 	"os"
@@ -100,40 +100,49 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 }
 
 // Validate all input while retaining only the configured UTF-8 prefix.
-func (w *Workspace) instructionBlock(file, sourcePath, rel string) (string, error) {
+func (w *Workspace) instructionBlock(file, sourcePath, rel string) (text, marker string, err error) {
 	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
 	f, err := w.openTextFile(file)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	oversized := fmt.Sprintf("<context_omission source_file=\"%s\" reason=\"oversized\" />", html.EscapeString(rel))
 	if info.Size() > emergencyContextBytes {
-		return oversized, nil
+		return "", w.instructionOmission(sourcePath, rel, "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)), nil
 	}
 	content, err := boundedFileText(f, info, limit)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if w.AllowInstruction != nil && strings.TrimSpace(content) != "" {
 		allow, err := w.AllowInstruction(sourcePath, info)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if !allow {
-			return fmt.Sprintf("\n<project-rules-omitted from=\"%s\" reason=\"a hook left it out\" />\n", html.EscapeString(filepath.ToSlash(rel))), nil
+			return "", w.instructionOmission(sourcePath, rel, "a hook left it out", "check the hook that left it out"), nil
 		}
 	}
 	observed := int(info.Size())
-	marker := ""
+
 	if observed > limit {
-		marker = fmt.Sprintf("\n<context_limit name=\"%s\" action=\"truncated\" source_file=\"%s\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionFile, html.EscapeString(rel), observed, limit, source, instructionFile)
+		marker = fmt.Sprintf("\n<context_limit name=\"%s\" action=\"truncated\" source_file=\"%s\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionFile, model.ContextScalar(filepath.ToSlash(rel)), observed, limit, source, instructionFile)
+		if w.ContextNotice != nil {
+			w.ContextNotice(fmt.Sprintf("[context] project instruction file \"%s\" truncated: observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", model.ContextScalar(sourcePath), observed, limit, source, instructionFile))
+		}
 	}
-	return fmt.Sprintf("\n[%s]\n%s\n%s", rel, content, marker), nil
+	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), content), marker, nil
+}
+
+func (w *Workspace) instructionOmission(path, rel, reason, repair string) string {
+	if w.ContextNotice != nil {
+		w.ContextNotice(fmt.Sprintf("[context] project instructions action=omitted reason=%s source=\"%s\"; repair=%s", reason, model.ContextScalar(path), repair))
+	}
+	return fmt.Sprintf("<project-rules-omitted from=\"%s\" reason=\"%s\" />", model.ContextScalar(filepath.ToSlash(rel)), reason)
 }
 
 func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
@@ -151,7 +160,8 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 	}
 	blocks := make([]string, len(files))
 	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
-	used, observed, omitted := 0, 0, 0
+	used, observed := 0, 0
+	var omitted, markers []string
 	// Select the closest applicable source first. Emit the retained blocks in
 	// ancestor order so that child instructions keep their usual precedence.
 	for visit := range files {
@@ -168,24 +178,30 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
 		}
 		rel, _ := w.relative(file)
-		block, err := w.instructionBlock(resolved, file, rel)
+		block, marker, err := w.instructionBlock(resolved, file, rel)
 		if err != nil {
 			return "", err
 		}
+		if marker != "" {
+			markers = append(markers, strings.TrimSpace(marker))
+		}
 		observed += len(block)
 		if len(block) > total-used {
-			omitted++
+			omitted = append(omitted, model.ContextScalar(file))
 			continue
 		}
 		blocks[i] = block
 		used += len(block)
 	}
 	result := strings.TrimSpace(strings.Join(blocks, ""))
-	if omitted > 0 {
-		marker := fmt.Sprintf("<context_limit name=\"%s\" action=\"omitted\" omitted_count=\"%d\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionTotal, omitted, observed, total, source, instructionTotal)
-		result = strings.TrimSpace(result + "\n\n" + marker)
+	if len(omitted) > 0 {
+		marker := fmt.Sprintf("<context_limit name=\"%s\" action=\"omitted\" omitted_count=\"%d\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionTotal, len(omitted), observed, total, source, instructionTotal)
+		markers = append(markers, marker)
+		if w.ContextNotice != nil {
+			w.ContextNotice(fmt.Sprintf("[context] project instructions omitted %d source(s) (%s): observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", len(omitted), strings.Join(omitted, ", "), observed, total, source, instructionTotal))
+		}
 	}
-	return result, nil
+	return strings.TrimSpace(result + "\n\n" + strings.Join(markers, "\n\n")), nil
 }
 
 // Validate the resource through the safety ceiling and retain a line-safe

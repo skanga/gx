@@ -48,6 +48,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	ContextNotice           func(string)
 	ChildProvider           func(profile.AgentProfile) (Provider, string)
 	parentAgent             *Agent
 	agentName               string
@@ -418,6 +419,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		progress.input = model.TextTokens(prompt)
 	}
 	turnWorkspace := *a.Workspace
+	turnWorkspace.ContextNotice = a.ContextNotice
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
 	instructions, err := turnWorkspace.Instructions(".")
 	if err != nil {

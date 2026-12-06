@@ -583,23 +583,24 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.Print = func(string) {}
 	output := &editorText{update: update, breaks: 2}
 	a.AssistantText = func(text string) { output.chunk(text, false) }
-	if a.MCP != nil {
-		a.MCP.Notice = func(text string) {
-			if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); seen {
-				return
-			}
-			if s.notices {
-				title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
-				if title == "" {
-					title = strings.Trim(text, " \t\r\n")
-				}
-				if title != "" {
-					update(object{"sessionUpdate": "notice", "severity": "info", "title": title})
-				}
-			} else {
-				output.chunk(text, true)
-			}
+	a.ContextNotice = func(text string) {
+		if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); seen {
+			return
 		}
+		if s.notices {
+			title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
+			if title == "" {
+				title = strings.Trim(text, " \t\r\n")
+			}
+			if title != "" {
+				update(object{"sessionUpdate": "notice", "severity": "info", "title": title})
+			}
+		} else {
+			output.chunk(text, true)
+		}
+	}
+	if a.MCP != nil {
+		a.MCP.Notice = a.ContextNotice
 	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		update(toolUpdate(c, status, result))

@@ -569,11 +569,11 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 		case "missing_env", "invalid_env":
 			if s.Status == "missing_env" && authentication == nil && (server != "" || retrieval.ContainsIdentity(query, s.Name)) {
 				authentication = &AuthenticationRequired{
-					Server: modelScalar(s.Name), Environment: modelScalar(s.missing),
+					Server: model.ContextScalar(s.Name), Environment: model.ContextScalar(s.missing),
 					Message: "Set this environment variable before starting gx.",
 				}
 			}
-			unavailable = append(unavailable, modelScalar(s.environmentProblem()))
+			unavailable = append(unavailable, model.ContextScalar(s.environmentProblem()))
 			continue
 		case "disabled", "rejected", "waiting_for_approval", "not_supported":
 			continue
@@ -582,7 +582,7 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 			if r.ctx.Err() != nil {
 				return SearchResult{}, r.ctx.Err()
 			}
-			detail := modelScalar(s.failureMessage(err))
+			detail := model.ContextScalar(s.failureMessage(err))
 			if server != "" {
 				return SearchResult{State: "server_failed", Failure: detail}, nil
 			}
