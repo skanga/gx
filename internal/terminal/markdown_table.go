@@ -27,7 +27,7 @@ func (m *MarkdownStream) flushTable() {
 		cells := make([]string, len(widths))
 		i := 0
 		for cell := row.FirstChild(); cell != nil && i < len(cells); cell = cell.NextSibling() {
-			cells[i] = strings.Join(strings.Fields(renderInline(cell, src, false)), " ")
+			cells[i] = strings.Join(strings.Fields(m.renderInline(cell, src, false)), " ")
 			widths[i] = max(1, widths[i], uniseg.StringWidth(cells[i]))
 			i++
 		}

@@ -179,3 +179,19 @@ func TestQuoteFitsNarrowColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorThemeMarkdown(t *testing.T) {
+	palette, ok := syntax.ParsePalette([]byte(`{"colors":{"textLink.foreground":"#123","terminal.ansiCyan":"#456","terminal.ansiGreen":"#789"},"tokenColors":[{"scope":"markup.quote","settings":{"foreground":"#abc"}},{"scope":"punctuation.definition.list","settings":{"foreground":"#def"}}]}`), true)
+	if !ok {
+		t.Fatal("theme rejected")
+	}
+	var out strings.Builder
+	m := NewMarkdownStream(&out, true, palette, nil)
+	m.Push("> quoted\n\n- list\n- [x] done\n\n`code` and [link](https://example.com)\n")
+	m.Finish()
+	for _, want := range []string{"\x1b[38;2;170;187;204m│", "\x1b[38;2;221;238;255m•", "\x1b[38;2;119;136;153m✓", "\x1b[38;2;68;85;102mcode", "\x1b[38;2;17;34;51mlink"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %q", want, out.String())
+		}
+	}
+}

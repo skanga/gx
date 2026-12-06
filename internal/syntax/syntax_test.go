@@ -62,7 +62,7 @@ func TestInferFence(t *testing.T) {
 }
 
 func TestNativeSyntaxRoles(t *testing.T) {
-	palette, ok := NativePalette([]byte(`{"syntax":{"type":{"fg":"#abc","bg":"#000","bold":true,"italic":true},"function":"#123","number":"#456","punctuation":"#789","constant":"#fed","operator":"#ffe","variable":"#eef"}}`), true)
+	palette, ok := ParsePalette([]byte(`{"syntax":{"type":{"fg":"#abc","bg":"#000","bold":true,"italic":true},"function":"#123","number":"#456","punctuation":"#789","constant":"#fed","operator":"#ffe","variable":"#eef"}}`), true)
 	if !ok {
 		t.Fatal("theme rejected")
 	}
@@ -84,16 +84,55 @@ func TestNativeSyntaxRoles(t *testing.T) {
 
 func TestNativePaletteValidation(t *testing.T) {
 	for _, bad := range []string{`{"syntax":{"keyword":"\u001b[31m"}}`, `{"syntax":{"string":"#ffffff80"}}`, `{"syntax":{"type":{"bold":true}}}`, `{"syntax":{"comment":{"fg":"#fff","italic":1}}}`, `{"colors":{"diff_added_marker":{"bg":"#fff"}}}`} {
-		if _, ok := NativePalette([]byte(bad), true); ok {
+		if _, ok := ParsePalette([]byte(bad), true); ok {
 			t.Errorf("accepted %s", bad)
 		}
 	}
-	palette, ok := NativePalette([]byte(`{"type":"LIGHT","syntax":false}`), false)
+	palette, ok := ParsePalette([]byte(`{"type":"LIGHT","syntax":false}`), false)
 	if !ok || !palette.Light {
 		t.Fatal("disabled light theme rejected")
 	}
 	p := palette.Painter("diff")
 	if got := p.Line("+new"); got != "+new" {
 		t.Fatal(got)
+	}
+}
+
+func TestEditorThemeScopePrecedence(t *testing.T) {
+	const theme = `{"colors":{"editor.background":"#eee","editorGutter.addedBackground":"#00000080","terminal.ansiRed":"#f00"},
+	"tokenColors":[
+		{"scope":"keyword","settings":{"foreground":"#111"}},
+		{"scope":"keyword.control","settings":{"foreground":"#222"}},
+		{"scope":["string, keyword"],"settings":{"foreground":"#333","fontStyle":"italic"}},
+		{"scope":"keyword source.go","settings":{"foreground":"#444"}},
+		{"scope":"constant.numeric","settings":{"foreground":"#555"}},
+		{"scope":"entity.name.function","settings":{"foreground":"#666"}},
+		{"scope":"keyword","settings":{"foreground":"malformed"}}
+	]}`
+	p, ok := ParsePalette([]byte(theme), true)
+	if !ok || !p.Light {
+		t.Fatal("expected inferred light theme")
+	}
+	code := p.Painter("ts")
+	got := code.Line("const s = load(true, 12);")
+	for _, want := range []string{"\x1b[3;38;2;51;51;51mconst\x1b[39m\x1b[23m", "\x1b[38;2;102;102;102mload", "\x1b[38;2;85;85;85mtrue", "\x1b[38;2;85;85;85m12"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	diff := p.Painter("diff")
+	if got := diff.Line("+added"); got != "\x1b[38;2;119;119;119m+added\x1b[39m" {
+		t.Fatal(got)
+	}
+	if got := diff.Line("-removed"); got != "\x1b[38;2;255;0;0m-removed\x1b[39m" {
+		t.Fatal(got)
+	}
+	for _, input := range []string{`{"type":"hc-light","tokenColors":[]}`, `{"colors":{"editor.background":"#fff"}}`} {
+		if p, ok := ParsePalette([]byte(input), false); !ok || !p.Light {
+			t.Error(input)
+		}
+	}
+	if _, ok := ParsePalette([]byte(`{"type":"unknown","tokenColors":[]}`), true); ok {
+		t.Fatal("invalid type accepted")
 	}
 }

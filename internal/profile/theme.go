@@ -130,7 +130,7 @@ func readTheme(dir, name string, truecolor bool) (syntax.Palette, error) {
 	if err != nil {
 		return syntax.Palette{}, err
 	}
-	p, ok := syntax.NativePalette(data, truecolor)
+	p, ok := syntax.ParsePalette(data, truecolor)
 	if !ok {
 		return syntax.Palette{}, fs.ErrInvalid
 	}

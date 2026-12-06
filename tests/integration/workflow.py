@@ -3220,6 +3220,18 @@ themes = theme_home / "themes"
 themes.mkdir()
 (themes / "ocean.json").write_text(json.dumps({"syntax": {"keyword": {"fg": "#abc", "bold": True}, "number": "#0f0"}}))
 (themes / "plain.json").write_text(json.dumps({"syntax": False}))
+editor_theme = {"type": "hc", "colors":{"editor.background":"#204060"}, "tokenColors":[
+    {"scope":"markup.heading", "settings":{"foreground":"#ff0", "fontStyle":"italic"}},
+    {"scope":["keyword.control, keyword", "storage"], "settings":{"foreground":"#ffffff80", "fontStyle":"bold"}},
+    {"scope":"constant.numeric.go", "settings":{"foreground":"#0f0"}}]}
+(themes / "editor.json").write_text(json.dumps(editor_theme))
+t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=b"gx ask --help",
+             extra_env={"GX_HOME":str(theme_home), "GX_THEME":"editor", "COLORFGBG":"15;0",
+                        "COLORTERM":"truecolor", "TERM":"xterm-256color", "NO_COLOR":""})
+t.expect(b"\x1b[3;38;2;255;255;0mFindings\x1b[39m\x1b[23m")
+t.expect(b"\x1b[1;38;2;144;160;176mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m")
+t.expect(b"Done.")
+t.close(finished=True)
 for name, capability, expected in [
         ("ocean", "truecolor", b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m"),
         ("ocean", "", b"\x1b[1;38;5;146mvar\x1b[39m\x1b[22m x = \x1b[38;5;46m42\x1b[39m"),

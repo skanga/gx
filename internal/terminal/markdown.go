@@ -111,11 +111,11 @@ func (m *MarkdownStream) preview() {
 		return
 	}
 	src := rest[:end]
-	plain := inlineAfter(src, false, m.previous)
+	plain := m.inlineAfter(src, false, m.previous)
 	if strings.ContainsAny(plain, "*_~`[!<\\&") {
 		return
 	}
-	fmt.Fprint(m.out, inlineAfter(src, m.color, m.previous))
+	fmt.Fprint(m.out, m.inlineAfter(src, m.color, m.previous))
 	m.consume(src)
 }
 
@@ -203,7 +203,7 @@ func (m *MarkdownStream) line(hasNewline bool) {
 		line = line[:len(line)-1]
 	}
 	if m.prose {
-		fmt.Fprint(m.out, inlineAfter(line, m.color, m.previous))
+		fmt.Fprint(m.out, m.inlineAfter(line, m.color, m.previous))
 	} else {
 		m.blockLine(line)
 	}
@@ -258,9 +258,9 @@ func (m *MarkdownStream) Finish() {
 	m.previous = 0
 }
 
-func inlineMarkdown(s string, color bool) string { return inlineAfter(s, color, 0) }
+func (m *MarkdownStream) inlineMarkdown(s string) string { return m.inlineAfter(s, m.color, 0) }
 
-func inlineAfter(s string, color bool, previous rune) string {
+func (m *MarkdownStream) inlineAfter(s string, color bool, previous rune) string {
 	if !strings.ContainsAny(s, "*_~`[!<\\&") {
 		return s
 	}
@@ -272,10 +272,10 @@ func inlineAfter(s string, color bool, previous rune) string {
 	}
 	src := []byte(prefix + s + " x")
 	node := askMarkdown.Parser().Parse(text.NewReader(src))
-	return strings.TrimSuffix(strings.TrimPrefix(renderInline(node, src, color), prefix), " x")
+	return strings.TrimSuffix(strings.TrimPrefix(m.renderInline(node, src, color), prefix), " x")
 }
 
-func renderInline(n ast.Node, src []byte, color bool) string {
+func (m *MarkdownStream) renderInline(n ast.Node, src []byte, color bool) string {
 	var b strings.Builder
 	var visit func(ast.Node, string)
 	visit = func(n ast.Node, parent string) {
@@ -303,7 +303,7 @@ func renderInline(n ast.Node, src []byte, color bool) string {
 				style = "\x1b[1m"
 			}
 		case *ast.CodeSpan:
-			style = "\x1b[36m"
+			style, _ = m.palette.MarkdownStyle("inline_code", "\x1b[36m", "")
 		case *tableast.Strikethrough:
 			style = "\x1b[9m"
 		case *ast.Link:
@@ -312,7 +312,7 @@ func renderInline(n ast.Node, src []byte, color bool) string {
 			if color && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && strings.IndexFunc(target, unicode.IsControl) < 0 {
 				link = "\x1b]8;;" + target + "\x1b\\"
 			}
-			style = "\x1b[4m"
+			style, _ = m.palette.MarkdownStyle("link", "\x1b[4m", "")
 		}
 		if !color {
 			style = ""

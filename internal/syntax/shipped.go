@@ -22,5 +22,5 @@ func ShippedPalette(name string, light, truecolor bool) (Palette, bool) {
 	if err != nil {
 		return Palette{}, false
 	}
-	return NativePalette(data, truecolor)
+	return ParsePalette(data, truecolor)
 }

@@ -13,6 +13,7 @@ type Palette struct {
 	keyword, literal, number, comment, function, variable, operator string
 	constant, typeName, punctuation, call, added, removed           string
 	closing                                                         map[string]string
+	markdown                                                        map[string]string
 }
 
 func Builtin(light bool) Palette {
@@ -46,6 +47,14 @@ func (p Palette) closeStyle(open string) string {
 	return reset
 }
 
+// MarkdownStyle returns the theme's overrides for a rendered Markdown element.
+func (p Palette) MarkdownStyle(slot, open, close string) (string, string) {
+	if themed := p.markdown[slot]; themed != "" {
+		return themed, p.closeStyle(themed)
+	}
+	return open, close
+}
+
 func ansi256(rgb []byte) int {
 	levels := [...]int{0, 95, 135, 175, 215, 255}
 	cube, distance := 16, 0
@@ -73,16 +82,24 @@ func ansi256(rgb []byte) int {
 	return cube
 }
 
-func colorParam(prefix, value string, truecolor bool) (string, bool) {
+func parseHex(value string) ([]byte, bool) {
 	hexColor, ok := strings.CutPrefix(value, "#")
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	if len(hexColor) == 3 {
 		hexColor = strings.Repeat(hexColor[:1], 2) + strings.Repeat(hexColor[1:2], 2) + strings.Repeat(hexColor[2:], 2)
 	}
 	rgb, err := hex.DecodeString(hexColor)
-	if err != nil || !(len(rgb) == 3 || len(rgb) == 4 && rgb[3] == 255) {
+	if err != nil || !(len(rgb) == 3 || len(rgb) == 4) {
+		return nil, false
+	}
+	return rgb, true
+}
+
+func colorParam(prefix, value string, truecolor bool) (string, bool) {
+	rgb, ok := parseHex(value)
+	if !ok || len(rgb) == 4 && rgb[3] != 255 {
 		return "", false
 	}
 	if truecolor {
@@ -131,11 +148,18 @@ func parseStyle(value any, truecolor bool) (string, string, bool) {
 	return "\x1b[" + strings.Join(params, ";") + "m", close + attrs, hasColor
 }
 
-// NativePalette resolves a profile theme's code-fence styles.
-func NativePalette(data []byte, truecolor bool) (Palette, bool) {
+// ParsePalette resolves a profile theme's code-fence styles.
+func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 	var root map[string]any
 	if json.Unmarshal(data, &root) != nil || root == nil {
 		return Palette{}, false
+	}
+	if isEditorTheme(root) {
+		var ok bool
+		root, ok = editorPaletteSlots(root)
+		if !ok {
+			return Palette{}, false
+		}
 	}
 	light := false
 	if v, ok := root["type"]; ok {
@@ -167,6 +191,12 @@ func NativePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
+			case "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+				if p.markdown == nil {
+					p.markdown = make(map[string]string)
+				}
+				p.markdown[key] = open
+				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":
 				if close != reset {
 					return Palette{}, false

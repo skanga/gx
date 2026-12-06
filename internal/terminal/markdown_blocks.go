@@ -60,6 +60,11 @@ func quotePrefix(line string) (prefix, body string) {
 	return indent + strings.Repeat("│ ", depth), body
 }
 
+func (m *MarkdownStream) themed(text, slot, open, close string) string {
+	open, close = m.palette.MarkdownStyle(slot, open, close)
+	return m.styled(text, open, close)
+}
+
 func (m *MarkdownStream) styled(text, open, close string) string {
 	if m.color {
 		return open + text + close
@@ -99,20 +104,20 @@ func (m *MarkdownStream) blockLine(line string) {
 	var markerText strings.Builder
 	continuation := strings.Repeat(" ", shift)
 	if prefix != "" {
-		continuation = m.styled(prefix, "\x1b[2m", "\x1b[22m")
+		continuation = m.themed(prefix, "quote", "\x1b[2m", "\x1b[22m")
 	}
 	markerText.WriteString(continuation)
 	switch {
 	case heading != nil:
 		styles := [...]string{"", "\x1b[1;4m", "\x1b[1m", "\x1b[4m", "\x1b[1;2m", "\x1b[2;4m", "\x1b[2m"}
-		open := styles[len(heading[1])]
-		content := inlineMarkdown(closingHashes.ReplaceAllString(heading[2], ""), m.color)
+		open, close := m.palette.MarkdownStyle("heading", styles[len(heading[1])], "\x1b[0m")
+		content := m.inlineMarkdown(closingHashes.ReplaceAllString(heading[2], ""))
 		if m.color {
 			content = strings.ReplaceAll(content, "\x1b[0m", "\x1b[0m"+open)
 		}
-		m.writeBlock(markerText.String(), continuation, m.styled(content, open, "\x1b[0m"))
+		m.writeBlock(markerText.String(), continuation, m.styled(content, open, close))
 	case prefix == "" && thematicRule(body):
-		fmt.Fprint(m.out, strings.Repeat("─", min(m.columns(), 48)))
+		fmt.Fprint(m.out, m.themed(strings.Repeat("─", min(m.columns(), 48)), "rule", "", ""))
 	case list != nil:
 		indent, marker, content := list[1], list[2], list[3]
 		fmt.Fprint(&markerText, indent)
@@ -123,7 +128,7 @@ func (m *MarkdownStream) blockLine(line string) {
 				fmt.Fprint(&markerText, strings.Repeat(" ", pad))
 				m.ordered = append(m.ordered, orderedIndent{len(indent) + len(marker) + 1, shift + pad})
 			}
-			fmt.Fprint(&markerText, m.styled(marker, "\x1b[2m", "\x1b[22m"), " ")
+			fmt.Fprint(&markerText, m.themed(marker, "list_marker", "\x1b[2m", "\x1b[22m"), " ")
 		}
 		if len(content) >= 3 && (len(content) == 3 || content[3] == ' ') && (content[:3] == "[ ]" || content[:3] == "[x]" || content[:3] == "[X]") {
 			if content[1] == ' ' {
@@ -133,7 +138,7 @@ func (m *MarkdownStream) blockLine(line string) {
 				if m.palette.Light {
 					color = "\x1b[38;5;238m"
 				}
-				fmt.Fprint(&markerText, m.styled("✓", color, "\x1b[39m"))
+				fmt.Fprint(&markerText, m.themed("✓", "task_completed", color, "\x1b[39m"))
 			}
 			content = content[3:]
 			if strings.HasPrefix(content, " ") {
@@ -141,12 +146,12 @@ func (m *MarkdownStream) blockLine(line string) {
 				content = content[1:]
 			}
 		} else if !ordered {
-			fmt.Fprint(&markerText, m.styled("• ", "\x1b[2m", "\x1b[22m"))
+			fmt.Fprint(&markerText, m.themed("• ", "list_marker", "\x1b[2m", "\x1b[22m"))
 		}
 		if prefix == "" {
 			continuation = strings.Repeat(" ", blockWidth(markerText.String()))
 		}
-		m.writeBlock(markerText.String(), continuation, inlineMarkdown(content, m.color))
+		m.writeBlock(markerText.String(), continuation, m.inlineMarkdown(content))
 	default:
 		if shift > 0 && prefix == "" {
 			trim := strings.TrimLeft(body, " \t")
@@ -154,6 +159,6 @@ func (m *MarkdownStream) blockLine(line string) {
 			continuation = strings.Repeat(" ", blockWidth(markerText.String()))
 			body = trim
 		}
-		m.writeBlock(markerText.String(), continuation, inlineMarkdown(body, m.color))
+		m.writeBlock(markerText.String(), continuation, m.inlineMarkdown(body))
 	}
 }
