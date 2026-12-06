@@ -8,7 +8,7 @@
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
-    "theme": { "type": "string", "description": "Light or dark syntax colors for terminal Markdown. GX_THEME overrides this setting." },
+    "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
     "status_line": {
       "type": "object",
       "properties": {

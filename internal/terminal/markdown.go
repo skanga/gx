@@ -36,14 +36,14 @@ type MarkdownStream struct {
 	code          syntax.Painter
 	unlabeled     bool
 	unlabeledCode strings.Builder
-	light         bool
+	palette       syntax.Palette
 	table         strings.Builder
 	prose         bool
 	partial       bool
 }
 
-func NewMarkdownStream(out io.Writer, color, light bool, width func() int) *MarkdownStream {
-	return &MarkdownStream{out: out, color: color, light: light, width: width}
+func NewMarkdownStream(out io.Writer, color bool, palette syntax.Palette, width func() int) *MarkdownStream {
+	return &MarkdownStream{out: out, color: color, palette: palette, width: width}
 }
 
 func (m *MarkdownStream) columns() int {
@@ -214,7 +214,7 @@ func (m *MarkdownStream) line(hasNewline bool) {
 }
 
 func (m *MarkdownStream) openCode(language string) {
-	m.code = syntax.New(language, m.light)
+	m.code = m.palette.Painter(language)
 	if language == "" {
 		fmt.Fprintln(m.out, "─")
 	} else {

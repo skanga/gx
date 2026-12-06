@@ -27,7 +27,7 @@ func (t *Terminal) colorEnabled() bool {
 func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
 	color := t.colorEnabled()
-	s.renderer = NewMarkdownStream(&s.output, color, color && profile.LightSyntax(t.Storage), func() int {
+	s.renderer = NewMarkdownStream(&s.output, color, profile.SyntaxPalette(t.Storage, color), func() int {
 		w, _, _ := term.GetSize(t.markdownOutput.Fd())
 		return w
 	})
@@ -79,7 +79,7 @@ func (s *replyStream) finish() {
 			shown.WriteString(e.shown)
 		}
 		source := s.source.String()
-		color, light := s.renderer.color, s.renderer.light
+		color, palette := s.renderer.color, s.renderer.palette
 		if t.display.next > s.first {
 			var painted strings.Builder
 			painted.WriteString(t.display.painted)
@@ -93,7 +93,7 @@ func (s *replyStream) finish() {
 		t.display.entries = t.display.entries[:s.first]
 		t.display.append(shown.String(), func(width int) string {
 			var out strings.Builder
-			renderer := NewMarkdownStream(&out, color, light, func() int { return width })
+			renderer := NewMarkdownStream(&out, color, palette, func() int { return width })
 			renderer.Push(source)
 			renderer.Finish()
 			return out.String()
@@ -122,7 +122,7 @@ func (s *replyStream) reflow() {
 	if s.chunks == 0 || s.interleaved {
 		return
 	}
-	s.renderer = NewMarkdownStream(&s.output, s.renderer.color, s.renderer.light, s.renderer.width)
+	s.renderer = NewMarkdownStream(&s.output, s.renderer.color, s.renderer.palette, s.renderer.width)
 	s.renderer.Push(s.source.String())
 	entries[s.first] = displayEntry{shown: s.output.String()}
 	clear(entries[s.first+1 : s.first+s.chunks])

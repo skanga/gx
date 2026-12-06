@@ -1,0 +1,215 @@
+package syntax
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+type Palette struct {
+	Light                                                           bool
+	disabled                                                        bool
+	keyword, literal, number, comment, function, variable, operator string
+	constant, typeName, punctuation, call, added, removed           string
+	closing                                                         map[string]string
+}
+
+func Builtin(light bool) Palette {
+	keyword, literal, comment := "\x1b[38;5;252m", "\x1b[38;5;250m", "\x1b[38;5;245m"
+	if light {
+		keyword, literal, comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
+	}
+	return Palette{
+		Light: light, keyword: keyword, literal: literal,
+		number: literal, comment: comment, function: keyword,
+		variable: keyword, operator: keyword, constant: literal,
+		added: "\x1b[38;5;71m", removed: "\x1b[38;5;167m",
+	}
+}
+
+// Off uses the terminal's own ANSI colors.
+func Off() Palette {
+	return Palette{
+		keyword: "\x1b[35m", literal: "\x1b[32m", number: "\x1b[33m",
+		constant: "\x1b[33m", comment: "\x1b[90m", function: "\x1b[34m",
+		call: "\x1b[34m", variable: reset, operator: reset,
+		punctuation: reset, typeName: "\x1b[36m", added: "\x1b[32m",
+		removed: "\x1b[31m",
+	}
+}
+
+func (p Palette) closeStyle(open string) string {
+	if close := p.closing[open]; close != "" {
+		return close
+	}
+	return reset
+}
+
+func ansi256(rgb []byte) int {
+	levels := [...]int{0, 95, 135, 175, 215, 255}
+	cube, distance := 16, 0
+	for i, multiplier := range [...]int{36, 6, 1} {
+		best, err := 0, 256*256
+		for j, level := range levels {
+			d := int(rgb[i]) - level
+			if d*d < err {
+				best, err = j, d*d
+			}
+		}
+		cube += best * multiplier
+		distance += err
+	}
+	avg := (int(rgb[0]) + int(rgb[1]) + int(rgb[2])) / 3
+	gray := min(23, max(0, (avg-8)/10))
+	grayDistance := 0
+	for _, v := range rgb {
+		d := int(v) - (8 + 10*gray)
+		grayDistance += d * d
+	}
+	if grayDistance < distance {
+		return 232 + gray
+	}
+	return cube
+}
+
+func colorParam(prefix, value string, truecolor bool) (string, bool) {
+	hexColor, ok := strings.CutPrefix(value, "#")
+	if !ok {
+		return "", false
+	}
+	if len(hexColor) == 3 {
+		hexColor = strings.Repeat(hexColor[:1], 2) + strings.Repeat(hexColor[1:2], 2) + strings.Repeat(hexColor[2:], 2)
+	}
+	rgb, err := hex.DecodeString(hexColor)
+	if err != nil || !(len(rgb) == 3 || len(rgb) == 4 && rgb[3] == 255) {
+		return "", false
+	}
+	if truecolor {
+		return fmt.Sprintf("%s;2;%d;%d;%d", prefix, rgb[0], rgb[1], rgb[2]), true
+	}
+	return fmt.Sprintf("%s;5;%d", prefix, ansi256(rgb[:3])), true
+}
+
+func parseStyle(value any, truecolor bool) (string, string, bool) {
+	fields, ok := value.(map[string]any)
+	if fg, plain := value.(string); plain {
+		fields = map[string]any{"fg": fg}
+	} else if !ok {
+		return "", "", false
+	}
+	var params []string
+	close := reset
+	attrs := ""
+	for _, attr := range []struct{ name, param, close string }{{"bold", "1", "\x1b[22m"}, {"italic", "3", "\x1b[23m"}} {
+		if v, has := fields[attr.name]; has {
+			on, valid := v.(bool)
+			if !valid {
+				return "", "", false
+			}
+			if on {
+				params = append(params, attr.param)
+				attrs += attr.close
+			}
+		}
+	}
+	hasColor := false
+	for _, field := range []struct{ name, prefix string }{{"fg", "38"}, {"bg", "48"}} {
+		if v, has := fields[field.name]; has {
+			color, _ := v.(string)
+			param, valid := colorParam(field.prefix, color, truecolor)
+			if !valid {
+				return "", "", false
+			}
+			params = append(params, param)
+			hasColor = true
+			if field.name == "bg" {
+				close += "\x1b[49m"
+			}
+		}
+	}
+	return "\x1b[" + strings.Join(params, ";") + "m", close + attrs, hasColor
+}
+
+// NativePalette resolves a profile theme's code-fence styles.
+func NativePalette(data []byte, truecolor bool) (Palette, bool) {
+	var root map[string]any
+	if json.Unmarshal(data, &root) != nil || root == nil {
+		return Palette{}, false
+	}
+	light := false
+	if v, ok := root["type"]; ok {
+		name, _ := v.(string)
+		light = strings.EqualFold(name, "light")
+		if !light && !strings.EqualFold(name, "dark") {
+			return Palette{}, false
+		}
+	}
+	if v, ok := root["name"]; ok {
+		if name, _ := v.(string); name == "" {
+			return Palette{}, false
+		}
+	}
+	p := Builtin(light)
+	p.closing = make(map[string]string)
+	if truecolor {
+		p.added = "\x1b[38;2;48;164;108m"
+		p.removed = "\x1b[38;2;229;72;77m"
+	}
+	if v, has := root["colors"]; has {
+		colors, ok := v.(map[string]any)
+		if !ok {
+			return Palette{}, false
+		}
+		for key, spec := range colors {
+			open, close, ok := parseStyle(spec, truecolor)
+			if !ok {
+				return Palette{}, false
+			}
+			switch key {
+			case "foreground", "diff_added_marker", "diff_removed_marker":
+				if close != reset {
+					return Palette{}, false
+				}
+				if key == "diff_added_marker" {
+					p.added = open
+				}
+				if key == "diff_removed_marker" {
+					p.removed = open
+				}
+			}
+		}
+	}
+	slots := map[string]*string{
+		"keyword": &p.keyword, "string": &p.literal, "number": &p.number,
+		"constant": &p.constant, "function": &p.function, "variable": &p.variable,
+		"operator": &p.operator, "type": &p.typeName, "punctuation": &p.punctuation,
+		"comment": &p.comment,
+	}
+	if v, has := root["syntax"]; has {
+		switch value := v.(type) {
+		case bool:
+			p.disabled = !value
+		case map[string]any:
+			for name, spec := range value {
+				open, close, ok := parseStyle(spec, truecolor)
+				if !ok {
+					return Palette{}, false
+				}
+				if slot := slots[name]; slot != nil {
+					*slot = open
+					p.closing[open] = close
+				}
+			}
+			if _, explicit := value["constant"]; !explicit {
+				p.constant = p.number
+			}
+			if _, set := value["function"]; set {
+				p.call = p.function
+			}
+		default:
+			return Palette{}, false
+		}
+	}
+	return p, true
+}

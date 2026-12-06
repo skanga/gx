@@ -25,17 +25,17 @@ var languages = func() map[string]*profile {
 
 // Painter tracks syntax state for a single fenced block.
 type Painter struct {
-	profile                   *profile
-	inComment                 bool
-	keyword, literal, comment string
+	Palette
+	profile   *profile
+	inComment bool
+}
+
+func (palette Palette) Painter(label string) Painter {
+	return Painter{Palette: palette, profile: languages[strings.ToLower(label)]}
 }
 
 func New(label string, light bool) Painter {
-	p := Painter{profile: languages[strings.ToLower(label)], keyword: "\x1b[38;5;252m", literal: "\x1b[38;5;250m", comment: "\x1b[38;5;245m"}
-	if light {
-		p.keyword, p.literal, p.comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
-	}
-	return p
+	return Builtin(light).Painter(label)
 }
 
 var (
@@ -100,13 +100,13 @@ func redirectDescriptor(s string, start, end int) bool {
 	return start >= 2 && s[start-1] == '&' && has("<>", s[start-2])
 }
 
-func styled(b *strings.Builder, style, token string) {
+func (p Painter) styled(b *strings.Builder, style, token string) {
 	if style != "" {
 		b.WriteString(style)
 	}
 	b.WriteString(token)
 	if style != "" {
-		b.WriteString(reset)
+		b.WriteString(p.closeStyle(style))
 	}
 }
 
@@ -116,9 +116,9 @@ func (p Painter) diff(line string) string {
 	case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---"):
 		style = p.comment
 	case strings.HasPrefix(line, "+"):
-		style = "\x1b[38;5;71m"
+		style = p.added
 	case strings.HasPrefix(line, "-"):
-		style = "\x1b[38;5;167m"
+		style = p.removed
 	case strings.HasPrefix(line, "@@"):
 		style = p.keyword
 	default:
@@ -132,7 +132,7 @@ func (p Painter) diff(line string) string {
 	if style == "" {
 		return line
 	}
-	return style + line + reset
+	return style + line + p.closeStyle(style)
 }
 
 func quotedEnd(s string) int {
@@ -151,30 +151,38 @@ func quotedEnd(s string) int {
 
 func (p Painter) quoted(out *strings.Builder, s string) {
 	if !p.profile.variables || s[0] != '"' {
-		styled(out, p.literal, s)
+		p.styled(out, p.literal, s)
 		return
 	}
+	limit := len(s)
+	closed := limit >= 2 && s[limit-1] == '"'
+	if closed {
+		limit--
+	}
 	start := 0
-	for i := 1; i < len(s); i++ {
+	for i := 1; i < limit; i++ {
 		if s[i] != '$' || s[i-1] == '\\' {
 			continue
 		}
-		end := variable.FindString(s[i:])
-		if strings.HasPrefix(s[i:], "$(") {
+		end := variable.FindString(s[i:limit])
+		if strings.HasPrefix(s[i:limit], "$(") {
 			end = "$("
 		}
 		if end == "" {
 			continue
 		}
 		if start < i {
-			styled(out, p.literal, s[start:i])
+			p.styled(out, p.literal, s[start:i])
 		}
-		styled(out, p.keyword, end)
+		p.styled(out, p.variable, end)
 		i += len(end) - 1
 		start = i + 1
 	}
-	if start < len(s) {
-		styled(out, p.literal, s[start:])
+	if start < limit {
+		p.styled(out, p.literal, s[start:limit])
+	}
+	if closed {
+		p.styled(out, p.literal, s[limit:])
 	}
 }
 
@@ -182,7 +190,7 @@ func (p Painter) quoted(out *strings.Builder, s string) {
 // comments across calls and closing the foreground color before each newline.
 func (p *Painter) Line(s string) string {
 	lang := p.profile
-	if lang == nil || lang == languages["text"] {
+	if p.disabled || lang == nil || lang == languages["text"] {
 		return s
 	}
 	if lang == languages["diff"] {
@@ -222,28 +230,28 @@ func (p *Painter) Line(s string) string {
 				end++
 			}
 			if !lang.plainNumbers || shell && redirectDescriptor(s, i, end) {
-				style = p.literal
+				style = p.number
 			}
 		case shell && strings.HasPrefix(s[i:], "$("):
-			styled(&out, p.keyword, "$(")
+			p.styled(&out, p.operator, "$(")
 			i += 2
 			command = true
 			continue
 		case c == '$' && lang.variables && variable.MatchString(s[i:]):
 			end = i + len(variable.FindString(s[i:]))
-			style = p.keyword
+			style = p.variable
 		case shell && c == '~' && (i == 0 || has(" \t(&|;<>*`", s[i-1])) && end < len(s) && (word(s[end]) || s[end] == '/'):
-			style = p.keyword
+			style = p.variable
 		case shell && c == '-' && (i == 0 || has(" \t"+operators, s[i-1])) && end < len(s) && (word(s[end]) || s[end] == '-'):
 			for end < len(s) && (word(s[end]) || s[end] == '-') {
 				end++
 			}
-			style = p.literal
+			style = p.number
 		case shell && has(operators, c):
 			for end < len(s) && has(operators, s[end]) {
 				end++
 			}
-			styled(&out, p.keyword, s[i:end])
+			p.styled(&out, p.operator, s[i:end])
 			command = !strings.ContainsAny(s[i:end], "<>")
 			i = end
 			continue
@@ -263,18 +271,32 @@ func (p *Painter) Line(s string) string {
 			if i == 0 || s[i-1] != '/' {
 				switch {
 				case shell && command:
-					styled(&out, p.keyword, s[i:end])
 					command = member("if then elif else while until do", token)
+					style = p.function
+					if command {
+						style = p.keyword
+					}
+					p.styled(&out, style, s[i:end])
 					i = end
 					continue
+				case shell:
+					// Arguments are ordinary words.
 				case member(lang.keywords, token):
 					style = p.keyword
 				case member(lang.literals, token):
-					style = p.literal
+					style = p.constant
+				case lang.keywords != "" || lang.literals != "":
+					if p.call != "" && end < len(s) && s[end] == '(' {
+						style = p.call
+					} else if s[i] >= 'A' && s[i] <= 'Z' && strings.ContainsAny(s[i+1:end], "abcdefghijklmnopqrstuvwxyz") {
+						style = p.typeName
+					}
 				}
 			}
+		case !shell && has("(){}[],;.:", c):
+			style = p.punctuation
 		}
-		styled(&out, style, s[i:end])
+		p.styled(&out, style, s[i:end])
 		if c != ' ' && c != '\t' {
 			command = false
 		}

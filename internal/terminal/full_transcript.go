@@ -10,6 +10,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/syntax"
 )
 
 func callDuration(ms int64) string {
@@ -140,7 +141,7 @@ func (e transcriptEntry) wrap(width int, complete bool) []string {
 	text := clean(e.text)
 	if e.assistant {
 		var out strings.Builder
-		md := NewMarkdownStream(&out, false, false, func() int { return width })
+		md := NewMarkdownStream(&out, false, syntax.Palette{}, func() int { return width })
 		md.Push(text)
 		if complete {
 			md.Finish()

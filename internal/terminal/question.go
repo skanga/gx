@@ -10,6 +10,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/syntax"
 )
 
 type questionBatch struct {
@@ -144,12 +145,12 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		if b.choicesOnly || b.allowEmpty {
 			b.questionText = q.Text
 		} else {
-			b.questionText = questionMarkdown(q.Text, width-len(head)-1, false, false)
+			b.questionText = questionMarkdown(q.Text, width-len(head)-1, false, syntax.Palette{})
 		}
 		b.descriptions = make([]string, len(q.Options))
 		for n, opt := range q.Options {
 			if opt.Description != "" {
-				b.descriptions[n] = questionMarkdown(opt.Description, width-5, false, false)
+				b.descriptions[n] = questionMarkdown(opt.Description, width-5, false, syntax.Palette{})
 			}
 		}
 		b.renderedWidth, b.renderedPage = width, i

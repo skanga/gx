@@ -6,6 +6,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/syntax"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -33,19 +34,19 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 			width = w
 		}
 	}
-	light := color && profile.LightSyntax(t.Storage)
-	layout := func(w int) string { return questionTranscript(batch, w, color, light) }
+	palette := profile.SyntaxPalette(t.Storage, color)
+	layout := func(w int) string { return questionTranscript(batch, w, color, palette) }
 	t.printWithLayout(layout(width), layout)
 	return true
 }
 
-func questionMarkdown(raw string, width int, color, light bool) string {
+func questionMarkdown(raw string, width int, color bool, palette syntax.Palette) string {
 	raw = safeMarkdownText(raw)
 	if width < 4 {
 		return raw
 	}
 	var out strings.Builder
-	m := NewMarkdownStream(&out, color, light, func() int { return width })
+	m := NewMarkdownStream(&out, color, palette, func() int { return width })
 	m.Push(raw)
 	m.Finish()
 	if text := strings.TrimSuffix(out.String(), "\n"); strings.TrimSpace(text) != "" {
@@ -54,13 +55,13 @@ func questionMarkdown(raw string, width int, color, light bool) string {
 	return raw
 }
 
-func questionTranscript(batch []model.QuestionAnswer, width int, color, light bool) string {
+func questionTranscript(batch []model.QuestionAnswer, width int, color bool, palette syntax.Palette) string {
 	var out strings.Builder
 	m := MarkdownStream{out: &out, width: func() int { return width }}
 	for i, pair := range batch {
 		first := fmt.Sprintf("  %d) ", i+1)
 		indent := strings.Repeat(" ", len(first))
-		question := questionMarkdown(pair.Question, width-len(first), color, light)
+		question := questionMarkdown(pair.Question, width-len(first), color, palette)
 		for _, line := range strings.Split(question, "\n") {
 			if blockWidth(line) > width-len(first) {
 				line = strings.TrimRight(line, " \t")

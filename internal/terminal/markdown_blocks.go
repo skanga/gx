@@ -130,7 +130,7 @@ func (m *MarkdownStream) blockLine(line string) {
 				fmt.Fprint(&markerText, m.styled("☐", "\x1b[2m", "\x1b[22m"))
 			} else {
 				color := "\x1b[38;5;252m"
-				if m.light {
+				if m.palette.Light {
 					color = "\x1b[38;5;238m"
 				}
 				fmt.Fprint(&markerText, m.styled("✓", color, "\x1b[39m"))

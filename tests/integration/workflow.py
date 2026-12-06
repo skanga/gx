@@ -3216,9 +3216,24 @@ for theme, keyword, number in [("dark",252,250),("light",238,241),("",238,241)]:
     t.expect(f"\x1b[38;5;{keyword}mvar\x1b[39m x = \x1b[38;5;{number}m42\x1b[39m".encode())
     t.expect(b"Done.")
     t.close(finished=True)
-t = Terminal(extra_env={"GX_HOME": str(theme_home), "GX_THEME": "", "TERM": "xterm-256color", "NO_COLOR": ""})
+themes = theme_home / "themes"
+themes.mkdir()
+(themes / "ocean.json").write_text(json.dumps({"syntax": {"keyword": {"fg": "#abc", "bold": True}, "number": "#0f0"}}))
+(themes / "plain.json").write_text(json.dumps({"syntax": False}))
+for name, capability, expected in [
+        ("ocean", "truecolor", b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m"),
+        ("ocean", "", b"\x1b[1;38;5;146mvar\x1b[39m\x1b[22m x = \x1b[38;5;46m42\x1b[39m"),
+        ("off", "", b"\x1b[35mvar\x1b[39m x = \x1b[33m42\x1b[39m"),
+        ("plain", "truecolor", b"var x = 42\r\n")]:
+    t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=b"gx ask --help",
+                 extra_env={"GX_HOME":str(theme_home), "GX_THEME":name, "COLORTERM":capability, "TERM":"xterm-256color", "NO_COLOR":""})
+    t.expect(expected)
+    t.expect(b"Done.")
+    t.close(finished=True)
+(theme_home / "settings.json").write_text(json.dumps({"theme":"ocean"}))
+t = Terminal(extra_env={"GX_HOME": str(theme_home), "GX_THEME": "", "COLORTERM":"truecolor", "TERM": "xterm-256color", "NO_COLOR": ""})
 t.send(b"Render a streamed Markdown fixture.")
-t.expect(b"\x1b[38;5;238mvar\x1b[39m x = \x1b[38;5;241m42\x1b[39m")
+t.expect(b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m")
 t.expect(b"Done.")
 t.expect(b"gx> ")
 t.close(terminate=True)

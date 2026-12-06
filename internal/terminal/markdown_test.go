@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/syntax"
+
 	"github.com/rivo/uniseg"
 )
 
@@ -41,7 +43,7 @@ func TestAskMarkdownStream(t *testing.T) {
 
 func TestAskMarkdownPartialAndColor(t *testing.T) {
 	var out strings.Builder
-	m := MarkdownStream{out: &out, color: true}
+	m := MarkdownStream{out: &out, color: true, palette: syntax.Builtin(false)}
 	m.Push("Streaming **bold")
 	if got := out.String(); got != "Streaming " {
 		t.Fatal(got)
@@ -79,7 +81,7 @@ func TestAskTableFitsTerminal(t *testing.T) {
 func TestUnlabeledFenceAtEndOfResponse(t *testing.T) {
 	for _, ending := range []string{"\n```\n", ""} {
 		var out strings.Builder
-		m := MarkdownStream{out: &out, color: true}
+		m := MarkdownStream{out: &out, color: true, palette: syntax.Builtin(false)}
 		m.Push("```\npackage main\n")
 		m.Push("func main() {}" + ending)
 		m.Finish()

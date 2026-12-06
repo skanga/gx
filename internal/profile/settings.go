@@ -16,6 +16,7 @@ import (
 
 	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/syntax"
 )
 
 const HistorySetting = "prompt-history.enabled"
@@ -187,8 +188,11 @@ type settingsLayer struct {
 	Authorities json.RawMessage `json:"skill_symlink_authorities"`
 }
 
-// LightSyntax reports whether Markdown fences should use the light palette.
-func LightSyntax(storage string) bool {
+// SyntaxPalette resolves the selected profile theme for terminal Markdown.
+func SyntaxPalette(storage string, color bool) syntax.Palette {
+	if !color {
+		return syntax.Palette{}
+	}
 	name := os.Getenv("GX_THEME")
 	if name == "" && storage != "" {
 		var settings struct {
@@ -199,7 +203,26 @@ func LightSyntax(storage string) bool {
 			name = settings.Theme
 		}
 	}
-	return strings.EqualFold(name, "light") || strings.EqualFold(name, "fx-light")
+	switch strings.ToLower(name) {
+	case "off":
+		return syntax.Off()
+	case "light", "fx-light":
+		return syntax.Builtin(true)
+	case "", "dark", "fx-dark", "fx":
+		return syntax.Builtin(false)
+	}
+	if storage != "" && filepath.IsLocal(name) && name != "." && themeName.MatchString(name) {
+		path := filepath.Join(storage, "themes", name+".json")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= 1<<20 {
+			if data, err := os.ReadFile(path); err == nil {
+				capability := os.Getenv("COLORTERM")
+				if palette, ok := syntax.NativePalette(data, strings.EqualFold(capability, "truecolor") || strings.EqualFold(capability, "24bit")); ok {
+					return palette
+				}
+			}
+		}
+	}
+	return syntax.Builtin(false)
 }
 
 func SettingsJSON(storage string) (json.RawMessage, error) {

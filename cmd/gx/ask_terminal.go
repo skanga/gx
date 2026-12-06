@@ -29,7 +29,7 @@ type askTerminal struct {
 
 func (t *askTerminal) header(model, effort string, fast, ultra, color bool) {
 	t.color = color
-	t.markdown = terminal.NewMarkdownStream(t.out, color, color && profile.LightSyntax(t.storage), t.columns)
+	t.markdown = terminal.NewMarkdownStream(t.out, color, profile.SyntaxPalette(t.storage, color), t.columns)
 	name := "gx"
 	if color {
 		name = "\x1b[1mgx\x1b[0m"

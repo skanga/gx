@@ -60,3 +60,40 @@ func TestInferFence(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeSyntaxRoles(t *testing.T) {
+	palette, ok := NativePalette([]byte(`{"syntax":{"type":{"fg":"#abc","bg":"#000","bold":true,"italic":true},"function":"#123","number":"#456","punctuation":"#789","constant":"#fed","operator":"#ffe","variable":"#eef"}}`), true)
+	if !ok {
+		t.Fatal("theme rejected")
+	}
+	p := palette.Painter("ts")
+	got := p.Line("const x: Config = load(true, 12);")
+	for _, want := range []string{"\x1b[1;3;38;2;170;187;204;48;2;0;0;0mConfig\x1b[39m\x1b[49m\x1b[22m\x1b[23m", "\x1b[38;2;17;34;51mload", "\x1b[38;2;255;238;221mtrue", "\x1b[38;2;68;85;102m12", "\x1b[38;2;119;136;153m:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	sh := palette.Painter("sh")
+	got = sh.Line("if echo true | head $HOME")
+	for _, want := range []string{palette.keyword + "if" + reset, palette.function + "echo" + reset + " true ", palette.operator + "|" + reset, palette.variable + "$HOME" + reset} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestNativePaletteValidation(t *testing.T) {
+	for _, bad := range []string{`{"syntax":{"keyword":"\u001b[31m"}}`, `{"syntax":{"string":"#ffffff80"}}`, `{"syntax":{"type":{"bold":true}}}`, `{"syntax":{"comment":{"fg":"#fff","italic":1}}}`, `{"colors":{"diff_added_marker":{"bg":"#fff"}}}`} {
+		if _, ok := NativePalette([]byte(bad), true); ok {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	palette, ok := NativePalette([]byte(`{"type":"LIGHT","syntax":false}`), false)
+	if !ok || !palette.Light {
+		t.Fatal("disabled light theme rejected")
+	}
+	p := palette.Painter("diff")
+	if got := p.Line("+new"); got != "+new" {
+		t.Fatal(got)
+	}
+}
