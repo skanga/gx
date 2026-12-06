@@ -4680,6 +4680,7 @@ t.expect(" · high · gx ask --help".encode())
 t.expect("● Reading sample.txt · 2 calls".encode())
 t.expect(b"Session continued.")
 t.close(finished=True)
+assert "subagent" not in [tool["function"]["name"] for tool in requests[0]["tools"]]
 assert b"Hidden ask prompt." not in t.output and b"Tool result body." not in t.output
 assert b"\x1b[" not in t.output and b"[read_file]" not in t.output
 

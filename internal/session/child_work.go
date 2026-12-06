@@ -17,6 +17,7 @@ import (
 type ChildWork struct {
 	Purpose, Outcome string
 	Report           string `json:",omitempty"`
+	Instructions     string `json:",omitempty"`
 }
 
 func childPurpose(task string) string {
@@ -76,22 +77,28 @@ func (w ChildWork) reportsSuccess(task ChildTask) bool {
 }
 
 func (s *Session) SetChildWork(task, outcome string) error {
-	return s.updateChildWork(task, outcome, "")
+	return s.updateChildWork(task, outcome, "", "")
 }
 
-func (s *Session) AssignChildWork(task, rule string) error {
-	return s.updateChildWork(task, "", rule)
+func (s *Session) AssignChildWork(task, rule, instructions string) error {
+	return s.updateChildWork(task, "", rule, instructions)
 }
 
-func (s *Session) updateChildWork(task, outcome, rule string) error {
+func (s *Session) updateChildWork(task, outcome, rule, instructions string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work := s.state.childWork()
 	if rule != "" {
 		work.Report = rule
 	}
+	if instructions != "" {
+		work.Instructions = instructions
+	}
 	if work.Purpose == "" {
-		work.Purpose = childPurpose(task)
+		work.Purpose = childPurpose(instructions)
+		if work.Purpose == "" {
+			work.Purpose = childPurpose(task)
+		}
 	}
 	if outcome != "" {
 		work.Outcome = outcome

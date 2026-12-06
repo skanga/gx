@@ -617,7 +617,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if writeErr != nil {
 		return writeErr
 	}
-	a.ChildProvider = childProvider(&a, newClient)
+	if !o.noSave {
+		a.ChildProvider = childProvider(&a, newClient)
+	}
 	err = a.RunWithImages(ctx, prompt, images)
 	if writeErr != nil {
 		return writeErr

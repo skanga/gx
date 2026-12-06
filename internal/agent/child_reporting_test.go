@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +203,123 @@ func userEndsDelegatedWork(t *testing.T, action string) {
 	}
 	if a.Session.HasPendingForegroundWork() || (a.Session.ChildID("worker") == row.ID) != (action == "stop") {
 		t.Fatal("resumed parent has incorrect child state")
+	}
+}
+
+func TestNewChildReceiptListsIdleSiblingsAfterResume(t *testing.T) {
+	for _, surface := range []string{"terminal", "acp"} {
+		t.Run(surface, func(t *testing.T) { checkChildRosterAfterResume(t, surface) })
+	}
+}
+
+func checkChildRosterAfterResume(t *testing.T, surface string) {
+	a, store := newTestAgent(t, "auto")
+	a.HookSurface = surface
+	for i := 1; i <= 22; i++ {
+		name := fmt.Sprintf("reader%d", i)
+		c, err := a.Session.OpenChild(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AssignChildWork("Review "+name+".", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(store, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release := make(chan struct{})
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+			if msgs[len(msgs)-1].Content == "Hold the first reader." {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				}
+			}
+			return model.Message{Role: "assistant", Content: "Finished."}, nil
+		}), "fixture"
+	}
+	var existing, created, firstNote, lastNote, refused string
+	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		last := msgs[len(msgs)-1]
+		var note string
+		for _, m := range msgs {
+			if m.Role == "system" && strings.HasPrefix(m.Content, "Runtime context: your subagents.") {
+				note = m.Content
+			}
+		}
+		if last.Content == "Delegate." {
+			firstNote = note
+		}
+		if last.ToolCallID == "new" {
+			lastNote = note
+		}
+		if last.ToolCallID == "hold" {
+			existing = last.Content
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall("busy", "subagent", map[string]string{"action": "message", "agent": "reader1", "message": "Should not run.", "instructions": "Override."})}}, nil
+		}
+		if last.Content == "Delegate." || last.ToolCallID == "busy" {
+			call, name, prompt := "hold", "reader1", "Hold the first reader."
+			if last.ToolCallID == "busy" {
+				refused = last.Content
+				call, name, prompt = "new", "tester", "Test the change."
+			}
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(call, "subagent", map[string]string{"action": "message", "agent": name, "message": prompt, "report": "never"})}}, nil
+		}
+		if last.ToolCallID == "new" {
+			created = last.Content
+			close(release)
+		}
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.Run(ctx, "Delegate."); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(refused, `"error_code":"child_busy"`) {
+		t.Fatal(refused)
+	}
+	if existing == "" || strings.Contains(existing, "Idle subagents") || strings.Contains(existing, "no history") {
+		t.Fatal(existing)
+	}
+	var result struct{ Result string }
+	if err := json.Unmarshal([]byte(created), &result); err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for i := 2; i <= 9; i++ {
+		rows = append(rows, fmt.Sprintf("- reader%d: Review reader%d.", i, i))
+	}
+	want := "tester is new and starts with no history. Idle subagents, each with its own context:\n" + strings.Join(rows, "\n") + "\n- and 13 more\nGive related work"
+	if !strings.Contains(result.Result, want) {
+		t.Fatal(result.Result)
+	}
+	if !strings.Contains(firstNote, "- reader1: idle. For: Review reader1.") || !strings.Contains(firstNote, "- reader20: idle.") || !strings.Contains(firstNote, "- and 2 more; status lists every one.") {
+		t.Fatal(firstNote)
+	}
+	if surface == "acp" {
+		if !strings.Contains(lastNote, "- reader1: working.") || !strings.Contains(lastNote, "- and 3 more; status lists every one.") {
+			t.Fatal(lastNote)
+		}
+	} else if lastNote != firstNote {
+		t.Fatal("team note changed during a terminal turn", lastNote)
+	}
+	for _, m := range a.Session.Messages() {
+		if strings.HasPrefix(m.Content, "Runtime context: your subagents.") {
+			t.Fatal("team note persisted as conversation history")
+		}
 	}
 }

@@ -572,6 +572,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			parentName = "main"
 		}
 		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q.", a.agentName, parentName)
+		if overlay := a.Session.CurrentChildWork().Instructions; overlay != "" {
+			basePrompt += "\n\n<subagent_instructions>\n" + overlay + "\n</subagent_instructions>"
+		}
 	}
 	var contextWindow uint32
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
@@ -614,10 +617,20 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if prompt := a.Session.ClientPrompt(); prompt != "" {
 		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
 	}
+	var teamNote string
+	if a.HookSurface != "acp" {
+		teamNote = a.childTeamNote()
+	}
 	requestHistory := func() []model.Message {
+		if a.HookSurface == "acp" {
+			teamNote = a.childTeamNote()
+		}
 		history := []model.Message{{Role: "system", Content: system}}
 		if startNote != "" {
 			history = append(history, model.Message{Role: "system", Content: startNote})
+		}
+		if teamNote != "" {
+			history = append(history, model.Message{Role: "system", Content: teamNote})
 		}
 		history = append(history, contextMessages()...)
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)

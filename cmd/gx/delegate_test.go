@@ -41,6 +41,8 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
+	case !parent && last.Content == "Inspect ephemeral tools":
+		text = "No subagent host."
 	case parent && last.Role == "user" && last.Content == "New request while reviewer works":
 		close(f.workingStatusRead)
 		text = "Handled the new request."
@@ -77,6 +79,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	case parent && last.Role == "tool" && strings.Contains(last.Content, "Closed reviewer."):
 		text = "Closed the child."
 	case !parent && last.Role == "user" && last.Content == "fresh":
+		if strings.Contains(req.Messages[0].Content, "<subagent_instructions>") {
+			return nil, fmt.Errorf("closed child instructions were reused")
+		}
 		for _, m := range req.Messages {
 			if m.Role == "user" && m.Content == "first" {
 				return nil, fmt.Errorf("reused closed child history")
@@ -178,9 +183,15 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		text = last.Content
 	case parent && last.Role == "user" && strings.HasPrefix(last.Content, "Delegate "):
 		message := strings.TrimPrefix(last.Content, "Delegate ")
-		args, _ := json.Marshal(map[string]string{"action": "message", "agent": "reviewer", "message": message})
+		args := map[string]string{"action": "message", "agent": "reviewer", "message": message}
+		switch message {
+		case "first":
+			args["instructions"] = "Review the evidence.\nCite the source."
+		case "update":
+			args["instructions"] = "Summarize the evidence."
+		}
 		reason = "tool_calls"
-		delta = map[string]any{"tool_calls": []any{map[string]any{"id": "send-" + message, "index": 0, "type": "function", "function": map[string]string{"name": "subagent", "arguments": `{"request":` + string(args) + "}"}}}}
+		delta = delegateCall("send-"+message, "subagent", map[string]any{"request": args})
 	case parent && last.Role == "tool" && strings.Contains(last.Content, "Sent to reviewer") && os.Getenv("GX_TEST_APPROVAL_DECISION") == "crash":
 		reason = "tool_calls"
 		delta = delegateCall("queued-at-crash", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Continue review."})
@@ -218,11 +229,22 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("unexpected report outcome %q", report.Outcome)
 		}
 	case !parent && last.Role == "user" && last.Content == "first":
+		if !strings.Contains(req.Messages[0].Content, "<subagent_instructions>\nReview the evidence.\nCite the source.\n</subagent_instructions>") {
+			return nil, fmt.Errorf("missing child instructions")
+		}
 		reason = "tool_calls"
 		delta = map[string]any{"tool_calls": []any{map[string]any{"id": "child-read", "index": 0, "type": "function", "function": map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}}}}
 	case !parent && last.Role == "tool" && strings.Contains(last.Content, "file evidence"):
 		text = "child one"
+	case !parent && last.Content == "update":
+		if !strings.Contains(req.Messages[0].Content, "<subagent_instructions>\nSummarize the evidence.\n</subagent_instructions>") || strings.Contains(req.Messages[0].Content, "Cite the source.") {
+			return nil, fmt.Errorf("child did not replace instructions")
+		}
+		text = "updated"
 	case !parent && last.Content == "second":
+		if !strings.Contains(req.Messages[0].Content, "Cite the source.") {
+			return nil, fmt.Errorf("missing resumed instructions")
+		}
 		for _, m := range req.Messages {
 			if m.Role == "assistant" && m.Content == "child one" {
 				text = "child two"
@@ -270,18 +292,22 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 			t.Fatal(err, out.String())
 		}
-		if len(result.Calls) != 1 || result.Calls[0].Name != "subagent" {
+		if args[0] == "--no-save" {
+			if len(result.Calls) != 0 || result.Session != "" {
+				t.Fatal(result)
+			}
+		} else if len(result.Calls) != 1 || result.Calls[0].Name != "subagent" {
 			t.Fatal(result)
 		}
 		return result
 	}
-	quiet := invoke("--no-save", "Batch "+`{"action":"wait"}`)
-	if !strings.Contains(quiet.Final, "No subagent is working") {
-		t.Fatal(quiet)
-	}
 	first := invoke("Delegate first")
 	if !strings.Contains(first.Output, "Parent receipt.") || first.Final != "Parent received child one" {
 		t.Fatal(first)
+	}
+	quiet := invoke("--resume", first.Session, "Batch "+`{"action":"wait"}`)
+	if !strings.Contains(quiet.Final, "No subagent is working") {
+		t.Fatal(quiet)
 	}
 	next := invoke("--resume", first.Session, "Delegate second")
 	if next.Final != "Parent received child two" {
@@ -302,15 +328,18 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 			t.Fatal(err, got.Final)
 		}
 	}
-	checkStatus(`{"action":"status"}`, "reviewer: idle, last work completed, reports final. For: first", true)
-	checkStatus(`{"action":"status","agent":"reviewer"}`, "reviewer: idle, last work completed, reports final. For: first", false)
+	if updated := invoke("--resume", first.Session, "Delegate update"); updated.Final != "Parent received updated" {
+		t.Fatal(updated)
+	}
+	checkStatus(`{"action":"status"}`, "reviewer: idle, last work completed, reports final. For: Review the evidence.", true)
+	checkStatus(`{"action":"status","agent":"reviewer"}`, "reviewer: idle, last work completed, reports final. For: Review the evidence.", false)
 	if got := invoke("--resume", first.Session, "Close reviewer"); got.Final != "Closed the child." {
 		t.Fatal(got)
 	}
 	checkStatus(`{"action":"status"}`, "No subagents yet.", true)
 	checkStatus(`{"action":"status","agent":"reviewer"}`, "No open subagent is named \"reviewer\".\nYou have no open subagents.", false)
 	closed, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
-	if err != nil || closed.ID != d.ID || closed.Total != 2 {
+	if err != nil || closed.ID != d.ID || closed.Total != 3 {
 		t.Fatal(closed, err)
 	}
 	parent, err := session.OpenID(storage, repo, first.Session)
@@ -334,7 +363,7 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	if err != nil || fresh.ID == d.ID || fresh.Total != 1 {
 		t.Fatal(fresh, err)
 	}
-	if got := invoke("--no-save", "Delegate first"); got.Final != first.Final {
+	if got := invoke("--no-save", "Inspect ephemeral tools"); got.Final != "No subagent host." {
 		t.Fatal(got)
 	}
 	page, err := session.SavedPage(storage, repo, true, 100, "")

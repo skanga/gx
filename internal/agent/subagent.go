@@ -35,12 +35,13 @@ var subagentTool = model.Tool{
 				"required":             []string{"action"},
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close", "status", "wait"}},
-					"agent":   map[string]string{"type": "string"},
-					"agents":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
-					"message": map[string]string{"type": "string"},
-					"profile": map[string]string{"type": "string"},
-					"report":  map[string]any{"type": "string", "enum": []string{"final", "every_turn", "never"}, "description": "For message, set when this agent reports back. final reports delegated work, every_turn includes user-started turns, and never reports only failures."},
+					"action":       map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close", "status", "wait"}},
+					"agent":        map[string]string{"type": "string"},
+					"agents":       map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
+					"message":      map[string]string{"type": "string"},
+					"profile":      map[string]string{"type": "string"},
+					"instructions": map[string]string{"type": "string", "description": "Persistent instructions for a new or idle subagent. Omit to keep its current instructions."},
+					"report":       map[string]any{"type": "string", "enum": []string{"final", "every_turn", "never"}, "description": "For message, set when this agent reports back. final reports delegated work, every_turn includes user-started turns, and never reports only failures."},
 				},
 			},
 		},
@@ -401,7 +402,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	}
 	var req struct {
 		Action, Message, Profile string
-		Report                   *string
+		Report, Instructions     *string
 		Agent                    *string
 		Agents                   json.RawMessage
 	}
@@ -409,6 +410,13 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
+	}
+	instructions := ""
+	if req.Instructions != nil {
+		instructions = *req.Instructions
+		if req.Action != "message" || instructions == "" || len(instructions) > 64*1024 || strings.IndexByte(instructions, 0) >= 0 {
+			return a.recordSkipped(call, "invalid", "instructions on a message must be 1 to 65536 bytes of valid text with no NUL character. Leave the field out if you have none.")
+		}
 	}
 	rule := ""
 	if req.Report != nil {
@@ -443,8 +451,8 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		if err := a.Session.Start(call, "Send message to parent"); err != nil {
 			return err
 		}
-		if req.Action != "message" || req.Profile != "" || req.Report != nil || strings.TrimSpace(req.Message) == "" {
-			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message with no profile or reporting rule."}, "")
+		if req.Action != "message" || req.Profile != "" || req.Report != nil || req.Instructions != nil || strings.TrimSpace(req.Message) == "" {
+			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message with no profile, instructions or reporting rule."}, "")
 		}
 		return a.messageParent(ctx, call, lifecycle, req.Message)
 	}
@@ -462,7 +470,8 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return a.recordSkipped(call, "invalid", "Expected action message, an agent name, and a nonempty message.")
 	}
 	h := a.children
-	wasUserClosed := slices.Contains(a.Session.UserClosedChildNames(), name)
+	created := !a.Session.HasChild(name)
+	wasUserClosed := created && slices.Contains(a.Session.UserClosedChildNames(), name)
 	child := h.named[name]
 	if child != nil && req.Profile != "" && req.Profile != child.agent.Session.AgentProfile().Name {
 		return a.recordSkipped(call, "invalid", "This child already has a different profile.")
@@ -478,21 +487,27 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err := a.Session.Start(call, "Send message to named child session"); err != nil {
 		return err
 	}
-	if err := child.agent.Session.AssignChildWork(req.Message, rule); err != nil {
-		return err
-	}
-	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
 	h.mu.Lock()
 	busy := child.outstanding > 0
 	h.mu.Unlock()
+	if busy && instructions != "" {
+		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "child_busy", "result": "The subagent is busy, and instructions can only be set while it is idle. Send the message again without instructions, or wait for its report and then send it with them."}, "")
+	}
+	if err := child.agent.Session.AssignChildWork(req.Message, rule, instructions); err != nil {
+		return err
+	}
+	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
+	if a.parentAgent != nil {
+		receipt = fmt.Sprintf("Sent to %s, which works on it now. Its report arrives on its own when the work ends; keep working or end your turn.", name)
+	}
 	if busy {
 		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", name)
 	}
 	if child.agent.Session.CurrentChildWork().Reporting() == "never" {
 		receipt = fmt.Sprintf("Sent to %s. It will report only if its work fails.", name)
 	}
-	if wasUserClosed {
-		receipt += fmt.Sprintf(" The user closed the earlier %s, so this one starts with no history.", name)
+	if created {
+		receipt += a.newChildContext(name, wasUserClosed)
 	}
 	encoded, _ := json.Marshal(struct {
 		OK     bool   `json:"ok"`
@@ -675,6 +690,121 @@ func batchChildNames(raw json.RawMessage) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// newChildContext tells the parent which existing conversations can take related work.
+// Only the first eight purposes are needed, even when the saved roster is large.
+func (a *Agent) newChildContext(name string, userClosed bool) string {
+	pending := make(map[string]bool)
+	for _, task := range a.Session.PendingChildTasks() {
+		pending[task.Agent] = true
+	}
+	var rows strings.Builder
+	count := 0
+	for _, sibling := range a.Session.OpenChildNames() {
+		if sibling == name || pending[sibling] {
+			continue
+		}
+		count++
+		if count > 8 {
+			continue
+		}
+		work, _ := a.listedChildWork(sibling)
+		rows.WriteString("\n- " + sibling)
+		if work.Purpose != "" {
+			rows.WriteString(": " + work.Purpose)
+		}
+	}
+	if !userClosed && count == 0 {
+		return ""
+	}
+	intro := fmt.Sprintf(" %s is new and starts with no history.", name)
+	if userClosed {
+		intro = fmt.Sprintf(" The user closed the earlier %s, so this one starts with no history.", name)
+	}
+	if count == 0 {
+		return intro
+	}
+	if count > 8 {
+		fmt.Fprintf(&rows, "\n- and %d more", count-8)
+	}
+	return intro + " Idle subagents, each with its own context:" + rows.String() +
+		"\nGive related work to the one whose context fits instead of a new name. Keep or close each as its work requires, and ask the user when you cannot tell."
+}
+
+func (a *Agent) listedChildWork(name string) (session.ChildWork, error) {
+	if child := a.children.named[name]; child != nil {
+		return child.agent.Session.CurrentChildWork(), nil
+	}
+	return a.Session.SavedChildWork(name)
+}
+
+func (a *Agent) childWaitState(name, id string) string {
+	if child := a.children.named[name]; child != nil {
+		a.children.mu.Lock()
+		awaiting := child.awaiting
+		a.children.mu.Unlock()
+		if awaiting {
+			return "waiting for an approval"
+		}
+	}
+	if writer, ok := a.rootAgent().runningChildren.Load(id); ok {
+		if turn := writer.(*Agent).rosterTurn.Load(); turn != nil {
+			switch turn.state {
+			case "needs approval":
+				return "waiting for an approval"
+			case "has a question":
+				return "waiting for the user's answer"
+			}
+		}
+	}
+	return ""
+}
+
+// childTeamNote is request context. The transcript and the user's prompt stay separate.
+func (a *Agent) childTeamNote() string {
+	if a.children == nil {
+		return ""
+	}
+	names := a.Session.OpenChildNames()
+	if len(names) == 0 {
+		return ""
+	}
+	pending := map[string]string{}
+	for _, task := range a.Session.PendingChildTasks() {
+		pending[task.Agent] = task.ChildID
+	}
+	var note strings.Builder
+	note.WriteString("Runtime context: your subagents. Each keeps its own conversation until you close it.")
+	for _, name := range names[:min(len(names), 20)] {
+		work, err := a.listedChildWork(name)
+		if err != nil {
+			return ""
+		}
+		state := "idle"
+		if id := pending[name]; id != "" {
+			state = "working"
+			if waiting := a.childWaitState(name, id); waiting != "" {
+				state = waiting
+				if a.HookSurface != "acp" {
+					state += " when this turn started"
+				}
+			}
+		}
+		fmt.Fprintf(&note, "\n- %s: %s", name, state)
+		if work.Outcome != "" {
+			note.WriteString(", last work " + work.Outcome)
+		}
+		note.WriteByte('.')
+		if work.Purpose != "" {
+			note.WriteString(" For: " + work.Purpose)
+		}
+	}
+	if len(names) > 20 {
+		fmt.Fprintf(&note, "\n- and %d more; status lists every one.", len(names)-20)
+	}
+	note.WriteString("\nManage them with judgment, as a lead manages a team: give related work to an idle one that already has the context, keep one while related work is likely to follow, and close one whose work is done when nothing ahead needs its context. When you cannot tell which ones the user still needs, ask the user at a natural point, such as when your list grows or the task ends, with your suggestion for each. Do not close one only to shorten this list.")
+	return note.String()
 }
 
 func openRoster(names []string) string {
@@ -1702,16 +1832,18 @@ func (a *Agent) childStatus(ctx context.Context, call model.Call, lifecycle *too
 func (a *Agent) childStatusLine(name string) (string, error) {
 	h := a.children
 	state := "idle"
-	var work session.ChildWork
+	work, err := a.listedChildWork(name)
+	if err != nil {
+		return "", err
+	}
 	if child := h.named[name]; child != nil {
 		h.mu.Lock()
-		n, awaiting, tool, started := child.outstanding, child.awaiting, child.toolName, child.toolStart
+		n, tool, started := child.outstanding, child.toolName, child.toolStart
 		h.mu.Unlock()
-		work = child.agent.Session.CurrentChildWork()
 		if n > 0 {
 			state = "working"
-			if awaiting {
-				state = "waiting for an approval"
+			if waiting := a.childWaitState(name, child.agent.Session.ID()); waiting != "" {
+				state = waiting
 			}
 			if tool != "" {
 				state += ", in " + tool + " for " + time.Since(started).Truncate(time.Second).String()
@@ -1722,12 +1854,6 @@ func (a *Agent) childStatusLine(name string) (string, error) {
 			if n > 2 {
 				state += "s"
 			}
-		}
-	} else {
-		var err error
-		work, err = a.Session.SavedChildWork(name)
-		if err != nil {
-			return "", err
 		}
 	}
 	if work.Outcome != "" {
