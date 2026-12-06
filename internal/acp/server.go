@@ -439,10 +439,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
 		v := s.active
-		if v != nil && id == v.a.Session.ID() {
-			if cwd != v.a.Workspace.Root {
-				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
+		if v != nil && id == v.a.Session.ID() && cwd != v.a.Workspace.Root {
+			// The new agent needs the same session's writer lock.
+			if err := s.releaseSession(); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
 			}
+			v = nil
+		}
+		if v != nil && id == v.a.Session.ID() {
 			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
 				s.stopPrompt(agent.ErrEditorReconnect)
 			} else {

@@ -61,6 +61,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	}
 	opts := editorOptions(storage, "ask", "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
 	var id string
+	var replay []string
 	open := func() (func(string, obj) obj, func()) {
 		in, send := io.Pipe()
 		recv, out := io.Pipe()
@@ -90,6 +91,12 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 							}
 						}
 						return m
+					}
+					if method == "session/load" && m["method"] == "session/update" {
+						update := m["params"].(obj)["update"].(obj)
+						if kind := update["sessionUpdate"]; kind == "user_message_chunk" || kind == "agent_message_chunk" {
+							replay = append(replay, update["content"].(obj)["text"].(string))
+						}
 					}
 					if m["method"] != "session/update" {
 						t.Fatal(m)
@@ -157,6 +164,22 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 			if r := request("session/prompt", obj{"sessionId": id, "prompt": []obj{{"type": "text", "text": "hello"}}}); r["result"].(obj)["stopReason"] != "end_turn" {
 				t.Fatal(r)
 			}
+			destination := t.TempDir()
+			moved := request("session/load", obj{"sessionId": id, "cwd": destination, "mcpServers": []obj{}})
+			if config(moved, "model") != "unlisted" || !slices.Equal(replay, []string{"hello", "reply"}) {
+				t.Fatal(moved, replay)
+			}
+			for _, dir := range []string{repo, destination} {
+				page := request("session/list", obj{"cwd": dir})
+				rows := page["result"].(obj)["sessions"].([]any)
+				if dir == repo && len(rows) != 0 {
+					t.Fatalf("old workspace still lists session: %v", rows)
+				}
+				if dir == destination && (len(rows) != 1 || rows[0].(obj)["sessionId"] != id || rows[0].(obj)["title"] != "hello") {
+					t.Fatalf("moved conversation missing: %v", rows)
+				}
+			}
+
 		}()
 	}
 	if !slices.Equal(sent, []string{"remote.invalid unlisted high"}) {

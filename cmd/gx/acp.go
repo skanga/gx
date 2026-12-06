@@ -32,7 +32,7 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, exp
 		if id == "" {
 			s, err = session.Open(storage, w.Root, false)
 		} else {
-			s, err = session.OpenWorkspaceID(storage, w.Root, id)
+			s, err = session.OpenStoredID(storage, w.Root, id)
 		}
 		if err != nil {
 			return nil, err

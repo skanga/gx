@@ -295,7 +295,12 @@ func OpenID(root, repo, target string) (*Session, error) {
 		}
 		target = id
 	}
-	return open(root, repo, target, true)
+	return OpenStoredID(root, repo, target)
+}
+
+// OpenStoredID reopens a profile session in repo, rebinding it under the writer lock.
+func OpenStoredID(root, repo, id string) (*Session, error) {
+	return open(root, repo, id, true)
 }
 
 // OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
