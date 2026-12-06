@@ -786,7 +786,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		}
 	}
 	if action.Call.Name == "read_file" {
-		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && !action.ImageWithheld && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
+		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
 	} else {
 		err = a.Session.FinishWithUsage(call.ID, status, output, edit, action.Usage)
 	}

@@ -1203,6 +1203,29 @@ assert "grep_files" not in exposed and "search" not in exposed and "glob_files" 
 outputs = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
 assert '"name":"grep_files"' in outputs[0] and outputs[1] == "[grep] count 1 matching lines in 1 files for two\n", outputs
 t.close()
+# Session evidence distinguishes a selected range from a complete view after restart.
+note.write_text("line one\nline two\nline three\n")
+steps = [("read_file", {"path": alias.name, "start_line":2, "line_count":1}),
+         ("read_file", {"path": other.name, "line_count":0})]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Read the middle line and the other note.")
+t.expect(b"Session continued.")
+sid = t.status(1, True)
+t.close()
+partial, whole = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert partial == ("<path>real note.md</path>\n<content>\n2\tline two\n"
+                   "... [showing 1 of 3 lines; use start_line/line_count to read more.]\n</content>")
+assert whole == "<path>second.md</path>\n<content>\n1\ttwo\n</content>"
+detail = json.loads(subprocess.check_output([binary, "session", sid, "--json"], cwd=repo, env=job_env))
+assert [f["model_view_covers_full_file"] for f in detail["history"][0]["execution"]["files"]] == [False,True]
+steps = []
+requests.clear()
+t = Terminal(True, extra_env=job_env)
+t.send(b"Recall the selected lines.")
+t.expect(b"Session continued.")
+assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"] == [partial,whole]
+t.close()
 for path in (alias, note, other):
     path.unlink()
 steps = []
@@ -1512,6 +1535,7 @@ assert requests.pop()["messages"][-1]["content"] == "@first-episode-late.txt ple
 
 # Complete inside a quoted mention and continue typing before the original tail.
 os.write(t.fd, b'Before @"./first" after')
+t.expect(b'gx> Before @"./first" after')
 os.write(t.fd, b"\x1b[D" * len('" after'))
 t.expect(b"first\x1b[0m-episode-late.txt")
 os.write(t.fd, b"\t")
@@ -2694,7 +2718,7 @@ assert len(requests) == 4 and b"Second hidden result." not in t.output
 # Resume in a fresh process and recall both handles advertised by the provider.
 recall_env = {"TERM": "xterm-256color", "GX_HOME": str(tmp / "ask-recall-profile")}
 recall_name = "before-restart.txt"
-(repo / recall_name).write_text("FILE_RECALL_BODY" * 2000)
+(repo / recall_name).write_text(("FILE_RECALL_BODY" * 100 + "\n") * 20)
 requests.clear()
 steps = [("read_file", {"path": recall_name}),
          ("shell", {"command": "GX_RECALL_SECRET=fixture python3 -c 'print(42000 * chr(120))'"})]
@@ -2707,7 +2731,7 @@ file_handle = re.search(r'<tool_result_handle>([^<]+)', file_preview).group(1)
 shell_handle = json.loads(shell_preview)["full_output_handle"]
 (repo / recall_name).unlink()
 requests.clear()
-steps = [("read_tool_result", {"handle": file_handle, "start_byte": 2, "byte_count": 8}),
+steps = [("read_tool_result", {"handle": file_handle, "start_byte": len(f"<path>{recall_name}</path>\n<content>\n1 \t".encode()) + 2, "byte_count": 8}),
          ("read_tool_result", {"request": {"handle": shell_handle, "query": "xxx"}})]
 t = Terminal(flags=("ask", "--auto", "--resume", "last", "--no-color", "Recall both saved outputs."),
              first_output=b"gx ask --help", extra_env=recall_env)
@@ -3949,7 +3973,7 @@ history = requests[1]["messages"]
 calls = next(m["tool_calls"] for m in history if m["role"] == "assistant")
 assert [call["id"] for call in calls] == expected_ids
 assert [(m["tool_call_id"], m["content"]) for m in history if m["role"] == "tool"] == [
-    (call_id, f"result-{index}") for index, call_id in enumerate(expected_ids)
+    (call_id, f"<path>id-fixture-{index}.txt</path>\n<content>\n1\tresult-{index}\n</content>") for index, call_id in enumerate(expected_ids)
 ]
 t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the call ID fixtures."),
              first_output=b'"final_output":"Session continued."')
@@ -3980,7 +4004,7 @@ calls = next(m["tool_calls"] for m in history if m["role"] == "assistant")
 assert [call["function"]["arguments"] for call in calls] == ["{}", '{"path":"id-fixture-0.txt"}', "{}", "{}"]
 outputs = [m["content"] for m in history if m["role"] == "tool"]
 assert json.loads(outputs[0])["error"]["details"] == {"failure": "truncated", "received_bytes": 22, "error_offset": 22}
-assert outputs[1] == "result-0"
+assert outputs[1] == "<path>id-fixture-0.txt</path>\n<content>\n1\tresult-0\n</content>"
 assert "JSON object" in json.loads(outputs[2])["error"]["message"]
 assert json.loads(outputs[3])["error"]["details"]["failure"] == "rejected_value"
 t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the mixed batch."),
@@ -4002,7 +4026,7 @@ assert assistant["reasoning_details"] == [{"signature": "opaque-signature", "ext
                                          {"data": "opaque-second"}]
 assert "_tool_call_ids" not in assistant and assistant["content"] is None
 assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"] == "functions/read:0"
-assert tool["content"] == "result-0"
+assert tool["content"] == "<path>id-fixture-0.txt</path>\n<content>\n1\tresult-0\n</content>"
 t = Terminal(flags=("ask", "--json", "--auto", "--resume", result["session_id"], "Recall the reasoning fixture."),
              first_output=b'"final_output":"Session continued."')
 t.close(finished=True)
@@ -4205,6 +4229,8 @@ requests.clear()
 
 original = "αβγ" * 240 + "\nend of complete result"
 (repo / "large.txt").write_text(original)
+original = "<path>large.txt</path>\n<content>\n1\t" + original.replace("\n", "\n2\t") + "\n</content>"
+end_byte = original.encode().index(b"end of complete result") + 1
 steps = [("read_file", {"path": "large.txt"})]
 requests.clear()
 t = Terminal()
@@ -4219,14 +4245,14 @@ assert read["path"] == "large.txt" and not read["model_view_covers_full_file"] a
 assert "\ufffd" not in projected
 requests.clear()
 steps = [
-    ("read_tool_result", {"handle": handle, "start_byte": 1442, "byte_count": 3}),
+    ("read_tool_result", {"handle": handle, "start_byte": end_byte, "byte_count": 3}),
     ("read_tool_result", {"request": {"handle": handle, "query": "complete result"}}),
     ("read_tool_result", {"handle": "../large.txt"}),
 ]
 exchange(t, "Read the omitted bytes and search the result.")
 retrieved = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
-assert 'start_byte="1442" end_byte="1444"' in retrieved[-3] and "\nend\n" in retrieved[-3]
-assert "2|end of complete result" in retrieved[-2]
+assert f'start_byte="{end_byte}" end_byte="{end_byte+2}"' in retrieved[-3] and "\nend\n" in retrieved[-3]
+assert "4|2\tend of complete result" in retrieved[-2]
 assert "ResultHandleNotFound" in retrieved[-1]
 t.close(terminate=True)
 assert configure("unset", budget)["changed"]
@@ -4237,7 +4263,7 @@ assert any(m["role"] == "tool" and m["content"] == original for m in requests[-1
 requests.clear()
 steps = [("read_tool_result", {"handle": handle, "query": "complete result"})]
 exchange(t, "Search again after resuming.")
-assert "2|end of complete result" in requests[-1]["messages"][-1]["content"]
+assert "4|2\tend of complete result" in requests[-1]["messages"][-1]["content"]
 t.send(b"/compact")
 t.expect(b"Context compacted (")
 t.expect(b"gx> ")
@@ -4252,7 +4278,7 @@ assert any(m["role"] == "assistant" and "Read large.txt and verified its content
            and "Read large.txt." in m["content"] and handle in m["content"] for m in messages)
 assert all(m.get("content") != original for m in messages)
 assert any(m["role"] == "user" and m["content"] == "Search again after resuming." for m in messages)
-assert "2|end of complete result" in messages[-1]["content"]
+assert "4|2\tend of complete result" in messages[-1]["content"]
 t.close(terminate=True)
 
 requests.clear()

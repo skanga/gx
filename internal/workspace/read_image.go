@@ -12,8 +12,8 @@ import (
 // Sniff the already-authorized file descriptor. Edits and instruction reads
 // keep their text-only semantics.
 func (a *Action) readFile() (string, error) {
+	a.FullFileView = false
 	a.ReadImage = nil
-	a.ImageWithheld = false
 	f, err := a.workspace.openTextFile(a.Target)
 	if err != nil {
 		return "", err
@@ -25,15 +25,16 @@ func (a *Action) readFile() (string, error) {
 		return "", err
 	}
 	mime := attachment.MediaType(header)
-	if mime == "" {
-		return readTextFrom(r, a.Target)
-	}
+
 	info, err := f.Stat()
 	if err != nil {
 		return "", err
 	}
 	const maxRaw = (5 << 20) / 4 * 3
 	rel, _ := a.workspace.relative(a.Target)
+	if mime == "" {
+		return a.readLines(r, info.Size(), rel)
+	}
 	reason := ""
 	var data []byte
 	var width, height uint32
@@ -60,7 +61,6 @@ func (a *Action) readFile() (string, error) {
 		}
 	}
 	if reason != "" {
-		a.ImageWithheld = true
 		return fmt.Sprintf("<path>%s</path>\n<content>image not attached: %s (%d bytes); %s. Use an available image tool to save a smaller copy to a new file, then read_file the copy.</content>", rel, mime, info.Size(), reason), nil
 	}
 	img, err := attachment.ImageFromBytes(filepath.Base(a.Target), data)
@@ -68,6 +68,7 @@ func (a *Action) readFile() (string, error) {
 		return "", err
 	}
 	img.Width, img.Height = width, height
+	a.FullFileView = true
 	a.ReadImage = &img
 	return fmt.Sprintf("<path>%s</path>\n<content>image attached (%s, %d bytes)</content>", rel, mime, len(data)), nil
 }

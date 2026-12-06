@@ -94,7 +94,7 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		delta = map[string]any{"content": "Checking.\n", "tool_calls": []any{map[string]any{"id": "c1", "index": 0, "type": "function", "function": map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}}}}
 	case 2:
 		last := in.Messages[len(in.Messages)-1]
-		if last.Role != "tool" || last.Content != "from fixture" {
+		if last.Role != "tool" || last.Content != "<path>sample.txt</path>\n<content>\n1\tfrom fixture\n</content>" {
 			return nil, fmt.Errorf("missing read result")
 		}
 		delta = map[string]string{"content": "Verified."}

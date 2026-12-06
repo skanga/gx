@@ -337,22 +337,23 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
-	Usage         *model.Usage
-	find          *findInput
-	vision        *visionPaths
-	ReadImage     *model.Image
-	ImageWithheld bool
-	shell         ShellRun
-	mcpRun        bool
-	mcpOpen       string
-	definition    string
-	lookup        *toolboxSearch
-	install       *skillSource
-	skill         *skillRead
-	Call          model.Call
-	Edit          *model.Edit
-	Instructions  string
-	Routine       bool
+	Usage        *model.Usage
+	find         *findInput
+	vision       *visionPaths
+	ReadImage    *model.Image
+	FullFileView bool
+	lines        readRange
+	shell        ShellRun
+	mcpRun       bool
+	mcpOpen      string
+	definition   string
+	lookup       *toolboxSearch
+	install      *skillSource
+	skill        *skillRead
+	Call         model.Call
+	Edit         *model.Edit
+	Instructions string
+	Routine      bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
 	Target    string
 	workspace *Workspace
@@ -408,6 +409,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		return w.prepareSkill(call, catalog)
 	}
 	var args map[string]string
+	var lines readRange
 	var find *findInput
 	var run ShellRun
 	if call.Name == "shell" {
@@ -424,6 +426,14 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			}
 			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact" && run.Chars == ""}, nil
 		}
+	} else if call.Name == "read_file" {
+		var path string
+		var err error
+		path, lines, err = parseRead(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		args = map[string]string{"path": path}
 	} else if call.Name == "glob_files" || call.Name == "grep_files" {
 		var err error
 		find, err = parseFind(call)
@@ -463,7 +473,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if err != nil {
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, args: args, Instructions: ins, shell: run}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, shell: run}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {

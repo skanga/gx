@@ -141,7 +141,7 @@ func TestDiscoveryAndRead(t *testing.T) {
 	}{
 		{"list_files", map[string]string{}, "src/a.txt\n"},
 		{"search", map[string]string{"query": "needle", "path": ""}, "src/a.txt:2: needle text\n"},
-		{"read_file", map[string]string{"path": "src/a.txt"}, "test\nneedle text\n"},
+		{"read_file", map[string]string{"path": "src/a.txt"}, "<path>src/a.txt</path>\n<content>\n1\ttest\n2\tneedle text\n</content>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := prep(t, w, tc.name, tc.args)
@@ -495,8 +495,8 @@ func TestImageReadAdmission(t *testing.T) {
 			t.Fatal(text, err)
 		}
 		attached := tc.notice == "image attached"
-		if (a.ReadImage != nil) != attached || a.ImageWithheld == attached {
-			t.Fatal(tc.name, a.ReadImage, a.ImageWithheld)
+		if (a.ReadImage != nil) != attached || a.FullFileView != attached {
+			t.Fatal(tc.name, a.ReadImage, a.FullFileView)
 		}
 	}
 }
