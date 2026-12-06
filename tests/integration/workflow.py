@@ -3791,15 +3791,17 @@ light_reply = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\"
 fence_reply = b"\x1b[?62;22c"
 ask_theme_env = {"GX_HOME":str(theme_home), "GX_THEME":"geist", "COLORFGBG":"15;0",
                  "COLORTERM":"truecolor", "NO_COLOR":"", "TERM":"xterm-256color"}
-t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=probe, extra_env=ask_theme_env)
-os.write(t.fd, light_reply + fence_reply)
-t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
-t.expect(b"Done.")
-t.close(finished=True)
+for theme_env, override in (("", "geist"), ("geist", "dark")):
+    t = Terminal(flags=("ask", "--no-save", "--config", "theme=" + override, "Render a streamed Markdown fixture."),
+                 first_output=probe, extra_env=dict(ask_theme_env, GX_THEME=theme_env))
+    os.write(t.fd, light_reply + fence_reply)
+    t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
+    t.expect(b"Done.")
+    t.close(finished=True)
 # The probe can share a read with typeahead; complete the approval only after its prompt.
 notification_home = tmp / "notification-profile"
 notification_home.mkdir()
-(notification_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
+(notification_home / "settings.json").write_text('{"experimental":{"hooks":false}}')
 notification_env = dict(ask_theme_env, GX_HOME=str(notification_home), AI_AGENT="")
 (notification_home / "hooks.json").write_text(json.dumps({"hooks": {"Notification": [
     {"matcher": kind, "hooks": [{"type": "command", "command":
@@ -3822,7 +3824,7 @@ def expect_ask_notification(kind, message):
 
 requests.clear()
 steps = [("read_file", {"path":"sample.txt"})]
-t = Terminal(flags=("ask", "--ask", "--no-save", "Approve a read."), first_output=probe, extra_env=notification_env)
+t = Terminal(flags=("ask", "--ask", "--no-save", "--config", "experimental.hooks=on", "Approve a read."), first_output=probe, extra_env=notification_env)
 os.write(t.fd, b"y" + light_reply + fence_reply)
 t.expect(b"Allow? [y/N]")
 expect_ask_notification("permission_prompt", "gx needs your permission to continue")
@@ -3831,6 +3833,7 @@ t.send(b"")
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 2 and "Tool result body." in requests[-1]["messages"][-1]["content"]
+(notification_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
 t = Terminal(first_output=b"\x1b]11;?\x1b\\\x1b[c", extra_env={"GX_HOME":str(theme_home), "GX_THEME":"geist",
              "COLORFGBG":"15;0", "COLORTERM":"truecolor", "NO_COLOR":"", "TERM":"xterm-256color"})
 os.write(t.fd, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c")

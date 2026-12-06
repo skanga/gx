@@ -31,6 +31,8 @@ import (
 )
 
 type askOverrides struct {
+	theme                        string
+	hooks                        *bool
 	effort                       string
 	fast, ultra, strict, context *bool
 	limits                       map[string]uint64
@@ -57,12 +59,19 @@ func (o *askOverrides) set(raw string) error {
 			o.limits = make(map[string]uint64)
 		}
 		o.limits[key] = n
-	case "fast_mode", "ultrafast_mode", "provider_strict", "context":
+	case "theme":
+		if !profile.ValidThemeName(value) {
+			return fmt.Errorf("invalid value for theme: %s", value)
+		}
+		o.theme = value
+	case "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
 		enabled := value == "on" || value == "true"
 		if !enabled && value != "off" && value != "false" {
 			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
 		}
 		switch key {
+		case "experimental.hooks":
+			o.hooks = &enabled
 		case "fast_mode":
 			o.fast = &enabled
 		case "ultrafast_mode":
@@ -462,20 +471,21 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var display *askTerminal
 	readLine := terminal.NewPromptReader(os.Stdin)
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
-		display = &askTerminal{out: os.Stdout, storage: storage}
+		display = &askTerminal{out: os.Stdout}
 		display.restoreOutputSources(ops)
 		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 		var background *bool
-		if color && stdinTTY && profile.ThemeFollowsBackground(storage) {
+		theme := profile.RequestTheme(storage, o.overrides.theme)
+		if color && stdinTTY && profile.NamedThemeFollowsBackground(theme) {
 			background, readLine, err = terminal.ProbePromptBackground(ctx, os.Stdin, os.Stdout)
 			if err != nil {
 				return fail(1, "TerminalError", err)
 			}
 		}
-		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
+		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, profile.NamedPalette(storage, theme, color, background))
 		defer display.finishLine()
 	}
-	a := agent.Agent{HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	a := agent.Agent{HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
 	var sessionHooks agent.SessionHooks
 	defer sessionHooks.End(&a, "exit")
 	defer sessionHooks.Close()

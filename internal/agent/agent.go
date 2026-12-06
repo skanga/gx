@@ -45,6 +45,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	HookActivation          profile.HookActivation
 	modeMu                  sync.RWMutex
 	heldHookNotices         map[string][2]string
 	sessionStartMu          sync.Mutex

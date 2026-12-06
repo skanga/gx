@@ -36,7 +36,7 @@ func (h *SessionHooks) End(a *Agent, reason string) {
 	if !started || entry.surface == "subagent" {
 		return
 	}
-	ev := hooks.Event{Name: "SessionEnd", Match: reason, Surface: entry.surface, SessionID: id, Mode: entry.mode, Fields: map[string]any{"reason": reason}}
+	ev := hooks.Event{Activation: a.HookActivation, Name: "SessionEnd", Match: reason, Surface: entry.surface, SessionID: id, Mode: entry.mode, Fields: map[string]any{"reason": reason}}
 	if reason == "exit" {
 		if h.deadline.IsZero() {
 			h.deadline = time.Now().Add(1500 * time.Millisecond)
@@ -56,16 +56,16 @@ func (h *SessionHooks) Notification(a *Agent, kind, message string) {
 		return
 	}
 	root, cwd := a.Profile, a.Workspace.LaunchDirectory
-	ev := hooks.Event{Name: "Notification", Match: kind, Surface: a.HookSurface, SessionID: a.Session.ID(), Fields: map[string]any{"notification_type": kind, "message": message}}
+	ev := hooks.Event{Activation: a.HookActivation, Name: "Notification", Match: kind, Surface: a.HookSurface, SessionID: a.Session.ID(), Fields: map[string]any{"notification_type": kind, "message": message}}
 	h.detach(root, cwd, ev)
 }
 
 func (h *SessionHooks) detach(root, cwd string, ev hooks.Event) {
-	enabled, err := profile.HooksEnabled(root)
+	enabled, err := ev.Activation.Enabled(root)
 	if err != nil || !enabled {
 		return
 	}
-	list, err := profile.LoadHooks(root, cwd)
+	list, err := ev.Activation.Load(root, cwd)
 	if err != nil || list.Refused || !slices.ContainsFunc(list.Hooks, func(def profile.Hook) bool {
 		return def.Event == ev.Name && def.Matches(ev.Match) && def.Status == "trusted"
 	}) {

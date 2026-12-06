@@ -58,6 +58,7 @@ func matches(h profile.Hook, event, match string) bool {
 }
 
 type Event struct {
+	Activation                                            profile.HookActivation
 	Name, Match, Surface, SessionID, TranscriptPath, Mode string
 	Carried                                               bool
 	Fields                                                map[string]any
@@ -67,12 +68,12 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 	event, match := ev.Name, ev.Match
 	result := Outcome{Kind: "hook_test", Event: event, Decision: "proceed", Notices: []Notice{}}
 	if !sample {
-		enabled, err := profile.HooksEnabled(root)
+		enabled, err := ev.Activation.Enabled(root)
 		if !enabled || err != nil {
 			return result, err
 		}
 	}
-	list, err := profile.LoadHooks(root, cwd)
+	list, err := ev.Activation.Load(root, cwd)
 	if err != nil {
 		return result, err
 	}
@@ -98,7 +99,7 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 		if !matches(saved, event, match) {
 			continue
 		}
-		current, err := profile.LoadHooks(root, cwd)
+		current, err := ev.Activation.Load(root, cwd)
 		if err != nil {
 			return result, err
 		}

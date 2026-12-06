@@ -203,7 +203,18 @@ func readHookFile(path string, private bool) ([]byte, error) {
 	return data, err
 }
 
+// HookActivation supplies a one-run preference while preserving live profile
+// reads when the caller has no override.
+type HookActivation struct{ Override *bool }
+
 func HooksEnabled(root string) (bool, error) {
+	return (HookActivation{}).Enabled(root)
+}
+
+func (h HookActivation) Enabled(root string) (bool, error) {
+	if h.Override != nil {
+		return *h.Override, nil
+	}
 	var settings struct{ Experimental struct{ Hooks bool } }
 	data, err := readHookFile(filepath.Join(root, SettingsFile), false)
 	if errors.Is(err, os.ErrNotExist) {
@@ -298,6 +309,10 @@ func (list *HookInventory) readFile(path, layer string) error {
 }
 
 func LoadHooks(root, workspace string) (HookInventory, error) {
+	return (HookActivation{}).Load(root, workspace)
+}
+
+func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 	result := HookInventory{Hooks: []Hook{}, Problems: []string{}, trust: hookTrust{Version: 1, Trusted: []json.RawMessage{}, Disabled: []disabledHook{}, Folders: []string{}, Approved: []HookApproval{}}}
 	var err error
 	workspace, err = filepath.EvalSymlinks(workspace)
@@ -321,7 +336,7 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 		return result, errors.New("missing profile root")
 	}
 	result.folderRefused = filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != workspace && inside(workspace, home)
-	result.Enabled, err = HooksEnabled(root)
+	result.Enabled, err = h.Enabled(root)
 	if err != nil {
 		return result, err
 	}

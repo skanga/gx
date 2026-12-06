@@ -14,7 +14,7 @@ func (a *Agent) ConfigChange(ctx context.Context, source, key, oldValue, newValu
 	if a.Profile == "" {
 		return "", nil
 	}
-	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,
 		Name: "ConfigChange", Surface: a.HookSurface, SessionID: a.Session.ID(), Match: source,
 		Fields: map[string]any{"source": source, "key": key, "old_value": oldValue, "new_value": newValue},
 	}, false)
@@ -22,7 +22,7 @@ func (a *Agent) ConfigChange(ctx context.Context, source, key, oldValue, newValu
 }
 
 func (a *Agent) ModelSwitch(ctx context.Context, event, oldModel, newModel string) (hooks.Outcome, string) {
-	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,
 		Name: event, Surface: a.HookSurface, SessionID: a.Session.ID(),
 		Fields: map[string]any{"old_model": oldModel, "new_model": newModel},
 	}, false)

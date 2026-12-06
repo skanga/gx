@@ -55,7 +55,7 @@ func (h *toolHooks) dispatch(ctx context.Context, event string, call model.Call,
 }
 
 func (a *Agent) dispatchHook(ctx context.Context, event, match string, carried bool, fields map[string]any) (hooks.Outcome, error) {
-	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Name: event, Match: match, Surface: a.HookSurface, Carried: carried, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation, Name: event, Match: match, Surface: a.HookSurface, Carried: carried, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
 	a.showHookNotices(outcome)
 	return outcome, err
 }
@@ -259,7 +259,7 @@ func (h *toolHooks) replacement(name, text string) string {
 // fx finalizes an explicitly interrupted turn before observing the event. Its
 // finalization scope uses the default ask mode and has no transcript path.
 func (a *Agent) interruptHook(ctx context.Context, turnID uint64) {
-	outcome, _ := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{
+	outcome, _ := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,
 		Name: "Interrupt", Surface: a.HookSurface, SessionID: a.Session.ID(), Mode: "ask",
 		Fields: map[string]any{"fx_turn_id": turnID},
 	}, false)

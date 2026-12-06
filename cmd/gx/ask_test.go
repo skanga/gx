@@ -397,27 +397,49 @@ func TestAskBlockedPromptNotice(t *testing.T) {
 	if _, err := profile.ChangeHookTrust(context.Background(), storage, repo, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []string{"--json", "--stream-events"} {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--no-save", flag, "blocked")
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		_ = cmd.Run()
-		var got struct {
-			Exit    int `json:"exit_code"`
-			Output  string
-			Notices []struct{ Topic, Tone, Text string }
-			Type    string
-			Calls   []askCall `json:"tool_calls"`
+	for _, enabled := range []bool{true, false} {
+		settings := fmt.Sprintf(`{"experimental":{"hooks":%t}}`, enabled)
+		settingsFile := filepath.Join(storage, "settings.json")
+		if err := os.WriteFile(settingsFile, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
 		}
-		lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal([]byte(lines[len(lines)-1]), &got) != nil || got.Exit != 1 || got.Output != "" || len(got.Calls) != 0 || len(got.Notices) != 1 {
-			t.Fatal(stdout.String(), stderr.String())
+		for _, flag := range []string{"--json", "--stream-events"} {
+			args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--no-save", flag}
+			if !enabled {
+				args = append(args, "--config", "experimental.hooks=on")
+			}
+			cmd := exec.Command(os.Args[0], append(args, "blocked")...)
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			var got struct {
+				Exit    int `json:"exit_code"`
+				Output  string
+				Notices []struct{ Topic, Tone, Text string }
+				Type    string
+				Calls   []askCall `json:"tool_calls"`
+			}
+			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal([]byte(lines[len(lines)-1]), &got) != nil || got.Exit != 1 || got.Output != "" || len(got.Calls) != 0 || len(got.Notices) != 1 {
+				t.Fatal(stdout.String(), stderr.String())
+			}
+			n := got.Notices[0]
+			if n.Topic != "hooks" || n.Tone != "warning" || n.Text != "A hook blocked this prompt: policy" || strings.TrimSpace(stderr.String()) != "[notice] "+n.Text || flag == "--stream-events" && got.Type != "result" {
+				t.Fatal(stdout.String(), stderr.String())
+			}
 		}
-		n := got.Notices[0]
-		if n.Topic != "hooks" || n.Tone != "warning" || n.Text != "A hook blocked this prompt: policy" || strings.TrimSpace(stderr.String()) != "[notice] "+n.Text || flag == "--stream-events" && got.Type != "result" {
-			t.Fatal(stdout.String(), stderr.String())
+		if enabled {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--no-save", "--config", "experimental.hooks=off", "allowed")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=allowed")
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != "allowed" {
+				t.Fatalf("%s %v", out, err)
+			}
+		}
+		if raw, err := os.ReadFile(settingsFile); err != nil || string(raw) != settings {
+			t.Fatalf("settings changed: %s %v", raw, err)
 		}
 	}
 }

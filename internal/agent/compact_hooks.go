@@ -21,7 +21,7 @@ func (a *Agent) compactHooks(ctx context.Context, event, trigger string, removed
 		fields["removed_turns"] = removed
 		fields["summary_bytes"] = size
 	}
-	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Name: event, Match: trigger, Surface: a.HookSurface, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation, Name: event, Match: trigger, Surface: a.HookSurface, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
 	if err != nil {
 		return "", err
 	}

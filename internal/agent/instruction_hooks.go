@@ -24,11 +24,11 @@ func (a *Agent) instructionFilter(ctx context.Context) func(string, os.FileInfo)
 	if a.Profile == "" {
 		return nil
 	}
-	enabled, err := profile.HooksEnabled(a.Profile)
+	enabled, err := a.HookActivation.Enabled(a.Profile)
 	if err != nil || !enabled {
 		return nil
 	}
-	inventory, err := profile.LoadHooks(a.Profile, a.Workspace.LaunchDirectory)
+	inventory, err := a.HookActivation.Load(a.Profile, a.Workspace.LaunchDirectory)
 	if err != nil || inventory.Refused {
 		return nil
 	}
@@ -61,7 +61,7 @@ func (a *Agent) instructionFilter(ctx context.Context) func(string, os.FileInfo)
 		if rel, err := filepath.Rel(filepath.Dir(path), a.Workspace.LaunchDirectory); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			reason = "session_start"
 		}
-		outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{
+		outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,
 			Name: "InstructionsLoaded", Match: reason, Surface: a.HookSurface, SessionID: id,
 			Fields: map[string]any{"file_path": path, "load_reason": reason},
 		}, false)

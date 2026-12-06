@@ -26,9 +26,18 @@ func SavedTheme(storage string) (string, error) {
 	return settings.Theme, err
 }
 
-func ConfiguredTheme(storage string) string {
+func ValidThemeName(name string) bool {
+	return name != "." && name != ".." && themeName.MatchString(name)
+}
+
+func ConfiguredTheme(storage string) string { return RequestTheme(storage, "") }
+
+func RequestTheme(storage, override string) string {
 	if name := os.Getenv("GX_THEME"); name != "" {
 		return name
+	}
+	if override != "" {
+		return override
 	}
 	if storage != "" {
 		if name, _ := SavedTheme(storage); name != "" {
@@ -40,7 +49,11 @@ func ConfiguredTheme(storage string) string {
 
 // ThemeFollowsBackground reports whether terminal detection can affect the palette.
 func ThemeFollowsBackground(storage string) bool {
-	switch strings.ToLower(ConfiguredTheme(storage)) {
+	return NamedThemeFollowsBackground(ConfiguredTheme(storage))
+}
+
+func NamedThemeFollowsBackground(name string) bool {
+	switch strings.ToLower(name) {
 	case "light", "dark", "fx-light", "fx-dark":
 		return false
 	}
@@ -78,7 +91,7 @@ func NamedPalette(storage, name string, color bool, background *bool) syntax.Pal
 	case "", "fx":
 		return fallback
 	}
-	if !filepath.IsLocal(name) || name == "." || !themeName.MatchString(name) {
+	if !filepath.IsLocal(name) || !ValidThemeName(name) {
 		return fallback
 	}
 	truecolor := TerminalTruecolor()

@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"gx/internal/profile"
+	"gx/internal/syntax"
 	"gx/internal/terminal"
 
 	"github.com/charmbracelet/x/term"
@@ -16,7 +16,6 @@ import (
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
-	storage       string
 	out           io.Writer
 	group         askToolGroup
 	painted       string
@@ -27,9 +26,8 @@ type askTerminal struct {
 	markdown      *terminal.MarkdownStream
 }
 
-func (t *askTerminal) header(model, effort string, fast, ultra, color bool, background *bool) {
+func (t *askTerminal) header(model, effort string, fast, ultra, color bool, palette syntax.Palette) {
 	t.color = color
-	palette := profile.SyntaxPalette(t.storage, color, background)
 	t.markdown = terminal.NewMarkdownStream(t.out, color, palette, t.columns)
 	name := "gx"
 	if color {
