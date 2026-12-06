@@ -40,6 +40,15 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
+	case parent && last.Role == "user" && strings.HasPrefix(last.Content, "Batch "):
+		var args map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(last.Content, "Batch ")), &args); err != nil {
+			return nil, err
+		}
+		reason = "tool_calls"
+		delta = delegateCall(fmt.Sprintf("batch-%d", len(req.Messages)), "subagent", args)
+	case parent && last.Role == "tool" && len(req.Messages) >= 3 && strings.HasPrefix(req.Messages[len(req.Messages)-3].Content, "Batch "):
+		text = last.Content
 	case parent && last.Content == "Close reviewer":
 		reason = "tool_calls"
 		delta = delegateCall("close-reviewer", "subagent", map[string]string{"action": "close", "agent": "reviewer"})
@@ -149,7 +158,7 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: [DONE]\n\n"))}, nil
 }
 
-func delegateCall(id, name string, args map[string]string) any {
+func delegateCall(id, name string, args any) any {
 	payload, _ := json.Marshal(args)
 	return map[string]any{"tool_calls": []any{map[string]any{"id": id, "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": string(payload)}}}}
 }
@@ -288,5 +297,74 @@ func TestAskChildApproval(t *testing.T) {
 				t.Fatal("unexpected write", string(b), err)
 			}
 		})
+	}
+}
+
+func TestAskBatchClose(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := parent.ID()
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		child, err := parent.OpenChild(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	run := func(request string) askResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--json", "--resume", id, "Batch "+request)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE=auto")
+		var res askResult
+		var out, diag bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &diag
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err, out.String(), diag.String())
+		}
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil || len(res.Calls) != 1 {
+			t.Fatal(err, out.String())
+		}
+		return res
+	}
+	if got := run(`{"action":"close","agents":["alpha","INVALID"]}`); got.Calls[0].Status == "success" {
+		t.Fatal(got)
+	}
+	if got := run(`{"action":"close","agent":"alpha","agents":["alpha"]}`); got.Calls[0].Status == "success" {
+		t.Fatal(got)
+	}
+	var mixed struct {
+		OK     bool
+		Result string
+	}
+	got := run(`{"action":"close","agents":["beta","ghost","alpha","beta"]}`)
+	if err := json.Unmarshal([]byte(got.Final), &mixed); err != nil || !mixed.OK || mixed.Result != "Closed beta.\nNo open subagent is named \"ghost\".\nClosed alpha.\nOpen subagents: gamma.\nA later message to a closed name starts a new one." {
+		t.Fatal(got, err)
+	}
+	got = run(`{"action":"close","agents":["alpha","beta"]}`)
+	var none struct {
+		OK   bool
+		Code string `json:"error_code"`
+	}
+	if err := json.Unmarshal([]byte(got.Final), &none); err != nil || none.OK || none.Code != "child_unavailable" {
+		t.Fatal(got, err)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if _, err := session.Inspect(storage, repo, id+"/"+name, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -55,6 +55,15 @@ func childProfile(root, id string, create bool) (string, error) {
 	return dir, nil
 }
 
+// OpenChildNames lists the currently open children in creation order.
+func (s *Session) OpenChildNames() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return orderedChildren(s.state.Children, s.state.ChildOrder)
+}
+
+func ValidChildName(name string) bool { return name != "parent" && agentNamePattern.MatchString(name) }
+
 // HasChild checks saved membership without opening or creating a child session.
 func (s *Session) HasChild(name string) bool {
 	s.mu.Lock()
@@ -67,9 +76,6 @@ func (s *Session) HasChild(name string) bool {
 func (s *Session) ArchiveChild(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.memory {
-		return nil
-	}
 	id, ok := s.state.Children[name]
 	if !ok {
 		return os.ErrNotExist
@@ -105,6 +111,12 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		}
 		child := NewEphemeral(s.state.workspace())
 		child.id = hex.EncodeToString(id[:])
+		if s.state.Children == nil {
+			s.state.Children = make(map[string]string)
+		}
+		s.state.Children[name] = child.id
+		s.state.ChildOrder = append(s.state.ChildOrder, name)
+		delete(s.state.ClosedChildren, name)
 		child.childDepth = s.childDepth + 1
 		return child, nil
 	}

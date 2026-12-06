@@ -19,7 +19,7 @@ import (
 
 var subagentTool = model.Tool{
 	Name:        "subagent",
-	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation.",
+	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order.",
 	Parameters: map[string]any{
 		"type":                 "object",
 		"required":             []string{"request"},
@@ -27,11 +27,12 @@ var subagentTool = model.Tool{
 		"properties": map[string]any{
 			"request": map[string]any{
 				"type":                 "object",
-				"required":             []string{"action", "agent"},
+				"required":             []string{"action"},
 				"additionalProperties": false,
 				"properties": map[string]any{
 					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close"}},
 					"agent":   map[string]string{"type": "string"},
+					"agents":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
 					"message": map[string]string{"type": "string"},
 					"profile": map[string]string{"type": "string"},
 				},
@@ -120,43 +121,61 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if raw.Request != nil {
 		args = string(raw.Request)
 	}
-	var req struct{ Action, Agent, Message, Profile string }
+	var req struct {
+		Action, Message, Profile string
+		Agent                    *string
+		Agents                   json.RawMessage
+	}
 	dec := json.NewDecoder(strings.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
 	}
+	if req.Agents != nil {
+		if req.Agent != nil || req.Action != "close" || req.Message != "" || req.Profile != "" {
+			return a.recordSkipped(call, "invalid", "Use agents only with close and without agent, message or profile.")
+		}
+		names, err := batchChildNames(req.Agents)
+		if err != nil {
+			return a.recordSkipped(call, "invalid", err.Error())
+		}
+		return a.endChildWork(ctx, call, lifecycle, names, true, true)
+	}
+	if req.Agent == nil || !session.ValidChildName(*req.Agent) {
+		return a.recordSkipped(call, "invalid", "Expected a child agent name.")
+	}
+	name := *req.Agent
 	if req.Action == "stop" || req.Action == "close" {
-		return a.endChildWork(ctx, call, lifecycle, req.Agent, req.Action == "close")
+		return a.endChildWork(ctx, call, lifecycle, []string{name}, req.Action == "close", false)
 	}
 	if req.Action == "approve" || req.Action == "deny" {
-		return a.answerChildApproval(ctx, call, lifecycle, req.Agent, req.Action, req.Message)
+		return a.answerChildApproval(ctx, call, lifecycle, name, req.Action, req.Message)
 	}
 	if req.Action != "message" || strings.TrimSpace(req.Message) == "" {
 		return a.recordSkipped(call, "invalid", "Expected action message, an agent name, and a nonempty message.")
 	}
 	h := a.children
-	child := h.named[req.Agent]
+	child := h.named[name]
 	if child != nil && req.Profile != "" && req.Profile != child.agent.Session.AgentProfile().Name {
 		return a.recordSkipped(call, "invalid", "This child already has a different profile.")
 	}
 	if child == nil {
 		var err error
-		child, err = a.openAskChild(req.Agent, req.Profile)
+		child, err = a.openAskChild(name, req.Profile)
 		if err != nil {
 			return a.recordSkipped(call, "error", err.Error())
 		}
-		h.named[req.Agent] = child
+		h.named[name] = child
 	}
 	if err := a.Session.Start(call, "Send message to named child session"); err != nil {
 		return err
 	}
-	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", req.Agent)
+	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
 	h.mu.Lock()
 	busy := child.outstanding > 0
 	h.mu.Unlock()
 	if busy {
-		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", req.Agent)
+		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", name)
 	}
 	encoded, _ := json.Marshal(struct {
 		OK     bool   `json:"ok"`
@@ -167,9 +186,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err != nil {
 		return err
 	}
-	h.schedule(child, req.Agent, call.ID, req.Message)
+	h.schedule(child, name, call.ID, req.Message)
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, req.Agent, "completed", text, nil)
+		a.ToolEvent(call, name, "completed", text, nil)
 	}
 	if !a.groupsTool(call) {
 		a.printToolResult(text+"\n", false)
@@ -215,14 +234,93 @@ func (h *askChildren) schedule(child *askChild, name, workID, message string) {
 	}()
 }
 
-func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *toolHooks, name string, closeChild bool) error {
+func batchChildNames(raw json.RawMessage) ([]string, error) {
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, err
+	}
+	if len(list) == 0 || len(list) > 256 {
+		return nil, errors.New("close takes between 1 and 256 agent names")
+	}
+	seen := map[string]bool{}
+	names := make([]string, 0, len(list))
+	for _, name := range list {
+		if !session.ValidChildName(name) {
+			return nil, fmt.Errorf("invalid child agent name %q", name)
+		}
+		if !seen[name] {
+			names = append(names, name)
+			seen[name] = true
+		}
+	}
+	return names, nil
+}
+
+func openRoster(names []string) string {
+	if len(names) == 0 {
+		return "You have no open subagents."
+	}
+	text := "Open subagents: " + strings.Join(names[:min(len(names), 8)], ", ")
+	if len(names) > 8 {
+		text += fmt.Sprintf(", and %d more", len(names)-8)
+	}
+	return text + "."
+}
+
+func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *toolHooks, names []string, closeChild, batch bool) error {
+	if err := a.Session.Start(call, "End named child work"); err != nil {
+		return err
+	}
+	lines := make([]string, 0, len(names)+2)
+	code := ""
+	missing, success := false, false
+	for _, name := range names {
+		line, problem := a.endOneChild(name, closeChild)
+		lines = append(lines, line)
+		if problem == "" {
+			success = true
+		} else if problem == "child_unavailable" {
+			missing = true
+			if code == "" {
+				code = problem
+			}
+		} else {
+			code = problem
+		}
+	}
+	if missing {
+		lines = append(lines, openRoster(a.Session.OpenChildNames()))
+	}
+	if batch {
+		lines = append(lines, "A later message to a closed name starts a new one.")
+	} else if success && closeChild {
+		lines[0] += " A later message to " + names[0] + " starts a new one."
+	}
+	status := "completed"
+	response := map[string]any{"ok": success, "result": strings.Join(lines, "\n")}
+	if !success {
+		status = "error"
+		response["error_code"] = code
+	}
+	encoded, _ := json.Marshal(response)
+	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded)})
+	if err != nil {
+		return err
+	}
+	if a.ToolEvent != nil {
+		a.ToolEvent(call, strings.Join(names, ", "), status, text, nil)
+	}
+	if !a.groupsTool(call) {
+		a.printToolResult(text+"\n", status != "completed")
+	}
+	return nil
+}
+
+func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 	h := a.children
 	child := h.named[name]
 	if child == nil && !a.Session.HasChild(name) {
-		return a.recordSkipped(call, "invalid", "No open subagent named "+name+".")
-	}
-	if err := a.Session.Start(call, "End named child work"); err != nil {
-		return err
+		return fmt.Sprintf("No open subagent is named %q.", name), "child_unavailable"
 	}
 	n := 0
 	if child != nil {
@@ -247,56 +345,41 @@ func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *to
 		}
 		child.ctx, child.cancel, child.done = nil, nil, nil
 	}
-	result := name + " was not working."
-	if n > 0 {
-		result = "Stopped " + name + ": its turn ended"
+	if !closeChild {
+		if n == 0 {
+			return name + " was not working.", ""
+		}
+		result := "Stopped " + name + ": its turn ended"
 		switch {
 		case n == 2:
 			result += ", and the message waiting for it was dropped"
 		case n > 2:
 			result += fmt.Sprintf(", and the %d messages waiting for it were dropped", n-1)
 		}
-		result += "."
+		return result + ".", ""
 	}
-	status := "completed"
-	if closeChild {
-		if err := a.Session.ArchiveChild(name); err != nil {
-			status = "error"
-			result = fmt.Sprintf("The close of %s could not be saved: %v", name, err)
-		} else {
-			result = "Closed " + name
-			if n > 0 {
-				result += ", ending its turn"
-			}
-			result += "."
-			if n == 2 {
-				result += " The message waiting for it was dropped."
-			}
-			if n > 2 {
-				result += fmt.Sprintf(" The %d messages waiting for it were dropped.", n-1)
-			}
-			result += " A later message to " + name + " starts a new one."
-			if child != nil {
-				child.agent.Workspace.CloseShellJobs()
-				if err := child.agent.Session.Close(); err != nil {
-					return err
-				}
-				delete(h.named, name)
-			}
+	if err := a.Session.ArchiveChild(name); err != nil {
+		return fmt.Sprintf("The close of %s could not be saved: %v", name, err), "close_not_saved"
+	}
+	result := "Closed " + name
+	if n > 0 {
+		result += ", ending its turn"
+	}
+	result += "."
+	switch {
+	case n == 2:
+		result += " The message waiting for it was dropped."
+	case n > 2:
+		result += fmt.Sprintf(" The %d messages waiting for it were dropped.", n-1)
+	}
+	if child != nil {
+		delete(h.named, name)
+		child.agent.Workspace.CloseShellJobs()
+		if err := child.agent.Session.Close(); err != nil {
+			result += " " + err.Error()
 		}
 	}
-	encoded, _ := json.Marshal(map[string]any{"ok": status == "completed", "result": result})
-	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded)})
-	if err != nil {
-		return err
-	}
-	if a.ToolEvent != nil {
-		a.ToolEvent(call, name, status, text, nil)
-	}
-	if !a.groupsTool(call) {
-		a.printToolResult(text+"\n", status != "completed")
-	}
-	return nil
+	return result, ""
 }
 
 func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
