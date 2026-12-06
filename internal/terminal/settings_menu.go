@@ -25,6 +25,7 @@ var settingsRows = []settingRow{
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
 	{profile.SlashMenuCategories, "Slash menu categories", "Interface", "Show categories and skill sources in slash-command results"},
 	{profile.CollapseToolCalls, "Collapse tool calls", "Interface", "Show only a summary for each group of tool calls"},
+	{profile.MessageBackground, "Message background", "Interface", "Fill the background behind your sent messages"},
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
@@ -134,6 +135,8 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.MessageBackground:
+		return onOff(t.messageBackground)
 	case profile.SlashMenuCategories:
 		return onOff(t.slashMenuCategories)
 	case profile.CollapseToolCalls:

@@ -121,6 +121,8 @@ type Terminal struct {
 	Version             string
 	sessionTitles       bool
 	sound               profile.Sound
+	messageBackground   bool
+	terminalBG          *terminalBackground
 	slashMenuCategories bool
 	collapseTools       bool
 	group               toolGroup
@@ -552,6 +554,8 @@ func (t *Terminal) transcript() {
 			} else if m.Role != "tool" || !question || q.Result != m.Content || !t.showQuestionResult(q.Status, m.Content) {
 				if m.Role == "tool" {
 					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
+				} else if m.Role == "user" || m.Role == "steering" {
+					t.printUserMessage(m.Role+"> ", m.Content)
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
 				}
@@ -1165,6 +1169,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Sound settings: " + runErr.Error() + "\n")
 	}
 	t.playSound("bloom")
+	t.messageBackground, _, runErr = profile.JSONBoolSetting(t.Storage, profile.MessageBackground)
+	if runErr != nil {
+		t.print("Message background: " + runErr.Error() + "\n")
+	}
 	t.slashMenuCategories, _, runErr = profile.JSONBoolSetting(t.Storage, profile.SlashMenuCategories)
 	if runErr != nil {
 		t.print("Slash menu categories: " + runErr.Error() + "\n")
@@ -1191,9 +1199,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 2)
 	if t.colorEnabled() && profile.ThemeFollowsBackground(t.Storage) {
-		t.backgroundLight = detectBackground(t.Out, events, initialEvent)
+		t.terminalBG = detectBackground(t.Out, events, initialEvent)
+		if t.terminalBG != nil {
+			t.backgroundLight = &t.terminalBG.light
+		}
 	}
 	if interactiveTTY {
+		t.themeName = t.currentTheme()
 		palette := t.currentPalette(t.colorEnabled())
 		t.themePalette = &palette
 		t.markdownOutput = outputFile
@@ -2536,10 +2548,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							return nil
 						})
-					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls {
+					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls {
 						setting := &t.rexSessionRename
 						if key == profile.SessionTitles {
 							setting = &t.sessionTitles
+						} else if key == profile.MessageBackground {
+							setting = &t.messageBackground
 						} else if key == profile.SlashMenuCategories {
 							setting = &t.slashMenuCategories
 						} else if key == profile.CollapseToolCalls {
@@ -2550,7 +2564,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							if _, err := profile.SetJSONBoolSetting(t.Storage, key, &v); err != nil {
 								return err
 							}
-							*setting = v
+							if key == profile.MessageBackground {
+								t.mu.Lock()
+								t.messageBackground = v
+								if t.raw && t.display.width > 0 && t.display.height > 1 {
+									t.repaintTranscriptLocked(t.display.width, t.display.height, strings.Count(t.frame, "\n")+1, nil)
+								}
+								t.mu.Unlock()
+							} else {
+								*setting = v
+							}
 							return nil
 						})
 					} else {
@@ -2989,7 +3012,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				t.hide()
-				t.print("┋ " + line + "\n")
+				t.printUserMessage("┋ ", line)
 				t.images = nil
 				rememberInput(line)
 				t.draw(prefix, &input)
@@ -3002,7 +3025,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if input.approval != nil {
 					line = input.approval.answer(line)
 				}
-				t.print(prefix + line + "\n")
+				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
+					t.printUserMessage(prefix, line)
+				} else {
+					t.print(prefix + line + "\n")
+				}
 			}
 			if waiting != nil {
 				waiting.response <- strings.TrimSpace(line)

@@ -54,6 +54,7 @@
       }
     },
     "ultrafast_mode": { "type": "boolean", "default": false },
+    "message_background": { "type": "boolean", "default": false, "description": "Fill the background behind your sent messages." },
     "slash_menu_categories": { "type": "boolean", "default": true, "description": "Show command categories and skill sources in slash-command results." },
     "collapse_tool_calls": { "type": "boolean", "default": false },
     "session_titles": { "type": "boolean", "default": true },

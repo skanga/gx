@@ -2352,7 +2352,8 @@ t.close(terminate=True)
 
 # Refusing a settings row keeps its value; approving the retry updates the row.
 t = Terminal(flags=("--ask",), extra_env=mode_env)
-for label, key in [(b"Slash menu categories", "slash_menu_categories"),
+for label, key in [(b"Message background", "message_background"),
+                   (b"Slash menu categories", "slash_menu_categories"),
                    (b"Collapse tool calls", "collapse_tool_calls"),
                    (b"Session titles", "session_titles"),
                    (b"Rex session names", "rex_session_rename"),
@@ -2420,6 +2421,29 @@ request = json.dumps(requests[-1])
 assert "body of workspace selection" in request and "body of managed selection" not in request
 t.close(terminate=True)
 shutil.rmtree(repo / ".gx/skills/parity-selector")
+requests.clear()
+
+# A submitted prompt uses the OSC 11 background, including after session replay.
+bg_home = tmp / "message-background-profile"
+bg_home.mkdir()
+(bg_home / "settings.json").write_text('{"message_background":true}')
+bg_env = {"GX_HOME": str(bg_home), "GX_THEME": "fx", "NO_COLOR": "",
+          "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+for resumed in (False, True):
+    t = Terminal(resume=resumed, extra_env=bg_env, first_output=b"\x1b]11;?")
+    os.write(t.fd, b"\x1b]11;rgb:14/50/8c\x07")
+    if not resumed:
+        t.expect(b"gx> ")
+        t.send(b"check prompt fill")
+    card = "┃".encode() + b"\x1b[48;2;38;94;149m \x1b[1mcheck prompt fill"
+    t.expect(card)
+    if not resumed:
+        t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    t.expect(card)
+    t.close(terminate=True)
 requests.clear()
 
 # Sound preferences take effect in the current terminal and survive a restart.

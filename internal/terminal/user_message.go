@@ -1,0 +1,67 @@
+package terminal
+
+import (
+	"fmt"
+	"strings"
+
+	"gx/internal/profile"
+)
+
+// userMessageFill follows the theme when the terminal does not report its RGB.
+func (t *Terminal) userMessageFill() string {
+	if !t.messageBackground || !t.colorEnabled() || strings.EqualFold(t.currentTheme(), "off") {
+		return ""
+	}
+	light := t.currentPalette(true).Light
+	bg := t.terminalBG
+	fill, foreground := "\x1b[48;5;236m", "\x1b[38;5;255m"
+	target, percent := 255, 8
+	if light {
+		fill, foreground = "\x1b[48;5;255m", "\x1b[38;5;235m"
+		target, percent = 0, 5
+	}
+	if bg == nil {
+		return fill + foreground
+	}
+	if !profile.TerminalTruecolor() {
+		return fill
+	}
+	tint := func(value int) int { return (value*(100-percent) + target*percent) / 100 }
+	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", tint(bg.rgb[0]), tint(bg.rgb[1]), tint(bg.rgb[2]))
+}
+
+func filledMessageRows(text, fill string, width int) []string {
+	var rows []string
+	for _, line := range strings.Split(text, "\n") {
+		wordWrap := blockWriter{width: max(1, width-3)}
+		wordWrap.writeWords(line)
+		for _, part := range strings.Split(wordWrap.out.String(), "\n") {
+			if width < 4 {
+				rows = append(rows, part)
+				continue
+			}
+			padding := max(0, width-3-blockWidth(part))
+			rows = append(rows, "┃"+fill+" \x1b[1m"+part+strings.Repeat(" ", padding)+"\x1b[0m")
+		}
+	}
+	return rows
+}
+
+// Retain the unstyled prompt for theme changes, preference changes and resizes.
+func (t *Terminal) printUserMessage(prefix, text string) {
+	text = clean(text)
+	plain := clean(prefix) + text + "\n"
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	render := func(width int) string {
+		fill := t.userMessageFill()
+		if fill == "" {
+			return plain
+		}
+		if width <= 0 {
+			width = 80
+		}
+		return strings.Join(filledMessageRows(text, fill, width), "\n") + "\n"
+	}
+	t.printWithLayoutLocked(render(t.display.width), render)
+}

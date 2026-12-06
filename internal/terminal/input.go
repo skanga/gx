@@ -11,7 +11,7 @@ import (
 )
 
 type inputEvent struct {
-	background          *bool
+	background          *terminalBackground
 	deviceAttributes    bool
 	chord               string
 	wire                *clipboardWireEvent

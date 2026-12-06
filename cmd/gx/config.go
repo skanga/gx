@@ -139,10 +139,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "theme" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "theme" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "theme", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.CollapseToolCalls, profile.UltrafastSetting, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "sound", "sound.max", "sound.turn_end", "sound.attention_required", "status_line.context", "status_line.session", "status_line.workspace", "skill_symlink_authorities", "tool_placement"}
+			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "theme", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls, profile.UltrafastSetting, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "sound", "sound.max", "sound.turn_end", "sound.attention_required", "status_line.context", "status_line.session", "status_line.workspace", "skill_symlink_authorities", "tool_placement"}
 			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
@@ -206,7 +206,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		for _, name := range []string{profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.CollapseToolCalls} {
+		for _, name := range []string{profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
 			if workspace || key != "" && key != name {
 				continue
 			}
@@ -368,7 +368,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				if workspace || global || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
-				var v any = key != "fast_mode" && key != profile.UltrafastSetting && key != profile.CollapseToolCalls && !statusKey
+				var v any = key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
 				if key == "theme" {
 					v = "fx"
 				}
@@ -578,7 +578,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		} else if statusKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
-		} else if key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
+		} else if key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {

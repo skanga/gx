@@ -52,6 +52,11 @@ func SyntaxPalette(storage string, color bool, background *bool) syntax.Palette 
 	return NamedPalette(storage, ConfiguredTheme(storage), color, background)
 }
 
+func TerminalTruecolor() bool {
+	capability := os.Getenv("COLORTERM")
+	return strings.Contains(capability, "truecolor") || strings.Contains(capability, "24bit") || os.Getenv("TERM_PROGRAM") != "Apple_Terminal"
+}
+
 func NamedPalette(storage, name string, color bool, background *bool) syntax.Palette {
 	if !color {
 		return syntax.Palette{}
@@ -76,8 +81,7 @@ func NamedPalette(storage, name string, color bool, background *bool) syntax.Pal
 	if !filepath.IsLocal(name) || name == "." || !themeName.MatchString(name) {
 		return fallback
 	}
-	capability := os.Getenv("COLORTERM")
-	truecolor := strings.Contains(capability, "truecolor") || strings.Contains(capability, "24bit") || os.Getenv("TERM_PROGRAM") != "Apple_Terminal"
+	truecolor := TerminalTruecolor()
 	if storage != "" {
 		src := themeSource{dir: filepath.Join(storage, "themes")}
 		if p, err := src.variant(name, light, truecolor); err == nil {

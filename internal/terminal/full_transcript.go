@@ -132,14 +132,15 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
-	slot      string
-	text      string
-	assistant bool
-	metadata  bool
+	userPrefix string
+	slot       string
+	text       string
+	assistant  bool
+	metadata   bool
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
-	text := clean(e.text)
+	text := e.userPrefix + clean(e.text)
 	if e.assistant {
 		var out strings.Builder
 		md := NewMarkdownStream(&out, false, syntax.Palette{}, func() int { return width })
@@ -214,11 +215,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			add("user> " + m.Content)
+			entries = append(entries, transcriptEntry{userPrefix: "user> ", text: m.Content})
 		case "steering":
 			flush("", false)
 			steering++
-			add("steering> " + m.Content)
+			entries = append(entries, transcriptEntry{userPrefix: "steering> ", text: m.Content})
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
@@ -270,6 +271,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	messageFill   string
 	palette       syntax.Palette
 	revision      uint64
 	entries       []transcriptEntry
@@ -295,7 +297,12 @@ func (p *transcriptPager) rowsAt(index int) []string {
 		return rows
 	}
 	entry := p.entries[index]
-	rows := entry.wrap(p.width, true)
+	var rows []string
+	if entry.userPrefix != "" && p.messageFill != "" {
+		rows = filledMessageRows(clean(entry.text), p.messageFill, p.width)
+	} else {
+		rows = entry.wrap(p.width, true)
+	}
 	if entry.metadata && p.color {
 		for i := range rows {
 			rows[i] = "\x1b[2m" + rows[i] + "\x1b[0m"
@@ -392,7 +399,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	body := max(1, h-2)
 	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
 	resized := w != p.width
-	if resized || p.cache == nil {
+	fill := t.userMessageFill()
+	if resized || p.cache == nil || fill != p.messageFill {
+		p.messageFill = fill
 		p.cache = make(map[int][]string)
 		p.width = w
 	}

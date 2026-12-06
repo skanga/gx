@@ -25,7 +25,7 @@ func splitThemeReplies(data []byte) (light *bool, fenced bool, pending []byte) {
 		} else {
 			body := bytes.TrimSuffix(bytes.TrimSuffix(reply[2:], []byte("\x07")), []byte("\x1b\\"))
 			if value, ok := backgroundReply(string(body)); ok {
-				light = &value
+				light = &value.light
 			}
 		}
 		return nil
