@@ -277,7 +277,7 @@ func (t *Terminal) printLocked(s string) {
 }
 
 // Keep worker output out of the shell until fg has restored the job.
-func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteEvents bool) error {
+func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteEvents bool, events <-chan inputEvent, pending *chan inputEvent) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clearProgressLocked()
@@ -302,6 +302,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 	if pasteEvents {
 		fmt.Fprint(t.Out, "\x1b[?5522h")
 	}
+	t.refreshBackgroundLocked(events, pending)
 	// The shell may have printed or resized the screen while gx was stopped.
 	// Paint from the saved transcript rather than moving over the shell's rows.
 	fmt.Fprint(t.Out, "\x1b[H\x1b[2J")
@@ -1335,7 +1336,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 2)
 	if t.colorEnabled() && profile.ThemeFollowsBackground(t.Storage) {
-		t.terminalBG = detectBackground(t.Out, events, initialEvent)
+		t.terminalBG = detectBackground(t.Out, events, &initialEvent)
 		if t.terminalBG != nil {
 			t.backgroundLight = &t.terminalBG.light
 		}
@@ -2564,7 +2565,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if tab.progress {
 					clear += clearProgress
 				}
-				if err := t.suspend(inputFile.Fd(), &cooked, clear, pasteEvents); err != nil {
+				if err := t.suspend(inputFile.Fd(), &cooked, clear, pasteEvents, events, &initialEvent); err != nil {
 					return err
 				}
 				if lastStatus == programDone || lastStatus == programError {

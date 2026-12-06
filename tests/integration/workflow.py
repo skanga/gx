@@ -2953,6 +2953,28 @@ for resumed in (False, True):
     t.close(terminate=True)
 requests.clear()
 
+# The terminal can change color while the shell owns it. Repaint existing
+# prompt cards on fg and retain keystrokes preceding the OSC reply.
+t = Terminal(job_shell=True, extra_env=bg_env, first_output=b"\x1b]11;?")
+os.write(t.fd, b"\x1b]11;rgb:00/00/00\x07")
+t.expect(b"gx> ")
+t.send(b"repaint after fg")
+t.expect(b"\x1b[48;2;20;20;20m \x1b[1mrepaint after fg")
+t.expect(b"Session continued.")
+os.write(t.fd, b"\x1a")
+t.expect(b"gx-job-shell> ")
+t.send(b"fg")
+t.expect(b"\x1b]11;?")
+os.write(t.fd, b"draft\x1b]11;rgb:ff/ff/ff\x1b\\")
+t.expect(b"\x1b[48;2;242;242;242m \x1b[1mrepaint after fg")
+t.expect(b"draft")
+os.write(t.fd, b"\x15")
+t.send(b"/quit")
+t.expect(b"gx-job-shell> ")
+t.send(b"exit")
+t.close(finished=True)
+requests.clear()
+
 # Sound preferences take effect in the current terminal and survive a restart.
 # A custom pair can change even when the level label seen by the hook stays "off".
 sound_home = tmp / "sound-profile"
