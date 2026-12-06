@@ -271,6 +271,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	messageMarker string
 	messageFill   string
 	palette       syntax.Palette
 	revision      uint64
@@ -298,8 +299,8 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	}
 	entry := p.entries[index]
 	var rows []string
-	if entry.userPrefix != "" && p.messageFill != "" {
-		rows = filledMessageRows(clean(entry.text), p.messageFill, p.width)
+	if entry.userPrefix != "" && p.messageMarker != "" {
+		rows = userMessageRows(clean(entry.text), p.messageMarker, p.messageFill, p.width)
 	} else {
 		rows = entry.wrap(p.width, true)
 	}
@@ -399,8 +400,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	body := max(1, h-2)
 	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
 	resized := w != p.width
-	fill := t.userMessageFill()
-	if resized || p.cache == nil || fill != p.messageFill {
+	marker, fill := t.userMessageMarker(), t.userMessageFill()
+	if resized || p.cache == nil || fill != p.messageFill || marker != p.messageMarker {
+		p.messageMarker = marker
 		p.messageFill = fill
 		p.cache = make(map[int][]string)
 		p.width = w

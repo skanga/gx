@@ -28,7 +28,7 @@ func Builtin(light bool) Palette {
 		keyword, literal, comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
 	}
 	return Palette{
-		styles:  map[string]string{"tag": selected, "dim": dim, "selected_completion": selected, "hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
+		styles:  map[string]string{"user_card_marker": hint, "tag": selected, "dim": dim, "selected_completion": selected, "hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
 		closing: map[string]string{selected: reset + "\x1b[22m"},
 		Light:   light, keyword: keyword, literal: literal,
 		number: literal, comment: comment, function: keyword,
@@ -40,7 +40,7 @@ func Builtin(light bool) Palette {
 // Off uses the terminal's own ANSI colors.
 func Off() Palette {
 	return Palette{
-		styles:  map[string]string{"tag": "\x1b[1;39m", "dim": "\x1b[90m", "selected_completion": "\x1b[1;39m", "hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
+		styles:  map[string]string{"user_card_marker": "\x1b[39m", "tag": "\x1b[1;39m", "dim": "\x1b[90m", "selected_completion": "\x1b[1;39m", "hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
 		closing: map[string]string{"\x1b[1;39m": reset + "\x1b[22m"},
 		keyword: "\x1b[35m", literal: "\x1b[32m", number: "\x1b[33m",
 		constant: "\x1b[33m", comment: "\x1b[90m", function: "\x1b[34m",
@@ -209,7 +209,7 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+			case "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
 				p.styles[key] = open
 				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":

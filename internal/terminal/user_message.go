@@ -30,18 +30,37 @@ func (t *Terminal) userMessageFill() string {
 	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", tint(bg.rgb[0]), tint(bg.rgb[1]), tint(bg.rgb[2]))
 }
 
-func filledMessageRows(text, fill string, width int) []string {
+func (t *Terminal) userMessageMarker() string {
+	if !t.raw {
+		return ""
+	}
+	if !t.colorEnabled() {
+		return "┃"
+	}
+	return t.currentPalette(true).Paint("user_card_marker", "┃")
+}
+
+func userMessageRows(text, marker, fill string, width int) []string {
 	var rows []string
+	textWidth := width - 2
+	if fill != "" && width >= 4 {
+		textWidth--
+	} else {
+		fill = ""
+	}
 	for _, line := range strings.Split(text, "\n") {
-		wordWrap := blockWriter{width: max(1, width-3)}
+		wordWrap := blockWriter{width: max(1, textWidth)}
 		wordWrap.writeWords(line)
 		for _, part := range strings.Split(wordWrap.out.String(), "\n") {
-			if width < 4 {
+			if width < 3 {
 				rows = append(rows, part)
 				continue
 			}
-			padding := max(0, width-3-blockWidth(part))
-			rows = append(rows, "┃"+fill+" \x1b[1m"+part+strings.Repeat(" ", padding)+"\x1b[0m")
+			padding := 0
+			if fill != "" {
+				padding = max(0, textWidth-blockWidth(part))
+			}
+			rows = append(rows, marker+fill+" \x1b[1m"+part+strings.Repeat(" ", padding)+"\x1b[0m")
 		}
 	}
 	return rows
@@ -55,13 +74,14 @@ func (t *Terminal) printUserMessage(prefix, text string) {
 	defer t.mu.Unlock()
 	render := func(width int) string {
 		fill := t.userMessageFill()
-		if fill == "" {
+		marker := t.userMessageMarker()
+		if marker == "" {
 			return plain
 		}
 		if width <= 0 {
 			width = 80
 		}
-		return strings.Join(filledMessageRows(text, fill, width), "\n") + "\n"
+		return strings.Join(userMessageRows(text, marker, fill, width), "\n") + "\n"
 	}
 	t.printWithLayoutLocked(render(t.display.width), render)
 }

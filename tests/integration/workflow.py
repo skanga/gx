@@ -1447,7 +1447,7 @@ t.close(finished=True)
 # A running shell finishes exactly once. Up takes back a pending steer so only
 # the edited text follows the tool result in the next model request.
 steps = [("shell", {"command": "touch steer-start; while [ ! -f steer-release ]; do sleep 0.05; done; echo tool-finished >> steer-count; cat steer-count"})]
-steer_home = {"GX_HOME": str(tmp / "steering-state")}
+steer_home = {"GX_HOME": str(tmp / "steering-state"), "NO_COLOR": "1"}
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the held command.")
 t.expect(b"Running touch")
@@ -1461,11 +1461,11 @@ t.send(b"/image steer.png")
 t.expect(b"attached image: steer.png")
 (repo / "steer.png").unlink()
 t.send(b"Use the updated result")
-t.expect("┋ Use the updated result".encode())
+t.expect("┃ \x1b[1mUse the updated result".encode())
 os.write(t.fd, b"\x1b[A")
 t.expect(b"gx> Use the updated result")
 t.send(b" in the summary.")
-t.expect("┋ Use the updated result in the summary.".encode())
+t.expect("┃ \x1b[1mUse the updated result in the summary.".encode())
 (repo / "steer-release").touch()
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -2181,7 +2181,7 @@ t.close()
 menu_home = tmp / "approval-prompt-theme"
 (menu_home / "themes").mkdir(parents=True)
 (menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
-    "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef"}}))
+    "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef","user_card_marker":"#4060a0"}}))
 prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
               "COLORTERM":"truecolor","TERM":"xterm-256color"}
 t = Terminal(flags=("--ask",),extra_env=prompt_env)
@@ -2191,6 +2191,7 @@ for filename, keys, allowed in (("default-denied.txt", b"\r", False),
     requests.clear()
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
+    t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
     t.expect(b"Allow? [y/N] ")
     t.expect(b"\x1b[38;2;103;137;171m  [1] Yes")
     t.expect("\x1b[38;2;18;52;86m❯ [".encode())
@@ -2435,7 +2436,7 @@ for resumed in (False, True):
     if not resumed:
         t.expect(b"gx> ")
         t.send(b"check prompt fill")
-    card = "┃".encode() + b"\x1b[48;2;38;94;149m \x1b[1mcheck prompt fill"
+    card = b"\x1b[38;5;255m" + "┃".encode() + b"\x1b[39m\x1b[48;2;38;94;149m \x1b[1mcheck prompt fill"
     t.expect(card)
     if not resumed:
         t.expect(b"Session continued.")
@@ -3543,7 +3544,7 @@ os.write(t.fd, b"draft")
 t.expect(b"gx> draft")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
 t.expect("│ │ lazy continuation".encode())
-t.expect(b"gx> Read sample.txt.")
+t.expect("┃ \x1b[1mRead sample.txt.".encode())
 t.expect("● Read sample.txt".encode())
 t.expect(b"Session continued.")
 t.expect(b"gx> draft")
@@ -4910,9 +4911,9 @@ t.expect(b"viewer-line-59")
 t.expect(b"no gen ID returned")
 t.expect(b"Esc close")
 os.write(t.fd, b"\x1b[H")
-t.expect(b"user> Read the viewer fixture.")
+t.expect("┃ \x1b[1mRead the viewer fixture.".encode())
 t.expect(b"[read_file]")
-assert re.search(rb"user> Read the viewer fixture\.\r\n  [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}", t.output)
+assert re.search(rb"Read the viewer fixture\.\x1b\[0m\r\n  [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}", t.output)
 t.expect(b"viewer-line-00")
 os.write(t.fd, b"\x1b[6~")
 t.expect(b"viewer-line-35")
@@ -6399,8 +6400,12 @@ for action in ("retry", "decline", "auto", "shell-auto"):
                  first_output=b"gx ask --help", extra_env=open_env)
         choose = t.send
     t.expect(destination.encode())
+    if action == "shell-auto":
+        t.expect(b"[1] Open URL")
     choose(b"1")
     t.expect((destination + "#second").encode())
+    if action == "shell-auto":
+        t.expect(b"[1] Open URL")
     choose(b"2" if action == "decline" else b"1")
     if action != "decline":
         t.expect(b"I completed it / Retry")
