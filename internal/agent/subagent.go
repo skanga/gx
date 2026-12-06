@@ -59,7 +59,8 @@ type askChild struct {
 	awaiting    bool
 	toolName    string
 	toolStart   time.Time
-	outstanding int // protected by askChildren.mu
+	outstanding int               // protected by askChildren.mu
+	lastTask    session.ChildTask // Last scheduled task; current when outstanding == 1.
 }
 
 func (c *askChild) close() error {
@@ -313,6 +314,13 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					outcome, output = "interrupted", "gx stopped while the subagent was waiting for its own children."
 				}
 				if outcome == "interrupted" && child.HasPendingTurn() {
+					if n := child.UnreadParentFeedback(); n > 0 {
+						if n == 1 {
+							output += " It had 1 unread parent message."
+						} else {
+							output += fmt.Sprintf(" It had %d unread parent messages.", n)
+						}
+					}
 					err = child.MarkInterrupted("")
 				}
 				if err == nil && !(task.RecoveredChildren && !evidence.Found) {
@@ -571,12 +579,33 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		}
 	}
 	h.mu.Lock()
-	outstanding := child.outstanding
+	outstanding, lastTask := child.outstanding, child.lastTask
 	h.mu.Unlock()
 	busy := outstanding > 0
 	if busy && instructions != "" {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "child_busy", "result": "The subagent is busy, and instructions can only be set while it is idle. Send the message again without instructions, or wait for its report and then send it with them."}, "")
 	}
+	if outstanding == 1 && !lastTask.UserStarted && !lastTask.RecoveredChildren {
+		delivery, err := child.postFeedback(ctx, lastTask.WorkID, call.ID, message, rule)
+		if errors.Is(err, session.ErrFeedbackCapacity) {
+			return refuse("feedback_capacity", fmt.Sprintf("%s already has %d unread messages from you. Its next step reads them; send this one again after that, or wait for its report.", name, session.MaxWaitingAgentMessages))
+		}
+		if err != nil {
+			return err
+		}
+		if delivery != "" {
+			receipt := "Sent into the subagent's running turn. Its report arrives on its own when its work ends."
+			if delivery == "applied" {
+				receipt = "The subagent took the message into its running turn."
+			}
+			return a.finishChildAction(ctx, call, lifecycle, name, "completed", map[string]any{"ok": true, "delivery": delivery, "result": receipt}, "")
+		}
+	}
+
+	h.mu.Lock()
+	outstanding = child.outstanding
+	h.mu.Unlock()
+	busy = outstanding > 0
 	// One outstanding turn is running. Only its successors occupy queue slots.
 	if outstanding > session.MaxWaitingAgentMessages {
 		return refuse("queue_full", fmt.Sprintf("The subagent already has %d of your messages waiting. Call wait for its report, then send this one again.", session.MaxWaitingAgentMessages))
@@ -614,6 +643,24 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		a.printToolResult(text+"\n", false)
 	}
 	return nil
+}
+
+// A newly scheduled worker can still be preparing its first provider request.
+func (c *askChild) postFeedback(ctx context.Context, workID, callID, message, rule string) (string, error) {
+	if started := c.agent.Session.WatchChildStart(workID); started != nil {
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-started:
+		case <-c.done:
+			return "", nil
+		case <-timer.C:
+			return "", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return c.agent.Session.PostParentFeedback(workID, callID, message, rule)
 }
 
 func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *toolHooks, message string) error {
@@ -676,6 +723,7 @@ func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func
 	done := make(chan struct{})
 	child.done = done
 	h.mu.Lock()
+	child.lastTask = task
 	child.outstanding++
 	h.mu.Unlock()
 	h.pending++
@@ -1008,9 +1056,17 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 	if child == nil && !a.Session.HasChild(name) {
 		return fmt.Sprintf("No open subagent is named %q.", name), "child_unavailable"
 	}
-	n := 0
+	n, unread := 0, 0
 	if child != nil {
 		h.mu.Lock()
+		n = child.outstanding
+		if child.cancel != nil {
+			var cause error
+			if end == stopByUser {
+				cause = ErrUserInterrupt
+			}
+			unread = child.agent.Session.CancelChildTurn(child.cancel, cause)
+		}
 		if i := h.approvalIndex(name); i >= 0 {
 			r := h.waiting[i]
 			reason := "Your parent stopped you before answering this request. Do not retry it."
@@ -1023,14 +1079,6 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			}
 			r.answer <- approvalAnswer{reason: reason}
 			h.waiting = slices.Delete(h.waiting, i, i+1)
-		}
-		n = child.outstanding
-		if child.cancel != nil {
-			var cause error
-			if end == stopByUser {
-				cause = ErrUserInterrupt
-			}
-			child.cancel(cause)
 		}
 		child.outstanding = 0
 		h.mu.Unlock()
@@ -1051,6 +1099,7 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			}
 		}
 	}
+	n += unread
 	if end == stopByParent {
 		if n == 0 {
 			return name + " was not working.", ""
@@ -1088,9 +1137,9 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			}
 		}
 		if end == stopByUser {
-			report, err = a.Session.StopListedChild(name, work, output)
+			report, err = a.Session.StopListedChild(name, work, output, unread)
 		} else {
-			report, err = a.Session.ArchiveListedChild(name, work, output)
+			report, err = a.Session.ArchiveListedChild(name, work, output, unread)
 		}
 		if err == nil && report != "" {
 			h.pending++
@@ -1302,7 +1351,7 @@ func (a *Agent) closeListedPath(parent *session.Session, path, id string, host *
 	}
 	if !nested {
 		if host == nil {
-			_, err := parent.ArchiveListedChild(name, session.ChildWork{}, "The user closed it before it finished. A later message to its name starts a new one.")
+			_, err := parent.ArchiveListedChild(name, session.ChildWork{}, "The user closed it before it finished. A later message to its name starts a new one.", 0)
 			return err
 		}
 		message, problem := a.endOneChild(name, closeByUser)
@@ -1954,6 +2003,7 @@ func (a *Agent) childStatusLine(name string) (string, error) {
 				state += ", in " + tool + " for " + time.Since(started).Truncate(time.Second).String()
 			}
 		}
+		n += child.agent.Session.UnreadParentFeedback()
 		if n > 1 {
 			state += fmt.Sprintf(", %d waiting message", n-1)
 			if n > 2 {

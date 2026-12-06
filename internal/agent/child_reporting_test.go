@@ -131,6 +131,11 @@ func userEndsDelegatedWork(t *testing.T, action string) {
 		case last.Content == "Delegate." || last.ToolCallID == "first":
 			id, prompt := "first", "First task."
 			if last.Role == "tool" {
+				select {
+				case <-childReady:
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				}
 				id, prompt = "next", "Second task."
 			}
 			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(id, "subagent", map[string]string{"action": "message", "agent": "worker", "message": prompt})}}, nil
@@ -327,8 +332,8 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 	}
 }
 
-// Both reports reach the parent after it has assigned a second task to the same writer.
-func TestChildReportAvailabilityWithQueuedWork(t *testing.T) {
+// Parent feedback stays in the delegated turn, including its failure evidence.
+func TestChildReportAfterParentFeedback(t *testing.T) {
 	a, store := newTestAgent(t, "full-access")
 	release := make(chan struct{})
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
@@ -342,7 +347,7 @@ func TestChildReportAvailabilityWithQueuedWork(t *testing.T) {
 					return model.Message{}, ctx.Err()
 				}
 				return model.Message{Role: "assistant", Content: "First finished."}, nil
-			case last.Content == "Second":
+			case last.Content == "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\nSecond\n</parent_agent_steering>":
 				return model.Message{Role: "assistant", Content: "Recording the findings.", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "findings.txt", "content": "observed"})}}, nil
 			case last.ToolCallID == "edit":
 				return model.Message{}, errors.New("fixture request failed")
@@ -361,6 +366,9 @@ func TestChildReportAvailabilityWithQueuedWork(t *testing.T) {
 			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(task, "subagent", map[string]string{"action": "message", "agent": "writer", "message": task})}}, nil
 		}
 		if last.ToolCallID == "Second" {
+			if !strings.Contains(last.Content, `"delivery":"queued"`) {
+				return model.Message{}, fmt.Errorf("unexpected receipt %s", last.Content)
+			}
 			close(release)
 		}
 		return model.Message{Role: "assistant", Content: "Done."}, nil
@@ -391,10 +399,10 @@ func TestChildReportAvailabilityWithQueuedWork(t *testing.T) {
 		}
 		reports = append(reports, r)
 	}
-	if len(reports) != 2 || reports[0].Outcome != "completed" || reports[0].Next != "" || reports[0].Output != "First finished." {
+	if len(reports) != 1 || reports[0].WorkID != "First" {
 		t.Fatalf("unexpected reports: %+v", reports)
 	}
-	if r := reports[1]; r.Outcome != "failed" || !strings.HasPrefix(r.Next, "writer is idle now and keeps this conversation.") ||
+	if r := reports[0]; r.Outcome != "failed" || !strings.HasPrefix(r.Next, "writer is idle now and keeps this conversation.") ||
 		!strings.Contains(r.Output, "fixture request failed") || !strings.Contains(r.Output, "Partial result:\nRecording the findings.") ||
 		!strings.Contains(r.Output, "Files it changed before it ended: findings.txt") {
 		t.Fatal(r)

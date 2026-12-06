@@ -86,22 +86,22 @@ func (s *Session) ChildID(name string) string {
 
 // ArchiveChild keeps the last transcript address readable after a close.
 func (s *Session) ArchiveChild(name string) error {
-	_, err := s.endListedWork(name, nil, true, "")
+	_, err := s.endListedWork(name, nil, true, "", 0)
 	return err
 }
 
 // ArchiveListedChild commits removal and the report owed for cancelled work
 // together, so recovery cannot restart the work or lose the close notice.
-func (s *Session) ArchiveListedChild(name string, work ChildWork, evidence string) (string, error) {
-	return s.endListedWork(name, &work, true, evidence)
+func (s *Session) ArchiveListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
+	return s.endListedWork(name, &work, true, evidence, unread)
 }
 
 // StopListedChild retires the pending work and saves its report while keeping the conversation.
-func (s *Session) StopListedChild(name string, work ChildWork, evidence string) (string, error) {
-	return s.endListedWork(name, &work, false, evidence)
+func (s *Session) StopListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
+	return s.endListedWork(name, &work, false, evidence, unread)
 }
 
-func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evidence string) (string, error) {
+func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evidence string, unread int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.state.Children[name]
@@ -112,7 +112,7 @@ func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evid
 	var report string
 	if work != nil {
 		var active ChildTask
-		dropped := 0
+		dropped := unread
 		for _, task := range next.ChildTasks {
 			if task.ChildID != id {
 				continue

@@ -20,7 +20,7 @@ import (
 
 // Dispatch on the request rather than request number: the child and parent
 // are allowed to ask the provider at the same time.
-type delegateFixture struct{ workingStatusRead chan struct{} }
+type delegateFixture struct{ workingStatusRead, writerStarted chan struct{} }
 
 func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	var req struct {
@@ -95,8 +95,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	case parent && last.Content == "Review approval":
 		reason = "tool_calls"
 		delta = delegateCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "profile": "writer", "message": "Write the result."})
-	case !parent && last.Content == "Write the result.":
-		if os.Getenv("GX_TEST_APPROVAL_DECISION") == "stop" {
+	case !parent && (last.Content == "Write the result." || strings.HasPrefix(last.Content, "<parent_agent_steering>") && os.Getenv("GX_TEST_APPROVAL_DECISION") != ""):
+		if verb := os.Getenv("GX_TEST_APPROVAL_DECISION"); verb == "stop" || verb == "crash" {
+			close(f.writerStarted)
 			select {
 			case <-f.workingStatusRead:
 			case <-r.Context().Done():
@@ -150,8 +151,13 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 				break
 			}
 			reason = "tool_calls"
+			select {
+			case <-f.writerStarted:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
 			delta = delegateCall("queue-child", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "This message should be dropped."})
-		case strings.Contains(last.Content, "reviewer is busy"):
+		case strings.Contains(last.Content, "reviewer is busy") || strings.Contains(last.Content, `"delivery":"queued"`):
 			reason = "tool_calls"
 			delta = delegateCall("working-status", "subagent", map[string]string{"action": "status"})
 		case strings.Contains(last.Content, "reviewer: working, 1 waiting message, reports final. For: Write the result."):
@@ -200,8 +206,16 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		delta = delegateCall("send-"+message, "subagent", map[string]any{"request": args})
 	case parent && last.Role == "tool" && strings.Contains(last.Content, "Sent to reviewer") && os.Getenv("GX_TEST_APPROVAL_DECISION") == "crash":
 		reason = "tool_calls"
+		select {
+		case <-f.writerStarted:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 		delta = delegateCall("queued-at-crash", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Continue review."})
-	case parent && last.Role == "tool" && strings.Contains(last.Content, "reviewer"):
+	case parent && last.Role == "tool" && (strings.Contains(last.Content, "reviewer") || strings.Contains(last.Content, `"delivery":"queued"`)):
+		if os.Getenv("GX_TEST_APPROVAL_DECISION") == "crash" && strings.Contains(last.Content, `"delivery":"queued"`) {
+			close(f.workingStatusRead)
+		}
 		if path := os.Getenv("GX_TEST_EXIT_AFTER_REPORT"); path != "" {
 			for {
 				var saved struct{ ChildReports []string }
@@ -602,7 +616,7 @@ func testAskReportRecovery(t *testing.T, atApproval bool) {
 	const wait = `Batch {"action":"wait"}`
 	first, err := invoke(wait, false)
 	if atApproval {
-		if err != nil || !strings.Contains(first.Output, "delegate interrupted: gx stopped before it finished.") || !strings.HasPrefix(first.Final, "queued-at-crash lost: gx stopped before this message reached the subagent") {
+		if err != nil || !strings.Contains(first.Final, "delegate interrupted: gx stopped before it finished.") || !strings.Contains(first.Final, "1 unread parent message") {
 			t.Fatal(first, err)
 		}
 		if _, err := os.Stat(filepath.Join(repo, "result.txt")); !os.IsNotExist(err) {

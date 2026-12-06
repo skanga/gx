@@ -68,7 +68,9 @@ func visitTranscriptRecords(state snapshot, kind byte, number int, visit func(by
 		}
 		if b.Len() > 0 && m.Role == "steering" {
 			label := "User steering"
-			if m.ChildMail {
+			if m.ParentFeedbackID != "" {
+				label = "Parent feedback"
+			} else if m.ChildMail {
 				label = "Subagent message"
 			}
 			fmt.Fprintf(&b, "\n%s:\n%s\n", label, m.Content)

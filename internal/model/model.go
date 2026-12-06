@@ -76,6 +76,7 @@ func (s SkillSpan) Matches(text string) bool {
 }
 
 type Message struct {
+	ParentFeedbackID     string           `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.
 	ChildMail            bool             `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary     `json:",omitempty"`

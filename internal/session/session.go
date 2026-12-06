@@ -100,6 +100,7 @@ type Session struct {
 	firstSave          chan struct{}
 	undo               []int // Indices of edits completed during this open session.
 	steeringQueued     chan struct{}
+	childTurnStarted   chan struct{}
 	cancelRequest      context.CancelCauseFunc
 	liveLease          *os.File
 	live               liveRecord
@@ -982,7 +983,10 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if source == appendProviderReply && len(s.state.PendingSteering) > 0 {
-		return ErrSteered
+		// Pending parent feedback can follow an already generated tool batch.
+		if len(m.Calls) == 0 || slices.ContainsFunc(s.state.PendingSteering, func(input model.Message) bool { return input.ParentFeedbackID == "" }) {
+			return ErrSteered
+		}
 	}
 	if m.Role == "assistant" && len(m.Calls) > 0 {
 		// Reject malformed replies before saving them; otherwise a repeated call
@@ -1055,7 +1059,14 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.InteractiveAt = time.Now().UnixNano()
 	}
 	next.Messages = append(slices.Clip(next.Messages), m)
-	return s.save(next)
+	if err := s.save(next); err != nil {
+		return err
+	}
+	if m.Role == "user" && m.ChildWorkID != "" && s.childTurnStarted != nil {
+		close(s.childTurnStarted)
+		s.childTurnStarted = nil
+	}
+	return nil
 }
 
 func (s *Session) HasPendingTurn() bool {

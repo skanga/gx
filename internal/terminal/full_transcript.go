@@ -542,6 +542,9 @@ func (t *Terminal) closeTranscript() {
 }
 
 func transcriptPrompt(m model.Message) string {
+	if m.ParentFeedbackID != "" {
+		return "parent> "
+	}
 	if m.ChildMail {
 		return "subagent> "
 	}
