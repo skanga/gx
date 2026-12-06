@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"context"
-	"gx/internal/filetree"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +10,9 @@ import (
 	"unicode"
 
 	"github.com/rivo/uniseg"
+
+	"gx/internal/filetree"
+	"gx/internal/syntax"
 )
 
 // Source positions are rune offsets in the editable composer.
@@ -243,7 +245,7 @@ func (p *filePicker) unavailable() bool {
 	return p.status == directoryUnavailable || p.status == filesUnavailable
 }
 
-func (p *filePicker) rows(width, height int) []string {
+func (p *filePicker) rows(width, height int, palette syntax.Palette) []string {
 	if p == nil || p.dismissed || width < 1 || height < 1 {
 		return nil
 	}
@@ -276,11 +278,17 @@ func (p *filePicker) rows(width, height int) []string {
 			}
 		}
 		if i >= headers {
-			match := p.matches[start+i-headers]
+			index := start + i - headers
+			match := p.matches[index]
+			var open, close string
+			if index == p.selected {
+				open, close = palette.Style("selected_completion", "", "")
+			}
 			markerBytes := len(line) - len(match.path)
 			if len(visible) > markerBytes {
-				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], match.spans)
+				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], match.spans, open)
 			}
+			visible = open + visible + close
 		}
 		lines[i] = visible
 	}

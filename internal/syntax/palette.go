@@ -19,13 +19,16 @@ type Palette struct {
 func Builtin(light bool) Palette {
 	keyword, literal, comment := "\x1b[38;5;252m", "\x1b[38;5;250m", "\x1b[38;5;245m"
 	hint, status := "\x1b[38;5;255m", "\x1b[38;5;245m"
+	selected := "\x1b[1;38;5;255m"
 	if light {
+		selected = "\x1b[1;38;5;235m"
 		hint, status = "\x1b[38;5;235m", "\x1b[38;5;241m"
 		keyword, literal, comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
 	}
 	return Palette{
-		styles: map[string]string{"hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
-		Light:  light, keyword: keyword, literal: literal,
+		styles:  map[string]string{"selected_completion": selected, "hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
+		closing: map[string]string{selected: reset + "\x1b[22m"},
+		Light:   light, keyword: keyword, literal: literal,
 		number: literal, comment: comment, function: keyword,
 		variable: keyword, operator: keyword, constant: literal,
 		added: "\x1b[38;5;71m", removed: "\x1b[38;5;167m",
@@ -35,7 +38,8 @@ func Builtin(light bool) Palette {
 // Off uses the terminal's own ANSI colors.
 func Off() Palette {
 	return Palette{
-		styles:  map[string]string{"hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
+		styles:  map[string]string{"selected_completion": "\x1b[1;39m", "hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
+		closing: map[string]string{"\x1b[1;39m": reset + "\x1b[22m"},
 		keyword: "\x1b[35m", literal: "\x1b[32m", number: "\x1b[33m",
 		constant: "\x1b[33m", comment: "\x1b[90m", function: "\x1b[34m",
 		call: "\x1b[34m", variable: reset, operator: reset,
@@ -187,7 +191,7 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 		}
 	}
 	p := Builtin(light)
-	p.closing = make(map[string]string)
+
 	if truecolor {
 		p.added = "\x1b[38;2;48;164;108m"
 		p.removed = "\x1b[38;2;229;72;77m"
@@ -203,7 +207,7 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+			case "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
 				p.styles[key] = open
 				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":

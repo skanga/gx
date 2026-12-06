@@ -161,7 +161,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 			detail = result
 		}
 		if detail != "" {
-			row += " · " + statusLine(detail, 150)
+			row += " · " + g.palette.Paint("tool_stderr", statusLine(detail, 150))
 		}
 	case stopped:
 		row = "Stopped " + name
@@ -221,7 +221,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		prev.hadFailure = prev.hadFailure || failed
 		row = fmt.Sprintf("Ran %s ×%d", name, prev.runs)
 		if failed && detail != "" {
-			row += " · " + statusLine(detail, 150)
+			row += " · " + g.palette.Paint("tool_stderr", statusLine(detail, 150))
 		}
 		if !failed && prev.hadFailure {
 			row += fmt.Sprintf(" · passed on the %s run", ordinalRun(prev.runs))

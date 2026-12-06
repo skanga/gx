@@ -151,3 +151,18 @@ func TestTranscriptThemesEachWrappedToolRow(t *testing.T) {
 		}
 	}
 }
+
+func TestToolResultColorsOnPrintAndRepaint(t *testing.T) {
+	dark, light := syntax.Builtin(false), syntax.Off()
+	var out strings.Builder
+	term := Terminal{Out: &out, raw: true, themePalette: &dark}
+	term.printToolResult("ok\n", false)
+	term.printToolResult("one\n\x1b[2Jtwo\n", true)
+	if got, want := out.String(), "\x1b[38;5;245mok\x1b[39m\r\n\x1b[38;5;252mone\x1b[39m\r\n\x1b[38;5;252m�[2Jtwo\x1b[39m\r\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	term.themePalette = &light
+	if got := term.display.entries[1].render(8); got != "\x1b[31mone\x1b[39m\n\x1b[31m�[2Jtwo\x1b[39m\n" {
+		t.Fatalf("repaint = %q", got)
+	}
+}

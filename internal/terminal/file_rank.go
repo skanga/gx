@@ -315,7 +315,7 @@ func (m *fileMatcher) score(path string, highlight bool) (fileScore, []highlight
 	return best, spans, true
 }
 
-func highlightPath(visible string, spans []highlightSpan) string {
+func highlightPath(visible string, spans []highlightSpan, restore string) string {
 	if len(spans) == 0 {
 		return visible
 	}
@@ -330,6 +330,7 @@ func highlightPath(visible string, spans []highlightSpan) string {
 		b.WriteString("\x1b[1m")
 		b.WriteString(visible[span.start:end])
 		b.WriteString("\x1b[0m")
+		b.WriteString(restore)
 		pos = end
 	}
 	b.WriteString(visible[pos:])

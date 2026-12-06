@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
 
@@ -290,5 +291,19 @@ func TestUnavailableWorkspaceIndexCanRetry(t *testing.T) {
 	refresh()
 	if handled, _ := c.fileKey('\r'); handled {
 		t.Fatal("an available, empty index should allow submission")
+	}
+}
+
+func TestFileSelectionRestoresThemeAfterHighlightedMatch(t *testing.T) {
+	palette, ok := syntax.ParsePalette([]byte(`{"colors":{"selected_completion":"#abcdef"}}`), true)
+	if !ok {
+		t.Fatal("invalid fixture theme")
+	}
+	picker := filePicker{matches: []fileMatch{{path: "older"}, {path: "new-file", spans: []highlightSpan{{0, 3}}}}, selected: 1}
+	const open = "\x1b[38;2;171;205;239m"
+	rows := picker.rows(8, 2, palette)
+	want := open + "❯ \x1b[1mnew\x1b[0m" + open + "-fi\x1b[39m"
+	if !slices.Equal(rows, []string{"  older", want}) {
+		t.Fatalf("rows = %q", rows)
 	}
 }

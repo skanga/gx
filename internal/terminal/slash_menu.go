@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gx/internal/mcp"
+	"gx/internal/syntax"
 )
 
 type slashCommand struct {
@@ -202,7 +203,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 	}
 }
 
-func (m *slashMenu) rows(width, height int) []string {
+func (m *slashMenu) rows(width, height int, palette syntax.Palette) []string {
 	count := min(5, len(m.items), height-3)
 	if count < 1 || width < 1 {
 		return nil
@@ -229,6 +230,8 @@ func (m *slashMenu) rows(width, height int) []string {
 		row := composer{text: []rune(line)}
 		rows[i], _ = row.viewport(width)
 	}
+	selected := 1 + m.selected - m.first
+	rows[selected] = palette.Paint("selected_completion", rows[selected])
 	return rows
 }
 

@@ -49,6 +49,7 @@ type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
 	Profile             string
+	PrintToolResult     func(text string, failed bool)
 	GroupToolOutput     func(model.Call) bool
 	ToolEvent           func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider            Provider
@@ -68,6 +69,14 @@ type Agent struct {
 	grantMu             sync.Mutex
 	grants              []permissions.Grant
 	Confirm             func(context.Context, ApprovalPrompt) (string, error)
+}
+
+func (a *Agent) printToolResult(text string, failed bool) {
+	if a.PrintToolResult != nil {
+		a.PrintToolResult(text, failed)
+	} else {
+		a.Print(text)
+	}
 }
 
 func (a *Agent) groupsTool(call model.Call) bool {
@@ -897,7 +906,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			Truncated   bool
 		}
 		if err := json.Unmarshal([]byte(output), &result); err == nil {
-			a.Print(result.Output)
+			a.printToolResult(result.Output, false)
 			if result.Truncated {
 				a.Print("\n[output truncated]")
 			}
@@ -915,10 +924,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 				a.Print(fmt.Sprintf("\n[%s %s]\n", result.State, result.SessionID))
 			}
 		} else {
-			a.Print(output + "\n")
+			a.printToolResult(output+"\n", status != "completed")
 		}
 	} else {
-		a.Print(output + "\n")
+		a.printToolResult(output+"\n", status != "completed")
 	}
 	if edit != nil {
 		a.Print(patch + "\n")
@@ -932,7 +941,7 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		if status == "denied" {
 			display = permissions.DenialSummary(reason)
 		}
-		a.Print(display + "\n")
+		a.printToolResult(display+"\n", true)
 	}
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
 
@@ -22,6 +23,7 @@ type toolCount struct {
 }
 
 type toolGroup struct {
+	palette     syntax.Palette
 	exploration map[string]*explorationRow
 	linkFiles   bool
 	counts      map[string]*toolCount
@@ -99,7 +101,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			result = workspace.FileFailureSummary(c.Name, result, args.Path)
 		}
 		if reason := statusLine(result, 150); reason != "" {
-			row += " · " + reason
+			row += " · " + g.palette.Paint("tool_stderr", reason)
 		}
 	} else if c.Name == "read_file" && identity != "" {
 		g.explore(c.Name, "Read", identity, file, "")
@@ -387,6 +389,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		return
 	}
 	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.Repo))
+	if t.themePalette != nil {
+		t.group.palette = *t.themePalette
+	}
 	t.group.add(c, target, status, result, edit)
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()

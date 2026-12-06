@@ -169,6 +169,29 @@ func manualCompactionNotice(name string, raw bool) string {
 	return fmt.Sprintf("Compaction can drop the saved thinking of %s, so the next reply may miss some context. Press %s to cancel.", name, key)
 }
 
+func opStatusFailed(status string) bool { return status != "" && status != "completed" }
+
+func (t *Terminal) printToolResult(s string, failed bool) {
+	s = clean(s)
+	slot := "tool_stdout"
+	if failed {
+		slot = "tool_stderr"
+	}
+	render := func(int) string {
+		if t.themePalette == nil {
+			return s
+		}
+		lines := strings.Split(s, "\n")
+		for i := range lines {
+			lines[i] = t.themePalette.Paint(slot, lines[i])
+		}
+		return strings.Join(lines, "\n")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.printWithLayoutLocked(render(t.display.width), render)
+}
+
 func (t *Terminal) print(s string) {
 	t.printRendered(clean(s))
 }
@@ -181,6 +204,10 @@ func (t *Terminal) printRendered(s string) {
 func (t *Terminal) printWithLayout(s string, layout func(int) string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.printWithLayoutLocked(s, layout)
+}
+
+func (t *Terminal) printWithLayoutLocked(s string, layout func(int) string) {
 	if strings.TrimSpace(s) != "" {
 		t.flushGroupLocked()
 	}
@@ -323,9 +350,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		frame += palette.Paint("hint", hint)
 		back += hintWidth
 	}
-	rows := c.files.rows(width-1, height-1)
+	rows := c.files.rows(width-1, height-1, palette)
 	if len(c.slash.items) > 0 {
-		rows = c.slash.rows(width-1, height-1)
+		rows = c.slash.rows(width-1, height-1, palette)
 	}
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.
@@ -500,11 +527,15 @@ func (t *Terminal) transcript() {
 			t.observeTool(op.Call, op.Target, status, result, stats, false)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole {
 			t.flushGroup()
-			op, question := questions[m.ToolCallID]
+			q, question := questions[m.ToolCallID]
 			if m.Role == "assistant" {
 				t.replayAssistant(m.Content)
-			} else if m.Role != "tool" || !question || op.Result != m.Content || !t.showQuestionResult(op.Status, m.Content) {
-				t.print(m.Role + "> " + m.Content + "\n")
+			} else if m.Role != "tool" || !question || q.Result != m.Content || !t.showQuestionResult(q.Status, m.Content) {
+				if m.Role == "tool" {
+					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
+				} else {
+					t.print(m.Role + "> " + m.Content + "\n")
+				}
 			}
 		}
 		for _, call := range m.Calls {
@@ -928,6 +959,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
+	t.Agent.PrintToolResult = t.printToolResult
 	t.Agent.Confirm = t.confirm
 	t.Agent.ContinueFiltered = func(ctx context.Context) error {
 		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})

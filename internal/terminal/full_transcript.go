@@ -234,9 +234,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				label = m.ToolCallID
 			}
 			slot := "tool_stdout"
-			if op.Status != "" && op.Status != "completed" {
+			if m.ToolFailed || opStatusFailed(op.Status) {
 				slot = "tool_stderr"
-				label += " " + op.Status
+				if op.Status != "" {
+					label += " " + op.Status
+				}
 			}
 			entries = append(entries, transcriptEntry{text: "[" + label + " result] " + m.Content, slot: slot})
 			if op.Edit != nil {
