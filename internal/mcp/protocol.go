@@ -77,7 +77,7 @@ func (c *rpcClient) request(method string, params map[string]any) map[string]any
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
 		caps := map[string]any{}
 		if c.forms {
-			caps["elicitation"] = map[string]any{"form": struct{}{}}
+			caps["elicitation"] = map[string]any{"form": struct{}{}, "url": struct{}{}}
 		}
 		meta["io.modelcontextprotocol/clientCapabilities"] = caps
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()

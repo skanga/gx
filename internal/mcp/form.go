@@ -15,6 +15,7 @@ import (
 )
 
 type Form struct {
+	Browser *BrowserRequest
 	Message string
 	Fields  []FormField
 }
@@ -51,6 +52,18 @@ func parseConfirmation(raw json.RawMessage) (Form, error) {
 	}
 	if len(form.Message) > 8192 {
 		return form, malformedRound
+	}
+	if string(params["mode"]) == `"url"` {
+		var destination string
+		if params["requestedSchema"] != nil || params["elicitationId"] != nil {
+			return form, malformedRound
+		}
+		// The protocol requires the URL as a plain JSON string token.
+		if !jsonString(params["url"], &destination) || strings.ContainsRune(string(params["url"]), '\\') {
+			return form, malformedRound
+		}
+		form.Browser, err = browserRequest(destination)
+		return form, err
 	}
 	if mode := params["mode"]; mode != nil && string(mode) != `"form"` {
 		return form, unsupportedInput

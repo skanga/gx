@@ -17,6 +17,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	Notice       func(string)
 	Confirm      Confirmation
 	releaseMods  func()
 	AgentServers profile.NameList
@@ -106,7 +107,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{AgentServers: r.AgentServers, Confirm: r.Confirm}
+		*r = Runtime{AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -472,6 +473,12 @@ func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema s
 		}
 		var round inputRoundError
 		if errors.As(err, &round) {
+			if round == unsafeDestination {
+				if r.Notice != nil {
+					r.Notice(fmt.Sprintf("MCP server '%s' asked for input, and gx declined it: %s.", m.Server, round))
+				}
+				round = unsupportedInput
+			}
 			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)
 		}
 		if context.Cause(opCtx) == errOperationTimeout {

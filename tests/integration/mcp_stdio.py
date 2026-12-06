@@ -48,7 +48,7 @@ for line in sys.stdin:
         continue
     if method == "server/discover":
         if mode.startswith("confirm-"):
-            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}}}
+            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}, "url": {}}}
         assert "GX_FIXTURE_PRIVATE" not in os.environ
         assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
@@ -143,10 +143,12 @@ for line in sys.stdin:
         if mode.startswith("confirm-"):
             params = msg["params"]
             caps = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
-            assert caps == {"elicitation": {"form": {}}}, caps
+            assert caps == {"elicitation": {"form": {}, "url": {}}}, caps
             if "inputResponses" not in params:
                 request = {"method": "elicitation/create", "params": {"message": "Continue?", "requestedSchema": {
                     "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}
+                if mode.startswith("confirm-url-"):
+                    request["params"] = {"mode":"url","message":"Open an external page","url":os.environ["DESTINATION"]}
                 if mode == "confirm-profile":
                     fields = {
                         "name": {"type":"string","minLength":3,"pattern":"^.{3}$"},
@@ -167,6 +169,8 @@ for line in sys.stdin:
                 continue
             action = mode.removeprefix("confirm-")
             answer = {"action": action}
+            if action.startswith("url-"):
+                answer = {"action": action.removeprefix("url-")}
             if action in ("yes", "no"):
                 answer = {"action": "accept", "content": {"confirmed": action == "yes"}}
             if action == "profile":

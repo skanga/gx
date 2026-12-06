@@ -42,6 +42,7 @@ func (t *Terminal) selectFormAnswer(ctx context.Context, text string, options []
 }
 
 type formPresenter struct {
+	urlNotice    func(string)
 	selectAnswer func(context.Context, string, []string, bool) (formSelection, error)
 	lineMode     bool
 }
@@ -187,6 +188,9 @@ func (p formPresenter) formValue(ctx context.Context, server, message string, fi
 }
 
 func (p formPresenter) confirmMCP(ctx context.Context, server string, form mcp.Form) (mcp.FormAnswer, error) {
+	if form.Browser != nil {
+		return p.confirmURL(ctx, server, form.Browser)
+	}
 	values := make(map[string]json.RawMessage, len(form.Fields))
 	for _, f := range form.Fields {
 		if f.Default != nil {

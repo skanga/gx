@@ -990,7 +990,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	outputFile, outputOK := t.Out.(*os.File)
 	interactiveTTY := inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
 	if interactiveTTY {
-		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer}.confirmMCP
+		t.Agent.MCP.Notice = func(s string) { t.print(s + "\n") }
+		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer, urlNotice: t.print}.confirmMCP
 	}
 	if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())

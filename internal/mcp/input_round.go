@@ -19,9 +19,10 @@ type inputRoundError string
 func (e inputRoundError) Error() string { return string(e) }
 
 const (
-	malformedRound   inputRoundError = "the server's answer was malformed"
-	unsupportedInput inputRoundError = "the server asked for input gx can't give"
-	tooManyRounds    inputRoundError = "the server asked for input too many times"
+	unsafeDestination inputRoundError = "the link in it is not a safe web address"
+	malformedRound    inputRoundError = "the server's answer was malformed"
+	unsupportedInput  inputRoundError = "the server asked for input gx can't give"
+	tooManyRounds     inputRoundError = "the server asked for input too many times"
 )
 
 // A state-only round asks the client to poll for completion. Keep the
@@ -164,6 +165,12 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 		response := map[string]any{"action": answer.Action}
 		switch answer.Action {
 		case "accept":
+			if p.Browser != nil {
+				if answer.Content != nil {
+					return nil, false, malformedRound
+				}
+				break
+			}
 			if !p.valid(answer.Content) {
 				return nil, false, malformedRound
 			}

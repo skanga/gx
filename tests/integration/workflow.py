@@ -5088,6 +5088,64 @@ for variant in ("profile", "choice"):
     t.close(finished=True)
     assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
 
+# Browser consent stays local. Only the action is sent on the retry.
+opener_dir = tmp / "url-openers"
+opener_dir.mkdir()
+open_log = tmp / "opened-urls"
+for launcher in ("xdg-open", "open"):
+    stub = opener_dir / launcher
+    stub.write_text('#!/bin/sh\n[ "$#" = 1 ] || exit 2\nprintf "%s\\n" "$1" >> "$GX_OPEN_LOG"\n[ "$(wc -l < "$GX_OPEN_LOG")" -ge 2 ]\n')
+    stub.chmod(0o755)
+open_env = {"PATH": str(opener_dir) + os.pathsep + os.environ["PATH"], "GX_OPEN_LOG": str(open_log)}
+destination = "https://xn--exmple-cua.test/choose?state=private-marker&x=1"
+for surface, decision in [("ask", "retry"), ("shell", "decline"), ("shell", "cancel"), ("ask", "manual"), ("ask", "unsafe"), ("ask", "malformed")]:
+    open_log.write_text("")
+    cfg["env"]["MODE"] = "confirm-url-" + (decision if decision in ("decline", "cancel") else "accept")
+    cfg["env"]["DESTINATION"] = {"unsafe": "http://127.0.0.2/private-marker",
+                                  "malformed": "https://user@example.test/private-marker"}.get(decision, destination)
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    requests.clear()
+    wire.write_text("")
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    if surface == "shell":
+        t = Terminal(flags=("--full-access",), extra_env=open_env)
+        t.send(b"Call the URL fixture.")
+    else:
+        t = Terminal(flags=("ask",  "--no-color", "--yolo", "--no-save", "Call the URL fixture."),
+                     first_output=b"gx ask --help", extra_env=open_env)
+    if decision in ("unsafe", "malformed"):
+        if decision == "unsafe":
+            t.expect(b"not a safe web address")
+        t.expect(b"Session continued.")
+        assert b"Complete URL" not in t.output
+        assert wire.read_text().splitlines().count("tools/call") == 1
+        result = requests[-1]["messages"][-1]["content"]
+        assert ("asked for input gx can't give" if decision == "unsafe" else "answer was malformed") in result
+    else:
+        t.expect(destination.encode())
+        t.expect(b"Punycode")
+        t.expect(b"Open URL")
+        assert open_log.read_text() == "" and wire.read_text().splitlines().count("tools/call") == 1
+        if surface == "shell":
+            os.write(t.fd, b"\x03" if decision == "cancel" else b"2")
+        else:
+            t.send(b"1")
+            t.expect(b"Continue manually, retry the browser, or cancel?")
+            t.send(b"2" if decision == "retry" else b"1")
+        t.expect(b"Interrupted." if decision == "cancel" else b"Session continued.")
+        assert wire.read_text().splitlines().count("answered") == 1
+        if decision == "cancel":
+            assert len(requests) == 1
+    expected_opens = {"retry": 2, "manual": 1}.get(decision, 0)
+    assert open_log.read_text().splitlines() == [destination] * expected_opens
+    assert "private-marker" not in json.dumps(requests)
+    if surface == "shell":
+        t.expect(b"gx> ")
+        t.close()
+    else:
+        t.close(finished=True)
+del cfg["env"]["DESTINATION"]
+
 cfg["env"]["MODE"] = "input"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 for mode in ("--json", "--stream-events", "--quiet"):
