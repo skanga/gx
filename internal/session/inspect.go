@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gx/internal/model"
@@ -73,6 +74,7 @@ type InspectTurn struct {
 	Execution          *TurnExecution `json:"execution,omitempty"`
 }
 type Detail struct {
+	Address  string        `json:"address,omitempty"`
 	Kind     string        `json:"kind"`
 	ID       string        `json:"id"`
 	Created  int64         `json:"created_at_ms"`
@@ -237,6 +239,9 @@ func readSnapshot(root, repo, id string) (snapshot, error) {
 // Inspect opens one immutable generation of the snapshot. Opening a Session
 // would take its lock, run recovery and change the activity timestamp.
 func Inspect(root, repo, id string, tail int) (Detail, error) {
+	if strings.Contains(id, "/") {
+		return inspectAddress(root, repo, id, tail)
+	}
 	var result Detail
 	s, err := readSnapshot(root, repo, id)
 	if err != nil {

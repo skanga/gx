@@ -39,6 +39,7 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	Children        map[string]string     `json:",omitempty"`
 	PendingProgress *model.TurnSummary    `json:",omitempty"`
 	RequestRetry    *RequestRetry         `json:",omitempty"`
 	AgentProfile    *profile.AgentProfile `json:",omitempty"`
@@ -80,6 +81,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	childDepth         int
 	transcriptRevision uint64
 	firstSave          chan struct{}
 	undo               []int // Indices of edits completed during this open session.

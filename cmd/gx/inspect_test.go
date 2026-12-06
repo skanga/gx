@@ -224,3 +224,80 @@ func TestSessionArgumentErrors(t *testing.T) {
 		t.Fatalf("unexpected profile: %v", err)
 	}
 }
+
+func TestInspectNamedChildCLI(t *testing.T) {
+	profile, repo := t.TempDir(), t.TempDir()
+	parent, err := session.Open(profile, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	var id string
+	for _, answer := range []string{"first reply", "second reply"} {
+		child, err := parent.OpenChild("reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != "" && id != child.ID() {
+			t.Fatal("child changed across turns")
+		}
+		id = child.ID()
+		for _, m := range []model.Message{{Role: "user", Content: "review"}, {Role: "assistant", Content: answer}} {
+			if err := child.Append(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := child.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	address := parent.ID() + "/reviewer"
+	check := func(args ...string) (string, error) {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "session"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
+		b, err := cmd.CombinedOutput()
+		return string(b), err
+	}
+	raw, err := check(address, "--tail", "1", "--json")
+	var d session.Detail
+	if err != nil || json.Unmarshal([]byte(raw), &d) != nil || d.Address != address || d.ID != id || d.Total != 2 || d.First != 2 || len(d.History) != 1 || d.History[0].Assistant == nil || *d.History[0].Assistant != "second reply" {
+		t.Fatal(raw, err)
+	}
+	raw, err = check("--id", address, "--tail", "1")
+	if err != nil || !strings.Contains(raw, "[session] "+id+"\naddress: "+address+"\n") || strings.Contains(raw, "first reply") {
+		t.Fatal(raw, err)
+	}
+	if got, err := check(parent.ID() + "/nobody"); err == nil || got != "gx session: session "+parent.ID()+" has no agent named nobody; its agents: reviewer\n" {
+		t.Fatal(got, err)
+	}
+	for _, tc := range []struct{ target, code, reason string }{
+		{id, "SessionNotFound", "record not found"},
+		{parent.ID() + "/missing", "AgentNotFound", "its agents: reviewer"},
+		{address + "/helper", "AgentNotFound", "it has no agents"},
+		{address + "/X", "InvalidAgentAddress", "X is not an agent name"},
+		{parent.ID() + "//missing", "InvalidAgentAddress", "empty agent name"},
+		{"/reviewer", "InvalidSessionId", "invalid session ID"},
+		{parent.ID() + "/a/b/c/d/e", "InvalidAgentAddress", "more than 4 agents deep"},
+	} {
+		raw, err := check(tc.target, "--json")
+		var problem struct{ Code, Error string }
+		if err == nil || json.Unmarshal([]byte(raw), &problem) != nil || problem.Code != tc.code || !strings.Contains(problem.Error, tc.reason) {
+			t.Errorf("%s: %v %s", tc.target, err, raw)
+		}
+	}
+	child, err := parent.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	grandchild, err := child.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grandchild.Close()
+	if got, err := check(address+"/helper", "--json"); err != nil || !strings.Contains(got, grandchild.ID()) {
+		t.Fatal(got, err)
+	}
+
+}

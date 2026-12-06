@@ -120,6 +120,7 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool,
 	if state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
 		state.Title += " (fork)"
 	}
+	state.Children = nil
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0
