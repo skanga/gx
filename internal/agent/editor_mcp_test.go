@@ -80,6 +80,36 @@ func TestEditorToolsOfferedToProvider(t *testing.T) {
 			t.Fatalf("provider requests %d, err %v", requests, err)
 		}
 	}
+	if err := a.SetPermissionMode("full-access"); err != nil {
+		t.Fatal(err)
+	}
+	a.MCP.WorkspaceOnly = true
+	if err := os.WriteFile(filepath.Join(storage, "mcp.json"), []byte(`{"mcpServers":{"profile-only":{"command":"gx-test-unused"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = scripted(t, []model.Call{{ID: "delegate", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"Call the editor tool"}}`}}, nil)
+	childCalled := false
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		return turnFunc(func(_ context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+			for _, msg := range history {
+				if strings.Contains(msg.Content, "profile-only") {
+					t.Error("profile MCP server leaked into editor child context")
+				}
+			}
+			if !slices.ContainsFunc(tools, func(tool model.Tool) bool { return tool.Name == "mcp_fixture_echo" }) {
+				t.Error("editor tool missing from child request")
+			}
+			last := history[len(history)-1]
+			if last.Role == "tool" {
+				childCalled = strings.Contains(last.Content, "STDIO_ECHO_OK")
+				return model.Message{Role: "assistant", Content: "Tool checked."}, nil
+			}
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "child-echo", Name: "mcp_fixture_echo", Arguments: `{"text":"40","count":9007199254740993,"ratio":2.5,"active":false,"items":["x",2],"filter":{"key":"01"},"either":"40"}`}}}, nil
+		}), "fixture"
+	}
+	if err := a.Run(context.Background(), "delegate the check"); err != nil || !childCalled {
+		t.Fatalf("child tool succeeded=%t, run error=%v", childCalled, err)
+	}
 	if _, err := os.Stat(wire + "lazy"); !os.IsNotExist(err) {
 		t.Fatalf("lazy server started: %v", err)
 	}

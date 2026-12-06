@@ -80,7 +80,9 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, exp
 		client.ReasoningEffort = s.ReasoningEffort
 		client.FastMode = func() bool { return s.FastMode(nil, false) }
 		client.UltrafastMode = func() bool { return s.UltrafastMode(nil) }
-		return &agent.Agent{HookSurface: "acp", Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}, nil
+		a := &agent.Agent{HookSurface: "acp", Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}
+		a.ChildProvider = childProvider(a, newClient)
+		return a, nil
 	}
 	return opts
 }

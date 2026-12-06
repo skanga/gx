@@ -34,10 +34,20 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 		c.HTTP = &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
 			var body struct {
 				Model  string
+				Tools  []struct{ Function struct{ Name string } }
 				Effort string `json:"reasoning_effort"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				return nil, err
+			}
+			hasSubagent := false
+			for _, tool := range body.Tools {
+				if tool.Function.Name == "subagent" {
+					hasSubagent = true
+				}
+			}
+			if !hasSubagent {
+				t.Error("ACP prompt did not advertise subagent")
 			}
 			sent = append(sent, r.URL.Host+" "+body.Model+" "+body.Effort)
 			stream := "data: " + `{"choices":[{"delta":{"content":"reply"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"

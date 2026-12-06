@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
@@ -55,6 +56,12 @@ type askChild struct {
 	toolName    string
 	toolStart   time.Time
 	outstanding int // protected by askChildren.mu
+}
+
+func (c *askChild) close() error {
+	c.agent.Workspace.CloseShellJobs()
+	c.agent.MCP.Close()
+	return c.agent.Session.Close()
 }
 
 type askChildren struct {
@@ -126,8 +133,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 					runErr = err
 				}
 			}
-			c.agent.Workspace.CloseShellJobs()
-			c.agent.Session.Close()
+			c.close()
 		}
 		a.children = nil
 	}()
@@ -731,8 +737,7 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 	}
 	if child != nil {
 		delete(h.named, name)
-		child.agent.Workspace.CloseShellJobs()
-		if err := child.agent.Session.Close(); err != nil {
+		if err := child.close(); err != nil {
 			result += " " + err.Error()
 		}
 	}
@@ -825,6 +830,11 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 		ShellTimeout:   a.ShellTimeout,
 		Print:          func(string) {},
 	}}
+	// The child resolves its own profile filters and owns its connections,
+	// while the editor still controls which servers the session may use.
+	if a.MCP != nil && (a.MCP.WorkspaceOnly || len(a.MCP.EditorServers) != 0) {
+		child.agent.MCP = &mcp.Runtime{WorkspaceOnly: a.MCP.WorkspaceOnly, EditorServers: slices.Clone(a.MCP.EditorServers)}
+	}
 	if a.parentAgent == nil {
 		child.agent.ChildProvider = a.ChildProvider
 	}
@@ -1042,8 +1052,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		if err != nil {
 			return err
 		}
-		defer parent.agent.Session.Close()
-		defer parent.agent.Workspace.CloseShellJobs()
+		defer parent.close()
 		parent.agent.AskQuestions = a.AskQuestions
 		row.Address = parent.agent.Session.ID() + "/" + childName
 		err = parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
@@ -1060,8 +1069,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		return err
 	}
 	c := child.agent
-	defer c.Session.Close()
-	defer c.Workspace.CloseShellJobs()
+	defer child.close()
 	if c.Session.ID() != row.ID {
 		return errors.New("this child conversation has been replaced")
 	}
