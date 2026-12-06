@@ -130,7 +130,11 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			break
 		}
 		reason = "tool_calls"
-		delta = delegateCall("parent-answer", "subagent", map[string]string{"action": verb, "agent": "reviewer", "message": "not in this workspace"})
+		args := map[string]string{"action": verb, "agent": "reviewer"}
+		if verb == "deny" {
+			args["message"] = "not in this workspace"
+		}
+		delta = delegateCall("parent-answer", "subagent", args)
 	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "stop":
 		switch {
 		case strings.Contains(last.Content, "Stopped reviewer"):
@@ -183,11 +187,11 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "approve-wait" && strings.Contains(last.Content, "Sent to reviewer"):
 		reason = "tool_calls"
-		delta = delegateCall("wait-approval", "subagent", map[string]string{"action": "wait"})
-	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "approve-wait" && strings.Contains(last.Content, "Parent permission check"):
+		delta = delegateCall("wait-approval", "subagent", map[string]string{"action": "wait", "agent": "another-child"})
+	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "approve-wait" && strings.Contains(last.Content, "Allowed reviewer's request"):
 		reason = "tool_calls"
 		delta = delegateCall("wait-report", "subagent", map[string]string{"action": "wait"})
-	case parent && last.Role == "tool" && (strings.Contains(last.Content, "Parent permission check") || strings.Contains(last.Content, "Your parent denied")):
+	case parent && last.Role == "tool" && (strings.Contains(last.Content, "Allowed reviewer's request") || strings.Contains(last.Content, "Refused reviewer's request")):
 		text = "Decision delivered."
 	case !parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") != "":
 		text = last.Content

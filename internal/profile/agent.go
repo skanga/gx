@@ -32,9 +32,11 @@ type AgentProfile struct {
 
 var agentName = regexp.MustCompile("^[a-z0-9_-]{1,64}$")
 
+func ValidAgentProfileName(name string) bool { return agentName.MatchString(name) }
+
 func LoadAgent(storage, repo, name string) (AgentProfile, error) {
 	p := AgentProfile{Name: name}
-	if !agentName.MatchString(name) {
+	if !ValidAgentProfileName(name) {
 		return p, fmt.Errorf("invalid agent profile name %q", name)
 	}
 	if name == "main" {

@@ -17,7 +17,7 @@ func TestSubagentMessageBoundaries(t *testing.T) {
 		{"parent above", "message", "parent", exact + "x", "invalid_message"},
 		{"nul", "message", "new-child", "a\x00b", "invalid_message"},
 		{"whitespace", "message", "parent", " ", "no_parent"},
-		{"deny empty", "deny", "new-child", "", "invalid_message"},
+		{"deny empty", "deny", "new-child", "", "child_unavailable"},
 		{"deny above", "deny", "new-child", exact + "x", "invalid_message"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
