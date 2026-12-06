@@ -362,13 +362,21 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	ops := s.Operations()
 	opStart := len(ops)
 	var display *askTerminal
+	readLine := terminal.NewPromptReader(os.Stdin)
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
 		display = &askTerminal{out: os.Stdout, storage: storage}
 		display.restoreOutputSources(ops)
-		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
+		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+		var background *bool
+		if color && stdinTTY && profile.ThemeFollowsBackground(storage) {
+			background, readLine, err = terminal.ProbePromptBackground(ctx, os.Stdin, os.Stdout)
+			if err != nil {
+				return fail(1, "TerminalError", err)
+			}
+		}
+		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
 		defer display.finishLine()
 	}
-	readLine := terminal.NewPromptReader(os.Stdin)
 	confirm := func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
 		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable

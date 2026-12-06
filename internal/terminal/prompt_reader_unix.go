@@ -14,12 +14,11 @@ import (
 
 // Wait for canonical input or cancellation before reading stdin. A withdrawn
 // prompt must release the terminal even if the user never presses Return.
-func terminalPromptReader(file *os.File) func(context.Context) (string, error) {
+func terminalPromptReader(file *os.File, buffered []byte) func(context.Context) (string, error) {
 	fd := int32(file.Fd())
 	if !term.IsTerminal(uintptr(fd)) {
 		return nil
 	}
-	var buffered []byte
 	return func(ctx context.Context) (string, error) {
 		readEnd, writeEnd, err := os.Pipe()
 		if err != nil {

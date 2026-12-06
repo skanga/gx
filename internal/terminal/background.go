@@ -7,10 +7,12 @@ import (
 	"time"
 )
 
+const backgroundQuery = "\x1b]11;?\x1b\\\x1b[c"
+
 // detectBackground runs after entering raw mode and before replaying the session.
 // If typing precedes the reply, give the keystroke back to the normal input loop.
 func detectBackground(out io.Writer, events <-chan inputEvent, pending chan<- inputEvent) *bool {
-	if _, err := io.WriteString(out, "\x1b]11;?\x1b\\\x1b[c"); err != nil {
+	if _, err := io.WriteString(out, backgroundQuery); err != nil {
 		return nil
 	}
 	timer := time.NewTimer(200 * time.Millisecond)

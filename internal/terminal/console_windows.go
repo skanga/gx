@@ -54,4 +54,8 @@ func readNativeConsole(in io.Reader, send func(inputEvent) bool) bool {
 	}
 }
 
-func terminalPromptReader(*os.File) func(context.Context) (string, error) { return nil }
+func terminalPromptReader(*os.File, []byte) func(context.Context) (string, error) { return nil }
+
+func ProbePromptBackground(_ context.Context, in *os.File, _ io.Writer) (*bool, func(context.Context) (string, error), error) {
+	return nil, NewPromptReader(in), nil
+}

@@ -12,7 +12,7 @@ import (
 // NewPromptReader shares one input stream between tool approvals and MCP prompts.
 func NewPromptReader(source io.Reader) func(context.Context) (string, error) {
 	if file, ok := source.(*os.File); ok {
-		if read := terminalPromptReader(file); read != nil {
+		if read := terminalPromptReader(file, nil); read != nil {
 			return read
 		}
 	}
