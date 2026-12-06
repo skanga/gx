@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,4 +66,78 @@ func TestProfileThemeOverridesAndSibling(t *testing.T) {
 	write("geist", "{")
 	check("geist", "38;5;238")
 	check("dark", "38;5;252")
+}
+
+func TestModThemeResolution(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("COLORFGBG", "15;0")
+	t.Setenv("COLORTERM", "truecolor")
+	write := func(file, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	palette := func(mode, color string) string {
+		return fmt.Sprintf(`{"type":%q,"syntax":{"keyword":%q}}`, mode, color)
+	}
+	install := func(name string, files map[string]string) {
+		t.Helper()
+		src := t.TempDir()
+		write(filepath.Join(src, "mod.json"), fmt.Sprintf(`{"name":%q,"version":"1"}`, name))
+		for key, value := range files {
+			write(filepath.Join(src, "themes", key+".json"), value)
+		}
+		if _, err := InstallMod(context.Background(), home, src, func(ModShow) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name, want string, light bool) {
+		t.Helper()
+		p := NamedPalette(home, name, true, &light)
+		code := p.Painter("go")
+		if got := code.Line("var x"); !strings.Contains(got, want+"mvar") {
+			t.Fatalf("%s: %q, expected %s", name, got, want)
+		}
+	}
+	write(filepath.Join(home, "settings.json"), `{"experimental":{"mods":true}}`)
+	install("alpha", map[string]string{"clash": palette("dark", "#123"), "geist": palette("dark", "#123"), "demo-dark": palette("dark", "#abc"), "demo-light": palette("light", "#def")})
+	check("geist", "38;2;17;34;51", false)
+	check("demo-dark", "38;2;221;238;255", true)
+	install("beta", map[string]string{"clash": palette("dark", "#456"), "geist": palette("dark", "#456")})
+	check("clash", "38;5;252", false)
+	check("geist", "38;2;191;122;240", false)
+	if _, _, err := SetTheme(home, "clash"); err == nil || !strings.Contains(err.Error(), "alpha, beta") {
+		t.Fatal(err)
+	}
+	if _, _, err := SetTheme(home, "geist"); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(home, "themes", "clash.json"), palette("dark", "#789"))
+	check("clash", "38;2;119;136;153", false)
+	for _, item := range ThemeCatalog(home) {
+		if item.Name == "clash" && item.Diagnostic != "" {
+			t.Fatal(item)
+		}
+	}
+	if err := SetModEnabled(home, "beta", false); err != nil {
+		t.Fatal(err)
+	}
+	check("geist", "38;2;17;34;51", false)
+	path := filepath.Join(home, "mods", "alpha", "themes", "demo-light.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(home, "outside.json")
+	write(outside, palette("light", "#f00"))
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	check("demo-dark", "38;5;238", true)
+	if _, _, err := SetTheme(home, "demo-light"); err == nil {
+		t.Fatal("accepted linked mod theme")
+	}
 }

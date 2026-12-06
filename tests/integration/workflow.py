@@ -3279,6 +3279,20 @@ t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
 t.expect(b"Done.")
 t.expect(b"gx> ")
 t.close(terminate=True)
+mod_theme_home = tmp / "mod-theme-profile"
+mod_theme_home.mkdir()
+(mod_theme_home / "settings.json").write_text(json.dumps({"experimental":{"mods":True}}))
+pack = tmp / "theme-pack"
+(pack / "themes").mkdir(parents=True)
+(pack / "mod.json").write_text(json.dumps({"name":"theme-pack","version":"1.0.0"}))
+(pack / "themes" / "pack-accent.json").write_text((themes / "ocean.json").read_text())
+mod_env = {"GX_HOME":str(mod_theme_home),"GX_THEME":"","COLORFGBG":"15;0","COLORTERM":"truecolor","TERM":"xterm-256color","NO_COLOR":""}
+for args in (["mod","add",str(pack),"--yes"], ["config","set","theme","pack-accent"]):
+    subprocess.run([str(binary),*args], cwd=repo, env=dict(os.environ, **mod_env), capture_output=True,check=True)
+t = Terminal(flags=("ask","--no-save","Render a streamed Markdown fixture."), first_output=b"gx ask --help",extra_env=mod_env)
+t.expect(b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m")
+t.expect(b"Done.")
+t.close(finished=True)
 picker_env = {"GX_HOME":str(theme_home), "GX_THEME":"dark", "COLORFGBG":"15;0", "TERM":"xterm-256color", "COLORTERM":"truecolor","NO_COLOR":""}
 t = Terminal(extra_env=picker_env)
 t.send(b"Render a streamed Markdown fixture.")
