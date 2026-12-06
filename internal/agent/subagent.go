@@ -312,7 +312,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					}
 				}
 				if task.Followup != "" && !evidence.Found && !owned && a.children != nil {
-					worker, err := a.configureChild(task.Agent, "", a.Session.AgentProfile(), child)
+					worker, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
 					if err != nil {
 						return nil, err
 					}
@@ -328,7 +328,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					if err != nil {
 						return nil, errors.Join(err, child.Close())
 					}
-					lead, err := a.configureChild(task.Agent, "", a.Session.AgentProfile(), child)
+					lead, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
 					if err != nil {
 						return nil, err
 					}
@@ -477,7 +477,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	refuse := func(code, reason string) error {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": code, "result": reason}, "")
 	}
-	p := a.Session.AgentProfile()
+	p := a.inheritedChildProfile()
 	if created {
 		p.Name = "main"
 	}
@@ -1173,8 +1173,16 @@ func (h *askChildren) observeChild(name string, child *askChild) {
 	}
 }
 
-func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
+// An unset child mode follows the parent at tool admission. Saving the
+// parent's mode here would turn it into a permanent child override.
+func (a *Agent) inheritedChildProfile() profile.AgentProfile {
 	p := a.Session.AgentProfile()
+	p.Mode = ""
+	return p
+}
+
+func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
+	p := a.inheritedChildProfile()
 	if profileName != "" && profileName != "main" {
 		var err error
 		p, err = profile.LoadAgent(a.Profile, a.Workspace.Root, profileName)
@@ -1191,7 +1199,7 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 
 func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile, s *session.Session) (*askChild, error) {
 	saved := s.AgentProfile()
-	if saved.Name != "main" || saved.Model != "" || saved.Provider != "" || saved.Effort != "" {
+	if saved.Name != "main" || saved.Model != "" || saved.Provider != "" || saved.Effort != "" || saved.Mode != "" {
 		if profileName != "" && saved.Name != profileName {
 			s.Close()
 			return nil, errors.New("This child already has a different profile.")
@@ -1201,10 +1209,6 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	parent := a.Session.AgentProfile()
 	p.Tools = intersectNames(p.Tools, parent.Tools)
 	p.Servers = intersectNames(p.Servers, parent.Servers)
-	parentMode := a.PermissionMode()
-	if p.Mode == "full-access" || parentMode == "ask" {
-		p.Mode = parentMode
-	}
 	if client, ok := a.Provider.(*provider.Client); ok {
 		p.Provider = cmp.Or(p.Provider, client.Protocol)
 		p.Model = cmp.Or(p.Model, client.Model)
@@ -1231,7 +1235,6 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 		Workspace:      a.Workspace.ChildWorkspace(),
 		Provider:       childProvider,
 		Profile:        a.Profile,
-		Mode:           a.PermissionMode(),
 		HookSurface:    "subagent",
 		HookActivation: a.HookActivation,
 		SystemPrompt:   a.SystemPrompt,

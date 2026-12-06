@@ -164,13 +164,16 @@ func (a *Agent) PermissionMode() string {
 			return mode
 		}
 	}
+	if a.parentAgent != nil {
+		return a.parentAgent.PermissionMode()
+	}
 	a.modeMu.RLock()
 	defer a.modeMu.RUnlock()
 	return a.Mode
 }
 
 func (a *Agent) SetPermissionMode(mode string) error {
-	if p := a.Session.AgentProfile(); p.Mode != "" {
+	if p := a.Session.AgentProfile(); p.Mode != "" || a.parentAgent != nil {
 		p.Mode = mode
 		if err := a.Session.SetAgentProfile(p); err != nil {
 			return err

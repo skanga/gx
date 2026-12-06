@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +304,65 @@ func TestHiddenActivityPrioritizesUserInput(t *testing.T) {
 		if note := main.HiddenActivity(selected); !note.NeedsAttention || note.Text != want {
 			t.Errorf("selected %q: %+v, want %q", selected, note, want)
 		}
+	}
+}
+
+// A change on main applies before the child's next tool call, including a
+// turn typed on its own screen while its model request is already in flight.
+func TestChildToolUsesCurrentPermissionMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, next, own string
+		ask                      bool
+	}{
+		{"parent tightens", "full-access", "ask", "", true},
+		{"parent loosens", "ask", "full-access", "", false},
+		{"profile requires review", "auto", "full-access", "ask", true},
+		{"personal profile permits edit", "ask", "ask", "full-access", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, store := newTestAgent(t, tc.initial)
+			a.Profile = store
+			profileName := ""
+			if tc.own != "" {
+				profileName = "reviewer"
+				dir := filepath.Join(store, "agents", profileName)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "profile.json"), []byte(`{"description":"Review","permission_mode":"`+tc.own+`"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+				return turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+					if msgs[len(msgs)-1].Role == "user" {
+						if err := a.SetPermissionMode(tc.next); err != nil {
+							return model.Message{}, err
+						}
+						return model.Message{Role: "assistant", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "reviewed.txt", "content": "reviewed"})}}, nil
+					}
+					return model.Message{Role: "assistant", Content: "Finished."}, nil
+				}), "fixture"
+			}
+			child, err := a.openProfiledChild("worker", profileName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.close(); err != nil {
+				t.Fatal(err)
+			}
+			asked := 0
+			err = a.RunChildPrompt(context.Background(), a.Session.AgentRoster()[0], "Write the review.", func(context.Context, ApprovalPrompt) (string, error) { asked++; return "no", nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (asked == 1) != tc.ask || asked > 1 {
+				t.Fatalf("prompt count %d", asked)
+			}
+			data, err := os.ReadFile(filepath.Join(a.Workspace.Root, "reviewed.txt"))
+			if tc.ask && !os.IsNotExist(err) || !tc.ask && (err != nil || string(data) != "reviewed") {
+				t.Fatalf("file %q, %v", data, err)
+			}
+		})
 	}
 }

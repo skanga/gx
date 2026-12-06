@@ -28,6 +28,7 @@ type agentList struct {
 	notice           string
 	rows             []agentListRow
 	selected, origin string
+	mode             string
 	browsing         bool
 	armedID          string
 	editKey          key
@@ -52,10 +53,10 @@ func (l *agentList) refresh(t *Terminal) {
 	l.rows = []agentListRow{{agent: root}}
 	children := s.AgentRoster()
 	now := time.Now()
+	if l.labels == nil {
+		l.labels = make(map[string]session.AgentDisplayLabels)
+	}
 	if l.browsing {
-		if l.labels == nil {
-			l.labels = make(map[string]session.AgentDisplayLabels)
-		}
 		orderAgentBranches(children, func(child *session.LiveAgent) int64 {
 			if state := t.Agent.RosterActivity(child.ID, now); state != "" {
 				child.State = state
@@ -75,6 +76,17 @@ func (l *agentList) refresh(t *Terminal) {
 	l.matches = l.rows
 	query := foldAgentSearch(string(l.search.text))
 	if !l.browsing {
+		l.mode = t.Agent.PermissionMode()
+		selected := l.rows[l.index(l.selected)].agent
+		// A nested child follows the nearest ancestor with an explicit mode.
+		for _, row := range l.rows[1:] {
+			child := row.agent
+			if child.ID == selected.ID || strings.HasPrefix(selected.Address, child.Address+"/") {
+				labels := child.DisplayLabels(l.labels[child.ID])
+				l.labels[child.ID] = labels
+				l.mode = cmp.Or(labels.Mode, l.mode)
+			}
+		}
 		return
 	}
 	l.matches = nil
@@ -421,7 +433,7 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 		if working {
 			action = "Esc twice to interrupt"
 		}
-		hint := withActivityNote("PgUp/PgDn scroll · Ctrl+X agents · "+action, note, width)
+		hint := withActivityNote(l.mode+" · PgUp/PgDn scroll · Ctrl+X agents · "+action, note, width)
 		if time.Now().Before(l.interruptDeadline) {
 			hint = "esc again to interrupt"
 		}

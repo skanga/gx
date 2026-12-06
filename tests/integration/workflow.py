@@ -2334,6 +2334,70 @@ t.expect(b"main draft")
 os.write(t.fd, b"\x15")
 t.close()
 
+# The selected sibling can finish a direct turn while the first child's shell
+# is still blocked. Each model request must carry its own saved conversation.
+sibling_env = dict(env, GX_HOME=str(tmp / "sibling-screens"), GX_MODE="full-access", NO_COLOR="1")
+t = Terminal(extra_env=sibling_env)
+for name in ("first", "second"):
+    requests.clear()
+    steps = [("subagent", {"request": {"action": "message", "agent": name, "message": f"Seed {name}."}})]
+    t.send(b"Create the next reviewer.")
+    t.expect(b"Session continued.")
+    t.expect(b"Session continued.")
+t.close()
+requests.clear()
+steps = [("shell", {"command": "touch sibling-started; while [ ! -f sibling-release ]; do sleep .05; done",
+                    "yield_time_ms": 30000, "timeout_ms": 40000})]
+t = Terminal(True, extra_env=sibling_env, second_http=True)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"first\r")
+t.expect("full-access · PgUp/PgDn scroll".encode())
+t.send(b"Hold the first sibling.")
+release_file = repo / "sibling-release"
+try:
+    deadline = time.monotonic() + 10
+    while not (repo / "sibling-started").exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert (repo / "sibling-started").exists()
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"second\r")
+    t.expect("full-access · PgUp/PgDn scroll".encode())
+    t.send(b"Answer from the second sibling.")
+    t.expect(b"Sent to second")
+    t.expect(b"state=done:app=gx")
+    assert not release_file.exists() and len(requests) == 2
+    history = [m["content"] for m in requests[1]["messages"] if m["role"] == "user"]
+    assert history[-1] == "Answer from the second sibling." and "Seed second." in history
+    assert "Seed first." not in history and "Hold the first sibling." not in history
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+    os.write(t.fd, b"\x1b[Z")
+    t.expect(b"Permission mode: ask")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"first\r")
+    t.expect("ask · PgUp/PgDn scroll".encode())
+    # The first child is already running. Its next tool uses the tightened mode.
+    steps = [("write_file", {"path": "sibling-mode.txt", "content": "changed"})] * (len(requests) + 1)
+    release_file.touch()
+    t.expect(b"Approval for first")
+    t.expect(b"sibling-mode.txt")
+    assert not (repo / "sibling-mode.txt").exists()
+    os.write(t.fd, b"n\r")
+    t.expect(b"Child turn finished.")
+    assert not (repo / "sibling-mode.txt").exists()
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+finally:
+    release_file.touch()
+t.close()
+release_file.unlink()
+(repo / "sibling-started").unlink()
+requests.clear()
+steps = []
+
 # A busy lead keeps its turn while the user speaks directly to its helper.
 t = Terminal(True, extra_env=nested_env, second_http=True)
 os.write(t.fd, b"\x18")

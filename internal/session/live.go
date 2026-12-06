@@ -308,9 +308,9 @@ func (s *Session) AgentRoster() []LiveAgent {
 
 // AgentDisplayLabels holds the agent-list labels from one saved generation.
 type AgentDisplayLabels struct {
-	Title, Purpose, Model, Effort, Profile, Outcome string
-	LastReplyMS                                     int64
-	info                                            os.FileInfo
+	Title, Purpose, Model, Effort, Profile, Outcome, Mode string
+	LastReplyMS                                           int64
+	info                                                  os.FileInfo
 }
 
 func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels {
@@ -340,7 +340,7 @@ func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels
 		}
 	}
 	if p := state.AgentProfile; p != nil {
-		labels.Profile, labels.Model = p.Name, p.Model
+		labels.Profile, labels.Model, labels.Mode = p.Name, p.Model, p.Mode
 		if labels.Effort == "" {
 			labels.Effort = p.Effort
 		}
