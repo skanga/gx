@@ -185,6 +185,23 @@ func ParseCursor(cursor string) (int64, string, error) {
 }
 
 func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
+	_, canonical, err := location(root, repo)
+	if err != nil {
+		return Page{}, err
+	}
+	return savedPage(root, canonical, all, limit, cursor)
+}
+
+// SavedWorkspacePage matches the editor's absolute workspace path against stored
+// metadata. A deleted checkout can still appear in an editor's history.
+func SavedWorkspacePage(root, workspace string, limit int, cursor string) (Page, error) {
+	if workspace != "" {
+		workspace = filepath.Clean(workspace)
+	}
+	return savedPage(root, workspace, workspace == "", limit, cursor)
+}
+
+func savedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	if limit < 1 || limit > 100 {
 		return p, errors.New("--limit takes a whole number from 1 to 100")
@@ -199,7 +216,11 @@ func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, err
 		}
 
 	}
-	p, err := readCatalog(root, repo, all, after, afterID)
+	dir, err := sessionDir(root, repo)
+	if err != nil {
+		return p, err
+	}
+	p, err = readStoredCatalog(dir, repo, all, after, afterID)
 	if err != nil {
 		return p, err
 	}
@@ -225,6 +246,11 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
+	return readStoredCatalog(dir, repo, all, after, afterID)
+}
+
+func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) (Page, error) {
+	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return p, err

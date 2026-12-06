@@ -46,7 +46,7 @@ func TestEditorSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := &editorProvider{waiting: make(chan struct{})}
-	opts := Options{Version: "test", Authenticate: func(context.Context) error { return nil }, Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
+	opts := Options{Storage: storage, Version: "test", Authenticate: func(context.Context) error { return nil }, Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		w, err := workspace.Open(cwd, "")
 		if err != nil {
 			return nil, err
@@ -134,6 +134,42 @@ func TestEditorSession(t *testing.T) {
 	}
 	if call("session/close", object{"sessionId": id})["error"] != nil {
 		t.Fatal("close")
+	}
+	for _, filter := range []object{{}, {"cwd": root}} {
+		rows := call("session/list", filter)["result"].(map[string]any)["sessions"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["sessionId"] != id || rows[0].(map[string]any)["title"] != "inspect" {
+			t.Fatal(rows)
+		}
+	}
+	for _, filter := range []object{{"cwd": ""}, {"cursor": ""}, {"cursor": "v1:-2:a"}} {
+		if result := call("session/list", filter); result["error"].(map[string]any)["code"] != float64(-32602) {
+			t.Fatal(result)
+		}
+	}
+	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root}})
+	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk"} {
+		m := read()
+		u := m["params"].(map[string]any)["update"].(map[string]any)
+		if u["sessionUpdate"] != kind {
+			t.Fatal(u)
+		}
+		switch kind {
+		case "tool_call":
+			if u["kind"] != "read" || u["rawInput"].(map[string]any)["path"] != "sample.txt" {
+				t.Fatal(u)
+			}
+		case "tool_call_update":
+			if content, _ := json.Marshal(u["content"]); !strings.Contains(string(content), "editor fixture") {
+				t.Fatal(u)
+			}
+		case "agent_message_chunk":
+			if u["content"].(map[string]any)["text"] != "done" {
+				t.Fatal(u)
+			}
+		}
+	}
+	if m := read(); m["id"] != "load" || m["result"] == nil {
+		t.Fatal(m)
 	}
 	if call("session/resume", object{"sessionId": id, "cwd": root})["error"] != nil {
 		t.Fatal("resume")

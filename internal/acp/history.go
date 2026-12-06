@@ -1,0 +1,134 @@
+package acp
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
+	"gx/internal/workspace"
+)
+
+func (s *server) list(params json.RawMessage) (any, *rpcError) {
+	var filter struct{ Cwd, Cursor *string }
+	if params != nil && (string(params) == "null" || json.Unmarshal(params, &filter) != nil) {
+		return nil, &rpcError{-32602, "Invalid params"}
+	}
+	var cwd, cursor string
+	if filter.Cwd != nil {
+		cwd = *filter.Cwd
+		if !filepath.IsAbs(cwd) {
+			return nil, &rpcError{-32602, "Invalid params"}
+		}
+	}
+	if filter.Cursor != nil {
+		cursor = *filter.Cursor
+		if stamp, _, err := session.ParseCursor(cursor); err != nil || stamp < 0 {
+			return nil, &rpcError{-32602, "Invalid params"}
+		}
+	}
+	page, err := session.SavedWorkspacePage(s.opts.Storage, cwd, 100, cursor)
+	rows := []object{}
+	if err != nil {
+		return object{"sessions": rows}, nil
+	}
+	for _, entry := range page.Sessions {
+		if !filepath.IsAbs(entry.Workspace) {
+			continue
+		}
+		rows = append(rows, object{"sessionId": entry.ID, "cwd": entry.Workspace, "title": entry.Title, "updatedAt": time.UnixMilli(entry.Updated).UTC().Format(time.RFC3339)})
+	}
+	result := object{"sessions": rows}
+	if page.More {
+		result["nextCursor"] = page.Cursor
+	}
+	return result, nil
+}
+
+func (s *server) update(id string, data object) error {
+	return s.send(object{"method": "session/update", "params": object{"sessionId": id, "update": data}})
+}
+
+func (s *server) replay(saved *session.Session) error {
+	id := saved.ID()
+	_, messages, operations := saved.TranscriptSince(0)
+	ops := map[string]session.Operation{}
+	for _, op := range operations {
+		ops[op.Call.ID] = op
+	}
+	results := map[string]model.Message{}
+	for _, m := range messages {
+		if m.Role == "tool" {
+			results[m.ToolCallID] = m
+		}
+	}
+	tool := func(c model.Call) error {
+		if err := s.update(id, toolUpdate(c, "started", "")); err != nil {
+			return err
+		}
+		m, ok := results[c.ID]
+		if !ok {
+			return nil
+		}
+		delete(results, c.ID)
+		status, result := "completed", m.Content
+		if m.ToolFailed {
+			status = "error"
+		}
+		if op, ok := ops[c.ID]; ok {
+			status = op.Status
+			if op.DisplayError != "" {
+				result = op.DisplayError
+			}
+		}
+		return s.update(id, toolUpdate(c, status, result))
+	}
+	for i, m := range messages {
+		messageID := fmt.Sprintf("%s-%d", id, i)
+		chunk := func(kind string, content object) error {
+			return s.update(id, object{"sessionUpdate": kind, "messageId": messageID + "-" + kind, "content": content})
+		}
+		text := func(kind, value string) error {
+			if value == "" {
+				return nil
+			}
+			return chunk(kind, object{"type": "text", "text": value})
+		}
+		switch m.Role {
+		case "user", "steering":
+			if err := text("user_message_chunk", m.Content); err != nil {
+				return err
+			}
+			for _, img := range m.Images {
+				if err := chunk("user_message_chunk", object{"type": "image", "data": img.Base64, "mimeType": img.MediaType}); err != nil {
+					return err
+				}
+			}
+		case "assistant":
+			if err := text("agent_message_chunk", m.Content); err != nil {
+				return err
+			}
+			for _, c := range m.Calls {
+				if err := tool(workspace.CarriedTool(c)); err != nil {
+					return err
+				}
+			}
+		case "tool":
+			if _, unmatched := results[m.ToolCallID]; unmatched {
+				c := ops[m.ToolCallID].Call
+				if c.ID == "" {
+					c = model.Call{ID: m.ToolCallID, Name: "tool"}
+				}
+				if err := tool(c); err != nil {
+					return err
+				}
+			}
+		}
+		if err := text("agent_message_chunk", m.InterruptedReply); err != nil {
+			return err
+		}
+	}
+	return nil
+}

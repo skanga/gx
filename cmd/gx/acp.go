@@ -15,7 +15,7 @@ import (
 const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
 
 func runACP(storage, mode, effort string, fast, ultra *bool, newClient func() *provider.Client) error {
-	opts := acp.Options{Version: buildVersion(), Authenticate: newClient().CheckSelectionAuth}
+	opts := acp.Options{Storage: storage, Version: buildVersion(), Authenticate: newClient().CheckSelectionAuth}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		client := newClient()
 		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, profile.DirectoryLaunch{})

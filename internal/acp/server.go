@@ -23,6 +23,7 @@ import (
 )
 
 type Options struct {
+	Storage      string
 	Version      string
 	Authenticate func(context.Context) error
 	Open         func(context.Context, string, string) (*agent.Agent, error)
@@ -140,10 +141,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32600, err.Error()}
 		}
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"promptCapabilities": object{"image": true}, "sessionCapabilities": object{"resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"loadSession": true, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
+	}
+	if p.Method == "session/list" {
+		return s.list(p.Params)
 	}
 	var a struct {
 		SessionID       string
@@ -157,7 +161,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
 	switch p.Method {
-	case "session/new", "session/resume":
+	case "session/new", "session/resume", "session/load":
 		if a.Cwd == "" {
 			var err error
 			a.Cwd, err = os.Getwd()
@@ -172,22 +176,39 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32602, "Client-supplied MCP servers are not supported"}
 		}
 		id := ""
-		if p.Method == "session/resume" {
+		if p.Method != "session/new" {
 			id = a.SessionID
-			if id == "" || s.sessions[id] != nil {
-				return nil, &rpcError{-32602, "Expected an inactive session ID"}
+			if id == "" {
+				return nil, &rpcError{-32602, "Expected a session ID"}
 			}
 		}
-		run, err := s.opts.Open(ctx, a.Cwd, id)
-		if err != nil {
-			if id != "" && errors.Is(err, os.ErrNotExist) {
-				return nil, &rpcError{-32602, "Session not found"}
+		v := s.sessions[id]
+		if v != nil {
+			if v.busy() {
+				return nil, &rpcError{-32600, "Session is busy"}
 			}
-			return nil, &rpcError{-32602, err.Error()}
+			cwd, err := filepath.EvalSymlinks(a.Cwd)
+			if err != nil || filepath.Clean(cwd) != v.a.Workspace.Root {
+				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
+			}
+		} else {
+			run, err := s.opts.Open(ctx, a.Cwd, id)
+			if err != nil {
+				if id != "" && errors.Is(err, os.ErrNotExist) {
+					return nil, &rpcError{-32602, "Session not found"}
+				}
+				return nil, &rpcError{-32602, err.Error()}
+			}
+			id = run.Session.ID()
+			v = &active{a: run}
+			s.sessions[id] = v
 		}
-		id = run.Session.ID()
-		s.sessions[id] = &active{a: run}
-		modes, options := modeOptions(run.PermissionMode())
+		if p.Method == "session/load" {
+			if err := s.replay(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
+		modes, options := modeOptions(v.a.PermissionMode())
 		result := object{"modes": modes, "configOptions": options}
 		if p.Method == "session/new" {
 			result["sessionId"] = id
@@ -295,7 +316,7 @@ func modeOptions(current string) (object, []object) {
 func (s *server) prompt(ctx context.Context, a *agent.Agent, text string, images []model.Image) error {
 	id := a.Session.ID()
 	update := func(data object) {
-		s.send(object{"method": "session/update", "params": object{"sessionId": id, "update": data}})
+		s.update(id, data)
 	}
 	a.Print = func(string) {}
 	a.AssistantText = func(t string) {
@@ -303,20 +324,10 @@ func (s *server) prompt(ctx context.Context, a *agent.Agent, text string, images
 	}
 	var toolCallID string
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
-		kind, state := "tool_call_update", "completed"
-		switch status {
-		case "started":
-			kind, state = "tool_call", "in_progress"
+		if status == "started" {
 			toolCallID = c.ID
-		case "completed":
-		default:
-			state = "failed"
 		}
-		data := object{"sessionUpdate": kind, "toolCallId": c.ID, "title": c.Name, "status": state}
-		if result != "" {
-			data["content"] = []object{{"type": "content", "content": object{"type": "text", "text": result}}}
-		}
-		update(data)
+		update(toolUpdate(c, status, result))
 	}
 	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
 		seq := s.sequence.Add(1)

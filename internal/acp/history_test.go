@@ -1,0 +1,67 @@
+package acp
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"gx/internal/model"
+	"gx/internal/session"
+)
+
+func TestListSavedPagesAfterWorkspaceRemoval(t *testing.T) {
+	store, repo := t.TempDir(), t.TempDir()
+	for i := 0; i < 101; i++ {
+		saved, err := session.Open(store, repo, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Append(model.Message{Role: "user", Content: "saved"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(repo); err != nil {
+		t.Fatal(err)
+	}
+	srv := server{opts: Options{Storage: store}}
+	page := func(params object) object {
+		raw, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, failure := srv.list(raw)
+		if failure != nil {
+			t.Fatal(failure)
+		}
+		return result.(object)
+	}
+	first := page(object{"cwd": repo})
+	rows := first["sessions"].([]object)
+	if len(rows) != 100 {
+		t.Fatalf("first page: %d", len(rows))
+	}
+	last := page(object{"cwd": repo, "cursor": first["nextCursor"]})
+	next := last["sessions"].([]object)
+	if len(next) != 1 || last["nextCursor"] != nil {
+		t.Fatal(last)
+	}
+	for _, r := range rows {
+		if r["sessionId"] == next[0]["sessionId"] {
+			t.Fatal("repeated session")
+		}
+	}
+	if rows := page(object{"cwd": t.TempDir()})["sessions"].([]object); len(rows) != 0 {
+		t.Fatal(rows)
+	}
+}
+
+func TestToolArgumentsShownToEditor(t *testing.T) {
+	call := model.Call{ID: "fetch", Name: "web_fetch", Arguments: `{"url":"https://user:pass@example.com/path?q=ok&token=private","headers":[{"authorization":"Bearer private"}],"count":9007199254740993}`}
+	input := toolUpdate(call, "started", "")["rawInput"].(map[string]any)
+	if input["url"] != "https://[redacted]@example.com/path?q=ok&token=[redacted]" || input["headers"].([]any)[0].(map[string]any)["authorization"] != "[REDACTED]" || input["count"].(json.Number).String() != "9007199254740993" {
+		t.Fatal(input)
+	}
+}
