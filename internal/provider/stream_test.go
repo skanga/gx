@@ -10,6 +10,7 @@ import (
 
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,6 +462,60 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 			}
 			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
 				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)
+			}
+		})
+	}
+}
+
+func TestReviewReadToolUsesReviewerModelAndReplaysResults(t *testing.T) {
+	for _, protocol := range []string{"chat", "codex"} {
+		t.Run(protocol, func(t *testing.T) {
+			var rounds atomic.Int32
+			httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				round := rounds.Add(1)
+				var body object
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid fixture request", 400)
+					return
+				}
+				raw, _ := json.Marshal(body)
+				if protocol == "codex" && body["model"] != codexReviewer {
+					t.Errorf("review model %v", body["model"])
+				}
+				if round == 1 {
+					if !strings.Contains(string(raw), `"name":"read_prior_result"`) {
+						t.Errorf("read tool missing %s", raw)
+					}
+					if protocol == "codex" {
+						io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"read-1","name":"read_prior_result","arguments":"{}"}]}}`))
+					} else {
+						io.WriteString(w, events(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read-1","function":{"name":"read_prior_result","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "[DONE]"))
+					}
+				} else {
+					if !strings.Contains(string(raw), "stored range fixture") {
+						t.Errorf("result missing %s", raw)
+					}
+					if protocol == "codex" {
+						io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"decision"}]}]}}`))
+					} else {
+						io.WriteString(w, events(chatStop, "[DONE]"))
+					}
+				}
+			}))
+			c := Client{Protocol: protocol, BaseURL: "http://fixture", HTTP: httpClient, APIKey: "synthetic", Model: "conversation"}
+			h := []model.Message{{Role: "user", Content: "review fixture"}}
+			tool := model.Tool{Name: "read_prior_result", Parameters: map[string]any{"type": "object"}}
+			reply, err := c.ReviewWithTools(context.Background(), h, []model.Tool{tool})
+			if err != nil || len(reply.Calls) != 1 {
+				t.Fatalf("read request: %#v %v", reply, err)
+			}
+			h = append(h, reply, model.Message{Role: "tool", ToolCallID: reply.Calls[0].ID, Content: "stored range fixture"})
+			if _, err := c.ReviewWithTools(context.Background(), h, nil); err != nil {
+				t.Fatal(err)
+			}
+			if rounds.Load() != 2 {
+				t.Fatal(rounds.Load())
 			}
 		})
 	}

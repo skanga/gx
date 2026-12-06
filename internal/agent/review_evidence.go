@@ -218,18 +218,19 @@ func reviewEdit(edit model.Edit) (string, bool) {
 	return evidence.rows.String(), true
 }
 
-func reviewProposal(request string, action *workspace.Action) ([]byte, error) {
+func reviewProposal(request string, action *workspace.Action, prior string) ([]byte, error) {
 	review := struct {
-		Request, Target string
-		Preimage        string `json:",omitempty"`
-		TargetOS        string `json:",omitempty"`
-		Executable      string `json:",omitempty"`
-		Call            model.Call
-		Diff            string
-		Schema          string                   `json:",omitempty"`
-		Shell           *workspace.ShellRun      `json:",omitempty"`
-		Receiver        *workspace.ShellReceiver `json:",omitempty"`
-	}{Request: request, Target: action.Target, Call: action.Call}
+		Request, Target  string
+		PriorToolResults string
+		Preimage         string `json:",omitempty"`
+		TargetOS         string `json:",omitempty"`
+		Executable       string `json:",omitempty"`
+		Call             model.Call
+		Diff             string
+		Schema           string                   `json:",omitempty"`
+		Shell            *workspace.ShellRun      `json:",omitempty"`
+		Receiver         *workspace.ShellReceiver `json:",omitempty"`
+	}{Request: request, Target: action.Target, Call: action.Call, PriorToolResults: prior}
 	if reviewFieldSize(action.Target) > reviewFieldLimit || reviewFieldSize(action.Call.Name) > reviewFieldLimit {
 		return nil, permissions.ErrIncompleteReview
 	}

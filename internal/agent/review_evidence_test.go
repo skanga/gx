@@ -102,7 +102,7 @@ func TestReviewCommandLimitUsesDecodedCommandAndKeepsLaunchOptions(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		packet, err := reviewProposal("inspect", action)
+		packet, err := reviewProposal("inspect", action, "")
 		if n > reviewFieldLimit {
 			if !errors.Is(err, permissions.ErrIncompleteReview) {
 				t.Fatal(err)

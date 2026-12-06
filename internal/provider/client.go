@@ -798,13 +798,17 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 
 // ReviewTurn uses the subscription catalog's dedicated permission reviewer.
 func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model.Message, error) {
+	return c.ReviewWithTools(ctx, history, nil)
+}
+
+func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
 	name := c.Model
 	if c.Protocol == "codex" {
 		name = codexReviewer
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}
-	return c.turn(ctx, history, nil, nil, name, "", false, false, nil)
+	return c.turn(ctx, history, tools, nil, name, "", false, false, nil)
 }
 
 func userContent(m model.Message, codex bool) []object {

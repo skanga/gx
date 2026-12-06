@@ -12,6 +12,7 @@ import (
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
 var errReviewBudget = errors.New("this turn used all of its safety reviews")
 var ErrIncompleteReview = errors.New("safety review evidence incomplete")
+var ErrStoredAnswersUnread = errors.New("reviewer did not read all stored answers")
 var ErrInvalidReview = errors.New("invalid permission review")
 
 type permissionFailure struct {
@@ -82,6 +83,10 @@ func reviewUnavailable(tool string, err error) string {
 		result.Suggestion = "The action did not run because this turn used all of its safety reviews. Continue with a different safe action or explain the blocker."
 	case err == nil:
 		result.ReviewCause = "reviewer_unconfigured"
+	case errors.Is(err, ErrStoredAnswersUnread):
+		result.ReviewCause = "stored_answers_unread"
+		result.Message = "Held: the review could not read the user's full answers to the earlier question."
+		result.Suggestion = "The action did not run because the review could not read all of the user's answers to the earlier question. Ask again with fewer or shorter questions, or continue with a different safe action."
 	case errors.Is(err, ErrInvalidReview):
 		result.ReviewCause = "arguments_decision"
 		result.Message = "Safety reviewer returned an invalid response; action held"
