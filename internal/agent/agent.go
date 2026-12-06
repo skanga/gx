@@ -30,7 +30,7 @@ var ErrSessionClosing = errors.New("session closing")
 
 var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
 
-var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
+var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type ApprovalPrompt struct {
 	Text         string
@@ -180,7 +180,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 		Reason string
 	}
 	if err = json.Unmarshal([]byte(reply.Content), &decision); err != nil || decision.Allow == nil {
-		return false, "", errors.New("invalid permission review")
+		return false, "", permissions.ErrInvalidReview
 	}
 	return *decision.Allow, decision.Reason, nil
 }
@@ -676,7 +676,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		return a.recordSkipped(call, "error", call.ArgumentError)
 	}
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
-		return a.recordSkipped(call, "denied", "Agent profile does not allow this tool.")
+		return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)
@@ -751,7 +751,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		})
 	}
 	if errors.Is(err, ErrApprovalUnavailable) {
-		return errors.Join(err, a.recordSkipped(call, "denied", err.Error()))
+		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}
 	if err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
@@ -855,7 +855,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 
 func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 	if !a.groupsTool(call) {
-		a.Print(reason + "\n")
+		display := reason
+		if status == "denied" {
+			display = permissions.DenialSummary(reason)
+		}
+		a.Print(display + "\n")
 	}
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err

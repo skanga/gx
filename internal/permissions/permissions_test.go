@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -48,5 +49,38 @@ func TestGate(t *testing.T) {
 				t.Fatalf("allow=%v reviewed=%v prompted=%v error=%v", allow, reviewed, prompted, err)
 			}
 		})
+	}
+}
+
+func TestReviewHoldSeparatesAdviceFromPermissionDenial(t *testing.T) {
+	action := &workspace.Action{Call: model.Call{Name: "shell"}}
+	review := func(context.Context, *workspace.Action) (bool, string, error) {
+		return false, "inspect token=sensitive first", nil
+	}
+	allow, result, err := Decide(context.Background(), "auto", action, review, nil)
+	var envelope permissionResult
+	if json.Unmarshal([]byte(result), &envelope) != nil || allow || err != nil {
+		t.Fatalf("unexpected decision %v %s %v", allow, result, err)
+	}
+	e := envelope.Error
+	if e.Type != "tool_review_held" || e.Reason != "review_caution" || !e.Held || e.Denied || e.Advice != "inspect token=[redacted] first" {
+		t.Fatalf("unexpected review result %#v", e)
+	}
+}
+
+func TestUnavailableReviewWithoutInteractivePrompt(t *testing.T) {
+	action := &workspace.Action{Call: model.Call{Name: "shell"}}
+	review := func(context.Context, *workspace.Action) (bool, string, error) {
+		return false, "", ErrInvalidReview
+	}
+	for _, prompt := range []Prompt{nil, func(context.Context, *workspace.Action, string) (bool, error) {
+		return false, ErrApprovalUnavailable
+	}} {
+		allow, result, err := Decide(context.Background(), "auto", action, review, prompt)
+		var envelope permissionResult
+		if allow || err != nil || json.Unmarshal([]byte(result), &envelope) != nil ||
+			!envelope.Error.Held || envelope.Error.Reason != "review_unavailable" || envelope.Error.ReviewCause != "arguments_decision" {
+			t.Fatalf("got %v %s %v", allow, result, err)
+		}
 	}
 }

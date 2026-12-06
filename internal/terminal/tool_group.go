@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -46,6 +47,9 @@ type fileStoryRow struct {
 }
 
 func (g *toolGroup) add(c model.Call, target, status, result string, e *session.EditSummary) {
+	if status == "denied" {
+		result = permissions.DenialSummary(result)
+	}
 	if c.Name == "shell" {
 		g.addShell(c, status, result)
 		return

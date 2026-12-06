@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
 	"gx/internal/workspace"
 
@@ -511,7 +512,9 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 		}
 	} else if status != "started" && status != "completed" {
 		label = "Failed: " + label
-		if kind == "output read" {
+		if status == "denied" {
+			label += " · " + printableSetting(permissions.DenialSummary(result))
+		} else if kind == "output read" {
 			label = "Couldn't read more output"
 		} else if call.Name == "read_file" || call.Name == "glob_files" || call.Name == "grep_files" {
 			label += ": " + printableSetting(workspace.FileFailureSummary(call.Name, result, target))

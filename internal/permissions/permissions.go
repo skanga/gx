@@ -3,8 +3,10 @@ package permissions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"gx/internal/model"
 	"gx/internal/workspace"
 )
 
@@ -15,6 +17,7 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
+	var reviewErr error
 	reason := "Approval requested in ask mode"
 	switch mode {
 	case "full-access":
@@ -31,26 +34,32 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 				return false, "", ctx.Err()
 			}
 			if err == nil {
-				if why == "" {
-					if clear {
-						why = "Reviewer cleared this action"
-					} else {
-						why = "Reviewer held this action"
-					}
+				if !clear {
+					return false, reviewHeld(a.Call.Name, why), nil
 				}
-				return clear, why, nil
+				if why == "" {
+					why = "Reviewer cleared this action"
+				}
+				return true, why, nil
 			}
-			reason += ": " + err.Error()
+			reviewErr = err
+			reason += ": " + model.RedactDiagnostic(err.Error())
 		}
 	default:
 		return false, "", fmt.Errorf("unknown permission mode %q", mode)
 	}
 	if prompt == nil {
-		return false, reason, nil
+		if mode == "auto" {
+			return false, reviewUnavailable(a.Call.Name, reviewErr), nil
+		}
+		return false, ApprovalRequired(a.Call.Name), nil
 	}
 	allow, err := prompt(ctx, a, reason)
 	if ctx.Err() != nil {
 		return false, reason, ctx.Err()
+	}
+	if errors.Is(err, ErrApprovalUnavailable) && mode == "auto" {
+		return false, reviewUnavailable(a.Call.Name, reviewErr), nil
 	}
 	if err != nil {
 		return false, reason, err
@@ -58,5 +67,5 @@ func Decide(ctx context.Context, mode string, a *workspace.Action, review Review
 	if allow {
 		return true, reason + "; approved by user", nil
 	}
-	return false, reason + "; declined by user", nil
+	return false, denied(a.Call.Name, "user_denied", "Permission denied by user", "The tool did not run. Do not retry unchanged; explain the denial or use a safer allowed alternative."), nil
 }

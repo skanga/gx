@@ -2795,7 +2795,9 @@ t.close()
 assert not (repo / "forbidden-profile.txt").exists()
 assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["toolbox"]
 assert requests[0]["model"] == "finder-model" and requests[0]["messages"][0]["content"].startswith("HOME_FINDER")
-assert all("does not allow" in m["content"] for m in requests[-1]["messages"] if m["role"] == "tool")
+profile_errors = [json.loads(m["content"])["error"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert [e["tool_name"] for e in profile_errors] == ["write_file", "shell"]
+assert all(e["reason"] == "policy_denied" and e["denied"] for e in profile_errors)
 # A new process resumes the saved profile even if the original definition has changed.
 (finder / "profile.json").unlink()
 requests.clear()
@@ -5296,6 +5298,30 @@ call = next(m["tool_calls"][0] for m in messages if m.get("tool_calls"))
 assert call["function"]["name"] == "toolbox" and messages[-1]["tool_call_id"] == call["id"]
 assert not (repo / "denied.txt").exists()
 t.close(terminate=True)
+
+# A declined read remains a failed tool reply after restarting gx.
+requests.clear()
+(repo / "private.txt").write_text("DECLINED_READ_SENTINEL")
+steps = [("read_file", {"path": "private.txt"})]
+t = Terminal(flags=("--ask",))
+t.send(b"Read private.txt.")
+t.expect(b"Allow? [y/N]")
+t.send(b"n")
+t.expect(b"Session continued.")
+reply = requests[-1]["messages"][-1]
+denial = json.loads(reply["content"])["error"]
+assert denial["type"] == "tool_permission_denied" and denial["reason"] == "user_denied"
+assert denial["denied"] is True and denial["tool_name"] == "read_file"
+assert "private.txt" not in reply["content"] and "DECLINED_READ_SENTINEL" not in json.dumps(requests)
+t.close()
+steps = []
+requests.clear()
+t = Terminal(resume=True)
+t.send(b"Recall the declined read.")
+t.expect(b"Session continued.")
+assert reply in requests[-1]["messages"]
+assert "DECLINED_READ_SENTINEL" not in json.dumps(requests)
+t.close()
 
 # A successful installation advertises names. Opening a skill is a separate call.
 protocol = "chat"
