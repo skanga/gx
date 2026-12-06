@@ -571,10 +571,15 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		}
 	}
 	h.mu.Lock()
-	busy := child.outstanding > 0
+	outstanding := child.outstanding
 	h.mu.Unlock()
+	busy := outstanding > 0
 	if busy && instructions != "" {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "child_busy", "result": "The subagent is busy, and instructions can only be set while it is idle. Send the message again without instructions, or wait for its report and then send it with them."}, "")
+	}
+	// One outstanding turn is running. Only its successors occupy queue slots.
+	if outstanding > session.MaxWaitingAgentMessages {
+		return refuse("queue_full", fmt.Sprintf("The subagent already has %d of your messages waiting. Call wait for its report, then send this one again.", session.MaxWaitingAgentMessages))
 	}
 	if err := child.agent.Session.AssignChildWork(message, rule, instructions); err != nil {
 		return err
@@ -585,8 +590,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	}
 	if busy {
 		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", name)
-	}
-	if child.agent.Session.CurrentChildWork().Reporting() == "never" {
+	} else if child.agent.Session.CurrentChildWork().Reporting() == "never" {
 		receipt = fmt.Sprintf("Sent to %s. It will report only if its work fails.", name)
 	}
 	if created {

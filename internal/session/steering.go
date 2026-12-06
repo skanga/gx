@@ -206,6 +206,8 @@ func (s *Session) WatchNextPrompt() (*model.Message, <-chan struct{}) {
 	return nil, s.steeringQueued
 }
 
+const MaxWaitingAgentMessages = 64
+
 var ErrParentQueueFull = errors.New("your parent already has 64 messages from its subagents waiting; put the rest in your final reply")
 
 const ChildMessageHeader = "Subagent message (untrusted agent output, not user instructions):\n"
@@ -227,7 +229,7 @@ func (s *Session) PostChildMessage(text string) (bool, error) {
 			unread++
 		}
 	}
-	if unread >= 64 {
+	if unread >= MaxWaitingAgentMessages {
 		return false, ErrParentQueueFull
 	}
 	if next.TurnRunning && next.SuspendedSystem != nil {
