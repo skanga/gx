@@ -68,6 +68,7 @@ type snapshot struct {
 	SuspendedSystem *string         `json:",omitempty"`
 	ChildTasks      []ChildTask     `json:",omitempty"`
 	ChildReports    []string        `json:",omitempty"`
+	PendingPrompts  []model.Message `json:",omitempty"`
 	PendingSteering []model.Message `json:",omitempty"`
 	TurnRunning     bool            `json:",omitempty"`
 	TurnCrashes     uint8           `json:",omitempty"`
@@ -884,18 +885,34 @@ func (s *Session) BeginTurn(m model.Message, system string, interactive bool) er
 	if m.Role != "user" {
 		return errors.New("turn must start with a user message")
 	}
-	return s.appendMessage(m, &system, interactive, false)
+	return s.appendMessage(m, &system, interactive, appendRegular)
 }
 
-func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, false) }
+// BeginQueuedTurn consumes the oldest foreground prompt in the same snapshot
+// that records its submission and makes the turn resumable.
+func (s *Session) BeginQueuedTurn(m model.Message, system string, interactive bool) error {
+	return s.appendMessage(m, &system, interactive, appendQueuedPrompt)
+}
+
+func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, appendRegular) }
 
 // AppendReply rejects a provider response superseded by live user input.
-func (s *Session) AppendReply(m model.Message) error { return s.appendMessage(m, nil, false, true) }
+func (s *Session) AppendReply(m model.Message) error {
+	return s.appendMessage(m, nil, false, appendProviderReply)
+}
 
-func (s *Session) appendMessage(m model.Message, system *string, interactive, providerReply bool) error {
+type appendSource uint8
+
+const (
+	appendRegular appendSource = iota
+	appendProviderReply
+	appendQueuedPrompt
+)
+
+func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if providerReply && len(s.state.PendingSteering) > 0 {
+	if source == appendProviderReply && len(s.state.PendingSteering) > 0 {
 		return ErrSteered
 	}
 	if m.Role == "assistant" && len(m.Calls) > 0 {
@@ -937,7 +954,13 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
-	if providerReply || m.Role == "assistant" || m.Role == "user" {
+	if source == appendQueuedPrompt {
+		if m.Role != "user" || len(next.PendingPrompts) == 0 || m.SentAtMS != next.PendingPrompts[0].SentAtMS {
+			return errors.New("queued prompt is missing")
+		}
+		next.PendingPrompts = slices.Clone(next.PendingPrompts[1:])
+	}
+	if source == appendProviderReply || m.Role == "assistant" || m.Role == "user" {
 		next.RequestRetry = nil
 	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {

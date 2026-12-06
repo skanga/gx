@@ -83,6 +83,7 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool,
 	state.ChildTasks = nil
 	state.ChildReports = nil
 	state.PendingSteering = nil
+	state.PendingPrompts = nil
 	state.RequestRetry = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {

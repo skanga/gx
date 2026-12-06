@@ -282,7 +282,7 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
-	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingChildWork() {
+	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingForegroundWork() {
 		return a.withChildren(ctx, nil)
 	}
 	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true) })
@@ -376,7 +376,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(visionProvider); ok {
 		if name, fallback := p.VisionRoute(); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
-			if len(images) > 0 {
+			if len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {
 				images = a.Session.NumberAttachments(images)
 			}
 		}
@@ -431,12 +431,19 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			savedSystem = basePrompt
 		}
-		skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
-		if err != nil {
-			return err
-		}
 		fresh := a.Session.CanGenerateTitle()
-		if err = a.Session.BeginTurn(model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
+		m := model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
+		if a.children != nil && a.children.nextPrompt != nil {
+			accepted := a.children.nextPrompt
+			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS
+			err = a.Session.BeginQueuedTurn(m, basePrompt, a.RememberForContinue)
+		} else {
+			m.SkillContext, err = a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+			if err == nil {
+				err = a.Session.BeginTurn(m, basePrompt, a.RememberForContinue)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		ownsTurn = true

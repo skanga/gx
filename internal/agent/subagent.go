@@ -62,6 +62,7 @@ type askChildren struct {
 	mu         sync.Mutex
 	reports    []finishedReport
 	parent     *session.Session
+	nextPrompt *model.Message
 	heldWaitID string
 	delivering bool
 	ready      chan struct{}
@@ -112,12 +113,22 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 			h.waiting.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
 			h.waiting = nil
 		}
+		prompt, wake := a.Session.WatchNextPrompt()
+		if prompt != nil {
+			h.nextPrompt = prompt
+			err = a.runTurn(ctx, prompt.Content, prompt.Images, nil, prompt.SkillSpans, false)
+			h.nextPrompt = nil
+			continue
+		}
 		if h.pending == 0 {
 			break
 		}
-		mail, errMail := h.nextMail(ctx, nil)
+		mail, errMail := h.nextMail(ctx, wake)
 		if errMail != nil {
 			return errMail
+		}
+		if mail == "" {
+			continue
 		}
 		if a.AssistantText != nil {
 			a.AssistantText("\n")

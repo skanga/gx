@@ -41,7 +41,10 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
-	case !parent && last.Content == "hold":
+	case parent && last.Role == "user" && last.Content == "New request while reviewer works":
+		close(f.workingStatusRead)
+		text = "Handled the new request."
+	case !parent && (last.Content == "hold" || last.Content == "background"):
 		select {
 		case <-f.workingStatusRead:
 		case <-r.Context().Done():
@@ -594,6 +597,7 @@ func TestTerminalDelegation(t *testing.T) {
 		{"Delegate second", "Parent received child two", true, false},
 		{"", "Parent received saved report", true, false},
 		{"Delegate hold", "Parent received Finished waiting.", false, true},
+		{"Delegate background", "Parent received Finished waiting.", false, false},
 		{"Review approval", "Parent received ", false, false},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -658,6 +662,25 @@ func TestTerminalDelegation(t *testing.T) {
 					cancel()
 					t.Fatal(err)
 				}
+			}
+			if tc.message == "Delegate background" && !sent && strings.Contains(line, "Parent receipt.") {
+				// Streaming prints the reply before the session commits it. Submit the
+				// second prompt only after the original parent turn has actually ended.
+				for ctx.Err() == nil {
+					page, err := session.SavedPage(storage, repo, true, 1, "")
+					if err == nil && len(page.Sessions) > 0 {
+						d, err := session.Inspect(storage, repo, page.Sessions[0].ID, 1)
+						if err == nil && len(d.History) == 1 && d.History[0].User.Text == tc.message && d.History[0].Assistant != nil {
+							break
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if _, err = io.WriteString(in, "New request while reviewer works\n"); err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				sent = true
 			}
 			if tc.steer && !sent && strings.Contains(line, `"action":"wait"`) {
 				if _, err = io.WriteString(in, "Status please\n"); err != nil {

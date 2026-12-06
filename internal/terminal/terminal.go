@@ -1857,7 +1857,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
-			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingChildWork() {
+			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
 				t.hide()
 				ctx := startTurnContext()
 				done = make(chan error, 1)
@@ -3080,15 +3080,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				catalog, _, releaseSkills := t.Agent.Workspace.DiscoverSkillsPinned()
 				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
 				releaseSkills()
+				var role string
 				if err == nil {
-					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
+					role, err = t.Agent.Session.QueueForegroundInput(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")
 					continue
 				}
 				t.hide()
-				t.printUserMessage("┋ ", line, spans)
+				marker := "┋ "
+				if role == "user" {
+					marker = "gx> "
+				}
+				t.printUserMessage(marker, line, spans)
 				t.images = nil
 				rememberInput(line)
 				t.draw(prefix, &input)

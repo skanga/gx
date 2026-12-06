@@ -535,3 +535,37 @@ func TestVisionReferencesAfterCompaction(t *testing.T) {
 		t.Fatal("projection changed the session")
 	}
 }
+
+func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	first := newSession(t, root, repo)
+	task := ChildTask{Agent: "reviewer", WorkID: "work"}
+	requireOK(t, first.SaveChildReport(task, task.Report("completed", "ready")))
+	_, wake := first.WatchNextPrompt()
+	image := model.Image{Name: "frame.png", MediaType: "image/png", Base64: "AQ=="}
+	requireOK(t, first.QueueSteering("first", []model.Image{image}, "skill context", model.SkillSpan{Name: "skill"}))
+	select {
+	case <-wake:
+	default:
+		t.Fatal("parent was not woken")
+	}
+	requireOK(t, first.QueueSteering("second", []model.Image{image}, ""))
+	requireOK(t, first.Close())
+	resumed, err := OpenID(root, repo, first.ID())
+	requireOK(t, err)
+	defer resumed.Close()
+	for i, text := range []string{"first", "second"} {
+		m, _ := resumed.WatchNextPrompt()
+		if m == nil || m.Role != "user" || m.Content != text || len(m.Images) != 1 || m.Images[0].ID != i+1 {
+			t.Fatal(i, m)
+		}
+		if i == 0 && (m.SkillContext != "skill context" || len(m.SkillSpans) != 1) {
+			t.Fatal(m)
+		}
+		requireOK(t, resumed.BeginQueuedTurn(*m, "system", true))
+		requireOK(t, resumed.AppendReply(model.Message{Role: "assistant", Content: "done"}))
+	}
+	if m, _ := resumed.WatchNextPrompt(); m != nil {
+		t.Fatal(m)
+	}
+}
