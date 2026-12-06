@@ -12,24 +12,29 @@ import (
 )
 
 func (s *server) list(params json.RawMessage) (any, *rpcError) {
-	var filter struct{ Cwd, Cursor *string }
-	if params != nil && (string(params) == "null" || json.Unmarshal(params, &filter) != nil) {
+	var filter map[string]json.RawMessage
+	if params != nil && (json.Unmarshal(params, &filter) != nil || filter == nil) {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
-	var cwd, cursor string
-	if filter.Cwd != nil {
-		cwd = *filter.Cwd
-		if !filepath.IsAbs(cwd) {
+	var cwd, afterID string
+	var after int64
+	if raw := filter["cwd"]; raw != nil && string(raw) != "null" {
+		if json.Unmarshal(raw, &cwd) != nil || !filepath.IsAbs(cwd) {
 			return nil, &rpcError{-32602, "Invalid params"}
 		}
 	}
-	if filter.Cursor != nil {
-		cursor = *filter.Cursor
-		if stamp, _, err := session.ParseCursor(cursor); err != nil || stamp < 0 {
+	if raw := filter["cursor"]; raw != nil && string(raw) != "null" {
+		var cursor string
+		if json.Unmarshal(raw, &cursor) != nil {
+			return nil, &rpcError{-32602, "Invalid params"}
+		}
+		var err error
+		after, afterID, err = session.ParseEditorCursor(cursor)
+		if err != nil {
 			return nil, &rpcError{-32602, "Invalid params"}
 		}
 	}
-	page, err := session.SavedWorkspacePage(s.opts.Storage, cwd, 100, cursor)
+	page, err := session.SavedWorkspacePage(s.opts.Storage, cwd, 100, after, afterID)
 	rows := []object{}
 	if err != nil {
 		return object{"sessions": rows}, nil

@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -55,6 +56,53 @@ func TestListSavedPagesAfterWorkspaceRemoval(t *testing.T) {
 	}
 	if rows := page(object{"cwd": t.TempDir()})["sessions"].([]object); len(rows) != 0 {
 		t.Fatal(rows)
+	}
+}
+
+func TestListFilterAndCursor(t *testing.T) {
+	store, repo := t.TempDir(), t.TempDir()
+	saved, err := session.Open(store, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Append(model.Message{Role: "user", Content: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := server{opts: Options{Storage: store}}
+	for _, tc := range []struct {
+		params object
+		want   int // -1 means invalid params
+	}{
+		{object{"cwd": repo + "///"}, 1},
+		{object{"cwd": repo + "/missing/.."}, 0},
+		{object{"cwd": repo + "/."}, 0},
+		{object{"CWD": "relative", "Cursor": 123}, 1},
+		{object{"cwd": "relative"}, -1},
+		{object{"cursor": "v1:+009_223__372_036_854_775_807:test"}, 1},
+		{object{"cursor": "v1:000:test"}, 0},
+		{object{"cursor": "v1:-0:test"}, 0},
+		{object{"cursor": "v1:-1:test"}, -1},
+		{object{"cursor": "v1:1_:test"}, -1},
+		{object{"cursor": "v1:+_1:test"}, -1},
+		{object{"cursor": "v1:" + strings.Repeat("0", 320) + ":test"}, -1},
+		{object{"cursor": "v1:0:.."}, -1},
+		{object{"cursor": ""}, -1},
+	} {
+		raw, err := json.Marshal(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, issue := srv.list(raw)
+		if tc.want == -1 {
+			if issue == nil || issue.Code != -32602 {
+				t.Errorf("%s: expected invalid params, got %v", raw, issue)
+			}
+		} else if issue != nil || len(result.(object)["sessions"].([]object)) != tc.want {
+			t.Errorf("%s: got %v, %v; want %d sessions", raw, result, issue, tc.want)
+		}
 	}
 }
 
