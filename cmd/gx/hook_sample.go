@@ -68,7 +68,7 @@ func sampleHookCommand(ctx context.Context, storage string, args []string, jsonM
 	for k, v := range fields {
 		inputFields[k] = v
 	}
-	result, err := hooks.Dispatch(ctx, storage, cwd, hooks.Event{Name: event, Match: match, Surface: "ask", Fields: inputFields}, true)
+	result, err := hooks.Dispatch(ctx, storage, cwd, hooks.Event{Name: event, Match: match, HasMatch: hasMatch, Surface: "ask", Fields: inputFields}, true)
 	if err != nil {
 		return err
 	}

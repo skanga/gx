@@ -16,11 +16,25 @@ import (
 	"gx/internal/profile"
 )
 
-const hookHelp = "gx hook test EVENT [--match VALUE] [--input JSON] [--json]\ngx hook list [--json]\ngx hook show ID [--json]\ngx hook trust [--json]\ngx hook untrust [--json]\ngx hook disable ID [--json]\ngx hook enable ID [--json]"
+const hookHelp = "gx hook log [--limit N] [--json]\ngx hook test EVENT [--match VALUE] [--input JSON] [--json]\ngx hook list [--json]\ngx hook show ID [--json]\ngx hook trust [--json]\ngx hook untrust [--json]\ngx hook disable ID [--json]\ngx hook enable ID [--json]"
 
 func hookCommand(ctx context.Context, storage string, args []string, out io.Writer) error {
 	jsonMode := slices.Contains(args, "--json")
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	// The log limit can precede the verb, as in "hook --limit 1 log".
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--limit" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "--limit=") {
+			continue
+		}
+		if args[i] == "log" && i > 0 {
+			args = append([]string{"log"}, append(args[:i], args[i+1:]...)...)
+		}
+		break
+	}
 	verb := ""
 	if len(args) > 0 {
 		verb = args[0]
@@ -33,7 +47,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 	kind := "hook_" + verb
 	if stateCommand {
 		kind = "hook_state"
-	} else if verb == "" || !slices.Contains([]string{"show", "trust", "untrust", "list", "test"}, verb) {
+	} else if verb == "" || !slices.Contains([]string{"show", "trust", "untrust", "list", "test", "log"}, verb) {
 		kind = "hook"
 	}
 	usage := func(code, msg string) error {
@@ -46,6 +60,9 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		}
 		return errors.Join(errReported, e)
 	}
+	if verb == "log" {
+		return hookLogCommand(storage, args[1:], jsonMode, out, usage)
+	}
 	if verb == "test" {
 		return sampleHookCommand(ctx, storage, args[1:], jsonMode, out, usage)
 	}
@@ -56,7 +73,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 	}
 	switch {
 	case verb == "":
-		return usage("HookNeedsCommand", "needs a command: list, show, trust, untrust, enable, disable, or test")
+		return usage("HookNeedsCommand", "needs a command: list, show, trust, untrust, enable, disable, test, or log")
 	case kind == "hook":
 		return usage("UnknownHookCommand", "unknown command "+verb)
 	case takesID && len(args) == 1:

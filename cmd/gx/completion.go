@@ -89,7 +89,7 @@ var completionCommands = map[string]string{
 	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
-	"hook": "list ls show trust untrust enable disable test", "hooks": "list ls show trust untrust enable disable test",
+	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
 	"config":    "list get set unset schema",
 	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
@@ -98,6 +98,7 @@ var completionCommands = map[string]string{
 
 var completionFlags = map[string]string{
 	"pr": workflowFlags + " --create --help", "issue": workflowFlags + " --create --help",
+	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
 	"hook test": "--input --json --match", "hooks test": "--input --json --match",
 	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
 	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",

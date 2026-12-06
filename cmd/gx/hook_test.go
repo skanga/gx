@@ -89,6 +89,13 @@ func TestHookTestExecutesMatchingCommandsAccordingToTrust(t *testing.T) {
 	if r := test("shell"); r["ran"] != float64(1) || r["decision"] != "deny" || r["reason"] != "denied" {
 		t.Fatal(r)
 	}
+	if result := call("log"); len(result["entries"].([]any)) != 1 {
+		t.Fatal(result)
+	}
+	entry := call("log", "--limit=1")["entries"].([]any)[0].(map[string]any)
+	if entry["decision"] != "deny" || entry["event"] != "PreToolUse" || entry["match"] != "shell" || entry["reason"] != "denied" || entry["surface"] != "ask" || entry["session_id"] != nil {
+		t.Fatal(entry)
+	}
 	t.Setenv("AI_AGENT", "gx")
 	if r := test("shell"); r["ran"] != float64(0) || r["skipped_waiting"] != float64(1) {
 		t.Fatal(r)

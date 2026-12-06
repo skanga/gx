@@ -60,7 +60,7 @@ func matches(h profile.Hook, event, match string) bool {
 type Event struct {
 	Activation                                            profile.HookActivation
 	Name, Match, Surface, SessionID, TranscriptPath, Mode string
-	Carried                                               bool
+	Carried, HasMatch                                     bool
 	Fields                                                map[string]any
 }
 
@@ -132,6 +132,8 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 		}
 		out, diag, err := run(ctx, h, list.Workspace, ev.SessionID, raw)
 		if ctx.Err() != nil {
+			result.Ran++
+			recordRun(root, ev, result, true)
 			return result, ctx.Err()
 		}
 		result.Ran++
@@ -143,6 +145,7 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 	if result.Decision == "proceed" && result.Continue != nil {
 		result.Decision = "continue"
 	}
+	recordRun(root, ev, result, false)
 	return result, nil
 }
 func canDeny(event string) bool {
