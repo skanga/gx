@@ -41,3 +41,27 @@ func TestExpandedBuildStory(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestShellSessionStory(t *testing.T) {
+	var g toolGroup
+	shell := func(args, result string) { g.add(model.Call{Name: "shell", Arguments: args}, "completed", result, nil) }
+	shell(`{"command":"API_KEY=PRIVATE sleep 30","session_id":"null"}`, `{"state":"running","session_id":"one"}`)
+	if got := g.text(false); got != "● Still running sleep\n" {
+		t.Fatal(got)
+	}
+	for _, unused := range []string{"null", `""`} {
+		shell(`{"action":"interact","session_id":"one","command":`+unused+`}`, `{"state":"running","session_id":"one"}`)
+	}
+	shell(`{"request":{"action":"stop","session_id":"one","command":"null"}}`, `{"state":"stopped","session_id":"one","signal":15}`)
+	for _, collapsed := range []bool{true, false} {
+		if got := g.text(collapsed); got != "● Stopped sleep · 4 calls ✓\n" {
+			t.Fatal(got)
+		}
+	}
+	g = toolGroup{programs: g.programs}
+	shell(`{"command":"sh ./script/test.sh arg","yield_time_ms":0}`, `{"state":"running","session_id":"two"}`)
+	shell(`{"action":"interact","session_id":"two","chars":"value"}`, `{"state":"completed","exit_code":0,"session_id":"two"}`)
+	if got := g.text(false); got != "● Ran sh test.sh · 2 calls ✓\n" {
+		t.Fatal(got)
+	}
+}

@@ -28,48 +28,20 @@ type toolGroup struct {
 	lastKey     string
 	repeats     int
 	lastEdit    session.EditSummary
+	programs    map[string]string
+	jobs        map[string]shellStoryRow
 }
 
 func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSummary) {
-	if g.counts == nil {
-		g.counts = make(map[string]*toolCount)
+	if c.Name == "shell" {
+		g.addShell(c, status, result)
+		return
 	}
-	count := g.counts[c.Name]
-	if count == nil {
-		count = &toolCount{}
-		g.counts[c.Name] = count
-		g.order = append(g.order, c.Name)
-	}
+	count := g.count(c.Name)
 	var args struct{ Path, Pattern, Query string }
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
 	label := args.Path
-	var diagnostic, exitLabel string
 	failed := status != "completed"
-	if c.Name == "shell" {
-		run, _ := workspace.ParseShellRun(c.Arguments)
-		label = run.Command
-		var outcome struct {
-			ExitCode      *int `json:"exit_code"`
-			Signal        int
-			Error, Output string
-		}
-		if json.Unmarshal([]byte(result), &outcome) == nil {
-			failed = failed || outcome.ExitCode != nil && *outcome.ExitCode != 0 || outcome.Signal != 0 || outcome.Error != ""
-			g.ran = g.ran || outcome.ExitCode != nil
-			if failed {
-				if outcome.ExitCode != nil {
-					exitLabel = fmt.Sprintf("Exited %d ", *outcome.ExitCode)
-				} else if outcome.Signal != 0 {
-					exitLabel = fmt.Sprintf("Signal %d ", outcome.Signal)
-				}
-				diagnostic = outcome.Error
-				if diagnostic == "" {
-					diagnostic = commandDiagnostic(outcome.Output)
-				}
-
-			}
-		}
-	}
 	if e != nil {
 		count.added += e.Added
 		count.removed += e.Removed
@@ -85,34 +57,14 @@ func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSumm
 	g.failed = g.failed || failed
 	row := toolRowLabel(c.Name, label, args.Pattern, args.Query, e)
 	if failed {
-		if diagnostic == "" && exitLabel == "" {
-			diagnostic = statusLine(result, 150)
-		}
-		if c.Name == "shell" {
-			if exitLabel == "" {
-				exitLabel = "Couldn't run "
-			}
-			row = exitLabel + label
-		} else {
-			row = "Failed: " + row
-		}
-		if diagnostic != "" {
-			row += " · " + statusLine(diagnostic, 150)
+		row = "Failed: " + row
+		if reason := statusLine(result, 150); reason != "" {
+			row += " · " + reason
 		}
 	}
 	// A run of equivalent calls has one row, with its accumulated counts.
 	var key, unit, base string
 	switch c.Name {
-	case "shell":
-		words := strings.Fields(rawLabel)
-		if len(words) >= 2 && !strings.ContainsAny(rawLabel, ";&|<>\n\"'\\$`") && !strings.HasPrefix(words[1], "-") {
-			switch words[0] {
-			case "sh", "bash", "zsh":
-				key = strings.Join(words[:2], " ")
-				base = "Ran " + statusLine(key, 100)
-				unit = "calls"
-			}
-		}
 	case "read_file":
 		if rawLabel != "" {
 			key = filepath.Clean(rawLabel)
@@ -150,6 +102,19 @@ func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSumm
 		}
 	}
 	g.lastKey = key
+}
+
+func (g *toolGroup) count(name string) *toolCount {
+	if g.counts == nil {
+		g.counts = make(map[string]*toolCount)
+	}
+	count := g.counts[name]
+	if count == nil {
+		count = &toolCount{}
+		g.counts[name] = count
+		g.order = append(g.order, name)
+	}
+	return count
 }
 
 func (g toolGroup) header(collapsed bool) string {
@@ -218,7 +183,7 @@ func (g toolGroup) header(collapsed bool) string {
 	row = strings.ToUpper(row[:1]) + row[1:]
 	if g.failed {
 		row += " ✗"
-	} else if g.ran {
+	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
 	}
 	return "● " + row + "\n"
@@ -292,8 +257,8 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	}
 	switch c.Name {
 	case "shell":
-		sh, err := workspace.ParseShellRun(c.Arguments)
-		return err == nil && sh.Action == "run"
+		_, err := workspace.ParseShellRun(c.Arguments)
+		return err == nil
 	case "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
 	}
@@ -301,15 +266,19 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 }
 
 func (g toolGroup) text(collapsed bool) string {
-	if collapsed || len(g.rows) == 0 {
+	if len(g.rows) == 0 || collapsed && (len(g.jobs) == 0 || len(g.rows) != 1) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
 		mark := ""
-		if g.ran && !g.failed {
+		if (g.ran || g.hasStoppedJob()) && !g.failed && !g.hasRunningJob() {
 			mark = " ✓"
 		}
-		return "● " + g.rows[0] + mark + "\n"
+		row := g.rows[0]
+		if collapsed {
+			row, _, _ = strings.Cut(row, "\n")
+		}
+		return "● " + row + mark + "\n"
 	}
 	var out strings.Builder
 	out.WriteString(g.header(false))
@@ -336,9 +305,10 @@ func (t *Terminal) observeTool(c model.Call, status, result string, edit *sessio
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
 			if c.Name == "shell" {
 				sh, _ := workspace.ParseShellRun(c.Arguments)
-				args.Path = sh.Command
+				t.progress.phase = t.group.shellActivity(sh)
+			} else {
+				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
 			}
-			t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
 			t.paintTurnProgressLocked()
 		}
 		return
@@ -385,5 +355,5 @@ func (t *Terminal) flushGroupLocked() {
 	if !t.group.published {
 		t.publishGroupLocked()
 	}
-	t.group = toolGroup{}
+	t.group = toolGroup{programs: t.group.programs}
 }

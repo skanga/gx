@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"strings"
-	"unicode"
 
 	"gx/internal/terminal"
 
@@ -141,35 +139,8 @@ func askToolLabel(name, target string) string {
 	case "search", "grep_files":
 		return strings.TrimSpace("Searching " + printableSetting(target))
 	case "shell":
-		// Show the program and omit shell arguments, which may contain credentials.
-		words := strings.Fields(target)
-		for i, word := range words {
-			if key, value, ok := strings.Cut(word, "="); ok {
-				if key == "" || !plainShellWord(key) || !plainShellWord(value) {
-					break
-				}
-				continue
-			}
-			if !plainShellWord(word) {
-				break
-			}
-			program := path.Base(word)
-			if (program == "sh" || program == "bash") && i+1 < len(words) {
-				script := words[i+1]
-				if !strings.HasPrefix(script, "-") && strings.HasSuffix(script, ".sh") && plainShellWord(script) {
-					program += " " + path.Base(script)
-				}
-			}
-			return "Running " + program
-		}
-		return "Running shell"
+		return "Running " + terminal.ShellProgram(target)
 	default:
 		return "Using " + printableSetting(name)
 	}
-}
-
-func plainShellWord(word string) bool {
-	return strings.IndexFunc(word, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-+", r)
-	}) < 0
 }

@@ -122,6 +122,14 @@ func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, rep
 	if before.open {
 		up--
 	}
+	// Updating a group at the current width leaves earlier identical rows in place.
+	first := 0
+	if replace != nil {
+		for first < up && first < len(after.rows) && before.rows[first] == after.rows[first] {
+			first++
+		}
+		up -= first
+	}
 	if up > 0 {
 		fmt.Fprintf(t.Out, "\x1b[%dA", up)
 	}
@@ -130,7 +138,11 @@ func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, rep
 	if len(after.rows) > 0 && !after.open {
 		visible += "\n"
 	}
-	fmt.Fprint(t.Out, strings.ReplaceAll(visible, "\n", "\r\n"))
+	suffix := strings.Join(after.rows[first:], "\r\n")
+	if first < len(after.rows) && !after.open {
+		suffix += "\r\n"
+	}
+	fmt.Fprint(t.Out, suffix)
 	t.lineOpen = after.open
 	d.painted = visible + after.pending
 	return true

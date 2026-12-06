@@ -765,7 +765,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     t.send(b"Fix the failing test and verify the change.")
     t.expect(b"want 5")
     t.expect(b"Edited add.go +1/-1")
-    t.expect(b"sleep 60")
+    t.expect(b"Running echo")
     deadline = time.monotonic() + 5
     while not (repo / "count").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -1024,6 +1024,54 @@ recap_file.unlink()
 steps = []
 requests.clear()
 
+# The launch, checks and stop share a program row. A read keeps its own row.
+job_env = dict(env, GX_HOME=str(tmp / "shell-story"), GX_MODE="full-access", NO_COLOR="1")
+(repo / "job-story.txt").write_text("job note\n")
+def story_followup(action, **fields):
+    def arguments(request):
+        launch = next(m for m in request["messages"] if m["role"] == "tool")
+        return {"request": dict(action=action, session_id=json.loads(launch["content"])["session_id"], **fields)}
+    return arguments
+def assert_story_rows(output):
+    assert "├ Stopped sleep · 3 calls".encode() in output and "└ Read job-story.txt".encode() in output
+    assert b"UNPRINTEDJOBVALUE" not in output
+steps = [("shell", {"command": "STORY_TOKEN=UNPRINTEDJOBVALUE sleep 60", "yield_time_ms": 0}),
+         ("shell", story_followup("interact", command=None, yield_time_ms=10)),
+         ("read_file", {"path":"job-story.txt"}),
+         ("shell", story_followup("stop", command="null"))]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Start, check and stop the fixture job.")
+t.expect(b"Still running sleep")
+t.expect(b"Waiting for sleep")
+t.expect(b"Session continued.")
+assert_story_rows(t.output)
+t.close()
+t = Terminal(True, extra_env=job_env)
+assert_story_rows(t.output)
+t.close()
+# A TTY command that exits after input has the same identity on its final row.
+script = repo / "finish-story.sh"
+script.write_text('read -r answer\nprintf "%s" "$answer"\n', encoding="utf-8")
+steps = [("shell", {"command": "sh ./finish-story.sh", "tty": True, "yield_time_ms": 0}),
+         ("shell", story_followup("interact", chars="finished\n", yield_time_ms=2000))]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Send input to the fixture script.")
+t.expect(b"Still running sh finish-story.sh")
+completed_job = "● Ran sh finish-story.sh · 2 calls ✓".encode()
+t.expect(completed_job)
+t.expect(b"Session continued.")
+assert json.loads(requests[-1]["messages"][-1]["content"])["exit_code"] == 0
+t.close()
+t = Terminal(True, extra_env=job_env)
+assert completed_job in t.output
+t.close()
+script.unlink()
+(repo / "job-story.txt").unlink()
+steps = []
+requests.clear()
+
 def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r
@@ -1054,7 +1102,7 @@ steps = [("shell", {"command": "touch steer-start; while [ ! -f steer-release ];
 steer_home = {"GX_HOME": str(tmp / "steering-state")}
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the held command.")
-t.expect(b"Running shell")
+t.expect(b"Running touch")
 deadline = time.monotonic() + 10
 while not (repo / "steer-start").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
@@ -1095,7 +1143,7 @@ requests.clear()
 steps = [("shell", {"command": "touch long-steer-start; sleep 60", "yield_time_ms": 30000})]
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Start a long command.")
-t.expect(b"Running shell")
+t.expect(b"Running touch")
 deadline = time.monotonic() + 10
 while not (repo / "long-steer-start").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
@@ -1261,8 +1309,8 @@ steps = [("shell", {"request": {"action": "interact", "session_id": owner_id, "c
 t = Terminal(extra_env=owner_home, flags=("--resume", source_session, "--ask"))
 assert f"[terminal {owner_id} ended with its gx session]".encode() in t.output
 t.send(b"Try to use and stop the prior terminal.")
-t.expect(b"Session continued.")
-t.expect(b"gx> ")
+t.expect(b"\x1b]7501;state=working:app=gx")
+t.expect(b"\x1b]7501;state=done:app=gx")
 for request in requests[1:]:
     failure = json.loads(request["messages"][-1]["content"])["error"]
     assert failure["code"] == "TerminalEnded" and failure["session_id"] == owner_id and failure["retryable"] is False, failure

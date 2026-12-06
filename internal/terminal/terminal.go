@@ -445,6 +445,9 @@ func (t *Terminal) awaitQuestion(q question) (string, error) {
 }
 
 func (t *Terminal) transcript() {
+	t.mu.Lock()
+	t.group = toolGroup{}
+	t.mu.Unlock()
 	messages := t.Agent.Session.Messages()
 	ops := t.Agent.Session.Operations()
 	byID := map[string]session.Operation{}
@@ -581,6 +584,7 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	}
 	t.mu.Lock()
 	t.display.reset()
+	t.group = toolGroup{}
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
 	return previous.Close()
