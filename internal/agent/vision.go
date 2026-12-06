@@ -56,7 +56,7 @@ func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspa
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, status, out, nil)
 	}
-	if !a.HideToolOutput {
+	if !a.groupsTool(call) {
 		a.Print(out + "\n")
 	}
 	return ctx.Err()

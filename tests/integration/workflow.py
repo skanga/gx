@@ -764,7 +764,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     initial_id = t.status(0, False)
     t.send(b"Fix the failing test and verify the change.")
     t.expect(b"want 5")
-    t.expect(b"+\treturn a + b")
+    t.expect(b"Edited add.go +1/-1")
     t.expect(b"sleep 60")
     deadline = time.monotonic() + 5
     while not (repo / "count").exists() and time.monotonic() < deadline:
@@ -781,7 +781,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         t.expect(b"gx --resume " + initial_id.encode())
         t.close(finished=True)
     t = Terminal(True)
-    first_call = t.output.index(b"[shell]")
+    first_call = t.output.index(b"Exited 1")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
     assert (b"Unknown outcome" in t.output) == crash
     if crash:
@@ -998,6 +998,9 @@ t.send(b"Repair the failing check.")
 t.expect(b"Session continued.")
 repair_row = "  1 file changed +1 -1 · ran 2 commands · ".encode()
 t.expect(repair_row)
+repair_rows = ["├ Exited 1 grep -qx fixed recap-test", "├ Read recap-test",
+               "├ Edited recap-test +1/-1", "└ Ran grep -qx fixed recap-test"]
+assert all(row.encode() in t.output for row in repair_rows)
 assert recap_file.read_text() == "fixed\n"
 steps = [("read_file", {"path": "recap-test"}), ("read_file", {"path": "recap-test"})]
 requests.clear()
@@ -1008,6 +1011,7 @@ t.expect(read_row)
 t.close()
 t = Terminal(True, extra_env=recap_env)
 assert t.output.index(repair_row) < t.output.index(read_row)
+assert all(row.encode() in t.output for row in repair_rows)
 mark = len(t.output)
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 21, 0, 0))
 t.expect(b"gx> ")
@@ -1050,7 +1054,7 @@ steps = [("shell", {"command": "touch steer-start; while [ ! -f steer-release ];
 steer_home = {"GX_HOME": str(tmp / "steering-state")}
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the held command.")
-t.expect(b"[shell]")
+t.expect(b"Running shell")
 deadline = time.monotonic() + 10
 while not (repo / "steer-start").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
@@ -1091,7 +1095,7 @@ requests.clear()
 steps = [("shell", {"command": "touch long-steer-start; sleep 60", "yield_time_ms": 30000})]
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Start a long command.")
-t.expect(b"[shell]")
+t.expect(b"Running shell")
 deadline = time.monotonic() + 10
 while not (repo / "long-steer-start").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
@@ -2704,7 +2708,7 @@ assert all(path.read_bytes() == data for path, data in history_before_resize.ite
 requests.clear()
 steps = [("read_file", {"path": "sample.txt"})]
 t.send(b"Read sample.txt.")
-t.expect(b"Tool result body.")
+t.expect("● Read sample.txt".encode())
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 os.write(t.fd, b"draft")
@@ -2712,8 +2716,7 @@ t.expect(b"gx> draft")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
 t.expect("│ │ lazy continuation".encode())
 t.expect(b"gx> Read sample.txt.")
-t.expect(b"[read_file]")
-t.expect(b"Tool result body.")
+t.expect("● Read sample.txt".encode())
 t.expect(b"Session continued.")
 t.expect(b"gx> draft")
 assert len(requests) == 2
@@ -2754,7 +2757,7 @@ assert len(requests) == 1
 time.sleep(2.1)
 t.send(b"y")
 try:
-    t.expect(b"Tool result body.")
+    t.expect("● Read sample.txt".encode())
     t.expect(b"Thinking (1s)")
 finally:
     release_ask_reply.set()
@@ -2764,7 +2767,7 @@ assert len(requests) == 2
 t.send(b"/workspace")
 t.expect(b"Add directory")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 18, 0, 0))
-t.expect(b"Tool result body.\r\nSession continued.")
+t.expect("● Read sample.txt\r\nSession continued.".encode())
 t.expect("❯ Add directory".encode())
 os.write(t.fd, b"\r")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 80, 0, 0))
@@ -5030,7 +5033,7 @@ results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"
 found = json.loads(results[0])["tools"][0]
 assert found["name"] == "read_file" and "path" in found["arguments"]["required"]
 assert '"name":"read_file"' in results[1] and "PLACED_READ_BODY" in results[2], results
-assert b"[read_file]" in t.output
+assert b"Read placed.txt" in t.output
 t.close(terminate=True)
 assert configure("unset", "tool_placement.read_file", "--workspace")["changed"]
 assert configure("get", "tool_placement.read_file")["entries"][0]["value"] == "direct"
@@ -5043,7 +5046,7 @@ requests.clear()
 steps = [("toolbox", {"run": "write_file", "arguments": {"path": "denied.txt", "content": "blocked"}})]
 t = Terminal(flags=("--ask",))
 t.send(b"Try the write.")
-t.expect(b"[write_file]")
+t.expect(b"write_file")
 t.expect(b"Allow? [y/N]")
 t.send(b"n")
 t.expect(b"Session continued.")

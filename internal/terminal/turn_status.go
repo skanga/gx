@@ -104,6 +104,10 @@ func (t *Terminal) updateTurnProgress(phase string, input, output uint64) {
 func (t *Terminal) paintTurnProgress() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.paintTurnProgressLocked()
+}
+
+func (t *Terminal) paintTurnProgressLocked() {
 	if t.frame != "" || t.viewerOpen || (t.progress.phase == "" && t.progress.compacting.IsZero()) {
 		return
 	}

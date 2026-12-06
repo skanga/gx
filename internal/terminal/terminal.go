@@ -464,7 +464,7 @@ func (t *Terminal) transcript() {
 		if m.Role == "user" {
 			recap = turnRecap{}
 		}
-		if t.collapseTools && m.Role == "tool" && known && op.Call.Name != "ask_user_question" {
+		if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
 			var stats *session.EditSummary
 			if op.Edit != nil {
 				_, s := session.FormatEditWithSummary(*op.Edit)
@@ -477,7 +477,11 @@ func (t *Terminal) transcript() {
 					status = "failed"
 				}
 			}
-			t.observeTool(op.Call, status, m.Content, stats)
+			result := m.Content
+			if op.Status != "" {
+				result = op.Result
+			}
+			t.observeTool(op.Call, status, result, stats, false)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole {
 			t.flushGroup()
 			op, question := questions[m.ToolCallID]
@@ -491,7 +495,7 @@ func (t *Terminal) transcript() {
 			if _, ok := byID[call.ID]; !ok {
 				byID[call.ID] = session.Operation{Call: call}
 			}
-			if _, question := questions[call.ID]; !question && !t.collapseTools {
+			if _, question := questions[call.ID]; !question && !t.groupsTool(byID[call.ID].Call) {
 				t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
 			}
 		}
@@ -999,14 +1003,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
 		runErr = nil
 	}
-	t.Agent.HideToolOutput = t.collapseTools
+	t.Agent.GroupToolOutput = t.groupsTool
 	previousToolEvent := t.Agent.ToolEvent
 	t.Agent.ToolEvent = func(c model.Call, status, result string, e *session.EditSummary) {
 		if previousToolEvent != nil {
 			previousToolEvent(c, status, result, e)
 		}
-		if t.collapseTools {
-			t.observeTool(c, status, result, e)
+		if t.groupsTool(c) {
+			t.observeTool(c, status, result, e, true)
 		}
 	}
 	if interactiveTTY {
@@ -2284,7 +2288,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						_, err = profile.SetJSONBoolSetting(t.Storage, key, &v)
 						if err == nil {
 							*setting = v
-							t.Agent.HideToolOutput = t.collapseTools
 						}
 					} else {
 						err = t.toggleStatusItem(key)

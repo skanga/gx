@@ -48,7 +48,7 @@ type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
 	Profile             string
-	HideToolOutput      bool
+	GroupToolOutput     func(model.Call) bool
 	ToolEvent           func(call model.Call, status, result string, edit *session.EditSummary)
 	Provider            Provider
 	Workspace           *workspace.Workspace
@@ -67,6 +67,10 @@ type Agent struct {
 	grantMu             sync.Mutex
 	grants              []permissions.Grant
 	Confirm             func(context.Context, ApprovalPrompt) (string, error)
+}
+
+func (a *Agent) groupsTool(call model.Call) bool {
+	return a.GroupToolOutput != nil && a.GroupToolOutput(call)
 }
 
 func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
@@ -662,7 +666,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "started", "", nil)
 	}
-	if !a.HideToolOutput && (call.Name != "ask_user_question" || a.ShowQuestionResult == nil) {
+	if !a.groupsTool(call) && (call.Name != "ask_user_question" || a.ShowQuestionResult == nil) {
 		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
 	}
 	if err := ctx.Err(); err != nil {
@@ -798,7 +802,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, status, output, summary)
 	}
-	if a.HideToolOutput {
+	if a.groupsTool(call) {
 		return nil
 	}
 	if call.Name == "shell" && runErr == nil {
@@ -843,7 +847,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 }
 
 func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
-	if !a.HideToolOutput {
+	if !a.groupsTool(call) {
 		a.Print(reason + "\n")
 	}
 	if err := a.Session.Skip(call, status, reason); err != nil {

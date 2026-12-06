@@ -88,19 +88,23 @@ func projectViewport(body string, hasFrame bool, width, height int) viewport {
 }
 
 func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
-	if !t.raw {
+	if !t.raw || width < 1 || height < 2 || width == t.display.width && height == t.display.height {
 		return
 	}
+	t.repaintTranscriptLocked(width, height, nextFrameRows, nil)
+}
+
+// Project from the rows currently on screen to the updated source entries.
+func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, replace func()) bool {
 	d := &t.display
-	if width < 1 || height < 2 || (width == d.width && height == d.height) {
-		return
-	}
 	t.clearProgressLocked()
 	d.width, d.height = width, height
 	hadFrame := t.frame != ""
 	original := viewportText(d.painted, d.entries[d.next:], false, width, height)
 	before := projectViewport(original, hadFrame, width, max(1, height-strings.Count(t.frame, "\n")))
-	if t.activeReply != nil {
+	if replace != nil {
+		replace()
+	} else if t.activeReply != nil {
 		t.activeReply.reflow()
 	}
 	body := viewportText("", d.entries, true, width, height)
@@ -110,7 +114,7 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	t.tail.WriteString(after.pending)
 	if slices.Equal(before.rows, after.rows) && before.open == after.open {
 		d.painted = strings.TrimSuffix(original, before.pending) + after.pending
-		return
+		return false
 	}
 	t.eraseFrame()
 	t.frameAbove = 0
@@ -129,4 +133,5 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	fmt.Fprint(t.Out, strings.ReplaceAll(visible, "\n", "\r\n"))
 	t.lineOpen = after.open
 	d.painted = visible + after.pending
+	return true
 }
