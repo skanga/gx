@@ -15,11 +15,11 @@ import (
 
 const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
 
-func runACP(storage, mode, effort string, fast, ultra *bool, initial string, names []string, newClient func(string) *provider.Client) error {
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, names, newClient))
+func runACP(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client) error {
+	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, explicit, names, newClient))
 }
 
-func editorOptions(storage, mode, effort string, fast, ultra *bool, initial string, names []string, newClient func(string) *provider.Client) acp.Options {
+func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client) acp.Options {
 	opts := acp.Options{Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		client := newClient(initial)
@@ -36,7 +36,8 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial stri
 		if err != nil {
 			return nil, err
 		}
-		if connection := s.SavedConnection(); id != "" && connection != "" {
+		overridden := provider.OverridesSessionConnection(s.SavedConnection(), explicit)
+		if connection := s.SavedConnection(); id != "" && connection != "" && !overridden {
 			client, err = provider.RestoreSessionClient(connection, client, names, newClient)
 			if err != nil {
 				s.Close()
@@ -68,7 +69,7 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial stri
 				err = s.SetEffort(initialEffort)
 			}
 		}
-		if err == nil && id != "" && client.Connection != nil && s.SavedConnection() != client.SessionConnectionID() {
+		if err == nil && id != "" && (overridden || client.Connection != nil && s.SavedConnection() != client.SessionConnectionID()) {
 			err = s.SetModel(client.SessionConnectionID(), client.Model)
 		}
 		if err != nil {

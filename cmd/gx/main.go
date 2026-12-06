@@ -386,6 +386,7 @@ func run() error {
 			configured[c.Name] = c
 		}
 	}
+	explicitProvider := *protocol
 	if verb == "provider" {
 		if len(command) != 2 || !slices.Contains(names, subcommand) {
 			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
@@ -496,9 +497,10 @@ func run() error {
 		}
 	}
 	if verb == "acp" {
-		return runACP(storage, *mode, effort, fast, ultra, *protocol, names, newClient)
+		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient)
 	}
 	if isAsk {
+		ask.explicitProvider = explicitProvider
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
@@ -566,7 +568,7 @@ func run() error {
 		}
 		return err
 	}
-	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) {
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, explicitProvider) {
 		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
 		if err != nil {
 			s.Close()
@@ -602,7 +604,7 @@ func run() error {
 	}
 	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+	term := terminal.Terminal{ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {
 		term.ModCommand = sessionMods
 	}

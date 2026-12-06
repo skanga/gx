@@ -100,19 +100,33 @@ func TestConfiguredHelperCacheAndRejection(t *testing.T) {
 
 func TestConfiguredResponses(t *testing.T) {
 	c := Client{Protocol: "local", Model: "responses-model", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-responses", BaseURL: "http://localhost/v1"}}
+	var requests []string
 	c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" || r.Header.Get("OpenAI-Beta") != "" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected subscription headers or URL")
 		}
 		data, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(data))
 		if !strings.Contains(string(data), `"role":"system"`) || strings.Contains(string(data), "verbosity") {
 			t.Error("wrong Responses instructions")
 		}
-		fmt.Fprint(w, events(`{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"configured response"}]}]}}`))
+		fmt.Fprint(w, events(`{"type":"response.completed","response":{"output":[{"type":"reasoning","encrypted_content":"private-replay","summary":[]},{"type":"message","content":[{"type":"output_text","text":"configured response"}]}]}}`))
 	}))
 	turn, err := c.Turn(context.Background(), []model.Message{{Role: "system", Content: "instructions"}, {Role: "user", Content: "hello"}}, nil, nil)
 	if err != nil || turn.Content != "configured response" {
 		t.Fatal(turn, err)
+	}
+	history := []model.Message{{Role: "system", Content: "instructions"}, turn, {Role: "user", Content: "again"}}
+	if _, err := c.Turn(context.Background(), history, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.Protocol = "other"
+	c.Connection.Name = "other"
+	if _, err := c.Turn(context.Background(), history, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(requests[1], "private-replay") || strings.Contains(requests[2], "private-replay") {
+		t.Fatal("replayed opaque reasoning outside its configured connection", requests)
 	}
 }
 

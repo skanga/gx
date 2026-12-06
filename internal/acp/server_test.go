@@ -34,7 +34,7 @@ func (p *editorProvider) Turn(ctx context.Context, history []model.Message, _ []
 		emit("done")
 		return model.Message{Role: "assistant", Content: "done"}, nil
 	default:
-		close(p.waiting)
+		p.waiting <- struct{}{}
 		<-ctx.Done()
 		return model.Message{}, ctx.Err()
 	}
@@ -45,7 +45,7 @@ func TestEditorSession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("editor fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	provider := &editorProvider{waiting: make(chan struct{})}
+	provider := &editorProvider{waiting: make(chan struct{}, 1)}
 	var active *agent.Agent
 	opts := Options{Storage: storage, Version: "test", Authenticate: func(context.Context) error { return nil }, Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		w, err := workspace.Open(cwd, "")
@@ -107,6 +107,9 @@ func TestEditorSession(t *testing.T) {
 	}
 	if call("initialize", object{"protocolVersion": 2})["result"].(map[string]any)["protocolVersion"] != float64(1) {
 		t.Fatal("version negotiation")
+	}
+	if r := call("session/prompt", object{"sessionId": "missing"}); r["error"].(object)["message"] != "No active session" {
+		t.Fatal(r)
 	}
 	server := object{"name": "editor", "type": "http", "url": "https://example.org", "headers": []object{}}
 	id := call("session/new", object{"cwd": root, "mcpServers": []object{server}})["result"].(map[string]any)["sessionId"]
@@ -199,4 +202,46 @@ func TestEditorSession(t *testing.T) {
 	if m := read(); m["result"].(map[string]any)["stopReason"] != "cancelled" {
 		t.Fatal(m)
 	}
+	write(object{"id": "old-prompt", "method": "session/prompt", "params": prompt})
+	select {
+	case <-provider.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old prompt did not start")
+	}
+	write(object{"id": "replace", "method": "session/new", "params": object{"cwd": root}})
+	if m := read(); m["id"] != "old-prompt" || m["result"].(object)["stopReason"] != "cancelled" {
+		t.Fatal(m)
+	}
+	replacement := read()["result"].(object)["sessionId"]
+	if replacement == id {
+		t.Fatal("session ID reused")
+	}
+	for _, method := range []string{"session/set_mode", "session/set_config_option", "session/cancel", "session/prompt", "session/close"} {
+		if r := call(method, object{"sessionId": id}); r["error"].(object)["message"] != "Session is not active" {
+			t.Fatal(method, r)
+		}
+	}
+	if r := call("session/set_mode", object{"modeId": "ask"}); r["error"].(object)["message"] != "Missing sessionId" {
+		t.Fatal(r)
+	}
+	if r := call("session/resume", object{"sessionId": id, "cwd": root}); r["result"] == nil {
+		t.Fatal(r)
+	}
+	if r := call("session/set_mode", object{"sessionId": replacement, "modeId": "ask"}); r["error"].(object)["message"] != "Session is not active" {
+		t.Fatal(r)
+	}
+	write(object{"id": "closing-prompt", "method": "session/prompt", "params": prompt})
+	select {
+	case <-provider.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("closing prompt did not start")
+	}
+	write(object{"id": "close", "method": "session/close", "params": object{"sessionId": id}})
+	if m := read(); m["id"] != "closing-prompt" || m["result"].(object)["stopReason"] != "cancelled" {
+		t.Fatal(m)
+	}
+	if m := read(); m["id"] != "close" || m["result"] == nil {
+		t.Fatal(m)
+	}
+
 }

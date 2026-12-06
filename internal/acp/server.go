@@ -69,7 +69,7 @@ func (s *active) busy() bool {
 type server struct {
 	opts        Options
 	initialized bool
-	sessions    map[string]*active
+	active      *active
 	out         *json.Encoder
 	writeMu     sync.Mutex
 	pending     sync.Map
@@ -79,14 +79,11 @@ type server struct {
 
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
-	s := server{opts: opts, sessions: map[string]*active{}, out: json.NewEncoder(out)}
+	s := server{opts: opts, out: json.NewEncoder(out)}
 	defer func() {
 		cancel()
 		s.workers.Wait()
-		for _, v := range s.sessions {
-			v.a.MCP.Close()
-			v.a.Session.Close()
-		}
+		s.releaseSession()
 	}()
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 4096), 32<<20)
@@ -120,6 +117,26 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 	}
 	return lines.Err()
+}
+
+// Stop the session's worker before releasing its tools and writer lease.
+func (s *server) stopPrompt() {
+	if v := s.active; v != nil && v.cancel != nil {
+		v.cancel()
+		s.workers.Wait()
+		v.cancel = nil
+	}
+}
+func (s *server) releaseSession() error {
+	v := s.active
+	if v == nil {
+		return nil
+	}
+	s.stopPrompt()
+	v.a.Workspace.CloseShellJobs()
+	v.a.MCP.Close()
+	s.active = nil
+	return v.a.Session.Close()
 }
 func (s *server) send(m object) error {
 	s.writeMu.Lock()
@@ -194,15 +211,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Expected a session ID"}
 			}
 		}
-		v := s.sessions[id]
-		if v != nil {
-			if v.busy() {
-				return nil, &rpcError{-32600, "Session is busy"}
-			}
+		v := s.active
+		if v != nil && id == v.a.Session.ID() {
 			cwd, err := filepath.EvalSymlinks(a.Cwd)
 			if err != nil || filepath.Clean(cwd) != v.a.Workspace.Root {
 				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
 			}
+			s.stopPrompt()
 		} else {
 			run, err := s.opts.Open(ctx, a.Cwd, id)
 			if err != nil {
@@ -214,9 +229,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 				return nil, &rpcError{-32602, err.Error()}
 			}
+			if err := s.releaseSession(); err != nil {
+				run.Session.Close()
+				return nil, &rpcError{-32603, err.Error()}
+			}
 			id = run.Session.ID()
 			v = &active{a: run}
-			s.sessions[id] = v
+			s.active = v
 		}
 		if p.Method == "session/load" {
 			if err := s.replay(v.a.Session); err != nil {
@@ -240,13 +259,25 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
-	v := s.sessions[a.SessionID]
-	if v == nil {
+	v := s.active
+	if v == nil && p.Method != "session/close" {
+		return nil, &rpcError{-32602, "No active session"}
+	}
+	if a.SessionID == "" {
+		return nil, &rpcError{-32602, "Missing sessionId"}
+	}
+	if v == nil || v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
 	if p.Method == "session/cancel" {
 		if v.cancel != nil {
 			v.cancel()
+		}
+		return json.RawMessage("null"), nil
+	}
+	if p.Method == "session/close" {
+		if err := s.releaseSession(); err != nil {
+			return nil, &rpcError{-32603, err.Error()}
 		}
 		return object{}, nil
 	}
@@ -254,13 +285,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return nil, &rpcError{-32600, "Session is busy"}
 	}
 	switch p.Method {
-	case "session/close":
-		if err := v.a.Session.Close(); err != nil {
-			return nil, &rpcError{-32603, err.Error()}
-		}
-		v.a.MCP.Close()
-		delete(s.sessions, a.SessionID)
-		return object{}, nil
 	case "session/set_mode", "session/set_config_option":
 		if p.Method == "session/set_config_option" {
 			if a.ConfigID != "mode" {

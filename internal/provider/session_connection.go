@@ -42,6 +42,12 @@ func IsCustomSessionConnection(saved string) bool {
 	return ok && name != "chat" && name != "codex" && name != "gateway"
 }
 
+// An explicit provider change on resume uses the newly selected connection.
+func OverridesSessionConnection(saved, explicit string) bool {
+	name, _, ok := strings.Cut(saved, ":")
+	return ok && explicit != "" && explicit != name
+}
+
 // RestoreSessionClient accepts older gx sessions with an endpoint-only binding.
 func RestoreSessionClient(saved string, current *Client, names []string, factory func(string) *Client) (*Client, error) {
 	if saved == "" {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/profile"
 	"gx/internal/provider"
 )
 
@@ -39,7 +40,7 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+storage, "GX_PROVIDER=other", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=done", "GX_TEST_TOKEN=value", "GX_TEST_ORG=org")
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+storage, "GX_PROVIDER=", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=done", "GX_TEST_TOKEN=value", "GX_TEST_ORG=org")
 		if !allowHTTP {
 			cmd.Env = append(cmd.Env, "GX_TEST_NO_HTTP=1")
 		}
@@ -54,6 +55,9 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 			return out.String()
 		}
 		return diag.String()
+	}
+	if err := profile.SelectProvider(storage, "other", "other", "fixture"); err != nil {
+		t.Fatal(err)
 	}
 	save(original)
 	var first struct {
@@ -102,5 +106,12 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 	save(strings.TrimSuffix(original, "}") + `,"headers":{"X-Org":{"env":"GX_TEST_ORG"}},"timeouts":{"stall_ms":60000}}`)
 	if output := run(0, true, "", "ask", "--resume", first.ID, "second turn"); !strings.Contains(output, "done") {
 		t.Fatal(output)
+	}
+	save("")
+	if out := run(0, true, "", "ask", "--resume", first.ID, "--provider", "other", "switch"); !strings.Contains(out, "done") {
+		t.Fatal(out)
+	}
+	if out := run(0, true, "", "ask", "--resume", first.ID, "continue"); !strings.Contains(out, "done") {
+		t.Fatal(out)
 	}
 }

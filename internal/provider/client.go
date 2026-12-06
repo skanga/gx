@@ -210,8 +210,12 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			return nil, err
 		}
 	} else {
-		if !c.responses() && c.Connection != nil {
-			endpointHash = c.connectionBinding()
+		if c.Connection != nil {
+			if c.responses() {
+				endpointHash = c.SessionConnectionID()
+			} else {
+				endpointHash = c.connectionBinding()
+			}
 		}
 		var err error
 		body, err = requestBody(c.responses(), name, endpointHash, history, tools)
@@ -581,6 +585,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash
+		if c.Connection != nil {
+			msg.Codex.EndpointHash = c.SessionConnectionID()
+		}
 		msg.Codex.Model = name
 	}
 	return msg, err

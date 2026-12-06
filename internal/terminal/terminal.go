@@ -93,6 +93,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	ExplicitProvider   string
 	ModCommand         func(context.Context, string, []string, io.Writer) error
 	ProgramResume      *ProgramResume
 	ProviderNames      []string
@@ -597,7 +598,7 @@ func (t *Terminal) resume(id string) error {
 }
 
 func (t *Terminal) switchSession(next *session.Session) error {
-	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.IsCustomSessionConnection(next.SavedConnection()) {
+	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.IsCustomSessionConnection(next.SavedConnection()) && !provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
 		target, err := provider.RestoreSessionClient(next.SavedConnection(), current, t.ProviderNames, t.NewProvider)
 		if err != nil {
 			next.Close()
@@ -606,7 +607,14 @@ func (t *Terminal) switchSession(next *session.Session) error {
 		id := next.SavedModel(target.SessionConnectionID())
 		return t.activateSessionWithProvider(next, id, target)
 	}
-	return t.activateSession(next, t.resumedModel(next))
+	id := t.resumedModel(next)
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
+		if err := next.SetModel(c.SessionConnectionID(), id); err != nil {
+			next.Close()
+			return err
+		}
+	}
+	return t.activateSession(next, id)
 }
 
 func (t *Terminal) resumedModel(next *session.Session) string {
@@ -1044,7 +1052,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				speed = &standard
 			}
 		}
-		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway") {
+		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway" || provider.OverridesSessionConnection(t.Agent.Session.SavedConnection(), t.ExplicitProvider)) {
 			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), t.Model, "", speed, ""); err != nil {
 				return err
 			}

@@ -30,6 +30,7 @@ import (
 )
 
 type askOptions struct {
+	explicitProvider                                        string
 	directories                                             profile.DirectoryLaunch
 	placement                                               workspace.ToolPlacement
 	contextLimits                                           workspace.ContextLimits
@@ -296,7 +297,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	defer s.Close()
 	defer w.CloseShellJobs()
-	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) {
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, o.explicitProvider) {
 		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
 		if err != nil {
 			return o.inputFailure(1, "SessionError", err.Error())
@@ -312,7 +313,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	ctx, stop := askContext()
 	defer func() { stop(); client.WaitGatewayCheck() }()
-	persistModel := client.Protocol == "gateway"
+	persistModel := client.Protocol == "gateway" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
 	if client.Model == "" {
 		client.Model = s.SavedModel(client.SessionConnectionID())
 		if client.Model == "" {
