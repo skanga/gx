@@ -38,6 +38,7 @@ var subagentTool = model.Tool{
 					"agents":  map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
 					"message": map[string]string{"type": "string"},
 					"profile": map[string]string{"type": "string"},
+					"report":  map[string]any{"type": "string", "enum": []string{"final", "every_turn", "never"}, "description": "For message, set when this agent reports back. final reports delegated work, every_turn includes user-started turns, and never reports only failures."},
 				},
 			},
 		},
@@ -173,6 +174,8 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 	var resume []session.ChildTask
 	for _, task := range a.Session.PendingChildTasks() {
+		var work session.ChildWork
+		starter := task
 		outcome, output := "lost", "gx stopped before this message reached the subagent, so it never ran. Send it again if it is still needed."
 		if a.Session.HasChild(task.Agent) {
 			var child *session.Session
@@ -187,6 +190,10 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 				}
 			}
 			if child.ID() == task.ChildID {
+				work = child.CurrentChildWork()
+				if task.UserStarted {
+					starter = turnStarter(task, child.Messages())
+				}
 				found, completed, evidence := child.ChildTaskEvidence(task.WorkID)
 				if !owned && a.children != nil && a.parentAgent == nil && (found || task.RecoveredChildren) && child.HasPendingForegroundWork() {
 					if child.HasPendingTurn() {
@@ -227,8 +234,8 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 				return nil, err
 			}
 		}
-		report := task.Report(outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
-		if (task.UserStarted && outcome == "completed") || (task.RecoveredChildren && outcome == "lost") {
+		report := work.TurnReport(starter, outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
+		if task.RecoveredChildren && outcome == "lost" {
 			report = ""
 		}
 		if err := a.Session.SaveChildReport(task, report); err != nil {
@@ -280,6 +287,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	}
 	var req struct {
 		Action, Message, Profile string
+		Report                   *string
 		Agent                    *string
 		Agents                   json.RawMessage
 	}
@@ -287,6 +295,13 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
+	}
+	rule := ""
+	if req.Report != nil {
+		rule = *req.Report
+		if req.Action != "message" || (rule != "final" && rule != "every_turn" && rule != "never") {
+			return a.recordSkipped(call, "invalid", "report is only valid with message. Use final, every_turn or never.")
+		}
 	}
 	if req.Agents != nil {
 		if req.Agent != nil || req.Action != "close" || req.Message != "" || req.Profile != "" {
@@ -339,7 +354,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err := a.Session.Start(call, "Send message to named child session"); err != nil {
 		return err
 	}
-	if err := child.agent.Session.SetChildWork(req.Message, ""); err != nil {
+	if err := child.agent.Session.AssignChildWork(req.Message, rule); err != nil {
 		return err
 	}
 	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
@@ -348,6 +363,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	h.mu.Unlock()
 	if busy {
 		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", name)
+	}
+	if child.agent.Session.CurrentChildWork().Reporting() == "never" {
+		receipt = fmt.Sprintf("Sent to %s. It will report only if its work fails.", name)
 	}
 	encoded, _ := json.Marshal(struct {
 		OK     bool   `json:"ok"`
@@ -394,29 +412,18 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 		if ctx.Err() != nil {
 			return
 		}
-		lastReported := task.ReportedThrough
-		child.agent.reportWhileWaiting = func() error {
-			msgs := child.agent.Session.Messages()
-			if len(msgs) <= lastReported || len(msgs) == 0 {
-				return nil
-			}
-			last := msgs[len(msgs)-1]
-			if last.Role != "assistant" || len(last.Calls) != 0 {
-				return nil
-			}
-			text := task.Report("completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), child.agent.Workspace.MaxToolResultBytes))
+		child.agent.reportWhileWaiting = child.agent.pendingTurnReporter(task, func(text string, count int) error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := h.parent.SaveChildTurnReport(task, text, len(msgs)); err != nil {
+			if err := h.parent.SaveChildTurnReport(task, text, count); err != nil {
 				return err
 			}
-			lastReported = len(msgs)
 			h.enqueueReport(finishedReport{text: text, intermediate: true})
 			return nil
-		}
+		})
 		report := a.runChild(ctx, child.agent, task, message)
 		child.agent.reportWhileWaiting = nil
 		h.mu.Lock()
@@ -427,6 +434,42 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 		child.outstanding--
 		h.enqueueReport(finishedReport{text: report, err: h.parent.SaveChildReport(task, report)})
 	}()
+}
+
+// pendingTurnReporter delivers a finished turn while descendants are still
+// working. Waiting twice on the same turn must not send a second report.
+func (a *Agent) pendingTurnReporter(task session.ChildTask, save func(string, int) error) func() error {
+	through := task.ReportedThrough
+	return func() error {
+		msgs := a.Session.Messages()
+		if len(msgs) <= through {
+			return nil
+		}
+		last := msgs[len(msgs)-1]
+		if last.Role != "assistant" || len(last.Calls) != 0 {
+			return nil
+		}
+		text := a.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), "completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), a.Workspace.MaxToolResultBytes))
+		if text != "" {
+			if err := save(text, len(msgs)); err != nil {
+				return err
+			}
+		}
+		through = len(msgs)
+		return nil
+	}
+}
+
+func turnStarter(task session.ChildTask, msgs []model.Message) session.ChildTask {
+	if task.UserStarted {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "user" && msgs[i].ChildWorkID == task.WorkID {
+				task.UserStarted = !msgs[i].ChildMail
+				break
+			}
+		}
+	}
+	return task
 }
 
 // Called with h.mu held so the signal and queue remain in sync.
@@ -730,7 +773,11 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		defer parent.agent.Workspace.CloseShellJobs()
 		parent.agent.AskQuestions = a.AskQuestions
 		row.Address = parent.agent.Session.ID() + "/" + childName
-		return parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
+		err = parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
+		if parent.agent.Session.HasPendingForegroundWork() {
+			err = errors.Join(err, a.Session.RefreshNestedTasks())
+		}
+		return err
 	}
 	if path != row.Name || !a.Session.HasChild(row.Name) || a.ChildProvider == nil {
 		return errors.New("this child is no longer available")
@@ -754,23 +801,19 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		return err
 	}
 	c.childWorkID = task.WorkID
+	c.reportWhileWaiting = c.pendingTurnReporter(task, func(text string, count int) error { return a.Session.SaveChildTurnReport(task, text, count) })
 	c.Confirm = confirm
 	c.AskQuestions = a.AskQuestions
+	start := len(c.Session.Messages())
 	err = a.runAddressedTurn(c, func() error { return c.Run(ctx, prompt) })
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 		return err
 	}
-	outcome := "completed"
-	if err != nil {
-		outcome = "failed"
-		if errors.Is(err, context.Canceled) {
-			outcome = "cancelled"
-		}
-	}
-	if saveErr := c.Session.SetChildWork(prompt, outcome); saveErr != nil {
+	report, saveErr := finishChildTurn(c, task, prompt, start, err)
+	if saveErr != nil {
 		return errors.Join(err, saveErr)
 	}
-	return errors.Join(err, a.Session.SaveChildReport(task, ""))
+	return errors.Join(err, a.Session.SaveChildReport(task, report))
 }
 
 // SteerChild saves input on the writer for the selected child's current turn.
@@ -804,6 +847,15 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 		}
 		return child.Run(ctx, prompt)
 	})
+	report, saveErr := finishChildTurn(child, task, prompt, start, err)
+	if saveErr != nil {
+		return task.Report("failed", saveErr.Error())
+	}
+	return report
+}
+
+func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start int, err error) (string, error) {
+	msgs := child.Session.Messages()
 	outcome, output := "completed", ""
 	if err != nil {
 		outcome, output = "failed", err.Error()
@@ -811,7 +863,6 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 			outcome = "cancelled"
 		}
 	} else {
-		msgs := child.Session.Messages()
 		for i := len(msgs) - 1; i >= start; i-- {
 			if msgs[i].Role == "assistant" && len(msgs[i].Calls) == 0 {
 				output = model.JoinedReply(msgs, i)
@@ -819,13 +870,13 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 			}
 		}
 	}
-	if prompt == "" && task.RecoveredChildren && len(child.Session.Messages()) == start && err == nil {
-		return ""
+	if prompt == "" && task.RecoveredChildren && len(msgs) == start && err == nil {
+		return "", nil
 	}
-	if saveErr := child.Session.SetChildWork("", outcome); saveErr != nil {
-		outcome, output = "failed", saveErr.Error()
+	if saveErr := child.Session.SetChildWork(prompt, outcome); saveErr != nil {
+		return "", saveErr
 	}
-	return task.Report(outcome, limitChildOutput(output, child.Workspace.MaxToolResultBytes))
+	return child.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), outcome, limitChildOutput(output, child.Workspace.MaxToolResultBytes)), nil
 }
 
 func limitChildOutput(output string, limit uint64) string {
@@ -1003,12 +1054,14 @@ func (a *Agent) childStatusLine(name string) (string, error) {
 	if work.Outcome != "" {
 		state += ", last work " + work.Outcome
 	}
-	state += ", reports final"
+	state += ", reports " + work.Reporting()
 	if work.Purpose != "" {
 		state += ". For: " + work.Purpose
 	}
 	return name + ": " + state, nil
 }
+
+const noChildMail = "No subagent is working and no message is waiting, so no report or message will arrive. If shell returned running, call shell with action interact and the session_id from that result. Otherwise continue, or end your turn."
 
 func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
 	if err := a.Session.Start(call, "Wait for child mail"); err != nil {
@@ -1028,7 +1081,7 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 	case h.waiting != nil:
 		response["result"] = "Answer the pending approval request for " + h.waiting.agent + " before waiting for more work."
 	case !h.hasWork():
-		response["result"] = "No subagent is working and no message is waiting, so no report or message will arrive. If shell returned running, call shell with action interact and the session_id from that result. Otherwise continue, or end your turn."
+		response["result"] = noChildMail
 	default:
 		var names []string
 		open := a.Session.OpenChildNames()
@@ -1045,7 +1098,10 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 			response["subagents"] = names
 		}
 		var err error
-		mail, err = h.nextMail(ctx, wake)
+		for h.hasWork() && !queued && mail == "" && err == nil {
+			mail, err = h.nextMail(ctx, wake)
+			queued, wake = a.Session.WatchSteering()
+		}
 		if err != nil {
 			status = "error"
 			if ctx.Err() != nil {
@@ -1053,6 +1109,8 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 			}
 			response["ok"] = false
 			response["result"] = err.Error()
+		} else if mail == "" && !queued {
+			response["result"] = noChildMail
 		} else {
 			response["result"] = "A report or message arrived. It follows this result."
 		}

@@ -100,3 +100,18 @@ func TestAgentRosterReadsActiveWriter(t *testing.T) {
 		t.Fatal(msgs)
 	}
 }
+
+func TestChildReportOutcomeTable(t *testing.T) {
+	for _, rule := range []string{"final", "every_turn", "never"} {
+		for _, user := range []bool{false, true} {
+			for _, end := range []string{"completed", "cancelled", "failed", "lost", "interrupted"} {
+				failure := end == "failed" || end == "interrupted" || end == "lost"
+				want := failure || rule == "every_turn" || !user && rule == "final"
+				got := (ChildWork{Report: rule}).TurnReport(ChildTask{UserStarted: user}, end, "evidence")
+				if (got != "") != want {
+					t.Fatalf("rule=%s user=%t outcome=%s report=%q", rule, user, end, got)
+				}
+			}
+		}
+	}
+}

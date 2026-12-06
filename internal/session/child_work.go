@@ -16,6 +16,7 @@ import (
 // ChildWork describes a child's original task and its last settled work.
 type ChildWork struct {
 	Purpose, Outcome string
+	Report           string `json:",omitempty"`
 }
 
 func childPurpose(task string) string {
@@ -56,10 +57,37 @@ func (s snapshot) childWork() ChildWork {
 	return work
 }
 
+func (w ChildWork) Reporting() string {
+	if w.Report == "" {
+		return "final"
+	}
+	return w.Report
+}
+
+func (w ChildWork) TurnReport(task ChildTask, outcome, output string) string {
+	if outcome == "completed" || outcome == "cancelled" {
+		if w.Reporting() == "never" || task.UserStarted && w.Reporting() != "every_turn" {
+			return ""
+		}
+	}
+	return task.Report(outcome, output)
+}
+
 func (s *Session) SetChildWork(task, outcome string) error {
+	return s.updateChildWork(task, outcome, "")
+}
+
+func (s *Session) AssignChildWork(task, rule string) error {
+	return s.updateChildWork(task, "", rule)
+}
+
+func (s *Session) updateChildWork(task, outcome, rule string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work := s.state.childWork()
+	if rule != "" {
+		work.Report = rule
+	}
 	if work.Purpose == "" {
 		work.Purpose = childPurpose(task)
 	}
@@ -134,9 +162,17 @@ func (s *Session) PendingChildTasks() []ChildTask {
 // RestoreNestedTasks reconnects pending helper work to the main session.
 // A prompt typed on a helper's screen is recorded by its immediate parent.
 func (s *Session) RestoreNestedTasks() error {
+	return s.restoreNestedTasks(false)
+}
+
+func (s *Session) RefreshNestedTasks() error {
+	return s.restoreNestedTasks(true)
+}
+
+func (s *Session) restoreNestedTasks(refresh bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.nestedWorkChecked || s.childDepth != 0 || s.memory || len(s.state.Children) == 0 {
+	if s.nestedWorkChecked && !refresh || s.childDepth != 0 || s.memory || len(s.state.Children) == 0 {
 		return nil
 	}
 	root, err := childProfile(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), s.id, false)

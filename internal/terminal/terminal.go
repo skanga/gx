@@ -2217,6 +2217,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 			}
+			if directChildID != "" && t.Agent.Session.HasPendingForegroundWork() {
+				checkedSession = nil
+			}
 			directChildID = ""
 			t.flushGroup()
 			if t.raw {
