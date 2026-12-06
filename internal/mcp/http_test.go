@@ -533,3 +533,125 @@ func TestLegacyHTTPListenRefusal(t *testing.T) {
 		c.close()
 	}
 }
+
+func TestLegacyHTTPResponseResumeLimits(t *testing.T) {
+	for _, test := range []struct {
+		name, initial  string
+		gets           int
+		refused, large bool
+	}{
+		{"two attempts", "id: first\nretry: 0\n\n", 2, false, false},
+		{"unsafe ID", "id: bad\x01id\nretry: 0\n\n", 0, false, false},
+		{"empty priming event", "id:\ndata:\n\n", 0, false, false},
+		{"incomplete event", "id: unsent\n", 0, false, false},
+		{"GET refused", "id: first\nretry: 0\n\n", 1, true, false},
+		{"oversized after ID", "id: first\nretry: 0\n\n", 0, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+			defer c.close()
+			c.http.version = "2025-06-18"
+			posts, gets := 0, 0
+			c.http.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var body io.Reader
+				status := 200
+				switch req.Method {
+				case "POST":
+					posts++
+					if req.GetBody != nil {
+						t.Fatal("tool request permits replay")
+					}
+					body = strings.NewReader(test.initial)
+					if test.large {
+						body = io.MultiReader(body, strings.NewReader("data: "), strings.NewReader(strings.Repeat("x", 16<<20)))
+					}
+				case "GET":
+					gets++
+					want := "first"
+					if gets == 2 {
+						want = "second"
+					}
+					if req.Header.Get("Last-Event-ID") != want {
+						t.Fatal(req.Header)
+					}
+					body = strings.NewReader("id: second\n\n")
+					if test.refused {
+						status = 404
+					}
+				default:
+					t.Fatal(req.Method)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, nil
+			})
+			_, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)})
+			var lost *lostToolCall
+			if test.large {
+				if err == nil || !strings.Contains(err.Error(), "larger than gx reads") {
+					t.Fatalf("oversized: %v", err)
+				}
+			} else if !errors.As(err, &lost) {
+				t.Fatalf("expected lost tool call, got %v", err)
+			}
+			if posts != 1 || gets != test.gets {
+				t.Fatalf("%d POST, %d GET", posts, gets)
+			}
+		})
+	}
+}
+
+func TestCancelResumedHTTPToolCall(t *testing.T) {
+	c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.http.version = "2025-03-26"
+	resuming := make(chan struct{})
+	cancelled := make(chan int, 1)
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			close(resuming)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		var msg struct {
+			Method string
+			Params struct{ RequestID int }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		if msg.Method == "notifications/cancelled" {
+			cancelled <- msg.Params.RequestID
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		}
+		if msg.Method != "tools/call" {
+			return nil, fmt.Errorf("unexpected method %s", msg.Method)
+		}
+		httptrace.ContextClientTrace(r.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("id: one\nretry: 0\n\n"))}, nil
+	})
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		done <- c.withContext(ctx, func() error {
+			_, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)})
+			return err
+		})
+	}()
+	select {
+	case <-resuming:
+		stop()
+	case <-ctx.Done():
+		t.Fatal("resume did not start")
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	select {
+	case id := <-cancelled:
+		if id != 1 {
+			t.Fatalf("cancelled ID %d", id)
+		}
+	default:
+		t.Fatal("original call was not cancelled")
+	}
+}

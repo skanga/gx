@@ -115,13 +115,15 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 		return nil, err
 	}
 	method, _ := message["method"].(string)
+	if method == "tools/call" {
+		req.GetBody = nil
+	} // A tool with an unknown outcome cannot be replayed.
 	if modern {
 		req.Header.Set("Mcp-Protocol-Version", modernVersion)
 		req.Header.Set("Mcp-Method", method)
 		if method == "tools/call" {
 			p := message["params"].(map[string]any)
 			name := p["name"].(string)
-			req.GetBody = nil // Never replay an operation with an unknown outcome.
 			req.Header.Set("Mcp-Name", encodeHeaderValue(name))
 			if err := projectArguments(req.Header, w.projections[name], p["arguments"].(json.RawMessage)); err != nil {
 				return nil, err
@@ -185,7 +187,11 @@ func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]jso
 			return nil, err
 		}
 	case "text/event-stream":
-		msg, err = w.readEventResponse(resp.Body, id, req.Context(), cancelStream)
+		if !modern && (method == "tools/call" || method == "tools/list") {
+			msg, err = w.legacyEventResponse(resp, id, req.Context(), cancelStream, method)
+		} else {
+			msg, err = w.readEventResponse(io.LimitReader(resp.Body, 4<<20+1), id, req.Context(), cancelStream, 4<<20, nil)
+		}
 		if cause := context.Cause(req.Context()); cause != nil {
 			return nil, cause
 		}
@@ -246,11 +252,61 @@ func discoveryFailure(status int, r io.Reader, id int) error {
 	return statusErr
 }
 
+// A broken POST response is resumed by GET on its last complete event.
+// Neither a listener cursor nor a new tools/call can recover this response.
+func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx context.Context, cancel context.CancelCauseFunc, method string) (map[string]json.RawMessage, error) {
+	cursor := ""
+	delay := time.Second
+	for resumes := 0; ; resumes++ {
+		msg, err := w.readEventResponse(resp.Body, id, ctx, cancel, 16<<20, func(event streamEvent) {
+			if event.id != "" {
+				cursor = event.id
+			}
+			if event.hasRetry {
+				delay = event.retry
+			}
+		})
+		// exchange owns the original POST body.
+		if resumes > 0 {
+			resp.Body.Close()
+		}
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			return msg, err
+		}
+		if cursor == "" || resumes == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		req, err := w.newRequest(ctx, http.MethodGet, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Last-Event-ID", cursor)
+		resp, err = w.client.Do(req)
+		if err != nil {
+			break
+		}
+		if !isEventStream(resp) {
+			resp.Body.Close()
+			break
+		}
+	}
+	if method == "tools/call" {
+		return nil, &lostToolCall{cause: io.ErrUnexpectedEOF}
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+
 // SSE accepts CR, LF and CRLF. Return as soon as the matching event finishes,
 // including when the server keeps its response body open.
-func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Context, cancel context.CancelCauseFunc) (map[string]json.RawMessage, error) {
+func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Context, cancel context.CancelCauseFunc, limit int, onEvent func(streamEvent)) (map[string]json.RawMessage, error) {
 	var result map[string]json.RawMessage
-	err := readEvents(io.LimitReader(body, (4<<20)+1), func(msg map[string]json.RawMessage) bool {
+	err := readEventStream(body, func(msg map[string]json.RawMessage) bool {
 		if msg["method"] != nil {
 			if cancel != nil && supportsDirect(w.version) && string(msg["jsonrpc"]) == `"2.0"` {
 				err := w.direct.route(ctx, msg, func(replyCtx context.Context, reply map[string]any) error {
@@ -275,21 +331,28 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 		}
 		result = msg
 		return true
-	})
+	}, limit, onEvent)
 	return result, err
 }
 
 func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
-	return readEventStream(body, visit, nil)
+	return readEventStream(body, visit, 4<<20, nil)
+}
+
+type streamEvent struct {
+	id       string
+	retry    time.Duration
+	hasRetry bool
 }
 
 // Commit an event ID only once its complete SSE event has arrived.
-func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, onEvent func(string)) error {
+func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, limit int, onEvent func(streamEvent)) error {
 	reader := bufio.NewReader(body)
 	var line, data bytes.Buffer
 	skipLF := false
-	event, eventID := "", ""
-	for n := 0; n <= 4<<20; n++ {
+	event := ""
+	var meta streamEvent
+	for n := 0; n <= limit; n++ {
 		b, err := reader.ReadByte()
 		if err != nil {
 			return io.ErrUnexpectedEOF
@@ -306,10 +369,10 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 		}
 		skipLF = b == '\r'
 		if line.Len() == 0 {
-			if onEvent != nil && (data.Len() > 0 || eventID != "") {
-				onEvent(eventID)
+			if onEvent != nil && (data.Len() > 0 || meta.id != "" || meta.hasRetry) {
+				onEvent(meta)
 			}
-			if data.Len() > 0 && (event == "" || event == "message") {
+			if data.Len() > 1 && (event == "" || event == "message") {
 				msg, err := object(data.Bytes())
 				if err != nil {
 					return err
@@ -320,7 +383,7 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 			}
 			n = 0
 			data.Reset()
-			event, eventID = "", ""
+			event, meta = "", streamEvent{}
 			continue
 		}
 		field, value, _ := strings.Cut(line.String(), ":")
@@ -331,14 +394,20 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 			data.WriteByte('\n')
 		case "event":
 			event = value
+		case "retry":
+			if value != "" && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+				ms, _ := strconv.ParseUint(value, 10, 32) // Saturate an out-of-range decimal.
+				meta.retry = time.Duration(ms) * time.Millisecond
+				meta.hasRetry = true
+			}
 		case "id":
 			if len(value) <= 1024 && strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r > 0x7e }) < 0 {
-				eventID = value
+				meta.id = value
 			}
 		}
 		line.Reset()
 	}
-	return errors.New("MCP event stream exceeds 4 MiB")
+	return fmt.Errorf("MCP server reply was larger than gx reads in one message (%d MiB), so gx dropped it", limit>>20)
 }
 
 // A response to a server request is a separate POST on the same session.

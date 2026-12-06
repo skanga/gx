@@ -74,6 +74,7 @@ summary_replies = []
 
 
 mcp_http_methods = []
+mcp_resume_ids = {}
 mcp_direct_reply = threading.Event()
 mcp_first_completion = threading.Event()
 mcp_listener_resumed = threading.Event()
@@ -109,7 +110,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/mcp/"):
             assert self.headers["Accept"] == "text/event-stream"
             assert self.headers.get("Mcp-Session-Id") == "legacy-session"
-            if self.path == "/mcp/direct-required":
+            if self.path.startswith("/mcp/direct-resume-") and self.headers.get("Last-Event-ID") is not None:
+                assert self.headers["Last-Event-ID"] == "call-event-1"
+                assert self.headers["Mcp-Protocol-Version"] == self.path.split("resume-")[1]
+                assert self.headers["Authorization"] == "Bearer fixture-private"
+                assert self.headers["X-Workspace"] == "http-workspace"
+                assert "Mcp-Method" not in self.headers and "Mcp-Name" not in self.headers
+                mcp_http_methods.append("resume")
+                result = {"content": [{"type": "text", "text": "HTTP_RESUMED_OK"}]}
+                frame = {"jsonrpc": "2.0", "id": mcp_resume_ids[self.path], "result": result}
+                self.mcp_reply(200, ("data: " + json.dumps(frame) + "\n\n").encode(), "text/event-stream")
+            elif self.path == "/mcp/direct-required":
                 assert self.headers["Authorization"] == "Bearer fixture-private"
                 assert self.headers["X-Workspace"] == "http-workspace"
                 assert self.headers["Mcp-Protocol-Version"] == "2025-11-25"
@@ -228,6 +239,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         mode = self.path.removeprefix("/mcp/")
         direct = mode.startswith("direct-")
         version = "2025-06-18" if mode == "direct-form" else "2025-11-25" if direct else "2025-03-26"
+        if mode.startswith("direct-resume-"):
+            version = mode.removeprefix("direct-resume-")
         method = request.get("method")
         mcp_http_methods.append(method)
         assert self.headers.get("Authorization") == "Bearer fixture-private"
@@ -285,7 +298,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if modern:
             result["resultType"] = "complete"
         body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
-        if mode == "direct-required" and method == "tools/call":
+        if mode.startswith("direct-resume-") and method == "tools/call":
+            assert self.path not in mcp_resume_ids, "tool executed twice"
+            mcp_resume_ids[self.path] = request["id"]
+            notice = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": request["id"], "progress": 1}}
+            frame = "id: call-event-1\nretry: 10\ndata: " + json.dumps(notice) + "\n\n"
+            self.mcp_reply(200, frame.encode(), "text/event-stream")
+        elif mode == "direct-required" and method == "tools/call":
             assert "requestState" not in request["params"] and "inputResponses" not in request["params"]
             if mcp_http_methods.count("tools/call") == 1:
                 urls = [{"mode": "url", "message": "Authorize", "url": "https://example.test/" + eid, "elicitationId": eid}
@@ -5688,6 +5707,21 @@ for wire_mode in ("direct-form", "direct-url"):
     assert mcp_http_methods.count("tools/call") == 1 and mcp_http_methods.count(None) == 1, mcp_http_methods
     assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
     assert "fixture-answer" not in json.dumps(requests) and "private-http-id" not in json.dumps(requests)
+# Each supported legacy version resumes a broken tool response by GET.
+for version in ("2025-03-26", "2025-06-18", "2025-11-25"):
+    mcp_file.write_text(json.dumps({"mcpServers": {"web": {
+        "type": "http", "url": f"http://127.0.0.1:{port}/mcp/direct-resume-{version}",
+        "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
+    }}}))
+    mcp_http_methods.clear()
+    requests.clear()
+    steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+    t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Recover the tool response."), first_output=b"gx ask --help",
+                 second_http=True)
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    assert mcp_http_methods.count("tools/call") == 1 and mcp_http_methods.count("resume") == 1, mcp_http_methods
+    assert "HTTP_RESUMED_OK" in requests[-1]["messages"][-1]["content"]
 # Resume the independent HTTP listener between URL completions.
 mcp_file.write_text(json.dumps({"mcpServers": {"web": {
     "type": "http", "url": f"http://127.0.0.1:{port}/mcp/direct-required",
