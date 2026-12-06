@@ -37,7 +37,7 @@ func movableTool(name string) bool {
 }
 
 func (p ToolPlacement) behind(name string) bool {
-	if v, ok := p[name]; ok {
+	if v, ok := p[profile.CanonicalToolName(name)]; ok {
 		return v
 	}
 	return name == "install_skill"
@@ -65,7 +65,7 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 			}
 		}
 		for _, spec := range Tools() {
-			if w.Placement.behind(spec.Name) && rules.Allows(spec.Name) {
+			if w.Placement.behind(spec.Name) && rules.Allows(profile.CanonicalToolName(spec.Name)) {
 				return true
 			}
 		}

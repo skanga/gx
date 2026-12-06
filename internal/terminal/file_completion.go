@@ -2,13 +2,13 @@ package terminal
 
 import (
 	"context"
+	"gx/internal/filetree"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 )
@@ -70,7 +70,7 @@ func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 			path += "/"
 		}
 		split := strings.LastIndexByte(path, '/') + 1
-		if !safeFileName(path) {
+		if !filetree.SafeName(path) {
 			return fileQuery{}, false
 		}
 		if split == 0 {
@@ -122,9 +122,6 @@ type fileResult struct {
 	status  string
 }
 
-func safeFileName(name string) bool {
-	return utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) })
-}
 func (r *fileResult) add(m fileMatch) {
 	pos, _ := slices.BinarySearchFunc(r.matches, m, func(a, b fileMatch) int {
 		if order := a.score.compare(b.score); order != 0 {
@@ -165,7 +162,7 @@ func listFileMatches(job fileJob) fileResult {
 		entries, err := dir.ReadDir(128)
 		for _, entry := range entries {
 			name := entry.Name()
-			if !safeFileName(name) {
+			if !filetree.SafeName(name) {
 				continue
 			}
 			score, _, matched := matcher.score(name, false)

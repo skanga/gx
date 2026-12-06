@@ -338,6 +338,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 
 type Action struct {
 	Usage         *model.Usage
+	find          *findInput
 	vision        *visionPaths
 	ReadImage     *model.Image
 	ImageWithheld bool
@@ -407,6 +408,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		return w.prepareSkill(call, catalog)
 	}
 	var args map[string]string
+	var find *findInput
 	var run ShellRun
 	if call.Name == "shell" {
 		var err error
@@ -422,6 +424,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			}
 			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact" && run.Chars == ""}, nil
 		}
+	} else if call.Name == "glob_files" || call.Name == "grep_files" {
+		var err error
+		find, err = parseFind(call)
+		if err != nil {
+			return nil, err
+		}
+		args = map[string]string{"path": find.Path}
 	} else {
 		var err error
 		args, err = arguments(call)
@@ -454,7 +463,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if err != nil {
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, args: args, Instructions: ins, shell: run}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, args: args, Instructions: ins, shell: run}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
@@ -581,6 +590,8 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.loadSkill(a.workspace.MaxToolResultBytes)
 	case "read_file":
 		return a.readFile()
+	case "glob_files", "grep_files":
+		return a.findFiles(ctx)
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":

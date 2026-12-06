@@ -468,7 +468,7 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	return err == nil, err
 }
 
-// CanonicalToolName maps fx placement names to gx's registered tools.
+// CanonicalToolName keeps placement settings and profile access rules shared with the original gx names.
 func CanonicalToolName(name string) string {
 	switch name {
 	case "glob_files":

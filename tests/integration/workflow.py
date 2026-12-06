@@ -1146,9 +1146,9 @@ other = repo / "second.md"
 note.write_text("one")
 other.write_text("two")
 alias.symlink_to(note.name)
-steps = [("read_file", {"path": alias.name}), ("search", {"query":"one", "path":other.name}),
+steps = [("read_file", {"path": alias.name}), ("grep_files", {"pattern":"one", "path":other.name}),
          ("read_file", {"path": other.name}), ("read_file", {"path": str(note)}),
-         ("search", {"query":"two", "path":other.name}), ("shell", {"command":"echo explored"})]
+         ("grep_files", {"pattern":"two", "path":other.name}), ("shell", {"command":"echo explored"})]
 requests.clear()
 t = Terminal(extra_env=job_env)
 t.send(b"Read the fixture notes.")
@@ -1172,10 +1172,36 @@ fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 100, 0, 0))
 t.expect(b"Read second.md, alias.md")
 os.write(t.fd, b"\x0f")
 t.expect(b"Full transcript")
-for call in (b"read_file", b"search", b"read_file", b"read_file", b"search", b"shell"):
+for call in (b"read_file", b"grep_files", b"read_file", b"read_file", b"grep_files", b"shell"):
     t.expect(call)
 os.write(t.fd, b"\x1b")
 t.expect(b"\x1b[?1049l")
+t.close()
+# Exercise the native schemas and the exact results returned to the provider.
+steps = [("glob_files", {"pattern":"**/second.m?", "mode":"count"}),
+         ("grep_files", {"pattern":"TWO", "include":"*.md", "case_insensitive":True,
+                         "mode":"files_with_matches", "head_limit":1, "offset":0})]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Find the matching fixture notes.")
+t.expect(b"Session continued.")
+definitions = {d["function"]["name"]: d["function"]["parameters"] for d in requests[0]["tools"]}
+assert {"glob_files", "grep_files", "list_files", "search"} <= definitions.keys()
+assert definitions["grep_files"]["properties"]["head_limit"]["type"] == "integer"
+found = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert found == ["[glob] count 1 matches for **/second.m?\n",
+                 "[grep] 1 files with matches for TWO\n - second.md\n"], found
+t.close()
+steps = [("toolbox", {"open":"grep_files", "kind":"tool"}),
+         ("toolbox", {"run":"grep_files", "arguments":{"pattern":"two", "path":"second.md", "mode":"count"}})]
+requests.clear()
+t = Terminal(flags=("--tool-placement", "grep_files=toolbox"), extra_env=job_env)
+t.send(b"Find and use the text search tool.")
+t.expect(b"Session continued.")
+exposed = {d["function"]["name"] for d in requests[0]["tools"]}
+assert "grep_files" not in exposed and "search" not in exposed and "glob_files" in exposed
+outputs = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert '"name":"grep_files"' in outputs[0] and outputs[1] == "[grep] count 1 matching lines in 1 files for two\n", outputs
 t.close()
 for path in (alias, note, other):
     path.unlink()

@@ -15,9 +15,9 @@ func toolPermission(name string) string {
 		return "edit"
 	case "read", "read_file":
 		return "read"
-	case "glob", "list_files":
+	case "glob", "list_files", "glob_files":
 		return "glob"
-	case "grep", "search":
+	case "grep", "search", "grep_files":
 		return "grep"
 	case "skill":
 		return "skill"

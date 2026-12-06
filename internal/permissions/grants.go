@@ -19,9 +19,9 @@ func fileKind(tool string) string {
 		return "read"
 	case "write_file", "edit_file":
 		return "edit"
-	case "list_files":
+	case "list_files", "glob_files":
 		return "list"
-	case "search":
+	case "search", "grep_files":
 		return "search"
 	}
 	return ""

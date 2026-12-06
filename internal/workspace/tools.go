@@ -14,6 +14,8 @@ type toolSpec struct {
 }
 
 var specs = []toolSpec{
+	{"glob_files", "Find files whose paths match a glob pattern. mode=count returns only the number of matches.", []string{"pattern"}, []string{"path", "mode"}},
+	{"grep_files", "Search file contents for literal text.", []string{"pattern"}, []string{"path", "include", "mode"}},
 	{"list_files", "List files recursively under path (default: workspace).", nil, []string{"path"}},
 	{"search", "Search for literal text in files. Returns path, line number, and matching line.", []string{"query"}, []string{"path"}},
 	{"install_skill", "Install skills from a Git repository or local directory into the user profile when requested. Optionally select one skill by its name or directory.", []string{"source"}, []string{"skill"}},
@@ -44,6 +46,21 @@ func Tools() []model.Tool {
 			}
 		}
 
+		if s.name == "glob_files" || s.name == "grep_files" {
+			props["pattern"] = map[string]string{"type": "string", "description": "Such as **/*.py or docs/*.md."}
+			props["path"] = map[string]string{"type": "string", "description": "Directory to search. Defaults to the workspace."}
+			props["mode"] = map[string]any{"type": "string", "enum": []string{"matches", "count"}}
+			if s.name == "grep_files" {
+				props["pattern"] = map[string]string{"type": "string", "description": "Literal text to find."}
+				props["path"] = map[string]string{"type": "string", "description": "File or directory to search. Defaults to the workspace."}
+				props["include"] = map[string]string{"type": "string", "description": "Only search files matching this glob, such as *.py."}
+				props["mode"] = map[string]any{"type": "string", "enum": []string{"matches", "files_with_matches", "count"}, "description": "matches lists lines (default), files_with_matches lists paths, count gives totals."}
+				props["case_insensitive"] = map[string]string{"type": "boolean"}
+				props["offset"] = map[string]any{"type": "integer", "minimum": 0, "description": "Results to skip, for paging."}
+				props["context_lines"] = map[string]any{"type": "integer", "minimum": 0, "description": "Lines to show before and after each match."}
+				props["head_limit"] = map[string]any{"type": "integer", "minimum": 1, "description": "Maximum results."}
+			}
+		}
 		required := append([]string{}, s.required...)
 		if s.name == "shell" {
 			required = []string{}

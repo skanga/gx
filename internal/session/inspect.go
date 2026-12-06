@@ -94,7 +94,7 @@ func (e *TurnExecution) recordFile(op Operation) {
 		action = "write"
 	case "edit_file":
 		action = "edit"
-	case "list_files", "search":
+	case "list_files", "glob_files", "search", "grep_files":
 		action = "search"
 	default:
 		return
