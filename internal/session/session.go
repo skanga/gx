@@ -205,6 +205,9 @@ func ensureDir(path string) error {
 }
 
 func validID(id string) bool {
+	if len(id) == 12 {
+		return filepath.IsLocal(id) && legacyGeneratedID.MatchString(id)
+	}
 	if len(id) != 32 {
 		return false
 	}
@@ -342,8 +345,7 @@ var ErrInvalidSessionID = errors.New("invalid session id")
 
 func open(root, repo, id string, rebind bool) (*Session, error) {
 	if !validID(id) {
-		// gx snapshots have hexadecimal IDs. Other well-formed fx IDs
-		// are missing sessions, and never need a filesystem lookup.
+		// A syntactically valid lookup may name an absent session.
 		if sessionIDPattern.MatchString(id) && id != "." && id != ".." {
 			return nil, fmt.Errorf("session %s: %w", id, os.ErrNotExist)
 		}
@@ -354,6 +356,9 @@ func open(root, repo, id string, rebind bool) (*Session, error) {
 		return nil, err
 	}
 	f, err := openSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return openLegacyConversation(root, repo, id, rebind)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +530,11 @@ func (e *SaveError) Error() string {
 	return "Session could not be saved: " + reason
 }
 
-func (s *Session) saveAt(next snapshot, activity int64) (saveErr error) {
+func (s *Session) saveAt(next snapshot, activity int64) error {
+	return s.saveWithSummary(next, activity, nil)
+}
+
+func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displaySummary) (saveErr error) {
 	defer func() {
 		if saveErr != nil {
 			saveErr = &SaveError{Cause: saveErr}
@@ -548,7 +557,11 @@ func (s *Session) saveAt(next snapshot, activity int64) (saveErr error) {
 	}
 	next.sealFinishedTurns()
 	next.Language = next.conversationLanguage()
-	next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
+	if imported != nil {
+		next.Summary = imported
+	} else {
+		next.Summary = summarize(next, time.Unix(0, created).UnixMilli())
+	}
 	if s.memory {
 		s.transcriptRevision++
 		s.state = next
@@ -609,7 +622,8 @@ func (s *Session) SavedModel(connection string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	legacy, _, _ := strings.Cut(connection, ":v1:")
-	if m := s.state.Model; m != nil && (m.Connection == connection || m.Connection == legacy) {
+	protocol, _, _ := strings.Cut(connection, ":")
+	if m := s.state.Model; m != nil && (m.Connection == connection || m.Connection == legacy || m.Connection == protocol) {
 		return m.ID
 	}
 	// Older sessions recorded the launch model on requests only.

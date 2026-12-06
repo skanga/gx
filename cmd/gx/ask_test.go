@@ -56,6 +56,18 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return nil, err
 	}
+	if expected := os.Getenv("GX_TEST_PRIOR_ASSISTANT"); expected != "" {
+		found := false
+		for _, m := range in.Messages {
+			if m.Role == "assistant" && m.Content == expected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("missing prior assistant message %q", expected)
+		}
+	}
 	if expected, ok := os.LookupEnv("GX_TEST_EXPECT_PROMPT"); ok && f.requests == 0 {
 		if len(in.Messages) == 0 || in.Messages[len(in.Messages)-1].Content != expected {
 			return nil, fmt.Errorf("provider received unexpected prompt")
@@ -444,5 +456,45 @@ func TestAskBlockedPromptNotice(t *testing.T) {
 		if raw, err := os.ReadFile(settingsFile); err != nil || string(raw) != settings {
 			t.Fatalf("settings changed: %s %v", raw, err)
 		}
+	}
+}
+
+func TestResumeLegacyConversationAcrossProcesses(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(storage, os.DirFS("../../testdata/legacy-session")); err != nil {
+		t.Fatal(err)
+	}
+	const id = "IerT7Kltrcr8"
+	path := filepath.Join(storage, "sessions", id, "session.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err = json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta["origin_workspace_root"], meta["workspace_root"] = repo, repo
+	raw, err = json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ target, prior, reply string }{{id, "CONV_FIRST_ANSWER", "first continuation"}, {"last", "first continuation", "second continuation"}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", tc.target, "--provider", "chat", "--json", "continue the conversation")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_TEST_PRIOR_ASSISTANT="+tc.prior, "GX_TEST_FINAL_REPLY="+tc.reply)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil || !strings.Contains(string(out), tc.reply) || !strings.Contains(string(out), id) {
+			t.Fatalf("resume %s: %s (%v)", tc.target, out, err)
+		}
+	}
+	page, err := session.SavedPage(storage, repo, true, 100, "")
+	if err != nil || page.Count != 1 || page.Sessions[0].Turns != 4 {
+		t.Fatalf("catalog after resume: %+v, %v", page, err)
 	}
 }

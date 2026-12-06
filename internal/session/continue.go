@@ -15,10 +15,13 @@ func legacyContinuation(root, workspace string) (string, int64, error) {
 		return "", 0, nil
 	}
 	invalid := errors.New("the remembered session ID could not be read; choose one with gx -r or gx --resume <id>")
-	if err != nil || !info.Mode().IsRegular() || info.Size() != 32 {
+	if err != nil || !info.Mode().IsRegular() || (info.Size() != 32 && info.Size() != 13) {
 		return "", 0, invalid
 	}
 	data, err := os.ReadFile(path)
+	if len(data) == 13 && data[12] == '\n' {
+		data = data[:12]
+	}
 	if err != nil || !validID(string(data)) {
 		return "", 0, invalid
 	}

@@ -44,8 +44,8 @@ func IsCustomSessionConnection(saved string) bool {
 
 // An explicit provider change on resume uses the newly selected connection.
 func OverridesSessionConnection(saved, explicit string) bool {
-	name, _, ok := strings.Cut(saved, ":")
-	return ok && explicit != "" && explicit != name
+	name, _, _ := strings.Cut(saved, ":")
+	return saved != "" && explicit != "" && explicit != name
 }
 
 // RestoreSessionClient accepts older gx sessions with an endpoint-only binding.
@@ -63,6 +63,10 @@ func RestoreSessionClient(saved string, current *Client, names []string, factory
 			return nil, errors.New("Saved provider connection is no longer configured")
 		}
 		candidate = factory(name)
+	}
+	// Imported fx sessions identify built-in providers by name.
+	if saved == candidate.Protocol && (saved == "gateway" || saved == "chat" || saved == "codex") {
+		return candidate, nil
 	}
 	if saved == candidate.SessionConnectionID() || saved == candidate.ConnectionID() {
 		return candidate, nil

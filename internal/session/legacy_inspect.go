@@ -12,6 +12,11 @@ import (
 )
 
 type legacyHeader struct {
+	Ultrafast *bool  `json:"ultrafast_mode"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Effort    string `json:"effort"`
+	Fast      *bool  `json:"fast_mode"`
 	Version   int    `json:"schema_version"`
 	ID        string `json:"id"`
 	Child     bool   `json:"subagent_child"`
