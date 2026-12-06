@@ -173,3 +173,22 @@ func TestInterleavedEditsOfFilesWithSameName(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExplorationPatternsAndFolders(t *testing.T) {
+	var g toolGroup
+	add := func(name, args string) { g.add(model.Call{Name: name, Arguments: args}, "", "completed", "", nil) }
+	add("grep_files", `{"pattern":"createWindow","path":"desktop/src"}`)
+	add("grep_files", `{"pattern":"createWindow","path":"desktop"}`)
+	add("glob_files", `{"pattern":"*.ts","path":"desktop"}`)
+	if got := g.text(false); got != "● Searched\n├ Searched createWindow in src, desktop\n└ Matched *.ts\n" {
+		t.Fatal(got)
+	}
+	add("grep_files", `{"pattern":"BrowserWindow","path":"desktop/src"}`)
+	if got := g.exploration["grep_files"].text(26); got != "Searched +1, BrowserWindow" {
+		t.Fatal(got)
+	}
+	add("grep_files", `{"pattern":"createWindow","path":"desktop/src"}`)
+	if got := g.exploration["grep_files"].text(80); got != "Searched BrowserWindow, createWindow" {
+		t.Fatal(got)
+	}
+}

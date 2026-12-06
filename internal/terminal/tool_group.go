@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gx/internal/model"
@@ -19,21 +20,22 @@ type toolCount struct {
 }
 
 type toolGroup struct {
-	linkFiles  bool
-	counts     map[string]*toolCount
-	order      []string
-	failedRows int
-	ran        bool
-	command    commandAttempts
-	refused    refusedCommands
-	rows       []string
-	published  bool
-	entry      int
-	lastKey    string
-	repeats    int
-	files      map[string]*fileStoryRow
-	programs   map[string]string
-	jobs       map[string]shellStoryRow
+	exploration map[string]*explorationRow
+	linkFiles   bool
+	counts      map[string]*toolCount
+	order       []string
+	failedRows  int
+	ran         bool
+	command     commandAttempts
+	refused     refusedCommands
+	rows        []string
+	published   bool
+	entry       int
+	lastKey     string
+	repeats     int
+	files       map[string]*fileStoryRow
+	programs    map[string]string
+	jobs        map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
@@ -91,7 +93,23 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		if reason := statusLine(result, 150); reason != "" {
 			row += " · " + reason
 		}
-	} else if identity != "" && (c.Name == "read_file" || (e != nil && (c.Name == "write_file" || c.Name == "edit_file"))) {
+	} else if c.Name == "read_file" && identity != "" {
+		g.explore(c.Name, "Read", identity, file, "")
+		return
+	} else if c.Name == "grep_files" || c.Name == "search" || c.Name == "glob_files" {
+		pattern := args.Pattern
+		if pattern == "" {
+			pattern = args.Query
+		}
+		if pattern != "" {
+			verb := "Searched"
+			if c.Name == "glob_files" {
+				verb = "Matched"
+			}
+			g.explore(c.Name, verb, pattern, statusLine(pattern, 100), args.Path)
+			return
+		}
+	} else if identity != "" && e != nil && (c.Name == "write_file" || c.Name == "edit_file") {
 		if g.files == nil {
 			g.files = make(map[string]*fileStoryRow)
 		}
@@ -102,15 +120,11 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			g.files[key] = f
 		}
 		f.calls++
-		if e != nil {
-			f.summary.Added += e.Added
-			f.summary.Removed += e.Removed
-		}
+		f.summary.Added += e.Added
+		f.summary.Removed += e.Removed
 		if f.calls > 1 {
-			unit := "parts"
-			if c.Name == "edit_file" {
-				unit = "edits"
-			} else if c.Name == "write_file" {
+			unit := "edits"
+			if c.Name == "write_file" {
 				unit = "writes"
 			}
 			base := toolRowLabel(c.Name, f.name, "", "", &f.summary)
@@ -151,6 +165,30 @@ func (g toolGroup) header(collapsed bool) string {
 			names = append(names, name)
 		}
 	}
+	// Searches share a header phrase even when their rows use different tools.
+	amount := map[string]int{}
+	var kinds []string
+	for _, name := range names {
+		n := g.counts[name].n
+		if r := g.exploration[name]; r != nil {
+			n += len(r.names) - r.calls
+		}
+		if name == "grep_files" || name == "glob_files" {
+			name = "search"
+		}
+		if _, exists := amount[name]; !exists {
+			kinds = append(kinds, name)
+		}
+		amount[name] += n
+	}
+	sort.SliceStable(kinds, func(i, j int) bool {
+		edit := func(name string) bool { return name == "edit_file" || name == "write_file" }
+		if edit(kinds[i]) || edit(kinds[j]) {
+			return edit(kinds[i]) && !edit(kinds[j])
+		}
+		return amount[kinds[i]] > amount[kinds[j]]
+	})
+	names = kinds
 	var parts []string
 	for i, name := range names {
 		if i == 3 {
@@ -158,6 +196,10 @@ func (g toolGroup) header(collapsed bool) string {
 			break
 		}
 		c := g.counts[name]
+		if name == "search" {
+			parts = append(parts, "searched")
+			continue
+		}
 		file := "a file"
 		if c.different {
 			file = "files"
@@ -187,8 +229,6 @@ func (g toolGroup) header(collapsed bool) string {
 			} else if len(names) == 1 && c.first != "" {
 				part = "ran " + c.first
 			}
-		case "search", "grep_files", "glob_files":
-			part = "searched"
 		case "list_files":
 			part = "listed files"
 		default:
@@ -347,6 +387,13 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 
 func (t *Terminal) publishGroupLocked() {
 	row := t.group.text(t.collapseTools)
+	var render func(int) string
+	if !t.collapseTools {
+		render = t.group.explorationLayout(row)
+		if render != nil {
+			row = render(t.display.width)
+		}
+	}
 	if row == "" {
 		return
 	}
@@ -355,7 +402,7 @@ func (t *Terminal) publishGroupLocked() {
 		above := t.frameAbove
 		rows := strings.Count(t.frame, "\n") + 1
 		repainted := t.repaintTranscriptLocked(d.width, d.height, rows, func() {
-			d.entries[t.group.entry].shown = row
+			d.entries[t.group.entry] = displayEntry{row, render}
 		})
 		if repainted && t.frame != "" {
 			fmt.Fprint(t.Out, t.frame)
@@ -364,7 +411,7 @@ func (t *Terminal) publishGroupLocked() {
 	} else {
 		if t.raw {
 			t.group.entry = len(t.display.entries)
-			t.display.append(row, nil)
+			t.display.append(row, render)
 		}
 		t.printLocked(row)
 	}

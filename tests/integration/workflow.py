@@ -1146,22 +1146,36 @@ other = repo / "second.md"
 note.write_text("one")
 other.write_text("two")
 alias.symlink_to(note.name)
-steps = [("read_file", {"path": str(path)}) for path in (alias.name, other.name, note)]
+steps = [("read_file", {"path": alias.name}), ("search", {"query":"one", "path":other.name}),
+         ("read_file", {"path": other.name}), ("read_file", {"path": str(note)}),
+         ("search", {"query":"two", "path":other.name}), ("shell", {"command":"echo explored"})]
 requests.clear()
 t = Terminal(extra_env=job_env)
 t.send(b"Read the fixture notes.")
-t.expect(b"Read alias.md " + "· 2 parts".encode())
+t.expect(b"Read second.md, alias.md")
 t.expect(b"Session continued.")
 def check_file_story(output):
     target = note.resolve().as_uri().encode()
     linked = b"\x1b]8;;" + target + b"\x1b\\alias.md\x1b]8;;\x1b\\"
     assert linked in output
-    assert "├ Read alias.md · 2 parts".encode() in plain_file_links(output)
-    assert "└ Read second.md".encode() in plain_file_links(output)
+    plain = plain_file_links(output)
+    for row in ("● Read files, searched, ran a command ✓", "├ Read second.md, alias.md",
+                "├ Searched one, two", "└ Ran echo"):
+        assert row.encode() in plain, (row, plain[-3500:])
 check_file_story(t.output)
 t.close()
 t = Terminal(True, extra_env=job_env)
 check_file_story(t.output)
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 48, 19, 0, 0))
+t.expect(b"Read +1, alias.md")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 100, 0, 0))
+t.expect(b"Read second.md, alias.md")
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+for call in (b"read_file", b"search", b"read_file", b"read_file", b"search", b"shell"):
+    t.expect(call)
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
 t.close()
 for path in (alias, note, other):
     path.unlink()
