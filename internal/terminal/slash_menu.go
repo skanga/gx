@@ -73,7 +73,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && !(name == "/mods" && c.mods) && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" {
+	if hasArg && !(name == "/mods" && c.mods) && name != "/hook" && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" {
 		m.dismissed = false
 		return
 	}
@@ -147,8 +147,12 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
-	if m.command == "/mods" {
-		for _, verb := range []string{"list", "show", "add", "update", "enable", "disable", "remove"} {
+	if m.command == "/mods" || m.command == "/hook" {
+		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
+		if m.command == "/hook" {
+			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust"}
+		}
+		for _, verb := range verbs {
 			if strings.HasPrefix(verb, strings.ToLower(query)) {
 				m.items = append(m.items, slashCommand{name: verb})
 			}

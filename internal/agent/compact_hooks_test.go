@@ -105,7 +105,7 @@ func TestPreCompactOptInTrustAndCancel(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	const document = `{"hooks":{"PreCompact":[{"hooks":[{"type":"command","command":"echo started > marker; sleep 30","on_failure":"block"}]}]}}`
+	const document = `{"hooks":{"PreCompact":[{"hooks":[{"id":"pause","type":"command","command":"echo started > marker; sleep 30","on_failure":"block"}]}]}}`
 	if err := os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(document), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +130,13 @@ func TestPreCompactOptInTrustAndCancel(t *testing.T) {
 	enable(true)
 	skip()
 	if _, err := profile.ChangeHookTrust(context.Background(), storage, a.Workspace.Root, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SetHookDisabled(context.Background(), storage, a.Workspace.Root, "pause", true); err != nil {
+		t.Fatal(err)
+	}
+	skip()
+	if err := profile.SetHookDisabled(context.Background(), storage, a.Workspace.Root, "pause", false); err != nil {
 		t.Fatal(err)
 	}
 	enable(false)

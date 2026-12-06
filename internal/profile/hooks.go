@@ -26,17 +26,18 @@ import (
 const HooksTrustFile = "hooks-trust.json"
 
 type Hook struct {
-	ID        string   `json:"id"`
-	Event     string   `json:"event"`
-	Matcher   *string  `json:"matcher"`
-	Command   string   `json:"command"`
-	Layer     string   `json:"layer"`
-	File      string   `json:"file"`
-	Status    string   `json:"status"`
-	Argv      []string `json:"-"`
-	TimeoutMS int      `json:"-"`
-	OnFailure string   `json:"-"`
-	pattern   *regexp.Regexp
+	ID            string   `json:"id"`
+	Event         string   `json:"event"`
+	Matcher       *string  `json:"matcher"`
+	Command       string   `json:"command"`
+	Layer         string   `json:"layer"`
+	File          string   `json:"file"`
+	Status        string   `json:"status"`
+	Argv          []string `json:"-"`
+	TimeoutMS     int      `json:"-"`
+	OnFailure     string   `json:"-"`
+	NeedsApproval bool     `json:"-"`
+	pattern       *regexp.Regexp
 }
 type HookApproval struct {
 	Path   string `json:"path"`
@@ -363,6 +364,7 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 			}
 		}
 		for i := start; i < len(result.Hooks); i++ {
+			result.Hooks[i].NeedsApproval = state != "trusted"
 			result.Hooks[i].Status = state
 			if slices.Contains(result.trust.Disabled, disabledHook{workspace, result.Hooks[i].ID}) {
 				result.Hooks[i].Status = "disabled"
@@ -372,16 +374,19 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 	return result, nil
 }
 
-// ChangeHookTrust serializes updates from separate gx processes and approves exactly the parsed file contents.
-func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) (HookInventory, error) {
-	var empty HookInventory
+type HookCommandError struct{ Code, Message string }
+
+func (e *HookCommandError) Error() string { return e.Message }
+
+func requireHookPerson(verb string) error {
 	if os.Getenv("AI_AGENT") == "gx" {
-		verb := "trust"
-		if !approve {
-			verb = "untrust"
-		}
-		return empty, fmt.Errorf("gx hook %s needs a person, so it does not run inside gx's own agent.", verb)
+		return &HookCommandError{"TrustNeedsPerson", fmt.Sprintf("gx hook %s needs a person, so it does not run inside gx's own agent.", verb)}
 	}
+	return nil
+}
+
+func editHookTrust(ctx context.Context, root, workspace string, edit func(*HookInventory) (bool, error)) (HookInventory, error) {
+	var empty HookInventory
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return empty, err
 	}
@@ -395,25 +400,68 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 	if err != nil {
 		return list, err
 	}
-	if approve && list.Refused {
-		return list, fmt.Errorf("cannot trust %s as a workspace folder", workspace)
+	changed, err := edit(&list)
+	if err != nil || !changed {
+		return list, err
 	}
-	store := list.trust
-	if approve {
-		if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return h.Layer == "project" }) && !list.FolderTrusted {
-			store.Folders = append(store.Folders, list.Workspace)
-		}
-		for _, a := range list.files {
-			store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.Path == a.Path })
-			store.Approved = append(store.Approved, a)
-		}
-	} else {
-		store.Folders = slices.DeleteFunc(store.Folders, func(p string) bool { return p == list.Workspace })
-		store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool { return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") })
-	}
-	data, err := json.Marshal(store)
+	data, err := json.Marshal(list.trust)
 	if err != nil {
 		return list, err
 	}
 	return list, replaceFile(path, data)
+}
+
+func SetHookDisabled(ctx context.Context, root, workspace, id string, disabled bool) error {
+	if disabled {
+		if err := requireHookPerson("disable"); err != nil {
+			return err
+		}
+	}
+	_, err := editHookTrust(ctx, root, workspace, func(list *HookInventory) (bool, error) {
+		key := disabledHook{list.Workspace, id}
+		exists := slices.Contains(list.trust.Disabled, key)
+		if !slices.ContainsFunc(list.Hooks, func(h Hook) bool { return h.ID == id }) && (disabled || !exists) {
+			return false, &HookCommandError{"UnknownHook", fmt.Sprintf("No hook with id %q for this workspace.", id)}
+		}
+		if exists == disabled {
+			return false, nil
+		}
+		if disabled {
+			list.trust.Disabled = append(list.trust.Disabled, key)
+		} else {
+			list.trust.Disabled = slices.DeleteFunc(list.trust.Disabled, func(d disabledHook) bool { return d == key })
+		}
+		return true, nil
+	})
+	return err
+}
+
+// ChangeHookTrust serializes updates from separate gx processes and approves exactly the parsed file contents.
+func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) (HookInventory, error) {
+	verb := "trust"
+	if !approve {
+		verb = "untrust"
+	}
+	if err := requireHookPerson(verb); err != nil {
+		return HookInventory{}, err
+	}
+	return editHookTrust(ctx, root, workspace, func(list *HookInventory) (bool, error) {
+		if approve && list.Refused {
+			return false, fmt.Errorf("cannot trust %s as a workspace folder", workspace)
+		}
+		store := &list.trust
+		if approve {
+			if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return h.Layer == "project" }) && !list.FolderTrusted {
+				store.Folders = append(store.Folders, list.Workspace)
+			}
+			for _, a := range list.files {
+				store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.Path == a.Path })
+				store.Approved = append(store.Approved, a)
+			}
+		} else {
+			store.Folders = slices.DeleteFunc(store.Folders, func(p string) bool { return p == list.Workspace })
+			store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool { return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") })
+		}
+		return true, nil
+	})
 }

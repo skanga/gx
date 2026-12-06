@@ -53,6 +53,7 @@ const help = `/help                 Show commands and keys
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
+/hook <verb>          Inspect hooks and manage their workspace state
 /mcp list             List MCP servers and project approval status
 ` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
@@ -94,6 +95,7 @@ type question struct {
 }
 type Terminal struct {
 	ExplicitProvider   string
+	HookCommand        func(string, []string, io.Writer) error
 	ModCommand         func(context.Context, string, []string, io.Writer) error
 	ProgramResume      *ProgramResume
 	ProviderNames      []string
@@ -814,6 +816,16 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		t.themeCommand(fields[1:])
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
+	case "/hook":
+		var output strings.Builder
+		args, err := commandArgs(line)
+		if err == nil && t.HookCommand != nil {
+			err = t.HookCommand(t.Storage, args[1:], &output)
+		}
+		if err != nil && output.Len() == 0 {
+			fmt.Fprintln(&output, err)
+		}
+		t.print(output.String())
 	case "/mcp":
 		var output strings.Builder
 		cwd, err := os.Getwd()

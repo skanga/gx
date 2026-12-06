@@ -21,7 +21,7 @@ var helpGroups = []struct {
 	{"Security", "/permissions /allowlist /mode"},
 	{"Workspace", "/workspace"},
 	{"Media", "/image /images /paste"},
-	{"Extensions", "/mcp /mods /skills"},
+	{"Extensions", "/mcp /mods /skills /hook"},
 }
 
 type helpEntry struct {

@@ -63,3 +63,63 @@ func TestHookTrustMatchesReference(t *testing.T) {
 	}
 	check("waiting")
 }
+
+func TestDisabledHookState(t *testing.T) {
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	doc := `{"hooks":{"PreCompact":[{"hooks":[{"id":"guard","type":"command","command":"true"}]}]}}`
+	path := filepath.Join(root, "hooks.json")
+	write := func(def string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(def), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(repo, want string) {
+		t.Helper()
+		list, err := LoadHooks(root, repo)
+		if err != nil || len(list.Hooks) != 1 || list.Hooks[0].Status != want {
+			t.Fatal(list, err)
+		}
+	}
+	toggle := func(repo string, off bool) {
+		t.Helper()
+		if err := SetHookDisabled(context.Background(), root, repo, "guard", off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trust := func() {
+		t.Helper()
+		if _, err := ChangeHookTrust(context.Background(), root, first, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(doc)
+	toggle(first, true)
+	state(first, "disabled")
+	state(second, "waiting")
+	trust()
+	state(first, "disabled")
+	state(second, "trusted")
+	t.Setenv("AI_AGENT", "gx")
+	if err := SetHookDisabled(context.Background(), root, second, "guard", true); err == nil {
+		t.Fatal("agent disabled a hook")
+	}
+	toggle(first, false)
+	state(first, "trusted")
+	t.Setenv("AI_AGENT", "")
+	toggle(first, true)
+	write(strings.Replace(doc, "true", "false", 1))
+	toggle(first, false)
+	state(first, "changed")
+	toggle(first, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	toggle(first, false)
+	if err := SetHookDisabled(context.Background(), root, first, "guard", false); err == nil {
+		t.Fatal("enabled an unknown hook twice")
+	}
+	write(doc)
+	state(first, "trusted")
+}
