@@ -10,6 +10,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"gx/internal/agent"
 	"gx/internal/provider"
 	"gx/internal/session"
 )
@@ -410,10 +411,10 @@ func (l *agentList) input(k key) bool {
 	return !l.browsing && l.index(l.selected) <= 0
 }
 
-func (l *agentList) footer(height, width, hiddenWorkers int) []string {
+func (l *agentList) footer(height, width int, note agent.ActivityNote) []string {
 	if !l.browsing {
 		prompt, _ := l.draft().viewport(max(1, width-4))
-		hint := withWorkingCount("PgUp/PgDn scroll · Ctrl+X agents · Esc main", hiddenWorkers, width)
+		hint := withActivityNote("PgUp/PgDn scroll · Ctrl+X agents · Esc main", note, width)
 		lines := []string{hint, "> " + clean(prompt)}
 		if l.notice != "" {
 			lines = append([]string{l.notice}, lines...)
@@ -444,12 +445,22 @@ func (l *agentList) footer(height, width, hiddenWorkers int) []string {
 	return append(lines, "↑/↓ preview · Enter switch · Esc back")
 }
 
-func withWorkingCount(label string, count, width int) string {
-	if count > 0 {
-		line := label + " · " + recapCount(count, "subagent working", "subagents working")
-		if uniseg.StringWidth(line) <= width {
-			return line
+func withActivityNote(label string, note agent.ActivityNote, width int) string {
+	if note.Text == "" {
+		return label
+	}
+	if note.NeedsAttention {
+		for _, hint := range []string{label, "Ctrl+X agents"} {
+			line := note.Text + " · " + hint
+			if uniseg.StringWidth(line) <= width {
+				return line
+			}
 		}
+		return clipPanelText(note.Text, max(0, width))
+	}
+	line := label + " · " + note.Text
+	if uniseg.StringWidth(line) <= width {
+		return line
 	}
 	return label
 }

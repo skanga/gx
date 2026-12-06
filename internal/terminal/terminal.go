@@ -86,17 +86,27 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
-	childID  string
-	approval *approvalMenu
-	prefix   string
-	batch    *questionBatch
-	ctx      context.Context
-	text     string
-	status   string
-	response chan string
+	replyDraft *composer
+	childID    string
+	approval   *approvalMenu
+	prefix     string
+	batch      *questionBatch
+	ctx        context.Context
+	text       string
+	status     string
+	response   chan string
 }
+
+func (q question) visibleIn(pager *transcriptPager) bool {
+	if pager == nil || pager.agents == nil || (q.approval == nil && q.childID == "") {
+		return true
+	}
+	list := pager.agents
+	return !list.browsing && list.selected == q.childID
+}
+
 type Terminal struct {
-	drawnWorkingChildren int
+	drawnActivity        agent.ActivityNote
 	joinForSessionSwitch func() (int, error)
 
 	settingCheck        settingCheck
@@ -417,7 +427,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
 	if isDraft && t.Agent != nil {
-		t.drawnWorkingChildren = t.Agent.HiddenWorkingChildren("")
+		t.drawnActivity = t.Agent.HiddenActivity("")
 	}
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
@@ -432,7 +442,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			spare -= len(feedback)
 		}
 		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
-			feedback = append(feedback, palette.Paint("statusline", withWorkingCount(agentDraftShortcut(c), t.drawnWorkingChildren, width-1)))
+			feedback = append(feedback, palette.Paint("statusline", withActivityNote(agentDraftShortcut(c), t.drawnActivity, width-1)))
 			spare--
 		}
 		if spare > 0 && len(t.statusItems) > 0 {
@@ -1501,6 +1511,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		pager = nil
 		t.closeTranscript()
 	}
+	var pendingQuestions []question
 	var waiting *question
 	var savedDraft composer
 	leaveAgentView := func() {
@@ -2018,6 +2029,65 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			progressTimer = time.NewTicker(100 * time.Millisecond)
 			progressTick = progressTimer.C
 		}
+		// The roster previews conversations. Park the active prompt only once
+		// the user enters another conversation, so Escape can restore it.
+		if waiting != nil && pager != nil && pager.agents != nil && !pager.agents.browsing && !waiting.visibleIn(pager) {
+			if pager.agents.approval == waiting {
+				pager.agents.approval = nil
+			} else {
+				draft := input
+				waiting.replyDraft = &draft
+				input, prefix = savedDraft, "gx> "
+			}
+			pendingQuestions = append(pendingQuestions, *waiting)
+			waiting = nil
+		}
+		pendingQuestions = slices.DeleteFunc(pendingQuestions, func(q question) bool { return q.ctx.Err() != nil })
+		readyQuestion := slices.IndexFunc(pendingQuestions, func(q question) bool { return q.visibleIn(pager) })
+		if waiting == nil && readyQuestion >= 0 {
+			q := pendingQuestions[readyQuestion]
+			pendingQuestions = slices.Delete(pendingQuestions, readyQuestion, readyQuestion+1)
+			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+				waiting = &q
+				pager.agents.approval = &q
+				pager.agents.approvalOffset = 0
+				pager.render(t, 0)
+				continue
+			}
+			closePager()
+			disarmEscape()
+			wireClipboard.abandon()
+			clipboard.stop()
+			if len(clipboardKeys) > 0 {
+				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
+			}
+			t.hide()
+			statusOffset = -1
+			settingsMenu = nil
+			helpMenu = nil
+			usage.close()
+			savedDraft = input
+			input = composer{}
+			if q.replyDraft != nil {
+				input = *q.replyDraft
+			}
+			waiting = &q
+			if q.batch != nil {
+				waiting.status = q.batch.status()
+				t.drawQuestion(q.batch)
+				continue
+			}
+			if t.raw {
+				input.approval = q.approval
+			}
+			prefix = q.prefix
+			if prefix == "" {
+				prefix = "Allow? [y/N] "
+			}
+			t.print(q.text + "\n")
+			t.draw(prefix, &input)
+			continue
+		}
 		var questionDone <-chan struct{}
 		questions := t.questions
 		if waiting != nil {
@@ -2095,7 +2165,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.mu.Lock()
 				editing := t.frame != ""
 				t.mu.Unlock()
-				if editing && prefix == "gx> " && t.drawnWorkingChildren != t.Agent.HiddenWorkingChildren("") {
+				if editing && prefix == "gx> " && t.drawnActivity != t.Agent.HiddenActivity("") {
 					t.draw(prefix, &input)
 				}
 				t.paintTurnProgress()
@@ -2200,50 +2270,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return nil
 			}
 		case q := <-questions:
-			if waiting != nil && waiting.ctx.Err() != nil {
-				dismissQuestion()
-			}
-			if q.ctx.Err() != nil {
-				continue
-			}
-			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
-				waiting = &q
-				pager.agents.approval = &q
-				pager.agents.approvalOffset = 0
+			if q.ctx.Err() == nil {
+				pendingQuestions = append(pendingQuestions, q)
 				t.playSound("attention")
-				pager.render(t, 0)
-				continue
 			}
-			closePager()
-			disarmEscape()
-			wireClipboard.abandon()
-			clipboard.stop()
-			if len(clipboardKeys) > 0 {
-				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
-			}
-			t.hide()
-			statusOffset = -1
-			settingsMenu = nil
-			helpMenu = nil
-			usage.close()
-			savedDraft = input
-			input = composer{}
-			waiting = &q
-			t.playSound("attention")
-			if q.batch != nil {
-				waiting.status = q.batch.status()
-				t.drawQuestion(q.batch)
-				continue
-			}
-			if t.raw {
-				input.approval = q.approval
-			}
-			prefix = q.prefix
-			if prefix == "" {
-				prefix = "Allow? [y/N] "
-			}
-			t.print(q.text + "\n")
-			t.draw(prefix, &input)
 		case err := <-childFinished:
 			directErr = err
 			if t.Agent.Session.HasPendingTurn() && pager != nil && pager.agents != nil && pager.agents.selected == directChildID {

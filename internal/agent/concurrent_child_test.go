@@ -284,3 +284,23 @@ func TestCloseListedChildChecksSelectedConversation(t *testing.T) {
 		t.Fatalf("replacement = %s, want %s", got, id)
 	}
 }
+
+func TestHiddenActivityPrioritizesUserInput(t *testing.T) {
+	main := &Agent{Session: session.NewEphemeral(t.TempDir())}
+	main.rosterTurn.Store(&rosterTurn{state: "has a question"})
+	reviewer := &Agent{agentName: "reviewer"}
+	reviewer.rosterTurn.Store(&rosterTurn{state: "needs approval"})
+	worker := &Agent{agentName: "worker"}
+	worker.rosterTurn.Store(&rosterTurn{})
+	main.runningChildren.Store("reviewer", reviewer)
+	main.runningChildren.Store("worker", worker)
+	for selected, want := range map[string]string{
+		"":         "reviewer needs approval",
+		"reviewer": "main has a question",
+		"worker":   "2 agents require attention",
+	} {
+		if note := main.HiddenActivity(selected); !note.NeedsAttention || note.Text != want {
+			t.Errorf("selected %q: %+v, want %q", selected, note, want)
+		}
+	}
+}

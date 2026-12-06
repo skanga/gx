@@ -576,8 +576,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if not held.is_set():
                 held.set()
                 release.wait(15)
-                self.close_connection = True
-                return
+                if prompt != "Ask while I view the reviewer.":
+                    self.close_connection = True
+                    return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
             partial = "Streaming now" if prompt == "Stream until interrupted." else "Partial **unfinished"
             chunk = ("data: " + json.dumps({"choices": [{"delta": {"content": partial}}]}) + "\n\n").encode()
@@ -1315,12 +1316,66 @@ t.expect(b"Which output?")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Session continued.")
 assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+# Off-screen input must leave the current transcript and its draft on screen.
+requests.clear()
+prompt = "Ask while I view the reviewer."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    os.write(t.fd, b"review draft")
+    t.expect(b"review draft")
+    release.set()
+    t.expect(b"main has a question")
+    t.expect(b"> review draft")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Which output?")
+    os.write(t.fd, b"\r")
+    t.expect(b"Session continued.")
+    assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
+finally:
+    release.set()
+    del suspended_requests[prompt]
+# Both agents can wait at once. Opening the second request keeps the first answerable.
+t.expect(b"state=done:app=gx")
+t.close()
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
+requests.clear()
+steps = [("ask_user_question", {"questions": [{"question": text, "options": [{"label":"Yes"}, {"label":"No"}]}]})
+         for text in ("Main choice?", "Reviewer choice?")]
+t.send(b"Ask for the main choice.")
+t.expect(b"Main choice?")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"main has a question")
+os.write(t.fd, b"\x15")
+t.send(b"Ask for the reviewer choice.")
+t.expect(b"Reviewer choice?")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Main choice?")
+deadline = time.monotonic() + 10
+while len(requests) < 3 and time.monotonic() < deadline:
+    time.sleep(.02)
+assert len(requests) == 3 and requests[-1]["messages"][-1]["role"] == "tool"
+os.write(t.fd, b"\r")
+t.expect(b"state=done:app=gx")
+answers = {json.loads(r["messages"][-1]["content"])[0]["answer"] for r in requests
+           if r["messages"][-1]["role"] == "tool" and "answer" in r["messages"][-1]["content"]}
+assert answers == {"Yes", "No"}, answers
+steps = [("ask_user_question", {"questions": [{"question": "Which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
 # Selecting a child with an unanswered question restores that child's batch.
 requests.clear()
 os.write(t.fd, b"\x18")
 t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Ctrl+X agents")
+os.write(t.fd, b"\x15")
 t.send(b"Ask the reviewer question.")
 t.expect(b"Which output?")
 os.write(t.fd, b"\x18")

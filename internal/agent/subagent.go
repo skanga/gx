@@ -1093,19 +1093,51 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
 }
 
-// HiddenWorkingChildren counts live subagent turns outside the selected view.
-func (a *Agent) HiddenWorkingChildren(selected string) int {
-	count := 0
+type ActivityNote struct {
+	Text           string
+	NeedsAttention bool
+}
+
+// HiddenActivity summarizes live work outside the selected conversation.
+// An empty selection denotes main. Only subagents contribute to the work count.
+func (a *Agent) HiddenActivity(selected string) ActivityNote {
+	var waiting, working int
+	var note ActivityNote
+	observe := func(turn *rosterTurn, name string, child bool) {
+		if turn == nil {
+			return
+		}
+		switch turn.state {
+		case "needs approval", "has a question":
+			waiting++
+			if waiting == 1 {
+				note = ActivityNote{Text: name + " " + turn.state, NeedsAttention: true}
+			}
+		case "", "working":
+			if child {
+				working++
+			}
+		}
+	}
+	if selected != "" && selected != a.Session.ID() {
+		observe(a.rosterTurn.Load(), "main", false)
+	}
 	a.runningChildren.Range(func(id, writer any) bool {
 		if id != selected {
-			turn := writer.(*Agent).rosterTurn.Load()
-			if turn != nil && (turn.state == "" || turn.state == "working") {
-				count++
-			}
+			child := writer.(*Agent)
+			observe(child.rosterTurn.Load(), child.agentName, true)
 		}
 		return true
 	})
-	return count
+	switch {
+	case waiting > 1:
+		note.Text = fmt.Sprintf("%d agents require attention", waiting)
+	case waiting == 0 && working == 1:
+		note.Text = "1 subagent working"
+	case waiting == 0 && working > 1:
+		note.Text = fmt.Sprintf("%d subagents working", working)
+	}
+	return note
 }
 
 // EndedTurns counts turns that left the worker during this agent's lifetime.
