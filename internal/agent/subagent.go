@@ -74,7 +74,7 @@ type askChildren struct {
 	cancel          context.CancelFunc
 	named           map[string]*askChild
 	approvals       chan *childApproval
-	waiting         *childApproval
+	waiting         []*childApproval
 	advertisedTools []model.Tool
 	mu              sync.Mutex
 	reports         []finishedReport
@@ -171,20 +171,22 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		err = run(ctx)
 	}
 	for err == nil {
-		if h.waiting != nil {
-			reply := approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
-			if a.HookSurface == "acp" {
-				reply = a.checkChildApproval(ctx, h.waiting)
-			}
-			h.waiting.answer <- reply
-			h.waiting = nil
-		}
 		prompt, wake := a.Session.WatchNextPrompt()
 		if prompt != nil {
 			h.nextPrompt = prompt
 			err = a.runTurn(ctx, prompt.Content, prompt.Images, nil, prompt.SkillSpans, false)
 			h.nextPrompt = nil
 			continue
+		}
+		if h.onlyApprovalWaits() {
+			for _, request := range h.waiting {
+				reply := approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
+				if a.HookSurface == "acp" {
+					reply = a.checkChildApproval(ctx, request)
+				}
+				request.answer <- reply
+			}
+			h.waiting = nil
 		}
 		if !h.hasWork() {
 			break
@@ -337,6 +339,29 @@ func (h *askChildren) hasWork() bool {
 	return h.pending > 0 || len(h.reports) > 0
 }
 
+// Unanswered approvals fall back to the host once all working children have
+// reported their requests. Until then the parent can still receive other mail.
+func (h *askChildren) onlyApprovalWaits() bool {
+	if len(h.waiting) == 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.reports) != 0 {
+		return false
+	}
+	for name, child := range h.named {
+		if child.outstanding > 0 && h.approvalIndex(name) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *askChildren) approvalIndex(name string) int {
+	return slices.IndexFunc(h.waiting, func(r *childApproval) bool { return r.agent == name })
+}
+
 func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
 	select {
 	case start := <-h.direct:
@@ -345,7 +370,7 @@ func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (s
 	case <-steering:
 		return "", nil
 	case request := <-h.approvals:
-		h.waiting = request
+		h.waiting = append(h.waiting, request)
 		return request.notice(), nil
 	case <-h.ready:
 		h.mu.Lock()
@@ -747,13 +772,14 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 	n := 0
 	if child != nil {
 		h.mu.Lock()
-		if r := h.waiting; r != nil && r.agent == name {
+		if i := h.approvalIndex(name); i >= 0 {
+			r := h.waiting[i]
 			reason := "Your parent stopped you before answering this request. Do not retry it."
 			if closeChild {
 				reason = "Your parent closed you before answering this request. Do not retry it."
 			}
 			r.answer <- approvalAnswer{reason: reason}
-			h.waiting = nil
+			h.waiting = slices.Delete(h.waiting, i, i+1)
 		}
 		n = child.outstanding
 		if child.cancel != nil {
@@ -1493,10 +1519,11 @@ type approvalAgentKey struct{}
 
 func (a *Agent) answerChildApproval(ctx context.Context, call model.Call, lifecycle *toolHooks, name, verb, message string) error {
 	h := a.children
-	r := h.waiting
-	if r == nil || r.agent != name {
+	i := h.approvalIndex(name)
+	if i < 0 {
 		return a.recordSkipped(call, "invalid", "No pending approval request for this agent.")
 	}
+	r := h.waiting[i]
 	if err := a.Session.Start(call, "Answer child approval request"); err != nil {
 		return err
 	}
@@ -1516,7 +1543,7 @@ func (a *Agent) answerChildApproval(ctx context.Context, call model.Call, lifecy
 		return err
 	}
 	r.answer <- reply
-	h.waiting = nil
+	h.waiting = slices.Delete(h.waiting, i, i+1)
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, name, status, text, nil)
 	}
@@ -1638,8 +1665,8 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 		response["result"] = "You have not answered the user's message yet, so wait returned at once. Answer the user in text first, then call wait again if you still need a report."
 	case queued:
 		response["result"] = "A report or message arrived. It follows this result."
-	case h.waiting != nil:
-		response["result"] = "Answer the pending approval request for " + h.waiting.agent + " before waiting for more work."
+	case h.onlyApprovalWaits():
+		response["result"] = "Answer the pending approval request for " + h.waiting[0].agent + " before waiting for more work."
 	case !h.hasWork():
 		response["result"] = noChildMail
 	default:

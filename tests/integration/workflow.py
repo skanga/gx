@@ -63,6 +63,35 @@ def stream(protocol, index, answer="Session continued."):
     return "".join("data: " + x + "\n\n" for x in data).encode()
 
 
+parallel_prompt = "Check simultaneous child approvals."
+parallel_tasks = {"left": "Run the left command.", "right": "Run the right command."}
+parallel_notices = []
+
+
+def parallel_approval_reply(last):
+    text = last["content"]
+    calls = []
+    if text == parallel_prompt:
+        calls = [(name, "subagent", {"request": {"action": "message", "agent": name, "message": task}})
+                 for name, task in parallel_tasks.items()]
+    elif text in parallel_tasks.values():
+        name = next(name for name, task in parallel_tasks.items() if task == text)
+        calls = [("shared", "shell", {"command": f"echo {name} >> {name}.txt"})]
+    elif last["role"] == "user" and "I wait for your approval" in text:
+        notice = json.loads(text.split("\n", 1)[1])
+        parallel_notices.append(notice["agent"])
+        if len(parallel_notices) == 2:
+            calls = [("approve-" + name, "subagent", {"request": {"action": "approve", "agent": name}})
+                     for name in reversed(parallel_notices)]
+    if not calls:
+        return stream("chat", len(steps), "Finished this turn.")
+    delta = {"tool_calls": [{"index": i, "id": call_id, "type": "function",
+                             "function": {"name": name, "arguments": json.dumps(args)}}
+                            for i, (call_id, name, args) in enumerate(calls)]}
+    frame = {"choices": [{"delta": delta, "finish_reason": "tool_calls"}]}
+    return ("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode()
+
+
 copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
@@ -446,6 +475,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        if request.get("tools") and any(m.get("content") == parallel_prompt or m.get("content") in parallel_tasks.values()
+                                        for m in request.get("messages", [])):
+            self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
+            return
         delegated = ("Check delegated approval.", "Run the same command twice.")
         if request.get("tools") and any(m.get("content") in delegated for m in request.get("messages", [])):
             requests.append(request)
@@ -893,6 +926,37 @@ def editor_delegated_permission(choice):
             assert [u["status"] for u in updates if u.get("toolCallId") == call_id] == ["pending", end_status]
 
 
+def editor_parallel_approvals():
+    workspace = tmp / "parallel-approvals"
+    workspace.mkdir()
+    with editor_process(workspace, tmp / "parallel-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+        asked = []
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            prefix, name, call_id = card["toolCallId"].split(":")
+            assert (prefix, call_id) == ("subagent", "shared")
+            assert set(parallel_notices) == set(parallel_tasks), parallel_notices
+            assert card["rawInput"]["command"] == f"echo {name} >> {name}.txt"
+            asked.append(name)
+            option = "allow_always" if name == "left" else "reject_once"
+            return {"result": {"outcome": {"outcome": "selected", "optionId": option}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": parallel_prompt}]}, "prompt")
+        reply, updates = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        assert len(asked) == 2 and asked == parallel_notices[::-1], (asked, parallel_notices)
+        for name in asked:
+            statuses = [u["status"] for u in updates if u.get("toolCallId") == f"subagent:{name}:shared"]
+            assert statuses == ["pending", "completed" if name == "left" else "failed"], statuses
+        assert (workspace / "left.txt").read_text() == "left\n"
+        assert not (workspace / "right.txt").exists()
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -1095,6 +1159,7 @@ editor_crash_during_mcp()
 editor_permission_grants()
 editor_delegated_permission("allow_always")
 editor_delegated_permission("reject_once")
+editor_parallel_approvals()
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
