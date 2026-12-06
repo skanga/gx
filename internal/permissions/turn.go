@@ -44,8 +44,7 @@ func (t *Turn) Preserved(mode string, a *workspace.Action) string {
 	return ""
 }
 
-func (t *Turn) hold(a *workspace.Action, advice string) string {
-	result := reviewHeld(a.Call.Name, advice)
+func (t *Turn) hold(a *workspace.Action, result string) string {
 	if len(t.holds) < maxReviewHolds {
 		if t.holds == nil {
 			t.holds = make(map[[sha256.Size]byte]string)

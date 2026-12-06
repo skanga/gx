@@ -11,6 +11,7 @@ import (
 
 var ErrApprovalUnavailable = errors.New("permission requires an interactive approval")
 var errReviewBudget = errors.New("this turn used all of its safety reviews")
+var ErrIncompleteReview = errors.New("safety review evidence incomplete")
 var ErrInvalidReview = errors.New("invalid permission review")
 
 type permissionFailure struct {
@@ -57,6 +58,14 @@ func ApprovalRequired(tool string) string {
 func reviewHeld(tool, advice string) string {
 	result := permissionFailure{Type: "tool_review_held", Tool: tool, Reason: "review_caution", Message: "Action held after safety review", Held: true,
 		Advice: model.RedactDiagnostic(strings.TrimSpace(advice)), Suggestion: "The action did not run. Use the review advice to choose a materially different safe action, or explain why no safe path remains."}
+	data, _ := json.Marshal(permissionResult{Error: result})
+	return string(data)
+}
+
+func incompleteEvidence(tool string) string {
+	result := permissionFailure{Type: "tool_review_held", Tool: tool, Reason: "review_evidence_incomplete", Held: true,
+		Message:    "Safety review evidence incomplete; action held",
+		Suggestion: "The action did not run because safety review could not inspect the complete exact action. Do not retry unchanged; reduce the action or supporting evidence to fit the review limits, or choose a materially different fully inspectable action."}
 	data, _ := json.Marshal(permissionResult{Error: result})
 	return string(data)
 }

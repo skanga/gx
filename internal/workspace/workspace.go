@@ -396,6 +396,15 @@ func (a *Action) CanRemember() bool {
 	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
 }
 
+// ReviewSchema returns the discovered schema of a dynamic tool without
+// connecting to or executing the server during permission review.
+func (a *Action) ReviewSchema() (string, bool) {
+	if !a.mcpRun {
+		return "", false
+	}
+	return a.workspace.MCP.ReviewSchema(a.Call.Name), true
+}
+
 func (a *Action) ShellCommand() string {
 	if a.shell.SessionID != "" {
 		if a.shell.Chars != "" {

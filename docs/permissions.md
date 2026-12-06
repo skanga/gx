@@ -2,11 +2,13 @@
 
 gx defaults to **auto**. In **ask**, each tool call requires approval unless a session grant covers it. The prompt includes the arguments and a diff for a file change. **Full access** allows every supported call. An interrupted operation with an unknown outcome still requires a fresh decision before a repeat.
 
-In auto, gx sends actions outside the rules below to the configured reviewer. The reviewer receives the user request, original tool arguments, canonical target and proposed file diff. A clear verdict allows execution. A flagged verdict holds the action and returns the reason to the agent. If the reviewer is unavailable, gx asks the user. If the prompt cannot open, gx holds the action and returns `review_unavailable` to the model.
+In auto, gx sends actions outside the rules below to the configured reviewer. The reviewer receives the user request, canonical target and proposed action. File changes include the prepared diff. Shell launches identify the executable, working directory and command. Terminal input includes the receiving session and recent output; MCP calls include the discovered tool schema. A clear verdict allows execution. A flagged verdict holds the action and returns the reason to the agent. If the reviewer is unavailable, gx asks the user. If the prompt cannot open, gx holds the action and returns `review_unavailable` to the model.
 
 Declining a prompt records a failed tool reply with reason `user_denied`. A profile restriction reports `policy_denied`, and a call that requires an interactive prompt in noninteractive mode reports `permission_required`. A reviewer caution records a held result with reason `review_caution` and any review advice. Resuming the session preserves these results and their original tool call IDs.
 
-During one turn, gx remembers up to 64 reviewer cautions by tool name and exact argument bytes. Repeating a held call under a fresh call ID returns the original advice. Changing the arguments allows a fresh review. If you decline an external file change, repeating the same write or edit through another path to the same file also preserves your decision. A new user turn starts with fresh decisions.
+Automatic review allows 64 KiB per action field after escaping nonprinting characters. For a file change, the complete set of labeled diff rows must also fit within 64 KiB. Missing required evidence or an oversized action returns `review_evidence_incomplete` before contacting the reviewer. The model can submit a smaller change for review.
+
+During one turn, gx remembers up to 64 reviewer cautions and incomplete-evidence holds by tool name and exact argument bytes. Repeating a held call under a fresh call ID returns the original advice. Changing the arguments allows a fresh review. If you decline an external file change, repeating the same write or edit through another path to the same file also preserves your decision. A new user turn starts with fresh decisions.
 
 An unavailable reviewer can recover during a turn. After 64 unavailable reviews that left an action held, gx stops contacting the reviewer for that turn. Routine actions and explicit approvals still work.
 

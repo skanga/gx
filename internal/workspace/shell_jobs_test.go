@@ -189,3 +189,20 @@ func TestNestedTTYDeadline(t *testing.T) {
 		t.Fatalf("nested shell continued after its deadline: %v", err)
 	}
 }
+
+func TestReviewReceiverKeepsTerminalMetadataAcrossOutputReads(t *testing.T) {
+	j := &shellJob{id: "job", target: "target", launchCommand: "example", tty: true, done: make(chan struct{})}
+	w := &Workspace{jobs: &shellJobs{entries: map[string]*shellJob{"job": j}}}
+	a := &Action{workspace: w, shell: ShellRun{SessionID: "job"}}
+	j.Write([]byte(strings.Repeat("a", 2048)))
+	j.Write([]byte("prompt"))
+	j.output = shellOutput{} // The model already polled the output delta.
+	r := a.ReviewReceiver()
+	if r == nil || r.Cwd != "target" || r.LaunchCommand != "example" || r.SessionID != "job" || r.UntrustedOutputTail != strings.Repeat("a", 2042)+"prompt" {
+		t.Fatal(r)
+	}
+	close(j.done)
+	if a.ReviewReceiver() != nil {
+		t.Fatal("ended receiver")
+	}
+}

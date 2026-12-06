@@ -182,6 +182,26 @@ func (r *Runtime) Target(alias string) (string, error) {
 	return target, nil
 }
 
+func (r *Runtime) ReviewSchema(alias string) string {
+	m, ok := r.aliases[alias]
+	if !ok || len(m.Arguments) == 0 {
+		return ""
+	}
+	var schema strings.Builder
+	encoder := json.NewEncoder(&schema)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(struct {
+		Type        string          `json:"type"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		InputSchema json.RawMessage `json:"inputSchema"`
+	}{"function", alias, m.Description, m.Arguments})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(schema.String(), "\n")
+}
+
 func (r *Runtime) KnownTool(alias string) bool {
 	_, ok := r.aliases[alias]
 	return ok

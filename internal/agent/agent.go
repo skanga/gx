@@ -146,15 +146,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			break
 		}
 	}
-	review := struct {
-		Request, Target string
-		Call            model.Call
-		Diff            string
-	}{Request: request, Target: action.Target, Call: action.Call}
-	if action.Edit != nil {
-		review.Diff = session.FormatEdit(*action.Edit)
-	}
-	data, err := json.Marshal(review)
+	data, err := reviewProposal(request, action)
 	if err != nil {
 		return false, "", err
 	}

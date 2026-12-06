@@ -42,37 +42,47 @@ type shellJobs struct {
 	finished []*shellJob
 }
 type shellJob struct {
-	id, target            string
-	cancel                context.CancelFunc
-	done                  chan struct{}
-	started               chan struct{}
-	process               *os.Process
-	stopped               bool
-	yielded               bool
-	tty                   bool
-	input                 *os.File
-	writeMu               sync.Mutex
-	mu                    sync.Mutex
-	output                shellOutput
-	newReplay             func() (*os.File, error)
-	replay                *os.File
-	replayErr             error
-	delivered             bool
-	signal                int
-	launched              time.Time
-	lastOutput, sampledAt time.Time
-	quietLimit            time.Duration
-	baselineTimer         *time.Timer
-	activity              shellActivity
-	duration              time.Duration
-	code                  int
-	err                   error
+	id, target, launchCommand string
+	reviewTail                []byte
+	reviewOutputOmitted       bool
+	cancel                    context.CancelFunc
+	done                      chan struct{}
+	started                   chan struct{}
+	process                   *os.Process
+	stopped                   bool
+	yielded                   bool
+	tty                       bool
+	input                     *os.File
+	writeMu                   sync.Mutex
+	mu                        sync.Mutex
+	output                    shellOutput
+	newReplay                 func() (*os.File, error)
+	replay                    *os.File
+	replayErr                 error
+	delivered                 bool
+	signal                    int
+	launched                  time.Time
+	lastOutput, sampledAt     time.Time
+	quietLimit                time.Duration
+	baselineTimer             *time.Timer
+	activity                  shellActivity
+	duration                  time.Duration
+	code                      int
+	err                       error
 }
 
 func (j *shellJob) Write(p []byte) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if len(p) > 0 {
+		if j.tty {
+			const limit = 2048
+			j.reviewOutputOmitted = j.reviewOutputOmitted || len(j.reviewTail)+len(p) > limit
+			chunk := p[max(0, len(p)-limit):]
+			keep := min(len(j.reviewTail), limit-len(chunk))
+			copy(j.reviewTail, j.reviewTail[len(j.reviewTail)-keep:])
+			j.reviewTail = append(j.reviewTail[:keep], chunk...)
+		}
 		j.noteOutput(time.Now())
 	}
 	if j.newReplay != nil && j.replayErr == nil {
@@ -131,6 +141,32 @@ func (s *shellJobs) get(id string) *shellJob {
 	}
 	return nil
 }
+
+// ShellReceiver is a snapshot for review of input going to an owned terminal.
+type ShellReceiver struct {
+	SessionID, LaunchCommand, Cwd string
+	UntrustedOutputTail           string
+	OutputOmitted                 bool
+}
+
+func (a *Action) ReviewReceiver() *ShellReceiver {
+	j := a.workspace.jobs.get(a.shell.SessionID)
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	select {
+	case <-j.done:
+		return nil
+	default:
+	}
+	if !j.tty || j.stopped {
+		return nil
+	}
+	return &ShellReceiver{SessionID: j.id, LaunchCommand: j.launchCommand, Cwd: j.target, UntrustedOutputTail: string(j.reviewTail), OutputOmitted: j.reviewOutputOmitted}
+}
+
 func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
@@ -152,7 +188,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	j.quietLimit = quietLimit()
 	s.mu.Lock()
 	if len(s.entries) >= 64 {

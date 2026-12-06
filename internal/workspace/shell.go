@@ -55,6 +55,18 @@ func (o *limitedOutput) Write(p []byte) (int, error) {
 	o.truncated = o.truncated || n < len(p)
 	return len(p), nil
 }
+
+// CommandExecutable identifies the program used by the prepared shell action.
+func (a *Action) CommandExecutable() string {
+	if len(a.direct) > 0 {
+		return a.direct[0]
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	}
+	return "/bin/sh"
+}
+
 func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	var cmd *exec.Cmd
 	if len(a.direct) > 0 {
@@ -65,7 +77,7 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 		if a.direct[0] == "/usr/bin/git" && !simpleGit(ctx, a.Target) {
 			return -1, errors.New("git configuration changed; request a new command")
 		}
-		cmd = exec.CommandContext(ctx, a.direct[0], a.direct[1:]...)
+		cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.direct[1:]...)
 		if a.direct[0] != "/usr/bin/which" {
 			cmd.Env = append(childEnvironment(), "PATH=/usr/local/bin:/usr/bin:/bin")
 		}
@@ -73,9 +85,9 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 			cmd.Env = gitEnvironment()
 		}
 	} else if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/s", "/c", a.args["command"])
+		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "/d", "/s", "/c", a.args["command"])
 	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", a.args["command"])
+		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "-c", a.args["command"])
 	}
 	if cmd.Env == nil {
 		cmd.Env = childEnvironment()
