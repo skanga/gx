@@ -174,7 +174,7 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if _, in := w.relative(resolved); !in {
+		if root := w.containingRoot(file); root == "" || w.containingRoot(resolved) != root {
 			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
 		}
 		rel, _ := w.relative(file)

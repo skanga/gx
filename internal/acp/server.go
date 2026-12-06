@@ -193,7 +193,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		sessionCaps, _ := caps["session"].(map[string]any)
 		_, s.notices = sessionCaps["notices"].(map[string]any)
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -217,7 +217,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		} `json:"_meta"`
 		ModeID          string
 		ConfigID, Value string
-		Prompt          []struct{ Type, Text, Data, MimeType string }
+		Prompt          []struct {
+			Type, Text, Data, MimeType string
+			Resource                   *struct {
+				URI  string
+				Text *string
+			}
+		}
 	}
 	if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
@@ -395,6 +401,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		return json.RawMessage("null"), nil
 	}
+	var resources []string
 	var images []model.Image
 	var parts []string
 	for _, b := range a.Prompt {
@@ -413,8 +420,23 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			images = append(images, img)
 			continue
 		}
+		if b.Type == "resource" {
+			if r := b.Resource; r != nil {
+				if r.URI != "" {
+					resources = append(resources, r.URI)
+				}
+				if r.Text != nil {
+					text := *r.Text
+					if r.URI != "" {
+						text = "File: " + r.URI + "\n" + text
+					}
+					parts = append(parts, text)
+				}
+			}
+			continue
+		}
 		if b.Type != "text" {
-			return nil, &rpcError{-32602, "Expected text or image prompt content"}
+			return nil, &rpcError{-32602, "Expected text, image or resource prompt content"}
 		}
 		parts = append(parts, b.Text)
 	}
@@ -422,7 +444,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if len(images) == 0 && strings.TrimSpace(prompt) == "" {
 		return nil, &rpcError{-32602, "Prompt is empty"}
 	}
-	compact := len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
+	compact := len(a.Prompt) == 1 && a.Prompt[0].Type == "text" && len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
 	v.compacting = compact
 	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
 	v.steering = steering
@@ -455,7 +477,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if compact {
 			issue = s.compact(turn, v)
 		} else {
-			err = s.prompt(turn, v, prompt, images)
+			err = s.prompt(turn, v, prompt, images, resources...)
 		}
 		v.a.ReportModelUsage = nil
 		reason := "end_turn"
@@ -563,7 +585,7 @@ func (s *server) compact(ctx context.Context, v *active) *rpcError {
 	return nil
 }
 
-func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image) error {
+func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources ...string) error {
 	a := v.a
 	a.DiscardUnansweredPrompt = true
 	id := a.Session.ID()
@@ -664,5 +686,5 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			return "no", nil
 		}
 	}
-	return a.RunWithImages(ctx, text, images)
+	return a.RunWithResources(ctx, text, images, resources)
 }

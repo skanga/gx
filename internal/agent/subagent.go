@@ -174,7 +174,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		prompt, wake := a.Session.WatchNextPrompt()
 		if prompt != nil {
 			h.nextPrompt = prompt
-			err = a.runTurn(ctx, prompt.Content, prompt.Images, nil, prompt.SkillSpans, false)
+			err = a.runTurn(ctx, prompt.Content, prompt.Images, nil, prompt.SkillSpans, false, nil)
 			h.nextPrompt = nil
 			continue
 		}
@@ -207,7 +207,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 			a.AssistantText("\n")
 		}
 		h.delivering = true
-		err = a.runTurn(ctx, mail, nil, nil, nil, false)
+		err = a.runTurn(ctx, mail, nil, nil, nil, false, nil)
 		h.delivering = false
 	}
 	return err

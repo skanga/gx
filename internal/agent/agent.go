@@ -308,8 +308,12 @@ func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model
 	return a.RunWithSkills(ctx, prompt, images, nil)
 }
 
+func (a *Agent) RunWithResources(ctx context.Context, prompt string, images []model.Image, uris []string) error {
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, nil, nil, false, uris) })
+}
+
 func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans ...model.SkillSpan) error {
-	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, selected, spans, false) })
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, selected, spans, false, nil) })
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
@@ -321,10 +325,10 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingForegroundWork() {
 		return a.withChildren(ctx, nil)
 	}
-	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true) })
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true, nil) })
 }
 
-func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool) (runErr error) {
+func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string) (runErr error) {
 	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
 		if err := p.ValidateTurnSpeed(ctx); err != nil {
 			return err
@@ -421,6 +425,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	turnWorkspace := *a.Workspace
 	turnWorkspace.ContextNotice = a.ContextNotice
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
+	if len(uris) > 0 {
+		note, err := turnWorkspace.ResourceInstructions(uris)
+		if err != nil {
+			return err
+		}
+		if note != "" {
+			promptContext = strings.TrimSpace(promptContext + "\n\n" + note)
+		}
+	}
 	instructions, err := turnWorkspace.Instructions(".")
 	if err != nil {
 		return err

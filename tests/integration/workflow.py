@@ -1085,6 +1085,52 @@ def editor_instruction_notice(structured):
                 assert 'name="project_instructions_total_bytes"' in system
 
 
+def editor_resource_context():
+    workspace = tmp / "editor-resources"
+    workspace.mkdir()
+    root_rule = workspace / "AGENTS.md"
+    with root_rule.open("wb") as f:
+        f.truncate(64 * 1024 * 1024 + 1)
+    scope = workspace
+    for level in range(33):
+        scope = scope / f"layer {level}"
+        scope.mkdir()
+        (scope / "AGENTS.md").write_text(f"SCOPED_LAYER_{level}!")
+    target = scope / "unsaved document"
+    target.write_text("DISK_CONTENT_SENTINEL")
+    remote = "https://example.test/" + "a" * (256 * 1024) + "/REMOTE_TAIL"
+    remote_hash = hashlib.sha256(remote.encode()).hexdigest()[:24]
+    remotes = [remote] + [f"https://example.test/{i}" for i in range(1, 128)]
+    for limit in (None, 1, 0):
+        flags = () if limit is None else ("--context-limit", f"project_instructions_total_bytes={limit}")
+        with editor_process(workspace, workspace / f"state-{limit}", server.server_port if server else 80,
+                            flags=flags) as (_, send, receive):
+            send("session/new", {"cwd": str(workspace)}, 2)
+            sid = receive(2)[0]["result"]["sessionId"]
+            requests.clear()
+            steps.clear()
+            blocks = [{"type": "text", "text": "Inspect the attachment."},
+                      {"type": "resource", "resource": {"uri": target.as_uri(), "text": "UNSAVED_EDITOR_BODY"}}]
+            blocks.extend({"type": "resource", "resource": {"uri": uri}} for uri in [remote] + remotes)
+            send("session/prompt", {"sessionId": sid, "prompt": blocks}, 3)
+            reply, updates = receive(3)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+            assert len(requests) == 1
+            messages = requests[0]["messages"]
+            note = "\n".join(m["content"] for m in messages if m["role"] == "user")
+            assert f"File: {target.as_uri()}\nUNSAVED_EDITOR_BODY" in note
+            assert "DISK_CONTENT_SENTINEL" not in note and "REMOTE_TAIL" not in note
+            assert note.count('reason="unsafe target"') == 32 and len(note) < 64 * 1024
+            assert f'source_sha256="{remote_hash}"' in note and f'source_bytes="{len(remote)}"' in note
+            assert 'omitted_count="96" reasons="unsafe target:96"' in note
+            assert 'reason="selection cap"' in note and 'reason="oversized rule file"' in messages[0]["content"]
+            assert ("SCOPED_LAYER_32!" in note) == (limit is None) and "SCOPED_LAYER_0!" not in note
+            assert "https://example.test/" not in messages[0]["content"]
+            notices = json.dumps(updates)
+            assert "96 additional records" in notices and remote_hash in notices and "REMOTE_TAIL" not in notices
+            assert "reason=oversized rule file" in notices and "reason=selection cap" in notices
+
+
 def editor_parallel_approvals():
     workspace = tmp / "parallel-approvals"
     workspace.mkdir()
@@ -1325,6 +1371,7 @@ editor_context_notice(True)
 editor_context_notice(False)
 editor_instruction_notice(False)
 editor_instruction_notice(True)
+editor_resource_context()
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
