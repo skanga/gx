@@ -32,29 +32,31 @@ type omissions struct {
 }
 
 type rpcClient struct {
-	instructions        *string
-	forms               bool
-	version             string
-	direct              directSlot
-	completions         urlCompletions
-	sharedPeer          bool
-	ownerURLCompletions bool
-	dead                atomic.Bool
-	changed             func()
-	nextID              atomic.Int64
-	sentToolID          atomic.Int64
-	http                *httpWire
-	in                  io.Writer
-	writeMu             sync.Mutex
-	pendingMu           sync.Mutex
-	pending             map[string]chan wireReply
-	readErr             error
-	notices             subscription
-	generation          atomic.Uint64
-	firstListFailed     bool
-	listedGeneration    uint64
-	expires             time.Time
-	modern              bool
+	instructions             *string
+	forms                    bool
+	version                  string
+	direct                   directSlot
+	completions              urlCompletions
+	sharedPeer               bool
+	ownerURLCompletions      bool
+	ownerRequestCancellation bool
+	dead                     atomic.Bool
+	changed                  func()
+	nextID                   atomic.Int64
+	sentToolID               atomic.Int64
+	http                     *httpWire
+	in                       io.WriteCloser
+	writeSlot                chan struct{}
+	writeDeadline            func(time.Time) error
+	pendingMu                sync.Mutex
+	pending                  map[string]chan wireReply
+	readErr                  error
+	notices                  subscription
+	generation               atomic.Uint64
+	firstListFailed          bool
+	listedGeneration         uint64
+	expires                  time.Time
+	modern                   bool
 }
 
 func (c *rpcClient) send(value map[string]any) error {
@@ -62,8 +64,8 @@ func (c *rpcClient) send(value map[string]any) error {
 		_, err := c.http.exchange(value, c.modern)
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	c.writeSlot <- struct{}{}
+	defer func() { <-c.writeSlot }()
 	err := encodeMessage(c.in, value)
 	if err == nil && value["method"] == "tools/call" {
 		c.sentToolID.Store(int64(value["id"].(int)))

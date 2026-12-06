@@ -92,9 +92,19 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 	}
 	lines := bufio.NewScanner(output)
 	lines.Buffer(make([]byte, 4096), 4<<20)
-	c := &connection{rpcClient: &rpcClient{pending: make(map[string]chan wireReply), in: input, changed: changed}, close: closeConn, interrupt: interrupt}
+	client := newStdioClient(input)
+	client.changed = changed
+	c := &connection{rpcClient: client, close: closeConn, interrupt: interrupt}
 	go func() { defer close(readerDone); c.readStdio(lines) }()
 	return c, nil
+}
+
+func newStdioClient(input io.WriteCloser) *rpcClient {
+	c := &rpcClient{in: input, writeSlot: make(chan struct{}, 1), pending: make(map[string]chan wireReply)}
+	if w, ok := input.(interface{ SetWriteDeadline(time.Time) error }); ok && w.SetWriteDeadline(time.Time{}) == nil {
+		c.writeDeadline = w.SetWriteDeadline
+	}
+	return c
 }
 
 type lostToolCall struct{ cause error }
@@ -108,14 +118,14 @@ type wireReply struct {
 }
 
 func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
-	msg, err := c.exchangeStdio(req, method, nil)
+	msg, err := c.exchangeStdio(req, method, context.Background())
 	if err != nil {
 		return nil, err
 	}
 	return rpcResult(msg)
 }
 
-func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan struct{}) (map[string]json.RawMessage, error) {
+func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context.Context) (map[string]json.RawMessage, error) {
 	id := strconv.Itoa(req["id"].(int))
 	ch := make(chan wireReply, 1)
 	c.pendingMu.Lock()
@@ -126,7 +136,13 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan
 	}
 	c.pending[id] = ch
 	c.pendingMu.Unlock()
-	if err := c.send(req); err != nil {
+	var err error
+	if ctx.Done() != nil && c.writeDeadline != nil {
+		err = c.sendStdioContext(ctx, req)
+	} else {
+		err = c.send(req)
+	}
+	if err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
@@ -138,15 +154,15 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, done <-chan
 	var reply wireReply
 	select {
 	case reply = <-ch:
-	case <-done:
+	case <-ctx.Done():
 		if method == "tools/call" {
-			// The shared owner's upstream ID belongs to this peer's call.
+			// The cancellation names the ID on this connection.
 			c.cancelStdio(req["id"].(int))
 		}
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
-		return nil, context.Canceled
+		return nil, ctx.Err()
 	}
 	if reply.err != nil {
 		if method == "tools/call" {
@@ -161,19 +177,47 @@ func cancelMessage(id int) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]int{"requestId": id}}
 }
 
-// Cancellation must not wait behind a blocked pipe write or keep a dead
-// server alive. Closing the transport remains the fallback.
+// Write one complete frame under the writer lock. An interrupted partial frame
+// makes the stream unusable. A canceled wait for the writer leaves it intact.
+func (c *rpcClient) sendStdioContext(ctx context.Context, value map[string]any) error {
+	var frame bytes.Buffer
+	if err := encodeMessage(&frame, value); err != nil {
+		return err
+	}
+	select {
+	case c.writeSlot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.writeSlot }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	reset := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { c.writeDeadline(time.Now()); close(reset) })
+	n, err := c.in.Write(frame.Bytes())
+	if !stop() {
+		<-reset
+		c.writeDeadline(time.Time{})
+	}
+	if n != frame.Len() && n > 0 {
+		c.dead.Store(true)
+		c.in.Close()
+		return io.ErrShortWrite
+	}
+	if err == nil && n != frame.Len() {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 func (c *rpcClient) cancelStdio(id int) {
-	w, ok := c.in.(interface{ SetWriteDeadline(time.Time) error })
-	if !ok || !c.writeMu.TryLock() {
+	if c.writeDeadline == nil {
 		return
 	}
-	defer c.writeMu.Unlock()
-	if w.SetWriteDeadline(time.Now().Add(200*time.Millisecond)) != nil {
-		return
-	}
-	defer w.SetWriteDeadline(time.Time{})
-	_ = encodeMessage(c.in, cancelMessage(id))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_ = c.sendStdioContext(ctx, cancelMessage(id))
 }
 
 // Read notifications even while the user is considering an approval.

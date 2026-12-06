@@ -49,6 +49,7 @@ held_id = None
 listen_id = None
 catalog_page = 0
 required_call = None
+held_calls = {}
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
@@ -79,6 +80,11 @@ for line in sys.stdin:
     with Path(os.environ["WIRE"]).open("a") as wire:
         print(method, file=wire)
     mode = os.environ["MODE"]
+    if method == "notifications/cancelled" and mode == "overlapping-calls":
+        assert msg["params"]["requestId"] == held_calls["first"]
+        for tag in ("first", "second"):
+            send(dict(id=held_calls[tag], result={"content":[{"type":"text","text":tag}]}))
+        continue
     if method == "notifications/cancelled" and "CANCELLED" in os.environ:
         assert "id" not in msg and msg["params"]["requestId"] == held_id
         Path(os.environ["CANCELLED"]).write_text(str(held_id))
@@ -178,6 +184,14 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "overlapping-calls":
+            tag = msg["params"]["arguments"]["tag"]
+            if tag in ("first", "second"):
+                held_calls[tag] = msg["id"]
+                Path(os.environ["WIRE"] + "." + tag).touch()
+            else:
+                send(dict(id=msg["id"], result={"content":[{"type":"text","text":tag}]}))
+            continue
         if mode == "shell-call":
             args = msg["params"]["arguments"]
             assert msg["params"]["name"] == "echo"

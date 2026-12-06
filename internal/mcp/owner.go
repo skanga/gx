@@ -120,12 +120,14 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	defer releaseOnce.Do(release)
 	finished := make(chan struct{})
 	defer close(finished)
-	done := make(chan struct{})
-	requests := make(chan ownerRequest, 2)
+	peerCtx, cancelPeer := context.WithCancel(context.Background())
+	defer cancelPeer()
+	done := peerCtx.Done()
+	requests := make(chan ownerRequest, 64)
 	var relay directRelay
 	go func() {
 		defer func() {
-			close(done)
+			cancelPeer()
 			// Let the active exchange send its upstream cancellation before
 			// releasing the last peer. A stalled write still needs teardown.
 			select {
@@ -144,7 +146,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				continue
 			}
 			var next ownerRequest
-			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call" && next.Method != "gx/endURLWait") {
+			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call" && next.Method != "gx/endURLWait" && next.Method != "notifications/cancelled") {
 				return
 			}
 			select {
@@ -172,7 +174,8 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
 		return
 	}
-	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true}}) != nil {
+	parallel := server.conn.independentCalls() && string(req.Params["requestCancellation"]) == "true"
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"requestCancellation": parallel, "version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true}}) != nil {
 		return
 	}
 	go func() {
@@ -188,6 +191,10 @@ func (o *sharedOwner) serve(peer ownerStream) {
 			}
 		}
 	}()
+	inFlight := make(chan struct{}, 64)
+	var active sync.Map // peer request ID -> upstream call cancellation
+	var workers sync.WaitGroup
+	defer func() { cancelPeer(); workers.Wait() }()
 	var releaseWait func()
 	var waitRequest int
 	defer func() {
@@ -200,6 +207,16 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		case <-done:
 			return
 		case next := <-requests:
+			if next.Method == "notifications/cancelled" {
+				var id int
+				if !parallel || json.Unmarshal(next.Params["requestId"], &id) != nil {
+					return
+				}
+				if fn, ok := active.Load(id); ok {
+					fn.(context.CancelFunc)()
+				}
+				continue
+			}
 			if next.Method == "gx/endURLWait" {
 				if releaseWait != nil && string(next.Params["requestId"]) == strconv.Itoa(waitRequest) {
 					releaseWait()
@@ -222,6 +239,36 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				if json.Unmarshal(next.Params["_meta"], &meta) == nil && meta["io.modelcontextprotocol/clientCapabilities"] != nil {
 					params["_meta"].(map[string]any)["io.modelcontextprotocol/clientCapabilities"] = meta["io.modelcontextprotocol/clientCapabilities"]
 				}
+			}
+			if parallel && next.Method == "tools/call" {
+				select {
+				case inFlight <- struct{}{}:
+				default:
+					if send(map[string]any{"id": next.ID, "error": map[string]any{"code": -32000, "message": "too many active calls on this owner connection"}}) != nil {
+						return
+					}
+					continue
+				}
+				ctx, cancel := context.WithCancel(peerCtx)
+				if _, duplicate := active.LoadOrStore(next.ID, cancel); duplicate {
+					cancel()
+					return
+				}
+				workers.Add(1)
+				go func(id int) {
+					defer workers.Done()
+					defer func() { <-inFlight }()
+					defer active.Delete(id)
+					defer cancel()
+					response, err := server.conn.exchangeStdio(upstream, "tools/call", ctx)
+					if ctx.Err() != nil {
+						return
+					}
+					if err != nil || send(ownerReply(id, response)) != nil {
+						peer.Close()
+					}
+				}(next.ID)
+				continue
 			}
 			var response map[string]json.RawMessage
 			var err error
@@ -248,23 +295,17 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					waitRequest = next.ID
 					wait, releaseWait = server.conn.completions.watch(upstream["id"].(int))
 				}
-				response, err = server.conn.exchangeStdio(upstream, next.Method, done)
+				response, err = server.conn.exchangeStdio(upstream, next.Method, peerCtx)
 				cancel()
 				finish()
 				<-server.legacyCalls
 			} else {
-				response, err = server.conn.exchangeStdio(upstream, next.Method, done)
+				response, err = server.conn.exchangeStdio(upstream, next.Method, peerCtx)
 			}
 			if err != nil {
 				return
 			}
-			reply := map[string]any{"id": next.ID}
-			for _, key := range []string{"error", "result"} {
-				if field := response[key]; field != nil {
-					reply[key] = field
-				}
-			}
-			if send(reply) != nil {
+			if send(ownerReply(next.ID, response)) != nil {
 				peer.Close()
 				return
 			}
@@ -287,8 +328,19 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	}
 }
 
+func ownerReply(id int, response map[string]json.RawMessage) map[string]any {
+	reply := map[string]any{"id": id}
+	for _, key := range []string{"error", "result"} {
+		if field := response[key]; field != nil {
+			reply[key] = field
+		}
+	}
+	return reply
+}
+
 func sharedConnection(peer ownerStream, a attachment) *connection {
-	client := &rpcClient{sharedPeer: true, in: peer, pending: make(map[string]chan wireReply)}
+	client := newStdioClient(peer)
+	client.sharedPeer = true
 	done := make(chan struct{})
 	go func() { defer close(done); client.readStdio(wireScanner(peer)) }()
 	detach := func() {
@@ -301,7 +353,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": true})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": true, "requestCancellation": true})
 		if err != nil {
 			return "", false, err
 		}
@@ -313,6 +365,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		if json.Unmarshal(result["version"], &version) != nil || json.Unmarshal(result["tools"], &tools) != nil {
 			return "", false, errors.New("invalid MCP owner response")
 		}
+		client.ownerRequestCancellation = string(result["requestCancellation"]) == "true"
 		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
 		client.keepInstructions(result)
 		client.version = version

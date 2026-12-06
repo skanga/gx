@@ -5,6 +5,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 
 	"os"
@@ -337,6 +339,77 @@ func TestSharedOwnerForwardsRequiredURLCompletion(t *testing.T) {
 		return err
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestModernOwnerTranslatesCancellationID(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	wire := filepath.Join(dir, "wire")
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: map[string]string{"MODE": "overlapping-calls", "WIRE": wire, "EXPECTED_DIR": dir}}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	upstream, peer := net.Pipe()
+	go owner.serve(upstream)
+	c := sharedConnection(peer, a)
+	defer c.close()
+	if _, _, err = c.attach(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.independentCalls() {
+		t.Fatal("owner did not enable per-request cancellation")
+	}
+	// The owner and peer assign IDs independently.
+	c.nextID.Add(100)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	run := func(ctx context.Context, tag string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			args, _ := json.Marshal(map[string]string{"tag": tag})
+			result, err := c.callTool(ctx, Match{wireName: "echo"}, args, nil)
+			if err == nil {
+				var data string
+				data, err = commandData(result)
+				if err == nil && data != tag+"\n" {
+					err = fmt.Errorf("unexpected result %q", data)
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+	firstCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first := run(firstCtx, "first")
+	second := run(ctx, "second")
+	for _, tag := range []string{"first", "second"} {
+		for {
+			if _, err := os.Stat(wire + "." + tag); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-run(ctx, "later"); err != nil {
 		t.Fatal(err)
 	}
 }

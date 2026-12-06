@@ -564,9 +564,11 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			return answer, err
 		}
 	}
-	if c.modern && c.http != nil {
-		stop := context.AfterFunc(c.http.ctx, func() { cancel(context.Canceled) })
-		defer stop()
+	if c.independentCalls() {
+		if c.http != nil {
+			stop := context.AfterFunc(c.http.ctx, func() { cancel(context.Canceled) })
+			defer stop()
+		}
 		result, err = c.callTool(opCtx, m, json.RawMessage(args), ask)
 		if opCtx.Err() != nil {
 			err = opCtx.Err()
@@ -595,7 +597,9 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		if context.Cause(opCtx) == errOperationTimeout {
 			err = fmt.Errorf("gx stopped waiting for MCP server '%s': it did not answer within its operation timeout. The tool may have run. Raise operation_timeout_ms for this server in its MCP config if it needs longer.", m.Server)
 		}
-		if c.modern && c.http != nil && opCtx.Err() != nil {
+		// Interrupting the turn releases its stdio process. A cancellation
+		// local to a shell request leaves sibling calls and the catalog alive.
+		if c.independentCalls() && !c.dead.Load() && opCtx.Err() != nil && (c.http != nil || command && r.ctx.Err() == nil) {
 			return "", err
 		}
 		var lost *lostToolCall

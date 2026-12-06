@@ -2,11 +2,15 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +21,7 @@ func TestStdioOverlappingCalls(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 	server.SetDeadline(time.Now().Add(5 * time.Second))
-	c := &rpcClient{in: client, pending: make(map[string]chan wireReply)}
+	c := newStdioClient(client)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -76,5 +80,112 @@ func TestStdioOverlappingCalls(t *testing.T) {
 	<-done
 	if _, err := c.call("tools/call", map[string]any{}); err != io.ErrUnexpectedEOF {
 		t.Fatalf("call after disconnect: %v", err)
+	}
+}
+
+func TestPrivateStdioCancelByRequestID(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	script, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage, cwd := t.TempDir(), t.TempDir()
+	wire := filepath.Join(storage, "wire")
+	cfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"fixture": map[string]any{"command": python, "args": []string{script}, "shared": false, "env": map[string]string{"MODE": "overlapping-calls", "WIRE": wire, "EXPECTED_DIR": cwd}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(storage, "mcp.json"), cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	var r Runtime
+	defer r.Close()
+	if _, err = r.Refresh(ctx, storage, cwd); err != nil {
+		t.Fatal(err)
+	}
+	const alias = "mcp_fixture_echo"
+	if err = r.ResolveCommandTool(alias); err != nil {
+		t.Fatal(err)
+	}
+	if r.connections["fixture"].writeDeadline == nil {
+		t.Skip("this platform does not support pipe write deadlines")
+	}
+	run := func(ctx context.Context, tag string) <-chan error {
+		finished := make(chan error, 1)
+		go func() {
+			result, err := r.RunCommand(ctx, alias, fmt.Sprintf(`{"tag":%q}`, tag), "")
+			if err == nil && result != tag+"\n" {
+				err = fmt.Errorf("expected %s, got %q", tag, result)
+			}
+			finished <- err
+		}()
+		return finished
+	}
+	firstCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first := run(firstCtx, "first")
+	// Wait until each call is on the wire before allowing cancellation.
+	waitForStart := func(tag string) {
+		t.Helper()
+		for {
+			if _, err := os.Stat(wire + "." + tag); err == nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	waitForStart("first")
+	second := run(ctx, "second")
+	waitForStart("second")
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted call: %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-run(ctx, "later"); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(wire)
+	if err != nil || strings.Count(string(log), "server/discover\n") != 1 || strings.Count(string(log), "notifications/cancelled\n") != 1 {
+		t.Fatalf("unexpected wire log %q (%v)", log, err)
+	}
+}
+
+func TestInterruptedStdioFrame(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	c := newStdioClient(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.sendStdioContext(ctx, map[string]any{"data": "unfinished frame"}) }()
+	server.SetReadDeadline(time.Now().Add(time.Second))
+	var prefix [1]byte
+	if _, err := io.ReadFull(server, prefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	waitCtx, stop := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer stop()
+	if err := c.sendStdioContext(waitCtx, map[string]any{"data": "queued frame"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued writer: %v", err)
+	}
+	if c.dead.Load() {
+		t.Fatal("queued cancellation closed the stream")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, io.ErrShortWrite) || !c.dead.Load() {
+		t.Fatalf("partial write: %v, dead %v", err, c.dead.Load())
 	}
 }
