@@ -187,3 +187,14 @@ go test -race ./...
 ```
 
 The POSIX terminal tests need Python 3 and Git. The terminal fixture starts with a failing Go test and an unrelated user edit. It checks tool execution, diff review, cancellation and resume with both supported provider protocols. Windows CI also runs `python tests/platform/windows_console.py`. To explicitly run an account-backed smoke test, configure the connection above and run `GX_LIVE_TEST=chat go test -count=1 -v ./tests/live` or `GX_LIVE_TEST=codex go test -count=1 -v ./tests/live` with `GX_MODEL` set.
+
+### MCP context from JavaScript
+
+A JavaScript host can import `createMcpAdapter` from `./sdk/mcp.mjs` and pass it an initialized MCP client. Select resource URIs and prompts explicitly. The adapter returns their text in `instructions` and callable tools in `tools`. Pass the instructions as part of the system prompt to `gx ask`. The host owns tool execution and can call `adapter.close()` to close the client.
+
+```js
+const adapter = await createMcpAdapter(client, {
+  resources: ["memory://project"],
+  prompts: [{ name: "review", arguments: { language: "go" } }],
+});
+```
