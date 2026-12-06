@@ -1103,6 +1103,20 @@ func (s *Session) FinishVision(id, status string, result model.VisionResult) err
 }
 
 func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError, contextNote string) error {
+	return s.FinishTool(id, status, ToolResultRecord{Text: result, Edit: edit, FullFileView: fullFileView, Image: image, ImageHandle: handle, Usage: usage, DisplayError: displayError, ContextNote: contextNote})
+}
+
+// ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
+type ToolResultRecord struct {
+	Text, DisplayError, ContextNote, ImageHandle string
+	FullFileView                                 bool
+	Edit                                         *model.Edit
+	Image                                        *model.Image
+	Usage                                        *model.Usage
+}
+
+func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
+	result, handle, image, edit := r.Text, r.ImageHandle, r.Image, r.Edit
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -1126,18 +1140,18 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
-		op.Status, op.Result, op.DisplayError = status, result, displayError
+		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {
 			op.ShellOwner = s.id
 		}
-		op.FullFileView = fullFileView
+		op.FullFileView = r.FullFileView
 		if edit != nil {
 			copy := *edit
 			op.Edit = &copy
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{ContextNote: contextNote, Usage: usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
+		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}

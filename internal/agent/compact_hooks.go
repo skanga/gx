@@ -25,13 +25,6 @@ func (a *Agent) compactHooks(ctx context.Context, event, trigger string, removed
 	if err != nil {
 		return "", err
 	}
-	notify := func(level, text string) {
-		if a.HookNotice != nil {
-			a.HookNotice(level, text)
-		} else if a.Print != nil {
-			a.Print(gateway.SafeLine(text) + "\n")
-		}
-	}
 	for _, n := range outcome.Notices {
 		if n.Kind == "changed" && outcome.Decision == "deny" {
 			continue
@@ -40,18 +33,26 @@ func (a *Agent) compactHooks(ctx context.Context, event, trigger string, removed
 		if n.Kind == "message" {
 			level = "info"
 		}
-		notify(level, n.Text)
+		a.notifyHook(level, n.Text)
 	}
 	if outcome.Decision == "deny" {
 		reason := "blocked by a hook"
 		if outcome.Reason != nil {
 			reason = *outcome.Reason
 		}
-		notify("warning", "A hook blocked this compaction: "+reason)
+		a.notifyHook("warning", "A hook blocked this compaction: "+reason)
 		return "", ErrCompactHookBlocked
 	}
 	if outcome.Context != nil {
 		return *outcome.Context, nil
 	}
 	return "", nil
+}
+
+func (a *Agent) notifyHook(level, text string) {
+	if a.HookNotice != nil {
+		a.HookNotice(level, text)
+	} else if a.Print != nil {
+		a.Print(gateway.SafeLine(text) + "\n")
+	}
 }

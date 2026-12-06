@@ -53,30 +53,8 @@ func sampleHookCommand(ctx context.Context, storage string, args []string, jsonM
 	if !slices.Contains(events, event) {
 		return usage("UnknownHookEvent", fmt.Sprintf("gx hook test: unknown event %q. The events are: %s", event, strings.Join(events, ", ")))
 	}
-	depth := 0
-	quoted, escaped := false, false
-	for _, r := range input {
-		if quoted {
-			if escaped {
-				escaped = false
-			} else if r == '\\' {
-				escaped = true
-			} else if r == '"' {
-				quoted = false
-			}
-			continue
-		}
-		switch r {
-		case '"':
-			quoted = true
-		case '{', '[':
-			depth++
-			if depth > 256 {
-				return usage("HookInputTooDeep", "gx hook test: --input nests too deeply")
-			}
-		case '}', ']':
-			depth--
-		}
+	if hooks.ExceedsInputDepth(input, 256) {
+		return usage("HookInputTooDeep", "gx hook test: --input nests too deeply")
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(input), &fields) != nil || fields == nil {

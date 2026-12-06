@@ -31,7 +31,7 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 	if err != nil {
 		return mcpbridge.Reply{Code: 1, Text: err.Error()}
 	}
-	allowed, reason, err := a.authorize(ctx, a.PermissionMode(), decision, "", action, turn)
+	allowed, reason, err := a.authorize(ctx, a.PermissionMode(), decision, "", "", action, turn)
 	if err != nil || !allowed {
 		if err != nil {
 			reason = err.Error()

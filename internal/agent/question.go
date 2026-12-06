@@ -9,6 +9,7 @@ import (
 
 	"github.com/rivo/uniseg"
 	"gx/internal/model"
+	"gx/internal/session"
 )
 
 type Question struct {
@@ -163,7 +164,7 @@ func questionString(obj map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
+func (a *Agent) askQuestions(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		args = nil
@@ -204,7 +205,8 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 			}
 		}
 	}
-	if err := a.Session.Finish(call.ID, status, result, nil); err != nil {
+	result, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: result})
+	if err != nil {
 		return err
 	}
 	if a.ToolEvent != nil {

@@ -14,7 +14,7 @@ type visionProvider interface {
 	InspectImages(context.Context, string, []model.Image, int) (model.VisionResult, error)
 }
 
-func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspace.VisionRequest) error {
+func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspace.VisionRequest, lifecycle *toolHooks) error {
 	p, ok := a.Provider.(visionProvider)
 	if !ok {
 		return a.recordSkipped(call, "invalid", "Unsupported tool: vision")
@@ -53,12 +53,9 @@ func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspa
 	if err != nil || ctx.Err() != nil {
 		result = model.VisionResult{Content: out, Usage: result.Usage}
 	}
-	if err := a.Session.FinishVision(call.ID, status, result); err != nil {
+	display, err := lifecycle.finish(ctx, call, status, visionRecord(result))
+	if err != nil {
 		return err
-	}
-	display := result.Content
-	if result.FailureDetail != "" {
-		display = result.FailureDetail
 	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "", status, display, nil)

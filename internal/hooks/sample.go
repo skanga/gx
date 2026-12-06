@@ -59,6 +59,7 @@ func matches(h profile.Hook, event, match string) bool {
 
 type Event struct {
 	Name, Match, Surface, SessionID, TranscriptPath, Mode string
+	Carried                                               bool
 	Fields                                                map[string]any
 }
 
@@ -133,7 +134,7 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 			return result, ctx.Err()
 		}
 		result.Ran++
-		result.apply(h, strings.TrimSpace(out), diag, err)
+		result.apply(h, strings.TrimSpace(out), diag, err, ev.Carried)
 	}
 	if result.Decision == "deny" {
 		result.UpdatedInput = nil
@@ -171,7 +172,7 @@ func (r *Outcome) fail(h profile.Hook, detail string) {
 		r.vote(h.ID, "deny", &reason)
 	}
 }
-func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error) {
+func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried bool) {
 	var exit *exec.ExitError
 	if errors.As(runErr, &exit) && exit.ExitCode() == 2 {
 		switch {
@@ -254,6 +255,20 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error) {
 		r.fail(h, "hookEventName does not match "+r.Event)
 		return
 	}
+	if r.Event == "PreToolUse" && len(v.UpdatedInput) > 0 {
+		maxDepth := 256
+		if carried {
+			maxDepth--
+		}
+		if v.UpdatedInput[0] != '{' {
+			r.fail(h, "returned output gx could not read: updatedInput must be an object")
+			return
+		}
+		if ExceedsInputDepth(string(v.UpdatedInput), maxDepth) {
+			r.fail(h, "returned output gx could not read: updatedInput nests too deeply")
+			return
+		}
+	}
 	decision, reason := "proceed", a.Reason
 	switch a.Decision {
 	case "block":
@@ -335,10 +350,6 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error) {
 	}
 	if r.UpdatedInput == nil {
 		if r.Event == "PreToolUse" && len(v.UpdatedInput) > 0 {
-			if v.UpdatedInput[0] != '{' {
-				r.fail(h, "updatedInput must be an object")
-				return
-			}
 			r.UpdatedInput = v.UpdatedInput
 		} else if r.Event == "UserPromptSubmit" && v.UpdatedPrompt != nil {
 			r.UpdatedInput = *v.UpdatedPrompt
@@ -362,3 +373,33 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error) {
 	}
 }
 func strptr(s string) *string { return &s }
+
+// ExceedsInputDepth counts JSON containers outside quoted strings.
+func ExceedsInputDepth(input string, limit int) bool {
+	depth := 0
+	quoted, escaped := false, false
+	for _, r := range input {
+		if quoted {
+			if escaped {
+				escaped = false
+			} else if r == '\\' {
+				escaped = true
+			} else if r == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch r {
+		case '"':
+			quoted = true
+		case '{', '[':
+			depth++
+			if depth > limit {
+				return true
+			}
+		case '}', ']':
+			depth--
+		}
+	}
+	return false
+}

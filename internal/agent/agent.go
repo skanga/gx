@@ -691,7 +691,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return nil
 		}
 		learned := make(map[string]bool)
+		lifecycle := toolHooks{agent: a}
 		for _, call := range reply.Calls {
+			lifecycle.notes = nil
 			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
@@ -705,9 +707,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					continue
 				}
 			}
-			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned, &permissionTurn); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
 				return err
 			}
+		}
+		if lifecycle.stop != nil {
+			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
+			return a.appendReply(model.Message{Role: "assistant"}, progress)
 		}
 		step++
 		maps.Copy(seenInstructions, learned)
@@ -718,13 +724,18 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	return ErrStepLimit
 }
 
-func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
+func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
 	var err error
 	if result := permissionTurn.Preserved(mode, action); result != "" {
 		return false, result, nil
 	}
 	allowed := false
 	reason := "Approved session grant"
+	if hookDecision == "ask" {
+		return permissionTurn.Decide(ctx, "ask", action, nil, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+			return a.prompt(ctx, action, reason, false)
+		})
+	}
 	if mcpDecision == "ask" {
 		mode = "ask"
 	}
@@ -752,6 +763,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, 
 			}
 		}
 	}
+	if !allowed && retry == "" && hookDecision == "allow" && mcpDecision != "ask" {
+		return true, "Approved by PreToolUse hook", nil
+	}
 	if !allowed {
 		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
 			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
@@ -767,7 +781,7 @@ func (a *Agent) mcpRules(w *workspace.Workspace) (profile.MCPRules, error) {
 	return profile.EffectiveMCPRules(a.Profile, w.Root)
 }
 
-func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn) error {
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
@@ -809,20 +823,41 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}
 	}
+	lifecycle.carried = outerName != call.Name
+	pre, err := lifecycle.dispatch(ctx, "PreToolUse", call, nil)
+	if err != nil {
+		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if pre.Stop != nil {
+		return a.recordSkipped(call, "cancelled", "A hook ended the turn: "+*pre.Stop)
+	}
+	if pre.Decision == "deny" {
+		reason := "A hook blocked this call."
+		if pre.Reason != nil {
+			reason = *pre.Reason
+		}
+		if pre.DecidedBy != nil {
+			a.notifyHook("warning", fmt.Sprintf("Hook %s blocked %s: %s", *pre.DecidedBy, call.Name, reason))
+		}
+		return a.recordSkipped(call, "denied", reason)
+	}
+	if raw, ok := pre.UpdatedInput.(json.RawMessage); ok {
+		call.Arguments = string(raw)
+	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)
 		if err != nil {
 			return a.recordSkipped(call, "invalid", err.Error())
 		}
 		if len(req.IDs) > 0 {
-			return a.inspectImages(ctx, call, req)
+			return a.inspectImages(ctx, call, req, lifecycle)
 		}
 	}
 	if call.Name == "ask_user_question" {
-		return a.askQuestions(ctx, call)
+		return a.askQuestions(ctx, call, lifecycle)
 	}
 	if call.Name == "read_tool_result" {
-		return a.readToolResult(ctx, call)
+		return a.readToolResult(ctx, call, lifecycle)
 	}
 	action, err := w.PrepareWithSkills(ctx, call, catalog)
 	if err != nil {
@@ -856,7 +891,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, retry, action, permissionTurn)
+	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn)
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}
@@ -904,21 +939,18 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			status = "uncertain"
 		}
 	}
+	record := session.ToolResultRecord{Text: output, Edit: edit, Usage: action.Usage}
 	if action.Call.Name == "read_file" {
-		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
+		record.FullFileView = runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes)
+		record.Image = action.ReadImage
 	} else if action.VisionResult != nil && status != "cancelled" {
-		result := *action.VisionResult
-		err = a.Session.FinishVision(call.ID, status, result)
-		if result.FailureDetail != "" {
-			output = result.FailureDetail
-		}
-		if err == nil {
-			a.visionNotice(result)
-		}
+		record = visionRecord(*action.VisionResult)
 	} else if protocol != nil {
-		err = a.Session.FinishWithDiagnostic(call.ID, status, modelOutput, output, action.Usage)
-	} else {
-		err = a.Session.FinishWithUsage(call.ID, status, output, edit, action.Usage)
+		record.Text, record.DisplayError = modelOutput, output
+	}
+	output, err = lifecycle.finish(ctx, call, status, record)
+	if err == nil && action.VisionResult != nil && status != "cancelled" {
+		a.visionNotice(*action.VisionResult)
 	}
 	if err != nil {
 		return err

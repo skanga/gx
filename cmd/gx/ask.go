@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"gx/internal/agent"
 	"gx/internal/attachment"
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -436,6 +437,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			fmt.Fprintln(os.Stderr, "[notice]", message)
 		}
 	}
+	a.HookNotice = func(level, text string) { a.Notice(gateway.SafeLine(text)) }
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error

@@ -1,0 +1,117 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"gx/internal/hooks"
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/session"
+)
+
+// A batch retains the first stop request while each tool result gets its own notes.
+type toolHooks struct {
+	agent   *Agent
+	notes   []string
+	carried bool
+	stop    *string
+}
+
+func (h *toolHooks) dispatch(ctx context.Context, event string, call model.Call, fields map[string]any) (hooks.Outcome, error) {
+	a := h.agent
+	if a.Profile == "" {
+		return hooks.Outcome{}, nil
+	}
+	if fields == nil {
+		fields = make(map[string]any)
+	}
+	input := json.RawMessage(call.Arguments)
+	if len(input) == 0 {
+		input = json.RawMessage("{}")
+	}
+	if !json.Valid(input) {
+		return hooks.Outcome{}, nil
+	}
+	fields["tool_name"], fields["tool_input"], fields["tool_use_id"] = call.Name, input, call.ID
+	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Name: event, Match: call.Name, Surface: a.HookSurface, Carried: h.carried, SessionID: a.Session.ID(), TranscriptPath: a.Session.TranscriptPath(), Mode: a.PermissionMode(), Fields: fields}, false)
+	for _, n := range outcome.Notices {
+		level := "warning"
+		if n.Kind == "message" {
+			level = "info"
+		}
+		a.notifyHook(level, n.Text)
+	}
+	if outcome.Context != nil {
+		h.notes = append(h.notes, fmt.Sprintf("<hook-context event=%q tool=%q>\n%s\n</hook-context>", event, call.Name, *outcome.Context))
+	}
+	if outcome.Stop != nil && h.stop == nil {
+		h.stop = outcome.Stop
+	}
+	return outcome, err
+}
+
+func visionRecord(v model.VisionResult) session.ToolResultRecord {
+	r := session.ToolResultRecord{Text: v.Content, Usage: v.Usage, DisplayError: v.FailureDetail}
+	if v.ProviderUnavailable {
+		r.ContextNote = model.VisionOutageNotice
+	}
+	return r
+}
+
+func (h *toolHooks) finish(ctx context.Context, call model.Call, status string, record session.ToolResultRecord) (string, error) {
+	if ctx.Err() == nil && status != "cancelled" && h.agent.Profile != "" {
+		event := "PostToolUse"
+		fields := map[string]any{}
+		if status == "completed" {
+			fields["tool_response"] = record.Text
+			if raw := json.RawMessage(record.Text); json.Valid(raw) {
+				fields["tool_response"] = raw
+			}
+		} else {
+			event = "PostToolUseFailure"
+			fields["error"], fields["is_interrupt"] = record.Text, false
+		}
+		outcome, err := h.dispatch(ctx, event, call, fields)
+		if err != nil && ctx.Err() == nil {
+			h.agent.notifyHook("warning", err.Error())
+		}
+		if outcome.Output != nil {
+			record.Text = h.replacement(call.Name, *outcome.Output)
+			record.DisplayError, record.ImageHandle = "", ""
+			record.FullFileView, record.Image = false, nil
+		}
+	}
+	if record.ContextNote != "" {
+		h.notes = append(h.notes, record.ContextNote)
+	}
+	record.ContextNote = strings.Join(h.notes, "\n\n")
+	display := record.Text
+	if record.DisplayError != "" {
+		display = record.DisplayError
+	}
+	return display, h.agent.Session.FinishTool(call.ID, status, record)
+}
+
+func (h *toolHooks) replacement(name, text string) string {
+	limit := h.agent.Workspace.MaxToolResultBytes
+	if limit == 0 {
+		limit = profile.DefaultToolBytes
+	}
+	if uint64(len(text)) <= limit {
+		return text
+	}
+	marker := fmt.Sprintf("\n... [tool result truncated for %s: original %d bytes; cap is %d bytes]\n", name, len(text), limit)
+	end := max(0, int(limit)-len(marker))
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	h.agent.notifyHook("info", fmt.Sprintf("Hook output for %s was cut to %d bytes, the tool result limit", name, limit))
+	if len(marker) > int(limit) {
+		return marker[:limit]
+	}
+	return text[:end] + marker
+}
