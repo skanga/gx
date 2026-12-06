@@ -5252,6 +5252,45 @@ for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.expect(b"gx> ")
 t.close()
 
+# Missing, held and failed MCP servers have different recovery paths. A
+# scoped lookup must never start another configured process.
+bad_wire = tmp / "refused-search-wire"
+bad_wire.write_text("")
+wire.write_text("")
+bad_cfg = dict(cfg, env=dict(cfg["env"], MODE="refuse", WIRE=str(bad_wire)))
+missing_key = "GX_SEARCH_FIXTURE_MISSING_TOKEN"
+invalid_key = "GX_SEARCH_FIXTURE_INVALID_HEADER"
+mcp_file.write_text(json.dumps({"mcpServers":{
+    "fixture":cfg, "broken":bad_cfg, "off":dict(cfg, enabled=False),
+    "keyed":{"type":"http","url":"https://example.invalid","bearer_token_env":missing_key},
+    "badheader":{"type":"http","url":"https://example.invalid","header_env":{"X-Value":invalid_key}},
+}}))
+def ask_searches(queries):
+    global steps
+    requests.clear()
+    steps = [("toolbox", q) for q in queries]
+    t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Search the toolbox."),
+                 first_output=b"gx ask --help", extra_env={invalid_key:"private\nheader"})
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    return [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+missing, keyed, off = ask_searches([{"search":"xyz", "server":s} for s in ("absent","keyed","off")])
+assert missing["mcp_state"] == "server_not_found" and missing["total_matches"]["mcp_tools"] == 0
+assert "state" not in missing and "next_cursor" not in missing
+auth = keyed["authentication_required"]
+assert auth["server"] == "keyed" and auth["environment"] == missing_key and auth["interactive"] is False
+assert "state" not in keyed and off["state"] == "no_match"
+assert wire.read_text() == bad_wire.read_text() == ""
+failed, = ask_searches([{"search":"xyz", "server":"broken"}])
+assert failed["mcp_state"] == "server_failed" and "a field is written twice" in failed["mcp_error"]
+assert wire.read_text() == "" and "tools/list" in bad_wire.read_text()
+unmatched, matched, named = ask_searches([{"search":q} for q in ("zimzim","quasar ledger","please use KEYED now")])
+reasons = unmatched["mcp_unavailable"]
+assert len(reasons) == 3 and "a field is written twice" in reasons[0]
+assert missing_key in reasons[1] and invalid_key in reasons[2] and "private" not in reasons[2]
+assert matched["mcp_tools"] and "mcp_unavailable" not in matched
+assert named["authentication_required"] == auth and "mcp_unavailable" not in named
+
 # The selected schema types the arguments shown for approval and sent to
 # the server. A direct cold call gets the same repair after discovery.
 cfg["env"]["MODE"] = "typed"

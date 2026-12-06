@@ -295,37 +295,36 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 	}
 	tools := q.builtins(w)
 	var remote []mcp.Match
-	var unavailable []string
-	var cursorPrefix string
+	var catalog mcp.SearchResult
 	if w.MCP != nil {
-		result, err := w.MCP.Search(q.query, q.server)
+		var err error
+		catalog, err = w.MCP.Search(q.query, q.server)
 		if err != nil {
 			return "", err
 		}
-		remote, unavailable, cursorPrefix = result.Matches, result.Unavailable, result.CursorPrefix
+		remote = catalog.Matches
 	}
 	remoteTotal := len(remote)
 	start := 0
-	if q.server != "" {
-		if q.cursor != "" {
-			pos, err := strconv.Atoi(strings.TrimPrefix(q.cursor, cursorPrefix))
-			if !strings.HasPrefix(q.cursor, cursorPrefix) || err != nil || pos < 0 || pos > remoteTotal {
-				return "", errors.New("invalid MCP search cursor")
-			}
-			start = pos
+	if q.cursor != "" && catalog.CursorPrefix != "" {
+		value, ok := strings.CutPrefix(q.cursor, catalog.CursorPrefix)
+		pos, err := strconv.Atoi(value)
+		if !ok || err != nil || pos < 0 || pos > remoteTotal {
+			return "", errors.New("invalid MCP search cursor")
 		}
+		start = pos
 	}
 	remote = remote[start:min(start+q.limit, remoteTotal)]
 	outputCap := int(min(w.MaxToolResultBytes, 16<<10))
 	matches := remote
 	var page mcp.SearchPage
-	if w.MCP != nil {
+	if w.MCP != nil && catalog.State == "" && catalog.Authentication == nil {
 		domainCap := outputCap
 		if q.server == "" && domainCap > 512 {
 			domainCap = (domainCap - 512) / 2
 		}
 		var err error
-		page, err = w.MCP.SearchPage(remote, remoteTotal, start, cursorPrefix, domainCap)
+		page, err = w.MCP.SearchPage(remote, remoteTotal, start, catalog.CursorPrefix, domainCap)
 		if err != nil {
 			return "", err
 		}
@@ -343,10 +342,17 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 			if len(remote) > 0 {
 				result["mcp_tools"] = remote
 			}
-			if len(unavailable) > 0 {
-				result["mcp_unavailable"] = unavailable
+			if len(catalog.Unavailable) > 0 {
+				result["mcp_unavailable"] = catalog.Unavailable
 			}
-			if len(hits)+remoteTotal+allTools == 0 {
+			if catalog.Failure != "" {
+				result["mcp_error"] = catalog.Failure
+			}
+			if catalog.Authentication != nil {
+				result["authentication_required"] = catalog.Authentication
+			} else if catalog.State != "" {
+				result["mcp_state"] = catalog.State
+			} else if len(hits)+remoteTotal+allTools == 0 {
 				result["state"] = "no_match"
 			}
 			if page.NextCursor != nil && q.server != "" {

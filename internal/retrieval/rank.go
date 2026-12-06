@@ -63,8 +63,10 @@ func foldASCII(s string) string {
 	return s
 }
 
-// ContainsIdentity matches a whole tool or server name in a folded query.
-func ContainsIdentity(query, name string) bool {
+// ContainsIdentity matches a whole tool or server name using ASCII case folding.
+func ContainsIdentity(query, name string) bool { return containsFoldedIdentity(foldASCII(query), name) }
+
+func containsFoldedIdentity(query, name string) bool {
 	if name == "" {
 		return false
 	}
@@ -121,7 +123,7 @@ func Rank(query string, docs []Document, scoped bool) []int {
 			continue
 		}
 		for _, id := range d.Identities {
-			if ContainsIdentity(query, id) {
+			if containsFoldedIdentity(query, id) {
 				c.exact = true
 				break
 			}

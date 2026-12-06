@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/retrieval"
 )
@@ -212,7 +213,20 @@ func (r *Runtime) KnownTool(alias string) bool {
 	return ok
 }
 
+func (s *Server) environmentProblem() string {
+	switch s.Status {
+	case "missing_env":
+		return fmt.Sprintf("MCP server '%s' needs %s set before gx starts.", s.Name, s.missing)
+	case "invalid_env":
+		return fmt.Sprintf("MCP server '%s' can't use %s: its value holds a line break or another character a header can't carry. Fix it, then restart gx.", s.Name, s.missing)
+	}
+	return ""
+}
+
 func (r *Runtime) load(s *Server) error {
+	if problem := s.environmentProblem(); problem != "" {
+		return errors.New(problem)
+	}
 	if s.Status != "not_started" || (s.Transport != "stdio" && s.Transport != "http") {
 		return fmt.Errorf("MCP server %q is unavailable (%s, %s)", s.Name, s.Transport, s.Status)
 	}
@@ -367,10 +381,20 @@ func (r *Runtime) Open(name string) (string, error) {
 	return string(data), err
 }
 
+type AuthenticationRequired struct {
+	Server      string `json:"server"`
+	Interactive bool   `json:"interactive"`
+	Environment string `json:"environment"`
+	Message     string `json:"message"`
+}
+
 type SearchResult struct {
-	Matches      []Match
-	Unavailable  []string
-	CursorPrefix string
+	State          string
+	Failure        string
+	Authentication *AuthenticationRequired
+	Matches        []Match
+	Unavailable    []string
+	CursorPrefix   string
 }
 
 // Bind the cursor to all searchable fields, including tools outside the
@@ -390,24 +414,45 @@ func catalogCursor(query, server string, docs []retrieval.Document) string {
 
 func (r *Runtime) Search(query, server string) (SearchResult, error) {
 	if server != "" && !r.HasServer(server) {
-		return SearchResult{}, fmt.Errorf("unknown MCP server %q", server)
+		return SearchResult{State: "server_not_found"}, nil
 	}
 	var docs []retrieval.Document
 	var candidates []Match
 	var unavailable []string
+	var authentication *AuthenticationRequired
 	for i := range r.servers {
 		s := &r.servers[i]
 		if server != "" && server != s.Name {
+			continue
+		}
+		switch s.Status {
+		case "missing_env", "invalid_env":
+			if s.Status == "missing_env" && authentication == nil && (server != "" || retrieval.ContainsIdentity(query, s.Name)) {
+				authentication = &AuthenticationRequired{
+					Server: modelScalar(s.Name), Environment: modelScalar(s.missing),
+					Message: "Set this environment variable before starting gx.",
+				}
+			}
+			unavailable = append(unavailable, modelScalar(s.environmentProblem()))
+			continue
+		case "disabled", "rejected", "waiting_for_approval", "not_supported":
 			continue
 		}
 		if err := r.load(s); err != nil {
 			if r.ctx.Err() != nil {
 				return SearchResult{}, r.ctx.Err()
 			}
-			if server != "" {
-				return SearchResult{}, err
+			why := err.Error()
+			// Process launch errors may quote a command or path expanded from the environment.
+			var refusal catalogRefusal
+			if s.Transport == "stdio" && !errors.As(err, &refusal) && !errors.Is(err, context.DeadlineExceeded) {
+				why = "the server did not complete startup or tool discovery"
 			}
-			unavailable = append(unavailable, s.Name)
+			detail := modelScalar(fmt.Sprintf("MCP server '%s' is unavailable: %s", s.Name, model.RedactDiagnostic(why)))
+			if server != "" {
+				return SearchResult{State: "server_failed", Failure: detail}, nil
+			}
+			unavailable = append(unavailable, detail)
 			continue
 		}
 		var instructions string
@@ -431,12 +476,18 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 			candidates = append(candidates, m)
 		}
 	}
+	if authentication != nil {
+		return SearchResult{Authentication: authentication}, nil
+	}
 	positions := retrieval.Rank(query, docs, server != "")
 	matches := make([]Match, len(positions))
 	for i, pos := range positions {
 		matches[i] = candidates[pos]
 	}
-	result := SearchResult{Matches: matches, Unavailable: unavailable}
+	result := SearchResult{Matches: matches}
+	if len(matches) == 0 && server == "" {
+		result.Unavailable = unavailable
+	}
 	if server != "" {
 		result.CursorPrefix = catalogCursor(query, server, docs)
 	}

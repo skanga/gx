@@ -96,6 +96,10 @@ func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
 func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer) Probe {
 	result := Probe{Status: "warn", Fix: "gx mcp show " + s.Name}
 	switch s.Status {
+	case "invalid_env":
+		result.Status = "fail"
+		result.Detail = s.Name + " cannot use " + s.missing + " as an HTTP header value"
+		result.Fix = "correct " + s.missing + ", then run gx doctor again"
 	case "missing_env":
 		result.Status = "fail"
 		result.Detail = s.Name + " needs " + s.missing

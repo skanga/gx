@@ -281,9 +281,6 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		s.Status = "waiting_for_approval"
 	case s.Transport == "sse":
 		s.Status = "not_supported"
-	case cfg.Bearer != "" && os.Getenv(cfg.Bearer) == "":
-		s.Status = "missing_env"
-		s.missing = cfg.Bearer
 	default:
 		s.Status = "not_started"
 	}
@@ -339,18 +336,27 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			for k, v := range cfg.Headers {
 				s.headers[k] = expand(v)
 			}
-			for k, key := range cfg.HeaderEnv {
-				v, ok := os.LookupEnv(key)
+			setEnvHeader := func(header, variable, prefix string) bool {
+				value, ok := os.LookupEnv(variable)
 				if !ok {
-					s.Status = "missing_env"
-					s.missing = key
+					s.Status, s.missing = "missing_env", variable
+					return false
+				}
+				value = prefix + value
+				if !validHTTPHeader(header, value) {
+					s.Status, s.missing = "invalid_env", variable
+					return false
+				}
+				s.headers[header] = value
+				return true
+			}
+			for k, key := range cfg.HeaderEnv {
+				if !setEnvHeader(k, key, "") {
 					return nil
 				}
-				s.headers[k] = v
 			}
-			if cfg.Bearer != "" {
-
-				s.headers["Authorization"] = "Bearer " + os.Getenv(cfg.Bearer)
+			if cfg.Bearer != "" && !setEnvHeader("Authorization", cfg.Bearer, "Bearer ") {
+				return nil
 			}
 			for k, v := range s.headers {
 				if !validHTTPHeader(k, v) {
