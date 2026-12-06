@@ -1087,6 +1087,55 @@ def editor_instruction_notice(structured):
                 assert 'name="project_instructions_total_bytes"' in system
 
 
+def editor_image_references():
+    workspace = tmp / "editor-image-refs"
+    workspace.mkdir()
+    state = workspace / "state"
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
+    ref = "é" * 256
+    image = {"type": "image", "mimeType": "image/png", "data": pixel, "sourceRef": ref}
+    port = server.server_port if server else 80
+    requests.clear()
+    steps.clear()
+    for method in ("new", "load"):
+        with editor_process(workspace, state, port) as (_, send, receive):
+            params = {"cwd": str(workspace)}
+            if method == "load":
+                params["sessionId"] = sid
+            send("session/" + method, params, 2)
+            reply, replay = receive(2)
+            if method == "new":
+                sid = reply["result"]["sessionId"]
+                bad = [{"sourceRef": value, "data": pixel} for value in ("", "bad\nref", "bad\x7f", ref + "x", None, "\ud800")]
+                bad += [{"sourceRef": "host:missing"}, {"data": pixel + "\n"}, {"data": pixel[:-2] + "J="},
+                        {"data": pixel, "_meta": {"fx": {"attachment": 3}}},
+                        {"data": pixel, "_meta": {"fx": {"stored": "X" * 64}}}]
+                for fields in bad + [{"_meta": {"fx": {"attachment": 3}}}]:
+                    block = {"type": "image", "mimeType": "image/png", **fields}
+                    send("session/prompt", {"sessionId": sid, "prompt": [image, block]}, 3)
+                    error = receive(3)[0]["error"]
+                    expected = "Image prompt blocks are not supported in this runtime" if "_meta" in fields and "data" not in fields else "Invalid image prompt block"
+                    assert error == {"code": -32602, "message": expected}, error
+                assert not requests
+            else:
+                assert any(u.get("content", {}).get("data") == pixel for u in replay)
+                chunks = [u for u in replay if u["sessionUpdate"] == "user_message_chunk"]
+                assert [u["content"]["type"] for u in chunks] == ["text", "image"]
+                assert chunks[0]["content"]["text"] == "[Image #1]" and chunks[0]["messageId"] == chunks[1]["messageId"]
+                assert any(u.get("title") == "Image session" for u in replay)
+            blocks = [image] if method == "new" else [{"type": "text", "text": "Before"}, image, {"type": "text", "text": "After"}]
+            send("session/prompt", {"sessionId": sid, "prompt": blocks}, 4)
+            assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+            parts = requests[-1]["messages"][-1]["content"]
+            expected_text = "[Image #1]" if method == "new" else "Before\n[Image #2]\nAfter"
+            assert expected_text in parts[0]["text"], parts[0]
+            assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+            assert ref not in json.dumps(requests[-1], ensure_ascii=False)
+    saved, = state.glob(f"sessions/*/{sid}.json")
+    images = [im for m in json.loads(saved.read_text())["Messages"] for im in m.get("Images", []) or []]
+    assert [(im["ID"], im["SourceRef"]) for im in images] == [(1, ref), (2, ref)]
+
+
 def editor_system_prompt():
     workspace = tmp / "editor-client-instructions"
     workspace.mkdir()
@@ -1447,6 +1496,7 @@ editor_instruction_notice(False)
 editor_instruction_notice(True)
 editor_resource_context()
 editor_system_prompt()
+editor_image_references()
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

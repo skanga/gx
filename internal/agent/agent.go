@@ -519,7 +519,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		ownsTurn = true
-		if fresh {
+		if fresh && !model.ImagePlaceholdersOnly(prompt, images) {
 			if finish := a.startTitle(ctx, prompt); finish != nil {
 				defer finish()
 			}

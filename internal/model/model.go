@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,10 +22,27 @@ type Usage struct {
 // Image holds a snapshot so resumed turns do not depend on the original file.
 type Image struct {
 	Name, MediaType, Base64 string
-	SavedPath               string `json:"-"` // Absolute location on the outbound request copy.
+	SourceRef               string `json:",omitempty"` // Opaque editor reference saved with inline image bytes.
+	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.
 	Width                   uint32 `json:",omitempty"`
 	Height                  uint32 `json:",omitempty"`
 	ID                      int    `json:",omitempty"`
+}
+
+func (img Image) Placeholder() string {
+	return "[Image #" + strconv.Itoa(img.ID) + "]"
+}
+
+// ImagePlaceholdersOnly reports whether each attachment appears once, in order.
+func ImagePlaceholdersOnly(text string, images []Image) bool {
+	for i, img := range images {
+		line, rest, more := strings.Cut(text, "\n")
+		if img.ID <= 0 || line != img.Placeholder() || more != (i+1 < len(images)) {
+			return false
+		}
+		text = rest
+	}
+	return len(images) > 0
 }
 
 // RequestEstimate measures the input of the provider call that produced a reply.

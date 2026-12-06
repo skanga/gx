@@ -4,7 +4,6 @@ package acp
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"gx/internal/agent"
-	"gx/internal/attachment"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -224,13 +222,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		} `json:"_meta"`
 		ModeID          string
 		ConfigID, Value string
-		Prompt          []struct {
-			Type, Text, Data, MimeType string
-			Resource                   *struct {
-				URI  string
-				Text *string
-			}
-		}
+		Prompt          []promptBlock
 	}
 	if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
@@ -425,20 +417,16 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	var resources []string
 	var images []model.Image
+	var imagePositions []int
 	var parts []string
 	for _, b := range a.Prompt {
 		if b.Type == "image" {
-			if len(b.Data) > base64.StdEncoding.EncodedLen(attachment.MaxImageBytes) {
-				return nil, &rpcError{-32602, "Image too large"}
+			img, issue := b.image()
+			if issue != nil {
+				return nil, issue
 			}
-			data, err := base64.StdEncoding.DecodeString(b.Data)
-			if err != nil {
-				return nil, &rpcError{-32602, "Invalid base64 image"}
-			}
-			img, err := attachment.ImageFromBytes("", data)
-			if err != nil || img.MediaType != b.MimeType {
-				return nil, &rpcError{-32602, "Invalid image type"}
-			}
+			imagePositions = append(imagePositions, len(parts))
+			parts = append(parts, "")
 			images = append(images, img)
 			continue
 		}
@@ -461,6 +449,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32602, "Expected text, image or resource prompt content"}
 		}
 		parts = append(parts, b.Text)
+	}
+	images = v.a.Session.NumberAttachments(images)
+	for i, pos := range imagePositions {
+		parts[pos] = images[i].Placeholder()
 	}
 	prompt := strings.Join(parts, "\n")
 	if len(images) == 0 && strings.TrimSpace(prompt) == "" {

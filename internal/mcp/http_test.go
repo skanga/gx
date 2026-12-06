@@ -747,13 +747,13 @@ func TestModernHTTPInterruptedCommandKeepsOtherRequestsAlive(t *testing.T) {
 	if _, err := runtime.Refresh(ctx, storage, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	defer runtime.Close()
 	started := make(chan string, 2)
 	release := make(chan struct{})
 
 	var discoveries atomic.Int32
 	transport := http.DefaultTransport
 	defer func() { http.DefaultTransport = transport }()
+	defer runtime.Close() // Join the subscription listener before restoring its transport.
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var msg struct {
 			ID     int

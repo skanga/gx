@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 type displaySummary struct {
@@ -64,7 +66,7 @@ func summarize(s snapshot, created int64) *displaySummary {
 			continue
 		}
 		prompt := strings.TrimSpace(m.Content)
-		if prompt == "" || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
+		if prompt == "" || model.ImagePlaceholdersOnly(m.Content, m.Images) || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
 			if len(m.Images) > 0 {
 				d.Title = "Image session"
 				found = true
