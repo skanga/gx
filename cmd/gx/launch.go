@@ -50,11 +50,16 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			continue
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
-			if (word == "--help" || word == "-h") && (launch.resume || len(command) > 0) {
+			if word == "--help" || word == "-h" || word == "-help" {
 				if len(command) > 0 {
 					launch.helpText = sessionUsage
-				} else {
+				} else if launch.resume {
 					launch.helpText = resumeHelp
+				} else {
+					if err := cli.Parse(flags); err != nil {
+						return launch, nil, err
+					}
+					return launch, nil, flag.ErrHelp
 				}
 				break
 			}

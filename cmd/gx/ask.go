@@ -95,7 +95,7 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 		if f == nil {
 			if firstErr == nil {
 				if key == "h" || key == "help" {
-					return cli.Parse([]string{"-h"})
+					return flag.ErrHelp
 				}
 				if key == "resume-id" {
 					firstErr = errors.New("--resume-id was removed; use --resume <id>")
