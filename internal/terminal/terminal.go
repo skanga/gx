@@ -2456,11 +2456,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					cancelDirect(agent.ErrUserInterrupt)
 					continue
 				}
+				if ev.key == 3 && !list.browsing && t.Agent.InterruptDirectChild(list.selected) {
+					continue
+				}
 				if prompt, handled := list.editChild(ev); handled {
 					if prompt != "" {
 						row := list.rows[list.index(list.selected)].agent
+						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
+						}
 						if done != nil {
-							if err := t.Agent.SteerChild(row.ID, prompt); err != nil {
+							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm); err != nil {
 								list.notice = clean(err.Error())
 							} else {
 								list.draft().remember(prompt)
@@ -2487,9 +2493,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pagerTick = pagerTimer.C
 						}
 						go func(result chan error) {
-							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
-								return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
-							}, func(err error) { completion <- err })
+							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, confirm, func(err error) { completion <- err })
 						}(done)
 					}
 					pager.render(t, 0)

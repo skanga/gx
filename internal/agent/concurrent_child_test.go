@@ -118,3 +118,69 @@ func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestSecondChildAnswersWhileFirstChildWaits(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	for _, name := range []string{"first", "second"} {
+		child, err := a.Session.OpenChild(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := a.Session.AgentRoster()
+	if rows[0].Name != "first" {
+		rows[0], rows[1] = rows[1], rows[0]
+	}
+	first, second := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+			switch msgs[len(msgs)-1].Content {
+			case "Hold.":
+				close(first)
+				select {
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				case <-release:
+				}
+			case "Answer now.":
+				close(second)
+			default:
+				return model.Message{}, errors.New("unexpected prompt")
+			}
+			return model.Message{Role: "assistant", Content: "Done."}, nil
+		}), "fixture"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-first:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := a.SubmitChildPrompt(ctx, rows[1], "Answer now.", a.Confirm); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-second:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(release)
+	<-done
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	if a.Session.HasPendingForegroundWork() {
+		t.Fatal("unsettled work")
+	}
+}

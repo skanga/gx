@@ -49,6 +49,8 @@ type Agent struct {
 	parentAgent             *Agent
 	agentName               string
 	reportWhileWaiting      func() error
+	interactiveHost         atomic.Pointer[askChildren]
+	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
 	runningChildren         sync.Map // child session ID -> *session.Session during an addressed turn
 	userStartedChildTurn    bool
 	childWorkID             string
