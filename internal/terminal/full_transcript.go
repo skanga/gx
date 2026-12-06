@@ -511,13 +511,16 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	p.width, p.height = w, h
 }
 
+const enterTranscriptScreen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
+const leaveTranscriptScreen = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+
 func (t *Terminal) openTranscript() {
 	t.hide()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.flushGroupLocked()
 	t.viewerOpen = true
-	fmt.Fprint(t.Out, "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h")
+	fmt.Fprint(t.Out, enterTranscriptScreen)
 }
 
 func (t *Terminal) closeTranscript() {
@@ -528,7 +531,7 @@ func (t *Terminal) closeTranscript() {
 	}
 	t.flushGroupLocked()
 	t.viewerOpen = false
-	fmt.Fprint(t.Out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	fmt.Fprint(t.Out, leaveTranscriptScreen)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
 }

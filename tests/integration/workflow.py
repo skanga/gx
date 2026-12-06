@@ -719,7 +719,7 @@ def plain_file_links(output):
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -756,6 +756,8 @@ class Terminal:
             os.chdir(workdir or repo)
             if prior_output:
                 os.write(1, prior_output)
+            if job_shell:
+                os.execve("/bin/sh", ["sh", "-i"], dict(env, PS1="gx-job-shell> ", ENV=""))
             os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
         self.original_mode = termios.tcgetattr(self.fd)
@@ -781,6 +783,9 @@ class Terminal:
         self.buf = b""
         self.output = b""
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+        if job_shell:
+            self.expect(b"gx-job-shell> ")
+            self.send(("saved=$(stty -g); " + shlex.quote(str(binary))).encode())
         self.expect(first_output or (b"Resume [1/2]> " if pick else b"gx> "))
 
     def expect(self, needle):
@@ -1166,6 +1171,57 @@ t.expect(b"\x1b[?1049l")
 t.close()
 steps = []
 requests.clear()
+
+# Exercise real shell job control in a foreground process group. fg must
+# restore the interactive view as well as the tty flags after each stop.
+t = Terminal(job_shell=True)
+try:
+    os.write(t.fd, b"draft before suspend")
+    t.expect(b"draft before suspend")
+    os.write(t.fd, b"\x1a")
+    t.expect(b"\x1b[?5522l\x1b[?2004l")
+    t.expect(b"gx-job-shell> ")
+    t.send(b'test "$(stty -g)" = "$saved" && echo tty-restored')
+    t.expect(b"\r\ntty-restored\r\n")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"fg")
+    t.expect(b"draft before suspend")
+    t.expect(b"state=idle:app=gx")
+    os.write(t.fd, b"\x0f")
+    t.expect(b"Full transcript")
+    os.write(t.fd, b"\x1b[122;5u")
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"gx-job-shell> ")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 72, 0, 0))
+    t.send(b"fg")
+    t.expect(b"\x1b[?1049h")
+    t.expect(b"Full transcript")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"draft before suspend")
+    os.write(t.fd, b"\x15")
+    requests.clear()
+    steps = [("ask_user_question", {"questions": [{"question": "Resume which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
+    t.send(b"Ask a question before stopping.")
+    t.expect(b"Resume which output?")
+    t.expect(b"state=blocked:kind=question:app=gx")
+    os.write(t.fd, b"\x1a")
+    t.expect(b"state=clear")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"fg")
+    t.expect(b"Resume which output?")
+    t.expect(b"state=blocked:kind=question:app=gx")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"state=done:app=gx")
+    assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+    t.send(b"/quit")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"exit")
+    t.close(finished=True)
+except BaseException:
+    # HUP the shell and its stopped jobs if an assertion fails.
+    os.close(t.fd)
+    os.waitpid(t.pid, 0)
+    raise
 
 # Agent navigation previews the selected transcript without submitting the
 # parent draft. Enter keeps the child visible and Escape returns to main.

@@ -276,6 +276,47 @@ func (t *Terminal) printLocked(s string) {
 	}
 }
 
+// Keep worker output out of the shell until fg has restored the job.
+func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteEvents bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearProgressLocked()
+	if t.viewerOpen {
+		fmt.Fprint(t.Out, leaveTranscriptScreen)
+	} else if t.frame != "" {
+		t.eraseFrame()
+	}
+	fmt.Fprint(t.Out, clear, "\x1b[?5522l\x1b[?2004l")
+	if err := term.Restore(fd, *cooked); err != nil {
+		return err
+	}
+	if err := stopForJobControl(); err != nil {
+		return err
+	}
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return err
+	}
+	*cooked = state
+	fmt.Fprint(t.Out, "\x1b[?2004h")
+	if pasteEvents {
+		fmt.Fprint(t.Out, "\x1b[?5522h")
+	}
+	// The shell may have printed or resized the screen while gx was stopped.
+	// Paint from the saved transcript rather than moving over the shell's rows.
+	fmt.Fprint(t.Out, "\x1b[H\x1b[2J")
+	t.frame, t.frameAbove, t.lineOpen = "", 0, false
+	t.display.painted, t.display.next = "", len(t.display.entries)
+	if w, h, err := term.GetSize(t.fd); err == nil && w > 0 && h >= 2 {
+		t.repaintTranscriptLocked(w, h, 1, nil)
+		t.viewerOutput.Reset()
+	}
+	if t.viewerOpen {
+		fmt.Fprint(t.Out, enterTranscriptScreen)
+	}
+	return nil
+}
+
 func (t *Terminal) fastBinding() string {
 	c, ok := t.Agent.Provider.(*provider.Client)
 	if !ok {
@@ -1244,17 +1285,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.Agent.MCP.Notice = func(s string) { t.print(s + "\n") }
 		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer, urlNotice: t.print}.confirmMCP
 	}
+	var cooked *term.State
 	if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {
 			return err
 		}
+		cooked = state
 		t.raw, t.fd = true, outputFile.Fd()
 		t.display.width, t.display.height, _ = term.GetSize(t.fd)
 		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
 		defer func() {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
-			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
+			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
 		}()
 	}
 	t.sound, runErr = profile.SoundPreferences(t.Storage, t.Repo)
@@ -2516,6 +2559,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if cooked != nil && !ev.pasted && (ev.key == 26 || ev.chord == "ctrl+z") {
+				clear := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
+				if tab.progress {
+					clear += clearProgress
+				}
+				if err := t.suspend(inputFile.Fd(), &cooked, clear, pasteEvents); err != nil {
+					return err
+				}
+				if lastStatus == programDone || lastStatus == programError {
+					settledStatus = programIdle
+					screenStatus.settled = programIdle
+				}
+				lastStatus = ""
+				tab = tabActivity{base: tab.base, progress: tab.progress}
+				if pager != nil {
+					pager.lastFrame = ""
+				}
+				redraw()
+				continue
+			}
 			if ev.background != nil || ev.deviceAttributes {
 				continue
 			}
