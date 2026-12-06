@@ -11,11 +11,18 @@ import (
 // ConfigChange checks a session setting before it is applied. A dispatch failure
 // permits the change, while a hook's deny carries a user-visible refusal.
 func (a *Agent) ConfigChange(ctx context.Context, source, key, oldValue, newValue string) (string, []hooks.Notice) {
+	return a.SessionConfigChange(ctx, "", a.HookSurface, source, key, oldValue, newValue)
+}
+
+func (a *Agent) SessionConfigChange(ctx context.Context, id, surface, source, key, oldValue, newValue string) (string, []hooks.Notice) {
 	if a.Profile == "" {
 		return "", nil
 	}
+	if id == "" {
+		id = a.Session.ID()
+	}
 	outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,
-		Name: "ConfigChange", Surface: a.HookSurface, SessionID: a.Session.ID(), Match: source,
+		Name: "ConfigChange", Surface: surface, SessionID: id, Match: source,
 		Fields: map[string]any{"source": source, "key": key, "old_value": oldValue, "new_value": newValue},
 	}, false)
 	return changeRefusal(outcome, err, "A hook refused this setting change: ", "Setting change stopped: "), outcome.Notices

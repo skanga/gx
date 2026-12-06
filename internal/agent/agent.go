@@ -63,6 +63,7 @@ type Agent struct {
 	reportWhileWaiting      func() error
 	interactiveHost         atomic.Pointer[askChildren]
 	childTurnEnds           sync.Map // child session ID -> latest turn end in this foreground run
+	childScreenModes        sync.Map // child session ID -> mode selected in this terminal session
 	childHosts              sync.Map // child session ID -> *Agent while it can receive helper reports
 	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
 	rosterTurn              atomic.Pointer[rosterTurn]
@@ -158,7 +159,25 @@ func (a *Agent) EditorUltrafastMode() bool {
 	return a.Session.UltrafastMode(a.EditorUltrafastOverride.Load())
 }
 
+func (a *Agent) ChildScreenMode(id string) string {
+	if value, ok := a.rootAgent().childScreenModes.Load(id); ok {
+		return value.(string)
+	}
+	return ""
+}
+
+func (a *Agent) SetChildScreenMode(id, mode string) {
+	a.rootAgent().childScreenModes.Store(id, mode)
+}
+
+func (a *Agent) ClearChildScreenModes() { a.rootAgent().childScreenModes.Clear() }
+
 func (a *Agent) PermissionMode() string {
+	if a.parentAgent != nil {
+		if mode := a.ChildScreenMode(a.Session.ID()); mode != "" {
+			return mode
+		}
+	}
 	if a.Session != nil {
 		if mode := a.Session.AgentProfile().Mode; mode != "" {
 			return mode

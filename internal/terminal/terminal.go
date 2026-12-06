@@ -835,6 +835,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.sessionHooks.End(t.Agent, "other")
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
 	t.Agent.MCP.Close()
+	t.Agent.ClearChildScreenModes()
 	t.Agent.Session = next
 	t.refreshContextLabel()
 	if t.Agent.MCP != nil {
@@ -2842,6 +2843,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
+				if t.settingCheck.report != nil && !list.browsing && !ev.pasted && (ev.key == 27 || ev.key == 3) {
+					if ev.key == 3 || time.Now().Before(list.interruptDeadline) {
+						list.interruptDeadline = time.Time{}
+						t.settingCheck.cancel()
+					} else {
+						list.interruptDeadline = time.Now().Add(time.Second)
+					}
+					pager.render(t, 0)
+					continue
+				}
 				if ev.key != 27 || ev.pasted {
 					list.interruptDeadline = time.Time{}
 				}
@@ -2861,8 +2872,33 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 				}
+				changeChildMode := func(mode string, save, reset bool) {
+					row := list.rows[list.index(list.selected)].agent
+					err := t.changeChildPermissionMode(row.ID, list.mode, mode, save, reset, func() string {
+						if pager == nil || pager.agents != list || list.browsing {
+							return ""
+						}
+						list.refresh(t)
+						if list.selected != row.ID {
+							return ""
+						}
+						return list.mode
+					}, func(message string) { list.notice = clean(message) })
+					if err != nil {
+						list.notice = clean(err.Error())
+					}
+				}
+				if !list.browsing && !ev.pasted && ev.key == backTab {
+					changeChildMode(nextPermissionMode(list.mode, 1), true, false)
+					pager.render(t, 0)
+					continue
+				}
 				if prompt, handled := list.editChild(ev); handled {
 					if prompt != "" {
+						if list.permissionCommand(prompt, changeChildMode) {
+							pager.render(t, 0)
+							continue
+						}
 						row := list.rows[list.index(list.selected)].agent
 						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
 							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})

@@ -22,6 +22,7 @@ type settingCheck struct {
 	answer chan settingAnswer
 	label  string
 	apply  func() error
+	report func(string)
 }
 
 func (c *settingCheck) status() string {
@@ -105,7 +106,7 @@ func (t *Terminal) checkChange(event, match, label string, changed bool, run fun
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	answer := make(chan settingAnswer, 1)
-	t.settingCheck = settingCheck{ctx, cancel, answer, label, apply}
+	t.settingCheck = settingCheck{ctx: ctx, cancel: cancel, answer: answer, label: label, apply: apply}
 	if !t.raw {
 		t.print(t.settingCheck.status() + "\n")
 	}
@@ -119,16 +120,20 @@ func (t *Terminal) finishSetting(answer settingAnswer) {
 	c := t.settingCheck
 	t.settingCheck = settingCheck{}
 	defer c.cancel()
+	report := t.print
+	if c.report != nil {
+		report = c.report
+	}
 	if c.ctx.Err() != nil {
 		label := c.label
 		if label == "model switch hooks" {
-			t.print("The model switch hooks were stopped.\n")
+			report("The model switch hooks were stopped.\n")
 			return
 		}
 		if label != "model change" {
 			label += " change"
 		}
-		t.print("The " + label + " was cancelled.\n")
+		report("The " + label + " was cancelled.\n")
 		return
 	}
 	for _, n := range answer.notices {
@@ -136,15 +141,15 @@ func (t *Terminal) finishSetting(answer settingAnswer) {
 		if n.Kind == "message" {
 			text = "Hook " + n.ID + ": " + n.Text
 		}
-		t.print(gateway.SafeLine(text) + "\n")
+		report(gateway.SafeLine(text) + "\n")
 	}
 	if answer.refusal != "" {
-		t.print(answer.refusal + "\n")
+		report(answer.refusal + "\n")
 		return
 	}
 	t.Agent.QueueModelSwitchContext(answer.contextNote)
 	if err := c.apply(); err != nil {
-		t.print(err.Error() + "\n")
+		report(err.Error() + "\n")
 	}
 }
 
@@ -177,4 +182,43 @@ func (t *Terminal) changePermissionMode(selected string, change permissionChange
 		}
 		return nil
 	})
+}
+
+// Apply a gated change only while the same child is still on screen.
+func (t *Terminal) changeChildPermissionMode(id, current, next string, save, reset bool, selectedMode func() string, notice func(string)) error {
+	err := t.checkChange("ConfigChange", "permissions", "permission mode", current != next, func(ctx context.Context) settingAnswer {
+		refusal, notices := t.Agent.SessionConfigChange(ctx, id, "subagent", "permissions", "permission_mode", current, next)
+		return settingAnswer{refusal: refusal, notices: notices}
+	}, func() error {
+		if selectedMode() == "" {
+			return errors.New("Permission mode change dropped because the selected child changed.")
+		}
+		if reset {
+			if err := t.Agent.SetPermissionMode("ask"); err != nil {
+				return err
+			}
+			t.Agent.ClearGrants()
+		} else {
+			t.Agent.SetChildScreenMode(id, next)
+		}
+		applied := selectedMode()
+		if save {
+			if err := profile.SavePermissionMode(t.Storage, applied); err != nil {
+				return err
+			}
+		}
+		notice("Permission mode: " + applied)
+		return nil
+	})
+	if err == nil && t.settingCheck.answer != nil {
+		notice(t.settingCheck.status())
+		t.settingCheck.report = func(message string) {
+			if selectedMode() != "" {
+				notice(message)
+			} else {
+				t.print(message)
+			}
+		}
+	}
+	return err
 }

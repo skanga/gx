@@ -2398,6 +2398,100 @@ release_file.unlink()
 requests.clear()
 steps = []
 
+# Child mode commands and Shift+Tab apply to the selected conversation.
+t = Terminal(True, extra_env=sibling_env)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"second\r")
+t.expect("full-access · PgUp/PgDn scroll".encode())
+os.write(t.fd, b"draft\x1b[Z")
+t.expect("ask · PgUp/PgDn scroll".encode())
+t.expect(b"> draft")
+os.write(t.fd, b"\x15")
+t.send(b"/mode auto")
+t.expect(b"Permission mode: auto")
+assert (Path(sibling_env["GX_HOME"]) / "permission-mode").read_text().strip() == "ask"
+assert not requests
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"first\r")
+t.expect("full-access · PgUp/PgDn scroll".encode())
+steps = [("shell", {"command": "touch sibling-started; while [ ! -f sibling-release ]; do sleep .05; done",
+                    "yield_time_ms": 30000, "timeout_ms": 40000}),
+         ("write_file", {"path": "child-screen-mode.txt", "content": "changed"})]
+t.send(b"Wait before editing.")
+t.expect("Working…".encode())
+try:
+    deadline = time.monotonic() + 10
+    while not (repo / "sibling-started").exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert (repo / "sibling-started").exists()
+    t.send(b"/permissions ask")
+    t.expect(b"Permission mode: ask")
+    assert len(requests) == 1
+    release_file.touch()
+    t.expect(b"Approval for first")
+    t.expect(b"child-screen-mode.txt")
+    os.write(t.fd, b"n\r")
+    t.expect(b"Child turn finished.")
+    assert not (repo / "child-screen-mode.txt").exists()
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"second\r")
+    t.expect("auto · PgUp/PgDn scroll".encode())
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+    t.send(b"/mode")
+    t.expect(b"Permission mode: full-access")
+finally:
+    release_file.touch()
+t.close()
+release_file.unlink()
+(repo / "sibling-started").unlink()
+requests.clear()
+steps = []
+
+# A ConfigChange hook for a child can refuse a change. An approval that
+# arrives after the user leaves the child screen must not change main.
+screen_home = Path(sibling_env["GX_HOME"])
+(screen_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
+gate = ('cat >> "$GX_HOME/screen-events"; echo >> "$GX_HOME/screen-events"; '
+        'while ! test -f "$GX_HOME/screen-release"; do sleep .05; done; '
+        'if test -f "$GX_HOME/screen-deny"; then echo child-locked >&2; exit 2; fi')
+(screen_home / "hooks.json").write_text(json.dumps({"hooks": {"ConfigChange": [
+    {"hooks": [{"type": "command", "command": gate}]}]}}))
+screen_env = dict(sibling_env, AI_AGENT="")
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **screen_env),
+               capture_output=True, check=True)
+t = Terminal(True, extra_env=screen_env)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"second\r")
+t.expect("full-access · PgUp/PgDn scroll".encode())
+(screen_home / "screen-release").touch()
+(screen_home / "screen-deny").touch()
+t.send(b"/permissions auto")
+t.expect(b"A hook refused this setting change: child-locked")
+t.expect("full-access · PgUp/PgDn scroll".encode())
+(screen_home / "screen-deny").unlink()
+(screen_home / "screen-release").unlink()
+t.send(b"/permissions auto")
+t.expect(b"Checking hooks for the permission mode")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"main\r")
+t.expect(b"\x1b[?1049l")
+(screen_home / "screen-release").touch()
+t.expect(b"Permission mode change dropped because the selected child changed.")
+t.send(b"/mode")
+t.expect(b"Permission mode: full-access")
+assert (screen_home / "permission-mode").read_text().strip() == "ask"
+assert not requests
+t.close()
+events = [json.loads(line) for line in (screen_home / "screen-events").read_text().splitlines() if line.strip()]
+assert len(events) == 2 and events[0]["session_id"] == events[1]["session_id"]
+assert all(event["fx_surface"] == "subagent" and event["new_value"] == "auto" for event in events)
+
 # A busy lead keeps its turn while the user speaks directly to its helper.
 t = Terminal(True, extra_env=nested_env, second_http=True)
 os.write(t.fd, b"\x18")

@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
 )
@@ -84,7 +85,7 @@ func (l *agentList) refresh(t *Terminal) {
 			if child.ID == selected.ID || strings.HasPrefix(selected.Address, child.Address+"/") {
 				labels := child.DisplayLabels(l.labels[child.ID])
 				l.labels[child.ID] = labels
-				l.mode = cmp.Or(labels.Mode, l.mode)
+				l.mode = cmp.Or(t.Agent.ChildScreenMode(child.ID), labels.Mode, l.mode)
 			}
 		}
 		return
@@ -303,6 +304,34 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	}
 	l.notice = ""
 	return "", true
+}
+
+// Permission commands are handled on the selected screen before model input.
+func (l *agentList) permissionCommand(prompt string, change func(string, bool, bool)) bool {
+	fields := strings.Fields(prompt)
+	if len(fields) == 0 || (fields[0] != "/permissions" && fields[0] != "/mode") {
+		return false
+	}
+	l.draft().remember(prompt)
+	if len(fields) == 1 {
+		l.notice = "Permission mode: " + l.mode
+		return true
+	}
+	save := fields[0] == "/permissions"
+	mode := strings.ToLower(fields[1])
+	reset := save && mode == "reset"
+	if reset {
+		mode = "ask"
+	}
+	if mode == "yolo" {
+		mode = "full-access"
+	}
+	if len(fields) != 2 || !profile.ValidMode(mode) {
+		l.notice = "Choose ask, auto or full-access."
+		return true
+	}
+	change(mode, save, reset)
+	return true
 }
 
 func (l *agentList) showingApproval() bool {
