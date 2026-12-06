@@ -402,9 +402,20 @@ func recoverSession(storage, repo string, target sessionTarget, out io.Writer) e
 	if err != nil {
 		return sessionLookupError(out, target.asJSON, "session", err)
 	}
+	partial := result.Status == session.RecoveryWithUnverifiedArtifacts
 	if target.asJSON {
-		return json.NewEncoder(out).Encode(result)
+		err = json.NewEncoder(out).Encode(result)
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "[session recovery] copied %s to %s\nhistory_turns: %d\n", result.SourceID, result.RecoveredID, result.Turns)
+		if partial {
+			b.WriteString("warning: legacy command artifacts could not be authenticated\n")
+		}
+		fmt.Fprintf(&b, "resume: gx --resume %s\n", result.RecoveredID)
+		_, err = io.WriteString(out, b.String())
 	}
-	_, err = fmt.Fprintf(out, "[session recovery] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.RecoveredID, result.Turns, result.RecoveredID)
+	if err == nil && partial {
+		return errReported
+	}
 	return err
 }

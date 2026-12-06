@@ -481,3 +481,80 @@ func TestSessionReadDiagnostics(t *testing.T) {
 	run([]string{"session", "recover", s.ID()}, "gx session: record uses an unsupported session version\n", 1)
 	run([]string{"--resume", s.ID()}, "gx: saved session uses an unsupported version and cannot be resumed by this gx build.\n", 1)
 }
+
+func TestRecoveryCopiesVerifiedToolImages(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	source, err := session.Open(root, repo, false)
+	check(err)
+	defer source.Close()
+	call := model.Call{ID: "read", Name: "read_file", Arguments: `{"path":"one.gif"}`}
+	img := model.Image{Name: "one.gif", MediaType: "image/gif", Base64: "R0lGODlhAQABAA=="}
+	check(source.Append(model.Message{Role: "user", Content: "describe the image"}))
+	check(source.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+	check(source.Start(call, "approved"))
+	check(source.FinishRead(call.ID, "completed", "attached", true, &img))
+	check(source.Append(model.Message{Role: "assistant", Content: "done"}))
+	check(source.Close())
+	files, err := filepath.Glob(filepath.Join(root, "sessions", "*", source.ID()+".json"))
+	check(err)
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	data, err := os.ReadFile(files[0])
+	check(err)
+	damaged := append(data, []byte("broken tail")...)
+	check(os.WriteFile(files[0], damaged, 0600))
+	images, err := filepath.Glob(filepath.Join(root, "session-files", source.ID(), "images", "*"))
+	check(err)
+	if len(images) != 1 {
+		t.Fatal(images)
+	}
+	for _, condition := range []string{"intact", "changed", "missing"} {
+		status, exit := "recovered", 0
+		switch condition {
+		case "changed":
+			check(os.WriteFile(images[0], []byte("changed"), 0600))
+		case "missing":
+			check(os.Remove(images[0]))
+		}
+		if condition != "intact" {
+			status, exit = "recovered_with_unverified_artifacts", 1
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "session", "recover", source.ID(), "--json")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit || stderr.Len() != 0 {
+			t.Fatalf("%s: %v %s%s", condition, err, stdout.String(), stderr.String())
+		}
+		var result session.RecoveryResult
+		check(json.Unmarshal([]byte(stdout.String()), &result))
+		if result.Status != status || result.Turns != 1 || result.SourceID != source.ID() || result.RecoveredID == source.ID() {
+			t.Fatal(result)
+		}
+		dst, err := session.OpenID(root, repo, result.RecoveredID)
+		check(err)
+		msg := dst.ContextMessages()[2]
+		check(dst.Close())
+		if condition == "intact" {
+			if len(msg.Images) != 1 || msg.Images[0].Base64 != img.Base64 {
+				t.Fatal(msg)
+			}
+		} else if len(msg.Images) != 0 || !strings.Contains(msg.Content, "Stored tool image unavailable") {
+			t.Fatal(msg)
+		}
+	}
+	after, err := os.ReadFile(files[0])
+	check(err)
+	if string(after) != string(damaged) {
+		t.Fatal("recovery changed source history")
+	}
+}

@@ -18,6 +18,8 @@ var (
 	ErrUnsafeRecoveryPath   = errors.New("durable session storage is unsafe or does not support required private permissions")
 )
 
+const RecoveryWithUnverifiedArtifacts = "recovered_with_unverified_artifacts"
+
 type RecoveryResult struct {
 	Kind                   string `json:"kind"`
 	SourceID               string `json:"source_id"`
@@ -113,10 +115,18 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer dst.Close()
+	filesComplete, err := dst.copyToolImages(root, id, state.Messages)
+	if err != nil {
+		return result, err
+	}
 	if err = dst.save(state); err != nil {
 		return result, err
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: "recovered", Turns: turns}, nil
+	status := "recovered"
+	if !filesComplete {
+		status = RecoveryWithUnverifiedArtifacts
+	}
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: turns}, nil
 }
 
 // Decode finished array entries independently. A cut through the next entry
