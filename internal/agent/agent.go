@@ -40,6 +40,9 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	heldHookNotices         map[string][2]string
+	sessionStartMu          sync.Mutex
+	sessionStartNotes       map[string]string
 	instructionMu           sync.Mutex
 	instructionDecisions    []instructionDecision
 	HookSurface             string
@@ -331,6 +334,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.RecoverPending(); err != nil {
 		return err
 	}
+	startNote := a.sessionStart(ctx)
 	var promptContext string
 	if !resume {
 		var err error
@@ -457,7 +461,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	basePrompt += turnWorkspace.MCP.Menu()
 	requestHistory := func() []model.Message {
-		history := append([]model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}, contextMessages()...)
+		history := []model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}
+		if startNote != "" {
+			history = append(history, model.Message{Role: "system", Content: startNote})
+		}
+		history = append(history, contextMessages()...)
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
 		return history
 	}

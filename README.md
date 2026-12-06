@@ -169,6 +169,8 @@ Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a s
 
 Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool and compaction hooks. Define commands in `.gx/hooks.json` in the launch directory or in `$GX_HOME/hooks.json`. Run `gx hook list` to inspect the commands, then `gx hook trust` to approve their current definitions. Use `gx hook show ID` to inspect one hook and `gx hook disable ID` to stop it in the current workspace. `gx hook enable ID` restores its previous trust status. To run a sample against matching commands, use `gx hook test PreToolUse --match shell --input '{"tool_name":"shell"}' --json`. A manual test can execute a command before you trust it. The terminal accepts the same verbs under `/hook`. Use `gx hook untrust` to revoke the folder’s approval.
 
+A `SessionStart` hook runs before the first prompt in a saved session. Use the `startup` matcher for a new session and `resume` when reopening one. Its output becomes system context for subsequent requests in that session. `--no-save` skips this hook.
+
 A `UserPromptSubmit` hook can block a prompt before it is saved, rewrite it with `hookSpecificOutput.updatedPrompt`, or add context with `hookSpecificOutput.additionalContext`. An `InstructionsLoaded` hook can omit a project or nested `AGENTS.md` file by exiting with status 2. Use the `session_start` and `nested_traversal` matchers to distinguish those loads.
 
 Use `PostToolBatch` to check a whole model step after its tools finish. The hook receives an ordered `tool_calls` array with each call’s ID, name, and effective input. It can add context for the next request or stop the turn.
