@@ -2396,6 +2396,8 @@ while marker not in chunk:
     chunk = chunk[-len(marker):] + os.read(t.fd, 65536)
 t.buf = chunk.split(marker, 1)[1]
 assert requests.pop()["messages"][-1]["content"] == "HEAD-" + large.decode() + "-TAIL"
+# The incremental reader bypassed the state history that close() checks.
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 t.close()
 
 # Stub the platform clipboard tools, leaving the host clipboard untouched.

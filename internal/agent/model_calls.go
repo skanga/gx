@@ -137,6 +137,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	r.ElapsedMS, r.AtMS = settled.Sub(start).Milliseconds(), settled.UnixMilli()
 	r.GenerationID, r.ServedModel, r.Estimate = reply.GenerationID, reply.ServedModel, reply.RequestEstimate
 	if reply.Usage != nil {
+		if a.ReportModelUsage != nil {
+			a.ReportModelUsage(reply.Usage)
+		}
 		r.Input, r.Output = reply.Usage.Input, reply.Usage.Output
 	}
 	if attempt.automatic {
@@ -181,8 +184,21 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			return model.Message{}, saveErr
 		}
 	}
+	if purpose == "turn" && err != nil && a.DiscardUnansweredPrompt && ctx.Err() == nil && !errors.Is(err, model.ErrOutputLimit) {
+		err = &ProviderTurnError{Err: err}
+	}
 	if purpose == "compaction" && err != nil {
 		err = SummaryError{err}
 	}
 	return reply, err
 }
+
+// ProviderTurnError distinguishes a failed editor model request from a failed
+// session write. Kept means there was already a durable reply or tool step.
+type ProviderTurnError struct {
+	Err  error
+	Kept bool
+}
+
+func (e *ProviderTurnError) Error() string { return e.Err.Error() }
+func (e *ProviderTurnError) Unwrap() error { return e.Err }

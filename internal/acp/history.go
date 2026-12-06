@@ -51,6 +51,11 @@ func (s *server) update(id string, data object) error {
 	return s.send(object{"method": "session/update", "params": object{"sessionId": id, "update": data}})
 }
 
+func (s *server) sessionInfo(saved *session.Session) error {
+	title, updated := saved.DisplayMetadata()
+	return s.update(saved.ID(), object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)})
+}
+
 func (s *server) replay(saved *session.Session) error {
 	id := saved.ID()
 	_, messages, operations := saved.TranscriptSince(0)

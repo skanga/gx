@@ -250,6 +250,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		v.a.MCP.EditorServers = servers
 		v.a.MCP.WorkspaceOnly = !a.Meta.FX.ProfileMCPServers
+		if p.Method != "session/new" {
+			if err := s.sessionInfo(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
 		modes, options := s.configOptions(ctx, v)
 		result := object{"modes": modes, "configOptions": options}
 		if p.Method == "session/new" {
@@ -344,19 +349,64 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	go func() {
 		defer s.workers.Done()
 		defer cancel()
+		var usage model.Usage
+		var contextUsed uint64
+		v.a.ReportModelUsage = func(u *model.Usage) {
+			usage.Add(u)
+			if u.Input != nil && u.Output != nil && *u.Input >= 0 && *u.Output >= 0 {
+				contextUsed = uint64(*u.Input) + uint64(*u.Output)
+			}
+		}
 		err := s.prompt(turn, v, prompt, images)
+		v.a.ReportModelUsage = nil
 		reason := "end_turn"
 		var issue *rpcError
-		if turn.Err() != nil {
+		switch {
+		case turn.Err() != nil:
 			reason = "cancelled"
-		} else if err != nil {
-			issue = &rpcError{-32603, err.Error()}
+		case errors.Is(err, agent.ErrStepLimit):
+			reason = "max_turn_requests"
+		case errors.Is(err, model.ErrOutputLimit):
+			reason = "max_tokens"
+		case err != nil:
+			failure, fromProvider := err.(*agent.ProviderTurnError)
+			var classified interface{ FailureKind() string }
+			var retry *model.RetryFailure
+			filtered := errors.As(err, &retry) && retry.Cause == "content_filter"
+			if fromProvider && filtered {
+				s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Blocked by the content filter. Change your request and send it again."}})
+			}
+			refused := errors.As(err, &classified) || filtered
+			switch {
+			case fromProvider && refused && failure.Kept:
+				reason = "end_turn"
+			case fromProvider && refused:
+				reason = "refusal"
+			default:
+				issue = &rpcError{-32603, err.Error()}
+			}
+		}
+		if issue == nil && reason != "cancelled" {
+			s.sessionInfo(v.a.Session)
+		}
+		if window, ok := v.a.Provider.(interface{ ContextWindow() uint32 }); ok && contextUsed > 0 && window.ContextWindow() > 0 {
+			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
 		close(done)
-		s.reply(p.ID, object{"stopReason": reason}, issue)
+		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
 	}()
 	return nil, nil
 }
+func promptUsage(usage model.Usage) map[string]int64 {
+	out := map[string]int64{}
+	for name, value := range map[string]*int64{"inputTokens": usage.Input, "outputTokens": usage.Output, "cacheReadTokens": usage.CacheRead, "cacheWriteTokens": usage.CacheWrite, "reasoningTokens": usage.Reasoning} {
+		if value != nil {
+			out[name] = *value
+		}
+	}
+	return out
+}
+
 func modeOptions(current string) (object, []object) {
 	var modes, options []object
 	for _, m := range []struct{ id, name string }{{"auto", "Auto"}, {"ask", "Ask"}, {"full-access", "Full access"}} {
@@ -367,6 +417,7 @@ func modeOptions(current string) (object, []object) {
 }
 func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image) error {
 	a := v.a
+	a.DiscardUnansweredPrompt = true
 	id := a.Session.ID()
 	update := func(data object) {
 		s.update(id, data)

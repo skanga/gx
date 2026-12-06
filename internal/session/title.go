@@ -87,6 +87,23 @@ func (s *Session) saveTitle(title string) error {
 func (s *Session) CurrentTitle() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.currentTitleLocked()
+}
+
+// DisplayMetadata reads the title and its saved timestamp from one snapshot.
+func (s *Session) DisplayMetadata() (string, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	title := s.currentTitleLocked()
+	if title == "" {
+		title = "Untitled session"
+	}
+	if s.state.ActiveAt == 0 {
+		return title, time.Now()
+	}
+	return title, time.Unix(0, s.state.ActiveAt)
+}
+func (s *Session) currentTitleLocked() string {
 	if s.state.Title != "" {
 		return s.state.Title
 	}

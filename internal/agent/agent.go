@@ -40,35 +40,37 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
-	Notice              func(string)
-	RetryStatus         func(model.RetryStatus)
-	ContinueFiltered    func(context.Context) error
-	RetryBudget         time.Duration
-	ShowQuestionResult  func(status, result string) bool
-	AskQuestions        func(context.Context, []Question) ([]string, error)
-	RememberForContinue bool
-	MCP                 *mcp.Runtime
-	Profile             string
-	PrintToolResult     func(text string, failed bool)
-	GroupToolOutput     func(model.Call) bool
-	ToolEvent           func(call model.Call, target, status, result string, edit *session.EditSummary)
-	Provider            Provider
-	Workspace           *workspace.Workspace
-	Session             *session.Session
-	Mode                string
-	Print               func(string)
-	SkillDiagnostic     func(string)
-	AssistantText       func(string)
-	AssistantTextDone   func()
-	RestartAnswer       func(discardBytes int)
-	CompactionProgress  func(CompactionStage, int)
-	TokenProgress       func(phase string, input, output uint64)
-	RequestStarted      func()
-	SystemPrompt        string
-	ShellTimeout        time.Duration
-	grantMu             sync.Mutex
-	grants              []permissions.Grant
-	Confirm             func(context.Context, ApprovalPrompt) (string, error)
+	DiscardUnansweredPrompt bool
+	ReportModelUsage        func(*model.Usage)
+	Notice                  func(string)
+	RetryStatus             func(model.RetryStatus)
+	ContinueFiltered        func(context.Context) error
+	RetryBudget             time.Duration
+	ShowQuestionResult      func(status, result string) bool
+	AskQuestions            func(context.Context, []Question) ([]string, error)
+	RememberForContinue     bool
+	MCP                     *mcp.Runtime
+	Profile                 string
+	PrintToolResult         func(text string, failed bool)
+	GroupToolOutput         func(model.Call) bool
+	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
+	Provider                Provider
+	Workspace               *workspace.Workspace
+	Session                 *session.Session
+	Mode                    string
+	Print                   func(string)
+	SkillDiagnostic         func(string)
+	AssistantText           func(string)
+	AssistantTextDone       func()
+	RestartAnswer           func(discardBytes int)
+	CompactionProgress      func(CompactionStage, int)
+	TokenProgress           func(phase string, input, output uint64)
+	RequestStarted          func()
+	SystemPrompt            string
+	ShellTimeout            time.Duration
+	grantMu                 sync.Mutex
+	grants                  []permissions.Grant
+	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
 }
 
 func (a *Agent) printToolResult(text string, failed bool) {
@@ -287,6 +289,18 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	defer func() {
 		if runErr == nil || !ownsTurn || !a.Session.HasPendingTurn() {
 			return
+		}
+		var failure *ProviderTurnError
+		if ctx.Err() == nil && errors.As(runErr, &failure) {
+			dropped, err := a.Session.DiscardUnansweredTurn()
+			if err != nil {
+				runErr = err
+				return
+			}
+			if dropped {
+				return
+			}
+			failure.Kept = true
 		}
 		var saveErr error
 		if errors.Is(context.Cause(ctx), ErrSessionClosing) {

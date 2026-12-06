@@ -1005,6 +1005,27 @@ func (s *Session) SuspendRequest(system string, progress model.TurnSummary) erro
 	return s.save(next)
 }
 
+// DiscardUnansweredTurn supersedes an open editor prompt only while it is
+// still the last message. Completed tool steps and steering stay in history.
+func (s *Session) DiscardUnansweredTurn() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	end := len(next.Messages) - 1
+	if !next.TurnRunning || end < 0 || next.Messages[end].Role != "user" || len(next.PendingSteering) > 0 {
+		return false, nil
+	}
+	next.Messages = next.Messages[:end]
+	next.trimSeals(end)
+	for len(next.Checkpoints) > 0 && next.Checkpoints[len(next.Checkpoints)-1].End > end {
+		next.Checkpoints = next.Checkpoints[:len(next.Checkpoints)-1]
+	}
+	next.Interrupted = len(next.TurnSeals) > 0 && next.TurnSeals[len(next.TurnSeals)-1].Interrupted
+	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
+	next.RequestRetry = nil
+	return true, s.save(next)
+}
+
 // MarkInterrupted closes the current turn for transcript readers while
 // preserving its provider messages for session recovery.
 func (s *Session) MarkInterrupted(partial string) error {

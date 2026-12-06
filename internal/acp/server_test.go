@@ -100,7 +100,16 @@ func TestEditorSession(t *testing.T) {
 	call := func(method string, params object) object {
 		t.Helper()
 		write(object{"id": "client", "method": method, "params": params})
-		return read()
+		for {
+			m := read()
+			if m["method"] != "session/update" {
+				return m
+			}
+			u := m["params"].(object)["update"].(object)
+			if u["sessionUpdate"] != "session_info_update" {
+				t.Fatal(m)
+			}
+		}
 	}
 	if call("session/new", object{})["error"].(map[string]any)["code"] != float64(-32600) {
 		t.Fatal("accepted uninitialized session")
@@ -159,13 +168,18 @@ func TestEditorSession(t *testing.T) {
 		}
 	}
 	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
-	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk"} {
+	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "session_info_update"} {
 		m := read()
 		u := m["params"].(map[string]any)["update"].(map[string]any)
 		if u["sessionUpdate"] != kind {
 			t.Fatal(u)
 		}
 		switch kind {
+		case "session_info_update":
+			stamp, _ := u["updatedAt"].(string)
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil || u["title"] != "inspect" {
+				t.Fatal(u)
+			}
 		case "tool_call":
 			if u["kind"] != "read" || u["rawInput"].(map[string]any)["path"] != "sample.txt" {
 				t.Fatal(u)

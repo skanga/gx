@@ -14,6 +14,7 @@ type Usage struct {
 	Output     *int64 `json:"output_tokens"`
 	CacheRead  *int64 `json:"cache_read_tokens,omitempty"`
 	CacheWrite *int64 `json:"cache_write_tokens,omitempty"`
+	Reasoning  *int64 `json:"reasoning_tokens,omitempty"`
 }
 
 // Image holds a snapshot so resumed turns do not depend on the original file.
@@ -116,7 +117,7 @@ func (m Message) Clone() Message {
 	m.Calls = slices.Clone(m.Calls)
 	if m.Usage != nil {
 		u := *m.Usage
-		for _, field := range []**int64{&u.Input, &u.Output, &u.CacheRead, &u.CacheWrite} {
+		for _, field := range []**int64{&u.Input, &u.Output, &u.CacheRead, &u.CacheWrite, &u.Reasoning} {
 			if *field != nil {
 				v := **field
 				*field = &v
@@ -170,6 +171,7 @@ func (u *Usage) Add(v *Usage) {
 	addCount(&u.Output, v.Output)
 	addCount(&u.CacheRead, v.CacheRead)
 	addCount(&u.CacheWrite, v.CacheWrite)
+	addCount(&u.Reasoning, v.Reasoning)
 }
 func addCount(total **int64, count *int64) {
 	if count != nil {
