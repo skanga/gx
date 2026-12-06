@@ -831,7 +831,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.settingCheck.stop()
 	previous := t.Agent.Session
 	t.sessionHooks.End(t.Agent, "other")
-	t.Agent.Workspace.CloseShellJobs()
+	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
 	t.refreshContextLabel()

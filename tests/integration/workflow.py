@@ -2888,6 +2888,74 @@ t.close()
 steps = []
 requests.clear()
 
+# Captured commands belong to the running agent. Interactive terminals also
+# require the conversation that launched them, even within the same process.
+for transition in ("/clear", "/new", "/reset"):
+    requests.clear()
+    steps = [("shell", {"command": "sleep 60", "yield_time_ms": 0}),
+             ("shell", {"command": "sleep 60", "tty": True, "yield_time_ms": 0})]
+    t = Terminal(extra_env={"GX_HOME": str(tmp / ("job-switch-" + transition[1:]))},
+                 flags=("-mode", "full-access"))
+    t.send(b"Start a captured job and a terminal.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    captured, terminal = [json.loads(r["messages"][-1]["content"])["session_id"] for r in requests[1:]]
+    owner = t.status(1, True)
+    t.send(transition.encode())
+    t.expect(b"Started a new session.")
+    t.expect(b"gx> ")
+    requests.clear()
+    steps = [("shell", {"action": "interact", "session_id": captured, "yield_time_ms": 0}),
+             ("shell", {"action": "stop", "session_id": terminal})]
+    t.send(b"Poll the captured job and try to stop the terminal.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert json.loads(requests[1]["messages"][-1]["content"])["state"] == "running"
+    assert "unknown shell session" in requests[2]["messages"][-1]["content"]
+    t.send(("/resume " + owner).encode())
+    t.expect(b"Resumed " + owner.encode())
+    t.expect(b"gx> ")
+    requests.clear()
+    steps = [("shell", {"action": "stop", "session_id": job}) for job in (terminal, captured)]
+    t.send(b"Stop both jobs in the owning session.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert [json.loads(r["messages"][-1]["content"])["state"] for r in requests[1:]] == ["stopped", "stopped"]
+    t.close()
+    requests.clear()
+
+# A captured job may spill output after its original session has closed.
+requests.clear()
+marker = repo / "emit-after-switch"
+steps = [("shell", {"command": "while [ ! -e emit-after-switch ]; do sleep 0.05; done; "
+                               "python3 -c 'print(\"1234567890\\n\" * 8000); print(\"REPLAY_END\")'",
+                    "yield_time_ms": 0})]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "job-switch-replay")}, flags=("-mode", "full-access"))
+t.send(b"Wait to emit the long log.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+job_id = json.loads(requests[-1]["messages"][-1]["content"])["session_id"]
+t.send(b"/new")
+t.expect(b"Started a new session.")
+t.expect(b"gx> ")
+marker.touch()
+requests.clear()
+steps = [("shell", {"action": "interact", "session_id": job_id, "yield_time_ms": 10000})]
+t.send(b"Collect the long log.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+result = json.loads(requests[-1]["messages"][-1]["content"])
+assert result["state"] == "completed" and result["exit_code"] == 0, result
+requests.clear()
+steps = [("read_tool_result", {"handle": result["full_output_handle"], "query": "REPLAY_END"})]
+t.send(b"Find the last line of the long log.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+replayed = requests[-1]["messages"][-1]["content"]
+assert "8002|REPLAY_END" in replayed, replayed
+t.close()
+requests.clear()
+
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
 pid_file = repo / "terminal-owner.pid"

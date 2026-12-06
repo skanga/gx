@@ -90,6 +90,7 @@ type shellJob struct {
 	ctx                       context.Context
 	bridge                    *mcpbridge.Bridge
 	id, target, launchCommand string
+	owner                     string
 	reviewTail                []byte
 	reviewOutputOmitted       bool
 	cancel                    context.CancelFunc
@@ -235,7 +236,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{ctx: child, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{ctx: child, owner: a.workspace.ShellOwner, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
@@ -543,6 +544,25 @@ waiting:
 	j.output = shellOutput{}
 	return string(raw), err
 }
+
+// RebindShellReplays keeps live commands writing into the open session's replay store.
+func (w *Workspace) RebindShellReplays(create func() (*os.File, error)) {
+	if w == nil || w.jobs == nil {
+		return
+	}
+	w.jobs.mu.Lock()
+	jobs := make([]*shellJob, 0, len(w.jobs.entries))
+	for _, j := range w.jobs.entries {
+		jobs = append(jobs, j)
+	}
+	w.jobs.mu.Unlock()
+	for _, j := range jobs {
+		j.mu.Lock()
+		j.newReplay = create
+		j.mu.Unlock()
+	}
+}
+
 func (w *Workspace) CloseShellJobs() {
 	if w == nil || w.jobs == nil {
 		return
