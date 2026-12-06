@@ -10,6 +10,7 @@ import (
 
 // Grant describes the scope shown to the user before a session approval.
 type Grant struct {
+	epoch                           uint64
 	kind, target, command, identity string
 	profile, shell                  string
 }
@@ -45,6 +46,10 @@ func Offers(root string, a *workspace.Action) []Grant {
 	return []Grant{Offer(root, a)}
 }
 
+func (g Grant) ExpiredShellGrant(epoch uint64) bool {
+	return g.kind == "shell" && g.epoch != epoch
+}
+
 func (g Grant) AllowsVisionTarget(target string) bool {
 	return g.kind == "vision" && g.target == target
 }
@@ -54,9 +59,10 @@ func Offer(root string, a *workspace.Action) Grant {
 	case "terminal":
 		return Grant{kind: "terminal"}
 	case "shell":
+		epoch, _ := a.ShellApprovalRevision()
 		identity, _, _ := a.PermissionCommand()
 		profile, shell := a.ShellStartup()
-		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand(), identity: identity, profile: profile, shell: shell}
+		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand(), identity: identity, epoch: epoch, profile: profile, shell: shell}
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
 		if within(root, a.Target) {
@@ -76,8 +82,9 @@ func (g Grant) Allows(a *workspace.Action) bool {
 	case "terminal":
 		return a.PermissionTool() == "terminal"
 	case "shell":
+		epoch, reusable := a.ShellApprovalRevision()
 		id, _, _ := a.PermissionCommand()
-		return a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command && id == g.identity
+		return reusable && epoch == g.epoch && a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command && id == g.identity
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
 		return (g.kind == "workspace files" || g.kind == kind) && within(g.target, a.Target)

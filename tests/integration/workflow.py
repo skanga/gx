@@ -2815,6 +2815,21 @@ assert [json.loads(r["messages"][-1]["content"])["state"] for r in requests[1:]]
 t.close()
 requests.clear()
 
+# Reload is deferred until a captured shell runs. A tool call can request it too.
+requests.clear()
+steps = [("shell", {"profile": "user", "command": "printf snapshot-ready", "reload": True})]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "shell-reload")}, flags=("-mode", "full-access"))
+t.send(b"/shell reload")
+t.expect(b"The next command reloads your shell startup files.")
+t.expect(b"gx> ")
+t.send(b"Run the refreshed command.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+observed = json.loads(requests[-1]["messages"][-1]["content"])
+assert observed["output_delta"] == "snapshot-ready" and observed["exit_code"] == 0, observed
+t.close()
+requests.clear()
+
 # Follow a captured process from a second turn, then stop it in a third.
 launch_job = {"command": "printf job-ready; sleep 60", "yield_time_ms": 0, "force": False, "session_id": ""}
 steps = [("shell", {"request": json.dumps(launch_job)})]

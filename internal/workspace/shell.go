@@ -72,6 +72,13 @@ func (a *Action) CommandExecutable() string {
 
 func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	var cmd *exec.Cmd
+	epoch := a.shellEpoch
+	if epoch != startupCache.revision("") {
+		return -1, errors.New("shell startup files changed after approval; request the command again")
+	}
+	if a.shell.Reload && !a.shell.TTY {
+		epoch = ReloadShellStartup()
+	}
 	if len(a.direct) > 0 {
 		if a.direct[0] == "pwd" {
 			_, err := fmt.Fprintln(job, a.Target)
@@ -88,7 +95,18 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 			cmd.Env = gitEnvironment()
 		}
 	} else if a.shell.Profile != "" {
-		cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.shell.profileArgs()...)
+		if a.shell.Profile == "user" && !a.shell.TTY && !strings.ContainsRune(a.shell.Command, 0) {
+			snapshot, err := startupCache.acquire(ctx, a.shell.ShellPath, a.Target, epoch)
+			if err != nil {
+				return -1, err
+			}
+			if snapshot.env != nil {
+				cmd = snapshot.command(ctx, a.shell.Command)
+			}
+		}
+		if cmd == nil {
+			cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.shell.profileArgs()...)
+		}
 	} else if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "/d", "/s", "/c", a.args["command"])
 	} else {

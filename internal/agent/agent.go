@@ -185,6 +185,8 @@ func (a *Agent) SetPermissionMode(mode string) error {
 func (a *Agent) SessionGrants() []permissions.Grant {
 	a.grantMu.Lock()
 	defer a.grantMu.Unlock()
+	epoch := workspace.ShellApprovalEpoch()
+	a.grants = slices.DeleteFunc(a.grants, func(g permissions.Grant) bool { return g.ExpiredShellGrant(epoch) })
 	return slices.Clone(a.grants)
 }
 

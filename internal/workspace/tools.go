@@ -32,6 +32,7 @@ func Tools() []model.Tool {
 		if s.name == "shell" {
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
 			if supportsShellTTY {
+				props["reload"] = map[string]string{"type": "boolean", "description": "Reload startup files before a captured shell run."}
 				props["profile"] = map[string]any{"type": "string", "enum": []string{"clean", "user"}, "description": "Use the account shell with clean or user startup."}
 				props["shell"] = map[string]any{
 					"type": "object", "description": "For tty=true, choose a Bash or Zsh executable instead of profile.",

@@ -31,6 +31,7 @@ import (
 	"gx/internal/rex"
 	"gx/internal/session"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 // ExitSignal reports the signal to deliver after the session and terminal close.
@@ -57,6 +58,7 @@ const help = `/help                 Show commands and keys
 /hook <verb>          Inspect hooks and manage their workspace state
 /mcp list             List MCP servers and project approval status
 ` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+/shell reload         Reload startup files for the next shell command
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
 /copy [all|target]    Copy the latest reply or a named excerpt
 /diff                 Review this session's edits
@@ -1044,6 +1046,13 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		}
 	case "/theme":
 		t.themeCommand(fields[1:])
+	case "/shell":
+		if len(fields) != 2 || fields[1] != "reload" {
+			t.print("usage: /shell reload\n")
+			break
+		}
+		workspace.ReloadShellStartup()
+		t.print("The next command reloads your shell startup files. Remembered command approvals were reset.\n")
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
 	case "/hook":

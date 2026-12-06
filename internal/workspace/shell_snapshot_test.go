@@ -1,0 +1,134 @@
+package workspace
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestBashStartupSnapshot(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires native Bash")
+	}
+	if _, err := exec.LookPath("/bin/bash"); err != nil {
+		t.Skip("requires Bash")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	shell := filepath.Join(home, "bash")
+	// Pin the fixture's startup file even where /etc/profile overrides HOME.
+	wrapper := `#!/bin/sh
+if [ "$1" = "--login" ]; then
+ shift
+ export BASH_ENV="$HOME/.bash_profile"
+fi
+exec /bin/bash "$@"
+`
+	if err := os.WriteFile(shell, []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	startup := `printf 'loaded\n' >> "$HOME/count"
+alias snap_alias='printf alias-ok'
+snap_fn() { printf function-ok; }
+export GX_FIXTURE_EXPORT='before'
+`
+	path := filepath.Join(home, ".bash_profile")
+	if err := os.WriteFile(path, []byte(startup), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cache := new(shellSnapshotCache)
+	ctx := context.Background()
+	run := func(command string) (string, error) {
+		s, err := cache.acquire(ctx, shell, dir, cache.revision(shell))
+		if err != nil {
+			return "", err
+		}
+		if s.env == nil {
+			t.Error("capture fell back to login")
+			return "", nil
+		}
+		cmd := s.command(ctx, command)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := run("snap_alias; snap_fn; printf ':%s:%s' \"$GX_FIXTURE_EXPORT\" \"$PWD\"; cat; cd /; export GX_FIXTURE_EXPORT=leak")
+			if err != nil || out != "alias-okfunction-ok:before:"+dir {
+				t.Errorf("replay %q, %v", out, err)
+			}
+		}()
+	}
+	wg.Wait()
+	count := func(want int) {
+		t.Helper()
+		buf, err := os.ReadFile(filepath.Join(home, "count"))
+		if err != nil || strings.Count(string(buf), "loaded\n") != want {
+			t.Fatal(string(buf), err)
+		}
+	}
+	count(1)
+	before := cache.revision("")
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(startup, "before", "changed")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if before == cache.revision("") {
+		t.Fatal("editing the startup file kept its approval revision")
+	}
+	if out, err := run(`echo "$GX_FIXTURE_EXPORT"`); err != nil || out != "changed\n" {
+		t.Fatal(out, err)
+	}
+	count(2)
+	cache.mu.Lock()
+	cache.invalidateLocked()
+	cache.invalidateLocked()
+	cache.mu.Unlock()
+	out, err := run("echo 'command stderr' >&2; exit 7")
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 7 || out != "command stderr\n" {
+		t.Fatal(out, err)
+	}
+	count(3)
+}
+
+func TestFailedStartupCaptureFallsBack(t *testing.T) {
+	if !supportsShellTTY {
+		t.Skip("requires a native shell")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "bash")
+	// A startup file can terminate before the shell writes the capture markers.
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+case "$*" in
+    *GXSNAP:*) echo capture >> "$HOME/calls"; exit 0;;
+esac
+echo run >> "$HOME/calls"
+printf fallback-ok
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	w := testWorkspace(t)
+	defer w.CloseShellJobs()
+	ctx := context.Background()
+	for range 2 {
+		a := &Action{Target: w.Root, workspace: w, shell: ShellRun{Action: "run", Profile: "user", ShellPath: path, Command: "pwd", Yield: time.Second}, args: map[string]string{"command": "pwd"}, shellEpoch: startupCache.revision(path)}
+		out, err := w.jobs.start(ctx, a)
+		if err != nil || !strings.Contains(out, "fallback-ok") {
+			t.Fatal(out, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || string(got) != "capture\nrun\nrun\n" {
+		t.Fatal(string(got), err)
+	}
+}

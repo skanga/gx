@@ -378,6 +378,7 @@ type Action struct {
 	FullFileView    bool
 	lines           readRange
 	shell           ShellRun
+	shellEpoch      uint64
 	mcpSchema       string
 	mcpRun          bool
 	mcpOpen         string
@@ -450,7 +451,7 @@ func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 func (a *Action) IsMCPCall() bool { return a.mcpRun }
 
 func (a *Action) CanRemember() bool {
-	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
+	return !a.shell.Reload && (!a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name))
 }
 
 // ReviewSchema returns the discovered schema of a dynamic tool without
@@ -575,6 +576,10 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
 	case "shell":
+		if run.Reload && !run.TTY && run.Profile == "" {
+			run.Profile = "user"
+			a.shell.Profile = "user"
+		}
 		info, err := os.Stat(target)
 		if err != nil {
 			return nil, err
@@ -596,6 +601,11 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 				}
 			}
 		}
+		var snapshotShell string
+		if a.shell.Profile == "user" && !a.shell.TTY {
+			snapshotShell = a.shell.ShellPath
+		}
+		a.shellEpoch = startupCache.revision(snapshotShell)
 		if skillInstallCommand(args["command"]) {
 			if run.TTY || run.Profile != "" {
 				return nil, shellProblem("Skill installation requires an ordinary captured shell command.", nil)

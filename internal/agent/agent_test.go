@@ -425,6 +425,12 @@ func TestSessionGrantBindsShellProfile(t *testing.T) {
 			t.Fatal(call, err)
 		}
 	}
+	workspace.ReloadShellStartup()
+	fresh, err := a.Workspace.Prepare(ctx, clean)
+	if err != nil || grant.Allows(fresh) {
+		t.Fatal("shell approval survived reload", err)
+	}
+
 }
 
 func TestConfiguredShellRuleMatchesExactWorkspaceCommand(t *testing.T) {

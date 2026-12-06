@@ -88,7 +88,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
+	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -188,10 +188,12 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
-	if m.command == "/mods" || m.command == "/hook" {
+	if m.command == "/mods" || m.command == "/hook" || m.command == "/shell" {
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
 		if m.command == "/hook" {
 			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust", "test", "log"}
+		} else if m.command == "/shell" {
+			verbs = []string{"reload"}
 		}
 		for _, verb := range verbs {
 			if strings.HasPrefix(verb, strings.ToLower(query)) {

@@ -14,6 +14,7 @@ import (
 // ShellRun contains the execution inputs shared by planning and retry matching.
 type ShellRun struct {
 	Force, TTY                      bool
+	Reload                          bool `json:",omitempty"`
 	Chars                           string
 	Profile                         string `json:",omitempty"`
 	ShellPath                       string `json:",omitempty"`
@@ -216,9 +217,10 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 				return run, shellProblem("cwd must be text.", nil)
 			}
 		case "reload":
-			if string(raw) != "false" {
-				return run, shellProblem("Only reload=false is supported.", nil)
+			if string(raw) != "true" && string(raw) != "false" {
+				return run, shellProblem("reload must be a boolean.", nil)
 			}
+			run.Reload = string(raw) == "true"
 		case "timeout_ms":
 		default:
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for run.", name), nil)
@@ -261,6 +263,11 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 	return run, nil
 }
 
+// ShellApprovalRevision binds a remembered command to the startup files it was approved with.
+func (a *Action) ShellApprovalRevision() (uint64, bool) {
+	return a.shellEpoch, !a.shell.Reload
+}
+
 // ShellStartup returns the prepared startup profile and executable.
 func (a *Action) ShellStartup() (string, string) {
 	return a.shell.Profile, a.shell.ShellPath
@@ -273,7 +280,7 @@ func (a *Action) PermissionCommand() (command, execution string, grantable bool)
 	}
 	command = a.shell.Command
 	// Keep literal commands distinct from fx's encoded placement and environment identities.
-	grantable = a.install == nil && !strings.HasPrefix(command, "@fx-placement:") &&
+	grantable = !a.shell.Reload && a.install == nil && !strings.HasPrefix(command, "@fx-placement:") &&
 		!strings.HasPrefix(command, "@fx-terminal-env:") && !strings.HasPrefix(command, "@fx-shell-mode:tty:")
 	if a.shell.Profile != "" {
 		command = fmt.Sprintf("@fx-terminal-env:%s:%d:%s::%s", a.shell.Profile, len(a.shell.ShellPath), a.shell.ShellPath, command)
