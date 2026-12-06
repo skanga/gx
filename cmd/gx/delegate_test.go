@@ -40,6 +40,18 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
+	case parent && last.Content == "Close reviewer":
+		reason = "tool_calls"
+		delta = delegateCall("close-reviewer", "subagent", map[string]string{"action": "close", "agent": "reviewer"})
+	case parent && last.Role == "tool" && strings.Contains(last.Content, "Closed reviewer."):
+		text = "Closed the child."
+	case !parent && last.Role == "user" && last.Content == "fresh":
+		for _, m := range req.Messages {
+			if m.Role == "user" && m.Content == "first" {
+				return nil, fmt.Errorf("reused closed child history")
+			}
+		}
+		text = "fresh conversation"
 	case parent && last.Content == "Review approval":
 		reason = "tool_calls"
 		delta = delegateCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "profile": "writer", "message": "Write the result."})
@@ -60,6 +72,41 @@ func (delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		reason = "tool_calls"
 		delta = delegateCall("parent-answer", "subagent", map[string]string{"action": verb, "agent": "reviewer", "message": "not in this workspace"})
+	case parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") == "stop":
+		switch {
+		case strings.Contains(last.Content, "Stopped reviewer"):
+			if !strings.Contains(last.Content, "message waiting for it was dropped") {
+				return nil, fmt.Errorf("missing dropped message: %s", last.Content)
+			}
+			reason = "tool_calls"
+			delta = delegateCall("resume-child", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Continue review."})
+		case strings.Contains(last.Content, "Sent to reviewer"):
+			alreadyStopped := false
+			for _, m := range req.Messages {
+				if m.Role == "tool" && strings.Contains(m.Content, "Stopped reviewer") {
+					alreadyStopped = true
+				}
+			}
+			if alreadyStopped {
+				text = "Child restarted."
+				break
+			}
+			reason = "tool_calls"
+			delta = delegateCall("queue-child", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "This message should be dropped."})
+		case strings.Contains(last.Content, "reviewer is busy"):
+			text = "Waiting for child."
+		default:
+			return nil, fmt.Errorf("unexpected stop receipt: %s", last.Content)
+		}
+	case !parent && last.Content == "Continue review.":
+		for _, m := range req.Messages {
+			if m.Role == "user" && m.Content == "Write the result." {
+				text = "Continued the interrupted review."
+			}
+		}
+		if text == "" {
+			return nil, fmt.Errorf("child lost its interrupted conversation")
+		}
 	case parent && last.Role == "tool" && (strings.Contains(last.Content, "Parent permission check") || strings.Contains(last.Content, "Your parent denied")):
 		text = "Decision delivered."
 	case !parent && last.Role == "tool" && os.Getenv("GX_TEST_APPROVAL_DECISION") != "":
@@ -131,13 +178,13 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 			t.Fatal(err, out.String())
 		}
-		if !strings.Contains(result.Output, "Parent receipt.") || len(result.Calls) != 1 || result.Calls[0].Name != "subagent" {
+		if len(result.Calls) != 1 || result.Calls[0].Name != "subagent" {
 			t.Fatal(result)
 		}
 		return result
 	}
 	first := invoke("Delegate first")
-	if first.Final != "Parent received child one" {
+	if !strings.Contains(first.Output, "Parent receipt.") || first.Final != "Parent received child one" {
 		t.Fatal(first)
 	}
 	next := invoke("--resume", first.Session, "Delegate second")
@@ -147,6 +194,34 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	d, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
 	if err != nil || d.Total != 2 || d.History[0].Assistant == nil || *d.History[0].Assistant != "child two" {
 		t.Fatal(d, err)
+	}
+	if got := invoke("--resume", first.Session, "Close reviewer"); got.Final != "Closed the child." {
+		t.Fatal(got)
+	}
+	closed, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
+	if err != nil || closed.ID != d.ID || closed.Total != 2 {
+		t.Fatal(closed, err)
+	}
+	parent, err := session.OpenID(storage, repo, first.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.TrackLive("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := session.LiveSessions(storage, repo, true)
+	if err != nil || len(rows) != 1 || len(rows[0].Agents) != 0 {
+		t.Fatal(rows, err)
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := invoke("--resume", first.Session, "Delegate fresh"); got.Final != "Parent received fresh conversation" {
+		t.Fatal(got)
+	}
+	fresh, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
+	if err != nil || fresh.ID == d.ID || fresh.Total != 1 {
+		t.Fatal(fresh, err)
 	}
 	if got := invoke("--no-save", "Delegate first"); got.Final != first.Final {
 		t.Fatal(got)
@@ -165,6 +240,7 @@ func TestAskChildApproval(t *testing.T) {
 		{"approve", "full-access", "", true},
 		{"deny", "full-access", "not in this workspace", false},
 		{"ignore", "full-access", "without answering", false},
+		{"stop", "full-access", "Continued the interrupted review.", false},
 		{"approve", "ask", "", false},
 	} {
 		t.Run(tc.decision+"-"+tc.mode, func(t *testing.T) {
@@ -192,6 +268,16 @@ func TestAskChildApproval(t *testing.T) {
 			var res askResult
 			if err := json.Unmarshal(out.Bytes(), &res); err != nil || !strings.HasPrefix(res.Final, "Parent received ") || !strings.Contains(res.Final, tc.want) {
 				t.Fatal(err, out.String())
+			}
+			if tc.decision == "stop" {
+				d, err := session.Inspect(storage, repo, res.Session+"/reviewer", 0)
+				if err != nil || d.Total != 2 || d.History[0].Kind != "interrupted" || d.History[1].User.Text != "Continue review." {
+					t.Fatal(d, err)
+				}
+				root, err := session.Inspect(storage, repo, res.Session, 0)
+				if err != nil || root.Total != 3 {
+					t.Fatal("unexpected report from stopped child", root, err)
+				}
 			}
 			b, err := os.ReadFile(filepath.Join(repo, "result.txt"))
 			if tc.creates {

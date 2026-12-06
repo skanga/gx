@@ -55,6 +55,37 @@ func childProfile(root, id string, create bool) (string, error) {
 	return dir, nil
 }
 
+// HasChild checks saved membership without opening or creating a child session.
+func (s *Session) HasChild(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.state.Children[name]
+	return ok
+}
+
+// ArchiveChild keeps the last transcript address readable after a close.
+func (s *Session) ArchiveChild(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.memory {
+		return nil
+	}
+	id, ok := s.state.Children[name]
+	if !ok {
+		return os.ErrNotExist
+	}
+	next := s.state
+	next.Children = maps.Clone(next.Children)
+	delete(next.Children, name)
+	next.ChildOrder = slices.DeleteFunc(slices.Clone(next.ChildOrder), func(n string) bool { return n == name })
+	next.ClosedChildren = maps.Clone(next.ClosedChildren)
+	if next.ClosedChildren == nil {
+		next.ClosedChildren = map[string]string{}
+	}
+	next.ClosedChildren[name] = id
+	return s.saveMetadata(next)
+}
+
 // OpenChild opens the named conversation under this parent's writer lock.
 // Its profile is private to the parent so a child ID cannot be resumed or
 // listed as a top-level session.
@@ -108,6 +139,10 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		}
 		next.ChildOrder = append(orderedChildren(next.Children, next.ChildOrder), name)
 		next.Children[name] = child.id
+		if _, ok := next.ClosedChildren[name]; ok {
+			next.ClosedChildren = maps.Clone(next.ClosedChildren)
+			delete(next.ClosedChildren, name)
+		}
 		err = s.saveMetadata(next)
 	}
 	if err != nil {
@@ -142,9 +177,14 @@ func inspectAddress(root, repo, address string, tail int) (Detail, error) {
 		}
 		child, found := state.Children[name]
 		if !found {
+			child, found = state.ClosedChildren[name]
+		}
+		if !found {
 			note := "it has no agents"
-			if len(state.Children) > 0 {
-				note = "its agents: " + strings.Join(slices.Sorted(maps.Keys(state.Children)), ", ")
+			names := append(slices.Collect(maps.Keys(state.Children)), slices.Collect(maps.Keys(state.ClosedChildren))...)
+			if len(names) > 0 {
+				slices.Sort(names)
+				note = "its agents: " + strings.Join(names, ", ")
 			}
 			return Detail{}, &AgentAddressError{"AgentNotFound", fmt.Sprintf("session %s has no agent named %s; %s", strings.Join(parts[:i+1], "/"), name, note)}
 		}

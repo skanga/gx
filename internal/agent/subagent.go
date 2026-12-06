@@ -19,7 +19,7 @@ import (
 
 var subagentTool = model.Tool{
 	Name:        "subagent",
-	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny.",
+	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation.",
 	Parameters: map[string]any{
 		"type":                 "object",
 		"required":             []string{"request"},
@@ -30,7 +30,7 @@ var subagentTool = model.Tool{
 				"required":             []string{"action", "agent"},
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny"}},
+					"action":  map[string]any{"type": "string", "enum": []string{"message", "approve", "deny", "stop", "close"}},
 					"agent":   map[string]string{"type": "string"},
 					"message": map[string]string{"type": "string"},
 					"profile": map[string]string{"type": "string"},
@@ -41,8 +41,11 @@ var subagentTool = model.Tool{
 }
 
 type askChild struct {
-	agent *Agent
-	done  chan struct{}
+	agent       *Agent
+	done        chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	outstanding int // protected by askChildren.mu
 }
 
 type askChildren struct {
@@ -51,7 +54,9 @@ type askChildren struct {
 	named     map[string]*askChild
 	approvals chan *childApproval
 	waiting   *childApproval
-	reports   chan string
+	mu        sync.Mutex
+	reports   []string
+	ready     chan struct{}
 	pending   int
 	workers   sync.WaitGroup
 }
@@ -61,7 +66,7 @@ type askChildren struct {
 // messages in order. Different children can work while the parent is replying.
 func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image, provider func(profile.AgentProfile) (Provider, string)) error {
 	ctx, cancel := context.WithCancel(ctx)
-	h := &askChildren{ctx: ctx, provider: provider, named: map[string]*askChild{}, approvals: make(chan *childApproval), reports: make(chan string)}
+	h := &askChildren{ctx: ctx, provider: provider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
 	a.children = h
 	defer func() {
 		cancel()
@@ -85,7 +90,15 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 				request.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
 				h.waiting = nil
 			}
-		case report := <-h.reports:
+		case <-h.ready:
+			h.mu.Lock()
+			report := h.reports[0]
+			h.reports[0] = ""
+			h.reports = h.reports[1:]
+			if len(h.reports) > 0 {
+				h.ready <- struct{}{}
+			}
+			h.mu.Unlock()
 			h.pending--
 			if a.AssistantText != nil {
 				a.AssistantText("\n")
@@ -113,6 +126,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
 	}
+	if req.Action == "stop" || req.Action == "close" {
+		return a.endChildWork(ctx, call, lifecycle, req.Agent, req.Action == "close")
+	}
 	if req.Action == "approve" || req.Action == "deny" {
 		return a.answerChildApproval(ctx, call, lifecycle, req.Agent, req.Action, req.Message)
 	}
@@ -136,12 +152,11 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return err
 	}
 	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", req.Agent)
-	if child.done != nil {
-		select {
-		case <-child.done:
-		default:
-			receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", req.Agent)
-		}
+	h.mu.Lock()
+	busy := child.outstanding > 0
+	h.mu.Unlock()
+	if busy {
+		receipt = fmt.Sprintf("%s is busy, so the message waits and starts its next turn. Its report arrives on its own.", req.Agent)
 	}
 	encoded, _ := json.Marshal(struct {
 		OK     bool   `json:"ok"`
@@ -152,35 +167,134 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err != nil {
 		return err
 	}
+	h.schedule(child, req.Agent, call.ID, req.Message)
+	if a.ToolEvent != nil {
+		a.ToolEvent(call, req.Agent, "completed", text, nil)
+	}
+	if !a.groupsTool(call) {
+		a.printToolResult(text+"\n", false)
+	}
+	return nil
+}
+
+// The parent schedules and stops work. The lock orders a stop against the
+// worker publishing its finished report, including while the parent is busy.
+func (h *askChildren) schedule(child *askChild, name, workID, message string) {
+	if child.ctx == nil {
+		child.ctx, child.cancel = context.WithCancel(h.ctx)
+	}
+	ctx := child.ctx
 	prev := child.done
 	done := make(chan struct{})
 	child.done = done
+	h.mu.Lock()
+	child.outstanding++
+	h.mu.Unlock()
 	h.pending++
 	h.workers.Add(1)
 	go func() {
 		defer h.workers.Done()
 		defer close(done)
 		if prev != nil {
-			select {
-			case <-prev:
-			case <-h.ctx.Done():
-				return
-			}
+			<-prev
 		}
-		if h.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
-		report := runChild(h.ctx, child.agent, req.Agent, call.ID, req.Message)
-		select {
-		case h.reports <- report:
-		case <-h.ctx.Done():
+		report := runChild(ctx, child.agent, name, workID, message)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		child.outstanding--
+		h.reports = append(h.reports, report)
+		if len(h.reports) == 1 {
+			h.ready <- struct{}{}
 		}
 	}()
+}
+
+func (a *Agent) endChildWork(ctx context.Context, call model.Call, lifecycle *toolHooks, name string, closeChild bool) error {
+	h := a.children
+	child := h.named[name]
+	if child == nil && !a.Session.HasChild(name) {
+		return a.recordSkipped(call, "invalid", "No open subagent named "+name+".")
+	}
+	if err := a.Session.Start(call, "End named child work"); err != nil {
+		return err
+	}
+	n := 0
+	if child != nil {
+		h.mu.Lock()
+		if r := h.waiting; r != nil && r.agent == name {
+			reason := "Your parent stopped you before answering this request. Do not retry it."
+			if closeChild {
+				reason = "Your parent closed you before answering this request. Do not retry it."
+			}
+			r.answer <- approvalAnswer{reason: reason}
+			h.waiting = nil
+		}
+		n = child.outstanding
+		if child.cancel != nil {
+			child.cancel()
+		}
+		child.outstanding = 0
+		h.mu.Unlock()
+		h.pending -= n
+		if child.done != nil {
+			<-child.done
+		}
+		child.ctx, child.cancel, child.done = nil, nil, nil
+	}
+	result := name + " was not working."
+	if n > 0 {
+		result = "Stopped " + name + ": its turn ended"
+		switch {
+		case n == 2:
+			result += ", and the message waiting for it was dropped"
+		case n > 2:
+			result += fmt.Sprintf(", and the %d messages waiting for it were dropped", n-1)
+		}
+		result += "."
+	}
+	status := "completed"
+	if closeChild {
+		if err := a.Session.ArchiveChild(name); err != nil {
+			status = "error"
+			result = fmt.Sprintf("The close of %s could not be saved: %v", name, err)
+		} else {
+			result = "Closed " + name
+			if n > 0 {
+				result += ", ending its turn"
+			}
+			result += "."
+			if n == 2 {
+				result += " The message waiting for it was dropped."
+			}
+			if n > 2 {
+				result += fmt.Sprintf(" The %d messages waiting for it were dropped.", n-1)
+			}
+			result += " A later message to " + name + " starts a new one."
+			if child != nil {
+				child.agent.Workspace.CloseShellJobs()
+				if err := child.agent.Session.Close(); err != nil {
+					return err
+				}
+				delete(h.named, name)
+			}
+		}
+	}
+	encoded, _ := json.Marshal(map[string]any{"ok": status == "completed", "result": result})
+	text, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: string(encoded)})
+	if err != nil {
+		return err
+	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, req.Agent, "completed", text, nil)
+		a.ToolEvent(call, name, status, text, nil)
 	}
 	if !a.groupsTool(call) {
-		a.printToolResult(text+"\n", false)
+		a.printToolResult(text+"\n", status != "completed")
 	}
 	return nil
 }
