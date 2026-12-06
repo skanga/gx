@@ -413,9 +413,13 @@ func (l *agentList) input(k key) bool {
 
 func (l *agentList) footer(height, width int, note agent.ActivityNote) []string {
 	if !l.browsing {
-		prompt, _ := l.draft().viewport(max(1, width-4))
+		draft := l.draft()
+		prompt, _ := draft.viewport(max(1, width-4))
 		hint := withActivityNote("PgUp/PgDn scroll · Ctrl+X agents · Esc main", note, width)
 		lines := []string{hint, "> " + clean(prompt)}
+		if wait := subagentWaitLabel(note, agentSwitchKey(draft, false)); wait != "" {
+			lines = append([]string{wait}, lines...)
+		}
 		if l.notice != "" {
 			lines = append([]string{l.notice}, lines...)
 		}
@@ -465,8 +469,26 @@ func withActivityNote(label string, note agent.ActivityNote, width int) string {
 	return label
 }
 
-func agentDraftShortcut(c *composer) string {
-	if len(c.text) == 0 && c.index == len(c.history) {
+func subagentWaitLabel(note agent.ActivityNote, shortcut string) string {
+	if note.WaitingOn == 0 {
+		return ""
+	}
+	label := "• waiting on " + recapCount(note.WaitingOn, "subagent", "subagents")
+	if note.WaitAge >= 0 {
+		label += " (" + note.WaitAge.String() + ")"
+	}
+	return label + " · " + shortcut + " to view"
+}
+
+func agentSwitchKey(c *composer, hasImages bool) string {
+	if len(c.text) == 0 && c.index == len(c.history) && !hasImages {
+		return "↓"
+	}
+	return "Ctrl+X"
+}
+
+func agentDraftShortcut(shortcut string) string {
+	if shortcut == "↓" {
 		return "main ↓"
 	}
 	return "main · Ctrl+X"

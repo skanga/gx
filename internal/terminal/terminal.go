@@ -442,7 +442,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			spare -= len(feedback)
 		}
 		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
-			feedback = append(feedback, palette.Paint("statusline", withActivityNote(agentDraftShortcut(c), t.drawnActivity, width-1)))
+			shortcut := agentSwitchKey(c, len(t.images) != 0)
+			if wait := subagentWaitLabel(t.drawnActivity, shortcut); wait != "" && spare > 1 {
+				feedback = append(feedback, palette.Paint("statusline", clipPanelText(wait, width-1)))
+				spare--
+			}
+			feedback = append(feedback, palette.Paint("statusline", withActivityNote(agentDraftShortcut(shortcut), t.drawnActivity, width-1)))
 			spare--
 		}
 		if spare > 0 && len(t.statusItems) > 0 {

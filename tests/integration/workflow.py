@@ -1411,7 +1411,26 @@ os.write(t.fd, b"\x18")
 t.expect(b"Agents 3")
 os.write(t.fd, b"\x1b[B\x1b[B\r")
 t.expect(b"Ctrl+X agents")
-t.send(b"Continue the helper conversation.")
+prompt = "Continue the helper conversation."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[A\r")
+    t.expect(b"waiting on 1 subagent (")
+    t.expect(" · ↓ to view".encode())
+    os.write(t.fd, b"draft")
+    t.expect(b"Ctrl+X to view")
+    os.write(t.fd, b"\x15\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+finally:
+    release.set()
+    del suspended_requests[prompt]
 t.expect(b"Helper continued.")
 t.expect(b"Child turn finished.")
 msgs = requests[-1]["messages"]
@@ -1494,6 +1513,7 @@ try:
     assert not any(m.get("content") == prompt for m in msgs)
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1049l")
+    t.expect(b"waiting on 1 subagent (")
     t.expect(b"2 subagents working")
     helper_release.set()
     t.expect(b"1 subagent working")

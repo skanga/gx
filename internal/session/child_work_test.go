@@ -159,3 +159,19 @@ func TestParentMessageQueueAndTypedInputBounds(t *testing.T) {
 		t.Fatal(direct, lines)
 	}
 }
+
+func TestNewestTurnEndMSDoesNotReuseEarlierReply(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	s.state.Messages = []model.Message{{Role: "assistant", TurnSummary: &model.TurnSummary{CompletedMS: 450}}}
+	if got := s.NewestTurnEndMS(); got != 450 {
+		t.Fatalf("completed turn ended at %d", got)
+	}
+	s.state.Messages = append(s.state.Messages, model.Message{Role: "user", Content: "Try again"})
+	if got := s.NewestTurnEndMS(); got != 0 {
+		t.Fatalf("unfinished turn inherited %d", got)
+	}
+	requireOK(t, s.InterruptTurn("partial", &model.TurnSummary{CompletedMS: 900}))
+	if got := s.NewestTurnEndMS(); got != 0 {
+		t.Fatalf("interrupted turn supplied %d", got)
+	}
+}

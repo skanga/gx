@@ -123,7 +123,11 @@ func (t *Terminal) paintTurnProgressLocked() {
 	t.progress.summary.observe(now)
 	label := t.progress.label(now)
 	if t.Agent != nil {
-		label = withActivityNote(label, t.Agent.HiddenActivity(""), w-1)
+		note := t.Agent.HiddenActivity("")
+		if wait := subagentWaitLabel(note, "↓"); wait != "" {
+			label = wait
+		}
+		label = withActivityNote(label, note, w-1)
 	}
 	label = wrapRows(label, w-1)[0]
 	if label == t.progress.painted {

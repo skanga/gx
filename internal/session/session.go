@@ -1277,6 +1277,20 @@ func (s *Session) LastInputTokens() (int64, bool) {
 	return 0, false
 }
 
+// NewestTurnEndMS returns the completion time of the most recent turn.
+func (s *Session) NewestTurnEndMS() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Interrupted || len(s.state.Messages) == 0 {
+		return 0
+	}
+	last := &s.state.Messages[len(s.state.Messages)-1]
+	if last.Role != "assistant" || len(last.Calls) != 0 || last.OutputCut != nil || last.TurnSummary == nil {
+		return 0
+	}
+	return last.TurnSummary.CompletedMS
+}
+
 // LatestCompletedTurn returns the final assistant summary and the operations
 // whose results belong to that turn. Steering messages stay in the same turn.
 func (s *Session) LatestCompletedTurn() (model.TurnSummary, []Operation, bool) {

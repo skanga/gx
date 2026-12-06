@@ -1094,6 +1094,8 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 }
 
 type ActivityNote struct {
+	WaitingOn      int
+	WaitAge        time.Duration // Negative when the parent has no saved completion time.
 	Text           string
 	NeedsAttention bool
 }
@@ -1103,6 +1105,7 @@ type ActivityNote struct {
 func (a *Agent) HiddenActivity(selected string) ActivityNote {
 	var waiting, working int
 	var note ActivityNote
+	var owner *Agent
 	observe := func(turn *rosterTurn, name string, child bool) {
 		if turn == nil {
 			return
@@ -1111,7 +1114,7 @@ func (a *Agent) HiddenActivity(selected string) ActivityNote {
 		case "needs approval", "has a question":
 			waiting++
 			if waiting == 1 {
-				note = ActivityNote{Text: name + " " + turn.state, NeedsAttention: true}
+				note.Text, note.NeedsAttention = name+" "+turn.state, true
 			}
 		case "", "working":
 			if child {
@@ -1123,12 +1126,30 @@ func (a *Agent) HiddenActivity(selected string) ActivityNote {
 		observe(a.rosterTurn.Load(), "main", false)
 	}
 	a.runningChildren.Range(func(id, writer any) bool {
+		child := writer.(*Agent)
+		turn := child.rosterTurn.Load()
 		if id != selected {
-			child := writer.(*Agent)
-			observe(child.rosterTurn.Load(), child.agentName, true)
+			observe(turn, child.agentName, true)
+		}
+		parent := child.parentAgent
+		if turn != nil && parent != nil && ((selected == "" && parent == a) || parent.Session.ID() == selected) {
+			owner = parent
+			note.WaitingOn++
 		}
 		return true
 	})
+	if owner != nil {
+		if owner.rosterTurn.Load() != nil {
+			note.WaitingOn = 0
+		} else {
+			note.WaitAge = -1
+			if ended := owner.Session.NewestTurnEndMS(); ended > 0 {
+				if age := time.Since(time.UnixMilli(ended)); age >= 0 {
+					note.WaitAge = age.Truncate(time.Second)
+				}
+			}
+		}
+	}
 	switch {
 	case waiting > 1:
 		note.Text = fmt.Sprintf("%d agents require attention", waiting)
