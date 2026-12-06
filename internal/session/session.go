@@ -228,7 +228,7 @@ func Open(root, repo string, resumeLast bool) (*Session, error) {
 			return nil, err
 		}
 		if len(ids) == 0 {
-			return nil, fmt.Errorf("no saved sessions for %s", repo)
+			return nil, fmt.Errorf("%w: %s", ErrNoSavedSessions, repo)
 		}
 		return OpenWorkspaceID(root, repo, ids[0])
 	}
@@ -290,9 +290,16 @@ func OpenWorkspaceID(root, repo, id string) (*Session, error) {
 	return open(root, repo, id, false)
 }
 
+var ErrInvalidSessionID = errors.New("invalid session ID")
+
 func open(root, repo, id string, rebind bool) (*Session, error) {
 	if !validID(id) {
-		return nil, fmt.Errorf("invalid session ID")
+		// gx snapshots have hexadecimal IDs. Other well-formed fx IDs
+		// are missing sessions, and never need a filesystem lookup.
+		if sessionIDPattern.MatchString(id) && id != "." && id != ".." {
+			return nil, fmt.Errorf("session %s: %w", id, os.ErrNotExist)
+		}
+		return nil, ErrInvalidSessionID
 	}
 	_, repo, err := location(root, repo)
 	if err != nil {

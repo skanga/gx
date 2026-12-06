@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -124,6 +125,45 @@ func TestAskCommandAfterContextLimit(t *testing.T) {
 	} {
 		if got := askCommandIndex(cli, tc.args); got != tc.want {
 			t.Errorf("%v: got %d want %d", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestResumeTargetAndUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		id      string
+		command string
+		hint    string
+	}{
+		{args: []string{"--resume=  last\t"}, id: "last"},
+		{args: []string{"-r", " session-id "}, id: "session-id"},
+		{args: []string{"session", "resume", " -session "}, command: "session resume -session"},
+		{args: []string{"session", "resume", "-session"}, command: "session resume -session"},
+		{args: []string{"session", "resume", "--fast"}, command: "session resume"},
+		{args: []string{"--resume", "  "}, hint: resumeUsage},
+		{args: []string{"session", "resume", ""}, hint: resumeUsage},
+		{args: []string{"session", "resume", "last", "another"}, hint: resumeUsage},
+		{args: []string{"session", "resume", "--fast", "last"}, hint: resumeUsage},
+		{args: []string{"--continue", "one", "two"}, hint: resumeUsage},
+		{args: []string{"resume", "last"}, hint: "gx resume was removed"},
+		{args: []string{"--resume-last", "ignored"}, hint: "use gx --resume last"},
+		{args: []string{"--resume-session.123"}, hint: "use gx --resume <id>"},
+		{args: []string{"session", "resume", "--resume", "--last"}, hint: "use gx session resume last"},
+		{args: []string{"session", "resume", "--id", "id"}, hint: "use gx session resume <id>"},
+		{args: []string{"--continue", "--resume", "last"}, hint: "unknown flag --resume"},
+		{args: []string{"setup"}, hint: "use gx login vercel --api-key"},
+	} {
+		cli := flag.NewFlagSet("gx", flag.ContinueOnError)
+		cli.Bool("fast", false, "")
+		got, cmd, err := parseLaunch(cli, tc.args)
+		if tc.hint != "" {
+			var usage *usageError
+			if !errors.As(err, &usage) || !strings.Contains(err.Error(), tc.hint) {
+				t.Errorf("%q: %v", tc.args, err)
+			}
+		} else if err != nil || got.resumeID != tc.id || strings.Join(cmd, " ") != tc.command {
+			t.Errorf("%q: %#v %v %v", tc.args, got, cmd, err)
 		}
 	}
 }

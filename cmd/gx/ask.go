@@ -46,7 +46,13 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 	f.BoolVar(&o.quiet, "quiet", false, "suppress assistant text")
 	f.BoolVar(&o.noSave, "no-save", false, "keep the conversation in memory")
 	f.BoolVar(&o.promptPermissions, "prompt-permissions", false, "allow approval prompts on terminal stdin")
-	f.StringVar(&o.resume, "resume", "", "continue last, a session ID or an absolute session folder")
+	f.Func("resume", "continue last, a session ID or an absolute session folder", func(value string) error {
+		o.resume = strings.Trim(value, " \t\r\n")
+		if o.resume == "" {
+			return errors.New("--resume requires last, a session ID or an absolute session folder")
+		}
+		return nil
+	})
 	f.StringVar(&o.system, "system", "", "replace the base system prompt")
 	f.UintVar(&o.timeout, "timeout", 0, "per-shell-command time limit in seconds")
 	f.BoolVar(&o.noColor, "no-color", false, "disable terminal colors")
@@ -89,7 +95,11 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 				if key == "h" || key == "help" {
 					return cli.Parse([]string{"-h"})
 				}
-				firstErr = unknownFlag(word, registeredFlags(cli))
+				if key == "resume-id" {
+					firstErr = errors.New("--resume-id was removed; use --resume <id>")
+				} else {
+					firstErr = unknownFlag(word, registeredFlags(cli))
+				}
 			}
 			continue
 		}
@@ -271,6 +281,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		var folder *session.InvalidSessionFolder
 		if errors.As(err, &folder) {
 			return o.inputFailure(2, "InvalidAskArgs", folder.Error())
+		}
+		if o.resume != "" {
+			switch {
+			case errors.Is(err, session.ErrNoSavedSessions):
+				return o.inputFailure(1, "NoSavedSessions", err.Error())
+			case errors.Is(err, session.ErrInvalidSessionID):
+				return o.inputFailure(1, "InvalidArgument", err.Error())
+			case errors.Is(err, os.ErrNotExist):
+				return o.inputFailure(1, "SessionNotFound", "session not found")
+			}
 		}
 		return fail(1, "SessionError", err)
 	}

@@ -170,11 +170,11 @@ legacy:
 }
 
 // Cursor IDs are ordering keys. They need not name an existing gx session.
-var cursorID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
 
 func ParseCursor(cursor string) (int64, string, error) {
 	parts := strings.SplitN(cursor, ":", 3)
-	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !cursorID.MatchString(parts[2]) || parts[2] == "." || parts[2] == ".." || strings.EqualFold(parts[2], "v2") {
+	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !sessionIDPattern.MatchString(parts[2]) || parts[2] == "." || parts[2] == ".." || strings.EqualFold(parts[2], "v2") {
 		return 0, "", errors.New("invalid sessions cursor")
 	}
 	after, err := strconv.ParseInt(parts[1], 10, 64)

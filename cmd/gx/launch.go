@@ -6,7 +6,19 @@ import (
 	"strings"
 )
 
+const resumeUsage = "gx session resume [last|<id>|<folder>] | -r, --resume [last|<id>|<folder>] | --continue | -c"
+const resumeHelp = "gx --resume\n\nContinue a saved interactive session.\n\n" + resumeUsage + "\n\nUse -r or --resume alone to choose a session. Use last for the most recently active session, or give its ID or absolute session folder. Use -c to continue the last session you worked in interactively in this workspace."
+
+func resumeTarget(raw string) (string, error) {
+	value := strings.Trim(raw, " \t\r\n")
+	if value == "" {
+		return "", &usageError{"usage: " + resumeUsage}
+	}
+	return value, nil
+}
+
 type launchOptions struct {
+	helpText   string
 	prompt     string
 	resumeID   string
 	resume     bool
@@ -38,26 +50,47 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			continue
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
+			if (word == "--help" || word == "-h") && (launch.resume || len(command) > 0) {
+				if len(command) > 0 {
+					launch.helpText = sessionUsage
+				} else {
+					launch.helpText = resumeHelp
+				}
+				break
+			}
+			if strings.HasPrefix(word, "--resume-") {
+				if word == "--resume-last" {
+					return launch, nil, &usageError{"--resume-last was removed; use gx --resume last"}
+				}
+				return launch, nil, &usageError{"--resume-<id> was removed; use gx --resume <id>"}
+			}
 			key, value, assigned := strings.Cut(strings.TrimLeft(word, "-"), "=")
 			if err := directoryFlagError(key, value, assigned, args[i+1:]); err != nil {
 				return launch, nil, err
 			}
 			switch key {
 			case "r", "resume", "c", "continue":
+				if launch.resume || len(command) > 0 {
+					return launch, nil, unknownFlag(word, nil)
+				}
 				launch.resume = true
-				launch.pick = false
 				launch.remembered = key == "c" || key == "continue"
-				launch.resumeID = ""
-				if assigned {
-					if key == "c" || key == "continue" || value == "" {
-						return launch, nil, fmt.Errorf("invalid resume target in %q", word)
-					}
-					launch.resumeID = value
-				} else if (key == "r" || key == "resume") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				if launch.remembered && assigned {
+					name, _, _ := strings.Cut(word, "=")
+					return launch, nil, &usageError{name + " doesn't take a value"}
+				}
+				if !assigned && !launch.remembered && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") && args[i+1] != "-h" {
 					i++
-					launch.resumeID = args[i]
-				} else if word == "-r" || word == "--resume" {
-					launch.pick = true
+					value, assigned = args[i], true
+				}
+				if assigned {
+					target, err := resumeTarget(value)
+					if err != nil {
+						return launch, nil, err
+					}
+					launch.resumeID = target
+				} else {
+					launch.pick = word == "-r" || word == "--resume"
 				}
 				continue
 			}
@@ -80,17 +113,38 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			}
 			continue
 		}
-		if len(command) >= 2 && command[0] == "session" && command[1] == "resume" {
-			command = append(command, word)
-			continue
+		// Only session resume continues through this parser after its verb.
+		if len(command) != 0 {
+			return launch, nil, &usageError{"usage: " + resumeUsage}
 		}
 		if launch.prompt == "" && !launch.resume && !literal {
 			if word == "session" && i+1 < len(args) && args[i+1] == "resume" {
 				command = []string{"session", "resume"}
 				i++
+				if i+1 < len(args) {
+					next := args[i+1]
+					switch next {
+					case "--id":
+						return launch, nil, &usageError{"session resume: --id was removed; use gx session resume <id>"}
+					case "--resume":
+						return launch, nil, &usageError{"session resume: --resume --last was removed; use gx session resume last"}
+					}
+					if !strings.HasPrefix(next, "--") && next != "-h" && !(strings.HasPrefix(next, "-") && cli.Lookup(strings.TrimPrefix(next, "-")) != nil) {
+						target, err := resumeTarget(next)
+						if err != nil {
+							return launch, nil, err
+						}
+						command = append(command, target)
+						i++
+					}
+				}
 				continue
 			}
 			switch word {
+			case "resume":
+				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
+			case "setup":
+				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
 			case "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
 				command = args[i:]
 			case "pr", "issue", "hook", "slack", "upgrade", "update", "acp":
@@ -105,6 +159,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 
 		}
 		if launch.prompt != "" {
+			if launch.resume {
+				return launch, nil, &usageError{"usage: " + resumeUsage}
+			}
 			return launch, nil, fmt.Errorf("quote the initial prompt as a single argument")
 		}
 		if strings.TrimSpace(word) == "" {

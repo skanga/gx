@@ -2541,10 +2541,22 @@ sid = t.status(1, True)
 t.close()
 assert str(launch_dir) in requests.pop()["messages"][0]["content"]
 session_folder = repo.parent / "state" / "session-files" / sid
-for flags in [("--resume", str(session_folder) + "/"), ("session", "resume", str(session_folder))]:
+for flags in [("--resume", "  " + str(session_folder) + "/  "), ("session", "resume", " " + sid + " "), ("session", "resume", str(session_folder))]:
     t = Terminal(flags=flags)
     assert t.status(1, True) == sid
     t.close()
+for flags, hint in [
+    (("resume", "last"), "gx --resume"),
+    (("--resume-last",), "gx --resume last"),
+    (("session", "resume", "--id", sid), "gx session resume <id>"),
+    (("session", "resume", "last", "extra"), "usage: gx session resume"),
+]:
+    rejected = subprocess.run([binary, *flags], cwd=repo, env=env, capture_output=True)
+    assert rejected.returncode == 2 and not rejected.stdout and hint.encode() in rejected.stderr, rejected
+for value, code, label in [("  ", 2, "InvalidAskArgs"), ("absent-session", 1, "SessionNotFound"), ("../invalid", 1, "InvalidArgument"), (" last ", 1, "NoSavedSessions")]:
+    empty_home = dict(env, GX_HOME=str(tmp / "missing-resume-home"))
+    failed = subprocess.run([binary, "ask", "--resume", value, "--json", "continue"], cwd=repo, env=empty_home, capture_output=True)
+    assert failed.returncode == code and json.loads(failed.stdout)["error"] == label and not failed.stderr, failed
 for flags in [("--resume", str(repo)), ("session", "resume", str(repo)), ("ask", "--resume", str(repo), "continue")]:
     rejected = subprocess.run([binary, *flags], cwd=repo, env=env, capture_output=True)
     assert rejected.returncode == 2 and not rejected.stdout, rejected

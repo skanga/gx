@@ -159,6 +159,10 @@ func run() error {
 		}
 		return err
 	}
+	if launch.helpText != "" {
+		fmt.Fprintln(os.Stdout, launch.helpText)
+		return nil
+	}
 	var verb, subcommand string
 	if len(command) > 0 {
 		verb = command[0]
@@ -479,9 +483,6 @@ func run() error {
 	resumeID := launch.resumeID
 	if verb == "session" && subcommand == "resume" {
 		args := command[2:]
-		if len(args) > 1 {
-			return fmt.Errorf("usage: gx session resume [last|id|folder]")
-		}
 		if len(args) == 1 {
 			resumeID = args[0]
 		}

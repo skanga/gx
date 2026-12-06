@@ -1,6 +1,6 @@
 # gx
 
-gx is an interactive Go coding agent. Start it in a project, describe a change, and follow the tool calls and diffs in your terminal. Press Ctrl-C to stop a turn. Restart with `gx -resume` to pick up the conversation and review earlier edits.
+gx is an interactive Go coding agent. Start it in a project, describe a change, and follow the tool calls and diffs in your terminal. Press Ctrl-C to stop a turn. Restart with `gx -c` to continue your last interactive conversation in the workspace, or `gx -r` to choose a saved session.
 
 ## Install
 
