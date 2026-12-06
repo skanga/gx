@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -809,6 +810,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	child := &askChild{agent: &Agent{
 		parentAgent:    a,
 		agentName:      name,
+		childOrdinal:   a.rootAgent().nextChildOrdinal.Add(1),
 		Session:        s,
 		Workspace:      a.Workspace.ChildWorkspace(),
 		Provider:       childProvider,
@@ -1093,6 +1095,40 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 	now := time.Now()
 	a.rosterTurn.Store(&rosterTurn{started: turn.started, paused: now, state: state})
 	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
+}
+
+// ActiveSubagent describes one live turn for host-terminal status reporting.
+type ActiveSubagent struct {
+	ID, Name, Wait string
+	ordinal        uint64
+}
+
+func (a *Agent) ActiveSubagents() []ActiveSubagent {
+	var rows []ActiveSubagent
+	a.runningChildren.Range(func(id, writer any) bool {
+		child := writer.(*Agent)
+		if turn := child.rosterTurn.Load(); turn != nil {
+			row := ActiveSubagent{ID: id.(string), Name: child.agentName, ordinal: child.childOrdinal}
+			switch turn.state {
+			case "needs approval":
+				row.Wait = "permission"
+			case "has a question":
+				row.Wait = "question"
+			}
+			rows = append(rows, row)
+		}
+		return true
+	})
+	slices.SortFunc(rows, func(a, b ActiveSubagent) int {
+		if (a.Wait == "") != (b.Wait == "") {
+			if a.Wait != "" {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ordinal, b.ordinal)
+	})
+	return rows
 }
 
 type ActivityNote struct {

@@ -48,6 +48,8 @@ type Agent struct {
 	ChildProvider           func(profile.AgentProfile) (Provider, string)
 	parentAgent             *Agent
 	agentName               string
+	childOrdinal            uint64
+	nextChildOrdinal        atomic.Uint64
 	reportWhileWaiting      func() error
 	interactiveHost         atomic.Pointer[askChildren]
 	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns

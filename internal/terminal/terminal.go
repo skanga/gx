@@ -1889,6 +1889,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return cause.Stopped(), nil
 	}
 	defer func() { t.joinForSessionSwitch = nil }()
+	childRecords := make(childProgramRecords)
 	var lastStatus string
 	var compacted bool
 	if t.raw {
@@ -1898,7 +1899,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if tabTimer != nil {
 				tabTimer.Stop()
 			}
-			end := clearTitle + clearProgramStatus
+			end := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
 			if tab.progress {
 				end += clearProgress
 			}
@@ -2012,6 +2013,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				wire += status
 				lastStatus = status
 			}
+			wire += childRecords.update(t.Agent.ActiveSubagents(), waiting, pendingQuestions)
 			if wire != "" {
 				_ = t.writeControl(wire)
 			}
@@ -2094,9 +2096,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			continue
 		}
 		var questionDone <-chan struct{}
-		questions := t.questions
 		if waiting != nil {
-			questions = nil
 			questionDone = waiting.ctx.Done()
 		}
 		visibleCredits := creditsReply
@@ -2274,7 +2274,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else {
 				return nil
 			}
-		case q := <-questions:
+		case q := <-t.questions:
 			if q.ctx.Err() == nil {
 				pendingQuestions = append(pendingQuestions, q)
 				t.playSound("attention")

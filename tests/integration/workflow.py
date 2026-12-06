@@ -1257,6 +1257,9 @@ for allow in (False, True):
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     t.expect(b"needs approval")
+    approvals = re.findall(rb"state=blocked:kind=permission:id=subagent/([0-9a-f]{32}):app=gx:title=cmV2aWV3ZXI=:msg=([A-Za-z0-9+/=]+)", t.output)
+    assert approvals and b"direct-child-result" in base64.b64decode(approvals[-1][1]), approvals
+    reviewer_id = approvals[-1][0]
     assert len(requests) == 1
     os.write(t.fd, b"\x1b")
     t.expect(b"Approval for reviewer")
@@ -1368,6 +1371,9 @@ t.expect(b"state=done:app=gx")
 answers = {json.loads(r["messages"][-1]["content"])[0]["answer"] for r in requests
            if r["messages"][-1]["role"] == "tool" and "answer" in r["messages"][-1]["content"]}
 assert answers == {"Yes", "No"}, answers
+reviewer_question = base64.b64encode(b"Q1 of 1: Reviewer choice? [1] Yes [2] No [3] Other (free text)")
+assert b"blocked:kind=question:id=subagent/" + reviewer_id + b":app=gx:title=cmV2aWV3ZXI=:msg=" + reviewer_question in t.output
+assert b"clear:id=subagent/" + reviewer_id in t.output
 steps = [("ask_user_question", {"questions": [{"question": "Which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
 # Selecting a child with an unanswered question restores that child's batch.
 requests.clear()
