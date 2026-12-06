@@ -27,6 +27,7 @@ var zshCapture string
 type shellSnapshot struct {
 	names                 map[string]struct{}
 	path, replay, zdotdir string
+	failure               string
 	env                   []string
 	files                 []startupFile
 }
@@ -61,14 +62,42 @@ func startupFiles(shell, moved string) []startupFile {
 }
 
 type shellSnapshotCache struct {
-	mu      sync.Mutex
-	epoch   uint64
-	dirty   bool
-	loading chan struct{}
-	current *shellSnapshot // A nil environment records a failed capture.
+	mu                     sync.Mutex
+	epoch                  uint64
+	dirty                  bool
+	loading                chan struct{}
+	current                *shellSnapshot // A nil environment records a failed capture.
+	uiNotice, resultNotice string
 }
 
 var startupCache shellSnapshotCache
+
+// The terminal and the tool result each report a fallback once.
+func (c *shellSnapshotCache) setCurrentLocked(s *shellSnapshot) {
+	c.current = s
+	notice := ""
+	if s.failure != "" {
+		notice = "shell snapshot unavailable (" + s.failure + "); startup files run for every command"
+	}
+	c.uiNotice, c.resultNotice = notice, notice
+}
+
+// TakeShellStartupNotice returns the pending user-facing fallback notice once.
+func TakeShellStartupNotice() string {
+	startupCache.mu.Lock()
+	defer startupCache.mu.Unlock()
+	notice := startupCache.uiNotice
+	startupCache.uiNotice = ""
+	return notice
+}
+
+func (c *shellSnapshotCache) takeResultNotice() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	notice := c.resultNotice
+	c.resultNotice = ""
+	return notice
+}
 
 func (c *shellSnapshotCache) invalidateLocked() {
 	if !c.dirty {
@@ -145,49 +174,72 @@ func (c *shellSnapshotCache) acquire(ctx context.Context, shell, dir string, app
 			c.mu.Unlock()
 			continue
 		}
-		if wait := c.loading; wait != nil {
-			c.mu.Unlock()
-			select {
-			case <-wait:
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		wait := c.loading
+		if wait == nil {
+			wait = make(chan struct{})
+			c.loading = wait
+			c.dirty = false
+			// Startup capture belongs to the cache. A cancelled command
+			// can leave another caller waiting for the same generation.
+			go c.capture(shell, dir, approved, wait)
 		}
-		wait := make(chan struct{})
-		c.loading = wait
-		c.dirty = false
-		epoch := c.epoch
 		c.mu.Unlock()
-		s := captureStartup(ctx, shell, dir)
-		c.mu.Lock()
-		if epoch == c.epoch && ctx.Err() == nil {
-			c.current = s
-		}
-		close(wait)
-		c.loading = nil
-		c.mu.Unlock()
-		if ctx.Err() != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		if epoch != c.revision("") {
-			return nil, errors.New("shell startup changed during capture; request the command again")
-		}
-		return s, nil
 	}
 }
 
-type captureBuffer struct{ data bytes.Buffer }
-
-func (b *captureBuffer) Write(p []byte) (int, error) {
-	if b.data.Len()+len(p) > 8<<20 {
-		return 0, errors.New("shell startup capture exceeds 8 MiB")
+func (c *shellSnapshotCache) capture(shell, dir string, epoch uint64, done chan struct{}) {
+	snapshot := captureStartup(context.Background(), shell, dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if epoch == c.epoch {
+		c.setCurrentLocked(snapshot)
 	}
-	return b.data.Write(p)
+	c.loading = nil
+	close(done)
+}
+
+// Read only through the final marker. Login scripts can leave the shell or a
+// descendant holding stdout open after the snapshot has been written.
+func readStartupPayload(ctx context.Context, cmd *exec.Cmd, end []byte) ([]byte, string) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "the login shell could not start"
+	}
+	defer stdout.Close()
+	configureCaptureSession(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, "the login shell could not start"
+	}
+	stop := context.AfterFunc(ctx, func() { stdout.Close() })
+	defer func() { stop(); endCaptureSession(cmd); cmd.Wait() }()
+	var payload bytes.Buffer
+	var chunk [64 << 10]byte
+	for {
+		n, err := stdout.Read(chunk[:])
+		if ctx.Err() != nil {
+			return nil, "the login shell did not finish within 10 s"
+		}
+		if payload.Len()+n > 8<<20 {
+			return nil, "the captured state exceeded 8 MiB"
+		}
+		start := max(0, payload.Len()-len(end)+1)
+		payload.Write(chunk[:n])
+		if i := bytes.Index(payload.Bytes()[start:], end); i >= 0 {
+			return payload.Bytes()[:start+i+len(end)], ""
+		}
+		if err != nil {
+			return nil, "the login shell exited before reporting its state"
+		}
+	}
 }
 
 func captureStartup(ctx context.Context, shell, dir string) *shellSnapshot {
-	s := &shellSnapshot{path: shell, files: startupFiles(shell, "")}
+	s := &shellSnapshot{path: shell, files: startupFiles(shell, ""), failure: "the login shell exited before reporting its state"}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return s
@@ -200,72 +252,83 @@ func captureStartup(ctx context.Context, shell, dir string) *shellSnapshot {
 	run := ShellRun{Profile: "user", ShellPath: shell, Command: strings.ReplaceAll(script, "@NONCE@", id)}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, run.profileArgs()...)
+	cmd := exec.Command(shell, run.profileArgs()...)
 	cmd.Dir = dir
 	cmd.Env = append(childEnvironment(), "AI_AGENT=gx")
-	configureProcess(cmd)
-	cmd.WaitDelay = time.Second
-	var buf captureBuffer
-	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil {
-		return s
-	}
 	tag := "GXSNAP:" + id + ":"
-	_, payload, ok := strings.Cut(buf.data.String(), tag+"ENV\x00")
-	if !ok {
+	data, failure := readStartupPayload(ctx, cmd, []byte("\x00"+tag+"END\x00"))
+	if failure != "" {
+		s.failure = failure
 		return s
 	}
-	env, rest, ok := strings.Cut(payload, tag+"NAMES\x00")
-	if !ok {
+	if !s.parsePayload(string(data), tag) {
 		return s
-	}
-	names, rest, ok := strings.Cut(rest, tag+"REPLAY\x00")
-	if !ok {
-		return s
-	}
-	replay, _, ok := strings.Cut(rest, "\x00"+tag+"END\x00")
-	if !ok {
-		return s
-	}
-	var kept []string
-	for _, entry := range strings.Split(strings.TrimSuffix(env, "\x00"), "\x00") {
-		name, value, ok := strings.Cut(entry, "=")
-		if !ok || name == "" {
-			return s
-		}
-		switch name {
-		case "PWD", "OLDPWD", "SHLVL", "_", "GX_MCP_LOOKUP_V1", "GX_API_KEY", "OPENAI_API_KEY", "BASH_ENV":
-			continue
-		case "ZDOTDIR":
-			s.zdotdir = value
-		}
-		kept = append(kept, entry)
 	}
 	if s.zdotdir != "" {
 		extended := startupFiles(shell, s.zdotdir)
 		s.files = append(s.files, extended[len(s.files):]...)
 	}
-	s.names = make(map[string]struct{})
-	for _, name := range strings.Split(names, "\x00") {
-		if name != "" {
-			s.names[name] = struct{}{}
-		}
-	}
-	s.env, s.replay = kept, replay
 	return s
 }
 
-// The replay travels on stdin so a large collection of functions fits without
-// consuming argv space. The user's command sees EOF, as in a normal captured run.
+func (s *shellSnapshot) parsePayload(data, tag string) bool {
+	_, rest, ok := strings.Cut(data, tag+"ENV\x00")
+	if !ok {
+		return false
+	}
+	env := make([]string, 0)
+	names := make(map[string]struct{})
+	inNames := false
+	for {
+		var entry string
+		entry, rest, ok = strings.Cut(rest, "\x00")
+		if !ok {
+			return false
+		}
+		if inNames {
+			if entry == tag+"REPLAY" {
+				break
+			}
+			if entry != "" {
+				names[entry] = struct{}{}
+			}
+			continue
+		}
+		if entry == tag+"NAMES" {
+			inNames = true
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			return false
+		}
+		switch key {
+		case "PWD", "OLDPWD", "SHLVL", "_", "GX_MCP_LOOKUP_V1", "GX_API_KEY", "OPENAI_API_KEY", "BASH_ENV":
+			continue
+		case "ZDOTDIR":
+			s.zdotdir = value
+		}
+		env = append(env, entry)
+	}
+	replay, _, ok := strings.Cut(rest, "\x00"+tag+"END\x00")
+	if !ok {
+		return false
+	}
+	s.env, s.names, s.replay, s.failure = env, names, replay, ""
+	return true
+}
+
 // Keep a failed generation on full startup until its fingerprint changes.
 func (c *shellSnapshotCache) replayFailed(s *shellSnapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current == s {
-		c.current = &shellSnapshot{path: s.path, files: s.files, zdotdir: s.zdotdir}
+		c.setCurrentLocked(&shellSnapshot{path: s.path, files: s.files, zdotdir: s.zdotdir, failure: "the captured state could not be restored"})
 	}
 }
 
+// The replay travels on stdin so a large collection of functions fits without
+// consuming argv space. The user command sees EOF.
 func (s *shellSnapshot) command(ctx context.Context, command string, status *os.File) *exec.Cmd {
 	args := []string{"--noprofile", "--norc", "-O", "expand_aliases"}
 	// Older Bash releases can stop reading a pipe at the first buffer boundary.

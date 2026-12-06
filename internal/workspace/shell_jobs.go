@@ -479,6 +479,7 @@ waiting:
 		Quiet           *int64  `json:"quiet_ms,omitempty"`
 		SteeringNotice  string  `json:"steering_notice,omitempty"`
 		QuietNotice     string  `json:"quiet_notice,omitempty"`
+		Notice          string  `json:"notice,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
 	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
 	if safe, escaped := shellDisplay(result.Output); escaped {
@@ -539,6 +540,9 @@ waiting:
 	result.FullOutput = handle
 	if replayErr != nil {
 		result.ReplayError = "Exact output could not be saved: " + replayErr.Error()
+	}
+	if started {
+		result.Notice = startupCache.takeResultNotice()
 	}
 	raw, err := json.Marshal(result)
 	j.delivered = j.delivered || j.output.total > 0

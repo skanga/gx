@@ -1375,8 +1375,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		runErr = nil
 	}
 	t.Agent.GroupToolOutput = t.groupsTool
+	reportShellNotice := func() {
+		if notice := workspace.TakeShellStartupNotice(); notice != "" {
+			t.print("[notice] " + notice + "\n")
+		}
+	}
 	previousToolEvent := t.Agent.ToolEvent
 	t.Agent.ToolEvent = func(c model.Call, target, status, result string, e *session.EditSummary) {
+		reportShellNotice()
 		if previousToolEvent != nil {
 			previousToolEvent(c, target, status, result, e)
 		}
@@ -2401,6 +2407,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				redraw()
 			}
 		case <-progressTick:
+			reportShellNotice()
 			if waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 				t.mu.Lock()
 				editing := t.frame != ""

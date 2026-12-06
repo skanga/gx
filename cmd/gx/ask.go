@@ -568,7 +568,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if o.events {
 		writeErr = encoder.Encode(map[string]string{"type": "turn_start", "model": client.Model, "provider": client.Protocol, "session_id": s.ID()})
 	}
+	reportShellNotice := func() {
+		if notice := workspace.TakeShellStartupNotice(); notice != "" {
+			a.Notice(notice)
+		}
+	}
 	a.ToolEvent = func(call model.Call, _, status, result string, edit *session.EditSummary) {
+		reportShellNotice()
 		var args struct{ Path, Command, Query string }
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		target := args.Path
@@ -621,6 +627,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		a.ChildProvider = childProvider(&a, newClient)
 	}
 	err = a.RunWithImages(ctx, prompt, images)
+	reportShellNotice()
 	if writeErr != nil {
 		return writeErr
 	}

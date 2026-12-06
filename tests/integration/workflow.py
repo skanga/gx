@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import pwd
 import re
 import select
 import shlex
@@ -2568,6 +2569,30 @@ script.unlink()
 (repo / "retry-count").unlink()
 steps = []
 requests.clear()
+
+# A failed Bash capture reports full startup once to each surface and to the model.
+if Path(pwd.getpwuid(os.getuid()).pw_shell).name == "bash":
+    startup = tmp / "incomplete-snapshot.bash"
+    startup.write_text('case "$BASH_EXECUTION_STRING" in *GXSNAP:*) exit 0;; esac\n')
+    notice_env = dict(job_env, BASH_ENV=str(startup))
+    for ask in (False, True):
+        steps = [("shell", {"command": "printf snapshot-check", "profile": "user"})] * 2
+        requests.clear()
+        if ask:
+            t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Run the shell checks."),
+                         first_output=b"gx ask --help", extra_env=notice_env)
+        else:
+            t = Terminal(extra_env=notice_env)
+            t.send(b"Run the shell checks.")
+        t.expect(b"startup files run for every command")
+        t.expect(b"Session continued.")
+        assert t.output.count(b"[notice] shell snapshot unavailable") == 1
+        results = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+        assert len(results) == 2 and results[0]["notice"].endswith("startup files run for every command")
+        assert "notice" not in results[1] and all(r["output_delta"] == "snapshot-check" for r in results)
+        t.close(finished=ask)
+    steps = []
+    requests.clear()
 
 # The same file can appear through different names and on both sides of another read.
 note = repo / "real note.md"

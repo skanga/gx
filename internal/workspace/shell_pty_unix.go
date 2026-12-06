@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"time"
 
@@ -18,6 +19,16 @@ import (
 )
 
 const supportsShellTTY = true
+
+// The capture shell must have no controlling terminal. Reap its session
+// before waiting for the leader so its PID still identifies this session.
+func configureCaptureSession(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
+func endCaptureSession(cmd *exec.Cmd) {
+	pid := cmd.Process.Pid
+	cmd.Process.Signal(unix.SIGSTOP)
+	killPTYChildren(pid)
+	unix.Kill(-pid, unix.SIGKILL)
+}
 
 func runShellTTY(cmd *exec.Cmd, job *shellJob) error {
 	master, slave, err := pty.Open()
