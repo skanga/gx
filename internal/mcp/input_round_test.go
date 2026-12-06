@@ -19,24 +19,25 @@ func TestConfirmationRoundOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	responses, cancelled, err := answerConfirmations(context.Background(), "fixture", items, func(_ context.Context, server, message, field string) (string, error) {
+	responses, cancelled, err := answerConfirmations(context.Background(), "fixture", items, func(_ context.Context, server string, form Form) (FormAnswer, error) {
+		message, field := form.Message, form.Fields[0].Name
 		if server != "fixture" || message != "Continue?" || field != "confirmed" {
 			t.Fatalf("prompt: %q %q %q", server, message, field)
 		}
 		calls++
 		if calls == 1 {
-			return "no", nil
+			return FormAnswer{"accept", map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
 		}
-		return "cancel", nil
+		return FormAnswer{Action: "cancel"}, nil
 	})
 	const want = `{"z":{"action":"accept","content":{"confirmed":false}},"a\u0062":{"action":"cancel"},"c":{"action":"cancel"}}`
 	if err != nil || !cancelled || calls != 2 || string(responses) != want {
 		t.Fatalf("calls=%d cancelled=%v response=%s err=%v", calls, cancelled, responses, err)
 	}
 	items[2].raw = json.RawMessage(`{"method":"roots/list"}`)
-	_, _, err = answerConfirmations(context.Background(), "fixture", items, func(context.Context, string, string, string) (string, error) {
+	_, _, err = answerConfirmations(context.Background(), "fixture", items, func(context.Context, string, Form) (FormAnswer, error) {
 		t.Fatal("showed a partial round")
-		return "", nil
+		return FormAnswer{}, nil
 	})
 	if err != unsupportedInput {
 		t.Fatal(err)

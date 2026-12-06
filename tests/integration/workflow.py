@@ -5022,6 +5022,33 @@ for action, key in [("yes", b"1"), ("no", b"2"), ("decline", b"3"), ("cancel", b
     assert len(requests) == (1 if action == "cancel" else 2), len(requests)
     t.close()
 cfg.pop("operation_timeout_ms")
+for variant in ("profile", "choice"):
+    cfg["env"]["MODE"] = "confirm-" + variant
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    wire.write_text("")
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("--full-access",))
+    t.send(b"Fill out the form.")
+    if variant == "choice":
+        t.expect(b"requests next")
+        os.write(t.fd, b"1")
+    else:
+        for label, value in [(b"requests name", b"Al\r"), (b"requested pattern", b"Ana\r"),
+                             (b"requests age", b"17\r"), (b"below the minimum", b"23\r"),
+                             (b"requests ratio", b"0.3\r"), (b"requests enabled", b"2"),
+                             (b"requests color", b"2"), (b"requests tags", b"2"),
+                             (b"[x] Beta", b"3"), (b"requests note", b"\x1b[B\r"),
+                             (b"Current values:", b"1")]:
+            t.expect(label)
+            if label == b"Current values:":
+                assert wire.read_text().splitlines().count("tools/call") == 1
+            os.write(t.fd, value)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
+    assert len(requests) == 2
+    t.close()
 cfg["env"]["MODE"] = "modern"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 

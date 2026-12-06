@@ -14,6 +14,7 @@ import (
 
 type questionBatch struct {
 	choicesOnly                 bool
+	allowEmpty                  bool
 	entries                     []agent.Question
 	current                     int
 	selected                    []int
@@ -25,11 +26,7 @@ type questionBatch struct {
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
-	return t.questionAnswers(ctx, entries, false)
-}
-
-func (t *Terminal) questionAnswers(ctx context.Context, entries []agent.Question, choicesOnly bool) ([]string, error) {
-	b := &questionBatch{choicesOnly: choicesOnly, entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
+	b := &questionBatch{entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
 	answer, err := t.awaitQuestion(question{ctx: ctx, batch: b, response: make(chan string, 1)})
 	if err != nil || answer == "" {
 		return nil, err
@@ -41,6 +38,10 @@ func (b *questionBatch) status() string {
 	q := b.entries[b.current]
 	var choices strings.Builder
 	for i, opt := range q.Options {
+		if choices.Len() > 1500 {
+			choices.WriteString(" …")
+			break
+		}
 		fmt.Fprintf(&choices, " [%d] %s", i+1, statusLine(opt.Label, 160))
 	}
 	if !b.choicesOnly {
@@ -101,7 +102,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	case at == len(opts):
 		draft.edit(ev.key)
 		return false, false
-	case ev.key >= '1' && ev.key < '1'+key(count):
+	case ev.key >= '1' && ev.key <= '9' && ev.key < '1'+key(count):
 		at = int(ev.key - '1')
 		b.selected[i] = at
 		if at == len(opts) {
@@ -112,7 +113,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	}
 	if at == len(opts) {
 		answer := draft.expandedDraft()
-		if strings.TrimSpace(answer) == "" {
+		if !b.allowEmpty && strings.TrimSpace(answer) == "" {
 			return false, false
 		}
 		b.answers[i] = answer
@@ -121,7 +122,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	}
 	for step := 1; step <= len(b.entries); step++ {
 		next := (i + step) % len(b.entries)
-		if b.answers[next] == "" {
+		if !b.allowEmpty && b.answers[next] == "" {
 			b.current = next
 			return false, false
 		}
@@ -140,7 +141,11 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	}
 	head := fmt.Sprintf("Q%d of %d: ", i+1, len(b.entries))
 	if b.renderedWidth != width || b.renderedPage != i {
-		b.questionText = questionMarkdown(q.Text, width-len(head)-1, false)
+		if b.choicesOnly || b.allowEmpty {
+			b.questionText = q.Text
+		} else {
+			b.questionText = questionMarkdown(q.Text, width-len(head)-1, false)
+		}
 		b.descriptions = make([]string, len(q.Options))
 		for n, opt := range q.Options {
 			if opt.Description != "" {
@@ -219,31 +224,4 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		cursorRow = selectedRow - start
 	}
 	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn, width, height)
-}
-
-func (t *Terminal) confirmMCP(ctx context.Context, server, message, field string) (string, error) {
-	text := fmt.Sprintf("MCP server %s requests %s. %s", statusLine(server, 128), statusLine(field, 256), statusLine(message, 1024))
-	options := []agent.QuestionOption{{Label: "Yes"}, {Label: "No"}, {Label: "Decline"}}
-	for {
-		answers, err := t.questionAnswers(ctx, []agent.Question{{Text: text, Options: options}}, true)
-		if err != nil || len(answers) == 0 {
-			return "cancel", err
-		}
-		choice := strings.ToLower(answers[0])
-		switch choice {
-		case "decline", "cancel":
-			return choice, nil
-		case "yes", "no":
-			review, err := t.questionAnswers(ctx, []agent.Question{{Text: "Send " + choice + " to MCP server " + statusLine(server, 128) + " for " + statusLine(field, 256) + "?", Options: []agent.QuestionOption{{Label: "Submit"}, {Label: "Edit"}, {Label: "Decline"}}}}, true)
-			if err != nil || len(review) == 0 {
-				return "cancel", err
-			}
-			switch review[0] {
-			case "Submit":
-				return choice, nil
-			case "Decline":
-				return "decline", nil
-			}
-		}
-	}
 }

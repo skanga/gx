@@ -147,6 +147,20 @@ for line in sys.stdin:
             if "inputResponses" not in params:
                 request = {"method": "elicitation/create", "params": {"message": "Continue?", "requestedSchema": {
                     "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}
+                if mode == "confirm-profile":
+                    fields = {
+                        "name": {"type":"string","minLength":3,"pattern":"^.{3}$"},
+                        "age": {"type":"integer","minimum":18,"maximum":120},
+                        "ratio": {"type":"number","multipleOf":0.1},
+                        "enabled": {"type":"boolean"},
+                        "color": {"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]},
+                        "tags": {"type":"array","items":{"anyOf":[{"const":"a","title":"Alpha"},{"const":"b","title":"Beta"}]},"minItems":1},
+                        "note": {"type":"string","default":"retained"},
+                    }
+                    request["params"]["requestedSchema"] = {"type":"object","properties":fields,"required":list(fields)[:-1]}
+                if mode == "confirm-choice":
+                    request["params"]["requestedSchema"] = {"type":"object","properties":{"next":{"type":"string",
+                        "oneOf":[{"const":"keep","title":"Decline"},{"const":"later","title":"Later"}]}}}
                 reply = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"resultType": "input_required",
                     "requestState": "opaque", "inputRequests": {"confirm": request}}})
                 print(reply.replace('"confirm":', r'"conf\u0069rm":'), flush=True)
@@ -155,6 +169,10 @@ for line in sys.stdin:
             answer = {"action": action}
             if action in ("yes", "no"):
                 answer = {"action": "accept", "content": {"confirmed": action == "yes"}}
+            if action == "profile":
+                answer = {"action":"accept","content":{"name":"Ana","age":23,"ratio":0.3,"enabled":False,"color":"blue","tags":["b"],"note":"retained"}}
+            if action == "choice":
+                answer = {"action":"accept","content":{"next":"keep"}}
             assert params["inputResponses"] == {"confirm": answer} and params["requestState"] == "opaque"
             assert r'"conf\u0069rm":' in line
             with Path(os.environ["WIRE"]).open("a") as wire:

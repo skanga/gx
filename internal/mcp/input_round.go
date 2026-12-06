@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// Confirmation returns yes, no, decline or cancel for a required boolean field.
-type Confirmation func(ctx context.Context, server, message, field string) (string, error)
+type Confirmation func(ctx context.Context, server string, form Form) (FormAnswer, error)
 
 var ErrInputCancelled = errors.New("MCP question cancelled")
 
@@ -106,8 +105,6 @@ func inputRequests(result map[string]json.RawMessage) ([]entry, error) {
 	return requests, nil
 }
 
-type confirmationPrompt struct{ message, field string }
-
 // Match credential names in snake_case, camelCase, acronyms and plain text.
 var (
 	camelBoundary   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
@@ -137,63 +134,12 @@ var secretTerms = func() map[string]bool {
 	return terms
 }()
 
-func parseConfirmation(raw json.RawMessage) (confirmationPrompt, error) {
-	var p confirmationPrompt
-	request, err := object(raw)
-	if err != nil {
-		return p, malformedRound
-	}
-	if string(request["method"]) != `"elicitation/create"` {
-		return p, unsupportedInput
-	}
-	params, err := object(request["params"])
-	if err != nil || !jsonString(params["message"], &p.message) {
-		return p, malformedRound
-	}
-	if mode := params["mode"]; mode != nil && string(mode) != `"form"` {
-		return p, unsupportedInput
-	}
-	schema, err := object(params["requestedSchema"])
-	if err != nil || string(schema["type"]) != `"object"` {
-		return p, malformedRound
-	}
-	fields, err := members(schema["properties"])
-	if err != nil {
-		return p, malformedRound
-	}
-	if len(fields) != 1 {
-		return p, unsupportedInput
-	}
-	field, err := object(fields[0].raw)
-	if err != nil {
-		return p, malformedRound
-	}
-	p.field = fields[0].name
-	var required []string
-	if string(field["type"]) != `"boolean"` || json.Unmarshal(schema["required"], &required) != nil || len(required) != 1 || required[0] != p.field {
-		return p, unsupportedInput
-	}
-	var title, description string
-	if field["title"] != nil && !jsonString(field["title"], &title) || field["description"] != nil && !jsonString(field["description"], &description) {
-		return p, malformedRound
-	}
-	if secretFieldText(p.field) || secretFieldText(title) {
-		return p, unsupportedInput
-	}
-	for _, detail := range []string{title, description} {
-		if detail != "" {
-			p.message += " " + detail
-		}
-	}
-	return p, nil
-}
-
 func jsonString(raw json.RawMessage, dst *string) bool {
 	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, dst) == nil
 }
 
 func answerConfirmations(ctx context.Context, server string, requests []entry, confirm Confirmation) (json.RawMessage, bool, error) {
-	prompts := make([]confirmationPrompt, len(requests))
+	prompts := make([]Form, len(requests))
 	for i, item := range requests {
 		p, err := parseConfirmation(item.raw)
 		if err != nil {
@@ -206,20 +152,22 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 	var responses bytes.Buffer
 	responses.WriteByte('{')
 	for i, p := range prompts {
-		answer := "cancel"
+		answer := FormAnswer{Action: "cancel"}
 		var err error
 		if !cancelled {
-			answer, err = confirm(ctx, server, p.message, p.field)
+			answer, err = confirm(ctx, server, p)
 		}
-		cancelled = answer == "cancel"
+		cancelled = answer.Action == "cancel"
 		if err != nil {
 			return nil, false, err
 		}
-		response := map[string]any{"action": answer}
-		switch answer {
-		case "yes", "no":
-			response["action"] = "accept"
-			response["content"] = map[string]bool{p.field: answer == "yes"}
+		response := map[string]any{"action": answer.Action}
+		switch answer.Action {
+		case "accept":
+			if !p.valid(answer.Content) {
+				return nil, false, malformedRound
+			}
+			response["content"] = answer.Content
 		case "cancel", "decline":
 		default:
 			return nil, false, unsupportedInput
@@ -232,6 +180,9 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 		raw, err := json.Marshal(response)
 		if err != nil {
 			return nil, false, err
+		}
+		if len(raw) > 128<<10 {
+			return nil, false, malformedRound
 		}
 		responses.Write(raw)
 	}

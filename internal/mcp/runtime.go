@@ -450,12 +450,12 @@ func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema s
 	if confirm := r.Confirm; confirm != nil {
 		remaining := timeout
 		started := time.Now()
-		ask = func(ctx context.Context, server, message, field string) (string, error) {
+		ask = func(ctx context.Context, server string, form Form) (FormAnswer, error) {
 			if !timer.Stop() {
-				return "", errOperationTimeout
+				return FormAnswer{}, errOperationTimeout
 			}
 			remaining -= time.Since(started)
-			answer, err := confirm(ctx, server, message, field)
+			answer, err := confirm(ctx, server, form)
 			started = time.Now()
 			timer.Reset(remaining)
 			return answer, err

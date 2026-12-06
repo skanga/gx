@@ -190,7 +190,9 @@ func TestModernConfirmationThroughSharedOwner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err = c.withContext(ctx, func() error {
-		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(context.Context, string, string, string) (string, error) { return "no", nil })
+		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(context.Context, string, Form) (FormAnswer, error) {
+			return FormAnswer{"accept", map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
+		})
 		if err == nil && !strings.Contains(string(result["content"]), "STDIO_ECHO_OK") {
 			t.Errorf("result: %v", result)
 		}
