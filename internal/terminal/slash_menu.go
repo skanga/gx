@@ -150,7 +150,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 	if m.command == "/mods" || m.command == "/hook" {
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
 		if m.command == "/hook" {
-			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust"}
+			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust", "test"}
 		}
 		for _, verb := range verbs {
 			if strings.HasPrefix(verb, strings.ToLower(query)) {

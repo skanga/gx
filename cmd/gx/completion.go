@@ -86,7 +86,7 @@ var completionCommands = map[string]string{
 	"":      "help ask acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
-	"hook": "list ls show trust untrust enable disable", "hooks": "list ls show trust untrust enable disable",
+	"hook": "list ls show trust untrust enable disable test", "hooks": "list ls show trust untrust enable disable test",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
 	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
 	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
@@ -94,6 +94,7 @@ var completionCommands = map[string]string{
 }
 
 var completionFlags = map[string]string{
+	"hook test": "--input --json --match", "hooks test": "--input --json --match",
 	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
 	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
@@ -107,7 +108,7 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
+	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }

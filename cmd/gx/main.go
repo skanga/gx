@@ -336,7 +336,13 @@ func run() error {
 		return nil
 	}
 	if verb == "hook" || verb == "hooks" {
-		return hookCommand(storage, command[1:], os.Stdout)
+		signals := []os.Signal{syscall.SIGTERM}
+		if !signal.Ignored(os.Interrupt) {
+			signals = append(signals, os.Interrupt)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), signals...)
+		defer stop()
+		return hookCommand(ctx, storage, command[1:], os.Stdout)
 	}
 	if verb == "config" {
 		return configCommand(storage, command[1:], os.Stdout)

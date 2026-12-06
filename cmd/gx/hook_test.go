@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -19,7 +21,7 @@ func TestHookCommandStateAndShow(t *testing.T) {
 	call := func(fail bool, args ...string) map[string]any {
 		t.Helper()
 		var out bytes.Buffer
-		err := hookCommand(storage, append(args, "--json"), &out)
+		err := hookCommand(context.Background(), storage, append(args, "--json"), &out)
 		if errors.Is(err, errReported) != fail || !fail && err != nil {
 			t.Fatal(args, err, out.String())
 		}
@@ -55,5 +57,51 @@ func TestHookCommandStateAndShow(t *testing.T) {
 		if r := call(true, args...); r["code"] != "TrustNeedsPerson" {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestHookTestExecutesMatchingCommandsAccordingToTrust(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	storage := t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	doc := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"id":"guard","type":"command","command":"echo denied >&2; exit 2"}]}]}}`
+	if err := os.WriteFile(filepath.Join(storage, "hooks.json"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(args ...string) map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		if err := hookCommand(context.Background(), storage, append(args, "--json"), &out); err != nil {
+			t.Fatal(err, out.String())
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	test := func(match string) map[string]any { return call("test", "PreToolUse", "--match", match) }
+	if r := test("read_file"); r["ran"] != float64(0) {
+		t.Fatal(r)
+	}
+	if r := test("shell"); r["ran"] != float64(1) || r["decision"] != "deny" || r["reason"] != "denied" {
+		t.Fatal(r)
+	}
+	t.Setenv("AI_AGENT", "gx")
+	if r := test("shell"); r["ran"] != float64(0) || r["skipped_waiting"] != float64(1) {
+		t.Fatal(r)
+	}
+	t.Setenv("AI_AGENT", "")
+	call("trust")
+	t.Setenv("AI_AGENT", "gx")
+	if r := test("shell"); r["decided_by"] != "guard" {
+		t.Fatal(r)
+	}
+	t.Setenv("AI_AGENT", "")
+	call("disable", "guard")
+	if r := test("shell"); r["ran"] != float64(0) {
+		t.Fatal(r)
 	}
 }

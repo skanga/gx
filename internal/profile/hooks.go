@@ -60,7 +60,8 @@ type HookInventory struct {
 	Refused       bool     `json:"trust_refused"`
 	Hooks         []Hook   `json:"hooks"`
 	Problems      []string `json:"problems"`
-	FolderTrusted bool     `json:"-"`
+	folderRefused bool
+	FolderTrusted bool `json:"-"`
 	files         []HookApproval
 	trust         hookTrust
 }
@@ -70,6 +71,8 @@ var plainHookArg = regexp.MustCompile(`^[a-zA-Z0-9_./:=+@%-]+$`)
 
 var hookNames = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
 var hookEvents = strings.Fields("SessionStart SessionEnd UserPromptSubmit InstructionsLoaded PreModelRequest PostModelRequest PreToolUse PermissionRequest PermissionDenied PostToolUse PostToolUseFailure PostToolBatch Stop StopFailure Interrupt SubagentStart SubagentStop PreCompact PostCompact Notification ConfigChange PreModelSwitch PostModelSwitch")
+
+func HookEvents() []string { return slices.Clone(hookEvents) }
 
 func (h Hook) Matches(value string) bool {
 	if h.Matcher == nil || *h.Matcher == "*" {
@@ -317,21 +320,22 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 	if root == "" {
 		return result, errors.New("missing profile root")
 	}
-	result.Refused = filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != workspace && inside(workspace, home)
+	result.folderRefused = filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != workspace && inside(workspace, home)
 	result.Enabled, err = HooksEnabled(root)
 	if err != nil {
 		return result, err
 	}
 	if data, e := readHookFile(filepath.Join(root, HooksTrustFile), true); e == nil {
 		result.trust.Version = 0
-		if err := json.Unmarshal(data, &result.trust); err != nil {
-			return result, err
-		}
-		if result.trust.Version != 1 {
-			return result, errors.New("invalid hooks trust version")
+		if err := json.Unmarshal(data, &result.trust); err != nil || result.trust.Version != 1 {
+			result.Refused = true
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
-		return result, e
+		result.Refused = true
+	}
+	if result.Refused {
+		result.Problems = append(result.Problems, filepath.Join(root, HooksTrustFile)+": the trust file was refused")
+		result.trust = hookTrust{}
 	}
 	result.FolderTrusted = slices.Contains(result.trust.Folders, workspace)
 	seenPaths := map[string]bool{}
@@ -352,7 +356,7 @@ func LoadHooks(root, workspace string) (HookInventory, error) {
 			continue
 		}
 		state := "waiting"
-		if source.layer == "profile" || !result.Refused && slices.Contains(result.trust.Folders, workspace) {
+		if source.layer == "profile" || !result.folderRefused && slices.Contains(result.trust.Folders, workspace) {
 			for _, a := range result.trust.Approved {
 				if a.Path == source.path {
 					state = "changed"
@@ -400,6 +404,9 @@ func editHookTrust(ctx context.Context, root, workspace string, edit func(*HookI
 	if err != nil {
 		return list, err
 	}
+	if list.Refused {
+		return list, &HookCommandError{"TrustFileRefused", "The trust file was refused: gx could not read it"}
+	}
 	changed, err := edit(&list)
 	if err != nil || !changed {
 		return list, err
@@ -446,7 +453,7 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 		return HookInventory{}, err
 	}
 	return editHookTrust(ctx, root, workspace, func(list *HookInventory) (bool, error) {
-		if approve && list.Refused {
+		if approve && list.folderRefused {
 			return false, fmt.Errorf("cannot trust %s as a workspace folder", workspace)
 		}
 		store := &list.trust

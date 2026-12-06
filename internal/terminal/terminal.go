@@ -95,7 +95,7 @@ type question struct {
 }
 type Terminal struct {
 	ExplicitProvider   string
-	HookCommand        func(string, []string, io.Writer) error
+	HookCommand        func(context.Context, string, []string, io.Writer) error
 	ModCommand         func(context.Context, string, []string, io.Writer) error
 	ProgramResume      *ProgramResume
 	ProviderNames      []string
@@ -820,7 +820,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		var output strings.Builder
 		args, err := commandArgs(line)
 		if err == nil && t.HookCommand != nil {
-			err = t.HookCommand(t.Storage, args[1:], &output)
+			err = t.HookCommand(context.Background(), t.Storage, args[1:], &output)
 		}
 		if err != nil && output.Len() == 0 {
 			fmt.Fprintln(&output, err)
@@ -1247,7 +1247,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var done chan error
 	var feedbackExpiry <-chan time.Time
 	var creditsReply <-chan string
-	var manualCompaction bool
+	var manualCompaction, hookRunning bool
 	var workingTurn bool
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
@@ -1959,6 +1959,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.refreshWorkspaceLabel()
 				reloadShortcuts()
 			}
+			hookRunning = false
 			wasManual := manualCompaction
 			if progressTimer != nil {
 				progressTimer.Stop()
@@ -2700,7 +2701,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					switch {
 					case waiting != nil || manualCompaction:
 						interrupt()
-					case workingTurn:
+					case workingTurn || hookRunning:
 						if confirmEscape("esc again to interrupt", time.Second) {
 							t.hide()
 							if t.raw && t.showCompactionStopping() {
@@ -3119,6 +3120,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					t.draw(prefix, &input)
 				}
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == "/hook" && fields[1] == "test" && t.HookCommand != nil {
+				hookRunning = true
+				t.print("Running /hook test…\n")
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, line string) {
+					var output strings.Builder
+					args, err := commandArgs(line)
+					if err == nil {
+						err = t.HookCommand(ctx, t.Storage, args[1:], &output)
+					}
+					if ctx.Err() != nil {
+						output.Reset()
+						output.WriteString("/hook test was cancelled. Its hooks were stopped.\n")
+					}
+					if output.Len() > 0 {
+						t.print(output.String())
+						err = nil
+					}
+					result <- err
+				}(done, line)
 				continue
 			}
 			if interactiveTTY && t.ModCommand != nil && len(fields) >= 2 && fields[0] == "/mods" && (fields[1] == "add" || fields[1] == "update") {

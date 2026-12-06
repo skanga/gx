@@ -16,9 +16,9 @@ import (
 	"gx/internal/profile"
 )
 
-const hookHelp = "gx hook list [--json]\ngx hook show ID [--json]\ngx hook trust [--json]\ngx hook untrust [--json]\ngx hook disable ID [--json]\ngx hook enable ID [--json]"
+const hookHelp = "gx hook test EVENT [--match VALUE] [--input JSON] [--json]\ngx hook list [--json]\ngx hook show ID [--json]\ngx hook trust [--json]\ngx hook untrust [--json]\ngx hook disable ID [--json]\ngx hook enable ID [--json]"
 
-func hookCommand(storage string, args []string, out io.Writer) error {
+func hookCommand(ctx context.Context, storage string, args []string, out io.Writer) error {
 	jsonMode := slices.Contains(args, "--json")
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
 	verb := ""
@@ -33,7 +33,7 @@ func hookCommand(storage string, args []string, out io.Writer) error {
 	kind := "hook_" + verb
 	if stateCommand {
 		kind = "hook_state"
-	} else if verb == "" || !slices.Contains([]string{"show", "trust", "untrust", "list"}, verb) {
+	} else if verb == "" || !slices.Contains([]string{"show", "trust", "untrust", "list", "test"}, verb) {
 		kind = "hook"
 	}
 	usage := func(code, msg string) error {
@@ -46,6 +46,9 @@ func hookCommand(storage string, args []string, out io.Writer) error {
 		}
 		return errors.Join(errReported, e)
 	}
+	if verb == "test" {
+		return sampleHookCommand(ctx, storage, args[1:], jsonMode, out, usage)
+	}
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "-") {
 			return usage("InvalidHookFlag", "unknown flag "+arg)
@@ -53,7 +56,7 @@ func hookCommand(storage string, args []string, out io.Writer) error {
 	}
 	switch {
 	case verb == "":
-		return usage("HookNeedsCommand", "needs a command: list, show, trust, untrust, enable, or disable")
+		return usage("HookNeedsCommand", "needs a command: list, show, trust, untrust, enable, disable, or test")
 	case kind == "hook":
 		return usage("UnknownHookCommand", "unknown command "+verb)
 	case takesID && len(args) == 1:
@@ -70,11 +73,11 @@ func hookCommand(storage string, args []string, out io.Writer) error {
 	var list profile.HookInventory
 	switch verb {
 	case "enable", "disable":
-		err = profile.SetHookDisabled(context.Background(), storage, root, args[1], verb == "disable")
+		err = profile.SetHookDisabled(ctx, storage, root, args[1], verb == "disable")
 	case "list", "show":
 		list, err = profile.LoadHooks(storage, root)
 	case "trust", "untrust":
-		list, err = profile.ChangeHookTrust(context.Background(), storage, root, verb == "trust")
+		list, err = profile.ChangeHookTrust(ctx, storage, root, verb == "trust")
 	default:
 		return &usageError{hookHelp}
 	}
