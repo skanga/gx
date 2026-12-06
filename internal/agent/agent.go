@@ -272,15 +272,15 @@ func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model
 	return a.RunWithSkills(ctx, prompt, images, nil)
 }
 
-func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill) error {
-	return a.runTurn(ctx, prompt, images, selected, false)
+func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans ...model.SkillSpan) error {
+	return a.runTurn(ctx, prompt, images, selected, spans, false)
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
-	return a.runTurn(ctx, "", nil, nil, true)
+	return a.runTurn(ctx, "", nil, nil, nil, true)
 }
 
-func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
+func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool) (runErr error) {
 	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
 		if err := p.ValidateTurnSpeed(ctx); err != nil {
 			return err
@@ -428,7 +428,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		fresh := a.Session.CanGenerateTitle()
-		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
+		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillSpans: spans, SkillContext: skillContext, ContextNote: promptContext}, basePrompt, a.RememberForContinue); err != nil {
 			return err
 		}
 		ownsTurn = true

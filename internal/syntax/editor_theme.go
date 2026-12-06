@@ -92,6 +92,7 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		{"tag", []string{"editor.foreground", "foreground"}},
 		{"dim", []string{"editorLineNumber.foreground", "editor.foreground", "foreground"}},
 		{"selected_completion", []string{"editor.foreground", "foreground"}},
+		{"user_card_accent", []string{"editor.foreground", "foreground"}},
 		{"user_card_marker", []string{"editor.foreground", "foreground"}},
 		{"hint", []string{"editor.foreground", "foreground"}},
 		{"statusline", []string{"statusBar.foreground", "editor.foreground", "foreground"}},

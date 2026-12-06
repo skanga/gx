@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/syntax"
 )
 
 // userMessageFill follows the theme when the terminal does not report its RGB.
@@ -66,10 +68,31 @@ func userMessageRows(text, marker, fill string, width int) []string {
 	return rows
 }
 
+// Render only validated bindings. Byte offsets refer to the original, unsanitized
+// prompt; clean each literal segment before adding terminal styles.
+func userSkillText(text string, spans []model.SkillSpan, palette syntax.Palette, fill string) string {
+	if len(spans) == 0 {
+		return clean(text)
+	}
+	var b strings.Builder
+	at := 0
+	for _, span := range spans {
+		if span.Start < at || !span.Matches(text) {
+			continue
+		}
+		b.WriteString(clean(text[at:span.Start]))
+		b.WriteString(palette.Paint("user_card_accent", clean(span.Name)))
+		b.WriteString(fill)
+		b.WriteString("\x1b[1m")
+		at = span.Start + len(span.Name) + 1
+	}
+	b.WriteString(clean(text[at:]))
+	return b.String()
+}
+
 // Retain the unstyled prompt for theme changes, preference changes and resizes.
-func (t *Terminal) printUserMessage(prefix, text string) {
-	text = clean(text)
-	plain := clean(prefix) + text + "\n"
+func (t *Terminal) printUserMessage(prefix, text string, spans []model.SkillSpan) {
+	plain := clean(prefix) + clean(text) + "\n"
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	render := func(width int) string {
@@ -81,7 +104,7 @@ func (t *Terminal) printUserMessage(prefix, text string) {
 		if width <= 0 {
 			width = 80
 		}
-		return strings.Join(userMessageRows(text, marker, fill, width), "\n") + "\n"
+		return strings.Join(userMessageRows(userSkillText(text, spans, t.currentPalette(t.colorEnabled()), fill), marker, fill, width), "\n") + "\n"
 	}
 	t.printWithLayoutLocked(render(t.display.width), render)
 }

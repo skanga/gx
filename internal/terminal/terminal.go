@@ -555,7 +555,7 @@ func (t *Terminal) transcript() {
 				if m.Role == "tool" {
 					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
 				} else if m.Role == "user" || m.Role == "steering" {
-					t.printUserMessage(m.Role+"> ", m.Content)
+					t.printUserMessage(m.Role+"> ", m.Content, m.SkillSpans)
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
 				}
@@ -2985,6 +2985,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			spans := input.skillSpans(line)
 			if done != nil && waiting == nil {
 				fields := strings.Fields(line)
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
@@ -3005,14 +3006,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
 				releaseSkills()
 				if err == nil {
-					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills)
+					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")
 					continue
 				}
 				t.hide()
-				t.printUserMessage("┋ ", line)
+				t.printUserMessage("┋ ", line, spans)
 				t.images = nil
 				rememberInput(line)
 				t.draw(prefix, &input)
@@ -3026,7 +3027,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					line = input.approval.answer(line)
 				}
 				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
-					t.printUserMessage(prefix, line)
+					t.printUserMessage(prefix, line, spans)
 				} else {
 					t.print(prefix + line + "\n")
 				}
@@ -3382,7 +3383,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if t.raw {
 				t.startTurnClock()
 			}
-			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
+			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills, spans...) }(done)
 		}
 	}
 }

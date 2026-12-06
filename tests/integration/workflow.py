@@ -2379,7 +2379,10 @@ t.close(terminate=True)
 # column. Hiding it preserves both duplicate choices and their source binding.
 menu_home = tmp / "slash-metadata-profile"
 menu_home.mkdir()
-menu_env = {"GX_HOME": str(menu_home)}
+(menu_home / "themes").mkdir()
+(menu_home / "themes/selector.json").write_text('{"colors":{"user_card_accent":"#123456"}}')
+menu_env = {"GX_HOME": str(menu_home), "GX_THEME": "selector", "TERM":"xterm-256color",
+            "COLORTERM":"truecolor", "NO_COLOR":""}
 for folder, first, body in [
     (repo / ".gx/skills", "local selector", "body of workspace selection"),
     (menu_home / "skills", "managed selector", "body of managed selection")]:
@@ -2415,13 +2418,22 @@ os.write(t.fd,b"\x15")
 slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",False)
 os.write(t.fd,b"\x1b[B\t")
 t.expect(b"gx> $parity-selector ")
-t.send(b"inspect selection")
+t.send(b"inspect selection; literal $parity-selector now")
+accented = b"\x1b[38;2;18;52;86mparity-selector\x1b[39m\x1b[1m inspect selection; literal $parity-selector now"
+t.expect(accented)
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 request = json.dumps(requests[-1])
 assert "body of workspace selection" in request and "body of managed selection" not in request
 t.close(terminate=True)
+assert "$parity-selector inspect selection; literal $parity-selector now" in request and "SkillSpans" not in request
 shutil.rmtree(repo / ".gx/skills/parity-selector")
+t = Terminal(resume=True, extra_env=menu_env, first_output=accented)
+t.expect(b"gx> ")
+os.write(t.fd,b"\x0f")
+t.expect(b"Full transcript")
+t.expect(accented)
+t.close(terminate=True)
 requests.clear()
 
 # A submitted prompt uses the OSC 11 background, including after session replay.

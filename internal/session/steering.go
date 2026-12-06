@@ -13,14 +13,14 @@ var ErrSteered = errors.New("new user steering")
 
 // QueueSteering stores the input before interrupting an in-flight model request.
 // An executing tool keeps the turn's parent context and can finish normally.
-func (s *Session) QueueSteering(text string, images []model.Image, skills string) error {
+func (s *Session) QueueSteering(text string, images []model.Image, skills string, spans ...model.SkillSpan) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.state.TurnRunning || s.state.SuspendedSystem == nil {
 		return errors.New("no running turn")
 	}
 	next := s.state
-	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: s.numberAttachments(images), SkillContext: skills})
+	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: s.numberAttachments(images), SkillContext: skills, SkillSpans: spans})
 	if err := s.save(next); err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,11 +133,16 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
+	skillSpans []model.SkillSpan
 	userPrefix string
 	slot       string
 	text       string
 	assistant  bool
 	metadata   bool
+}
+
+func (e transcriptEntry) equal(other transcriptEntry) bool {
+	return e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
@@ -215,11 +221,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			entries = append(entries, transcriptEntry{userPrefix: "user> ", text: m.Content})
+			entries = append(entries, transcriptEntry{userPrefix: "user> ", text: m.Content, skillSpans: m.SkillSpans})
 		case "steering":
 			flush("", false)
 			steering++
-			entries = append(entries, transcriptEntry{userPrefix: "steering> ", text: m.Content})
+			entries = append(entries, transcriptEntry{userPrefix: "steering> ", text: m.Content, skillSpans: m.SkillSpans})
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
@@ -300,7 +306,7 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	entry := p.entries[index]
 	var rows []string
 	if entry.userPrefix != "" && p.messageMarker != "" {
-		rows = userMessageRows(clean(entry.text), p.messageMarker, p.messageFill, p.width)
+		rows = userMessageRows(userSkillText(entry.text, entry.skillSpans, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
 	} else {
 		rows = entry.wrap(p.width, true)
 	}
@@ -410,7 +416,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	if revision != p.revision {
 		entries := transcriptEntries(messages, ops)
 		for i := range p.cache {
-			if i >= len(entries) || entries[i] != p.entries[i] {
+			if i >= len(entries) || !entries[i].equal(p.entries[i]) {
 				delete(p.cache, i)
 			}
 		}

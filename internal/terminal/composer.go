@@ -113,10 +113,10 @@ func (c *composer) clear() {
 
 func (c *composer) remember(line string) {
 	d := draftSnapshot{visible: line}
-	if len(c.pastes) > 0 && c.expandedDraft() == line {
+	if (len(c.pastes) > 0 || len(c.bound) > 0) && c.expandedDraft() == line {
 		d = c.snapshot()
 	}
-	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks)) {
+	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks) || !slices.EqualFunc(d.bound, c.history[len(c.history)-1].bound, sameSkillBinding)) {
 		c.history = append(c.history, d)
 		c.historyImageBytes += d.imageBytes()
 		for len(c.history) > 100 || c.historyImageBytes > 64<<20 && len(c.history) > 1 {

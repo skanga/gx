@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 )
 
 var ErrContextOverflow = errors.New("request exceeds the model context window")
@@ -44,6 +45,18 @@ const HookContextRole = "hook_context"
 const StopContinuationRole = "stop_continuation"
 const ToolSummaryPrompt = "Summarize what you just did."
 
+// SkillSpan identifies a picker-bound reference by byte offset in the original prompt.
+type SkillSpan struct {
+	Start     int
+	Name      string
+	Path      string
+	OwnsSpace bool `json:",omitempty"`
+}
+
+func (s SkillSpan) Matches(text string) bool {
+	return s.Start >= 0 && s.Start < len(text) && s.Name != "" && strings.HasPrefix(text[s.Start:], "$"+s.Name)
+}
+
 type Message struct {
 	TurnSummary          *TurnSummary     `json:",omitempty"`
 	SentAtMS             int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
@@ -59,12 +72,13 @@ type Message struct {
 	Anthropic            *AnthropicReplay `json:",omitempty"`
 	RequestEstimate      *RequestEstimate `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
-	InterruptedReply string  `json:",omitempty"`
-	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
-	ContextNote      string  `json:",omitempty"` // Local hook or tool guidance projected into provider history.
-	ToolImageHandle  string  `json:",omitempty"`
-	Images           []Image `json:",omitempty"`
-	Usage            *Usage  `json:",omitempty"`
+	InterruptedReply string      `json:",omitempty"`
+	SkillSpans       []SkillSpan `json:",omitempty"`
+	SkillContext     string      `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	ContextNote      string      `json:",omitempty"` // Local hook or tool guidance projected into provider history.
+	ToolImageHandle  string      `json:",omitempty"`
+	Images           []Image     `json:",omitempty"`
+	Usage            *Usage      `json:",omitempty"`
 	Role             string
 	Content          string
 	ToolCallID       string
@@ -119,6 +133,7 @@ func (m Message) Clone() Message {
 		v := *m.RequestEstimate
 		m.RequestEstimate = &v
 	}
+	m.SkillSpans = slices.Clone(m.SkillSpans)
 	m.Images = slices.Clone(m.Images)
 	m.Calls = slices.Clone(m.Calls)
 	if m.Usage != nil {

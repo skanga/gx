@@ -7,6 +7,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"gx/internal/model"
 	"gx/internal/workspace"
 )
 
@@ -23,11 +24,67 @@ type inlineSkills struct {
 	suffixVisible bool
 }
 
+func sameSkillBinding(a, b boundSkill) bool {
+	return a.start == b.start && a.ownsSpace == b.ownsSpace && a.skill.Name == b.skill.Name && a.skill.Path == b.skill.Path
+}
+
+func (c *composer) validSkillEnd(end int) bool {
+	if end >= len(c.text) {
+		return end == len(c.text)
+	}
+	r := c.text[end]
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+}
+
+// Map bindings across expanded paste blocks and renumbered image markers.
+func (c *composer) skillSpans(line string) []model.SkillSpan {
+	if len(c.bound) == 0 {
+		return nil
+	}
+	bindings := make(map[int]boundSkill, len(c.bound))
+	for _, b := range c.bound {
+		if c.validSkillEnd(b.end()) {
+			bindings[b.start] = b
+		}
+	}
+	var spans []model.SkillSpan
+	text, _ := c.projectDraft(func(index, offset int) {
+		if b, ok := bindings[index]; ok {
+			spans = append(spans, model.SkillSpan{Start: offset, Name: b.skill.Name, Path: b.skill.Path, OwnsSpace: b.ownsSpace})
+		}
+	})
+	if text != line {
+		return nil
+	}
+	return spans
+}
+
+// Restore exact-source selection when a queued or forked prompt returns to the editor.
+func (c *composer) restoreSkillSpans(m model.Message) {
+	byOffset := make(map[int]model.SkillSpan, len(m.SkillSpans))
+	for _, span := range m.SkillSpans {
+		if span.Path != "" && span.Matches(m.Content) {
+			byOffset[span.Start] = span
+		}
+	}
+	var restored []boundSkill
+	text, _ := c.projectDraft(func(index, offset int) {
+		if span, ok := byOffset[offset]; ok {
+			b := boundSkill{start: index, skill: workspace.Skill{Name: span.Name, Path: span.Path}, ownsSpace: span.OwnsSpace}
+			if b.end() <= len(c.text) && string(c.text[index:b.end()]) == "$"+span.Name && c.validSkillEnd(b.end()) {
+				restored = append(restored, b)
+			}
+		}
+	})
+	if text == m.Content {
+		c.bound = restored
+	}
+}
+
 func (c *composer) selectedSkills() []workspace.Skill {
 	var result []workspace.Skill
 	for _, b := range c.bound {
-		end := b.start + 1 + len([]rune(b.skill.Name))
-		if end < len(c.text) && (unicode.IsLetter(c.text[end]) || unicode.IsDigit(c.text[end]) || c.text[end] == '-' || c.text[end] == '_') {
+		if !c.validSkillEnd(b.end()) {
 			continue
 		}
 		result = append(result, b.skill)

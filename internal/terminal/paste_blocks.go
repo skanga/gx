@@ -19,6 +19,7 @@ type pasteBlock struct {
 }
 
 type draftSnapshot struct {
+	bound   []boundSkill
 	visible string
 	blocks  []pasteBlock
 }
@@ -35,19 +36,20 @@ func (d draftSnapshot) imageBytes() int {
 
 func (c *composer) recall(d draftSnapshot) {
 	if d.imageBytes() > 0 {
-		fresh := c.freshImageIDs(killedText{text: []rune(d.visible), blocks: d.blocks})
-		d = draftSnapshot{string(fresh.text), fresh.blocks}
+		fresh := c.freshImageIDs(killedText{text: []rune(d.visible), blocks: d.blocks, bound: d.bound})
+		d = draftSnapshot{visible: string(fresh.text), blocks: fresh.blocks, bound: fresh.bound}
 	}
 	c.restoreDraft(d)
 }
 
 func (c *composer) snapshot() draftSnapshot {
-	return draftSnapshot{string(c.text), slices.Clone(c.pastes)}
+	return draftSnapshot{visible: string(c.text), blocks: slices.Clone(c.pastes), bound: slices.Clone(c.bound)}
 }
 
 func (c *composer) restoreDraft(d draftSnapshot) {
 	c.setDraft(d.visible)
 	c.pastes = slices.Clone(d.blocks)
+	c.bound = slices.Clone(d.bound)
 	for _, b := range c.pastes {
 		c.trackBlock(b)
 	}
@@ -72,14 +74,14 @@ func (c *composer) insertImage(img *model.Image) bool {
 }
 
 func (c *composer) draftImages() []model.Image {
-	_, images := c.projectDraft()
+	_, images := c.projectDraft(nil)
 	return images
 }
 
 var literalImageMarker = regexp.MustCompile(`\[Image #([1-9][0-9]*)\]`)
 
 func (c *composer) expandedDraft() string {
-	text, _ := c.projectDraft()
+	text, _ := c.projectDraft(nil)
 	return text
 }
 
@@ -87,6 +89,9 @@ func (c *composer) expandedDraft() string {
 // becomes editable. Older snapshots and explicit attachments have no marker ID.
 func (c *composer) restoreMessage(m model.Message) []model.Image {
 	c.setDraft(m.Content)
+	if len(m.SkillSpans) > 0 {
+		defer c.restoreSkillSpans(m)
+	}
 	if len(m.Images) == 0 {
 		return nil
 	}
@@ -131,9 +136,18 @@ func (c *composer) restoreMessage(m model.Message) []model.Image {
 	return pending
 }
 
-func (c *composer) projectDraft() (string, []model.Image) {
+func (c *composer) projectDraft(visit func(index, byteOffset int)) (string, []model.Image) {
 	var images []model.Image
+	visitLiteral := func(start, end, offset int) {
+		if visit != nil {
+			for i := start; i < end; i++ {
+				visit(i, offset)
+				offset += utf8.RuneLen(c.text[i])
+			}
+		}
+	}
 	if len(c.pastes) == 0 {
+		visitLiteral(0, len(c.text), 0)
 		return string(c.text), nil
 	}
 	var reserved map[string]bool
@@ -154,6 +168,7 @@ func (c *composer) projectDraft() (string, []model.Image) {
 	var out strings.Builder
 	at, next := 0, c.lastImageID
 	for _, b := range c.pastes {
+		visitLiteral(at, b.start, out.Len())
 		out.WriteString(string(c.text[at:b.start]))
 		if b.image != nil {
 			img := *b.image
@@ -174,6 +189,7 @@ func (c *composer) projectDraft() (string, []model.Image) {
 		}
 		at = b.end
 	}
+	visitLiteral(at, len(c.text), out.Len())
 	out.WriteString(string(c.text[at:]))
 	return out.String(), images
 }
