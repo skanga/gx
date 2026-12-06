@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -210,39 +208,6 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	return version, true, err
 }
 
-func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
-	fields, err := object(raw)
-	if errors.Is(err, errDuplicate) {
-		return Tool{}, errDuplicate.Error()
-	}
-	if err != nil {
-		return Tool{}, "a definition can't be used"
-	}
-	var t Tool
-	schema, err := object(fields["inputSchema"])
-	if json.Unmarshal(fields["name"], &t.Name) != nil || t.Name == "" || err != nil {
-		return Tool{}, "a name or schema is missing"
-	}
-	if bytes.ContainsRune(fields["name"], '\\') {
-		return Tool{}, "a name is written with an escape"
-	}
-	if seen[t.Name] {
-		return Tool{}, "a name is used by two tools"
-	}
-	if string(schema["type"]) != `"object"` {
-		return Tool{}, "a definition can't be used"
-	}
-	if d := fields["description"]; d != nil && (string(d) == "null" || json.Unmarshal(d, &t.Description) != nil) {
-		return Tool{}, "a definition can't be used"
-	}
-	first, _, _ := strings.Cut(t.Description, "\n")
-	t.Description = strings.Trim(first, " \t\v\f\r")
-
-	t.schema = fields["inputSchema"]
-	seen[t.Name] = true
-	return t, ""
-}
-
 func (c *rpcClient) list(s *Server) error {
 	err := c.listPages(s)
 	if err == errInvalidCursor {
@@ -256,7 +221,7 @@ func (c *rpcClient) listPages(s *Server) error {
 	var expires time.Time
 	projections := map[string][]projection{}
 	var cursor json.RawMessage
-	totalBytes := 0
+	var totalBytes uint64
 	names := map[string]bool{}
 	var tools []Tool
 	var omitted omissions
@@ -300,12 +265,12 @@ func (c *rpcClient) listPages(s *Server) error {
 		}
 		for _, raw := range rows {
 			t, reason := parseTool(raw, names)
-			if reason == "" && c.http != nil && c.modern {
+			if reason == "" && c.modern {
 				projected, err := toolProjections(t.schema)
 				if err != nil {
-					reason = errProjection.Error()
+					reason = err.Error()
 					delete(names, t.Name)
-				} else {
+				} else if c.http != nil {
 					projections[t.Name] = projected
 				}
 			}
@@ -318,8 +283,8 @@ func (c *rpcClient) listPages(s *Server) error {
 				omitted.Count++
 				continue
 			}
-			totalBytes += len(t.Name) + len(t.Description) + len(t.schema)
-			if len(tools) >= 4096 || totalBytes > 4<<20 {
+			totalBytes += uint64(len(raw))
+			if totalBytes > 1<<32-1 {
 				return errors.New("tool list exceeds catalog limit")
 			}
 

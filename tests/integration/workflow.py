@@ -4874,7 +4874,7 @@ fixture_dir = tmp / "server cwd"
 fixture_dir.mkdir()
 mcp_env["GX_FIXTURE_PRIVATE"] = "private"
 mcp_env["GX_FIXTURE_SCRIPT"] = str(root / "tests/integration/mcp_stdio.py")
-for mode in ("modern", "legacy", "refuse", "partial-ack", "cursor-restart", "cursor-refused", "cursor-repeat", "cursor-change", "stall"):
+for mode in ("modern", "legacy", "refuse", "partial-ack", "cursor-restart", "cursor-refused", "cursor-repeat", "cursor-change", "catalog-validation", "catalog-large", "stall"):
     wire.write_text("")
     cfg = {"command": sys.executable, "args": ["${GX_FIXTURE_SCRIPT}"], "cwd": str(fixture_dir),
            "env": {"MODE": mode, "WIRE": str(wire), "EXPECTED_DIR": str(fixture_dir)}}
@@ -4889,6 +4889,14 @@ for mode in ("modern", "legacy", "refuse", "partial-ack", "cursor-restart", "cur
         continue
     assert result.returncode == 0 and shown["status"] == "ready"
     assert shown["version"] == ("2025-03-26" if mode == "legacy" else "2026-07-28")
+    if mode == "catalog-validation":
+        assert shown["tools"] == [{"name": "echo", "description": "kept"}]
+        assert shown["tools_left_out"] == {"count": 5, "reason": "more than one reason"}
+        continue
+    if mode == "catalog-large":
+        assert [tool["name"] for tool in shown["tools"]] == [f"tool{k}" for k in range(4100)]
+        assert shown["tools_error"] is None and shown["tools_left_out"] is None
+        continue
     if mode.startswith("cursor-"):
         names = [tool["name"] for tool in shown["tools"]]
         expected = {"cursor-change": ["page1"], "cursor-restart": ["page3", "page4"], "cursor-refused": [],

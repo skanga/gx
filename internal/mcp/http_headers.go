@@ -15,6 +15,7 @@ type projection struct {
 	path []string
 }
 
+var errProjectionLimit = errors.New(toolOverLimit)
 var errProjection = errors.New("an x-mcp-header is not valid")
 
 func toolProjections(schema json.RawMessage) ([]projection, error) {
@@ -30,12 +31,18 @@ func toolProjections(schema json.RawMessage) ([]projection, error) {
 	walk = func(node any, path []string, reachable bool) error {
 		switch v := node.(type) {
 		case map[string]any:
+			if reachable && len(path) > 8 {
+				return errProjectionLimit
+			}
 			if annotation, ok := v["x-mcp-header"]; ok {
 				name, ok := annotation.(string)
 				kind, _ := v["type"].(string)
 				key := strings.ToLower(name)
-				if !ok || !headerToken.MatchString(name) || !reachable || len(path) == 0 || len(path) > 8 || seen[key] || len(fields) >= 32 || !slices.Contains([]string{"integer", "boolean", "string"}, kind) {
+				if !ok || !headerToken.MatchString(name) || !reachable || len(path) == 0 || seen[key] || !slices.Contains([]string{"integer", "boolean", "string"}, kind) {
 					return errProjection
+				}
+				if len(fields) >= 32 {
+					return errProjectionLimit
 				}
 				seen[key] = true
 				fields = append(fields, projection{name, slices.Clone(path)})

@@ -69,6 +69,17 @@ for line in sys.stdin:
     elif method == "initialize":
         send(dict(id=msg["id"], result={"protocolVersion": "2025-03-26", "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
     elif method == "tools/list":
+        if mode in ("catalog-validation", "catalog-large"):
+            tool = {"name": "echo", "inputSchema": {"type": "object"}}
+            if mode == "catalog-large":
+                rows = [dict(tool, name=f"tool{k}") for k in range(4100)]
+            else:
+                rows = [dict(tool, title=1), dict(tool, description="kept"), dict(tool, _meta=[]),
+                        dict(tool, inputSchema={"type": "object", "$schema": "unsupported"}),
+                        dict(tool, outputSchema={"x": [0] * 4097}),
+                        dict(tool, name="bad-header", inputSchema={"type": "object", "x-mcp-header": "Root"})]
+            send(dict(id=msg["id"], result={"tools": rows}))
+            continue
         if mode.startswith("cursor-"):
             catalog_page += 1
             cursor = r'"page\u0020<&\/"'
