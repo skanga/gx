@@ -126,3 +126,24 @@ func (s *Session) CommandDecision(command, cwd, execution string) string {
 	}
 	return ""
 }
+
+// SavedPermissionRule describes a rule as shown to the session owner.
+type SavedPermissionRule struct {
+	ID       uint64
+	Decision string
+	Identity string
+}
+
+func (s *Session) SavedPermissionRules() []SavedPermissionRule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.state.CommandPermissions
+	if p == nil {
+		return nil
+	}
+	rules := make([]SavedPermissionRule, len(p.Rules))
+	for i, r := range p.Rules {
+		rules[i] = SavedPermissionRule{ID: r.ID, Decision: r.Decision, Identity: string(r.Display)}
+	}
+	return rules
+}

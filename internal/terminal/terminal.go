@@ -1160,6 +1160,11 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 					t.print("  " + g.String() + "\n")
 				}
 			}
+			rules := t.Agent.Session.SavedPermissionRules()
+			t.print(fmt.Sprintf("Saved rules: %d\n", len(rules)))
+			for _, rule := range rules {
+				t.print(fmt.Sprintf("  %d %s %s\n", rule.ID, rule.Decision, gateway.SafeLine(rule.Identity)))
+			}
 			break
 		}
 		selected := strings.ToLower(fields[1])
