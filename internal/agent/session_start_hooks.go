@@ -11,6 +11,10 @@ import (
 	"gx/internal/profile"
 )
 
+type startedSession struct {
+	note, mode, surface, profile, cwd string
+}
+
 // sessionStart keeps the start hook's system message outside the transcript so
 // a reopened session can obtain fresh context from a resume hook.
 func (a *Agent) sessionStart(ctx context.Context) string {
@@ -33,8 +37,8 @@ func (a *Agent) sessionStart(ctx context.Context) string {
 	if id == "" {
 		return ""
 	}
-	if note, ok := a.sessionStartNotes[id]; ok {
-		return note
+	if entry, ok := a.sessionStarts[id]; ok {
+		return entry.note
 	}
 	event := "SessionStart"
 	match := ""
@@ -59,10 +63,10 @@ func (a *Agent) sessionStart(ctx context.Context) string {
 		body = body[:min(len(body), 10000-128)]
 		note = fmt.Sprintf("<hook-context event=%q>\n%s\n</hook-context>", event, string(body))
 	}
-	if a.sessionStartNotes == nil {
-		a.sessionStartNotes = make(map[string]string)
+	if a.sessionStarts == nil {
+		a.sessionStarts = make(map[string]startedSession)
 	}
-	a.sessionStartNotes[id] = note
+	a.sessionStarts[id] = startedSession{note: note, mode: a.PermissionMode(), surface: a.HookSurface, profile: a.Profile, cwd: a.Workspace.LaunchDirectory}
 	return note
 }
 

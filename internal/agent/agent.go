@@ -42,7 +42,7 @@ type ApprovalPrompt struct {
 type Agent struct {
 	heldHookNotices         map[string][2]string
 	sessionStartMu          sync.Mutex
-	sessionStartNotes       map[string]string
+	sessionStarts           map[string]startedSession
 	instructionMu           sync.Mutex
 	instructionDecisions    []instructionDecision
 	HookSurface             string
