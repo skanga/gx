@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 type displaySummary struct {
@@ -64,7 +66,7 @@ func summarize(s snapshot, created int64) *displaySummary {
 			continue
 		}
 		prompt := strings.TrimSpace(m.Content)
-		if prompt == "" || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
+		if prompt == "" || model.ImagePlaceholdersOnly(m.Content, m.Images) || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
 			if len(m.Images) > 0 {
 				d.Title = "Image session"
 				found = true
@@ -173,33 +175,75 @@ legacy:
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
 
 func ParseCursor(cursor string) (int64, string, error) {
+	return parseCursor(cursor, false)
+}
+
+// ParseEditorCursor accepts ACP decimal timestamps, including signed zero,
+// leading zeroes and digit separators. The CLI requires canonical timestamps.
+func ParseEditorCursor(cursor string) (int64, string, error) {
+	return parseCursor(cursor, true)
+}
+
+var editorTimestamp = regexp.MustCompile(`^[+-]?[0-9]([0-9_]*[0-9])?$`)
+
+func parseCursor(cursor string, editor bool) (int64, string, error) {
 	parts := strings.SplitN(cursor, ":", 3)
 	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !sessionIDPattern.MatchString(parts[2]) || parts[2] == "." || parts[2] == ".." || strings.EqualFold(parts[2], "v2") {
 		return 0, "", errors.New("invalid sessions cursor")
 	}
-	after, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || strconv.FormatInt(after, 10) != parts[1] {
+	stamp := parts[1]
+	if editor {
+		if !editorTimestamp.MatchString(stamp) {
+			return 0, "", errors.New("invalid sessions cursor")
+		}
+		stamp = strings.ReplaceAll(stamp, "_", "")
+	}
+	after, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil || (editor && after < 0) || (!editor && strconv.FormatInt(after, 10) != stamp) {
 		return 0, "", errors.New("invalid sessions cursor")
 	}
 	return after, parts[2], nil
 }
 
 func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
-	p := Page{Kind: "sessions", Sessions: []Summary{}}
-	if limit < 1 || limit > 100 {
-		return p, errors.New("--limit takes a whole number from 1 to 100")
+	_, canonical, err := location(root, repo)
+	if err != nil {
+		return Page{}, err
 	}
 	var after int64
 	var afterID string
 	if cursor != "" {
-		var err error
 		after, afterID, err = ParseCursor(cursor)
 		if err != nil {
-			return p, err
+			return Page{}, err
 		}
-
 	}
-	p, err := readCatalog(root, repo, all, after, afterID)
+	return savedPage(root, canonical, all, limit, after, afterID)
+}
+
+// SavedWorkspacePage matches the editor's absolute workspace path against stored
+// metadata. A deleted checkout can still appear in an editor's history.
+func SavedWorkspacePage(root, workspace string, limit int, after int64, afterID string) (Page, error) {
+	if workspace != "" {
+		workspace = filepath.FromSlash(workspace)
+		rootLen := len(filepath.VolumeName(workspace)) + 1
+		for len(workspace) > rootLen && os.IsPathSeparator(workspace[len(workspace)-1]) {
+			workspace = workspace[:len(workspace)-1]
+		}
+	}
+	return savedPage(root, workspace, workspace == "", limit, after, afterID)
+}
+
+func savedPage(root, repo string, all bool, limit int, after int64, afterID string) (Page, error) {
+	p := Page{Kind: "sessions", Sessions: []Summary{}}
+	if limit < 1 || limit > 100 {
+		return p, errors.New("--limit takes a whole number from 1 to 100")
+	}
+	dir, err := sessionDir(root, repo)
+	if err != nil {
+		return p, err
+	}
+	p, err = readStoredCatalog(dir, repo, all, after, afterID)
 	if err != nil {
 		return p, err
 	}
@@ -225,6 +269,11 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
+	return readStoredCatalog(dir, repo, all, after, afterID)
+}
+
+func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) (Page, error) {
+	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return p, err

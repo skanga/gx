@@ -1,0 +1,87 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestEditorServerDirectCall(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	cwd, storage := t.TempDir(), t.TempDir()
+	script, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal([]any{map[string]any{"name": "fixture", "command": python, "args": []string{script}, "env": []map[string]string{{"name": "WIRE", "value": filepath.Join(storage, "wire")}, {"name": "MODE", "value": "modern"}, {"name": "EXPECTED_DIR", "value": cwd}, {"name": "EDITOR_LITERAL", "value": "${GX_LITERAL}"}}, "_meta": map[string]any{"fx": map[string]bool{"shared": false}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, err := ParseEditorServers(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if servers[0].env["EDITOR_LITERAL"] != "${GX_LITERAL}" {
+		t.Fatal("expanded editor environment")
+	}
+	r := Runtime{EditorServers: servers}
+	defer r.Close()
+	ctx := context.Background()
+	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+		t.Fatal(err)
+	}
+	all := func(string) bool { return true }
+	tools, notice := r.AdvertisedTools(all)
+	if len(tools) != 2 || notice != "" {
+		t.Fatal(tools, notice)
+	}
+	first, err := r.selectedSchema(r.Selected(r.aliases[tools[0].Name]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ResolveLimit = func(key string, fallback int) (int, string) {
+		if key == "mcp_selected_schema_bytes" {
+			return len(first) + 10, "test"
+		}
+		return fallback, "default"
+	}
+	tools, notice = r.AdvertisedTools(all)
+	if len(tools) != 1 || tools[0].Name != "mcp_fixture_echo" || !strings.Contains(notice, "1 always-loaded MCP tool exceeded") {
+		t.Fatal(tools, notice)
+	}
+	out, err := r.Run(ctx, "mcp_fixture_echo", `{"text":"hello","count":3,"items":["x",2]}`)
+	if err != nil || !strings.Contains(out, "STDIO_ECHO_OK") {
+		t.Fatal(out, err)
+	}
+}
+
+func TestEditorServerValidation(t *testing.T) {
+	for _, raw := range []string{`null`, `[{"name":"test","type":"http","url":"http://[localhost]:80","headers":[]}]`, `[{"name":"test","type":"http","url":"https://example.org","headers":[{"name":"X-Key","value":"a"},{"name":"x-key","value":"b"}]}]`, `[{"name":"test","type":"acp","serverId":"one"},{"name":"test","type":"acp","serverId":"two"}]`} {
+		if _, err := ParseEditorServers([]byte(raw)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestEditorServerPreferences(t *testing.T) {
+	for _, tc := range []struct {
+		meta    string
+		enabled bool
+	}{
+		{`{"fx":{"shared":false,"alwaysLoaded":false}}`, false},
+		{`{"FX":{"shared":false,"alwaysLoaded":false}}`, true},
+		{`{"fx":{"Shared":false,"AlwaysLoaded":false}}`, true},
+		{`{"fx":{"shared":"false","alwaysLoaded":null}}`, true},
+	} {
+		servers, err := ParseEditorServers([]byte(`[{"name":"editor","type":"acp","serverId":"one","_meta":` + tc.meta + `}]`))
+		if err != nil || servers[0].shared != tc.enabled || servers[0].alwaysLoaded != tc.enabled {
+			t.Fatalf("preferences for %s: %v, %v", tc.meta, servers, err)
+		}
+	}
+}

@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"gx/internal/profile"
 	"gx/internal/session"
 )
 
@@ -59,12 +61,18 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("provider received unexpected prompt")
 		}
 	}
+	if path := os.Getenv("GX_TEST_CAPTURE_PROMPT"); path != "" && f.requests == 0 {
+		if err := os.WriteFile(path, []byte(in.Messages[len(in.Messages)-1].Content), 0600); err != nil {
+			return nil, err
+		}
+	}
+	draftTool := os.Getenv("GX_TEST_DRAFT_TOOL") == "1"
 	f.requests++
 	var delta any
 	reason := "stop"
 	switch f.requests {
 	case 1:
-		if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" {
+		if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" && !draftTool {
 			delta = map[string]string{"content": reply}
 			break
 		}
@@ -87,7 +95,7 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			delta = map[string]string{"content": "Loaded."}
 			break
 		}
-		if in.Messages[len(in.Messages)-1].Content != "inspect file" {
+		if in.Messages[len(in.Messages)-1].Content != "inspect file" && !draftTool {
 			return nil, fmt.Errorf("unexpected prompt")
 		}
 		reason = "tool_calls"
@@ -97,7 +105,11 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if last.Role != "tool" || last.Content != "<path>sample.txt</path>\n<content>\n1\tfrom fixture\n</content>" {
 			return nil, fmt.Errorf("missing read result")
 		}
-		delta = map[string]string{"content": "Verified."}
+		reply := "Verified."
+		if draftTool {
+			reply = os.Getenv("GX_TEST_FINAL_REPLY")
+		}
+		delta = map[string]string{"content": reply}
 	default:
 		return nil, fmt.Errorf("extra call")
 	}
@@ -118,6 +130,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_TEST_DELEGATE") == "1" {
+		http.DefaultTransport = delegateFixture{workingStatusRead: make(chan struct{})}
+	}
 	if os.Getenv("GX_GATEWAY_TURN_FIXTURE") == "1" {
 		http.DefaultTransport = &gatewayTurnFixture{}
 	}
@@ -220,6 +235,21 @@ func TestAskCLI(t *testing.T) {
 		}
 		t.Setenv("GX_TEST_CONTEXT", cfg.want)
 		check(invoke("inspect file", 0, "--no-save", "--json"))
+	}
+	t.Setenv("GX_TEST_CONTEXT", "off")
+	check(invoke("inspect file", 0, "--no-save", "--config", "context=true", "--config", "context=off", "--json"))
+	t.Setenv("GX_TEST_CONTEXT", "on")
+	check(invoke("inspect file", 0, "--no-save", "--json"))
+	check(invoke("inspect file", 1, "--no-save", "--config", "max_agent_steps=1", "--json"))
+	if result.Error != "StepLimit" {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_MAX_AGENT_STEPS", "0")
+	check(invoke("inspect file", 0, "--no-save", "--config", "max_agent_steps=1", "--json"))
+	t.Setenv("GX_MAX_AGENT_STEPS", "")
+	check(invoke("inspect file", 2, "--config", "fast_mode=bogus", "--config", "fast_mode=on", "--json"))
+	if result.Error != "InvalidAskArgs" {
+		t.Fatal(result)
 	}
 	t.Setenv("GX_TEST_CONTEXT", "off")
 	check(invoke("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "--no-save", "--json"))
@@ -351,6 +381,68 @@ func TestAskRecoversAfterFirstResponseTimeout(t *testing.T) {
 		}
 		if err != nil || r.Final != "Verified." || len(r.Calls) != 1 || r.Steps != 1 || r.Recovery.State != "recovered" || r.Recovery.Attempt != 2 || r.Recovery.Cause != "dropped" || len(r.Notices) != 2 || !strings.Contains(diag.String(), "local did not send a first response within 60 ms") {
 			t.Fatal(r, err, diag.String())
+		}
+	}
+}
+
+func TestAskBlockedPromptNotice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	repo, storage := t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	if err := os.WriteFile(filepath.Join(storage, "hooks.json"), []byte(`{"hooks":{"UserPromptSubmit":[{"hooks":[{"id":"guard","type":"command","command":"echo policy >&2; exit 2"}]}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"experimental":{"hooks":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profile.ChangeHookTrust(context.Background(), storage, repo, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		settings := fmt.Sprintf(`{"experimental":{"hooks":%t}}`, enabled)
+		settingsFile := filepath.Join(storage, "settings.json")
+		if err := os.WriteFile(settingsFile, []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, flag := range []string{"--json", "--stream-events"} {
+			args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--no-save", flag}
+			if !enabled {
+				args = append(args, "--config", "experimental.hooks=on")
+			}
+			cmd := exec.Command(os.Args[0], append(args, "blocked")...)
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			var got struct {
+				Exit    int `json:"exit_code"`
+				Output  string
+				Notices []struct{ Topic, Tone, Text string }
+				Type    string
+				Calls   []askCall `json:"tool_calls"`
+			}
+			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal([]byte(lines[len(lines)-1]), &got) != nil || got.Exit != 1 || got.Output != "" || len(got.Calls) != 0 || len(got.Notices) != 1 {
+				t.Fatal(stdout.String(), stderr.String())
+			}
+			n := got.Notices[0]
+			if n.Topic != "hooks" || n.Tone != "warning" || n.Text != "A hook blocked this prompt: policy" || strings.TrimSpace(stderr.String()) != "[notice] "+n.Text || flag == "--stream-events" && got.Type != "result" {
+				t.Fatal(stdout.String(), stderr.String())
+			}
+		}
+		if enabled {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--no-save", "--config", "experimental.hooks=off", "allowed")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=allowed")
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != "allowed" {
+				t.Fatalf("%s %v", out, err)
+			}
+		}
+		if raw, err := os.ReadFile(settingsFile); err != nil || string(raw) != settings {
+			t.Fatalf("settings changed: %s %v", raw, err)
 		}
 	}
 }

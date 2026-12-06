@@ -198,11 +198,11 @@ func (c *composer) pasteWithImagePaths(root, text string) error {
 		at = e.end
 	}
 	replacement = append(replacement, runes[at:]...)
-	start := c.cursor
+	start, end := c.selectedRange()
 	if bareCommand {
 		start = 0
 	}
-	c.replaceWithPastes(start, c.cursor, replacement, start+len(replacement), blocks)
+	c.replaceWithPastes(start, end, replacement, start+len(replacement), blocks)
 	return err
 }
 

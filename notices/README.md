@@ -10,3 +10,5 @@ Terminal Markdown rendering uses github.com/yuin/goldmark. Its license is in gol
 Interactive shell jobs use github.com/creack/pty. Its license is in creack-pty-LICENSE.
 
 Terminal command summaries use the shell parser from mvdan.cc/sh/v3. Its license is in mvdan-sh-LICENSE.
+
+The macOS notification chimes come from fx and use cuelume sound recipes. Their attribution and license are in cuelume-LICENSE.

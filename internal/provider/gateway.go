@@ -104,7 +104,7 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			FinishReason                                   struct{ Unified string }
 			Usage                                          struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
-				OutputTokens struct{ Total *int64 }
+				OutputTokens struct{ Total, Reasoning *int64 }
 			}
 		}
 		if err := decodeStreamEvent(data, &event); err != nil {
@@ -174,13 +174,13 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 				msg.UltrafastServed = tier.Gateway.ServiceTier == "ultrafast"
 			}
 			in, out := event.Usage.InputTokens, event.Usage.OutputTokens
-			for _, count := range []*int64{in.Total, in.CacheRead, in.CacheWrite, out.Total} {
+			for _, count := range []*int64{in.Total, in.CacheRead, in.CacheWrite, out.Total, out.Reasoning} {
 				if count != nil && *count < 0 {
 					return zero, errInvalid
 				}
 			}
-			if in.Total != nil || out.Total != nil || in.CacheRead != nil || in.CacheWrite != nil {
-				msg.Usage = &model.Usage{Input: in.Total, Output: out.Total, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite}
+			if in.Total != nil || out.Total != nil || in.CacheRead != nil || in.CacheWrite != nil || out.Reasoning != nil {
+				msg.Usage = &model.Usage{Input: in.Total, Output: out.Total, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite, Reasoning: out.Reasoning}
 			}
 			assignReplyCallIDs(calls)
 			msg.Calls = calls

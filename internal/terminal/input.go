@@ -11,8 +11,9 @@ import (
 )
 
 type inputEvent struct {
-	background          *bool
+	background          *terminalBackground
 	deviceAttributes    bool
+	schemeLight         *bool
 	chord               string
 	wire                *clipboardWireEvent
 	key                 key
@@ -122,6 +123,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 				continue
 			}
 			switch esc {
+			case "\x1b[?997;1n", "\x1b[?997;2n":
+				light := esc == "\x1b[?997;2n"
+				if !send(inputEvent{schemeLight: &light}) {
+					return
+				}
 			case "\x1b[M":
 				// X10 sends three mouse bytes after its CSI final.
 				source.timed = true
@@ -304,6 +310,13 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 }
 
 var escapeKeys = map[string]key{
+	"\x1b\x1b[A": paragraphUp, "\x1b\x1b[B": paragraphDown,
+	"\x1b\x1bOA": paragraphUp, "\x1b\x1bOB": paragraphDown,
+	"\x1b[1;2D": selectLeft, "\x1b[1;2C": selectRight, "\x1b[1;2A": selectUp, "\x1b[1;2B": selectDown,
+	"\x1b[57417;2u": selectLeft, "\x1b[57418;2u": selectRight, "\x1b[57419;2u": selectUp, "\x1b[57420;2u": selectDown,
+	"\x1b[1;4D": selectWordLeft, "\x1b[1;4C": selectWordRight, "\x1b[1;6D": selectWordLeft, "\x1b[1;6C": selectWordRight,
+	"\x1b[1;2H": selectHome, "\x1b[1;2F": selectEnd, "\x1b[1;10D": selectHome, "\x1b[1;10C": selectEnd,
+	"\x1b[1;9D": home, "\x1b[1;9C": end, "\x1b[97;9u": selectAll, "\x1b[27;9;97~": selectAll,
 	"\x1b[Z":      backTab,
 	"\x1b[111;5u": 15, "\x1b[27;5;111~": 15,
 	"\x1b[5~": pageUp, "\x1b[6~": pageDown,

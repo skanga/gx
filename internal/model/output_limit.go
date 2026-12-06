@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -38,7 +39,7 @@ func (r *OutputRecovery) Observe(m Message) {
 		*r = OutputRecovery{}
 		return
 	}
-	if m.Role != "assistant" {
+	if m.Role != "assistant" && m.Role != StopContinuationRole {
 		return
 	}
 	lowered := r.LowerEffort
@@ -62,19 +63,35 @@ func RecoveryFrom(ctx context.Context) OutputRecovery {
 	return r
 }
 
-// JoinedReply includes text continued across cuts, until a user or tool interrupted it.
+// JoinedReply includes completed Stop-hook candidates and text continued across output cuts.
 func JoinedReply(messages []Message, end int) string {
-	start := end
-	for start > 0 {
-		m := messages[start-1]
-		if m.Role != "assistant" || m.OutputCut == nil || m.OutputCut.Skipped > 0 || len(m.Calls) > 0 {
-			break
+	var segments []string
+	for i := end; i >= 0; {
+		m := messages[i]
+		if i != end && m.Role != StopContinuationRole {
+			if m.Role == "user" || m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
+				break
+			}
+			i--
+			continue
 		}
-		start--
+		start := i
+		for start > 0 {
+			prev := messages[start-1]
+			if prev.Role != "assistant" || prev.OutputCut == nil || prev.OutputCut.Skipped > 0 || len(prev.Calls) > 0 {
+				break
+			}
+			start--
+		}
+		var segment strings.Builder
+		for _, part := range messages[start : i+1] {
+			segment.WriteString(part.Content)
+		}
+		if segment.Len() > 0 {
+			segments = append(segments, segment.String())
+		}
+		i = start - 1
 	}
-	var b strings.Builder
-	for _, m := range messages[start : end+1] {
-		b.WriteString(m.Content)
-	}
-	return b.String()
+	slices.Reverse(segments)
+	return strings.Join(segments, "\n")
 }

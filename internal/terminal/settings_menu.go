@@ -23,17 +23,21 @@ var settingsRows = []settingRow{
 	{"context", "Status line context", "Interface", "Show context usage in the status line"},
 	{"session", "Status line session", "Interface", "Show the session title in the status line"},
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
+	{profile.SlashMenuCategories, "Slash menu categories", "Interface", "Show categories and skill sources in slash-command results"},
 	{profile.CollapseToolCalls, "Collapse tool calls", "Interface", "Show only a summary for each group of tool calls"},
+	{profile.MessageBackground, "Message background", "Interface", "Fill the background behind your sent messages"},
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
 	{"ultrafast", "Ultrafast mode", "Agent", "Request the highest-speed mode when the model supports it"},
 	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
 	{profile.SessionTitles, "Session titles", "Agent", "Generate a short session title from the first prompt"},
+	{"sound_level", "Sound level", "Notifications", "Choose off, on, or max sounds and terminal bells"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
 	{profile.RexSessionRename, "Rex session names", "Advanced", "In a Rex tab, name the Rex session after the chat title when Rex lets agents rename sessions"},
 }
-var settingsCategories = []string{"All", "Interface", "Agent", "Advanced"}
+var soundLevels = []string{"off", "on", "max"}
+var settingsCategories = []string{"All", "Interface", "Agent", "Notifications", "Advanced"}
 
 type settingsPanel struct {
 	catalog            []provider.CatalogModel
@@ -115,6 +119,8 @@ type settingChange struct {
 
 func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) string {
 	switch key {
+	case "sound_level":
+		return t.sound.Level()
 	case "model":
 		return t.Model
 	case "fast":
@@ -129,6 +135,10 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.MessageBackground:
+		return onOff(t.messageBackground)
+	case profile.SlashMenuCategories:
+		return onOff(t.slashMenuCategories)
 	case profile.CollapseToolCalls:
 		return onOff(t.collapseTools)
 	case profile.SessionTitles:
@@ -156,21 +166,18 @@ func (p *settingsPanel) supportsFast(id string) bool {
 
 func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
 	switch change.key {
+	case "sound_level":
+		i := max(0, slices.Index(soundLevels, t.sound.Level()))
+		return t.setSound(soundLevels[(i+change.delta+len(soundLevels))%len(soundLevels)])
 	case "permission_mode":
-		modes := []string{"ask", "auto", "full-access"}
-		current := slices.Index(modes, t.Agent.PermissionMode())
-		return t.setSavedPermissionMode(modes[(current+len(modes)+change.delta)%len(modes)])
+		return t.changePermissionMode(nextPermissionMode(t.Agent.PermissionMode(), change.delta), permissionChange{save: true})
 	case "model":
 		p.picker = t.modelPicker(p.catalog)
 	case "effort":
 		levels := t.effortLevels(p.catalog)
 		current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
 		next := levels[(slices.Index(levels, current)+len(levels)+change.delta)%len(levels)]
-		if err := t.Agent.Session.SetEffort(next); err != nil {
-			return err
-		}
-		_, err := profile.SetEffort(t.Storage, next)
-		return err
+		return t.changeEffort(next, true)
 	case "ultrafast":
 		enabled := !t.ultrafastMode()
 		if enabled && !slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast }) {
@@ -182,13 +189,7 @@ func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) er
 		if enabled && !p.supportsFast(t.Model) {
 			return nil
 		}
-		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
-			return err
-		}
-		if enabled {
-			t.UltrafastOverride = nil
-		}
-		t.saveFastDefault(enabled, true)
+		return t.setFast(enabled, true, false)
 	}
 	return nil
 }
@@ -262,6 +263,12 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 	if len(rows) == 0 {
 		lines = append(lines, "No settings found.")
 	}
+	if pending := t.settingCheck.status(); pending != "" {
+		hint = pending
+		if t.escapeHint != "" {
+			hint = t.escapeHint
+		}
+	}
 	lines = append(lines, hint)
 	clipPanelLines(lines, w-1)
 	cursor := 0
@@ -326,17 +333,23 @@ func (t *Terminal) statusSegments(width int) string {
 	return strings.Join(parts, " · ")
 }
 
-func (t *Terminal) toggleStatusItem(key string) error {
-	v := !t.statusItems[key]
-	if _, err := profile.SetStatusLine(t.Storage, key, &v); err != nil {
-		return err
-	}
-	t.statusItems[key] = v
-	if key == "context" {
-		t.refreshContextLabel()
-	}
-	if key == "workspace" {
-		t.refreshWorkspaceLabel()
-	}
-	return nil
+func (t *Terminal) toggleStatusItem(key string, announce bool) error {
+	current := t.statusItems[key]
+	enabled := !current
+	return t.changeSetting("settings", "statusline_"+key, onOff(current), onOff(enabled), "setting", func() error {
+		if _, err := profile.SetStatusLine(t.Storage, key, &enabled); err != nil {
+			return err
+		}
+		t.statusItems[key] = enabled
+		switch key {
+		case "context":
+			t.refreshContextLabel()
+		case "workspace":
+			t.refreshWorkspaceLabel()
+		}
+		if announce {
+			t.print("statusline: " + key + ": " + onOff(enabled) + "\n")
+		}
+		return nil
+	})
 }

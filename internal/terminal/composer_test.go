@@ -477,3 +477,143 @@ func TestEscapeInputReports(t *testing.T) {
 		t.Fatalf("unexpected event %+v", ev)
 	}
 }
+
+func TestBoundSkillDisplayAndCursor(t *testing.T) {
+	var c composer
+	c.setDraft("$a🇺🇸b $plain\n12345")
+	c.bound = []boundSkill{{start: 0, skill: workspace.Skill{Name: "a🇺🇸b", Path: "selected"}}}
+	c.cursor = c.bound[0].end()
+	if text, back := c.viewport(4); text != "🇺🇸b " || back != 1 {
+		t.Fatalf("scrolled skill %q, cursor back %d", text, back)
+	}
+	c.edit(left)
+	if c.cursor != 0 {
+		t.Fatal(c.cursor)
+	}
+	if text, back := c.viewport(3); text != "a🇺🇸" || back != 3 {
+		t.Fatalf("clipped skill %q, cursor back %d", text, back)
+	}
+	c.edit(right)
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal("column after skill", c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	if c.cursor != 0 {
+		t.Fatal("vertical motion landed inside skill", c.cursor)
+	}
+	if text, _ := c.viewport(40); text != "a🇺🇸b $plain" {
+		t.Fatal(text)
+	}
+}
+
+func TestVerticalMotionKeepsColumnAcrossBoundSkill(t *testing.T) {
+	var c composer
+	c.setDraft("1234\n$review\nabcdef")
+	c.bound = []boundSkill{{start: 5, skill: workspace.Skill{Name: "review"}}}
+	c.cursor = 4
+	c.edit(down)
+	if c.cursor != 5 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	c.edit(up)
+	if c.cursor != 3 {
+		t.Fatal(c.cursor)
+	}
+}
+
+func TestSelectionDirectionAndAtomicEdits(t *testing.T) {
+	var c composer
+	c.setDraft("ae\u0301z")
+	c.edit(left)
+	c.edit(selectLeft)
+	if start, end := c.selectedRange(); start != 1 || end != 3 {
+		t.Fatalf("selected %d:%d", start, end)
+	}
+	c.edit(right)
+	if c.cursor != 3 || c.selecting {
+		t.Fatal("right failed to collapse selection", c.cursor)
+	}
+	c.edit(selectLeft)
+	c.insertPaste("paste", false)
+	if got := string(c.text); got != "apastez" {
+		t.Fatal(got)
+	}
+	c.edit(31)
+	if got := string(c.text); got != "ae\u0301z" {
+		t.Fatal(got)
+	}
+
+	c.setDraft("")
+	pasted := strings.Repeat("wide", 300)
+	c.insertPaste(pasted, true)
+	c.edit(selectLeft)
+	c.edit(23)
+	if len(c.text) != 0 {
+		t.Fatal("cut left a partial paste block")
+	}
+	c.edit(25)
+	if c.expandedDraft() != pasted {
+		t.Fatal("yank lost the paste block")
+	}
+}
+
+func TestVerticalSelectionSkipsHistory(t *testing.T) {
+	var c composer
+	c.remember("previous")
+	c.setDraft("abcdef")
+	c.layoutDraft(6, 4)
+	c.edit(selectUp)
+	c.edit(selectUp)
+	if start, end := c.selectedRange(); start != 2 || end != 6 || c.index != len(c.history) {
+		t.Fatalf("range %d:%d, history %d", start, end, c.index)
+	}
+	c.edit(del)
+	if string(c.text) != "ab" {
+		t.Fatal(string(c.text))
+	}
+}
+
+func TestParagraphBoundaries(t *testing.T) {
+	var c composer
+	c.setDraft("a\nb\n \t\nc\n\nd")
+	for _, tc := range []struct{ at, prev, next int }{
+		{0, 0, 7}, {2, 0, 7}, {4, 0, 7}, {6, 0, 7},
+		{7, 0, 10}, {8, 7, 10}, {9, 7, 10}, {10, 7, 11}, {11, 10, 11},
+	} {
+		c.cursor = tc.at
+		if prev, next := c.paragraphBoundary(paragraphUp), c.paragraphBoundary(paragraphDown); prev != tc.prev || next != tc.next {
+			t.Errorf("from %d got (%d,%d), want (%d,%d)", tc.at, prev, next, tc.prev, tc.next)
+		}
+	}
+}
+
+func TestCutsStayOnLogicalLine(t *testing.T) {
+	var c composer
+	c.setDraft("alpha\nbeta\tword")
+	c.edit(23)
+	if string(c.text) != "alpha\nbeta\t" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(23)
+	c.edit(23)
+	if string(c.text) != "alpha\n" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(21)
+	c.edit('X')
+	if string(c.text) != "alphaX" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(25)
+	if string(c.text) != "alphaX\n" {
+		t.Fatal(string(c.text))
+	}
+}

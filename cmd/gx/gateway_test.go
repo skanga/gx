@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -37,7 +38,7 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 		if os.Getenv("GX_TEST_MARKED_CATALOG") == "1" {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"some-covered-model","token_pass":true}]}`))}, nil
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["tool-use"]}]}`))}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["tool-use","reasoning"],"reasoning_options":[{"type":"effort","values":["low","high"]}],"fast_options":[{"type":"toggle"}]}]}`))}, nil
 	}
 	want := os.Getenv("GX_TEST_EXPECT_MODEL")
 	if want == "" {
@@ -61,6 +62,13 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"))}, nil
 	}
 	var req struct {
+		Reasoning       string
+		ProviderOptions struct {
+			Gateway struct {
+				Only, Order []string
+				Speed       string
+			}
+		}
 		Prompt []struct {
 			Role    string
 			Content json.RawMessage
@@ -73,6 +81,22 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, err
+	}
+	if v := os.Getenv("GX_TEST_EFFORT_SPEED"); v != "" && req.Reasoning+"/"+req.ProviderOptions.Gateway.Speed != v {
+		return nil, fmt.Errorf("gateway received reasoning %q and speed %q, expected %s", req.Reasoning, req.ProviderOptions.Gateway.Speed, v)
+	}
+	if expected, ok := os.LookupEnv("GX_TEST_ROUTE"); ok {
+		route := req.ProviderOptions.Gateway
+		got := ""
+		if route.Order != nil {
+			got = "order:" + strings.Join(route.Order, ",")
+		}
+		if route.Only != nil {
+			got += "only:" + strings.Join(route.Only, ",")
+		}
+		if got != expected {
+			return nil, fmt.Errorf("request routing %q, expected %q", got, expected)
+		}
 	}
 	hasRead := false
 	for _, tool := range req.Tools {
@@ -112,13 +136,48 @@ func TestGatewayAskToolTurn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("gateway fixture contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--json", "Read sample.txt.")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_API_KEY=unrelated", "GX_MODE=full-access")
-	raw, err := cmd.Output()
-	var result askResult
-	if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || result.Resolved == nil || *result.Resolved != "token-pass" || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {
-		t.Fatal(string(raw), err)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"provider_order":["project"],"provider_strict":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		settings, envOrder, envStrict, want string
+		flags                               []string
+	}{
+		{`{}`, "", "", "only:project", nil},
+		{`{}`, "", "", "order:project", []string{"--config", "provider_strict=off", "--config", "effort=low", "--config", "effort=high", "--config", "fast_mode=on"}},
+		{`{}`, "", "true", "only:project", []string{"--config", "provider_strict=off", "--effort", "low", "--no-fast", "--config", "effort=high", "--config", "fast_mode=on"}},
+		{`{"provider_order":["global"]}`, "", "", "only:global", nil},
+		{`{"provider_order":["global"],"workspaces":{ROOT:{"provider_order":[]}}}`, "", "", "", nil},
+		{`{"workspaces":{ROOT:{"provider_order":["local"],"provider_strict":false}}}`, "bad slug", "bad", "order:local", nil},
+		{`{"provider_order":["global"]}`, "env", "off", "order:env", nil},
+		{`{}`, "env", "on", "order:env", []string{"--no-provider-strict"}},
+		{`{}`, "env", "on", "only:azure,openai", []string{"--provider-order", "azure,openai", "--provider-strict"}},
+	} {
+		dir, err := filepath.EvalSymlinks(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, _ := json.Marshal(dir)
+		if err = os.WriteFile(filepath.Join(home, "settings.json"), []byte(strings.ReplaceAll(tc.settings, "ROOT", string(path))), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--no-save", "--json"}, tc.flags...)
+		cmd := exec.Command(os.Args[0], append(args, "Read sample.txt.")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_TEST_ROUTE="+tc.want, "GX_PROVIDER_ORDER="+tc.envOrder, "GX_PROVIDER_STRICT="+tc.envStrict, "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_API_KEY=unrelated", "GX_MODE=full-access")
+		if strings.Contains(strings.Join(tc.flags, " "), "fast_mode=on") {
+			expect := "high/fast"
+			if tc.envStrict != "" {
+				expect = "low/"
+			}
+			cmd.Env = append(cmd.Env, "GX_TEST_EFFORT_SPEED="+expect)
+		}
+		raw, err := cmd.Output()
+		var result askResult
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || result.Resolved == nil || *result.Resolved != "token-pass" || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {
+			t.Fatal(tc, string(raw), err)
+		}
 	}
 }
 

@@ -33,24 +33,22 @@ func parseRead(args string) (string, readRange, error) {
 	if path == "" {
 		return "", r, fmt.Errorf("read_file field %q must not be empty", "path")
 	}
-	for k, v := range fields {
-		switch k {
-		case "path":
+	for _, key := range []string{"start_line", "line_count"} {
+		value, present := fields[key]
+		if !present {
 			continue
-		case "start_line", "line_count":
-			var n *int
-			if err := json.Unmarshal(v, &n); err != nil || n == nil || *n < 0 {
-				return "", r, fmt.Errorf("read_file field %q must be a positive integer", k)
-			}
-			if *n > 0 {
-				if k == "start_line" {
-					r.start = *n
-				} else {
-					r.count = min(*n, readLineLimit)
-				}
-			}
-		default:
-			return "", r, fmt.Errorf("unknown argument %q for read_file", k)
+		}
+		var n *int
+		if err := json.Unmarshal(value, &n); err != nil || n == nil || *n < 0 {
+			return "", r, fmt.Errorf("read_file field %q must be a positive integer", key)
+		}
+		if *n == 0 {
+			continue
+		}
+		if key == "start_line" {
+			r.start = *n
+		} else {
+			r.count = min(*n, readLineLimit)
 		}
 	}
 	return path, r, nil

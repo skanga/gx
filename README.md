@@ -31,9 +31,9 @@ gx -base-url http://localhost:11434/v1 -model "your-installed-model"
 
 Replace the placeholder with your model name. The endpoint must support streaming Chat Completions and function tools. For an authenticated endpoint set `GX_API_KEY` in the environment. The default base URL is `https://api.openai.com/v1`. The chat connection also accepts `OPENAI_API_KEY`.
 
-In the raw terminal composer, Ctrl+Left and Ctrl+Right move by word. Alt+Left/Right and Alt+B/F do the same. Alt+Backspace deletes backward by word. Alt+D, Alt+Delete, and Ctrl+Delete delete forward through the following separators. A selected `$skill` moves and deletes as one token. Ctrl+U cuts to the start of the draft, Ctrl+K cuts to the end of the current line (or joins the next line at the end), and Ctrl+W cuts the previous whitespace-delimited word. Ctrl+Y inserts the most recent cut at the cursor and preserves selected skills. Ctrl+_ undoes a text edit. Terminals that forward Super+Z and Super+Shift+Z support undo and redo with those keys.
+In the raw terminal composer, Ctrl+Left and Ctrl+Right move by word. Alt+Left/Right and Alt+B/F do the same. Hold Shift with the arrow keys to select text, then type or paste to replace it. Alt+Up/Down moves between paragraphs separated by blank lines. Ctrl+Home/End or Command+Up/Down moves to the start or end of the draft. Hold Shift with either motion to extend the selection. Terminals that forward Command+A can select the whole draft. Alt+Backspace deletes backward by word. Alt+D, Alt+Delete, and Ctrl+Delete delete forward through the following separators. A selected `$skill` moves and deletes as one token. Ctrl+U or Command+Backspace cuts to the start of the current line. Ctrl+K or Command+Delete cuts to its end. At the corresponding line boundary, the shortcut removes the line break. Ctrl+W cuts the previous whitespace-delimited word. Ctrl+Y inserts the most recent cut at the cursor and preserves selected skills. Ctrl+_ undoes a text edit. Terminals that forward Super+Z and Super+Shift+Z support undo and redo with those keys.
 
-In a local Linux or macOS terminal, Ctrl-V reads clipboard text with `xclip` or `pbpaste`. On macOS, Ctrl-V attaches a clipboard image when one is available. Use `/paste` to request only the image. Terminals with OSC 5522 paste events can offer text or a PNG directly. gx prefers text when both are available. Over SSH, Ctrl-V and `/paste` ask your terminal for a PNG using OSC 5522. If the terminal declines the request, gx keeps your draft. You can also paste a local image path or type it in a prompt, such as `inspect "screen shot.png", please`. gx captures pasted files immediately and typed paths when you send the prompt. Missing files stay as text. A pasted image appears at the cursor as `[Image 1]`. Backspace removes the entire image. Ctrl-U cuts the draft and Ctrl-Y restores it with its attachments.
+In a local Linux or macOS terminal, Ctrl-V reads clipboard text with `xclip` or `pbpaste`. On macOS, Ctrl-V attaches a clipboard image when one is available. Use `/paste` to request only the image. Terminals with OSC 5522 paste events can offer text or a PNG directly. gx prefers text when both are available. Over SSH, Ctrl-V and `/paste` ask your terminal for a PNG using OSC 5522. If the terminal declines the request, gx keeps your draft. You can also paste a local image path or type it in a prompt, such as `inspect "screen shot.png", please`. gx captures pasted files immediately and typed paths when you send the prompt. Missing files stay as text. A pasted image appears at the cursor as `[Image 1]`. Backspace removes the entire image. Ctrl-Y restores cut text with its attachments.
 
 Paste multiline code directly into the terminal, then press Enter to send it. gx preserves indentation and normalizes line endings. A paste longer than 1,000 Unicode code points appears as a numbered block. Arrow keys move across it, Ctrl-U and Ctrl-Y can cut and restore it, and Enter sends its full text. If a bracketed paste stops arriving for one second before its closing marker, gx discards the partial paste and keeps the draft you were editing.
 
@@ -52,6 +52,10 @@ To cap model requests per turn, run `gx config set max_agent_steps 5`, set `max_
 Up and Down recall recent interactive input from the current repository across launches. Run `gx config set prompt_history.enabled false` to disable recall and history recording on the next launch. `gx config unset prompt_history.enabled` restores the default. Session transcripts are stored separately and remain available for resume.
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
+
+Run `gx pr "context for reviewers"` to draft a pull request from the current Git worktree, or `gx issue "describe the problem"` to draft an issue. Both commands print the draft. To publish, place `--create` before the context. gx passes the final title and Markdown body to the GitHub CLI and prints the result.
+
+On Gateway, `--provider-order openai,azure` sets a routing preference for the run. Add `--provider-strict` to limit routing to those providers. Save the same choices in `settings.json` with `"provider_order": ["openai", "azure"]` and `"provider_strict": true`. Project settings supply defaults. Profile settings override the project, and the profile’s entry for the current workspace overrides both. An empty list clears the inherited order. `GX_PROVIDER_ORDER` and `GX_PROVIDER_STRICT` override the files, and launch flags take precedence. Use `gx config get provider_order --show-origin` to inspect the active list.
 
 For an eligible OpenAI model on Gateway, use `/ultrafast on` to request the paid Ultrafast tier. Check the current request with `/ultrafast status` or disable it with `/ultrafast off`. For a single launch, use `--ultrafast` or `--no-ultrafast`. The launch flags override `GX_ULTRAFAST` and saved preferences.
 
@@ -159,7 +163,43 @@ With experimental mods enabled, install a local folder containing `mod.json` wit
 
 To put a built-in behind toolbox for one launch, use `gx --tool-placement read_file=toolbox`. The model can find it with `toolbox search`, inspect its arguments with `toolbox open`, and execute it with `toolbox run`. The underlying tool keeps its usual permission checks. Save the choice for the current repository with `gx config set tool_placement.read_file toolbox --workspace`. Use `gx config unset tool_placement.read_file --workspace` to restore the inherited placement.
 
+Turn on **Message background** in `/settings` to shade your sent and queued prompts in the terminal and full transcript.
+
+Long drafts wrap at word boundaries. Up and Down move between the displayed rows and keep the cursor in the same column when space permits. Resizing the terminal reflows the draft.
+
+Type `/` followed by part of a name to see matching commands and skills. The right column shows a command’s category or a skill’s source. Turn off **Slash menu categories** in `/settings` to hide that column. Tab or Enter inserts the selected skill into the draft. Its name appears in the theme’s tag color, and the arrow keys move across it as a unit. gx keeps the selected copy when names overlap. Sent prompts highlight the selected name, including after a session restart.
+
 Use `/skills` to list available skills. To share a skill across repositories, put its `SKILL.md` in `skills/<name>/` inside the gx profile. gx also reads the user skill directories for Codex, Claude, OpenCode, Claw, and `~/.agents/skills`. The list shows each skill’s path so you can select a particular copy when names overlap. The model receives a scoped location for each listed copy. It can search skill names and descriptions with `toolbox search`, then pass a matching location to `toolbox open` to load the instructions or add a relative `resource` path to read a supporting file. In ask mode, gx shows the target file for approval.
+
+## Connect an editor over ACP
+
+Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Use the editor’s session settings to switch providers or models and to select reasoning effort or speed on models that offer them. gx saves those choices with the conversation. Use `session/list` to find saved conversations across workspaces or in a specific directory. Open one with `session/load` to replay messages, images, and tool activity. Use `session/resume` to continue a conversation already displayed in the editor. Supply a different absolute `cwd` on either request to move the conversation to that workspace. Subsequent tool calls use the new workspace, and the conversation appears there in `session/list`.
+
+### Compaction hooks
+
+Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool and compaction hooks. Define commands in `.gx/hooks.json` in the launch directory or in `$GX_HOME/hooks.json`. Run `gx hook list` to inspect the commands, then `gx hook trust` to approve their current definitions. Use `gx hook show ID` to inspect one hook and `gx hook disable ID` to stop it in the current workspace. `gx hook enable ID` restores its previous trust status. To run a sample against matching commands, use `gx hook test PreToolUse --match shell --input '{"tool_name":"shell"}' --json`. A manual test can execute a command before you trust it. The terminal accepts the same verbs under `/hook`. Use `gx hook untrust` to revoke the folder’s approval.
+
+A `SessionStart` hook runs before the first prompt in a saved session. Use the `startup` matcher for a new session and `resume` when reopening one. Its output becomes system context for subsequent requests in that session. A `SessionEnd` hook receives `reason=other` when switching or closing a session and `reason=exit` when quitting gx. A switch runs the hook in the background. Exit hooks share a 1.5-second budget. `--no-save` skips both session hooks.
+
+Use `/sound [on|off|max]` or the Sound level row in `/settings` to change notification sounds. On macOS gx plays chimes and rings the terminal bell for attention requests. Other platforms use the terminal bell and start with sound off. Max adds cues when slash completion opens and when double Escape clears a draft. Set `GX_SOUND` to override the saved preference at launch.
+
+In the terminal, Shift+Tab cycles through ask, auto, and full access. Changes to permission mode, reasoning effort, inference speed, status line items, prompt history, session titles, Rex session names, and tool-call grouping wait for matching `ConfigChange` hooks while the composer remains editable. Press Escape twice to cancel a pending check.
+
+A model selection checks its requested effort and speed before running `PreModelSwitch`. If a hook refuses any step, the previous model, effort, and speed stay active. After a successful model change, `PostModelSwitch` can supply context for the session’s next turn.
+
+ACP also runs model-switch hooks when an editor selects a model. It checks `ConfigChange` before changing permission mode, reasoning effort, Fast mode, or Ultrafast mode. Hooks receive the setting key and its old and new values. A refusal leaves the setting in place and returns its reason to the editor.
+
+In `gx ask`, a `Notification` hook runs in the background when an approval prompt or an MCP question needs an answer. Use the `permission_prompt` or `question` matcher. The hook receives the prompt type and a short message.
+
+An `Interrupt` hook runs once after an interactive user stops a running turn with Ctrl+C or the Escape confirmation. Steering and reopening the session do not retrigger it.
+
+A `UserPromptSubmit` hook can block a prompt before it is saved, rewrite it with `hookSpecificOutput.updatedPrompt`, or add context with `hookSpecificOutput.additionalContext`. An `InstructionsLoaded` hook can omit a project or nested `AGENTS.md` file by exiting with status 2. Use the `session_start` and `nested_traversal` matchers to distinguish those loads.
+
+Use `PostToolBatch` to check a whole model step after its tools finish. The hook receives an ordered `tool_calls` array with each call’s ID, name, and effective input. It can add context for the next request or stop the turn.
+
+A `Stop` hook can ask gx to continue after an answer. Return `{"decision":"block","reason":"Run the tests first"}` to send that reason to the model. gx allows up to three hook continuations per turn. Use `PreModelRequest` and `PostModelRequest` to observe individual attempts, including retries. `StopFailure` reports the provider error when the turn ends on a failed request.
+
+A `PreCompact` command can exit with status 2 and write a reason to stderr to block compaction. On success, its text output supplies instructions to the summary model. A `PostCompact` command receives the number of archived turns and the summary size after gx saves the checkpoint. Both commands receive JSON on stdin with the session ID and a `manual` or `auto` trigger.
 
 ## Run one request from a script
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/profile"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -560,5 +561,27 @@ func TestUndoMissingPathsAndChangedTargets(t *testing.T) {
 	}
 	if data, err := os.ReadFile(outside); err != nil || string(data) != "external" {
 		t.Fatal(string(data), err)
+	}
+}
+
+func TestFileToolsCannotChangeHookTrust(t *testing.T) {
+	root, storage := t.TempDir(), t.TempDir()
+	w, err := OpenConfigured(root, filepath.Join(t.TempDir(), "auth.json"), storage, root, profile.DirectoryLaunch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(storage, profile.HooksTrustFile)
+	if err = os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"write_file", "edit_file"} {
+		args := map[string]string{"path": path, "content": "new"}
+		if tool == "edit_file" {
+			args = map[string]string{"path": path, "old_string": "original", "new_string": "new"}
+		}
+		raw, _ := json.Marshal(args)
+		if _, err := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(raw)}); err == nil || !strings.Contains(err.Error(), "gx hook trust") {
+			t.Fatal(tool, err)
+		}
 	}
 }

@@ -13,7 +13,7 @@ func TestSlashSelectionScrollAndDismiss(t *testing.T) {
 	c.set("/")
 	c.slash.update(&c)
 	for step, want := range []int{0, 1, 2, 3, 4, 4} {
-		rows := c.slash.rows(80, 29, syntax.Palette{})
+		rows := c.slash.rows(80, 29, syntax.Palette{}, true)
 		if !strings.HasPrefix(rows[1+want], "❯ ") {
 			t.Fatalf("selected row %d: %v", want, rows)
 		}
@@ -22,7 +22,7 @@ func TestSlashSelectionScrollAndDismiss(t *testing.T) {
 		}
 	}
 	c.slashKey(up)
-	if rows := c.slash.rows(80, 29, syntax.Palette{}); !strings.HasPrefix(rows[4], "❯ ") {
+	if rows := c.slash.rows(80, 29, syntax.Palette{}, true); !strings.HasPrefix(rows[4], "❯ ") {
 		t.Fatal(rows)
 	}
 	c.slashKey(27)

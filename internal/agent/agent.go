@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/mcp"
@@ -25,7 +26,15 @@ type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
 }
 
-const defaultSystemPrompt = "You are gx, a terminal coding agent. Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+const codingGuidance = " Inspect relevant files, use the available tools to make requested changes, and verify the result. Follow applicable AGENTS.md instructions."
+
+const defaultSystemPrompt = "You are gx, a terminal coding agent." + codingGuidance
+
+var hookTurnNumber atomic.Uint64
+
+var ErrTurnCrashLoop = errors.New("This turn crashed gx three times, so gx stopped it. Send a message to go on.")
+
+var ErrUserInterrupt = errors.New("user interrupted turn")
 
 var ErrSessionClosing = errors.New("session closing")
 
@@ -34,41 +43,76 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type ApprovalPrompt struct {
+	AgentName    string
+	Call         model.Call
+	Explanation  string
 	Text         string
 	Label        string
 	SessionScope string
 }
 
 type Agent struct {
-	Notice              func(string)
-	RetryStatus         func(model.RetryStatus)
-	ContinueFiltered    func(context.Context) error
-	RetryBudget         time.Duration
-	ShowQuestionResult  func(status, result string) bool
-	AskQuestions        func(context.Context, []Question) ([]string, error)
-	RememberForContinue bool
-	MCP                 *mcp.Runtime
-	Profile             string
-	PrintToolResult     func(text string, failed bool)
-	GroupToolOutput     func(model.Call) bool
-	ToolEvent           func(call model.Call, target, status, result string, edit *session.EditSummary)
-	Provider            Provider
-	Workspace           *workspace.Workspace
-	Session             *session.Session
-	Mode                string
-	Print               func(string)
-	SkillDiagnostic     func(string)
-	AssistantText       func(string)
-	AssistantTextDone   func()
-	RestartAnswer       func(discardBytes int)
-	CompactionProgress  func(CompactionStage, int)
-	TokenProgress       func(phase string, input, output uint64)
-	RequestStarted      func()
-	SystemPrompt        string
-	ShellTimeout        time.Duration
-	grantMu             sync.Mutex
-	grants              []permissions.Grant
-	Confirm             func(context.Context, ApprovalPrompt) (string, error)
+	ContextNotice           func(string)
+	ChildProvider           func(profile.AgentProfile) (Provider, string)
+	parentAgent             *Agent
+	agentName               string
+	childOrdinal            uint64
+	nextChildOrdinal        atomic.Uint64
+	reportWhileWaiting      func() error
+	interactiveHost         atomic.Pointer[askChildren]
+	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
+	childTurnEnds           sync.Map // child session ID -> latest turn end in this foreground run
+	childHosts              sync.Map // child session ID -> *Agent while it can receive helper reports
+	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
+	rosterTurn              atomic.Pointer[rosterTurn]
+	endedTurns              atomic.Uint64
+	userStartedChildTurn    bool
+	childWorkID             string
+	children                *askChildren
+	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
+	HookActivation          profile.HookActivation
+	modeMu                  sync.RWMutex
+	heldHookNotices         map[string][2]string
+	sessionStartMu          sync.Mutex
+	sessionStarts           map[string]startedSession
+	modelSwitchNotes        map[string][]string
+	instructionMu           sync.Mutex
+	instructionDecisions    []instructionDecision
+	HookSurface             string
+	HookNotice              func(severity, text string)
+	DiscardUnansweredPrompt bool
+	ReportModelUsage        func(*model.Usage)
+	Notice                  func(string)
+	RetryStatus             func(model.RetryStatus)
+	ContinueFiltered        func(context.Context) error
+	RetryBudget             time.Duration
+	ShowQuestionResult      func(status, result string) bool
+	AskQuestions            func(context.Context, []Question) ([]string, error)
+	RememberForContinue     bool
+	MCP                     *mcp.Runtime
+	Profile                 string
+	PrintToolResult         func(text string, failed bool)
+	GroupToolOutput         func(model.Call) bool
+	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
+	Provider                Provider
+	Workspace               *workspace.Workspace
+	Session                 *session.Session
+	Mode                    string
+	Print                   func(string)
+	SkillDiagnostic         func(string)
+	AssistantText           func(string)
+	AssistantTextDone       func()
+	RestartAnswer           func(discardBytes int)
+	CompactionProgress      func(CompactionStage, int)
+	TokenProgress           func(phase string, input, output uint64)
+	RequestStarted          func()
+	PlaceSteering           func(string) (bool, error)
+	EmbeddedClient          bool
+	SystemPrompt            string
+	ShellTimeout            time.Duration
+	grantMu                 sync.Mutex
+	grants                  []permissions.Grant
+	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
 }
 
 func (a *Agent) printToolResult(text string, failed bool) {
@@ -115,6 +159,8 @@ func (a *Agent) PermissionMode() string {
 			return mode
 		}
 	}
+	a.modeMu.RLock()
+	defer a.modeMu.RUnlock()
 	return a.Mode
 }
 
@@ -125,7 +171,9 @@ func (a *Agent) SetPermissionMode(mode string) error {
 			return err
 		}
 	}
+	a.modeMu.Lock()
 	a.Mode = mode
+	a.modeMu.Unlock()
 	return nil
 }
 
@@ -148,7 +196,12 @@ func (a *Agent) rememberGrant(grant permissions.Grant) {
 }
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
-	request, prior, older := a.Session.PermissionReviewContext(action.Call.ID)
+	callID := action.Call.ID
+	if _, delegated := ctx.Value(approvalAgentKey{}).(string); delegated {
+		// A child and its parent can use the same provider call ID.
+		callID = ""
+	}
+	request, prior, older := a.Session.PermissionReviewContext(callID)
 	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
 	data, err := reviewProposal(request, action, evidence)
 	if err != nil {
@@ -218,8 +271,14 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		label = action.ShellCommand()
 	}
 	prompt := ApprovalPrompt{
-		Label: action.Call.Name + " " + label,
-		Text:  fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+		Call:        action.Call,
+		Explanation: reason,
+		Label:       action.Call.Name + " " + label,
+		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+	}
+	if name, ok := ctx.Value(approvalAgentKey{}).(string); ok {
+		prompt.AgentName = name
+		prompt.Call.ID = "subagent:" + name + ":" + action.Call.ID
 	}
 	if action.Edit != nil {
 		prompt.Text += "\n" + session.FormatEdit(*action.Edit)
@@ -230,6 +289,8 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		prompt.SessionScope = offer.String()
 		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
 	}
+	resumeClock := a.pauseRosterTurn("needs approval")
+	defer resumeClock()
 	answer, err := a.Confirm(ctx, prompt)
 	if err != nil {
 		return false, err
@@ -252,29 +313,49 @@ func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model
 	return a.RunWithSkills(ctx, prompt, images, nil)
 }
 
-func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill) error {
-	return a.runTurn(ctx, prompt, images, selected, false)
+func (a *Agent) RunWithResources(ctx context.Context, prompt string, images []model.Image, uris []string) error {
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, nil, nil, false, uris) })
+}
+
+func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans ...model.SkillSpan) error {
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, selected, spans, false, nil) })
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
-	return a.runTurn(ctx, "", nil, nil, true)
+	if a.ChildProvider != nil {
+		if err := a.Session.RestoreNestedTasks(); err != nil {
+			return err
+		}
+	}
+	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingForegroundWork() {
+		return a.withChildren(ctx, nil)
+	}
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true, nil) })
 }
 
-func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, resume bool) (runErr error) {
+func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string) (runErr error) {
 	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
 		if err := p.ValidateTurnSpeed(ctx); err != nil {
 			return err
 		}
 	}
+	turnID := hookTurnNumber.Add(1)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
+	identity := defaultSystemPrompt
+	if a.EmbeddedClient {
+		identity = "You are gx, a coding agent with tool access. A client application hosts this conversation and displays your replies." + codingGuidance
+	}
 	basePrompt := a.SystemPrompt
 	if resume {
-		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue)
+		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue, a.HookSurface == "acp")
 		if err != nil {
 			return err
 		}
 		if stopped {
-			a.Print("This turn crashed gx three times, so gx stopped it. Send a message to go on.\n")
+			if a.HookSurface == "acp" {
+				return ErrTurnCrashLoop
+			}
+			a.Print(ErrTurnCrashLoop.Error() + "\n")
 			return nil
 		}
 		saved := a.Session.PendingTurnProgress()
@@ -282,14 +363,29 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		basePrompt = system
 	}
 	var partial strings.Builder
+	var displaced *session.InterruptedTurn
 	ownsTurn := resume
 	savedSystem := basePrompt
 	defer func() {
 		if runErr == nil || !ownsTurn || !a.Session.HasPendingTurn() {
 			return
 		}
+		var failure *ProviderTurnError
+		if ctx.Err() == nil && errors.As(runErr, &failure) {
+			dropped, err := a.Session.DiscardUnansweredTurn(displaced)
+			if err != nil {
+				runErr = err
+				return
+			}
+			if dropped {
+				return
+			}
+			failure.Kept = true
+		}
 		var saveErr error
-		if errors.Is(context.Cause(ctx), ErrSessionClosing) {
+		var storageError *session.SaveError
+		retrySave := resume && a.HookSurface == "acp" && errors.As(runErr, &storageError)
+		if retrySave || errors.Is(context.Cause(ctx), ErrSessionClosing) {
 			saveErr = a.Session.SuspendRequest(savedSystem, *progress.summaryAt(time.Now()))
 		} else {
 			summary := progress.summaryAt(time.Now())
@@ -297,6 +393,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				summary.CancellationOrigin = "compaction"
 			}
 			saveErr = a.Session.InterruptTurn(partial.String(), summary)
+			if saveErr == nil && errors.Is(context.Cause(ctx), ErrUserInterrupt) && a.Profile != "" {
+				a.interruptHook(context.WithoutCancel(ctx), turnID)
+			}
 		}
 		if saveErr != nil {
 			runErr = errors.Join(runErr, saveErr)
@@ -305,6 +404,21 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.SetWorking(true); err != nil {
 		return err
 	}
+	a.rosterTurn.Store(&rosterTurn{started: progress.start.Add(-time.Duration(progress.priorMS) * time.Millisecond)})
+	defer func() {
+		a.endedTurns.Add(1)
+		if a.parentAgent != nil {
+			outcome := "completed"
+			switch {
+			case ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, ErrCompactionCancelled):
+				outcome = "interrupted"
+			case runErr != nil:
+				outcome = "failed"
+			}
+			a.rootAgent().childTurnEnds.Store(a.Session.ID(), ChildTurnEnd{Turn: turnID, Outcome: outcome})
+		}
+		a.rosterTurn.Store(nil)
+	}()
 	defer func() {
 		if err := a.Session.SetWorking(false); err != nil {
 			runErr = errors.Join(runErr, err)
@@ -313,15 +427,36 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.RecoverPending(); err != nil {
 		return err
 	}
-	instructions, err := a.Workspace.Instructions(".")
+	startNote := a.sessionStart(ctx)
+	var promptContext string
+	if !resume {
+		var err error
+		prompt, promptContext, err = a.submitPrompt(ctx, prompt)
+		if err != nil {
+			return err
+		}
+		progress.input = model.TextTokens(prompt)
+	}
+	turnWorkspace := *a.Workspace
+	turnWorkspace.ContextNotice = a.ContextNotice
+	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
+	if len(uris) > 0 {
+		note, err := turnWorkspace.ResourceInstructions(uris)
+		if err != nil {
+			return err
+		}
+		if note != "" {
+			promptContext = strings.TrimSpace(promptContext + "\n\n" + note)
+		}
+	}
+	instructions, err := turnWorkspace.Instructions(".")
 	if err != nil {
 		return err
 	}
-	turnWorkspace := *a.Workspace
 	if p, ok := a.Provider.(visionProvider); ok {
 		if name, fallback := p.VisionRoute(); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
-			if len(images) > 0 {
+			if len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {
 				images = a.Session.NumberAttachments(images)
 			}
 		}
@@ -350,7 +485,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		diagnostics = append(diagnostics, notes...)
 		runtime.ResolveLimit = turnWorkspace.ContextLimits.Resolve
-		if runtime.Configured() {
+		if runtime.Configured() || runtime.EditorInventory != nil {
 			turnWorkspace.MCP = runtime
 			turnWorkspace.ShellSteering.Lookup = runtime.Lookup
 		} else {
@@ -370,29 +505,52 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				basePrompt = ap.Prompt
 			} else {
 				if basePrompt == "" {
-					basePrompt = defaultSystemPrompt
+					basePrompt = identity
 				}
 				basePrompt += "\n\n" + ap.Prompt
 			}
 			savedSystem = basePrompt
 		}
-		skillContext, err := a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+		if a.DiscardUnansweredPrompt {
+			displaced = a.Session.InterruptedTurn()
+		}
+		fresh := a.Session.CanGenerateTitle()
+		m := model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
+		if a.children != nil && a.children.nextPrompt != nil {
+			accepted := a.children.nextPrompt
+			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS
+			err = a.Session.BeginQueuedTurn(m, basePrompt, a.RememberForContinue)
+		} else {
+			m.SkillContext, err = a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+			if err == nil {
+				err = a.Session.BeginTurn(m, basePrompt, a.RememberForContinue)
+			}
+		}
 		if err != nil {
 			return err
 		}
-		fresh := a.Session.CanGenerateTitle()
-		if err = a.Session.BeginTurn(model.Message{Role: "user", Content: prompt, Images: images, SkillContext: skillContext}, basePrompt, a.RememberForContinue); err != nil {
-			return err
-		}
 		ownsTurn = true
-		if fresh {
+		if fresh && !model.ImagePlaceholdersOnly(prompt, images) {
 			if finish := a.startTitle(ctx, prompt); finish != nil {
 				defer finish()
 			}
 		}
 	}
+	if note := a.takeModelSwitchContext(); note != "" {
+		if startNote != "" {
+			startNote += "\n"
+		}
+		startNote += note
+	}
 	if basePrompt == "" {
-		basePrompt = defaultSystemPrompt
+		basePrompt = identity
+	}
+	if a.parentAgent != nil {
+		parentName := a.parentAgent.agentName
+		if parentName == "" {
+			parentName = "main"
+		}
+		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q.", a.agentName, parentName)
 	}
 	var contextWindow uint32
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
@@ -412,6 +570,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		emit(text)
 	}
 	tools, behind := turnWorkspace.ToolCatalog()
+	if a.children != nil && turnWorkspace.AllowsAgentTool("subagent") {
+		tools = append(tools, subagentTool)
+	}
 	textOnlyVision := turnWorkspace.InspectImages != nil
 	contextMessages := a.Session.ContextMessages
 	if textOnlyVision {
@@ -428,20 +589,32 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		basePrompt += "</toolbox>"
 	}
 	basePrompt += turnWorkspace.MCP.Menu()
+	system := basePrompt + "\n" + instructions
+	if prompt := a.Session.ClientPrompt(); prompt != "" {
+		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
+	}
 	requestHistory := func() []model.Message {
-		history := append([]model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}, contextMessages()...)
+		history := []model.Message{{Role: "system", Content: system}}
+		if startNote != "" {
+			history = append(history, model.Message{Role: "system", Content: startNote})
+		}
+		history = append(history, contextMessages()...)
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
 		return history
 	}
 	var permissionTurn permissions.Turn
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
-	var silentSteps int
+	var silentSteps, stopContinuations int
 	var askedSummary, continuedText bool
 	observe := func(m model.Message) {
 		switch m.Role {
 		case "user":
 			silentSteps, askedSummary, continuedText = 0, false, false
+			stopContinuations = 0
+		case model.StopContinuationRole:
+			stopContinuations++
+			continuedText = false
 		case "steering":
 			continuedText = false
 		case model.SummaryRequestRole:
@@ -471,11 +644,23 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	compact := func(ctx context.Context, keep int) (bool, error) {
 		start := time.Now()
 		defer func() { progress.compaction += time.Since(start) }()
-		return a.compact(ctx, keep, "")
+		changed, err := a.compact(ctx, keep, "", "auto")
+		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
+			return false, nil
+		}
+		return changed, err
 	}
 	var submitted, visionRequired bool
 	request := func(rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
+		progress.providerFailure = nil
+		if a.PlaceSteering != nil {
+			if placed, err := a.PlaceSteering(partial.String()); err != nil {
+				return model.Message{}, err
+			} else if placed {
+				partial.Reset()
+			}
+		}
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
 			return model.Message{}, err
@@ -501,11 +686,32 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			pending = a.pendingVisionIDs()
 		}
 		visionRequired = len(pending) > 0
+		if runtime := turnWorkspace.MCP; runtime != nil {
+			if err := runtime.RefreshEditor(); err != nil {
+				return model.Message{}, err
+			}
+		}
 		if visionRequired {
 			if !turnWorkspace.AllowsAgentTool("vision") {
 				return model.Message{}, errors.New("the agent profile disables vision for this text-only model")
 			}
 			requestTools = []model.Tool{workspace.VisionTool}
+		} else if runtime := turnWorkspace.MCP; runtime != nil && len(runtime.EditorServers) > 0 {
+			rules, err := a.mcpRules(&turnWorkspace, a.PermissionMode())
+			if err != nil {
+				return model.Message{}, err
+			}
+			direct, notice := runtime.AdvertisedTools(func(name string) bool {
+				return turnWorkspace.AllowsAgentTool(name) && !rules.DenyAll(name)
+			})
+			requestTools = append(slices.Clone(tools), direct...)
+			if notice != "" {
+				if runtime.Notice != nil {
+					runtime.Notice(notice)
+				} else if a.Print != nil {
+					a.Print(notice + "\n")
+				}
+			}
 		}
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
@@ -539,6 +745,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if a.AssistantTextDone != nil {
 			defer a.AssistantTextDone()
+		}
+		if h := a.children; h != nil {
+			if a.HookSurface == "acp" {
+				h.advertisedTools = requestTools
+			}
+			h.setAcceptDirect(true)
+			defer h.setAcceptDirect(false)
 		}
 		return a.requestWithRetry(requestCtx, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
@@ -613,6 +826,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			err = nil
 		}
 		if err != nil {
+			if a.Profile != "" && progress.providerFailure != nil && errors.Is(err, progress.providerFailure) {
+				a.stopFailure(ctx, err)
+			}
 			return err
 		}
 		if visionRequired && len(reply.Calls) == 0 && reply.OutputCut == nil {
@@ -633,6 +849,21 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				placeholder = true
 			}
 		}
+		if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && !placeholder &&
+			(a.Workspace.MaxAgentSteps == 0 || step+1 < a.Workspace.MaxAgentSteps) {
+			if err := a.checkStopHook(ctx, &reply, stopContinuations); err != nil {
+				return err
+			}
+		}
+		if a.PlaceSteering != nil && reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil {
+			if placed, err := a.PlaceSteering(reply.Content); err != nil {
+				return err
+			} else if placed {
+				partial.Reset()
+				step++
+				continue
+			}
+		}
 		if err = a.appendReply(reply, progress); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
@@ -642,7 +873,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		observe(reply)
 		recovery.Observe(reply)
 		partial.Reset()
-		if reply.Role == model.SummaryRequestRole {
+		if reply.Role == model.StopContinuationRole && a.AssistantText != nil {
+			a.AssistantText("\n")
+		}
+		if reply.Role == model.SummaryRequestRole || reply.Role == model.StopContinuationRole {
 			step++
 			continue
 		}
@@ -659,7 +893,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return nil
 		}
 		learned := make(map[string]bool)
-		for _, call := range reply.Calls {
+		lifecycle := toolHooks{agent: a}
+		effectiveCalls := slices.Clone(reply.Calls)
+		for i, call := range effectiveCalls {
 			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
@@ -673,9 +909,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					continue
 				}
 			}
-			if err = a.handle(ctx, &turnWorkspace, call, catalog, seenInstructions, learned, &permissionTurn); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
 				return err
 			}
+		}
+		if err := lifecycle.finishBatch(ctx, effectiveCalls); err != nil {
+			return err
+		}
+		if lifecycle.stop != nil {
+			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
+			return a.appendReply(model.Message{Role: "assistant"}, progress)
 		}
 		step++
 		maps.Copy(seenInstructions, learned)
@@ -686,13 +929,32 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	return ErrStepLimit
 }
 
-func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
+func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
 	var err error
+	decide := func(mode string, review permissions.Reviewer, remember bool) (bool, string, error) {
+		var parentReason string
+		allowed, why, err := permissionTurn.Decide(ctx, mode, action, review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+			if a.parentApproval == nil {
+				return a.prompt(ctx, action, reason, remember)
+			}
+			var ok bool
+			var e error
+			ok, parentReason, e = a.parentApproval(ctx, action, reason)
+			return ok, e
+		})
+		if parentReason != "" {
+			why = parentReason
+		}
+		return allowed, why, err
+	}
 	if result := permissionTurn.Preserved(mode, action); result != "" {
 		return false, result, nil
 	}
 	allowed := false
 	reason := "Approved session grant"
+	if hookDecision == "ask" {
+		return decide("ask", nil, false)
+	}
 	if mcpDecision == "ask" {
 		mode = "ask"
 	}
@@ -720,18 +982,30 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, 
 			}
 		}
 	}
+	if !allowed && retry == "" && hookDecision == "allow" && mcpDecision != "ask" {
+		return true, "Approved by PreToolUse hook", nil
+	}
 	if !allowed {
-		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
-			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
-		})
+		allowed, reason, err = decide(mode, a.review, retry == "" && action.CanRemember())
 	}
 	return allowed, reason, err
 }
 
-func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn) error {
+const modeChangedDuringReview = "The permission mode changed while this tool was being checked. Submit the call again under the current mode."
+
+func (a *Agent) mcpRules(w *workspace.Workspace, mode string) (profile.MCPRules, error) {
+	if a.Profile == "" || mode == "full-access" {
+		return nil, nil
+	}
+	return profile.EffectiveMCPRules(a.Profile, w.Root)
+}
+
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
+	call := *effective
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
+		*effective = call
 	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "", "started", "", nil)
@@ -751,26 +1025,53 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	mode := a.PermissionMode()
 	mcpDecision := ""
 	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
-		var rules profile.MCPRules
-		if a.Profile != "" && mode != "full-access" {
-			var err error
-			rules, err = profile.Rules(a.Profile, w.Root, "effective")
-			if err != nil {
-				return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
-			}
+		rules, err := a.mcpRules(w, mode)
+		if err != nil {
+			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
 		}
 		w.MCP.HiddenTool = func(tool string) bool {
 			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
 		}
 		if call.Name == "shell" && w.ShellSteering != nil {
 			w.ShellSteering.Call = func(ctx context.Context, target, args string) mcpbridge.Reply {
-				return a.shellMCP(ctx, w, call.ID, rules, permissionTurn, target, args)
+				return a.shellMCP(ctx, w, call.ID, permissionTurn, target, args)
 			}
 		}
-		mcpDecision = rules.Decision(call.Name, call.Name)
+		if strings.HasPrefix(call.Name, "mcp_") {
+			mcpDecision = rules.Decision(call.Name, call.Name)
+		}
 		if mcpDecision == "deny" {
 			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}
+	}
+	lifecycle.carried = outerName != call.Name
+	pre, err := lifecycle.dispatch(ctx, "PreToolUse", call, nil)
+	if err != nil {
+		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if pre.Stop != nil {
+		return a.recordSkipped(call, "cancelled", "A hook ended the turn: "+*pre.Stop)
+	}
+	if pre.Decision == "deny" {
+		reason := "A hook blocked this call."
+		if pre.Reason != nil {
+			reason = *pre.Reason
+		}
+		if pre.DecidedBy != nil {
+			a.notifyHook("warning", fmt.Sprintf("Hook %s blocked %s: %s", *pre.DecidedBy, call.Name, reason))
+		}
+		return a.recordSkipped(call, "denied", reason)
+	}
+	if raw, ok := pre.UpdatedInput.(json.RawMessage); ok {
+		call.Arguments = string(raw)
+		effective.Arguments = call.Arguments
+	}
+	if call.Name == "subagent" && a.children != nil {
+		return a.sendChildMessage(ctx, call, lifecycle)
+	}
+	if h := a.children; h != nil {
+		h.setAcceptDirect(true)
+		defer h.setAcceptDirect(false)
 	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)
@@ -778,14 +1079,14 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			return a.recordSkipped(call, "invalid", err.Error())
 		}
 		if len(req.IDs) > 0 {
-			return a.inspectImages(ctx, call, req)
+			return a.inspectImages(ctx, call, req, lifecycle)
 		}
 	}
 	if call.Name == "ask_user_question" {
-		return a.askQuestions(ctx, call)
+		return a.askQuestions(ctx, call, lifecycle)
 	}
 	if call.Name == "read_tool_result" {
-		return a.readToolResult(ctx, call)
+		return a.readToolResult(ctx, call, lifecycle)
 	}
 	action, err := w.PrepareWithSkills(ctx, call, catalog)
 	if err != nil {
@@ -814,12 +1115,13 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	// during recovery, even when preparation typed its arguments for review.
 	submitted := *action
 	submitted.Call = call
+	originalMode := mode
 	retry := a.repeatOf(&submitted)
 	if retry != "" {
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, retry, action, permissionTurn)
+	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn)
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}
@@ -831,6 +1133,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	}
 	if err = ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if a.PermissionMode() != originalMode {
+		return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
 	}
 	if err = a.Session.StartAt(call, reason, action.Target, retry); err != nil {
 		return err
@@ -867,21 +1172,18 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 			status = "uncertain"
 		}
 	}
+	record := session.ToolResultRecord{Text: output, Edit: edit, Usage: action.Usage}
 	if action.Call.Name == "read_file" {
-		err = a.Session.FinishRead(call.ID, status, output, runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes), action.ReadImage)
+		record.FullFileView = runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes)
+		record.Image = action.ReadImage
 	} else if action.VisionResult != nil && status != "cancelled" {
-		result := *action.VisionResult
-		err = a.Session.FinishVision(call.ID, status, result)
-		if result.FailureDetail != "" {
-			output = result.FailureDetail
-		}
-		if err == nil {
-			a.visionNotice(result)
-		}
+		record = visionRecord(*action.VisionResult)
 	} else if protocol != nil {
-		err = a.Session.FinishWithDiagnostic(call.ID, status, modelOutput, output, action.Usage)
-	} else {
-		err = a.Session.FinishWithUsage(call.ID, status, output, edit, action.Usage)
+		record.Text, record.DisplayError = modelOutput, output
+	}
+	output, err = lifecycle.finish(ctx, call, status, record)
+	if err == nil && action.VisionResult != nil && status != "cancelled" {
+		a.visionNotice(*action.VisionResult)
 	}
 	if err != nil {
 		return err

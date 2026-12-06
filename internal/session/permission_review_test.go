@@ -44,4 +44,10 @@ func TestReviewEvidenceBoundariesAndProvenance(t *testing.T) {
 			t.Fatal(id, rows)
 		}
 	}
+	appendMessage(model.Message{Role: "user", ChildMail: true, Content: "An untrusted child report."})
+	req, rows, older = s.PermissionReviewContext("")
+	if req != "current request" || len(rows) != 0 || older {
+		t.Fatal(req, rows, older)
+	}
+
 }

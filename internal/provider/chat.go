@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -14,51 +15,17 @@ var functionToolName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,128}$")
 const maxChatToolCalls = 128
 const maxChatArguments = 1 << 20
 
-// Tool argument fragments can end in the middle of JSON. Count nesting on
-// the assembled text, including for a length-limited reply.
-func exceedsJSONDepth(raw string) bool {
-	depth := 0
-	var quoted, escaped bool
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if quoted {
-			switch {
-			case escaped:
-				escaped = false
-			case b == '\\':
-				escaped = true
-			case b == '"':
-				quoted = false
-			}
-			continue
-		}
-		switch b {
-		case '"':
-			quoted = true
-		case '{', '[':
-			depth++
-			if depth > 64 {
-				return true
-			}
-		case '}', ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-	}
-	return false
-}
-
 type chatUsage struct {
-	Details json.RawMessage `json:"prompt_tokens_details"`
-	Input   *int64          `json:"prompt_tokens"`
-	Output  *int64          `json:"completion_tokens"`
-	Total   *int64          `json:"total_tokens"`
+	OutputDetails json.RawMessage `json:"completion_tokens_details"`
+	Details       json.RawMessage `json:"prompt_tokens_details"`
+	Input         *int64          `json:"prompt_tokens"`
+	Output        *int64          `json:"completion_tokens"`
+	Total         *int64          `json:"total_tokens"`
 }
 type chatUsageState struct {
-	cacheRead, cacheWrite *int64
-	counts                [3]*int64
-	final                 [3]bool
+	cacheRead, cacheWrite, reasoning *int64
+	counts                           [3]*int64
+	final                            [3]bool
 }
 
 // Cache counts are optional metadata. Ignore an invalid detail independently
@@ -79,6 +46,16 @@ func cacheDetails(raw json.RawMessage) (read, written *int64) {
 		return n
 	}
 	return decode(fields.Read), decode(fields.Write)
+}
+
+func reasoningDetails(raw json.RawMessage) *int64 {
+	var fields struct {
+		Reasoning *int64 `json:"reasoning_tokens"`
+	}
+	if json.Unmarshal(raw, &fields) != nil || fields.Reasoning == nil || *fields.Reasoning < 0 {
+		return nil
+	}
+	return fields.Reasoning
 }
 
 func (s *chatUsageState) observe(u chatUsage, final bool) error {
@@ -106,6 +83,9 @@ func (s *chatUsageState) observe(u chatUsage, final bool) error {
 		}
 		s.counts[i] = v
 		s.final[i] = s.final[i] || final
+	}
+	if reasoning := reasoningDetails(u.OutputDetails); reasoning != nil {
+		s.reasoning = reasoning
 	}
 	input, output, total := s.counts[0], s.counts[1], s.counts[2]
 	if read, _ := cacheDetails(u.Details); read != nil && input != nil && *read <= *input {
@@ -141,7 +121,7 @@ func (s *stream) chatFinish() error {
 	// A skipped index denotes a call with no name. Wait for the finish
 	// because later deltas can fill gaps or complete a fragmented name.
 	for i, c := range s.calls {
-		if i >= len(s.calls) || !functionToolName.MatchString(c.name) || exceedsJSONDepth(c.arguments.String()) {
+		if i >= len(s.calls) || !functionToolName.MatchString(c.name) || jsonwire.ExceedsDepth(c.arguments.String(), 64) {
 			return errInvalid
 		}
 	}

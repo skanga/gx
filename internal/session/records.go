@@ -67,7 +67,11 @@ func visitTranscriptRecords(state snapshot, kind byte, number int, visit func(by
 			}
 		}
 		if b.Len() > 0 && m.Role == "steering" {
-			fmt.Fprintf(&b, "\nUser steering:\n%s\n", m.Content)
+			label := "User steering"
+			if m.ChildMail {
+				label = "Subagent message"
+			}
+			fmt.Fprintf(&b, "\n%s:\n%s\n", label, m.Content)
 		}
 		if b.Len() > 0 && m.InterruptedReply != "" {
 			fmt.Fprintf(&b, "\nInterrupted assistant reply:\n%s\n", m.InterruptedReply)

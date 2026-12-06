@@ -1,0 +1,924 @@
+// Package acp connects editor requests over stdio to gx agent sessions.
+package acp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gx/internal/agent"
+	"gx/internal/filelock"
+	"gx/internal/jsonwire"
+	"gx/internal/mcp"
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+)
+
+type Options struct {
+	ProviderNames []string
+	NewProvider   func(string) *provider.Client
+	Storage       string
+	Version       string
+	Authenticate  func(context.Context) error
+	Open          func(context.Context, string, string) (*agent.Agent, error)
+}
+type object = map[string]any
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+type packet struct {
+	ID                    json.RawMessage
+	Method                string
+	Params, Result, Error json.RawMessage
+}
+
+func parsePacket(frame []byte) (packet, *rpcError) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(frame, &fields); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return packet{}, &rpcError{-32700, "Parse error"}
+		}
+		return packet{}, &rpcError{-32600, "Parse error"}
+	}
+	p := packet{ID: fields["id"], Params: fields["params"], Result: fields["result"], Error: fields["error"]}
+	if p.ID != nil && p.ID[0] != '"' && string(p.ID) != "null" {
+		if _, err := strconv.ParseInt(string(p.ID), 10, 64); err != nil {
+			return packet{}, &rpcError{-32600, "Parse error"}
+		}
+	}
+	if method := fields["method"]; method != nil {
+		if method[0] != '"' || json.Unmarshal(method, &p.Method) != nil {
+			return packet{}, &rpcError{-32600, "Parse error"}
+		}
+	}
+	for _, value := range []json.RawMessage{p.Params, p.Result, p.Error} {
+		if jsonwire.ExceedsDepth(value, 256) {
+			if p.Method == "" {
+				p.ID = nil
+			}
+			return p, &rpcError{-32600, "Frame nests too deeply"}
+		}
+	}
+	request := p.Method != "" && p.Result == nil && p.Error == nil
+	reply := p.Method == "" && p.ID != nil && ((p.Result != nil) != (p.Error != nil))
+	if !request && !reply {
+		return packet{}, &rpcError{-32600, "Parse error"}
+	}
+	return p, nil
+}
+
+type active struct {
+	contextNotices  sync.Map
+	steering        *editorSteering
+	compacting      bool
+	recoveryVisible bool
+	catalog         []provider.CatalogModel
+	catalogChecked  time.Time
+	a               *agent.Agent
+	inventory       mcp.EditorInventory
+	cancel          context.CancelCauseFunc
+	done            chan struct{}
+}
+
+func (s *active) busy() bool {
+	if s.done == nil {
+		return false
+	}
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
+}
+
+type server struct {
+	workspaceRoot  string
+	permissionMode string
+	sessionHooks   agent.SessionHooks
+	opts           Options
+	embeddedClient bool
+	notices        bool
+	initialized    bool
+	active         *active
+	out            *json.Encoder
+	writeMu        sync.Mutex
+	pending        sync.Map
+	sequence       atomic.Uint64
+	workers        sync.WaitGroup
+}
+
+// readFrame consumes one newline-delimited frame, draining an oversized frame
+// so the next request can still be read on the same connection.
+func readFrame(r *bufio.Reader) ([]byte, bool, error) {
+	const limit = 8 << 20
+	var frame []byte
+	var overflow bool
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if err == nil {
+			chunk = chunk[:len(chunk)-1]
+		}
+		if !overflow {
+			if len(chunk) > limit-len(frame) {
+				frame = nil
+				overflow = true
+			} else if err == nil && frame == nil {
+				return chunk, false, nil
+			} else {
+				frame = append(frame, chunk...)
+			}
+		}
+		if err != bufio.ErrBufferFull {
+			return frame, overflow, err
+		}
+	}
+}
+
+func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
+	ctx, cancel := context.WithCancel(ctx)
+	s := server{opts: opts, out: json.NewEncoder(out)}
+	defer func() {
+		cancel()
+		s.workers.Wait()
+		s.endSession("exit", nil)
+		s.sessionHooks.Close()
+	}()
+	lines := bufio.NewReader(in)
+	for {
+		frame, overflow, err := readFrame(lines)
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if overflow {
+			if err := s.reply(nil, nil, &rpcError{-32000, "Request frame too large"}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if len(frame) == 0 {
+			continue
+		}
+		p, issue := parsePacket(frame)
+		if issue != nil {
+			if p.ID == nil && p.Method != "" && p.Result == nil && p.Error == nil {
+				continue
+			}
+			if err := s.reply(p.ID, nil, issue); err != nil {
+				return err
+			}
+			continue
+		}
+		if p.Method == "" {
+			if reply, ok := s.pending.LoadAndDelete(string(p.ID)); ok {
+				reply.(chan packet) <- p
+			}
+			continue
+		}
+		if p.ID == nil && p.Method != "session/cancel" && p.Method != "$/cancel_request" {
+			continue
+		}
+		result, issue := s.dispatch(ctx, p)
+		if p.ID == nil || result == nil && issue == nil {
+			continue
+		}
+		if err := s.reply(p.ID, result, issue); err != nil {
+			return err
+		}
+		if p.Method == "session/new" && issue == nil {
+			if err := s.commands(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// Stop the session's worker before releasing its tools and writer lease.
+func (s *server) stopPrompt(cause error) {
+	if v := s.active; v != nil && v.cancel != nil {
+		v.cancel(cause)
+		s.workers.Wait()
+		v.cancel = nil
+	}
+}
+func (s *server) releaseSession() error { return s.endSession("other", new(agent.SessionSwitch)) }
+func (s *server) endSession(reason string, cause error) error {
+	v := s.active
+	if v == nil {
+		return nil
+	}
+	s.stopPrompt(cause)
+	childErr := v.a.CloseEditorChildren(cause)
+	s.sessionHooks.End(v.a, reason)
+	v.a.Workspace.CloseShellJobs()
+	v.a.MCP.Close()
+	s.active = nil
+	return errors.Join(childErr, v.a.Session.Close())
+}
+func (s *server) send(m object) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	m["jsonrpc"] = "2.0"
+	return s.out.Encode(m)
+}
+func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
+	v := object{"id": id}
+	if e == crashLoopError {
+		v["error"] = object{"code": e.Code, "message": e.Message, "data": object{"code": "crash_loop"}}
+	} else if e != nil {
+		v["error"] = e
+	} else {
+		v["result"] = result
+	}
+	return s.send(v)
+}
+
+var crashLoopError = &rpcError{-32001, agent.ErrTurnCrashLoop.Error()}
+
+func bareCompact(blocks []promptBlock, rerun json.RawMessage) bool {
+	if rerun != nil && string(rerun) != "false" && string(rerun) != "null" {
+		return false
+	}
+	found := false
+	for _, b := range blocks {
+		if b.Type != "text" || b.Text == nil {
+			return false
+		}
+		value := strings.Trim(*b.Text, " \t\r\n")
+		if value == "" {
+			continue
+		}
+		if found || value != "/compact" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func (s *server) commands() error {
+	return s.update(s.active.a.Session.ID(), object{"sessionUpdate": "available_commands_update", "availableCommands": []object{{"name": "compact", "description": "Summarize context into a fresh window"}}})
+}
+
+// An editor connection retains its last successfully activated workspace,
+// including between closing one session and opening the next.
+func (s *server) sessionWorkspace(raw json.RawMessage) (string, *rpcError) {
+	var cwd string
+	if raw == nil || string(raw) == "null" {
+		if s.workspaceRoot != "" {
+			return s.workspaceRoot, nil
+		}
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return "", &rpcError{-32603, err.Error()}
+		}
+	} else if json.Unmarshal(raw, &cwd) != nil {
+		return "", &rpcError{-32602, "cwd must be a string"}
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", &rpcError{-32602, "cwd must be an absolute path"}
+	}
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err == nil {
+		if info, err := os.Stat(cwd); err == nil && info.IsDir() {
+			return cwd, nil
+		}
+	}
+	return "", &rpcError{-32602, "cwd must name an existing directory"}
+}
+
+type restoreParams struct {
+	sessionID      string
+	cwd, servers   json.RawMessage
+	profileServers bool
+}
+
+func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
+	var params restoreParams
+	if raw == nil {
+		return params, &rpcError{-32602, "Missing params"}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return params, &rpcError{-32602, "Invalid hooks"}
+	}
+	var meta, fx map[string]json.RawMessage
+	_ = json.Unmarshal(fields["_meta"], &meta)
+	_ = json.Unmarshal(meta["fx"], &fx)
+	hooks := fields["hooks"]
+	if hooks == nil {
+		hooks = fx["hooks"]
+	}
+	if hooks != nil {
+		var options map[string]json.RawMessage
+		if json.Unmarshal(hooks, &options) != nil || options == nil {
+			return params, &rpcError{-32602, "Invalid hooks"}
+		}
+		if capture := options["captureContent"]; capture != nil && string(capture) != "true" && string(capture) != "false" {
+			return params, &rpcError{-32602, "Invalid hooks"}
+		}
+	}
+	id := fields["sessionId"]
+	if len(id) == 0 || id[0] != '"' || json.Unmarshal(id, &params.sessionID) != nil {
+		return params, &rpcError{-32602, "Missing sessionId"}
+	}
+	params.cwd, params.servers = fields["cwd"], fields["mcpServers"]
+	params.profileServers = string(fx["profileMcpServers"]) == "true"
+	return params, nil
+}
+
+func (s *server) closeSession(raw json.RawMessage) (any, *rpcError) {
+	if raw == nil {
+		return nil, &rpcError{-32602, "Missing params"}
+	}
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["sessionId"], &id) != nil || id == "" {
+		return nil, &rpcError{-32602, "Missing sessionId"}
+	}
+	if s.active == nil || s.active.a.Session.ID() != id {
+		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if err := s.releaseSession(); err != nil {
+		return nil, &rpcError{-32603, "Failed to close session cleanly"}
+	}
+	return object{}, nil
+}
+
+func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
+	if p.Method == "initialize" {
+		if s.initialized {
+			return nil, &rpcError{-32600, "Already initialized"}
+		}
+		var params object
+		decoder := json.NewDecoder(bytes.NewReader(p.Params))
+		decoder.UseNumber()
+		if err := decoder.Decode(&params); err != nil {
+			return nil, &rpcError{-32602, "Invalid initialize params"}
+		}
+		number, _ := params["protocolVersion"].(json.Number)
+		version, err := number.Int64()
+		if err != nil || version < 0 || version > 65535 {
+			return nil, &rpcError{-32602, "Invalid initialize params"}
+		}
+		if err := s.opts.Authenticate(ctx); err != nil {
+			return nil, &rpcError{-32600, err.Error()}
+		}
+		caps, _ := params["clientCapabilities"].(object)
+		sessionCaps, _ := caps["session"].(map[string]any)
+		_, s.notices = sessionCaps["notices"].(map[string]any)
+		meta, _ := params["_meta"].(object)
+		fx, _ := meta["fx"].(object)
+		terminal, specified := fx["terminal"].(bool)
+		s.embeddedClient = specified && !terminal
+		s.initialized = true
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+	}
+	if !s.initialized {
+		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
+	}
+	if p.Method == "$/cancel_request" {
+		s.cancelRequest(p.Params)
+		return nil, nil
+	}
+	if p.Method == "session/close" {
+		return s.closeSession(p.Params)
+	}
+	if p.Method == "session/list" {
+		return s.list(p.Params)
+	}
+	var a struct {
+		SessionID                      string
+		Cwd                            json.RawMessage
+		MCPServers                     json.RawMessage
+		SystemPrompt, SystemPromptMode json.RawMessage
+		Meta                           struct {
+			FX struct {
+				SystemPrompt                         json.RawMessage
+				ProfileMCPServers, Steer             bool
+				Rerun, FreshOutput, ContinueRecovery json.RawMessage
+			}
+		} `json:"_meta"`
+		ModeID          string
+		ConfigID, Value string
+		Prompt          []promptBlock
+	}
+	if p.Method == "session/load" || p.Method == "session/resume" {
+		restore, issue := parseRestoreParams(p.Params)
+		if issue != nil {
+			return nil, issue
+		}
+		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
+		a.Meta.FX.ProfileMCPServers = restore.profileServers
+	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
+		return nil, &rpcError{-32602, "Invalid params"}
+	}
+	switch p.Method {
+	case "session/new", "session/resume", "session/load":
+		var prompt string
+		if p.Method == "session/new" {
+			var err error
+			prompt, err = clientInstructions(a.SystemPrompt, a.Meta.FX.SystemPrompt, a.SystemPromptMode)
+			if err != nil {
+				return nil, &rpcError{-32602, err.Error()}
+			}
+		}
+		cwd, issue := s.sessionWorkspace(a.Cwd)
+		if issue != nil {
+			return nil, issue
+		}
+		servers, err := mcp.ParseEditorServers(a.MCPServers)
+		if err != nil {
+			return nil, &rpcError{-32602, err.Error()}
+		}
+		id := ""
+		if p.Method != "session/new" {
+			id = a.SessionID
+			if id == "" {
+				return nil, &rpcError{-32602, "Session not found"}
+			}
+		}
+		workspaceOnly := !a.Meta.FX.ProfileMCPServers
+		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
+		v := s.active
+		if v != nil && id == v.a.Session.ID() && cwd != v.a.Workspace.Root {
+			// The new agent needs the same session's writer lock. Reopening preserves reports owed by its children.
+			if err := s.endSession("other", nil); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+			v = nil
+		}
+		if v != nil && id == v.a.Session.ID() {
+			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
+				s.stopPrompt(agent.ErrEditorReconnect)
+			} else {
+				s.stopPrompt(nil)
+				if err := v.a.CloseEditorChildren(nil); err != nil {
+					return nil, &rpcError{-32603, err.Error()}
+				}
+			}
+		} else {
+			run, err := s.opts.Open(ctx, cwd, id)
+			if err != nil {
+				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
+					return nil, &rpcError{-32600, err.Error()}
+				}
+				if id != "" && errors.Is(err, filelock.ErrBusy) {
+					return nil, &rpcError{-32603, "Session is busy"}
+				}
+				if id != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrInvalidSessionID)) {
+					return nil, &rpcError{-32602, "Session not found"}
+				}
+				return nil, &rpcError{-32602, err.Error()}
+			}
+			if prompt != "" {
+				if err := run.Session.SetClientPrompt(prompt); err != nil {
+					run.Session.Close()
+					return nil, &rpcError{-32603, err.Error()}
+				}
+			}
+			run.EmbeddedClient = s.embeddedClient
+			if err := s.releaseSession(); err != nil {
+				run.Session.Close()
+				return nil, &rpcError{-32603, err.Error()}
+			}
+			if s.permissionMode != "" {
+				run.Mode = s.permissionMode
+			}
+			id = run.Session.ID()
+			v = &active{a: run}
+			s.active = v
+			s.workspaceRoot = run.Workspace.Root
+		}
+		if p.Method == "session/load" {
+			if err := s.replay(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
+		if v.a.MCP == nil {
+			v.a.MCP = new(mcp.Runtime)
+		} else {
+			v.a.MCP.Close()
+		}
+		v.a.MCP.EditorServers = servers
+		v.a.MCP.WorkspaceOnly = workspaceOnly
+		v.inventory.Replace(servers, workspaceOnly, inventory)
+		v.a.MCP.EditorInventory = nil
+		if inventory != nil {
+			v.a.MCP.EditorInventory = &v.inventory
+		}
+		if p.Method != "session/new" {
+			if err := s.reportUndelivered(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+			if err := s.commands(); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+			if err := s.sessionInfo(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
+		modes, options := s.configOptions(ctx, v)
+		result := object{"modes": modes, "configOptions": options}
+		if p.Method == "session/new" {
+			result["sessionId"] = id
+		}
+		return result, nil
+	case "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	default:
+		return nil, &rpcError{-32601, "Method not found"}
+	}
+	v := s.active
+	if v == nil {
+		return nil, &rpcError{-32602, "No active session"}
+	}
+	if a.SessionID == "" {
+		return nil, &rpcError{-32602, "Missing sessionId"}
+	}
+	if v.a.Session.ID() != a.SessionID {
+		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "session/cancel" {
+		if v.cancel != nil {
+			v.cancel(nil)
+		}
+		if !v.busy() {
+			if err := v.a.CloseEditorChildren(nil); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
+		return json.RawMessage("null"), nil
+	}
+	if v.busy() {
+		if p.Method != "session/prompt" {
+			return nil, &rpcError{-32600, "Session is busy"}
+		}
+		if v.compacting || !a.Meta.FX.Steer {
+			return nil, &rpcError{-32600, "Prompt already in progress"}
+		}
+		if issue := v.steering.enqueue(p); issue != steeringClosed {
+			return nil, issue
+		}
+		// A finishing prompt already closed its input. Start this as the next turn.
+		s.workers.Wait()
+	}
+	switch p.Method {
+	case "session/set_mode", "session/set_config_option":
+		if v.a.EditorChildrenWorking() {
+			return nil, &rpcError{-32600, "Session is busy"}
+		}
+		if p.Method == "session/set_config_option" {
+			if a.ConfigID != "mode" {
+				if issue := s.selectConfig(ctx, v, a.ConfigID, a.Value); issue != nil {
+					return nil, issue
+				}
+				_, options := s.configOptions(ctx, v)
+				return object{"configOptions": options}, nil
+			}
+			a.ModeID = a.Value
+		}
+		if !profile.ValidMode(a.ModeID) {
+			return nil, &rpcError{-32602, "Invalid modeId"}
+		}
+		if issue := s.checkConfigChange(ctx, v, "permissions", "permission_mode", v.a.PermissionMode(), a.ModeID); issue != nil {
+			return nil, issue
+		}
+		if err := v.a.SetPermissionMode(a.ModeID); err != nil {
+			return nil, &rpcError{-32603, err.Error()}
+		}
+		s.permissionMode = a.ModeID
+		if v.a.Profile != "" {
+			_ = profile.SavePermissionMode(v.a.Profile, a.ModeID)
+		}
+		if p.Method == "session/set_config_option" {
+			_, opts := s.configOptions(ctx, v)
+			return object{"configOptions": opts}, nil
+		}
+		return json.RawMessage("null"), nil
+	}
+	var resources []string
+	var images []model.Image
+	var imagePositions []int
+	var parts []string
+	for _, b := range a.Prompt {
+		if b.Type == "image" {
+			img, issue := b.image()
+			if issue != nil {
+				return nil, issue
+			}
+			imagePositions = append(imagePositions, len(parts))
+			parts = append(parts, "")
+			images = append(images, img)
+			continue
+		}
+		if b.Type == "resource" {
+			if r := b.Resource; r != nil {
+				if r.URI != "" {
+					resources = append(resources, r.URI)
+				}
+				if r.Text != nil {
+					text := *r.Text
+					if r.URI != "" {
+						text = "File: " + r.URI + "\n" + text
+					}
+					parts = append(parts, text)
+				}
+			}
+			continue
+		}
+		if b.Type != "text" {
+			continue
+		}
+		if b.Text == nil {
+			continue
+		}
+		parts = append(parts, *b.Text)
+	}
+	images = v.a.Session.NumberAttachments(images)
+	for i, pos := range imagePositions {
+		parts[pos] = images[i].Placeholder()
+	}
+	// fx inserts a separator only after accumulated nonempty content.
+	for len(parts) > 0 && parts[0] == "" {
+		parts = parts[1:]
+	}
+	prompt := strings.Join(parts, "\n")
+	recovery := string(a.Meta.FX.ContinueRecovery) == "true"
+	if recovery {
+		if prompt != "" {
+			return nil, &rpcError{-32602, "Recovery continuation cannot include a new prompt"}
+		}
+		if !v.a.Session.HasPendingTurn() {
+			return nil, &rpcError{-32602, "No interrupted turn to resume"}
+		}
+	} else if prompt == "" {
+		return nil, &rpcError{-32602, "Empty prompt"}
+	}
+	compact := !recovery && string(a.Meta.FX.FreshOutput) != "true" && bareCompact(a.Prompt, a.Meta.FX.Rerun)
+	v.compacting = compact
+	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
+	v.steering = steering
+	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
+	turn, cancel := context.WithCancelCause(ctx)
+	v.cancel = cancel
+	done := make(chan struct{})
+	v.done = done
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		defer cancel(nil)
+		var usage model.Usage
+		var contextUsed uint64
+		v.a.HookNotice = func(severity, text string) {
+			data := object{"sessionUpdate": "notice", "severity": severity, "title": text}
+			if !s.notices {
+				data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}}
+			}
+			s.update(v.a.Session.ID(), data)
+		}
+		v.a.ReportModelUsage = func(u *model.Usage) {
+			usage.Add(u)
+			if u.Input != nil && u.Output != nil && *u.Input >= 0 && *u.Output >= 0 {
+				contextUsed = uint64(*u.Input) + uint64(*u.Output)
+			}
+		}
+		var err error
+		var issue *rpcError
+		if compact {
+			issue = s.compact(turn, v)
+		} else {
+			err = s.prompt(turn, v, prompt, images, resources, recovery)
+		}
+		v.a.ReportModelUsage = nil
+		reason := "end_turn"
+		switch {
+		case turn.Err() != nil:
+			issue = nil
+			reason = "cancelled"
+		case errors.Is(err, agent.ErrTurnCrashLoop):
+			issue = crashLoopError
+		case errors.Is(err, agent.ErrPromptBlocked):
+			reason = "refusal"
+		case errors.Is(err, agent.ErrStepLimit):
+			reason = "max_turn_requests"
+		case errors.Is(err, model.ErrOutputLimit):
+			reason = "max_tokens"
+		case err != nil:
+			failure, fromProvider := err.(*agent.ProviderTurnError)
+			var classified interface{ FailureKind() string }
+			var retry *model.RetryFailure
+			filtered := errors.As(err, &retry) && retry.Cause == "content_filter"
+			if fromProvider && filtered {
+				s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Blocked by the content filter. Change your request and send it again."}})
+			}
+			refused := errors.As(err, &classified) || filtered
+			switch {
+			case fromProvider && refused && failure.Kept:
+				reason = "end_turn"
+			case fromProvider && refused:
+				reason = "refusal"
+			default:
+				issue = &rpcError{-32603, err.Error()}
+			}
+		}
+		if issue == nil && reason != "cancelled" {
+			s.sessionInfo(v.a.Session)
+		}
+		if window, ok := v.a.Provider.(interface{ ContextWindow() uint32 }); ok && contextUsed > 0 && window.ContextWindow() > 0 {
+			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
+		}
+		v.a.PlaceSteering = nil
+		absorbed, dropped, dropIssue := steering.finish()
+		close(done)
+		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
+		for _, id := range absorbed {
+			s.reply(id, steeringOutcome(reason, "absorbed"), issue)
+		}
+		for _, msg := range dropped {
+			if dropIssue != nil {
+				s.reply(msg.id, nil, dropIssue)
+			} else if reason == "cancelled" {
+				s.reply(msg.id, steeringOutcome(reason, "dropped"), nil)
+			} else {
+				s.reply(msg.id, nil, undeliveredSteer())
+			}
+		}
+	}()
+	return nil, nil
+}
+func promptUsage(usage model.Usage) map[string]int64 {
+	out := map[string]int64{}
+	for name, value := range map[string]*int64{"inputTokens": usage.Input, "outputTokens": usage.Output, "cacheReadTokens": usage.CacheRead, "cacheWriteTokens": usage.CacheWrite, "reasoningTokens": usage.Reasoning} {
+		if value != nil {
+			out[name] = *value
+		}
+	}
+	return out
+}
+
+func modeOptions(current string) (object, []object) {
+	var modes, options []object
+	for _, m := range []struct{ id, name string }{{"auto", "Auto"}, {"ask", "Ask"}, {"full-access", "Full access"}} {
+		modes = append(modes, object{"id": m.id, "name": m.name})
+		options = append(options, object{"value": m.id, "name": m.name})
+	}
+	return object{"currentModeId": current, "availableModes": modes}, []object{{"id": "mode", "category": "mode", "name": "Session Mode", "type": "select", "currentValue": current, "options": options}}
+}
+func (s *server) compact(ctx context.Context, v *active) *rpcError {
+	a := v.a
+	a.Print = func(string) {}
+	if c, ok := a.Provider.(*provider.Client); ok && model.FromOpenAIOrAnthropic(c.Model) {
+		notice := fmt.Sprintf("Compaction can drop the saved thinking of %s, so the next reply may miss some context. Stop this prompt to cancel.", c.Model)
+		old := a.CompactionProgress
+		defer func() { a.CompactionProgress = old }()
+		a.CompactionProgress = func(stage agent.CompactionStage, n int) {
+			if old != nil {
+				old(stage, n)
+			}
+			if stage == agent.CompactionStarted {
+				data := object{"sessionUpdate": "notice", "severity": "info", "title": notice}
+				if !s.notices {
+					data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": notice}}
+				}
+				s.update(a.Session.ID(), data)
+			}
+		}
+	}
+	changed, err := a.Compact(ctx, "")
+	if errors.Is(err, agent.ErrCompactHookBlocked) {
+		return &rpcError{-32600, err.Error()}
+	}
+	if err != nil {
+		return &rpcError{-32603, "Compaction failed. Try /compact again."}
+	}
+	if !changed {
+		return &rpcError{-32600, "No context to compact."}
+	}
+	return nil
+}
+
+func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources []string, recovery bool) error {
+	a := v.a
+	a.DiscardUnansweredPrompt = true
+	id := a.Session.ID()
+	update := func(data object) {
+		s.update(id, data)
+	}
+	a.RetryStatus = func(status model.RetryStatus) {
+		var recovery any
+		if status.State != "" {
+			recovery = status
+		} else if !v.recoveryVisible {
+			return
+		}
+		v.recoveryVisible = status.State != ""
+		update(object{"sessionUpdate": "session_info_update", "_meta": object{"fx": object{"modelResponseRecovery": recovery}}})
+	}
+	a.Print = func(string) {}
+	output := &editorText{update: update, breaks: 2}
+	a.AssistantText = func(text string) { output.chunk(text, false) }
+	a.ContextNotice = func(text string) {
+		if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); seen {
+			return
+		}
+		if s.notices {
+			title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
+			if title == "" {
+				title = strings.Trim(text, " \t\r\n")
+			}
+			if title != "" {
+				update(object{"sessionUpdate": "notice", "severity": "info", "title": title})
+			}
+		} else {
+			output.chunk(text, true)
+		}
+	}
+	if a.MCP != nil {
+		a.MCP.Notice = a.ContextNotice
+	}
+	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
+		update(toolUpdate(c, status, result))
+	}
+	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (answer string, err error) {
+		seq := s.sequence.Add(1)
+		key := fmt.Sprint(seq)
+		ch := make(chan packet, 1)
+		s.pending.Store(key, ch)
+		defer s.pending.Delete(key)
+		card := toolUpdate(p.Call, "started", "")
+		if p.AgentName != "" {
+			card["title"] = p.AgentName + ": " + p.Call.Name
+			if err := s.update(id, card); err != nil {
+				return "", err
+			}
+			defer func() {
+				status, result := "denied", "The parent's check refused this call."
+				if err == nil && (answer == "yes" || answer == "session") {
+					status, result = "completed", "The parent's check allowed this call."
+				}
+				update(toolUpdate(p.Call, status, result))
+			}()
+		}
+		delete(card, "sessionUpdate")
+		card["title"] = p.Label
+		explanation := p.Explanation
+		options := []object{{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}}
+		if p.SessionScope != "" {
+			options = append(options, object{"optionId": "allow_always", "name": "Allow for this session", "kind": "allow_always"})
+			explanation += "\nSession scope: " + p.SessionScope
+		}
+		if explanation != "" {
+			card["content"] = []object{{"type": "content", "content": object{"type": "text", "text": explanation}}}
+		}
+		options = append(options, object{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"})
+		err = s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": card, "options": options}})
+		if err != nil {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case reply := <-ch:
+			if reply.Error != nil {
+				return "no", nil
+			}
+			var r struct {
+				Outcome struct{ Outcome, OptionID string }
+			}
+			if json.Unmarshal(reply.Result, &r) == nil && r.Outcome.Outcome == "selected" {
+				switch r.Outcome.OptionID {
+				case "allow_once":
+					return "yes", nil
+				case "allow_always":
+					if p.SessionScope != "" {
+						return "session", nil
+					}
+				}
+			}
+			return "no", nil
+		}
+	}
+	if recovery {
+		return a.ResumeRequest(ctx)
+	}
+	return a.RunWithResources(ctx, text, images, resources)
+}

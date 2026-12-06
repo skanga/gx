@@ -69,6 +69,26 @@ func run() error {
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
+	var route profile.GatewayRouting
+	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
+		order, err := profile.ParseProviderOrder(raw)
+		if err == nil {
+			route.Order = order
+		}
+		return err
+	})
+	for _, flagName := range []string{"provider-strict", "no-provider-strict"} {
+		cli.BoolFunc(flagName, "restrict or relax Gateway routing for this launch", func(raw string) error {
+			value, err := strconv.ParseBool(raw)
+			if err == nil {
+				if flagName == "no-provider-strict" {
+					value = !value
+				}
+				route.Strict = &value
+			}
+			return err
+		})
+	}
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast, ultra *bool
@@ -155,7 +175,7 @@ func run() error {
 	}
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
-			return nil
+			return writeCLIHelp(os.Stdout, cli, isAsk)
 		}
 		return err
 	}
@@ -170,10 +190,41 @@ func run() error {
 	if len(command) > 1 {
 		subcommand = command[1]
 	}
+	workflow := verb == "pr" || verb == "issue"
+	var draftPrompt string
+	var createDraft bool
+	if workflow {
+		extra, create, err := workflowOptions(cli, verb, command[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		draftPrompt, err = workflowPrompt(ctx, verb, extra)
+		stop()
+		if err != nil {
+			return err
+		}
+		createDraft = create
+	}
+	if verb == "help" && subcommand == "acp" || verb == "acp" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(acpHelp)
+		return nil
+	}
+	if verb == "acp" {
+		if err := cli.Parse(command[1:]); err != nil {
+			return err
+		}
+		if cli.NArg() != 0 {
+			return &usageError{acpHelp}
+		}
+	}
 	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
-	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
+	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !workflow && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
 	}
 	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
@@ -264,9 +315,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
-		cli.PrintDefaults()
-		return nil
+		return writeCLIHelp(os.Stdout, cli, false)
 	}
 	storage := os.Getenv("GX_HOME")
 	if storage == "" {
@@ -319,6 +368,19 @@ func run() error {
 	if verb == "workspace" {
 		return workspaceCommand(storage, command[1:], os.Stdout)
 	}
+	if verb == "help" && (subcommand == "hook" || subcommand == "hooks") || (verb == "hook" || verb == "hooks") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(hookHelp)
+		return nil
+	}
+	if verb == "hook" || verb == "hooks" {
+		signals := []os.Signal{syscall.SIGTERM}
+		if !signal.Ignored(os.Interrupt) {
+			signals = append(signals, os.Interrupt)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), signals...)
+		defer stop()
+		return hookCommand(ctx, storage, command[1:], os.Stdout)
+	}
 	if verb == "config" {
 		return configCommand(storage, command[1:], os.Stdout)
 	}
@@ -343,7 +405,7 @@ func run() error {
 	}
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if workflow || verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
 			if err != nil && verb == "doctor" {
 				configErr = err
@@ -374,6 +436,7 @@ func run() error {
 			configured[c.Name] = c
 		}
 	}
+	explicitProvider := *protocol
 	if verb == "provider" {
 		if len(command) != 2 || !slices.Contains(names, subcommand) {
 			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
@@ -396,7 +459,7 @@ func run() error {
 	}
 
 	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
 		if connection := configured[protocol]; connection != nil {
 			client.Connection = connection
 			client.BaseURL = connection.BaseURL
@@ -483,11 +546,32 @@ func run() error {
 			ultra = &v
 		}
 	}
-	if isAsk {
+	if verb == "acp" {
+		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
+	}
+	if isAsk || workflow {
+		ask.explicitProvider = explicitProvider
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
-		return ask.run(cli.Args(), storage, client, *mode, effort, fast, ultra)
+		args := cli.Args()
+		var final string
+		if workflow {
+			args = []string{draftPrompt}
+			if createDraft {
+				ask.quiet = true
+				ask.finalReply = &final
+			}
+		}
+		if err := ask.run(args, storage, client, names, newClient, *mode, effort, fast, ultra); err != nil {
+			return err
+		}
+		if createDraft {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return publishWorkflow(ctx, verb, final)
+		}
+		return nil
 	}
 	resumeID := launch.resumeID
 	if verb == "session" && subcommand == "resume" {
@@ -551,6 +635,14 @@ func run() error {
 		}
 		return err
 	}
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, explicitProvider) {
+		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+		if err != nil {
+			s.Close()
+			return err
+		}
+	}
+	client.Routing = w.Routing.With(client.Routing)
 	ap := s.AgentProfile()
 	if agentName != "" {
 		ap, err = profile.LoadAgent(storage, repo, agentName)
@@ -564,12 +656,12 @@ func run() error {
 	}
 	if ap.Name != "main" {
 		if ap.Model != "" && !modelFlag {
-			id := s.SavedModel(client.ConnectionID())
+			id := s.SavedModel(client.SessionConnectionID())
 			if id == "" || agentName != "" {
 				id = ap.Model
 			}
 			client.Model = id
-			if err = s.SetModel(client.ConnectionID(), id); err != nil {
+			if err = s.SetModel(client.SessionConnectionID(), id); err != nil {
 				s.Close()
 				return err
 			}
@@ -578,9 +670,10 @@ func run() error {
 			effort = ap.Effort
 		}
 	}
-	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+	a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+	a.ChildProvider = childProvider(a, newClient)
+	term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {
 		term.ModCommand = sessionMods
 	}
@@ -611,5 +704,29 @@ func main() {
 			os.Exit(failure.code)
 		}
 		os.Exit(1)
+	}
+}
+
+// Resolve against the current client so resumed sessions and provider switches
+// use the same connection and routing for newly opened children.
+func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func(profile.AgentProfile) (agent.Provider, string) {
+	return func(p profile.AgentProfile) (agent.Provider, string) {
+		client := a.Provider.(*provider.Client)
+		if p.Model == "" && p.Effort == "" {
+			return client, client.Model
+		}
+		child := newClient(client.Protocol)
+		child.Model = client.Model
+		if p.Model != "" {
+			child.Model = p.Model
+		}
+		child.Routing = client.Routing
+		child.FastMode = client.FastMode
+		child.UltrafastMode = client.UltrafastMode
+		child.ReasoningEffort = client.ReasoningEffort
+		if p.Effort != "" {
+			child.ReasoningEffort = func() string { return p.Effort }
+		}
+		return child, child.Model
 	}
 }

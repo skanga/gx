@@ -1,0 +1,270 @@
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/agent"
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/session"
+	"gx/internal/workspace"
+)
+
+type reconnectModel func([]model.Message, []model.Tool) model.Message
+
+func (f reconnectModel) Turn(_ context.Context, h []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+	return f(h, tools), nil
+}
+
+func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	script, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []bool{true, false} {
+		method := "session/resume"
+		if !keep {
+			method = "session/load"
+		}
+		t.Run(method, func(t *testing.T) {
+			root, store := t.TempDir(), t.TempDir()
+			wire, release := filepath.Join(store, "wire"), filepath.Join(store, "release")
+			type observed struct {
+				content string
+				tools   []string
+			}
+			results := map[string]chan observed{"editor": make(chan observed, 1), "other": make(chan observed, 1)}
+			call := func(name, args string) model.Message {
+				return model.Message{Role: "assistant", Calls: []model.Call{{ID: name, Name: name, Arguments: args}}}
+			}
+			parent := reconnectModel(func(h []model.Message, _ []model.Tool) model.Message {
+				if h[len(h)-1].Content == "delegate" {
+					var calls []model.Call
+					for _, name := range []string{"editor", "other"} {
+						args := `{"request":{"action":"message","agent":"` + name + `","message":"` + name + `"}}`
+						calls = append(calls, model.Call{ID: name, Name: "subagent", Arguments: args})
+					}
+					return model.Message{Role: "assistant", Calls: calls}
+				}
+				return model.Message{Role: "assistant", Content: "done"}
+			})
+			child := reconnectModel(func(h []model.Message, tools []model.Tool) model.Message {
+				last := h[len(h)-1]
+				if last.Role == "tool" {
+					var names []string
+					for _, tool := range tools {
+						names = append(names, tool.Name)
+					}
+					results[last.ToolCallID] <- observed{last.Content, names}
+					return model.Message{Role: "assistant", Content: "checked"}
+				}
+				name := last.Content
+				if strings.Contains(name, "editor") {
+					name = "editor"
+				} else {
+					name = "other"
+				}
+				answer := call("mcp_"+name+"_echo", `{"tag":"kept-call"}`)
+				answer.Calls[0].ID = name
+				return answer
+			})
+			var output bytes.Buffer
+			s := server{initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
+			s.opts.Open = func(_ context.Context, cwd, _ string) (*agent.Agent, error) {
+				w, err := workspace.Open(cwd, "")
+				if err != nil {
+					return nil, err
+				}
+				ss, err := session.Open(store, cwd, false)
+				if err != nil {
+					return nil, err
+				}
+				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
+			}
+			defer s.endSession("exit", nil)
+			request := func(method string, params object) any {
+				t.Helper()
+				raw, err := json.Marshal(params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage(`1`), Method: method, Params: raw})
+				if issue != nil {
+					t.Fatal(method, issue)
+				}
+				return r
+			}
+			editor := func(name, mode string) object {
+				env := []object{{"name": "EXPECTED_DIR", "value": root}, {"name": "WIRE", "value": wire + name}, {"name": "RELEASE", "value": release}, {"name": "MODE", "value": mode}}
+				return object{"name": name, "command": python, "args": []string{script}, "env": env, "_meta": object{"fx": object{"shared": false}}}
+			}
+			params := object{"cwd": root, "mcpServers": []object{editor("editor", "parallel-shell"), editor("other", "parallel-shell")}}
+			params["sessionId"] = request("session/new", params).(object)["sessionId"]
+			prompt := func(text string) {
+				request("session/prompt", object{"sessionId": params["sessionId"], "prompt": []object{{"type": "text", "text": text}}})
+			}
+			prompt("delegate")
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				left, _ := os.ReadFile(wire + "editor")
+				right, _ := os.ReadFile(wire + "other")
+				if strings.Contains(string(left), "tools/call") && strings.Contains(string(right), "tools/call") {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("expected two live MCP calls: %s / %s", left, right)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			kept, stopped := "editor", "other"
+			if !keep {
+				kept, stopped = stopped, kept
+			}
+			next := []object{editor(kept, "parallel-shell"), editor("added", "modern")}
+			if keep {
+				next = append(next, editor(stopped, "modern"))
+			}
+			params["mcpServers"] = next
+			request(method, params)
+			if !strings.Contains(output.String(), `"stopReason":"cancelled"`) {
+				t.Fatalf("original prompt did not end as cancelled: %s", output.String())
+			}
+			if s.active.busy() || !s.active.a.EditorChildrenWorking() {
+				t.Fatal("unexpected parent or child state after reload")
+			}
+			wait := func(name string) observed {
+				t.Helper()
+				select {
+				case got := <-results[name]:
+					return got
+				case <-time.After(5 * time.Second):
+					t.Fatalf("child %s did not finish", name)
+					return observed{}
+				}
+			}
+			got := wait(stopped)
+			if !strings.Contains(got.content, "cancelled") || !slices.Contains(got.tools, "mcp_added_echo") || slices.Contains(got.tools, "mcp_"+stopped+"_echo") != keep {
+				t.Fatalf("wrong result or catalog after cancellation: %v", got)
+			}
+			if err := os.WriteFile(release, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got = wait(kept)
+			if !strings.Contains(got.content, "kept-call") || !slices.Contains(got.tools, "mcp_added_echo") {
+				t.Fatal(got)
+			}
+			prompt("collect the reports")
+			select {
+			case <-s.active.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("new prompt did not drain the retained host")
+			}
+			for _, name := range []string{kept, stopped} {
+				log, err := os.ReadFile(wire + name)
+				if err != nil || strings.Count(string(log), "tools/call") != 1 {
+					t.Fatal(string(log), err)
+				}
+			}
+		})
+	}
+}
+
+type waitingChild struct{ started chan struct{} }
+
+func (p waitingChild) Turn(ctx context.Context, _ []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	close(p.started)
+	<-ctx.Done()
+	return model.Message{}, ctx.Err()
+}
+
+func TestLeavingSessionCancelsDelegatedWork(t *testing.T) {
+	for _, method := range []string{"session/close", "session/new", "close after reconnect"} {
+		t.Run(method, func(t *testing.T) {
+			root, store := t.TempDir(), t.TempDir()
+			started := make(chan struct{})
+			parent := reconnectModel(func(history []model.Message, _ []model.Tool) model.Message {
+				if history[len(history)-1].Role == "user" {
+					return model.Message{Role: "assistant", Calls: []model.Call{{ID: "work", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"work"}}`}}}
+				}
+				return model.Message{Role: "assistant", Content: "waiting"}
+			})
+			var output bytes.Buffer
+			s := server{initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
+			s.opts.Open = func(_ context.Context, cwd, id string) (*agent.Agent, error) {
+				w, err := workspace.Open(cwd, "")
+				if err != nil {
+					return nil, err
+				}
+				ss, err := session.Open(store, cwd, false)
+				if err != nil {
+					return nil, err
+				}
+				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return waitingChild{started}, "fixture" }}, nil
+			}
+			defer s.endSession("exit", nil)
+			call := func(method string, params object) any {
+				t.Helper()
+				raw, err := json.Marshal(params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage("1"), Method: method, Params: raw})
+				if issue != nil {
+					t.Fatal(issue)
+				}
+				return v
+			}
+			id := call("session/new", object{"cwd": root}).(object)["sessionId"].(string)
+			call("session/prompt", object{"sessionId": id, "prompt": []object{{"type": "text", "text": "delegate"}}})
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("child did not start")
+			}
+			switch method {
+			case "session/close":
+				call(method, object{"sessionId": id})
+			case "session/new":
+				call(method, object{"cwd": root})
+			case "close after reconnect":
+				call("session/resume", object{"sessionId": id})
+				if !s.active.a.EditorChildrenWorking() {
+					t.Fatal("reconnect did not retain child")
+				}
+				call("session/close", object{"sessionId": id})
+			}
+			if !strings.Contains(output.String(), `"stopReason":"cancelled"`) {
+				t.Fatal("prompt did not return cancelled")
+			}
+			saved, err := session.OpenStoredID(store, root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer saved.Close()
+			if tasks, reports := saved.PendingChildTasks(), saved.PendingChildReports(); len(tasks) != 0 || len(reports) != 0 {
+				t.Fatalf("closed session still owes child work: tasks=%v reports=%v", tasks, reports)
+			}
+			child, err := saved.OpenChild("helper")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer child.Close()
+			if got := child.CurrentChildWork(); got.Outcome != "cancelled" {
+				t.Fatalf("child work after close: %+v", got)
+			}
+		})
+	}
+}

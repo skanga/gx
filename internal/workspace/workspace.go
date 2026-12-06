@@ -20,6 +20,8 @@ import (
 )
 
 type Workspace struct {
+	ContextNotice         func(string)
+	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
 	ShellSteering         *ShellSteering
@@ -30,17 +32,29 @@ type Workspace struct {
 	AdditionalDirectories []string
 	MCP                   *mcp.Runtime
 	LaunchDirectory       string
+	Routing               profile.GatewayRouting
 	DefaultEffort         string
 	SettingsWarnings      []string
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
 	Root                  string
-	omitInstructions      bool
+	OmitInstructions      bool
 	MaxAgentSteps         uint64
 	AutoCompactPercent    uint64
 	MaxToolResultBytes    uint64
 	skillAuthorities      []string
+	hookTrustPath         string
 	authPath              string
+}
+
+// ChildWorkspace keeps the launch configuration while giving the child its own
+// background shell jobs. Job handles belong to the agent that started them.
+func (w *Workspace) ChildWorkspace() *Workspace {
+	child := *w
+	child.jobs = new(shellJobs)
+	child.MCP = nil
+	child.ShellSteering = nil
+	return &child
 }
 
 func Open(root, authPath string) (*Workspace, error) {
@@ -63,7 +77,7 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
@@ -72,6 +86,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
+	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
 	w.LaunchDirectory = cwd
 	primary, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
@@ -138,11 +153,25 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
+	projectRouting := profile.RoutingSettings{ProviderOrder: settings["provider_order"], ProviderStrict: settings["provider_strict"]}
+	w.Routing = projectRouting.Effective()
+	if primary == w.Root {
+		for _, layer := range layers {
+			w.Routing = w.Routing.With(layer.Routing)
+		}
+	} else {
+		routing, err := profile.SavedRouting(storage, primary)
+		if err != nil {
+			return nil, err
+		}
+		w.Routing = w.Routing.With(routing)
+	}
+	w.Routing = w.Routing.With(profile.RoutingEnvironment())
 	enabled, set, err := profile.BoolSetting(storage, profile.ContextSetting)
 	if err != nil {
 		return nil, err
 	}
-	w.omitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
+	w.OmitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
 	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
 		n, set, err := profile.SavedLimit(storage, key)
 		if err != nil {
@@ -304,7 +333,7 @@ func readTextFrom(f io.Reader, path string) (string, error) {
 
 // Instructions returns the root and nested AGENTS.md files in precedence order.
 func (w *Workspace) Instructions(path string) (string, error) {
-	if w.omitInstructions {
+	if w.OmitInstructions {
 		return "", nil
 	}
 	target, err := w.resolve(path)
@@ -388,6 +417,9 @@ func (a *Action) ExternalMutationIdentity() ([sha256.Size]byte, bool) {
 
 // PermissionTool names the operation covered by a saved tool rule.
 func (a *Action) PermissionTool() string {
+	if a.shell.SessionID != "" {
+		return "terminal"
+	}
 	if a.skill != nil {
 		return "skill"
 	}
@@ -411,6 +443,8 @@ func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 	}
 	return a.workspace.MCP.RunCommand(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema, gate)
 }
+
+func (a *Action) IsMCPCall() bool { return a.mcpRun }
 
 func (a *Action) CanRemember() bool {
 	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
@@ -564,6 +598,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		a.Routine = inside && len(a.direct) > 0
 	case "write_file", "edit_file":
+		protected, e := w.resolve(w.hookTrustPath)
+		if e != nil {
+			return nil, e
+		}
+		if rel, e := filepath.Rel(protected, target); e == nil && rel == "." {
+			return nil, errors.New("the hooks trust file changes only through gx hook trust")
+		}
 		before, err := w.readText(target)
 		created := errors.Is(err, os.ErrNotExist)
 		if err != nil && !(created && call.Name == "write_file") {

@@ -182,6 +182,7 @@ func (s *Session) numberAttachments(images []model.Image) []model.Image {
 		return nil
 	}
 	messages := append(slices.Clip(s.state.Messages), s.state.PendingSteering...)
+	messages = append(messages, s.state.PendingPrompts...)
 	all := attachmentCatalog(append(messages, model.Message{Role: "user", Images: images}))
 	return all[len(all)-len(images):]
 }

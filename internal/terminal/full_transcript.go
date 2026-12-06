@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,14 +133,20 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
-	slot      string
-	text      string
-	assistant bool
-	metadata  bool
+	skillSpans []model.SkillSpan
+	userPrefix string
+	slot       string
+	text       string
+	assistant  bool
+	metadata   bool
+}
+
+func (e transcriptEntry) equal(other transcriptEntry) bool {
+	return e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
-	text := clean(e.text)
+	text := e.userPrefix + clean(e.text)
 	if e.assistant {
 		var out strings.Builder
 		md := NewMarkdownStream(&out, false, syntax.Palette{}, func() int { return width })
@@ -214,12 +221,12 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			add("user> " + m.Content)
+			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
 		case "steering":
 			flush("", false)
 			steering++
-			add("steering> " + m.Content)
-		case "assistant", model.SummaryRequestRole:
+			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
+		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
 				add("[" + call.Name + "] " + call.Arguments)
@@ -270,6 +277,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	agents        *agentList
+	messageMarker string
+	messageFill   string
 	palette       syntax.Palette
 	revision      uint64
 	entries       []transcriptEntry
@@ -295,7 +305,12 @@ func (p *transcriptPager) rowsAt(index int) []string {
 		return rows
 	}
 	entry := p.entries[index]
-	rows := entry.wrap(p.width, true)
+	var rows []string
+	if entry.userPrefix != "" && p.messageMarker != "" {
+		rows = userMessageRows(userSkillText(entry.text, entry.skillSpans, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
+	} else {
+		rows = entry.wrap(p.width, true)
+	}
 	if entry.metadata && p.color {
 		for i := range rows {
 			rows[i] = "\x1b[2m" + rows[i] + "\x1b[0m"
@@ -389,17 +404,72 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		w, h = 80, 24
 	}
 	w, h = max(1, w), max(1, h)
-	body := max(1, h-2)
-	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
+	title := "Full transcript"
+	footer := []string{"↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close"}
+	revision := p.revision
+	var messages []model.Message
+	var ops []session.Operation
+	main := true
+	if list := p.agents; list != nil {
+		list.refresh(t)
+		index := list.index(list.selected)
+		row := list.rows[index].agent
+		main = index == 0
+		title = row.Name
+		if list.showingApproval() {
+			q := list.approval
+			var rows []string
+			for _, line := range strings.Split(clean(q.text), "\n") {
+				rows = append(rows, wrapRows(line, w)...)
+			}
+			choices := q.approval.rows(w, min(5, max(1, h-2)), "", syntax.Palette{})
+			available := max(1, h-1-len(choices))
+			list.approvalOffset = min(list.approvalOffset, max(0, len(rows)-available))
+			rows = rows[list.approvalOffset:min(len(rows), list.approvalOffset+available)]
+			frame := "\x1b[H\x1b[2J" + clipPanelText("Approval for "+title, w) + "\r\n" + strings.Join(append(rows, choices...), "\r\n")
+			if frame != p.lastFrame {
+				_ = t.writeControl(frame)
+				p.lastFrame = frame
+			}
+			return
+		}
+		footer = list.footer(h, w, t.Agent.HiddenActivity(row.ID))
+		if list.sourceID != row.ID {
+			list.sourceID = row.ID
+			list.generation = nil
+			p.revision, revision = 0, 0
+			p.entries, p.cache = nil, nil
+			p.follow = true
+		}
+		if !main {
+			info, msgs, operations, err := row.Transcript(list.generation)
+			if err != nil {
+				title += " · transcript unavailable"
+				p.entries, p.cache = nil, nil
+				list.generation = nil
+			} else if list.generation != info {
+				revision++
+				messages, ops = msgs, operations
+				list.generation = info
+			}
+		}
+	}
+	if main {
+		revision, messages, ops = t.Agent.Session.TranscriptSince(p.revision)
+	}
+	body := max(1, h-1-len(footer))
 	resized := w != p.width
-	if resized || p.cache == nil {
+	marker, fill := t.userMessageMarker(), t.userMessageFill()
+	if resized || p.cache == nil || fill != p.messageFill || marker != p.messageMarker {
+		p.messageMarker = marker
+		p.messageFill = fill
 		p.cache = make(map[int][]string)
 		p.width = w
 	}
 	if revision != p.revision {
 		entries := transcriptEntries(messages, ops)
 		for i := range p.cache {
-			if i >= len(entries) || entries[i] != p.entries[i] {
+			if i >= len(entries) || !entries[i].equal(p.entries[i]) {
 				delete(p.cache, i)
 			}
 		}
@@ -408,7 +478,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	t.mu.Lock()
 	liveText := ""
-	if live := t.activeReply; live != nil {
+	if live := t.activeReply; main && live != nil {
 		liveText = live.source.String()
 	}
 	t.mu.Unlock()
@@ -421,7 +491,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-	b.WriteString(wrapRows("Full transcript", w)[0])
+	b.WriteString(wrapRows(title, w)[0])
 	for _, s := range p.viewport(k, body) {
 		if h > 1 {
 			b.WriteString("\r\n")
@@ -429,7 +499,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 	}
 	if h > 2 {
-		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, wrapRows("↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close", w)[0])
+		for i, line := range footer {
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, clipPanelText(line, w))
+		}
 	}
 	frame := b.String()
 	if frame != p.lastFrame || resized || p.height != h || k == 12 {
@@ -439,13 +511,16 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	p.width, p.height = w, h
 }
 
+const enterTranscriptScreen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
+const leaveTranscriptScreen = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+
 func (t *Terminal) openTranscript() {
 	t.hide()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.flushGroupLocked()
 	t.viewerOpen = true
-	fmt.Fprint(t.Out, "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h")
+	fmt.Fprint(t.Out, enterTranscriptScreen)
 }
 
 func (t *Terminal) closeTranscript() {
@@ -456,7 +531,18 @@ func (t *Terminal) closeTranscript() {
 	}
 	t.flushGroupLocked()
 	t.viewerOpen = false
-	fmt.Fprint(t.Out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	fmt.Fprint(t.Out, leaveTranscriptScreen)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
+	if t.viewerThemeChanged {
+		t.viewerThemeChanged = false
+		t.repaintThemeLocked()
+	}
+}
+
+func transcriptPrompt(m model.Message) string {
+	if m.ChildMail {
+		return "subagent> "
+	}
+	return m.Role + "> "
 }

@@ -68,6 +68,22 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		t.Fatal(got)
 	}
 	run(0, "config", "unset", "theme")
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental.hooks")); got != "false" {
+		t.Fatal(got)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "config", "set", "experimental.hooks", "on")
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental.hooks", "--global")); got != "true" {
+		t.Fatal(got)
+	}
+	run(0, "config", "unset", "experimental.hooks")
+	savedSettings, readErr := os.ReadFile(filepath.Join(home, "settings.json"))
+	var saved struct{ Experimental map[string]bool }
+	if readErr != nil || json.Unmarshal(savedSettings, &saved) != nil || len(saved.Experimental) != 1 || !saved.Experimental["mods"] {
+		t.Fatalf("unexpected settings: %s %v", savedSettings, readErr)
+	}
 	run(0, "config", "set", "shortcuts.Alt+Ctrl+K", "/model")
 	settingsPath := filepath.Join(home, "settings.json")
 	before, err := os.ReadFile(settingsPath)

@@ -162,7 +162,9 @@ func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
+	Routing                 GatewayRouting
 	Ultrafast               *bool
+	Sound                   map[string]bool
 	StatusLine              map[string]bool
 	EffortWarning           string
 	Effort                  string
@@ -175,6 +177,9 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	RoutingSettings
+	Sound       json.RawMessage `json:"sound"`
+	Permission  json.RawMessage `json:"permission"`
 	Ultrafast   *bool           `json:"ultrafast_mode"`
 	StatusLine  json.RawMessage `json:"status_line"`
 	Directories json.RawMessage `json:"additional_directories"`
@@ -268,7 +273,11 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry.Sound, err = soundFields(layer.Sound)
+		if err != nil {
+			return nil, err
+		}
 		entry.StatusLine, err = statusLineFields(layer.StatusLine, index == 0)
 		if err != nil {
 			return nil, err
@@ -308,22 +317,43 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 
 const RexResumeRule = "rex_resume_rule"
 
+const MessageBackground = "message_background"
+const SlashMenuCategories = "slash_menu_categories"
 const CollapseToolCalls = "collapse_tool_calls"
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
+const HooksSetting = "experimental.hooks"
+
+func DefaultJSONBool(key string) bool {
+	return key != CollapseToolCalls && key != MessageBackground && key != HooksSetting
+}
+
 func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	data, err := SettingsJSON(storage)
 	if err != nil || data == nil {
-		return key != CollapseToolCalls, false, err
+		return DefaultJSONBool(key), false, err
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return false, false, err
 	}
-	switch string(doc[key]) {
+	leaf := key
+	if parent, child, nested := strings.Cut(key, "."); nested {
+		if raw := doc[parent]; raw != nil {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return false, false, err
+			}
+			doc = fields
+		} else {
+			doc = nil
+		}
+		leaf = child
+	}
+	switch string(doc[leaf]) {
 	case "":
-		return key != CollapseToolCalls, false, nil
+		return DefaultJSONBool(key), false, nil
 	case "true":
 		return true, true, nil
 	case "false":
@@ -334,6 +364,9 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 }
 
 func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
+	if parent, child, nested := strings.Cut(key, "."); nested {
+		return setNestedBool(root, parent, child, value)
+	}
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
 		old, exists := node[key]
 		if value == nil {
@@ -342,6 +375,33 @@ func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
 		}
 		node[key] = *value
 		return old != *value, nil
+	})
+}
+
+func setNestedBool(storage, parent, field string, value *bool) (bool, error) {
+	return editSettings(storage, nil, value != nil, func(doc map[string]any) (bool, error) {
+		raw, exists := doc[parent]
+		group, ok := raw.(map[string]any)
+		if exists && !ok {
+			return false, fmt.Errorf("%s must be an object", parent)
+		}
+		if value == nil {
+			if _, ok := group[field]; !ok {
+				return false, nil
+			}
+			delete(group, field)
+			if len(group) == 0 {
+				delete(doc, parent)
+			}
+			return true, nil
+		}
+		if group == nil {
+			group = map[string]any{}
+			doc[parent] = group
+		}
+		changed := group[field] != *value
+		group[field] = *value
+		return changed, nil
 	})
 }
 

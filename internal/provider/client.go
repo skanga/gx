@@ -25,6 +25,7 @@ import (
 )
 
 type Client struct {
+	Routing                                    profile.GatewayRouting
 	configuredTransportOnce                    sync.Once
 	configuredTransport                        *http.Transport
 	helperMu                                   sync.Mutex
@@ -210,8 +211,12 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			return nil, err
 		}
 	} else {
-		if !c.responses() && c.Connection != nil {
-			endpointHash = c.connectionBinding()
+		if c.Connection != nil {
+			if c.responses() {
+				endpointHash = c.SessionConnectionID()
+			} else {
+				endpointHash = c.connectionBinding()
+			}
 		}
 		var err error
 		body, err = requestBody(c.responses(), name, endpointHash, history, tools)
@@ -296,6 +301,9 @@ var ErrUltrafastUnavailable = errors.New("UltrafastUnavailable")
 func (c *Client) CheckUltrafast(ctx context.Context) error {
 	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
 		return ErrUltrafastUnavailable
+	}
+	if c.Routing.Strict != nil && *c.Routing.Strict && len(c.Routing.Order) > 0 && !slices.Contains(c.Routing.Order, "openai") {
+		return errors.New("ultrafast requires openai in the strict provider order")
 	}
 	caps, err := c.modelCapabilities(ctx, c.Model)
 	if err != nil {
@@ -414,6 +422,14 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			options["maxOutputTokens"] = limit
 			delete(options, "max_tokens")
 		}
+		gatewayOptions := object{}
+		if !ultra && len(c.Routing.Order) > 0 {
+			field := "order"
+			if c.Routing.Strict != nil && *c.Routing.Strict {
+				field = "only"
+			}
+			gatewayOptions[field] = c.Routing.Order
+		}
 		if hasEffort || fast {
 			caps, err := c.modelCapabilities(ctx, name)
 			if err != nil {
@@ -422,9 +438,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			if effective := model.EffectiveEffort(caps.Efforts, effort); hasEffort && effective != "auto" {
 				options["reasoning"] = effective
 			}
-			if fast && caps.Fast {
-				options["providerOptions"] = object{"gateway": object{"speed": "fast"}}
+			if fast && caps.Fast && !ultra {
+				gatewayOptions["speed"] = "fast"
 			}
+		}
+		if len(gatewayOptions) > 0 {
+			options["providerOptions"] = object{"gateway": gatewayOptions}
 		}
 	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
@@ -581,6 +600,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash
+		if c.Connection != nil {
+			msg.Codex.EndpointHash = c.SessionConnectionID()
+		}
 		msg.Codex.Model = name
 	}
 	return msg, err

@@ -150,14 +150,25 @@ func appendContext(history, messages []model.Message) []model.Message {
 			}
 			m = model.Message{Role: "user", Content: model.ToolSummaryPrompt, InterruptedReply: m.InterruptedReply}
 		}
+		if m.Role == model.StopContinuationRole {
+			replay := m.Clone()
+			replay.Role, replay.ContextNote, replay.InterruptedReply = "assistant", "", ""
+			history = append(history, replay)
+			m = model.Message{Role: "user", Content: m.ContextNote, InterruptedReply: m.InterruptedReply}
+		}
+		if m.Role == model.HookContextRole {
+			m.Role = "user"
+		}
 		if m.Role == "steering" {
 			m.Role = "user"
-			m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
+			if !m.ChildMail {
+				m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
+			}
 		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""
 		if m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0 {
-			history = append(history, m.Clone())
+			history = appendPromptContext(history, m)
 		}
 		if m.OutputCut != nil {
 			note = m.CutNote()
@@ -172,6 +183,20 @@ func appendContext(history, messages []model.Message) []model.Message {
 		if partial != "" {
 			history = append(history, model.Message{Role: "assistant", Content: partial})
 		}
+	}
+	return history
+}
+
+// The user message owns its hook note on disk. Providers receive a separate
+// user-role message immediately after the prompt, including on session replay.
+func appendPromptContext(history []model.Message, m model.Message) []model.Message {
+	note := m.ContextNote
+	if m.Role == "user" {
+		m.ContextNote = ""
+	}
+	history = append(history, m.Clone())
+	if m.Role == "user" && note != "" {
+		history = append(history, model.Message{Role: "user", Content: note})
 	}
 	return history
 }
@@ -220,7 +245,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		}
 	}
 	if c.Folded && openUser >= 0 && openUser < start {
-		history = append(history, state.Messages[openUser].Clone())
+		history = appendPromptContext(history, state.Messages[openUser])
 	}
 	if c.Folded {
 		fmt.Fprintf(&b, "Earlier compactions L1 through L%d are available with read_tool_result. Search by text or open a record by ID.\n", index)
@@ -257,11 +282,13 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 			}
 		}
 		if start+i == openUser {
-			history = append(history, m.Clone())
+			history = appendPromptContext(history, m)
 			continue
 		}
 		switch {
-		case m.Role == "user", m.Role == "steering", m.Role == "assistant" && len(m.Calls) == 0:
+		case m.Role == model.StopContinuationRole:
+			fmt.Fprintf(&b, "assistant: %s\n%s\n", m.Content, m.ContextNote)
+		case m.Role == "user", m.Role == "steering", m.Role == model.HookContextRole, m.Role == "assistant" && len(m.Calls) == 0:
 			fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 		case m.Role == "tool":
 			handle := m.ToolImageHandle
@@ -370,7 +397,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 		end = len(raw)
 		// Steering queued after the last completed exchange belongs to the
 		// open turn. Leave that input available for the next request.
-		for end > start && raw[end-1].Role == "steering" {
+		for end > start && (raw[end-1].Role == "steering" || raw[end-1].Role == model.HookContextRole) {
 			end--
 		}
 		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0 && raw[end-1].OutputCut == nil) && !completedExchange(raw[:end]) {
@@ -386,7 +413,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 	if raw[start].Role != "user" {
 		for i := start - 1; i >= 0; i-- {
 			if raw[i].Role == "user" {
-				older = append(older, raw[i].Clone())
+				older = appendPromptContext(older, raw[i])
 				break
 			}
 		}
@@ -457,6 +484,9 @@ func (s *Session) SaveCheckpoint(start, end int, notes string, follow Compaction
 // assistant tool batch, including when the provider requested multiple tools.
 func completedExchange(messages []model.Message) bool {
 	end := len(messages)
+	for end > 0 && messages[end-1].Role == model.HookContextRole {
+		end--
+	}
 	i := end
 	for i > 0 && messages[i-1].Role == "tool" {
 		i--

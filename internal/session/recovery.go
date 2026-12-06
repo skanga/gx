@@ -96,6 +96,9 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if state.Title == "" && state.Summary != nil {
 		state.Title = state.Summary.Title
 	}
+	state.Children = nil
+	state.ChildOrder = nil
+	state.ClosedChildren = nil
 	state.Summary = nil
 	state.Language = ""
 	state.ActiveAt = 0
@@ -205,7 +208,7 @@ func recoveryLedger(s *snapshot) bool {
 				return false
 			}
 			inTurn = true
-		case "steering", model.SummaryRequestRole:
+		case "steering", model.SummaryRequestRole, model.HookContextRole, model.StopContinuationRole:
 			if !inTurn || len(pending) > 0 {
 				return false
 			}

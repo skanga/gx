@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"gx/internal/acp"
+	"gx/internal/profile"
+	"gx/internal/provider"
+)
+
+type editorTransport func(*http.Request) (*http.Response, error)
+
+func (f editorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
+	storage, repo := t.TempDir(), t.TempDir()
+	type obj = map[string]any
+	var sent []string
+	factory := func(name string) *provider.Client {
+		c := &provider.Client{Protocol: name, Model: "launch-model", Connection: &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://" + name + ".invalid/v1"}}
+		if name == "remote" {
+			c.Connection.Defaults.Efforts = []profile.ConnectionEffort{{Name: "high", Fields: map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"high"`)}}}
+			c.Connection.HasDefaults = true
+		}
+		if name == "missing" {
+			c.Connection.Sends = []profile.ModSend{{Env: "GX_EDITOR_MISSING_KEY", Header: "Authorization"}}
+		}
+		c.HTTP = &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
+			var body struct {
+				Model  string
+				Tools  []struct{ Function struct{ Name string } }
+				Effort string `json:"reasoning_effort"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			hasSubagent := false
+			for _, tool := range body.Tools {
+				if tool.Function.Name == "subagent" {
+					hasSubagent = true
+				}
+			}
+			if !hasSubagent {
+				t.Error("ACP prompt did not advertise subagent")
+			}
+			sent = append(sent, r.URL.Host+" "+body.Model+" "+body.Effort)
+			stream := "data: " + `{"choices":[{"delta":{"content":"reply"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
+		})}
+		return c
+	}
+	t.Setenv("GX_EDITOR_MISSING_KEY", "")
+	if err := profile.SaveModel(storage, factory("remote").ConnectionID(), "remote-model"); err != nil {
+		t.Fatal(err)
+	}
+	opts := editorOptions(storage, "ask", "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
+	var id string
+	var replay []string
+	open := func() (func(string, obj) obj, func()) {
+		in, send := io.Pipe()
+		recv, out := io.Pipe()
+		ended := make(chan error, 1)
+		go func() { ended <- acp.Serve(context.Background(), in, out, opts); out.Close() }()
+		enc, dec := json.NewEncoder(send), json.NewDecoder(recv)
+		return func(method string, params obj) obj {
+				t.Helper()
+				if err := enc.Encode(obj{"jsonrpc": "2.0", "id": method, "method": method, "params": params}); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					var m obj
+					if err := dec.Decode(&m); err != nil {
+						t.Fatal(err)
+					}
+					if m["id"] == method {
+						if method == "session/new" && m["error"] == nil {
+							var notice struct {
+								Method string
+								Params struct {
+									Update struct{ SessionUpdate string }
+								}
+							}
+							if err := dec.Decode(&notice); err != nil || notice.Method != "session/update" || notice.Params.Update.SessionUpdate != "available_commands_update" {
+								t.Fatal(notice, err)
+							}
+						}
+						return m
+					}
+					if method == "session/load" && m["method"] == "session/update" {
+						update := m["params"].(obj)["update"].(obj)
+						if kind := update["sessionUpdate"]; kind == "user_message_chunk" || kind == "agent_message_chunk" {
+							replay = append(replay, update["content"].(obj)["text"].(string))
+						}
+					}
+					if m["method"] != "session/update" {
+						t.Fatal(m)
+					}
+				}
+			}, func() {
+				send.Close()
+				recv.Close()
+				if err := <-ended; err != nil {
+					t.Fatal(err)
+				}
+			}
+	}
+	config := func(reply obj, key string) string {
+		t.Helper()
+		result, ok := reply["result"].(obj)
+		if !ok {
+			t.Fatal(reply)
+		}
+		for _, entry := range result["configOptions"].([]any) {
+			o := entry.(obj)
+			if o["id"] == key {
+				return o["currentValue"].(string)
+			}
+		}
+		t.Fatal(reply)
+		return ""
+	}
+	for _, method := range []string{"session/new", "session/resume"} {
+		func() {
+			request, stop := open()
+			defer stop()
+			request("initialize", obj{"protocolVersion": 1})
+			reply := request(method, obj{"cwd": repo, "sessionId": id})
+			if method == "session/resume" {
+				if config(reply, "provider") != "remote" || config(reply, "model") != "unlisted" || config(reply, "effort") != "high" {
+					t.Fatal(reply)
+				}
+				return
+			}
+			if config(reply, "provider") != "local" || config(reply, "model") != "launch-model" {
+				t.Fatal(reply)
+			}
+			id = reply["result"].(obj)["sessionId"].(string)
+			set := func(key, value string) obj {
+				return request("session/set_config_option", obj{"sessionId": id, "configId": key, "value": value})
+			}
+			if r := set("provider", "remote"); config(r, "model") != "remote-model" {
+				t.Fatal(r)
+			}
+			if r := set("model", "unlisted"); config(r, "model") != "unlisted" {
+				t.Fatal(r)
+			}
+			if r := set("effort", "high"); config(r, "effort") != "high" {
+				t.Fatal(r)
+			}
+			for _, bad := range []obj{set("effort", "unsupported"), set("provider", "missing"), set("provider", "unknown"), set("model", " invalid")} {
+				if bad["error"] == nil {
+					t.Fatal(bad)
+				}
+			}
+			if r := set("provider", "remote"); config(r, "model") != "unlisted" {
+				t.Fatal(r)
+			}
+			if r := request("session/prompt", obj{"sessionId": id, "prompt": []obj{{"type": "text", "text": "hello"}}}); r["result"].(obj)["stopReason"] != "end_turn" {
+				t.Fatal(r)
+			}
+			destination := t.TempDir()
+			moved := request("session/load", obj{"sessionId": id, "cwd": destination, "mcpServers": []obj{}})
+			if config(moved, "model") != "unlisted" || !slices.Equal(replay, []string{"hello", "reply"}) {
+				t.Fatal(moved, replay)
+			}
+			for _, dir := range []string{repo, destination} {
+				page := request("session/list", obj{"cwd": dir})
+				rows := page["result"].(obj)["sessions"].([]any)
+				if dir == repo && len(rows) != 0 {
+					t.Fatalf("old workspace still lists session: %v", rows)
+				}
+				if dir == destination && (len(rows) != 1 || rows[0].(obj)["sessionId"] != id || rows[0].(obj)["title"] != "hello") {
+					t.Fatalf("moved conversation missing: %v", rows)
+				}
+			}
+
+		}()
+	}
+	if !slices.Equal(sent, []string{"remote.invalid unlisted high"}) {
+		t.Fatal(sent)
+	}
+}

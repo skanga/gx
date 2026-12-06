@@ -1,0 +1,194 @@
+package session
+
+import (
+	"strings"
+	"testing"
+
+	"gx/internal/model"
+)
+
+func TestChildPurpose(t *testing.T) {
+	for _, tc := range []struct{ task, want string }{
+		{" \n\tReview src/stats.go.  \r\nThen report.", "Review src/stats.go."},
+		{"Build\tthe fix", "Build"},
+		{"\t \n", ""},
+		{strings.Repeat("é", 60), strings.Repeat("é", 48) + "…"},
+		{strings.Repeat("x", 100), strings.Repeat("x", 100)},
+	} {
+		if got := childPurpose(tc.task); got != tc.want {
+			t.Errorf("childPurpose(%q) = %q; want %q", tc.task, got, tc.want)
+		}
+	}
+}
+
+func TestChildWorkFromOlderTranscript(t *testing.T) {
+	profile, repo := t.TempDir(), t.TempDir()
+	parent, err := Open(profile, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	child, err := parent.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{{Role: "user", Content: "First task\nMore detail"}, {Role: "assistant", Content: "Done."}} {
+		if err := child.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parent.SavedChildWork("reviewer")
+	if err != nil || got != (ChildWork{Purpose: "First task", Outcome: "completed"}) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestInterruptedChildReportEvidence(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	s.state.Messages = []model.Message{
+		{Role: "user", ChildWorkID: "older"}, {Role: "assistant", Calls: []model.Call{{ID: "unrelated"}}}, {Role: "assistant", Content: "Old reply."},
+		{Role: "user", ChildWorkID: "active"}, {Role: "assistant", Calls: []model.Call{{ID: "changed"}}}, {Role: "tool", ToolCallID: "changed", InterruptedReply: "I updated the test."},
+	}
+	s.state.Operations = []Operation{
+		{Call: model.Call{ID: "unrelated"}, Edit: &model.Edit{Path: "earlier.go"}},
+		{Call: model.Call{ID: "changed"}, Edit: &model.Edit{Path: "test.go"}},
+	}
+	found, completed, text := s.ChildTaskEvidence("active")
+	if !found || completed || text != "\n\nWhat it had written:\nI updated the test.\n\nFiles it changed before it ended: test.go" {
+		t.Fatal(found, completed, text)
+	}
+	if found, completed, text = s.ChildTaskEvidence("older"); !found || !completed || text != "Old reply." {
+		t.Fatal(found, completed, text)
+	}
+	if found, _, _ = s.ChildTaskEvidence("queued"); found {
+		t.Fatal("queued work looked started")
+	}
+}
+
+func TestAgentRosterReadsActiveWriter(t *testing.T) {
+	parent := newSession(t, t.TempDir(), t.TempDir())
+	idle, err := parent.OpenChild("idle")
+	requireOK(t, err)
+	requireOK(t, idle.Close())
+	writer, err := parent.OpenChild("writer")
+	requireOK(t, err)
+	defer writer.Close()
+	requireOK(t, writer.TrackLive("example"))
+	requireOK(t, writer.BeginTurn(model.Message{Role: "user", Content: "child prompt"}, "", false))
+	requireOK(t, writer.SetWorking(true))
+	rows := parent.AgentRoster()
+	if len(rows) != 2 || rows[0].Name != "idle" || rows[1].ID != writer.ID() || rows[1].State != "working" {
+		t.Fatal(rows)
+	}
+	stamp, msgs, _, err := rows[1].Transcript(nil)
+	requireOK(t, err)
+	if len(msgs) != 1 || msgs[0].Content != "child prompt" {
+		t.Fatal(msgs)
+	}
+	same, msgs, _, err := rows[1].Transcript(stamp)
+	requireOK(t, err)
+	if same != stamp || msgs != nil {
+		t.Fatal("unchanged transcript was reloaded")
+	}
+	requireOK(t, writer.AppendReply(model.Message{Role: "assistant", Content: "finished", TurnSummary: &model.TurnSummary{CompletedMS: 123}}))
+	_, msgs, _, err = rows[1].Transcript(stamp)
+	requireOK(t, err)
+	if len(msgs) != 2 || msgs[1].Content != "finished" {
+		t.Fatal(msgs)
+	}
+	labels := rows[1].DisplayLabels(AgentDisplayLabels{})
+	if labels.LastReplyMS != 123 || labels.Purpose != "child prompt" || labels.info == nil {
+		t.Fatal(labels)
+	}
+	if same := rows[1].DisplayLabels(labels); same.info != labels.info {
+		t.Fatal("unchanged search labels were reloaded")
+	}
+	_, _, err = writer.Rename("Parser review")
+	requireOK(t, err)
+	labels = rows[1].DisplayLabels(labels)
+	if labels.LastReplyMS != 123 || labels.Title != "Parser review" || labels.Purpose != "child prompt" {
+		t.Fatal(labels)
+	}
+}
+
+func TestChildReportOutcomeTable(t *testing.T) {
+	for _, rule := range []string{"final", "every_turn", "never"} {
+		for _, user := range []bool{false, true} {
+			for _, end := range []string{"completed", "cancelled", "failed", "lost", "interrupted"} {
+				failure := end == "failed" || end == "interrupted" || end == "lost"
+				want := failure || rule == "every_turn" || !user && rule == "final"
+				got := (ChildWork{Report: rule}).TurnReport(ChildTask{UserStarted: user}, end, "evidence")
+				if (got != "") != want {
+					t.Fatalf("rule=%s user=%t outcome=%s report=%q", rule, user, end, got)
+				}
+			}
+		}
+	}
+}
+
+func TestParentMessageQueueAndTypedInputBounds(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	for i := 0; i < 64; i++ {
+		queued, err := s.PostChildMessage(ChildMessageHeader + "message")
+		if err != nil || !queued {
+			t.Fatal(i, err)
+		}
+	}
+	if _, err := s.PostChildMessage(ChildMessageHeader + "overflow"); err != ErrParentQueueFull {
+		t.Fatal(err)
+	}
+	if len(s.PendingChildReports()) != 64 {
+		t.Fatal("overflow changed mailbox")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s.BeginTurn(model.Message{Role: "user", Content: "initial"}, "", false))
+	for _, line := range []string{"1", "2", "3", "4", "5", "6", "7", "8", strings.Repeat("a", 2047) + "é"} {
+		check(s.Append(model.Message{Role: "steering", Content: line}))
+	}
+	check(s.Append(model.Message{Role: "steering", ChildMail: true, Content: "child-generated"}))
+	direct, lines := s.ChildMessageInput(true)
+	if !direct || len(lines) != 8 || lines[0] != "2" || lines[7] != strings.Repeat("a", 2047) {
+		t.Fatal(direct, lines)
+	}
+}
+
+func TestNewestTurnEndMSDoesNotReuseEarlierReply(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	s.state.Messages = []model.Message{{Role: "assistant", TurnSummary: &model.TurnSummary{CompletedMS: 450}}}
+	if got := s.NewestTurnEndMS(); got != 450 {
+		t.Fatalf("completed turn ended at %d", got)
+	}
+	s.state.Messages = append(s.state.Messages, model.Message{Role: "user", Content: "Try again"})
+	if got := s.NewestTurnEndMS(); got != 0 {
+		t.Fatalf("unfinished turn inherited %d", got)
+	}
+	requireOK(t, s.InterruptTurn("partial", &model.TurnSummary{CompletedMS: 900}))
+	if got := s.NewestTurnEndMS(); got != 0 {
+		t.Fatalf("interrupted turn supplied %d", got)
+	}
+}
+
+func TestWaitingChildrenCountsDistinctOpenHelpers(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	lead := ChildTask{Agent: "lead", ChildID: "lead-id"}
+	helper := ChildTask{Agent: "helper", ChildID: "helper-id"}
+	closed := ChildTask{Agent: "closed", ChildID: "former-id"}
+	s.state.Children = map[string]string{"lead": lead.ChildID, "helper": helper.ChildID, "closed": "new-id"}
+	s.state.ChildTasks = []ChildTask{lead, {ChildID: "host-id", RecoveredChildren: true}}
+	s.state.ChildReports = []string{
+		lead.Report("completed", "First result"), helper.Report("completed", "Another result"),
+		lead.Report("completed", "Later result"), closed.Report("completed", "Already closed"),
+		ChildMessageHeader + "Ordinary mail",
+	}
+	if got := s.WaitingChildren(map[string]bool{lead.ChildID: true}); got != 2 {
+		t.Fatalf("counted %d waiting helpers, want 2", got)
+	}
+}

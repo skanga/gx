@@ -25,6 +25,7 @@ import (
 )
 
 type Server struct {
+	alwaysLoaded           bool
 	required               bool
 	admission              *string
 	endpoint               string
@@ -419,6 +420,10 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 }
 
 func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []string, error) {
+	return scopedInventory(storage, cwd, mods, false)
+}
+
+func scopedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, nil, err
@@ -437,7 +442,10 @@ func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []strin
 	var notes []string
 	seen := map[string]bool{}
 	for _, src := range []struct{ origin, path, label string }{{"profile", filepath.Join(storage, "mcp.json"), "$GX_HOME/mcp.json"}, {"project", filepath.Join(cwd, ".mcp.json"), ".mcp.json"}} {
-		if src.origin == "project" {
+		if workspaceOnly && src.origin == "profile" {
+			continue
+		}
+		if src.origin == "project" && !workspaceOnly {
 			added, issues := modInventory(storage, mods, seen)
 			servers = append(servers, added...)
 			notes = append(notes, issues...)

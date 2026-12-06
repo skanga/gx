@@ -1,4 +1,5 @@
 """Exercise the compiled CLI in a controlling terminal against a scripted HTTP provider."""
+from contextlib import contextmanager
 import base64
 import errno
 import faulthandler
@@ -62,6 +63,35 @@ def stream(protocol, index, answer="Session continued."):
     return "".join("data: " + x + "\n\n" for x in data).encode()
 
 
+parallel_prompt = "Check simultaneous child approvals."
+parallel_tasks = {"left": "Run the left command.", "right": "Run the right command."}
+parallel_notices = []
+
+
+def parallel_approval_reply(last):
+    text = last["content"]
+    calls = []
+    if text == parallel_prompt:
+        calls = [(name, "subagent", {"request": {"action": "message", "agent": name, "message": task}})
+                 for name, task in parallel_tasks.items()]
+    elif text in parallel_tasks.values():
+        name = next(name for name, task in parallel_tasks.items() if task == text)
+        calls = [("shared", "shell", {"command": f"echo {name} >> {name}.txt"})]
+    elif last["role"] == "user" and "I wait for your approval" in text:
+        notice = json.loads(text.split("\n", 1)[1])
+        parallel_notices.append(notice["agent"])
+        if len(parallel_notices) == 2:
+            calls = [("approve-" + name, "subagent", {"request": {"action": "approve", "agent": name}})
+                     for name in reversed(parallel_notices)]
+    if not calls:
+        return stream("chat", len(steps), "Finished this turn.")
+    delta = {"tool_calls": [{"index": i, "id": call_id, "type": "function",
+                             "function": {"name": name, "arguments": json.dumps(args)}}
+                            for i, (call_id, name, args) in enumerate(calls)]}
+    frame = {"choices": [{"delta": delta, "finish_reason": "tool_calls"}]}
+    return ("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode()
+
+
 copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
@@ -75,6 +105,8 @@ summary_requests = []
 summary_replies = []
 
 
+mcp_held_call = threading.Event()
+mcp_release_held_call = threading.Event()
 mcp_http_methods = []
 mcp_resume_ids = {}
 mcp_renewed_calls = []
@@ -256,7 +288,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if mode == "redirect":
             self.mcp_reply(307, Location="/mcp/redirect-target")
             return
-        assert direct or mode in ("json", "sse", "legacy"), mode
+        assert direct or mode in ("json", "sse", "legacy", "hold", "context"), mode
         modern = (not direct and mode != "legacy") or method == "server/discover"
         if modern:
             assert self.headers.get("Mcp-Method") == method
@@ -300,10 +332,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             else:
                 result = {"tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {
                     "text": {"type": "string", "x-mcp-header": "Text"}}}}], "nextCursor": "", "ttlMs": 60000}
+            if mode == "context" and result["tools"]:
+                result["tools"][0]["description"] = "Echo the complete input text back to the caller."
+                result["tools"].append(dict(result["tools"][0], name="notes", description="Read stored notes from the notebook."))
         elif method == "tools/call":
             assert request["params"]["arguments"]["text"] == "hello"
             assert self.headers.get("Mcp-Param-Text") == ("hello" if modern else None)
             assert self.headers.get("Mcp-Name") == ("echo" if modern else None)
+            if mode == "hold":
+                mcp_held_call.set()
+                assert mcp_release_held_call.wait(20)
+                self.close_connection = True
+                return
             result = {"content": [{"type": "text", "text": "HTTP_ECHO_OK"}]}
         else:
             raise AssertionError(method)
@@ -438,6 +478,60 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.handle_mcp(request)
             return
         prompt = request.get("messages", [{}])[-1].get("content")
+        if request.get("tools") and any(m.get("content") == parallel_prompt or m.get("content") in parallel_tasks.values()
+                                        for m in request.get("messages", [])):
+            self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
+            return
+        if prompt == "Reject the first request for this replacement turn.":
+            requests.append(request)
+            self.mcp_reply(400, b'{"error":{"message":"replacement declined","type":"invalid_request_error"}}')
+            return
+        terminal_tasks = ("Delegate terminal input.", "Read two lines in the terminal.")
+        if request.get("tools") and any(m.get("content") in terminal_tasks for m in request.get("messages", [])):
+            requests.append(request)
+            last = request["messages"][-1]
+            step = len(steps)
+            if prompt in terminal_tasks:
+                step = terminal_tasks.index(prompt)
+            elif last["role"] == "tool" and last["tool_call_id"] in ("call1", "call2", "call3", "call4"):
+                step = 1 + int(last["tool_call_id"][4:])
+            self.mcp_reply(200, stream("chat", step), "text/event-stream")
+            return
+        delegated = ("Check delegated approval.", "Run the same command twice.")
+        if request.get("tools") and any(m.get("content") in delegated for m in request.get("messages", [])):
+            requests.append(request)
+            history = request["messages"]
+            step = len(steps)
+            if prompt == delegated[0]:
+                step = 0
+            elif prompt == delegated[1]:
+                step = 1
+            elif history[-1].get("role") == "tool" and history[-1].get("tool_call_id") == "call1":
+                step = 2
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                step = 3
+            self.mcp_reply(200, stream("chat", step, "Finished this turn."), "text/event-stream")
+            return
+        nested_prompts = ("Launch nested review.", "Lead the nested review.", "Check the nested fixture.")
+        if request.get("tools") and any(m.get("content") in nested_prompts for m in request.get("messages", [])):
+            requests.append(request)
+            if isinstance(prompt, str) and prompt in suspended_requests:
+                held, release = suspended_requests[prompt]
+                held.set()
+                release.wait(15)
+                if prompt == "Hold the lead while the user closes it.":
+                    self.close_connection = True
+                    return
+            step = nested_prompts.index(prompt) if prompt in nested_prompts[:2] else len(steps)
+            answer = "Nested step finished."
+            if prompt == "Continue the helper conversation.":
+                answer = "Helper continued."
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                answer = "Lead heard helper." if '"agent":"helper"' in prompt else "Main heard lead."
+                if "Lead heard helper." in prompt:
+                    answer = "Nested review settled."
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         ending = None
         if self.path == "/v1/responses":
             model_input = json.dumps(request.get("input", []))
@@ -556,8 +650,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if not held.is_set():
                 held.set()
                 release.wait(15)
-                self.close_connection = True
-                return
+                if prompt != "Ask while I view the reviewer.":
+                    self.close_connection = True
+                    return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
             partial = "Streaming now" if prompt == "Stream until interrupted." else "Partial **unfinished"
             chunk = ("data: " + json.dumps({"choices": [{"delta": {"content": partial}}]}) + "\n\n").encode()
@@ -586,6 +681,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     any(m.get("content") in ("Read the resize fixture.", "Read the sample.") for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            if prompt == "Resuming from unexpected session interruption." and any(
+                    m["content"] == "Test saving a large recovered reply." for m in request.get("messages", [])):
+                answer = "failed-snapshot-" * 8192
             if len(requests) == 3 and any(m.get("content") == "Read the instructions twice and summarize."
                                           for m in request.get("messages", [])):
                 answer = " \t\r\n"
@@ -647,12 +745,735 @@ if os.environ.get("GX_FIXTURE_RACE") == "1":
 subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/gx"], check=True, cwd=root)
 
 
+def editor_lifecycle():
+    workspace = tmp / "editor-workspace"
+    workspace.mkdir()
+    env = dict(os.environ, GX_HOME=str(tmp / "editor-state"))
+    session_id = None
+    for method in ("session/new", "session/resume"):
+        with subprocess.Popen([binary, "acp", "--provider", "chat", "--model", "fixture", "--ask"],
+                              cwd=workspace, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as process:
+            try:
+                def request(name, params):
+                    message = dict(jsonrpc="2.0", id=name, method=name, params=params)
+                    process.stdin.write(json.dumps(message) + "\n")
+                    process.stdin.flush()
+                    assert select.select([process.stdout], [], [], 10)[0], name
+                    reply = json.loads(process.stdout.readline())
+                    assert reply["id"] == name, reply
+                    return reply
+
+                init = request("initialize", {"protocolVersion": 1})["result"]
+                assert init["protocolVersion"] == 1 and init["agentInfo"]["name"] == "gx", init
+                params = {"cwd": str(workspace), "mcpServers": []}
+                if session_id:
+                    params["sessionId"] = session_id
+                reply = request(method, params)
+                if method == "session/new":
+                    result = reply["result"]
+                    assert result["modes"]["currentModeId"] == "ask", result
+                    session_id = result["sessionId"]
+                    notification = json.loads(process.stdout.readline())
+                    assert notification["method"] == "session/update", notification
+                    update = notification["params"]["update"]
+                    assert update["sessionUpdate"] == "available_commands_update", update
+                    assert [cmd["name"] for cmd in update["availableCommands"]] == ["compact"], update
+                    assert request("session/set_mode", {"sessionId": session_id, "modeId": "auto"})["result"] is None
+                    assert request("session/close", {"sessionId": session_id})["result"] == {}
+                else:
+                    assert reply["error"] == {"code": -32602, "message": "Session not found"}, reply
+            finally:
+                process.stdin.close()
+            assert process.wait(timeout=10) == 0
+
+
+editor_lifecycle()
+
+
 def plain_file_links(output):
     return re.sub(rb"\x1b\]8;;file://[^\x1b]*\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\", rb"\1", output)
 
 
+def serve_fixture_pipe(request_read, reply_write):
+    class PipeFixture(Fixture):
+        def setup(self):
+            self.rfile = os.fdopen(request_read, "rb")
+            self.wfile = os.fdopen(reply_write, "wb", buffering=0)
+    PipeFixture(None, ("localhost", 0), None)
+
+
+@contextmanager
+def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None, file_limit=None):
+    env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
+               GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
+    child_fds = ()
+    if not server:
+        reader, write_request = os.pipe()
+        read_reply, writer = os.pipe()
+        child_fds = (read_reply, write_request)
+        env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
+        threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
+    try:
+        command = [binary, "acp", "--provider", "chat", "--model", "fixture", *flags]
+        if file_limit:
+            # Constrain only the child process. Pipes carrying provider and ACP traffic stay unrestricted.
+            command = [sys.executable, "-c",
+                       "import os,resource,signal,sys; limit=int(sys.argv[1]); "
+                       "resource.setrlimit(resource.RLIMIT_FSIZE,(limit,limit)); "
+                       "signal.signal(signal.SIGXFSZ,signal.SIG_IGN); os.execv(sys.argv[2],sys.argv[2:])",
+                       str(file_limit), *command]
+        proc = subprocess.Popen(command,
+                                cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                pass_fds=child_fds, bufsize=0)
+    finally:
+        for fd in child_fds:
+            os.close(fd)
+
+    def send(method, params, request_id=None):
+        msg = dict(jsonrpc="2.0", method=method, params=params)
+        if request_id is not None:
+            msg["id"] = request_id
+        proc.stdin.write((json.dumps(msg) + "\n").encode())
+
+    def receive(request_id, permission=None):
+        updates = []
+        deadline = time.monotonic() + 10
+        while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+            msg = json.loads(proc.stdout.readline())
+            if msg.get("method") == "session/request_permission":
+                assert permission is not None, msg
+                decision = permission(msg["params"], updates)
+                reply = {"jsonrpc": "2.0", "id": msg["id"], **decision}
+                proc.stdin.write((json.dumps(reply) + "\n").encode())
+                continue
+            if msg.get("id") == request_id:
+                return msg, updates
+            if msg.get("method") == "session/update":
+                updates.append(msg["params"]["update"])
+        raise AssertionError((request_id, updates))
+
+    try:
+        send("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {},
+                            "_meta": initialize_meta or {}}, 1)
+        init = receive(1)[0]["result"]
+        assert init["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] == {}
+        yield proc, send, receive
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+
+def editor_permission_grants():
+    workspace = tmp / "permission-workspace"
+    workspace.mkdir()
+    target = tmp / "permission-external" / "approved.txt"
+    target.parent.mkdir()
+    port = server.server_port if server else 80
+    with editor_process(workspace, tmp / "permission-state", port) as (_, send, receive):
+        cases = [
+            ("first", "reject_once", None), ("second", "cancelled", None),
+            ("third", "allow_once", "third"), ("fourth", "allow_always", "fourth"),
+            ("fifth", None, "fifth"), ("sixth", "reject_once", "fifth"),
+            ("seventh", "error", "fifth"), ("eighth", "unknown", "fifth"),
+        ]
+        for i, (content, choice, expected) in enumerate(cases):
+            if i in (0, 5):
+                send("session/new", {"cwd": str(workspace)}, "new")
+                sid = receive("new")[0]["result"]["sessionId"]
+                send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+                assert "result" in receive("mode")[0]
+            count = 0
+
+            def select_option(params, updates):
+                nonlocal count
+                count += 1
+                card = params["toolCall"]
+                pending = next(u for u in updates if u.get("toolCallId") == card["toolCallId"])
+                assert pending["status"] == card["status"] == "pending"
+                assert pending["rawInput"] == card["rawInput"] == steps[0][1]
+                assert params["sessionId"] == sid and card["name"] == "write_file" and card["kind"] == "edit"
+                assert params["options"] == [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "allow_always", "name": "Allow for this session", "kind": "allow_always"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}]
+                if choice == "error":
+                    return {"error": {"code": -32603, "message": "Permission dialog closed"}}
+                outcome = {"outcome": "cancelled"} if choice == "cancelled" else {"outcome": "selected", "optionId": choice}
+                return {"result": {"outcome": outcome}}
+
+            steps[:] = [("write_file", {"path": str(target), "content": content})]
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Write the file."}]}, "prompt")
+            reply, _ = receive("prompt", select_option if choice else None)
+            assert reply["result"]["stopReason"] == "end_turn" and count == int(choice is not None)
+            assert (target.read_text() if target.exists() else None) == expected
+
+
+def editor_delegated_permission(choice):
+    workspace = tmp / ("child-permission-" + choice)
+    workspace.mkdir()
+    command = {"command": "echo approved >> approvals.txt"}
+    steps[:] = [("subagent", {"request": {"action": "message", "agent": "runner",
+                                          "message": "Run the same command twice."}}),
+                ("shell", command), ("shell", command), ("shell", command)]
+    requests.clear()
+    with editor_process(workspace, tmp / "child-permission-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+        asked = []
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            asked.append(card["toolCallId"])
+            assert card["name"] == "shell" and card["rawInput"] == command
+            pending = next(u for u in updates if u.get("toolCallId") == card["toolCallId"])
+            assert pending["status"] == "pending"
+            if card["toolCallId"].startswith("subagent:"):
+                assert "runner" in pending["title"]
+            return {"result": {"outcome": {"outcome": "selected", "optionId": choice}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Check delegated approval."}]}, "prompt")
+        reply, updates = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        target = workspace / "approvals.txt"
+        if choice == "allow_always":
+            assert asked == ["subagent:runner:call1"], asked
+            assert target.read_text().splitlines() == ["approved"] * 3
+            end_status = "completed"
+        else:
+            assert asked == ["subagent:runner:call1", "subagent:runner:call2", "call3"], asked
+            assert not target.exists()
+            end_status = "failed"
+        for call_id in asked:
+            assert [u["status"] for u in updates if u.get("toolCallId") == call_id] == ["pending", end_status]
+
+
+def editor_terminal_grant(saved_rule):
+    workspace = tmp / ("saved-terminal-rule" if saved_rule else "terminal-grant")
+    state = tmp / (workspace.name + "-state")
+    if saved_rule:
+        state.mkdir()
+        (state / "allowlist.json").write_text(json.dumps({"global": [
+            {"permission": "terminal", "pattern": "*", "action": "allow"}]}))
+    workspace.mkdir()
+
+    def control(action, **fields):
+        def arguments(request):
+            launch = next(m for m in request["messages"] if m.get("tool_call_id") == "call1")
+            job = json.loads(launch["content"])
+            assert job["backend"] == "tty" and job["state"] == "running", job
+            return dict(action=action, session_id=job["session_id"], **fields)
+        return arguments
+
+    steps[:] = [("subagent", {"request": {"action": "message", "agent": "term",
+                                          "message": "Read two lines in the terminal."}}),
+                ("shell", {"command": "cat", "tty": True, "yield_time_ms": 100}),
+                ("shell", control("interact", chars="first line\n", yield_time_ms=100)),
+                ("shell", control("interact", chars="second line\n", yield_time_ms=100)),
+                ("shell", control("stop", force=True)),
+                ("shell", {"command": "touch unexpected-launch"})]
+    requests.clear()
+    asked = []
+    with editor_process(workspace, state, server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            call = card["toolCallId"]
+            asked.append(call)
+            if call == "subagent:term:call2":
+                assert "send input to, poll, and stop shell jobs in this session" in card["content"][0]["content"]["text"]
+            choices = {"subagent:term:call1": "allow_once", "subagent:term:call2": "allow_always",
+                       "subagent:term:call5": "reject_once"}
+            return {"result": {"outcome": {"outcome": "selected", "optionId": choices[call]}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Delegate terminal input."}]}, "prompt")
+        reply, _ = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        expected = [1, 5] if saved_rule else [1, 2, 5]
+        assert asked == [f"subagent:term:call{i}" for i in expected], asked
+        results = {m["tool_call_id"]: m["content"] for r in requests for m in r["messages"]
+                   if m.get("role") == "tool"}
+        for call, line in (("call2", "first line"), ("call3", "second line")):
+            assert line in json.loads(results[call])["output_delta"], results[call]
+        assert json.loads(results["call4"])["state"] == "stopped"
+        assert not (workspace / "unexpected-launch").exists()
+
+
+def editor_context_notice(structured):
+    workspace = tmp / ("editor-notices" if structured else "editor-notice-text")
+    workspace.mkdir()
+    port = server.server_port if server else 80
+    server_config = {"name": "web", "type": "http", "url": f"http://127.0.0.1:{port}/mcp/context",
+                     "_meta": {"fx": {"alwaysLoaded": False}},
+                     "headers": [{"name": "Authorization", "value": "Bearer fixture-private"},
+                                 {"name": "X-Workspace", "value": "http-workspace"}]}
+    limits = ("--context-limit", "mcp_description_bytes=8", "--context-limit", "mcp_selected_schema_bytes=260")
+    caps = {"session": {"notices": {} if structured else False}}
+    steps[:] = [("toolbox", {"search": "echo", "server": "web"})]
+    with editor_process(workspace, workspace / "state", port, flags=limits, capabilities=caps) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace), "mcpServers": [server_config]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        for turn in (1, 2):
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Find the echo tool."}]}, 4)
+            reply, updates = receive(4)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+            notices = [u for u in updates if u["sessionUpdate"] == "notice"]
+            texts = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"]
+            warnings = [text for text in texts if "[context]" in text]
+            assert len(notices) == int(structured and turn == 1), notices
+            assert len(warnings) == int(not structured and turn == 1), texts
+            if turn == 1:
+                if structured:
+                    assert notices[0]["severity"] == "info"
+                message = notices[0]["title"] if structured else warnings[0].removeprefix("[context] ")
+                assert message.startswith('MCP description for "mcp_web_echo" truncated:') and "effective=8 bytes" in message, message
+                if not structured:
+                    assert warnings[0] + "\n\nSession continued." == "".join(texts), texts
+            assert len(requests) == 2 and "[context] MCP description for" not in json.dumps(requests)
+
+        # Budget omissions while advertising tools go through the same channel.
+        server_config["_meta"]["fx"]["alwaysLoaded"] = True
+        send("session/new", {"cwd": str(workspace), "mcpServers": [server_config]}, 5)
+        sid = receive(5)[0]["result"]["sessionId"]
+        requests.clear()
+        steps.clear()
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Say hello."}]}, 6)
+        reply, updates = receive(6)
+        assert reply["result"]["stopReason"] == "end_turn"
+        budget = [u for u in updates if "always-loaded MCP tool" in str(u)]
+        assert len(budget) == 1 and budget[0]["sessionUpdate"] == ("notice" if structured else "agent_message_chunk"), budget
+        advertised = [t["function"]["name"] for t in requests[0]["tools"]]
+        assert "mcp_web_echo" in advertised and "mcp_web_notes" not in advertised, advertised
+
+
+def editor_instruction_notice(structured):
+    workspace = tmp / ("editor-rule-notice" if structured else "editor-rule-text")
+    workspace.mkdir()
+    state = workspace / "state"
+    state.mkdir()
+    rule = workspace / "AGENTS.md"
+    body = "ACP_RULE_PREFIX\nACP_RULE_SECOND\nACP_RULE_TAIL_SENTINEL\n"
+    rule.write_text(body)
+    (state / "settings.json").write_text(json.dumps({
+        "context_limits": {"project_instruction_file_bytes": 96},
+        "workspaces": {str(workspace): {"context_limits": {"project_instruction_file_bytes": 24}}},
+    }))
+    flags = ("--context-limit", "project_instructions_total_bytes=0") if structured else ()
+    steps.clear()
+    with editor_process(workspace, state, server.server_port if server else 80, flags=flags,
+                        capabilities={"session": {"notices": {} if structured else False}}) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        for turn in (1, 2):
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Check the bounded rules."}]}, 3)
+            reply, updates = receive(3)
+            assert reply["result"]["stopReason"] == "end_turn"
+            kind = "notice" if structured else "agent_message_chunk"
+            notices = [u for u in updates if "project instruction" in str(u) and u["sessionUpdate"] in ("notice", "agent_message_chunk")]
+            assert len(notices) == ((2 if structured else 1) if turn == 1 else 0), notices
+            assert all(u["sessionUpdate"] == kind for u in notices)
+            if turn == 1:
+                text = notices[0]["title"] if structured else notices[0]["content"]["text"]
+                assert str(rule) in text and f"observed={len(body)} bytes effective=24 bytes source=workspace settings" in text, text
+                if structured:
+                    assert "omitted 1 source(s)" in notices[1]["title"] and "effective=0 bytes source=command line" in notices[1]["title"]
+            assert len(requests) == 1
+            system = requests[0]["messages"][0]["content"]
+            assert "ACP_RULE_TAIL_SENTINEL" not in system and ("ACP_RULE_PREFIX" in system) != structured
+            assert 'name="project_instruction_file_bytes"' in system
+            if structured:
+                assert 'name="project_instructions_total_bytes"' in system
+
+
+def editor_durable_recovery(crashes, save_failure=None, reject_prompt=None):
+    workspace = tmp / f"editor-recovery-{crashes}-{save_failure}-{reject_prompt}"
+    workspace.mkdir()
+    state = workspace / "state"
+    port = server.server_port if server else 80
+    original = "Continue this interrupted editor request."
+    if save_failure == "follow-up":
+        original = "Test saving a large recovered reply."
+    follow_up = "Continue with a fresh question."
+    notice = "Resuming from unexpected session interruption."
+    recover = {"prompt": [], "_meta": {"fx": {"continueRecovery": True, "rerun": ["old-call"]}}}
+    with_step = save_failure == "reload" or reject_prompt is not None
+    evidence = "<path>notes.txt</path>\n<content>\n1\tDURABLE_TOOL_EVIDENCE\n</content>"
+    steps.clear()
+    if with_step:
+        (workspace / "notes.txt").write_text("DURABLE_TOOL_EVIDENCE\n")
+        steps.append(("read_file", {"path": "notes.txt"}))
+    requests.clear()
+    for attempt in range(crashes + 1 + (save_failure == "reload" or reject_prompt == "reload")):
+        limited = save_failure and attempt == crashes
+        with editor_process(workspace, state, port, file_limit=65536 if limited else None) as (proc, send, receive):
+            if attempt == 0:
+                send("session/new", {"cwd": str(workspace)}, 2)
+                sid = receive(2)[0]["result"]["sessionId"]
+                if with_step:
+                    send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+                    assert "result" in receive(3)[0]
+                for blocks, meta in ((["", " /compact ", " \n"], {}), (["/compact"], {"rerun": False})):
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": t} for t in blocks],
+                                            "_meta": {"fx": meta}}, 3)
+                    assert receive(3)[0]["error"] == {"code": -32600, "message": "No context to compact."}
+                send("session/prompt", {"sessionId": sid, **recover}, 3)
+                assert receive(3)[0]["error"]["message"] == "No interrupted turn to resume"
+                params = {"prompt": [{"type": "text", "text": original}]}
+            else:
+                send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+                assert "result" in receive(2)[0]
+                send("session/prompt", {"sessionId": sid, **recover, "prompt": [{"type": "text", "text": "foreign input"}]}, 3)
+                assert receive(3)[0]["error"]["message"] == "Recovery continuation cannot include a new prompt"
+                params = recover
+                if reject_prompt and attempt == 1:
+                    rejected = "Reject the first request for this replacement turn."
+                    steps.clear()
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": rejected}]}, 4)
+                    reply, _ = receive(4)
+                    assert reply.get("result", {}).get("stopReason") == "refusal", reply
+                    requests.clear()
+                    if reject_prompt == "reload":
+                        continue
+            if attempt < crashes:
+                prompt = notice if attempt else (evidence if with_step else original)
+                held, release = threading.Event(), threading.Event()
+                suspended_requests[prompt] = held, release
+                try:
+                    send("session/prompt", {"sessionId": sid, **params}, 4)
+                    assert held.wait(10), (attempt, requests)
+                    proc.kill()
+                    assert proc.wait(timeout=5) == -signal.SIGKILL
+                finally:
+                    release.set()
+                    del suspended_requests[prompt]
+            else:
+                if limited:
+                    # The full assistant tool request exceeds the snapshot limit. The previously saved turn fits.
+                    failed_args = "failed-snapshot-" * 8192
+                    for retry in range(3):
+                        requests.clear()
+                        steps[:] = [] if save_failure == "follow-up" else [("read_file", {"path": failed_args})]
+                        send("session/prompt", {"sessionId": sid, **params}, 4)
+                        error = receive(4)[0]["error"]
+                        assert error == {"code": -32603, "message": "Session could not be saved: a file-size limit was reached"}, error
+                        assert len(requests) == 1
+                        snap, = state.glob(f"sessions/*/{sid}.json")
+                        saved = json.loads(snap.read_text())
+                        assert "SuspendedSystem" in saved and not saved.get("TurnRunning")
+                        assert saved.get("TurnCrashes") == 1 and failed_args not in str(saved)
+                    steps.clear()
+                    requests.clear()
+                    if save_failure == "reload":
+                        continue
+                    if save_failure == "follow-up":
+                        params = {"prompt": [{"type": "text", "text": follow_up}]}
+                send("session/prompt", {"sessionId": sid, **params}, 4)
+                reply, _ = receive(4)
+                if crashes == 1:
+                    assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+                    assert len(requests) == 1
+                    user = [m["content"] for m in requests[0]["messages"] if m["role"] == "user"]
+                    assert user == [original, notice] + ([follow_up] if save_failure == "follow-up" else []), user
+                    tools = [m["content"] for m in requests[0]["messages"] if m["role"] == "tool"]
+                    assert tools == ([evidence] if with_step else []), tools
+                else:
+                    assert reply["error"]["code"] == -32001 and reply["error"]["data"] == {"code": "crash_loop"}, reply
+                    assert not requests
+                send("session/prompt", {"sessionId": sid, **recover}, 5)
+                assert receive(5)[0]["error"] == {"code": -32602, "message": "No interrupted turn to resume"}
+
+                if reject_prompt:
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Inspect the restored history."}]}, 6)
+                    assert receive(6)[0]["result"]["stopReason"] == "end_turn"
+                    live_history = requests[-1]["messages"][1:-1]
+                    assert all(rejected not in str(m) for m in live_history)
+    if reject_prompt:
+        with editor_process(workspace, state, port) as (_, send, receive):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+            assert "result" in receive(2)[0]
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Inspect it again."}]}, 3)
+            assert receive(3)[0]["result"]["stopReason"] == "end_turn"
+            assert requests[-1]["messages"][1:1 + len(live_history)] == live_history
+        snapshot, = state.glob(f"sessions/*/{sid}.json")
+        saved = json.loads(snapshot.read_text())
+        assert len(saved["TurnSeals"]) == 3 and rejected not in str(saved["Messages"])
+
+
+def editor_image_references():
+    workspace = tmp / "editor-image-refs"
+    workspace.mkdir()
+    state = workspace / "state"
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
+    ref = "é" * 256
+    image = {"type": "image", "mimeType": "image/png", "data": pixel, "sourceRef": ref}
+    port = server.server_port if server else 80
+    requests.clear()
+    steps.clear()
+    for method in ("new", "load"):
+        with editor_process(workspace, state, port) as (_, send, receive):
+            params = {"cwd": str(workspace)}
+            if method == "load":
+                params["sessionId"] = sid
+            send("session/" + method, params, 2)
+            reply, replay = receive(2)
+            if method == "new":
+                sid = reply["result"]["sessionId"]
+                bad = [{"sourceRef": value, "data": pixel} for value in ("", "bad\nref", "bad\x7f", ref + "x", None, "\ud800")]
+                bad += [{"sourceRef": "host:missing"}, {"data": pixel + "\n"}, {"data": pixel[:-2] + "J="},
+                        {"data": pixel, "_meta": {"fx": {"attachment": 3}}},
+                        {"data": pixel, "_meta": {"fx": {"stored": "X" * 64}}}]
+                for fields in bad + [{"_meta": {"fx": {"attachment": 3}}}]:
+                    block = {"type": "image", "mimeType": "image/png", **fields}
+                    send("session/prompt", {"sessionId": sid, "prompt": [image, block]}, 3)
+                    error = receive(3)[0]["error"]
+                    expected = "Image prompt blocks are not supported in this runtime" if "_meta" in fields and "data" not in fields else "Invalid image prompt block"
+                    assert error == {"code": -32602, "message": expected}, error
+                assert not requests
+            else:
+                assert any(u.get("content", {}).get("data") == pixel for u in replay)
+                chunks = [u for u in replay if u["sessionUpdate"] == "user_message_chunk"]
+                assert [u["content"]["type"] for u in chunks] == ["text", "image"]
+                assert chunks[0]["content"]["text"] == "[Image #1]" and chunks[0]["messageId"] == chunks[1]["messageId"]
+                assert any(u.get("title") == "Image session" for u in replay)
+            blocks = [image] if method == "new" else [{"type": "text", "text": "Before"}, image, {"type": "text", "text": "After"}]
+            send("session/prompt", {"sessionId": sid, "prompt": blocks}, 4)
+            assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+            parts = requests[-1]["messages"][-1]["content"]
+            expected_text = "[Image #1]" if method == "new" else "Before\n[Image #2]\nAfter"
+            assert expected_text in parts[0]["text"], parts[0]
+            assert parts[-1]["image_url"]["url"] == "data:image/png;base64," + pixel
+            assert ref not in json.dumps(requests[-1], ensure_ascii=False)
+    saved, = state.glob(f"sessions/*/{sid}.json")
+    images = [im for m in json.loads(saved.read_text())["Messages"] for im in m.get("Images", []) or []]
+    assert [(im["ID"], im["SourceRef"]) for im in images] == [(1, ref), (2, ref)]
+
+
+def editor_system_prompt():
+    workspace = tmp / "editor-client-instructions"
+    workspace.mkdir()
+    state = workspace / "state"
+    port = server.server_port if server else 80
+    marker = "GX_CLIENT_SYSTEM_MARKER"
+    blocks = [{"type": "text", "text": marker}, {"type": "text", "text": "Use the browser."}]
+    wrapped = f"<client_instructions>\n{marker}\n\nUse the browser.\n</client_instructions>"
+    bad = [
+        ({"systemPromptMode": "append"}, "systemPromptMode requires systemPrompt"),
+        ({"systemPrompt": blocks, "systemPromptMode": "override"}, 'systemPromptMode supports only "append"'),
+        ({"systemPrompt": blocks, "_meta": {"fx": {"systemPrompt": blocks}}},
+         "Send systemPrompt or _meta.fx.systemPrompt, not both"),
+        ({"systemPrompt": None}, "systemPrompt must be an array of content blocks"),
+        ({"systemPrompt": []}, "systemPrompt must contain at least one content block"),
+        ({"systemPrompt": [{"type": "image"}]}, "systemPrompt supports text content blocks only"),
+        ({"systemPrompt": [{"type": "text", "text": " \n"}]}, "systemPrompt text cannot be empty"),
+        ({"systemPrompt": [{"type": "text", "text": "a" * 65535}, {"type": "text", "text": ""}]},
+         "systemPrompt exceeds the 64 KiB limit"),
+        ({"systemPrompt": [{"type": "text", "text": "x\0"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
+        ({"systemPrompt": [{"type": "text", "text": "\ud800"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
+    ]
+    steps.clear()
+    for method in ("new", "load", "resume"):
+        embedded = method == "new"
+        with editor_process(workspace, state, port, initialize_meta={"fx": {"terminal": False}} if embedded else {}) as (_, send, receive):
+            params = {"cwd": str(workspace)}
+            if embedded:
+                for fields, message in bad:
+                    send("session/new", {**params, **fields}, 2)
+                    assert receive(2)[0]["error"] == {"code": -32602, "message": message}, message
+                assert not list(state.glob("sessions/*/*.json"))
+                params.update(systemPrompt=blocks, systemPromptMode="append")
+            else:
+                params["sessionId"] = sid
+            send("session/" + method, params, 3)
+            reply = receive(3)[0]["result"]
+            if embedded:
+                sid = reply["sessionId"]
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Who are you?"}]}, 4)
+            assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+            messages = requests[0]["messages"]
+            assert messages[0]["role"] == "system" and messages[0]["content"].count(wrapped) == 1
+            assert ("A client application hosts this conversation" in messages[0]["content"]) == embedded
+            assert all(marker not in str(m) for m in messages[1:])
+    with editor_process(workspace, state, port) as (_, send, receive):
+        # An astral character consumes four UTF-8 bytes even if JSON uses surrogate escapes.
+        exact = "😀" * 16384
+        send("session/new", {"cwd": str(workspace), "systemPrompt": [{"type": "text", "text": exact}]}, 2)
+        boundary_id = receive(2)[0]["result"]["sessionId"]
+        boundary_file, = state.glob(f"sessions/*/{boundary_id}.json")
+        assert json.loads(boundary_file.read_text())["ClientPrompt"] == exact
+    saved, = state.glob(f"sessions/*/{sid}.json")
+    snapshot = json.loads(saved.read_text())
+    assert snapshot["ClientPrompt"] == marker + "\n\nUse the browser."
+    for invalid in ([255], [27, 91, 50, 74], None):
+        saved.write_text(json.dumps({**snapshot, "ClientPrompt": invalid}))
+        with editor_process(workspace, state, port) as (_, send, receive):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+            assert receive(2)[0]["error"]["message"] == "Session client system prompt could not be restored"
+    with editor_process(workspace, state, port) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace), "_meta": {"fx": {"systemPrompt": blocks}}}, 2)
+        other = receive(2)[0]["result"]["sessionId"]
+        send("session/new", {"cwd": str(workspace), "systemPrompt": []}, 3)
+        assert receive(3)[0]["error"]["code"] == -32602
+        requests.clear()
+        send("session/prompt", {"sessionId": other, "prompt": [{"type": "text", "text": "Are you there?"}]}, 4)
+        assert receive(4)[0]["result"]["stopReason"] == "end_turn"
+        assert wrapped in requests[0]["messages"][0]["content"]
+
+
+def editor_resource_context():
+    workspace = tmp / "editor-resources"
+    workspace.mkdir()
+    root_rule = workspace / "AGENTS.md"
+    with root_rule.open("wb") as f:
+        f.truncate(64 * 1024 * 1024 + 1)
+    scope = workspace
+    for level in range(33):
+        scope = scope / f"layer {level}"
+        scope.mkdir()
+        (scope / "AGENTS.md").write_text(f"SCOPED_LAYER_{level}!")
+    target = scope / "unsaved document"
+    target.write_text("DISK_CONTENT_SENTINEL")
+    remote = "https://example.test/" + "a" * (256 * 1024) + "/REMOTE_TAIL"
+    remote_hash = hashlib.sha256(remote.encode()).hexdigest()[:24]
+    remotes = [remote] + [f"https://example.test/{i}" for i in range(1, 128)]
+    for limit in (None, 1, 0):
+        flags = () if limit is None else ("--context-limit", f"project_instructions_total_bytes={limit}")
+        with editor_process(workspace, workspace / f"state-{limit}", server.server_port if server else 80,
+                            flags=flags) as (_, send, receive):
+            send("session/new", {"cwd": str(workspace)}, 2)
+            sid = receive(2)[0]["result"]["sessionId"]
+            requests.clear()
+            steps.clear()
+            blocks = [{"type": "text", "text": "Inspect the attachment."},
+                      {"type": "resource", "resource": {"uri": target.as_uri(), "text": "UNSAVED_EDITOR_BODY"}}]
+            blocks.extend({"type": "resource", "resource": {"uri": uri}} for uri in [remote] + remotes)
+            send("session/prompt", {"sessionId": sid, "prompt": blocks}, 3)
+            reply, updates = receive(3)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+            assert len(requests) == 1
+            messages = requests[0]["messages"]
+            note = "\n".join(m["content"] for m in messages if m["role"] == "user")
+            assert f"File: {target.as_uri()}\nUNSAVED_EDITOR_BODY" in note
+            assert "DISK_CONTENT_SENTINEL" not in note and "REMOTE_TAIL" not in note
+            assert note.count('reason="unsafe target"') == 32 and len(note) < 64 * 1024
+            assert f'source_sha256="{remote_hash}"' in note and f'source_bytes="{len(remote)}"' in note
+            assert 'omitted_count="96" reasons="unsafe target:96"' in note
+            assert 'reason="selection cap"' in note and 'reason="oversized rule file"' in messages[0]["content"]
+            assert ("SCOPED_LAYER_32!" in note) == (limit is None) and "SCOPED_LAYER_0!" not in note
+            assert "https://example.test/" not in messages[0]["content"]
+            notices = json.dumps(updates)
+            assert "96 additional records" in notices and remote_hash in notices and "REMOTE_TAIL" not in notices
+            assert "reason=oversized rule file" in notices and "reason=selection cap" in notices
+
+
+def editor_parallel_approvals():
+    workspace = tmp / "parallel-approvals"
+    workspace.mkdir()
+    with editor_process(workspace, tmp / "parallel-state", server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+        assert "result" in receive("mode")[0]
+        asked = []
+
+        def decide(params, updates):
+            card = params["toolCall"]
+            prefix, name, call_id = card["toolCallId"].split(":")
+            assert (prefix, call_id) == ("subagent", "shared")
+            assert set(parallel_notices) == set(parallel_tasks), parallel_notices
+            assert card["rawInput"]["command"] == f"echo {name} >> {name}.txt"
+            asked.append(name)
+            option = "allow_always" if name == "left" else "reject_once"
+            return {"result": {"outcome": {"outcome": "selected", "optionId": option}}}
+
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": parallel_prompt}]}, "prompt")
+        reply, updates = receive("prompt", decide)
+        assert reply["result"]["stopReason"] == "end_turn"
+        assert len(asked) == 2 and asked == parallel_notices[::-1], (asked, parallel_notices)
+        for name in asked:
+            statuses = [u["status"] for u in updates if u.get("toolCallId") == f"subagent:{name}:shared"]
+            assert statuses == ["pending", "completed" if name == "left" else "failed"], statuses
+        assert (workspace / "left.txt").read_text() == "left\n"
+        assert not (workspace / "right.txt").exists()
+
+
+def editor_crash_during_mcp():
+    workspace = tmp / "held-mcp-workspace"
+    workspace.mkdir()
+    state = tmp / "held-mcp-state"
+    port = server.server_port if server else 80
+    params = {"cwd": str(workspace), "mcpServers": [{"name": "web", "type": "http",
+              "url": f"http://127.0.0.1:{port}/mcp/hold",
+              "headers": [{"name": "Authorization", "value": "Bearer fixture-private"},
+                          {"name": "X-Workspace", "value": "http-workspace"}]}]}
+    kept, withdrawn = "Follow up after the held call.", "Withdraw this follow-up."
+    try:
+        with editor_process(workspace, state, port) as (proc, send, receive):
+            send("session/new", params, 2)
+            sid = receive(2)[0]["result"]["sessionId"]
+            send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+            assert "result" in receive(3)[0]
+
+            def prompt(request_id, text, steer=False):
+                send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}],
+                                        "_meta": {"fx": {"steer": steer}}}, request_id)
+
+            prompt(4, "Call the held MCP tool.")
+            assert mcp_held_call.wait(10), (requests, mcp_http_methods)
+            prompt(5, kept, True)
+            prompt(6, withdrawn, True)
+            prompt(7, "Barrier")
+            assert receive(7)[0]["error"]["code"] == -32600
+            send("$/cancel_request", {"requestId": 6})
+            dropped = receive(6)[0]["result"]
+            assert dropped["stopReason"] == "cancelled" and dropped["_meta"]["fx"]["steering"] == "dropped"
+            assert len(requests) == 2
+            proc.kill()
+            assert proc.wait(timeout=5) == -signal.SIGKILL
+    finally:
+        mcp_release_held_call.set()
+    with editor_process(workspace, state, port) as (_, send, receive):
+        for request_id in (8, 9):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid, "mcpServers": []}, request_id)
+            reply, updates = receive(request_id)
+            assert "result" in reply, reply
+            notices = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"
+                       and "not delivered:" in u["content"]["text"]]
+            assert notices == (["1 prompt you sent before gx stopped was not delivered:\n\n" + kept]
+                               if request_id == 8 else []), updates
+            assert withdrawn not in str(updates)
+            assert sum(str(u).count(kept) for u in updates) == len(notices)
+        assert len(requests) == 2 and mcp_http_methods.count("tools/call") == 1
+        send("session/prompt", {"sessionId": sid, "prompt": [],
+                                "_meta": {"fx": {"continueRecovery": True, "rerun": ["call1"]}}}, 10)
+        reply, _ = receive(10)
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        assert len(requests) == 3 and mcp_http_methods.count("tools/call") == 1
+        messages = requests[-1]["messages"]
+        assert messages[-1]["content"] == "Resuming from unexpected session interruption."
+        assert messages[-2]["role"] == "tool" and "uncertain" in messages[-2]["content"].lower(), messages[-2]
+        assert sum(m.get("content") == "Call the held MCP tool." for m in messages) == 1
+
+
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -689,6 +1510,8 @@ class Terminal:
             os.chdir(workdir or repo)
             if prior_output:
                 os.write(1, prior_output)
+            if job_shell:
+                os.execve("/bin/sh", ["sh", "-i"], dict(env, PS1="gx-job-shell> ", ENV=""))
             os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
         self.original_mode = termios.tcgetattr(self.fd)
@@ -697,23 +1520,20 @@ class Terminal:
         os.close(reply_read)
         os.close(request_write)
         if not server:
-            def serve(request_read, reply_write):
-                class PipeFixture(Fixture):
-                    def setup(self):
-                        self.rfile = os.fdopen(request_read, "rb")
-                        self.wfile = os.fdopen(reply_write, "wb", buffering=0)
-                PipeFixture(None, ("localhost", 0), None)
-            threading.Thread(target=serve, args=(request_read, reply_write), daemon=True).start()
+            threading.Thread(target=serve_fixture_pipe, args=(request_read, reply_write), daemon=True).start()
             if extra_pipe:
                 os.close(extra_reply)
                 os.close(extra_write)
-                threading.Thread(target=serve, args=extra_pipe, daemon=True).start()
+                threading.Thread(target=serve_fixture_pipe, args=extra_pipe, daemon=True).start()
         else:
             os.close(request_read)
             os.close(reply_write)
         self.buf = b""
         self.output = b""
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+        if job_shell:
+            self.expect(b"gx-job-shell> ")
+            self.send(("saved=$(stty -g); " + shlex.quote(str(binary))).encode())
         self.expect(first_output or (b"Resume [1/2]> " if pick else b"gx> "))
 
     def expect(self, needle):
@@ -796,6 +1616,33 @@ class Terminal:
         else:
             assert kill or status == 0, status
 
+
+requests = []
+original_steps = steps
+steps = [("toolbox", {"open": "mcp_web_echo"}),
+         ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+editor_crash_during_mcp()
+editor_permission_grants()
+editor_delegated_permission("allow_always")
+editor_delegated_permission("reject_once")
+editor_parallel_approvals()
+editor_terminal_grant(False)
+editor_terminal_grant(True)
+editor_context_notice(True)
+editor_context_notice(False)
+editor_instruction_notice(False)
+editor_instruction_notice(True)
+editor_resource_context()
+editor_system_prompt()
+editor_image_references()
+editor_durable_recovery(1)
+editor_durable_recovery(3)
+editor_durable_recovery(1, "same process")
+editor_durable_recovery(1, "reload")
+editor_durable_recovery(1, "follow-up")
+editor_durable_recovery(1, reject_prompt="same process")
+editor_durable_recovery(1, reject_prompt="reload")
+steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     requests, reviews = [], []
@@ -1100,6 +1947,470 @@ t.close()
 steps = []
 requests.clear()
 
+# Exercise real shell job control in a foreground process group. fg must
+# restore the interactive view as well as the tty flags after each stop.
+t = Terminal(job_shell=True)
+try:
+    os.write(t.fd, b"draft before suspend")
+    t.expect(b"draft before suspend")
+    os.write(t.fd, b"\x1a")
+    t.expect(b"\x1b[?5522l\x1b[?2004l")
+    t.expect(b"gx-job-shell> ")
+    t.send(b'test "$(stty -g)" = "$saved" && echo tty-restored')
+    t.expect(b"\r\ntty-restored\r\n")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"fg")
+    t.expect(b"draft before suspend")
+    t.expect(b"state=idle:app=gx")
+    os.write(t.fd, b"\x0f")
+    t.expect(b"Full transcript")
+    os.write(t.fd, b"\x1b[122;5u")
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"gx-job-shell> ")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 72, 0, 0))
+    t.send(b"fg")
+    t.expect(b"\x1b[?1049h")
+    t.expect(b"Full transcript")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"draft before suspend")
+    os.write(t.fd, b"\x15")
+    requests.clear()
+    steps = [("ask_user_question", {"questions": [{"question": "Resume which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
+    t.send(b"Ask a question before stopping.")
+    t.expect(b"Resume which output?")
+    t.expect(b"state=blocked:kind=question:app=gx")
+    os.write(t.fd, b"\x1a")
+    t.expect(b"state=clear")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"fg")
+    t.expect(b"Resume which output?")
+    t.expect(b"state=blocked:kind=question:app=gx")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"state=done:app=gx")
+    assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+    t.send(b"/quit")
+    t.expect(b"gx-job-shell> ")
+    t.send(b"exit")
+    t.close(finished=True)
+except BaseException:
+    # HUP the shell and its stopped jobs if an assertion fails.
+    os.close(t.fd)
+    os.waitpid(t.pid, 0)
+    raise
+
+# Agent navigation previews the selected transcript without submitting the
+# parent draft. Enter keeps the child visible and Escape returns to main.
+agent_list_env = dict(env, GX_HOME=str(tmp / "agent-list"), NO_COLOR="1")
+review_profile = Path(agent_list_env["GX_HOME"]) / "agents" / "code-review"
+review_profile.mkdir(parents=True)
+(review_profile / "profile.json").write_text(json.dumps({"description": "Review changes",
+    "model": "anthropic/claude-sonnet-4-5", "effort": "high"}))
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "profile": "code-review", "message": "Inspect child fixture."}})]
+requests.clear()
+t = Terminal(extra_env=agent_list_env)
+t.send(b"Delegate the inspection.")
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.close()
+# The main shell stays blocked while the reviewer handles a user-started turn.
+# Seeing the child's provider request first proves that gx scheduled it immediately.
+shell_started = repo / "main-shell-started"
+shell_release = repo / "release-main-shell"
+requests.clear()
+steps = [("shell", {"action": "run", "command": "touch main-shell-started; while [ ! -f release-main-shell ]; do sleep 0.1; done", "timeout_ms": 30000})]
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="full-access"))
+t.send(b"Wait in the main shell.")
+try:
+    deadline = time.monotonic() + 10
+    while not shell_started.exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert shell_started.exists()
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    t.expect(b"main  ")
+    t.expect(b"working")
+    t.expect(b"fixture")
+    t.expect(b"reviewer  ")
+    t.expect(b"sonnet 4-5 high")
+    t.expect(b"code-review")
+    os.write(t.fd, b"\x1b[B")
+    t.expect(b"state=idle:app=gx")
+    os.write(t.fd, b"\r")
+    t.expect(b"Ctrl+X agents")
+    child_prompt = "Answer while the main shell is working."
+    t.send(child_prompt.encode())
+    t.expect(b"Sent to reviewer")
+    deadline = time.monotonic() + 10
+    while len(requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert len(requests) == 2 and requests[1]["messages"][-1]["content"] == child_prompt, requests
+    assert any(m.get("content") == "Inspect child fixture." for m in requests[1]["messages"])
+    t.expect(b"state=done:app=gx")
+    assert not shell_release.exists()
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    shell_release.touch()
+    t.expect(b"finished  ")
+    os.write(t.fd, b"\x1b[A")
+    t.expect("› main".encode())
+    t.expect(b"idle")
+    os.write(t.fd, b"\x1b[B")
+    t.expect(b"main  ")
+    t.expect(b"idle")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Ctrl+X agents")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+finally:
+    shell_release.touch()
+t.close()
+requests.clear()
+steps = []
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
+assert "main ↓".encode() in t.output
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Agents 2")
+t.expect(b"reviewer  ")
+t.expect(b"Inspect child fixture.")
+t.expect(b"idle")
+t.expect(b"sonnet 4-5 high")
+t.expect(b"code-review")
+t.expect(b"Enter switch")
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Inspect child fixture.")
+t.expect(b"Enter switch")
+os.write(t.fd, b"\r")
+t.expect(b"Ctrl+X agents")
+# A direct follow-up uses the child's history, and its approval goes to the
+# person on this screen. Escape denies the first write; Enter confirms the next.
+for allow in (False, True):
+    requests.clear()
+    steps = [("write_file", {"path": "direct-child-result", "content": "approved"})]
+    t.send(b"Write the child result.")
+    t.expect(b"Approval for reviewer")
+    t.expect(b"direct-child-result")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    t.expect(b"needs approval")
+    approvals = re.findall(rb"state=blocked:kind=permission:id=subagent/([0-9a-f]{32}):app=gx:title=cmV2aWV3ZXI=:msg=([A-Za-z0-9+/=]+)", t.output)
+    assert approvals and b"direct-child-result" in base64.b64decode(approvals[-1][1]), approvals
+    reviewer_id = approvals[-1][0]
+    assert len(requests) == 1
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Approval for reviewer")
+    assert not (repo / "direct-child-result").exists()
+    os.write(t.fd, b"y\r" if allow else b"\x1b")
+    deadline = time.monotonic() + 10
+    while len(requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert len(requests) == 2 and requests[0]["messages"][-1]["content"] == "Write the child result.", requests
+    assert any(m.get("content") == "Inspect child fixture." for m in requests[0]["messages"])
+    assert not any(m.get("content") == "Delegate the inspection." for m in requests[0]["messages"])
+    assert (repo / "direct-child-result").exists() == allow
+    t.expect(b"Child turn finished.")
+steps = []
+requests.clear()
+prompt = "Hold this child request until I steer."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    t.expect(b"working 1s")
+    os.write(t.fd, b"\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"Prioritize the failing test.")
+    t.expect(b"Sent to reviewer")
+    t.expect(b"Child turn finished.")
+    assert len(requests) == 1, requests
+    last = requests[0]["messages"][-1]
+    assert last["role"] == "user" and "<user_steering>" in last["content"] and "Prioritize the failing test." in last["content"], last
+    assert any(m.get("content") == prompt for m in requests[0]["messages"])
+finally:
+    release.set()
+    del suspended_requests[prompt]
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+os.write(t.fd, b"pending draft")
+t.expect(b"pending draft")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b")
+t.expect(b"pending draft")
+os.write(t.fd, b"\x15")
+requests.clear()
+steps = [("ask_user_question", {"questions": [{"question": "Which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
+t.send(b"Ask me which output to use.")
+t.expect(b"Which output?")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+t.expect(b"main  ")
+t.expect(b"has a question")
+os.write(t.fd, b"\x1b")
+t.expect(b"Which output?")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Session continued.")
+assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+# Off-screen input must leave the current transcript and its draft on screen.
+requests.clear()
+prompt = "Ask while I view the reviewer."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    os.write(t.fd, b"review draft")
+    t.expect(b"review draft")
+    release.set()
+    t.expect(b"main has a question")
+    t.expect(b"> review draft")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[A")
+    t.expect(b"state=blocked:kind=question:app=gx:msg=")
+    os.write(t.fd, b"\r")
+    t.expect(b"Which output?")
+    os.write(t.fd, b"\r")
+    t.expect(b"Session continued.")
+    assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
+finally:
+    release.set()
+    del suspended_requests[prompt]
+# Both agents can wait at once. Opening the second request keeps the first answerable.
+t.expect(b"state=done:app=gx")
+t.close()
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
+requests.clear()
+steps = [("ask_user_question", {"questions": [{"question": text, "options": [{"label":"Yes"}, {"label":"No"}]}]})
+         for text in ("Main choice?", "Reviewer choice?")]
+t.send(b"Ask for the main choice.")
+t.expect(b"Main choice?")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"main has a question")
+os.write(t.fd, b"\x15")
+t.send(b"Ask for the reviewer choice.")
+t.expect(b"Reviewer choice?")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Main choice?")
+deadline = time.monotonic() + 10
+while len(requests) < 3 and time.monotonic() < deadline:
+    time.sleep(.02)
+assert len(requests) == 3 and requests[-1]["messages"][-1]["role"] == "tool"
+os.write(t.fd, b"\r")
+t.expect(b"state=done:app=gx")
+answers = {json.loads(r["messages"][-1]["content"])[0]["answer"] for r in requests
+           if r["messages"][-1]["role"] == "tool" and "answer" in r["messages"][-1]["content"]}
+assert answers == {"Yes", "No"}, answers
+reviewer_question = base64.b64encode(b"Q1 of 1: Reviewer choice? [1] Yes [2] No [3] Other (free text)")
+assert b"blocked:kind=question:id=subagent/" + reviewer_id + b":app=gx:title=cmV2aWV3ZXI=:msg=" + reviewer_question in t.output
+assert b"clear:id=subagent/" + reviewer_id in t.output
+steps = [("ask_user_question", {"questions": [{"question": "Which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
+# Selecting a child with an unanswered question restores that child's batch.
+requests.clear()
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+os.write(t.fd, b"\x15")
+t.send(b"Ask the reviewer question.")
+t.expect(b"Which output?")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+t.expect(b"reviewer  ")
+t.expect(b"has a question")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Which output?")
+os.write(t.fd, b"\r")
+deadline = time.monotonic() + 10
+while len(requests) < 2 and time.monotonic() < deadline:
+    time.sleep(.02)
+assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
+# The follow-up request arrives before its turn releases the composer.
+t.expect(b"state=done:app=gx")
+t.close()
+requests.clear()
+
+# Navigate two levels down and resume the helper's own model history.
+steps = [
+    ("subagent", {"request": {"action": "message", "agent": "lead", "message": "Lead the nested review."}}),
+    ("subagent", {"request": {"action": "message", "agent": "helper", "message": "Check the nested fixture."}}),
+]
+requests.clear()
+nested_env = dict(env, GX_HOME=str(tmp / "nested-agent-list"), NO_COLOR="1")
+t = Terminal(extra_env=nested_env)
+t.send(b"Launch nested review.")
+t.expect(b"Nested review settled.")
+t.close()
+steps = []
+t = Terminal(True, extra_env=nested_env)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[B\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+prompt = "Continue the helper conversation."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[A\r")
+    t.expect(b"waiting on 1 subagent (")
+    t.expect(" · ↓ to view".encode())
+    os.write(t.fd, b"draft")
+    t.expect(b"Ctrl+X to view")
+    os.write(t.fd, b"\x15\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+finally:
+    release.set()
+    del suspended_requests[prompt]
+t.expect(b"Helper continued.")
+t.expect(b"Child turn finished.")
+msgs = requests[-1]["messages"]
+assert any(m.get("content") == "Check the nested fixture." for m in msgs)
+assert not any(m.get("content") in ("Launch nested review.", "Lead the nested review.") for m in msgs)
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+t.close()
+requests.clear()
+
+# Search switches the preview and keeps both the main and child drafts.
+t = Terminal(True, extra_env=nested_env)
+os.write(t.fd, b"main draft\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"ELPER")
+t.expect(b"Search: ELPER")
+t.expect(b"helper  ")
+t.expect(b"idle")
+t.expect(b"fixture")
+os.write(t.fd, b"z")
+t.expect(b"Agents 0")
+t.expect(b"Esc clear")
+os.write(t.fd, b"\x1b")
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b")
+t.expect(b"main draft")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"CHECK THE NESTED")
+t.expect(b"Search: CHECK THE NESTED")
+t.expect(b"helper  ")
+t.expect(b"idle")
+t.expect(b"fixture")
+os.write(t.fd, b"\r")
+t.expect(b"Ctrl+X agents")
+os.write(t.fd, b"helper draft\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"main")
+t.expect(b"Search: main")
+os.write(t.fd, b"\x18")
+t.expect(b"helper draft")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"helpez\x7fr")
+t.expect(b"Search: helper")
+os.write(t.fd, b"\x1b[200~ plus paste\x1b[201~")
+t.expect(b"helper draft plus paste")
+os.write(t.fd, b"\x1b")
+t.expect(b"main draft")
+os.write(t.fd, b"\x15")
+t.close()
+
+# A busy lead keeps its turn while the user speaks directly to its helper.
+t = Terminal(True, extra_env=nested_env, second_http=True)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+prompt = "Keep the lead request open."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+helper_prompt = "Continue the helper conversation."
+helper_held, helper_release = threading.Event(), threading.Event()
+suspended_requests[helper_prompt] = helper_held, helper_release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.expect(b"1 subagent working")
+    t.send(helper_prompt.encode())
+    t.expect(b"Sent to helper")
+    assert helper_held.wait(10)
+    msgs = requests[1]["messages"]
+    assert msgs[-1]["content"] == "Continue the helper conversation."
+    assert any(m.get("content") == "Check the nested fixture." for m in msgs)
+    assert not any(m.get("content") == prompt for m in msgs)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"waiting on 1 subagent (")
+    t.expect(b"2 subagents working")
+    helper_release.set()
+    t.expect(b"1 subagent working")
+finally:
+    helper_release.set()
+    del suspended_requests[helper_prompt]
+    release.set()
+    del suspended_requests[prompt]
+t.expect(b"state=done:app=gx")
+t.close()
+requests.clear()
+
+# Erasing a filter cannot close its last match, even if Backspace repeats.
+# Closing its active parent cancels the branch and leaves main selected.
+t = Terminal(True, extra_env=nested_env, second_http=True)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"helper")
+t.expect(b"Search: helper")
+os.write(t.fd, b"\x7f" * 8)
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[A")
+t.expect(b"Delete close")
+os.write(t.fd, b"\x1b[3~")
+t.expect(b"Press Delete again")
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Delete close")
+os.write(t.fd, b"\x1b[A\r")
+t.expect(b"Ctrl+X agents")
+held, release = threading.Event(), threading.Event()
+prompt = "Hold the lead while the user closes it."
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[3~")
+    t.expect(b"Press Delete again")
+    os.write(t.fd, b"\x1b[3~")
+    t.expect(b"Agents 1")
+    t.expect(b"main  ")
+    t.expect(b"idle")
+finally:
+    release.set()
+    del suspended_requests[prompt]
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+t.close()
+requests.clear()
+
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
 recap_file = repo / "recap-test"
@@ -1401,7 +2712,7 @@ t.close(finished=True)
 # A running shell finishes exactly once. Up takes back a pending steer so only
 # the edited text follows the tool result in the next model request.
 steps = [("shell", {"command": "touch steer-start; while [ ! -f steer-release ]; do sleep 0.05; done; echo tool-finished >> steer-count; cat steer-count"})]
-steer_home = {"GX_HOME": str(tmp / "steering-state")}
+steer_home = {"GX_HOME": str(tmp / "steering-state"), "NO_COLOR": "1"}
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the held command.")
 t.expect(b"Running touch")
@@ -1415,11 +2726,11 @@ t.send(b"/image steer.png")
 t.expect(b"attached image: steer.png")
 (repo / "steer.png").unlink()
 t.send(b"Use the updated result")
-t.expect("┋ Use the updated result".encode())
+t.expect("┃ \x1b[1mUse the updated result".encode())
 os.write(t.fd, b"\x1b[A")
 t.expect(b"gx> Use the updated result")
 t.send(b" in the summary.")
-t.expect("┋ Use the updated result in the summary.".encode())
+t.expect("┃ \x1b[1mUse the updated result in the summary.".encode())
 (repo / "steer-release").touch()
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -2135,7 +3446,7 @@ t.close()
 menu_home = tmp / "approval-prompt-theme"
 (menu_home / "themes").mkdir(parents=True)
 (menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
-    "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef"}}))
+    "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef","user_card_marker":"#4060a0"}}))
 prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
               "COLORTERM":"truecolor","TERM":"xterm-256color"}
 t = Terminal(flags=("--ask",),extra_env=prompt_env)
@@ -2145,6 +3456,7 @@ for filename, keys, allowed in (("default-denied.txt", b"\r", False),
     requests.clear()
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
+    t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
     t.expect(b"Allow? [y/N] ")
     t.expect(b"\x1b[38;2;103;137;171m  [1] Yes")
     t.expect("\x1b[38;2;18;52;86m❯ [".encode())
@@ -2193,7 +3505,16 @@ requests.clear()
 prompt = "Wait for the Escape interrupt fixture."
 held, release = threading.Event(), threading.Event()
 suspended_requests[prompt] = held, release
-t = Terminal()
+interrupt_home = tmp / "interrupt-hook-profile"
+interrupt_home.mkdir()
+interrupt_env = {"GX_HOME": str(interrupt_home), "AI_AGENT": ""}
+(interrupt_home / "settings.json").write_text(json.dumps({"experimental": {"hooks": True}}))
+(interrupt_home / "hooks.json").write_text(json.dumps({"hooks": {"Interrupt": [{"hooks": [
+    {"type": "command", "command": 'cat >> "$GX_HOME/interrupts"; echo >> "$GX_HOME/interrupts"'}
+]}]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **interrupt_env),
+               capture_output=True, check=True)
+t = Terminal(extra_env=interrupt_env)
 try:
     t.send(prompt.encode())
     assert held.wait(10)
@@ -2212,6 +3533,412 @@ try:
 finally:
     release.set()
     del suspended_requests[prompt]
+t.close(terminate=True)
+interrupt_event, = [json.loads(line) for line in (interrupt_home / "interrupts").read_text().splitlines()]
+assert interrupt_event == {"session_id": interrupt_event["session_id"], "transcript_path": None,
+                           "cwd": str(repo), "permission_mode": "ask", "hook_event_name": "Interrupt",
+                           "fx_surface": "interactive", "fx_turn_id": 1}
+assert interrupt_event["session_id"]
+
+# A setting check runs beside the composer. A second request cannot replace it.
+mode_home = tmp / "permission-mode-hooks"
+mode_home.mkdir()
+mode_env = {"GX_HOME": str(mode_home), "AI_AGENT": ""}
+(mode_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
+gate_command = ('cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; '
+                'while ! test -f "$GX_HOME/release"; do sleep .05; done; '
+                'if test -f "$GX_HOME/deny"; then echo locked >&2; exit 2; fi')
+(mode_home / "hooks.json").write_text(json.dumps({"hooks": {"ConfigChange": [
+    {"hooks": [{"type": "command", "command": gate_command}]}
+]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **mode_env),
+               capture_output=True, check=True)
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"Checking hooks for the permission mode")
+os.write(t.fd, b"draft survives")
+t.expect(b"gx> draft survives")
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"A hook check is still running")
+(mode_home / "release").touch()
+t.expect(b"Permission mode: auto (saved)")
+t.expect(b"gx> draft survives")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+(mode_home / "deny").touch()
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"A hook refused this setting change: locked")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+(mode_home / "release").unlink()
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"Checking hooks for the permission mode")
+for _ in range(500):
+    if len((mode_home / "events").read_text().splitlines()) == 3:
+        break
+    time.sleep(.01)
+os.write(t.fd, b"\x1b[27u")
+t.expect(b"esc again to interrupt")
+os.write(t.fd, b"\x1b[27u")
+t.expect(b"The permission mode change was cancelled")
+t.expect(b"gx> draft survives")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+events = [json.loads(line) for line in (mode_home / "events").read_text().splitlines()]
+assert [(ev["old_value"], ev["new_value"]) for ev in events] == [
+    ("ask", "auto"), ("auto", "full-access"), ("auto", "full-access")]
+assert all(ev["source"] == "permissions" and ev["key"] == "permission_mode" for ev in events)
+t.close(terminate=True)
+
+# Direct effort selection uses the same check before changing the session.
+(mode_home / "release").touch()
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+t.send(b"/effort high")
+t.expect(b"A hook refused this setting change: locked")
+effort_event = json.loads((mode_home / "events").read_text().splitlines()[-1])
+assert (effort_event["source"], effort_event["key"], effort_event["new_value"]) == ("effort", "effort", "high")
+(mode_home / "deny").unlink()
+t.send(b"/effort high")
+t.expect(b"Reasoning effort: high")
+t.close(terminate=True)
+
+# A status-line hook sees the same key from the settings panel and the command.
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+(mode_home / "deny").touch()
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd, b"Status line workspace\x1b[C")
+t.expect(b"A hook refused this setting change: locked")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+(mode_home / "deny").unlink()
+t.send(b"/statusline workspace")
+t.expect(b"statusline: workspace: on")
+status_events = [json.loads(line) for line in (mode_home / "events").read_text().splitlines()[-2:]]
+assert all((e["source"], e["key"], e["old_value"], e["new_value"]) ==
+           ("settings", "statusline_workspace", "off", "on") for e in status_events)
+t.close(terminate=True)
+
+# Refusing a settings row keeps its value; approving the retry updates the row.
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+for label, key in [(b"Message background", "message_background"),
+                   (b"Slash menu categories", "slash_menu_categories"),
+                   (b"Collapse tool calls", "collapse_tool_calls"),
+                   (b"Session titles", "session_titles"),
+                   (b"Rex session names", "rex_session_rename"),
+                   (b"Prompt history", "prompt_history")]:
+    t.send(b"/settings")
+    t.expect(b"Settings   [All]")
+    (mode_home / "deny").touch()
+    os.write(t.fd, label + b"\x1b[C")
+    t.expect(b"A hook refused this setting change: locked")
+    refused = json.loads((mode_home / "events").read_text().splitlines()[-1])
+    assert (refused["source"], refused["key"]) == ("settings", key)
+    (mode_home / "deny").unlink()
+    os.write(t.fd, b"\x1b[C")
+    t.expect(b"> " + label.ljust(23) + b" " + refused["new_value"].encode())
+    approved = json.loads((mode_home / "events").read_text().splitlines()[-1])
+    assert all(approved[k] == refused[k] for k in ("source", "key", "old_value", "new_value"))
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+t.close(terminate=True)
+
+# Slash results keep command categories and each skill's origin in a separate
+# column. Hiding it preserves both duplicate choices and their source binding.
+menu_home = tmp / "slash-metadata-profile"
+menu_home.mkdir()
+(menu_home / "themes").mkdir()
+(menu_home / "themes/selector.json").write_text('{"colors":{"user_card_accent":"#123456","tag":"#345678"}}')
+menu_env = {"GX_HOME": str(menu_home), "GX_THEME": "selector", "TERM":"xterm-256color",
+            "COLORTERM":"truecolor", "NO_COLOR":""}
+for folder, first, body in [
+    (repo / ".gx/skills", "local selector", "body of workspace selection"),
+    (menu_home / "skills", "managed selector", "body of managed selection")]:
+    skill_dir = folder / "parity-selector"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: parity-selector\ndescription: |\n  " + first +
+        "\n  additional description line\n---\n" + body + "\n")
+def slash_preview(t, query, label, metadata, shown):
+    start = len(t.output)
+    os.write(t.fd, query)
+    t.expect(label)
+    t.expect(b"gx> " + query)
+    pane = t.output[start:]
+    assert (metadata in pane) == shown, pane[-2000:]
+    assert b"additional description line" not in pane, pane[-2000:]
+t = Terminal(extra_env=menu_env)
+slash_preview(t,b"/model",b"Pick a model or switch directly",b"Model",True)
+os.write(t.fd,b"\x15")
+slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",True)
+assert b"workspace .gx" in t.output
+os.write(t.fd,b"\x15")
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"Slash menu categories\x1b[D")
+t.expect(b"> Slash menu categories   off")
+assert json.loads((menu_home / "settings.json").read_text())["slash_menu_categories"] is False
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.close(terminate=True)
+t = Terminal(extra_env=menu_env)
+slash_preview(t,b"/model",b"Pick a model or switch directly",b"Model",False)
+os.write(t.fd,b"\x15")
+slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",False)
+os.write(t.fd,b"\x1b[B\t")
+draft_skill = b"\x1b[38;2;52;86;120mparity-selector\x1b[39m "
+t.expect(b"gx> " + draft_skill)
+os.write(t.fd,b"\x1b[D\x1b[Dsee ")
+t.expect(b"gx> see " + draft_skill + b"\x1b[16D")
+os.write(t.fd,b"\x05")
+t.send(b"inspect selection; literal $parity-selector now")
+accented = b"\x1b[38;2;18;52;86mparity-selector\x1b[39m\x1b[1m inspect selection; literal $parity-selector now"
+t.expect(accented)
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+request = json.dumps(requests[-1])
+assert "body of workspace selection" in request and "body of managed selection" not in request
+t.close(terminate=True)
+assert "see $parity-selector inspect selection; literal $parity-selector now" in request and "SkillSpans" not in request
+shutil.rmtree(repo / ".gx/skills/parity-selector")
+t = Terminal(resume=True, extra_env=menu_env, first_output=accented)
+t.expect(b"gx> ")
+os.write(t.fd,b"\x0f")
+t.expect(b"Full transcript")
+t.expect(accented)
+t.close(terminate=True)
+requests.clear()
+
+# A submitted prompt uses the OSC 11 background, including after session replay.
+bg_home = tmp / "message-background-profile"
+bg_home.mkdir()
+(bg_home / "settings.json").write_text('{"message_background":true}')
+bg_env = {"GX_HOME": str(bg_home), "GX_THEME": "fx", "NO_COLOR": "",
+          "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+for resumed in (False, True):
+    t = Terminal(resume=resumed, extra_env=bg_env, first_output=b"\x1b]11;?")
+    os.write(t.fd, b"\x1b]11;rgb:14/50/8c\x07")
+    if not resumed:
+        t.expect(b"gx> ")
+        t.send(b"check prompt fill")
+    card = b"\x1b[38;5;255m" + "┃".encode() + b"\x1b[39m\x1b[48;2;38;94;149m \x1b[1mcheck prompt fill"
+    t.expect(card)
+    if not resumed:
+        t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    t.expect(card)
+    t.close(terminate=True)
+requests.clear()
+
+# Live reports update the color of existing cards and preserve the composer.
+# An older sample must not win when another notification arrives mid-query.
+t = Terminal(extra_env=bg_env, first_output=b"\x1b]11;?")
+os.write(t.fd, b"\x1b]11;rgb:00/00/00\x07")
+t.expect(b"\x1b[?2031h\x1b[?996n")
+t.send(b"live theme card")
+t.expect(b"\x1b[48;2;20;20;20m \x1b[1mlive theme card")
+t.expect(b"Session continued.")
+os.write(t.fd, b"draft\x1b[?997;1n")
+t.expect(b"\x1b[c")
+os.write(t.fd, b"\x1b[?1;2c")
+t.expect(b"\x1b]11;?\x1b\\\x1b[c")
+os.write(t.fd, b"\x1b[?997;2n\x1b]11;rgb:11/11/11\x07\x1b[?1;2c")
+t.expect(b"\x1b[c")
+os.write(t.fd, b"\x1b[?1;2c")
+t.expect(b"\x1b]11;?\x1b\\\x1b[c")
+os.write(t.fd, b"\x1b]11;rgb:ff/ff/ff\x07\x1b[?1;2c")
+t.expect(b"\x1b[48;2;242;242;242m \x1b[1mlive theme card")
+t.expect(b"draft")
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+os.write(t.fd, b"\x1b[?997;1n")
+t.expect(b"\x1b[c")
+# With no reply to the query, the reported scheme supplies the fallback.
+t.expect(b"\x1b[48;5;236m\x1b[38;5;255m \x1b[1mlive theme card")
+os.write(t.fd, b"\x1b")
+t.expect(b"draft")
+os.write(t.fd, b"\x15")
+t.send(b"/quit")
+t.expect(b"\x1b[?2031l")
+t.close(finished=True)
+requests.clear()
+
+# The terminal can change color while the shell owns it. Repaint existing
+# prompt cards on fg and retain keystrokes preceding the OSC reply.
+t = Terminal(job_shell=True, extra_env=bg_env, first_output=b"\x1b]11;?")
+os.write(t.fd, b"\x1b]11;rgb:00/00/00\x07")
+t.expect(b"gx> ")
+t.send(b"repaint after fg")
+t.expect(b"\x1b[48;2;20;20;20m \x1b[1mrepaint after fg")
+t.expect(b"Session continued.")
+os.write(t.fd, b"\x1a")
+t.expect(b"gx-job-shell> ")
+t.send(b"fg")
+t.expect(b"\x1b]11;?")
+os.write(t.fd, b"draft\x1b]11;rgb:ff/ff/ff\x1b\\")
+t.expect(b"\x1b[48;2;242;242;242m \x1b[1mrepaint after fg")
+t.expect(b"draft")
+os.write(t.fd, b"\x15")
+t.send(b"/quit")
+t.expect(b"gx-job-shell> ")
+t.send(b"exit")
+t.close(finished=True)
+requests.clear()
+
+# Sound preferences take effect in the current terminal and survive a restart.
+# A custom pair can change even when the level label seen by the hook stays "off".
+sound_home = tmp / "sound-profile"
+sound_home.mkdir()
+sound_file = sound_home / "settings.json"
+sound_file.write_text(json.dumps({"experimental":{"hooks":True},
+                                 "sound":{"turn_end":False,"attention_required":True}}))
+sound_env = {"GX_HOME":str(sound_home),"GX_SOUND":"","AI_AGENT":""}
+(sound_home / "hooks.json").write_text((mode_home / "hooks.json").read_text())
+(sound_home / "release").touch()
+(sound_home / "deny").touch()
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **sound_env),
+               capture_output=True, check=True)
+def sound_config(*args, env=sound_env):
+    reply = subprocess.run([binary, "config", *args, "--json"], cwd=repo,
+                           env=dict(os.environ, **env), capture_output=True, check=True)
+    return json.loads(reply.stdout)
+initial = {e["key"]: (e["value"],e["origin"]) for e in sound_config("get","sound")["entries"]}
+assert initial == {"sound.max":(False,"default"), "sound.turn_end":(False,"global"),
+                   "sound.attention_required":(True,"global")}
+assert sound_config("set","sound.max","true")["changed"]
+assert sound_config("unset","sound.max")["changed"]
+from_env = sound_config("get","sound",env=dict(sound_env,GX_SOUND=" MAX "))["entries"]
+assert len(from_env) == 3 and all(e["origin"]=="env" and e["value"] for e in from_env)
+requests.clear()
+prior_steps = steps
+(repo / "sound-test.txt").write_text("attention")
+steps = [("read_file", {"path": "sound-test.txt"})]
+t = Terminal(flags=("--ask",), extra_env=sound_env)
+start = len(t.output)
+t.send(b"Read the file after approval.")
+t.expect(b"Allow? [y/N]")
+assert t.output[start:].count(b"\a") == 1
+os.write(t.fd,b"n\r")
+t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+assert t.output[start:].count(b"\a") == 1
+t.close(terminate=True)
+steps = prior_steps
+requests.clear()
+t = Terminal(extra_env=sound_env)
+t.send(b"/sound off")
+t.expect(b"A hook refused this setting change: locked")
+event = json.loads((sound_home / "events").read_text().strip())
+assert (event["source"], event["key"], event["old_value"], event["new_value"]) == ("settings","sound_level","off","off")
+assert json.loads(sound_file.read_text())["sound"]["attention_required"]
+(sound_home / "deny").unlink()
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd,b"Sound level")
+t.expect(b"> Sound level             custom")
+os.write(t.fd,b"\x1b[C")
+t.expect(b"> Sound level             on")
+os.write(t.fd,b"\x1b[C")
+t.expect(b"> Sound level             max")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+assert json.loads(sound_file.read_text())["sound"] == {"turn_end":True,"attention_required":True,"max":True}
+t.close(terminate=True)
+t = Terminal(extra_env=sound_env)
+if sys.platform != "darwin":
+    assert b"\a" in t.output
+    start = len(t.output)
+    t.send(b"Check completion sound.")
+    t.expect(b"Session continued.")
+    t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+    assert t.output[start:].count(b"\a") == 1
+t.send(b"/sound")
+t.expect(b"sound: off")
+count = len((sound_home / "events").read_text().splitlines())
+t.send(b"/sound off")
+t.expect(b"sound: off")
+assert len((sound_home / "events").read_text().splitlines()) == count
+start = len(t.output)
+t.send(b"Check silent completion.")
+t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+assert b"\a" not in t.output[start:]
+t.close(terminate=True)
+
+# The picker and the typed command use the same model checks. A post-switch
+# hook observes the committed choice and supplies context for just one turn.
+switch_home = tmp / "model-switch-hooks"
+switch_home.mkdir()
+switch_env = {"GX_HOME": str(switch_home), "AI_AGENT": ""}
+(switch_home / "settings.json").write_text('{"experimental":{"hooks":true},"session_titles":false}')
+post_output = json.dumps({"systemMessage":"switch observed","hookSpecificOutput":{
+    "hookEventName":"PostModelSwitch","additionalContext":"one-turn switch note" + "é"*10000}})
+(switch_home / "post-output").write_text(post_output)
+(switch_home / "hooks.json").write_text(json.dumps({"hooks":{
+    "PreModelSwitch":[{"hooks":[{"type":"command","command":gate_command}]}],
+    "PostModelSwitch":[{"hooks":[{"type":"command","command":
+        'cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; cat "$GX_HOME/post-output"'}]}]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **switch_env),
+               capture_output=True, check=True)
+(switch_home / "release").touch()
+(switch_home / "deny").touch()
+t = Terminal(extra_env=switch_env)
+t.send(b"/model local-chat")
+t.expect(b"A hook refused the model change: locked")
+def switch_turn(prompt, selected, has_note):
+    t.send(prompt)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests[-1]["model"] == selected
+    assert ("one-turn switch note" in json.dumps(requests[-1])) == has_note
+switch_turn(b"After refusal.", "fixture", False)
+(switch_home / "deny").unlink()
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.send(b"local-chat")
+t.expect(b"Model: local-chat")
+t.expect(b"the added context was cut to 10000 characters")
+switch_turn(b"After switching.", "local-chat", True)
+switch_turn(b"One more turn.", "local-chat", False)
+t.send(b"/model local-chat")
+t.expect(b"Model: local-chat")
+events = [json.loads(line) for line in (switch_home / "events").read_text().splitlines()]
+assert [e["hook_event_name"] for e in events] == ["PreModelSwitch", "PreModelSwitch", "PostModelSwitch"]
+assert all((e["old_model"], e["new_model"], e["fx_surface"], e["permission_mode"]) ==
+           ("fixture", "local-chat", "interactive", "") for e in events)
+t.close(terminate=True)
+
+# A compound choice checks effort, speed, then model without a partial commit.
+condition = ('payload=$(cat); echo "$payload" >> "$GX_HOME/compound-events"; '
+             'if test -f "$GX_HOME/block" && echo "$payload" | grep -Fq "$(cat "$GX_HOME/block")"; '
+             'then echo choice-locked >&2; exit 2; fi')
+(switch_home / "hooks.json").write_text(json.dumps({"hooks":{
+    name: [{"hooks":[{"type":"command","command":condition}]}]
+    for name in ("ConfigChange", "PreModelSwitch", "PostModelSwitch")}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **switch_env),
+               capture_output=True, check=True)
+t = Terminal(model="gpt-5.6-luna", extra_env=dict(switch_env, GX_PROVIDER="codex"))
+for block, sequence in [('effort', ['effort']), ('fast_mode', ['effort', 'fast_mode']),
+                        ('PreModelSwitch', ['effort', 'fast_mode', 'PreModelSwitch']),
+                        ('', ['effort', 'fast_mode', 'PreModelSwitch', 'PostModelSwitch'])]:
+    (switch_home / "block").write_text(block or "never-block")
+    (switch_home / "compound-events").write_text("")
+    t.send(b"/model fixture high fast")
+    if block:
+        t.expect(b"choice-locked")
+    else:
+        t.expect(b"Model: fixture")
+    for _ in range(200):
+        raw_events = (switch_home / "compound-events").read_text().splitlines()
+        if len(raw_events) == len(sequence):
+            break
+        time.sleep(.01)
+    switch_events = [json.loads(line) for line in raw_events]
+    assert [e.get("key", e["hook_event_name"]) for e in switch_events] == sequence
+    t.send(b"Check compound selection.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests[-1]["model"] == ("gpt-5.6-luna" if block else "fixture")
+    assert (requests[-1].get("service_tier") == "priority") == (not block)
+    assert (requests[-1].get("reasoning", {}).get("effort") == "high") == (not block)
 t.close(terminate=True)
 
 # At idle the same gesture clears the draft. An intervening Meta chord
@@ -2238,6 +3965,45 @@ os.write(t.fd, b"\r")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "héllo.a_b! now? tail"
+t.close()
+
+# Shift+Arrow replaces the highlighted graphemes. Command+A replaces the draft.
+t = Terminal()
+os.write(t.fd, b"alpha\x1b[D\x1b[1;2D\x1b[1;2D")
+t.expect(b"\x1b[7mph\x1b[27m")
+os.write(t.fd, b"X\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "alXa"
+os.write(t.fd, b"alpha beta\x1b[1;9D(\x1b[1;9C)\x1b[1;4DX\x1b[97;9uY\x1b[122;9u\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "(alpha X"
+t.close()
+
+# Navigate a multiline draft and replace selections spanning paragraph boundaries.
+t = Terminal()
+os.write(t.fd, b"\x1b[200~one\nline\n \t\ntwo\nthree\x1b[201~")
+t.expect(b"three")
+os.write(t.fd, b"\x1b[1;9A>\x1b[1;3B\x1b[57353;10uEND\x1b[1;9A\x1b[1;4BX\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "XEND"
+t.close()
+
+# The same logical-line cut works through raw, enhanced, and Command shortcuts.
+t = Terminal()
+for cut, expected in [
+    (b"\x15", "alpha\nright\ngamma"), (b"\x1b[117;5u", "alpha\nright\ngamma"),
+    (b"\x1b[127;9u", "alpha\nright\ngamma"), (b"\x0b", "alpha\nleftMID\ngamma"),
+    (b"\x1b[107;5u", "alpha\nleftMID\ngamma"), (b"\x1b[3;9~", "alpha\nleftMID\ngamma"),
+]:
+    os.write(t.fd, b"\x1b[200~alpha\nleftMIDright\ngamma\x1b[201~")
+    t.expect(b"gamma")
+    os.write(t.fd, b"\x1b[D" * 11 + cut + b"\r")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests.pop()["messages"][-1]["content"] == expected
 t.close()
 
 # Backward deletion consumes the previous word. Forward deletion consumes
@@ -2281,7 +4047,8 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "draftY"
 os.write(t.fd, b"keep\x1b[200~ pasted\ntext\x1b[201~")
-t.expect(b"gx> text")
+t.expect(b"keep pasted\r\n")
+t.expect(b" text")
 os.write(t.fd, b"\x1f\r")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -2315,6 +4082,20 @@ t.expect(b"THIRD")
 os.write(t.fd, b"\x1b[A\x01HOME_\x05_END\x0b\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "FIRST\nHOME_SECOND_ENDTHIRD"
+t.close()
+
+# A resize reflows a pending prompt. Moving up inserts at the matching cell
+# of the previous visual row while the model receives one logical line.
+t = Terminal(extra_env=dict(paste_home, NO_COLOR="1"))
+phrase = b"alpha bravo charlie delta echo foxtrot golf hotel india juliet"
+os.write(t.fd, phrase)
+t.expect(phrase)
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 32, 0, 0))
+t.expect("┃ foxtrot golf hotel india \r\n┃ juliet".encode())
+os.write(t.fd,b"\x1b[AX\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == phrase.decode().replace("foxtrot","foxtroXt")
+t.expect(b"gx> ")
 t.close()
 
 # Registered large pastes move and edit as one block. A typed copy of
@@ -2355,6 +4136,8 @@ while marker not in chunk:
     chunk = chunk[-len(marker):] + os.read(t.fd, 65536)
 t.buf = chunk.split(marker, 1)[1]
 assert requests.pop()["messages"][-1]["content"] == "HEAD-" + large.decode() + "-TAIL"
+# The incremental reader bypassed the state history that close() checks.
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 t.close()
 
 # Stub the platform clipboard tools, leaving the host clipboard untouched.
@@ -2590,7 +4373,8 @@ utf8_mime = b"text/plain;charset=utf-8"
 offer_clipboard(b"image/png text/plain " + utf8_mime, primary=True)
 t.expect(paste_read(utf8_mime, primary=True))
 paste_reply(utf8_mime, b"line one\r\n  line two")
-t.expect(b"gx>   line two")
+t.expect(b"line one\r\n")
+t.expect(b"   line two")
 os.write(t.fd,b"\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "line one\n  line two"
@@ -2664,7 +4448,8 @@ try:
     time.sleep(1.25)
 finally:
     os.kill(t.pid, signal.SIGCONT)
-t.expect(b"gx> gamma")
+t.expect(b"pre alphabeta\r\n")
+t.expect(b" gamma")
 os.write(t.fd, b"!\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "pre alphabeta\ngamma!"
@@ -3151,7 +4936,7 @@ os.write(t.fd, b"draft")
 t.expect(b"gx> draft")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 80, 0, 0))
 t.expect("│ │ lazy continuation".encode())
-t.expect(b"gx> Read sample.txt.")
+t.expect("┃ \x1b[1mRead sample.txt.".encode())
 t.expect("● Read sample.txt".encode())
 t.expect(b"Session continued.")
 t.expect(b"gx> draft")
@@ -3326,22 +5111,85 @@ light_reply = b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\"
 fence_reply = b"\x1b[?62;22c"
 ask_theme_env = {"GX_HOME":str(theme_home), "GX_THEME":"geist", "COLORFGBG":"15;0",
                  "COLORTERM":"truecolor", "NO_COLOR":"", "TERM":"xterm-256color"}
-t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=probe, extra_env=ask_theme_env)
+for theme_env, override in (("", "geist"), ("geist", "dark")):
+    t = Terminal(flags=("ask", "--no-save", "--config", "theme=" + override, "Render a streamed Markdown fixture."),
+                 first_output=probe, extra_env=dict(ask_theme_env, GX_THEME=theme_env))
+    os.write(t.fd, light_reply + fence_reply)
+    t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
+    t.expect(b"Done.")
+    t.close(finished=True)
+# Unknown named themes report the source once, then render with the detected built-in palette.
+for source, env_theme in (("GX_THEME", "missing-test-theme"), ("--config", "")):
+    t = Terminal(flags=("ask", "--no-save", "--config", "theme=missing-test-theme", "Render a streamed Markdown fixture."),
+                 first_output=probe, extra_env=dict(ask_theme_env, GX_THEME=env_theme))
+    os.write(t.fd, light_reply + fence_reply)
+    notice = f"theme: {source} names missing-test-theme".encode()
+    t.expect(notice)
+    t.expect(b"\x1b[38;5;238mvar\x1b[39m")
+    t.expect(b"Done.")
+    t.close(finished=True)
+    assert t.output.count(notice) == 1
+
+fallback_home = tmp / "invalid-theme-profile"
+(fallback_home / "themes").mkdir(parents=True)
+(fallback_home / "themes" / "broken.json").write_text("{")
+(fallback_home / "settings.json").write_text('{"theme":"broken"}')
+t = Terminal(first_output=probe, extra_env=dict(ask_theme_env, GX_HOME=str(fallback_home), GX_THEME=""))
 os.write(t.fd, light_reply + fence_reply)
-t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
-t.expect(b"Done.")
-t.close(finished=True)
+t.expect(b"theme: settings.json names broken")
+t.expect(b"broken.json is not valid JSON")
+t.expect(b"gx> ")
+t.send(b"/theme")
+t.expect(b"broken does not load, so gx uses its own colors")
+t.expect(b"gx> ")
+(fallback_home / "themes" / "pair-dark.json").write_text('{"type":"dark","syntax":{"keyword":"#abc"}}')
+(fallback_home / "themes" / "pair-light.json").write_text("{")
+t.send(b"/theme pair-dark")
+t.expect(b"pair-light.json is not valid JSON, so gx uses its own colors")
+t.expect(b"gx> ")
+assert json.loads((fallback_home / "settings.json").read_text())["theme"] == "broken"
+(fallback_home / "themes" / "pair-light.json").unlink()
+t.send(b"/theme pair-dark")
+t.expect(b"not a light theme, so gx shows its own colors in this light terminal")
+t.expect(b"gx> ")
+assert json.loads((fallback_home / "settings.json").read_text())["theme"] == "pair-dark"
+t.close()
 # The probe can share a read with typeahead; complete the approval only after its prompt.
+notification_home = tmp / "notification-profile"
+notification_home.mkdir()
+(notification_home / "settings.json").write_text('{"experimental":{"hooks":false}}')
+notification_env = dict(ask_theme_env, GX_HOME=str(notification_home), AI_AGENT="")
+(notification_home / "hooks.json").write_text(json.dumps({"hooks": {"Notification": [
+    {"matcher": kind, "hooks": [{"type": "command", "command":
+        f'cat > "$GX_HOME/{kind}.$$.tmp"; mv "$GX_HOME/{kind}.$$.tmp" "$GX_HOME/{kind}.json"; sleep 30'}]}
+    for kind in ("permission_prompt", "question")
+]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **notification_env),
+               capture_output=True, check=True)
+
+def expect_ask_notification(kind, message):
+    path = notification_home / (kind + ".json")
+    deadline = time.monotonic() + 5
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert json.loads(path.read_text()) == {
+        "notification_type": kind, "message": message, "hook_event_name": "Notification",
+        "fx_surface": "ask", "session_id": None, "transcript_path": None,
+        "permission_mode": "", "cwd": str(repo),
+    }
+
 requests.clear()
 steps = [("read_file", {"path":"sample.txt"})]
-t = Terminal(flags=("ask", "--ask", "--no-save", "Approve a read."), first_output=probe, extra_env=ask_theme_env)
+t = Terminal(flags=("ask", "--ask", "--no-save", "--config", "experimental.hooks=on", "Approve a read."), first_output=probe, extra_env=notification_env)
 os.write(t.fd, b"y" + light_reply + fence_reply)
 t.expect(b"Allow? [y/N]")
+expect_ask_notification("permission_prompt", "gx needs your permission to continue")
 assert termios.tcgetattr(t.fd) == t.original_mode
 t.send(b"")
 t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 2 and "Tool result body." in requests[-1]["messages"][-1]["content"]
+(notification_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
 t = Terminal(first_output=b"\x1b]11;?\x1b\\\x1b[c", extra_env={"GX_HOME":str(theme_home), "GX_THEME":"geist",
              "COLORFGBG":"15;0", "COLORTERM":"truecolor", "NO_COLOR":"", "TERM":"xterm-256color"})
 os.write(t.fd, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c")
@@ -3391,7 +5239,7 @@ t.expect(b"Done.")
 t.expect(b"gx> ")
 (themes / "broken.json").write_text("{")
 t.send(b"/theme broken")
-t.expect(b"your file is not valid JSON")
+t.expect(b"broken.json is not valid JSON, so gx keeps new-arrival")
 t.expect(b"gx> ")
 assert json.loads((theme_home / "settings.json").read_text())["theme"] == "new-arrival"
 t.send(b"/theme")
@@ -3403,6 +5251,25 @@ t.send(b"Render a streamed Markdown fixture.")
 t.expect(b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m")
 t.expect(b"Done.")
 t.expect(b"gx> ")
+# A running gx follows settings written by another process and recolors the
+# transcript when the active file changes. A bad edit keeps its last colors.
+subprocess.run([str(binary), "config", "set", "theme", "off"], cwd=repo,
+               env=dict(os.environ, GX_HOME=str(theme_home)), capture_output=True, check=True)
+t.expect("theme: off · from settings.json".encode())
+(theme_home / "settings.json").write_text('{"theme":"unknown-live-theme"}')
+t.expect(b"so gx keeps off")
+(themes / "live.json").write_text(json.dumps({"type":"dark","syntax":{"keyword":"#246"}}))
+(theme_home / "settings.json").write_text('{"theme":"live"}')
+t.expect("theme: live · from settings.json".encode())
+(themes / "live.json").write_text(json.dumps({"type":"dark","syntax":{"keyword":"#579"}}))
+t.expect(b"\x1b[38;2;85;119;153mvar")
+(themes / "live.json").write_text("{")
+t.expect(b"live.json is not valid JSON, so gx keeps live's colors")
+t.send(b"Render a streamed Markdown fixture.")
+t.expect(b"\x1b[38;2;85;119;153mvar")
+t.expect(b"Done.")
+(themes / "live.json").write_text(json.dumps({"type":"dark","syntax":{"keyword":"#789"}}))
+t.expect(b"\x1b[38;2;119;136;153mvar")
 t.close(terminate=True)
 t = Terminal(flags=("ask", "--no-color", "--no-save", "Cancel the unfinished Markdown."),
              first_output=b"gx ask --help")
@@ -4004,6 +5871,16 @@ ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}
 ultra_env = {"GX_PROVIDER":"gateway", "GX_HOME":str(ultra_home), "VERCEL_OIDC_TOKEN":"",
              "AI_GATEWAY_API_KEY":"ultra-fixture", "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
 ultra_options = {"gateway":{"only":["openai"]},"openai":{"serviceTier":"ultrafast"}}
+# The hook decides a speed change before it reaches the profile or the provider.
+ultra_env["AI_AGENT"] = ""
+ultra_settings = json.loads(ultra_file.read_text())
+ultra_settings["experimental"] = {"hooks": True}
+ultra_file.write_text(json.dumps(ultra_settings))
+(ultra_home / "hooks.json").write_text((mode_home / "hooks.json").read_text())
+(ultra_home / "release").touch()
+(ultra_home / "deny").touch()
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **ultra_env),
+               capture_output=True, check=True)
 t = Terminal(model="openai/fixture",extra_env=ultra_env)
 t.send(b"/ultrafast")
 t.expect(b"requested: off")
@@ -4011,6 +5888,10 @@ t.expect(b"gx> ")
 t.send(b"/settings")
 t.expect(b"Settings   [All]")
 os.write(t.fd,b"ultra\x1b[C")
+t.expect(b"A hook refused this setting change: locked")
+assert not json.loads(ultra_file.read_text())["ultrafast_mode"]
+(ultra_home / "deny").unlink()
+os.write(t.fd,b"\x1b[C")
 t.expect(b"> Ultrafast mode          on")
 os.write(t.fd,b"\x1b")
 t.expect(b"gx> ")
@@ -4022,9 +5903,14 @@ def speed_turn(t,want):
     assert ultrafast_requests[-1].get("providerOptions") == want
 speed_turn(t,ultra_options)
 t.close()
-ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}))
+ultra_file.write_text(json.dumps(ultra_settings))
 t = Terminal(True,model="openai/fixture",extra_env=ultra_env)
 speed_turn(t,ultra_options)
+(ultra_home / "deny").touch()
+t.send(b"/fast on")
+t.expect(b"A hook refused this setting change: locked")
+speed_turn(t,ultra_options)
+(ultra_home / "deny").unlink()
 t.send(b"/fast on")
 t.expect(b"Fast mode: on")
 t.expect(b"gx> ")
@@ -4037,6 +5923,17 @@ t.send(b"/ultrafast off")
 t.expect(b"requested off")
 t.expect(b"gx> ")
 speed_turn(t,None)
+t.send(b"/ultrafast off")
+t.expect(b"requested off")
+speed_events = [json.loads(line) for line in (ultra_home / "events").read_text().splitlines()]
+assert [(e["source"], e["key"], e["old_value"], e["new_value"]) for e in speed_events] == [
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "fast_mode", "off", "on"),
+    ("settings", "fast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "on", "off"),
+], speed_events
 t.send(b"/model openai/fixture default ultrafast")
 t.expect(b"Model: openai/fixture")
 t.expect(b"gx> ")
@@ -4464,9 +6361,9 @@ t.expect(b"viewer-line-59")
 t.expect(b"no gen ID returned")
 t.expect(b"Esc close")
 os.write(t.fd, b"\x1b[H")
-t.expect(b"user> Read the viewer fixture.")
+t.expect("┃ \x1b[1mRead the viewer fixture.".encode())
 t.expect(b"[read_file]")
-assert re.search(rb"user> Read the viewer fixture\.\r\n  [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}", t.output)
+assert re.search(rb"Read the viewer fixture\.\x1b\[0m\r\n  [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}", t.output)
 t.expect(b"viewer-line-00")
 os.write(t.fd, b"\x1b[6~")
 t.expect(b"viewer-line-35")
@@ -5807,8 +7704,10 @@ for variant in ("profile", "choice"):
     wire.write_text("")
     requests.clear()
     steps = [("toolbox", {"run": alias, "arguments": typed})]
+    if variant == "choice":
+        shutil.copyfile(mcp_file, notification_home / "mcp.json")
     t = Terminal(flags=("ask", "--no-save", "--no-color", "--yolo", "Fill out the form."),
-                 first_output=b"gx ask --help")
+                 first_output=b"gx ask --help", extra_env={"GX_HOME": str(notification_home), "AI_AGENT": ""} if variant == "choice" else None)
     if variant == "profile":
         for prompt, line in [(b"requests name", b"xy"), (b"did not satisfy", b"1"), (b"requests name", b"Ana"),
                              (b"requests age", b"23"), (b"requests ratio", b"0.3"),
@@ -5819,6 +7718,7 @@ for variant in ("profile", "choice"):
             t.send(line)
     else:
         t.expect(b"choose how to fill next")
+        expect_ask_notification("question", "gx has a question for you")
         t.send(b"1")
         t.expect(b"requests next")
         t.send(b"2")
@@ -5950,8 +7850,12 @@ for action in ("retry", "decline", "auto", "shell-auto"):
                  first_output=b"gx ask --help", extra_env=open_env)
         choose = t.send
     t.expect(destination.encode())
+    if action == "shell-auto":
+        t.expect(b"[1] Open URL")
     choose(b"1")
     t.expect((destination + "#second").encode())
+    if action == "shell-auto":
+        t.expect(b"[1] Open URL")
     choose(b"2" if action == "decline" else b"1")
     if action != "decline":
         t.expect(b"I completed it / Retry")
@@ -6601,11 +8505,11 @@ for folder, marker in [("first-copy", "FIRST_PICKER_BODY"), ("second-copy", "SEC
     (directory / "SKILL.md").write_text(f"---\nname: picker-twin\ndescription: {folder}\n---\n{marker}")
 requests.clear()
 steps = []
-t = Terminal()
+t = Terminal(extra_env={"NO_COLOR":"1"})
 t.send(b"/skills")
 t.expect(b"Skills [")
 t.send(b"second-copy")
-t.expect(b"$picker-twin ")
+t.expect(b"gx> picker-twin ")
 assert not requests
 exchange(t, "check the selected copy")
 picked = requests[0]["messages"][-1]["content"]
@@ -6615,7 +8519,7 @@ assert "FIRST_PICKER_BODY" not in picked and "Ambiguous skill" not in picked
 t.send(b"/skills show picker-twin")
 t.expect(b"Skills [")
 t.send(b"second-copy")
-t.expect(b"$picker-twin ")
+t.expect(b"gx> picker-twin ")
 (repo / ".gx" / "skills" / "second-copy" / "SKILL.md").unlink()
 exchange(t, "check after removal")
 missing = requests[-1]["messages"][-1]["content"]
@@ -6630,14 +8534,14 @@ t = Terminal(extra_env={"NO_COLOR":"1"})
 os.write(t.fd, b"Use $picker-tw")
 t.expect(b"[1/2] picker-twin")
 os.write(t.fd, b"\x1b[B\r")
-t.expect(b"Use $picker-twin ")
+t.expect(b"Use picker-twin ")
 os.write(t.fd, b" and $PICKER-tw")
 t.expect(b"and $PICKER-twin")
 os.write(t.fd, b"\x1b[C")
-t.expect(b"and $picker-twin ")
+t.expect(b"and picker-twin ")
 # Cut the entire draft, then restore both independently bound skill locations.
 os.write(t.fd, b"\x15\x19")
-t.expect(b"gx> Use $picker-twin and $picker-twin ")
+t.expect(b"gx> Use picker-twin and picker-twin ")
 assert not requests
 exchange(t, "together.")
 picked = requests[0]["messages"][-1]["content"]

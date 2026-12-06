@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"gx/internal/agent"
 	"gx/internal/attachment"
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -29,7 +30,91 @@ import (
 	"gx/internal/workspace"
 )
 
+type askOverrides struct {
+	theme                        string
+	hooks                        *bool
+	effort                       string
+	fast, ultra, strict, context *bool
+	limits                       map[string]uint64
+}
+
+func (o *askOverrides) set(raw string) error {
+	key, value, ok := strings.Cut(raw, "=")
+	if !ok || key == "" {
+		return errors.New("--config needs key=value, such as --config fast_mode=on")
+	}
+	switch key {
+	case "effort":
+		v, err := model.ParseEffort(value)
+		if err != nil {
+			return err
+		}
+		o.effort = v
+	case profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting:
+		n, ok := profile.ParseLimit(key, value)
+		if !ok {
+			return fmt.Errorf("invalid value for %s: %s", key, value)
+		}
+		if o.limits == nil {
+			o.limits = make(map[string]uint64)
+		}
+		o.limits[key] = n
+	case "theme":
+		if !profile.ValidThemeName(value) {
+			return fmt.Errorf("invalid value for theme: %s", value)
+		}
+		o.theme = value
+	case "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
+		enabled := value == "on" || value == "true"
+		if !enabled && value != "off" && value != "false" {
+			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
+		}
+		switch key {
+		case "experimental.hooks":
+			o.hooks = &enabled
+		case "fast_mode":
+			o.fast = &enabled
+		case "ultrafast_mode":
+			o.ultra = &enabled
+		case "provider_strict":
+			o.strict = &enabled
+		case "context":
+			o.context = &enabled
+		}
+	case "sandbox_team", "sandbox_project":
+		return errors.New("the sandbox destination is saved with gx config set, never for one run")
+	default:
+		return fmt.Errorf("unsupported one-run setting %s", key)
+	}
+	return nil
+}
+
+func (o askOverrides) apply(w *workspace.Workspace) {
+	if o.context != nil {
+		w.OmitInstructions = !*o.context
+	}
+	if o.strict != nil && profile.RoutingEnvironment().Strict == nil {
+		w.Routing.Strict = o.strict
+	}
+	for key, n := range o.limits {
+		if _, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(profile.LimitEnv(key)))); ok {
+			continue
+		}
+		switch key {
+		case profile.StepSetting:
+			w.MaxAgentSteps = n
+		case profile.ToolBytesSetting:
+			w.MaxToolResultBytes = n
+		case profile.CompactSetting:
+			w.AutoCompactPercent = n
+		}
+	}
+}
+
 type askOptions struct {
+	overrides                                               askOverrides
+	finalReply                                              *string
+	explicitProvider                                        string
 	directories                                             profile.DirectoryLaunch
 	placement                                               workspace.ToolPlacement
 	contextLimits                                           workspace.ContextLimits
@@ -40,6 +125,7 @@ type askOptions struct {
 }
 
 func (o *askOptions) flags(f *flag.FlagSet) {
+	f.Func("config", "override a setting for this request (key=value, repeatable)", o.overrides.set)
 	f.Func("image", "attach an image file (repeatable)", func(path string) error { o.imagePaths = append(o.imagePaths, path); return nil })
 	f.BoolFunc("json", "write one JSON result", func(string) error { o.json = true; o.events = false; return nil })
 	f.BoolFunc("stream-events", "stream lifecycle events as JSON lines", func(string) error { o.json = false; o.events = true; return nil })
@@ -93,7 +179,7 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 		if f == nil {
 			if firstErr == nil {
 				if key == "h" || key == "help" {
-					return cli.Parse([]string{"-h"})
+					return flag.ErrHelp
 				}
 				if key == "resume-id" {
 					firstErr = errors.New("--resume-id was removed; use --resume <id>")
@@ -147,7 +233,7 @@ type askResult struct {
 	Usage       model.Usage        `json:"usage"`
 	Error       string             `json:"error,omitempty"`
 	Partial     bool               `json:"partial,omitempty"`
-	Notices     []string           `json:"notices"`
+	Notices     []any              `json:"notices"`
 }
 
 func askContext() (context.Context, func()) {
@@ -201,15 +287,15 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
 		}
 	}
-	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []string{}})
+	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []any{}})
 	if err != nil {
 		return err
 	}
 	return errors.Join(errReported, &askFailure{code, errors.New(message)})
 }
 
-func (o askOptions) run(args []string, storage string, client *provider.Client, mode, effort string, fast, ultra *bool) error {
-	result := askResult{Calls: []askCall{}, Notices: []string{}}
+func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
+	result := askResult{Calls: []askCall{}, Notices: []any{}}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
 		result.Partial = result.Output != "" && result.Final == ""
@@ -262,6 +348,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, "WorkspaceError", err)
 	}
+	o.overrides.apply(w)
 	warnProjectSettings("gx ask:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
@@ -296,6 +383,23 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	defer s.Close()
 	defer w.CloseShellJobs()
+	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, o.explicitProvider) {
+		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+		if err != nil {
+			return o.inputFailure(1, "SessionError", err.Error())
+		}
+	}
+	client.Routing = w.Routing.With(client.Routing)
+	runEffort := o.overrides.effort
+	if effort != "" {
+		runEffort = ""
+	}
+	if fast == nil {
+		fast = o.overrides.fast
+	}
+	if ultra == nil {
+		ultra = o.overrides.ultra
+	}
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}
@@ -306,9 +410,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	ctx, stop := askContext()
 	defer func() { stop(); client.WaitGatewayCheck() }()
-	persistModel := client.Protocol == "gateway"
+	persistModel := client.Protocol == "gateway" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
 	if client.Model == "" {
-		client.Model = s.SavedModel(client.ConnectionID())
+		client.Model = s.SavedModel(client.SessionConnectionID())
 		if client.Model == "" {
 			client.Model, err = profile.Model(storage, client.ConnectionID())
 			if err != nil {
@@ -329,8 +433,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			speed = &standard
 		}
 	}
-	if persistModel && client.Model != "" {
-		if err = s.SetModelOptions(client.ConnectionID(), client.Model, "", speed, ""); err != nil {
+	if (persistModel && client.Model != "") || client.Connection != nil {
+		if err = s.SetModelOptions(client.SessionConnectionID(), client.Model, "", speed, ""); err != nil {
 			return fail(1, "SessionError", err)
 		}
 	}
@@ -353,6 +457,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	client.FastMode = func() bool { return s.FastMode(fast, defaultFast) }
 	client.ReasoningEffort = s.ReasoningEffort
+	if runEffort != "" {
+		client.ReasoningEffort = func() string { return runEffort }
+	}
 	if err = s.TrackLive(client.Model); err != nil {
 		return fail(1, "SessionError", err)
 	}
@@ -364,20 +471,29 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var display *askTerminal
 	readLine := terminal.NewPromptReader(os.Stdin)
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
-		display = &askTerminal{out: os.Stdout, storage: storage}
+		display = &askTerminal{out: os.Stdout}
 		display.restoreOutputSources(ops)
 		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 		var background *bool
-		if color && stdinTTY && profile.ThemeFollowsBackground(storage) {
+		theme, source := profile.RequestTheme(storage, o.overrides.theme)
+		if color && stdinTTY && profile.NamedThemeFollowsBackground(theme) {
 			background, readLine, err = terminal.ProbePromptBackground(ctx, os.Stdin, os.Stdout)
 			if err != nil {
 				return fail(1, "TerminalError", err)
 			}
 		}
-		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
+		palette, notice := profile.StartupPalette(storage, theme, source, color, background)
+		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, palette)
+		if stdinTTY && notice != "" {
+			fmt.Fprintln(display.out, gateway.SafeLine(notice))
+		}
 		defer display.finishLine()
 	}
-	confirm := func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
+	a := agent.Agent{HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	var sessionHooks agent.SessionHooks
+	defer sessionHooks.End(&a, "exit")
+	defer sessionHooks.Close()
+	a.Confirm = func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
 		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable
 		}
@@ -385,15 +501,18 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			display.finishLine()
 		}
 		fmt.Fprint(os.Stderr, question.Text, "\nAllow? [y/N] ")
+		sessionHooks.Notification(&a, "permission_prompt", "gx needs your permission to continue")
 		line, err := readLine(ctx)
 		if err == io.EOF {
 			err = nil
 		}
 		return strings.TrimSpace(line), err
 	}
-	a := agent.Agent{RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
 	if display != nil && stdinTTY && term.IsTerminal(os.Stderr.Fd()) {
-		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, display.finishLine)}
+		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, func() {
+			display.finishLine()
+			sessionHooks.Notification(&a, "question", "gx has a question for you")
+		})}
 		defer a.MCP.Close()
 	}
 	if ms, err := strconv.ParseUint(os.Getenv("GX_TEST_RECOVERY_RETRY_BUDGET_MS"), 10, 32); err == nil && ms >= 100 && ms <= 300000 {
@@ -427,6 +546,20 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 				display.finishLine()
 			}
 			fmt.Fprintln(os.Stderr, "[notice]", message)
+		}
+	}
+	a.HookNotice = func(level, text string) {
+		text = gateway.SafeLine(text)
+		tone := "neutral"
+		if level == "warning" {
+			tone = "warning"
+		}
+		result.Notices = append(result.Notices, map[string]string{"topic": "hooks", "tone": tone, "text": text})
+		if !o.quiet {
+			if display != nil {
+				display.finishLine()
+			}
+			fmt.Fprintln(os.Stderr, "[notice]", text)
 		}
 	}
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
@@ -484,6 +617,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if writeErr != nil {
 		return writeErr
 	}
+	a.ChildProvider = childProvider(&a, newClient)
 	err = a.RunWithImages(ctx, prompt, images)
 	if writeErr != nil {
 		return writeErr
@@ -494,16 +628,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	result.Output = output.String()
 	messages := s.Messages()[start:]
 	for i, m := range messages {
-		if m.Role == "assistant" || m.Role == model.SummaryRequestRole {
+		if m.Role == "assistant" || m.Role == model.SummaryRequestRole || m.Role == model.StopContinuationRole {
 			result.ServedModel = m.ServedModel
 			if m.ServedBy != "" {
 				result.Resolved = &m.ServedBy
 			}
 		}
-		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole {
+		if m.Role == "assistant" || m.Role == "tool" || m.Role == model.SummaryRequestRole || m.Role == model.StopContinuationRole {
 			result.Usage.Add(m.Usage)
 		}
-		if m.Role != "assistant" {
+		if m.Role != "assistant" && m.Role != model.StopContinuationRole {
 			continue
 		}
 		if len(m.Calls) == 0 {
@@ -519,6 +653,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		result.Calls = append(result.Calls, askCall{op.Call.Name, status})
 	}
+	if errors.Is(err, agent.ErrPromptBlocked) {
+		result.Exit = 1
+		if writeErr := o.writeResult(result); writeErr != nil {
+			return writeErr
+		}
+		return errors.Join(errReported, &askFailure{1, err})
+	}
 	if errors.Is(err, agent.ErrStepLimit) {
 		result.Notices = append(result.Notices, err.Error())
 		return fail(1, "StepLimit", err)
@@ -531,6 +672,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
+	}
+	if o.finalReply != nil {
+		*o.finalReply = result.Final
 	}
 	return o.writeResult(result)
 }

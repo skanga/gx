@@ -87,13 +87,31 @@ func (s *Session) saveTitle(title string) error {
 func (s *Session) CurrentTitle() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Title != "" {
-		return s.state.Title
+	return s.state.currentTitle()
+}
+
+// DisplayMetadata reads the title and its saved timestamp from one snapshot.
+func (s *Session) DisplayMetadata() (string, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	title := s.state.currentTitle()
+	if title == "" {
+		title = "Untitled session"
 	}
-	d := s.state.Summary
-	if d == nil && len(s.state.Messages) > 0 {
+	if s.state.ActiveAt == 0 {
+		return title, time.Now()
+	}
+	return title, time.Unix(0, s.state.ActiveAt)
+}
+
+func (state *snapshot) currentTitle() string {
+	if state.Title != "" {
+		return state.Title
+	}
+	d := state.Summary
+	if d == nil && len(state.Messages) > 0 {
 		// Older snapshots have a transcript but no display summary.
-		d = summarize(s.state, 0)
+		d = summarize(*state, 0)
 	}
 	if d == nil || d.Preview == nil && d.Title == "Untitled session" {
 		return ""

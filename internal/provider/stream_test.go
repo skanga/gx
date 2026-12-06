@@ -520,3 +520,28 @@ func TestReviewReadToolUsesReviewerModelAndReplaysResults(t *testing.T) {
 		})
 	}
 }
+
+func TestReasoningUsageFromProviderStreams(t *testing.T) {
+	tests := []struct {
+		name string
+		read func() (model.Message, error)
+	}{
+		{"chat", func() (model.Message, error) {
+			return readStream(strings.NewReader(events(chatStop, `{"choices":[],"usage":{"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3}}}`, "[DONE]")), false, nil)
+		}},
+		{"responses", func() (model.Message, error) {
+			return readStream(strings.NewReader(events(`{"type":"response.completed","response":{"status":"completed","usage":{"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3}}}}`)), true, nil)
+		}},
+		{"gateway", func() (model.Message, error) {
+			return readGatewayReply(strings.NewReader(events(`{"type":"finish","finishReason":{"unified":"stop"},"usage":{"outputTokens":{"total":7,"reasoning":3}}}`)), nil, "fixture")
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := tc.read()
+			if err != nil || msg.Usage == nil || msg.Usage.Reasoning == nil || *msg.Usage.Reasoning != 3 || msg.Usage.Output == nil || *msg.Usage.Output != 7 {
+				t.Fatalf("usage %#v, error %v", msg.Usage, err)
+			}
+		})
+	}
+}

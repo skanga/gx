@@ -19,8 +19,8 @@ func toolPermission(name string) string {
 		return "glob"
 	case "grep", "search", "grep_files":
 		return "grep"
-	case "skill":
-		return "skill"
+	case "skill", "terminal":
+		return name
 	default:
 		return ""
 	}
@@ -47,7 +47,7 @@ func RuleAllows(r profile.Rule, root string, a *workspace.Action) bool {
 	if r.Action != "allow" {
 		return false
 	}
-	if a.Call.Name == "shell" {
+	if a.PermissionTool() == "shell" {
 		return within(root, a.Target) && r.Permission == "bash" && commandMatches(r.Pattern, a.ShellCommand())
 	}
 	return r.Permission != "" && r.Permission == toolPermission(a.PermissionTool()) && r.Pattern == "*"

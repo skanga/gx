@@ -6,6 +6,9 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"gx/internal/profile"
+	"gx/schemas"
 )
 
 const completionUsage = "gx completion bash|zsh|fish"
@@ -83,16 +86,21 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
+	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
+	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
-	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
+	"config":    "list get set unset schema",
 	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
 var completionFlags = map[string]string{
+	"pr": workflowFlags + " --create --help", "issue": workflowFlags + " --create --help",
+	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
+	"hook test": "--input --json --match", "hooks test": "--input --json --match",
+	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
 	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
@@ -105,9 +113,48 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "limit": "", "model": "",
+	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
+}
+
+const configBoolKeys = "collapse_tool_calls context experimental.hooks fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
+
+func configKeys(writable bool) []string {
+	keys := strings.Fields(configBoolKeys)
+	keys = append(keys, "effort", "theme", profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
+	for _, tool := range schemas.PropertyNames(false, "tool_placement") {
+		keys = append(keys, "tool_placement."+tool)
+	}
+	if !writable {
+		keys = append(keys, "context_limits", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
+		for _, name := range schemas.PropertyNames(false, "context_limits") {
+			keys = append(keys, "context_limits."+name)
+		}
+	}
+	return keys
+}
+
+func completionArguments(path string) []string {
+	switch path {
+	case "config get":
+		return configKeys(false)
+	case "config set", "config unset":
+		return configKeys(true)
+	}
+	if key, ok := strings.CutPrefix(path, "config set "); ok {
+		switch {
+		case slices.Contains(strings.Fields(configBoolKeys), key):
+			return []string{"false", "true"}
+		case strings.HasPrefix(key, "tool_placement."):
+			return []string{"direct", "toolbox"}
+		case key == "effort":
+			return strings.Fields("auto none minimal low medium high xhigh max")
+		case key == "theme":
+			return profile.BuiltinThemeNames()
+		}
+	}
+	return strings.Fields(completionCommands[path])
 }
 
 // The last word is always the text under the cursor, including an empty word
@@ -136,13 +183,13 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 		if word == "ask" && i > 0 && path == "" {
 			positional = true
 		}
-		if !positional && slices.Contains(strings.Fields(completionCommands[path]), word) {
+		if !positional && slices.Contains(completionArguments(path), word) {
 			path = strings.TrimSpace(path + " " + word)
 		} else {
 			positional = true
 		}
 	}
-	if positional && path == "ask" {
+	if positional && (path == "ask" || path == "pr" || path == "issue") {
 		return nil
 	}
 	current := words[len(words)-1]
@@ -184,14 +231,16 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			if path == "session fork last" {
 				parent = "session fork"
 			}
-			if path == "config" || strings.HasPrefix(path, "config ") {
+			if path == "config schema" {
+				candidates = []string{"--project", "--help"}
+			} else if path == "config" || strings.HasPrefix(path, "config ") {
 				candidates = strings.Fields("--global --workspace --json --show-origin --help")
 			} else {
 				candidates = strings.Fields(completionFlags[parent])
 			}
 		}
 	case !positional:
-		candidates = strings.Fields(completionCommands[path])
+		candidates = completionArguments(path)
 		if path == "" && len(words) > 1 {
 			candidates = slices.DeleteFunc(candidates, func(v string) bool { return v == "ask" })
 		}

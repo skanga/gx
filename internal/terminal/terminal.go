@@ -42,6 +42,7 @@ const modHelp = "/mods                 List, inspect, install, update, enable, d
 
 const help = `/help                 Show commands and keys
 /settings             Browse and change preferences
+/sound [on|off|max]   Toggle sounds and terminal bells
 /theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
 /version              Show the gx build version
@@ -53,6 +54,7 @@ const help = `/help                 Show commands and keys
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
+/hook <verb>          Inspect hooks and manage their workspace state
 /mcp list             List MCP servers and project approval status
 ` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
@@ -79,70 +81,96 @@ const help = `/help                 Show commands and keys
 Enter sends input. Esc cancels an approval. Press Esc twice to interrupt a turn or clear a draft.
 Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
 Ctrl-O opens the full transcript.
-Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
+Shift+Tab cycles permission modes. Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
 
 type question struct {
-	approval *approvalMenu
-	prefix   string
-	batch    *questionBatch
-	ctx      context.Context
-	text     string
-	status   string
-	response chan string
+	replyDraft *composer
+	childID    string
+	approval   *approvalMenu
+	prefix     string
+	batch      *questionBatch
+	ctx        context.Context
+	text       string
+	status     string
+	response   chan string
 }
-type Terminal struct {
-	ModCommand         func(context.Context, string, []string, io.Writer) error
-	ProgramResume      *ProgramResume
-	ProviderNames      []string
-	NewProvider        func(string) *provider.Client
-	launchModel        string
-	profileModel       string
-	UltrafastOverride  *bool
-	FastOverride       *bool
-	fastDefault        bool
-	defaultBinding     string
-	overrideModel      string
-	LaunchEffort       string
-	PickSession        bool
-	PickProfile        bool
-	Model              string
-	InitialPrompt      string
-	images             []model.Image
-	Agent              *agent.Agent
-	Storage, Repo      string
-	Version            string
-	sessionTitles      bool
-	collapseTools      bool
-	group              toolGroup
-	rexSessionRename   bool
-	statusItems        map[string]bool
-	workspaceLabel     string
-	contextLabel       string
-	Out                io.Writer
-	mu                 sync.Mutex
-	questions          chan question
-	raw                bool
-	fd                 uintptr
-	compactionFeedback string
-	escapeHint         string
-	exitDeadline       time.Time
-	frameAbove         int
-	frame              string
-	tail               strings.Builder
-	lineOpen           bool
-	markdownOutput     *os.File
-	backgroundLight    *bool
-	themeName          string
-	themePalette       *syntax.Palette
-	assistantStream    *replyStream
 
-	display      transcriptDisplay
-	progress     turnStatus
-	activeReply  *replyStream
-	viewerOpen   bool
-	viewerOutput strings.Builder
+func (q question) visibleIn(pager *transcriptPager) bool {
+	if pager == nil || pager.agents == nil || (q.approval == nil && q.childID == "") {
+		return true
+	}
+	list := pager.agents
+	return !list.browsing && list.selected == q.childID
+}
+
+type Terminal struct {
+	drawnActivity        agent.ActivityNote
+	joinForSessionSwitch func() (int, error)
+
+	settingCheck        settingCheck
+	sessionHooks        agent.SessionHooks
+	ExplicitProvider    string
+	HookCommand         func(context.Context, string, []string, io.Writer) error
+	ModCommand          func(context.Context, string, []string, io.Writer) error
+	ProgramResume       *ProgramResume
+	ProviderNames       []string
+	NewProvider         func(string) *provider.Client
+	launchModel         string
+	profileModel        string
+	UltrafastOverride   *bool
+	FastOverride        *bool
+	fastDefault         bool
+	defaultBinding      string
+	overrideModel       string
+	LaunchEffort        string
+	PickSession         bool
+	PickProfile         bool
+	Model               string
+	InitialPrompt       string
+	images              []model.Image
+	Agent               *agent.Agent
+	Storage, Repo       string
+	Version             string
+	sessionTitles       bool
+	sound               profile.Sound
+	messageBackground   bool
+	terminalBG          *terminalBackground
+	slashMenuCategories bool
+	collapseTools       bool
+	group               toolGroup
+	rexSessionRename    bool
+	statusItems         map[string]bool
+	workspaceLabel      string
+	contextLabel        string
+	Out                 io.Writer
+	mu                  sync.Mutex
+	questions           chan question
+	raw                 bool
+	fd                  uintptr
+	compactionFeedback  string
+	escapeHint          string
+	exitDeadline        time.Time
+	frameAbove          int
+	frame               string
+	tail                strings.Builder
+	lineOpen            bool
+	markdownOutput      *os.File
+	backgroundLight     *bool
+	themeName           string
+	themePalette        *syntax.Palette
+	themeSettings       profile.ThemeFiles
+	themeFiles          profile.ThemeFiles
+	themeShown          string
+	assistantStream     *replyStream
+
+	display            transcriptDisplay
+	progress           turnStatus
+	activeReply        *replyStream
+	viewerOpen         bool
+	viewerThemeChanged bool
+	viewerOutput       strings.Builder
 }
 
 // Terminal protocol messages bypass transcript rendering and share its output lock.
@@ -249,6 +277,48 @@ func (t *Terminal) printLocked(s string) {
 	}
 }
 
+// Keep worker output out of the shell until fg has restored the job.
+func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteEvents bool, events <-chan inputEvent, pending *chan inputEvent) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearProgressLocked()
+	if t.viewerOpen {
+		fmt.Fprint(t.Out, leaveTranscriptScreen)
+	} else if t.frame != "" {
+		t.eraseFrame()
+	}
+	fmt.Fprint(t.Out, clear, "\x1b[?5522l\x1b[?2004l")
+	if err := term.Restore(fd, *cooked); err != nil {
+		return err
+	}
+	if err := stopForJobControl(); err != nil {
+		return err
+	}
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return err
+	}
+	*cooked = state
+	fmt.Fprint(t.Out, "\x1b[?2004h")
+	if pasteEvents {
+		fmt.Fprint(t.Out, "\x1b[?5522h")
+	}
+	t.refreshBackgroundLocked(events, pending)
+	// The shell may have printed or resized the screen while gx was stopped.
+	// Paint from the saved transcript rather than moving over the shell's rows.
+	fmt.Fprint(t.Out, "\x1b[H\x1b[2J")
+	t.frame, t.frameAbove, t.lineOpen = "", 0, false
+	t.display.painted, t.display.next = "", len(t.display.entries)
+	if w, h, err := term.GetSize(t.fd); err == nil && w > 0 && h >= 2 {
+		t.repaintTranscriptLocked(w, h, 1, nil)
+		t.viewerOutput.Reset()
+	}
+	if t.viewerOpen {
+		fmt.Fprint(t.Out, enterTranscriptScreen)
+	}
+	return nil
+}
+
 func (t *Terminal) fastBinding() string {
 	c, ok := t.Agent.Provider.(*provider.Client)
 	if !ok {
@@ -310,10 +380,46 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		prefix = ">"
 	}
 	available := max(0, width-uniseg.StringWidth(prefix)-1)
+	var palette syntax.Palette
+	if t.themePalette != nil {
+		palette = *t.themePalette
+	}
+	firstPrefix := prefix
+	continuation := strings.Repeat(" ", min(2, max(0, width-1)))
+	active := 0
+	var draft string
+	wrapped := false
+	var back int
+	if isDraft {
+		if width < 3 {
+			prefix = ""
+			firstPrefix = ""
+		}
+		available = max(1, width-uniseg.StringWidth(prefix))
+		c.layoutDraft(width, available)
+		wrapped = len(c.rows) > 1 || c.rows[0].width > available
+		if wrapped && width >= 3 {
+			firstPrefix = "┃ "
+			prefix = firstPrefix
+			available = c.rows[0].width
+			continuation = "┃ "
+		}
+		active = draftRowAt(c.rows, c.cursor)
+		row := c.rows[active]
+		if active > 0 {
+			prefix = continuation
+			available = row.width
+		}
+		draft = c.displayRow(row, palette)
+		column := min(blockWidth(c.rowSegment(row, c.cursor, syntax.Palette{})), blockWidth(draft))
+		back = blockWidth(draft) - column
+	} else {
+		c.rows = nil
+		draft, back = c.draftViewport(c.cursor, available, palette)
+	}
 	hint := ""
 	if isDraft && c.inline != nil {
-		visible, _ := c.viewport(available)
-		suffix := c.inline.visibleSuffix(available - uniseg.StringWidth(visible))
+		suffix := c.inline.visibleSuffix(available - blockWidth(draft))
 		hint = suffix + c.inline.hint(min(available/2, available-uniseg.StringWidth(suffix)))
 	}
 	if len(c.workspaceActions) > 0 {
@@ -324,8 +430,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	c.slash.suffixVisible = false
 	if isDraft && hint == "" && c.files == nil && c.slash.suffix != "" {
-		visible, _ := c.viewport(available)
-		space := available - uniseg.StringWidth(visible)
+		space := available - blockWidth(draft)
 		if space > 0 {
 			// Built-in command names use ASCII, one cell per byte.
 			hint = c.slash.suffix[:min(space, len(c.slash.suffix))]
@@ -339,15 +444,15 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		const exitHint = "press Ctrl+C again to exit"
 		hint = exitHint[:min(available, len(exitHint))]
 	}
+	hint = clipPanelText(hint, max(0, available-blockWidth(draft)))
 	hintWidth := uniseg.StringWidth(hint)
-	draft, back := c.viewport(available - hintWidth)
 	displayPrefix := prefix
 	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
 		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
 	}
-	var palette syntax.Palette
-	if t.themePalette != nil {
-		palette = *t.themePalette
+	if wrapped && width >= 3 {
+		rail := palette.Paint("hint", "┃") + " "
+		firstPrefix, displayPrefix, continuation = rail, rail, rail
 	}
 	frame := displayPrefix + draft
 	if hint != "" {
@@ -359,18 +464,34 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
 	}
 	if len(c.slash.items) > 0 {
-		rows = c.slash.rows(width-1, height-1, palette)
+		rows = c.slash.rows(width-1, height-1, palette, t.slashMenuCategories)
 	}
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
+	if isDraft && t.Agent != nil {
+		t.drawnActivity = t.Agent.HiddenActivity("")
+	}
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
 		var feedback []string
-		if t.compactionFeedback != "" && spare > 0 {
-			feedback = wrapRows(t.compactionFeedback, max(1, width-1))
+		statusText := t.compactionFeedback
+		if pending := t.settingCheck.status(); pending != "" {
+			statusText = pending
+		}
+		if statusText != "" && spare > 0 {
+			feedback = wrapRows(statusText, max(1, width-1))
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
+		}
+		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
+			shortcut := agentSwitchKey(c, len(t.images) != 0)
+			if wait := subagentWaitLabel(t.drawnActivity, shortcut); wait != "" && spare > 1 {
+				feedback = append(feedback, palette.Paint("statusline", clipPanelText(wait, width-1)))
+				spare--
+			}
+			feedback = append(feedback, palette.Paint("statusline", withActivityNote(agentDraftShortcut(shortcut), t.drawnActivity, width-1)))
+			spare--
 		}
 		if spare > 0 && len(t.statusItems) > 0 {
 			if line := t.statusSegments(width); line != "" {
@@ -380,27 +501,33 @@ func (t *Terminal) draw(prefix string, c *composer) {
 				spare--
 			}
 		}
-		top, bottom := c.lineStart(c.cursor), c.lineEnd(c.cursor)
+		top, bottom := active, active
 		var below []string
-		for spare > 0 && (top > 0 || bottom < len(c.text)) {
+		for spare > 0 && (top > 0 || bottom+1 < len(c.rows)) {
 			if top > 0 {
-				prev := c.lineStart(top - 1)
-				row := composer{text: c.text[prev : top-1]}
-				visible, _ := row.viewport(width - 3)
-				above = append(above, "  "+visible)
-				top = prev
+				top--
+				lead := continuation
+				if top == 0 {
+					lead = firstPrefix
+				}
+				above = append(above, lead+c.displayRow(c.rows[top], palette))
 				spare--
 			}
-			if spare > 0 && bottom < len(c.text) {
-				next := c.lineEnd(bottom + 1)
-				row := composer{text: c.text[bottom+1 : next]}
-				visible, _ := row.viewport(width - 3)
-				below = append(below, "  "+visible)
-				bottom = next
+			if spare > 0 && bottom+1 < len(c.rows) {
+				bottom++
+				below = append(below, continuation+c.displayRow(c.rows[bottom], palette))
 				spare--
 			}
 		}
 		slices.Reverse(above)
+		if top > 0 && wrapped && width >= 3 {
+			hidden := palette.Paint("hint", "┃↑")
+			if len(above) > 0 {
+				above[0] = hidden + strings.TrimPrefix(above[0], continuation)
+			} else {
+				frame = hidden + strings.TrimPrefix(frame, displayPrefix)
+			}
+		}
 		above = append(feedback, above...)
 		if len(above) > 0 {
 			frame = strings.Join(above, "\r\n") + "\r\n" + frame
@@ -409,11 +536,15 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	if len(rows) > 0 {
 		frame += "\r\n" + strings.Join(rows, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(rows))
-		if col := uniseg.StringWidth(prefix+draft) + hintWidth - back; col > 0 {
+		if col := uniseg.StringWidth(prefix) + blockWidth(draft) + hintWidth - back; col > 0 {
 			frame += fmt.Sprintf("\x1b[%dC", col)
 		}
 	} else if back > 0 {
-		frame += fmt.Sprintf("\x1b[%dD", back)
+		printed := uniseg.StringWidth(prefix) + blockWidth(draft) + hintWidth
+		back = min(printed, width-1) - min(printed-back, width-1)
+		if back > 0 {
+			frame += fmt.Sprintf("\x1b[%dD", back)
+		}
 	}
 	t.paintFrame(frame, len(above), width, height)
 }
@@ -532,14 +663,16 @@ func (t *Terminal) transcript() {
 				result = op.Result
 			}
 			t.observeTool(op.Call, op.Target, status, result, stats, false)
-		} else if m.Content != "" && m.Role != model.SummaryRequestRole {
+		} else if m.Content != "" && m.Role != model.SummaryRequestRole && m.Role != model.HookContextRole {
 			t.flushGroup()
 			q, question := questions[m.ToolCallID]
-			if m.Role == "assistant" {
+			if m.Role == "assistant" || m.Role == model.StopContinuationRole {
 				t.replayAssistant(m.Content)
 			} else if m.Role != "tool" || !question || q.Result != m.Content || !t.showQuestionResult(q.Status, m.Content) {
 				if m.Role == "tool" {
 					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
+				} else if m.Role == "user" || m.Role == "steering" {
+					t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans)
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
 				}
@@ -597,7 +730,23 @@ func (t *Terminal) resume(id string) error {
 }
 
 func (t *Terminal) switchSession(next *session.Session) error {
-	return t.activateSession(next, t.resumedModel(next))
+	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.IsCustomSessionConnection(next.SavedConnection()) && !provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
+		target, err := provider.RestoreSessionClient(next.SavedConnection(), current, t.ProviderNames, t.NewProvider)
+		if err != nil {
+			next.Close()
+			return err
+		}
+		id := next.SavedModel(target.SessionConnectionID())
+		return t.activateSessionWithProvider(next, id, target)
+	}
+	id := t.resumedModel(next)
+	if c, ok := t.Agent.Provider.(*provider.Client); ok && provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
+		if err := next.SetModel(c.SessionConnectionID(), id); err != nil {
+			next.Close()
+			return err
+		}
+	}
+	return t.activateSession(next, id)
 }
 
 func (t *Terminal) resumedModel(next *session.Session) string {
@@ -605,7 +754,7 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 		return t.launchModel
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		if id := next.SavedModel(c.ConnectionID()); id != "" {
+		if id := next.SavedModel(c.SessionConnectionID()); id != "" {
 			return id
 		}
 		if t.profileModel == "" && c.Protocol == "gateway" {
@@ -617,15 +766,40 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 }
 
 func (t *Terminal) activateSession(next *session.Session, modelID string) error {
+	client, _ := t.Agent.Provider.(*provider.Client)
+	return t.activateSessionWithProvider(next, modelID, client)
+}
+
+func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID string, client *provider.Client) error {
 	if err := next.TrackLive(modelID); err != nil {
 		next.Close()
 		return err
 	}
-	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		c.Model = modelID
+	stopped := 0
+	if t.joinForSessionSwitch != nil {
+		var err error
+		stopped, err = t.joinForSessionSwitch()
+		if err != nil {
+			next.Close()
+			return err
+		}
+	}
+	if client != nil {
+		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
+			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
+			client.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
+			client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
+			client.UltrafastMode = t.ultrafastMode
+			t.Agent.Provider = client
+			t.launchModel, t.profileModel = "", modelID
+			t.FastOverride, t.UltrafastOverride = nil, nil
+		}
+		client.Model = modelID
 	}
 	t.Model = modelID
+	t.settingCheck.stop()
 	previous := t.Agent.Session
+	t.sessionHooks.End(t.Agent, "other")
 	t.Agent.Workspace.CloseShellJobs()
 	t.Agent.MCP.Close()
 	t.Agent.Session = next
@@ -638,12 +812,21 @@ func (t *Terminal) activateSession(next *session.Session, modelID string) error 
 	t.group = toolGroup{}
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
-	return previous.Close()
+	if err := previous.Close(); err != nil {
+		return err
+	}
+	if stopped == 1 {
+		t.print("Stopped 1 running subagent task. The subagent stays in the previous session.\n")
+	} else if stopped > 1 {
+		t.print(fmt.Sprintf("Stopped %d running subagent tasks. The subagents stay in the previous session.\n", stopped))
+	}
+	return nil
 }
 
 func (t *Terminal) activateProvider(next *provider.Client) error {
+	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
 	connection, id := next.ConnectionID(), next.Model
-	if err := t.Agent.Session.SetModel(connection, id); err != nil {
+	if err := t.Agent.Session.SetModel(next.SessionConnectionID(), id); err != nil {
 		return err
 	}
 	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
@@ -665,20 +848,31 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	return nil
 }
 
-func (t *Terminal) setSavedPermissionMode(selected string) error {
-	if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
-		return err
-	}
-	return t.Agent.SetPermissionMode(selected)
-}
-
 func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
 
+func (t *Terminal) changeSpeed(key string, current, enabled bool, apply func() error) error {
+	modelID := t.Model
+	owner, _ := t.Agent.Provider.(*provider.Client)
+	return t.changeSetting("settings", key, onOff(current), onOff(enabled), "setting", func() error {
+		client, _ := t.Agent.Provider.(*provider.Client)
+		if t.Model != modelID || client != owner {
+			return errors.New("The model changed while checking this setting. Select the speed again.")
+		}
+		return apply()
+	})
+}
+
 func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
-	if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
+	return t.changeSpeed("ultrafast_mode", t.ultrafastMode(), enabled, func() error {
+		if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
+			return err
+		}
+		err := t.saveUltrafastDefault(enabled, fromSettings)
+		if err == nil {
+			t.playSound("click")
+		}
 		return err
-	}
-	return t.saveUltrafastDefault(enabled, fromSettings)
+	})
 }
 
 func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
@@ -698,21 +892,25 @@ func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
 	return nil
 }
 
-func (t *Terminal) setFast(enabled bool) bool {
-	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
-		t.print(err.Error() + "\n")
-		return false
-	}
-	if enabled {
-		t.UltrafastOverride = nil
-	}
-	t.saveFastDefault(enabled, false)
-	if enabled {
-		t.print("Fast mode: on\n")
-	} else {
-		t.print("Fast mode: off\n")
-	}
-	return true
+func (t *Terminal) setFast(enabled, fromSettings, tokenPass bool) error {
+	current := !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+	return t.changeSpeed("fast_mode", current, enabled, func() error {
+		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
+			return err
+		}
+		if enabled {
+			t.UltrafastOverride = nil
+		}
+		t.saveFastDefault(enabled, fromSettings)
+		t.playSound("click")
+		if !fromSettings {
+			t.print("Fast mode: " + onOff(enabled) + "\n")
+			if enabled && tokenPass {
+				t.print("Fast mode bills AI Gateway credits. Run /fast off to use Token Pass credit.\n")
+			}
+		}
+		return nil
+	})
 }
 
 func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
@@ -737,16 +935,39 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 
 func (t *Terminal) showEffort(choice string) {
 	if choice != "" {
-		if err := t.Agent.Session.SetEffort(choice); err != nil {
+		if err := t.changeEffort(choice, false); err != nil {
 			t.print(err.Error() + "\n")
-			return
 		}
+		return
 	}
 	level := t.Agent.Session.ReasoningEffort()
 	if level == "" || level == "auto" {
 		level = "default"
 	}
 	t.print("Reasoning effort: " + level + "\n")
+}
+
+func (t *Terminal) changeEffort(choice string, save bool) error {
+	level, err := model.ParseEffort(choice)
+	if err != nil {
+		return err
+	}
+	old := t.Agent.Session.ReasoningEffort()
+	if old == "" {
+		old = "auto"
+	}
+	return t.changeSetting("effort", "effort", old, level, "setting", func() error {
+		if err := t.Agent.Session.SetEffort(level); err != nil {
+			return err
+		}
+		if save {
+			_, err := profile.SetEffort(t.Storage, level)
+			return err
+		}
+		t.showEffort("")
+		t.playSound("click")
+		return nil
+	})
 }
 
 // Session commands write previews before committing and share the terminal's output lock.
@@ -780,10 +1001,30 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		} else {
 			t.print(strings.Replace(help, modHelp, "", 1))
 		}
+	case "/sound":
+		level := onOff(!t.sound.TurnEnd)
+		if len(fields) == 2 {
+			level = fields[1]
+		}
+		if len(fields) > 2 || !slices.Contains(soundLevels, level) {
+			t.print("usage: /sound [on|off|max]\n")
+		} else if err := t.setSound(level); err != nil {
+			t.print(err.Error() + "\n")
+		}
 	case "/theme":
 		t.themeCommand(fields[1:])
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
+	case "/hook":
+		var output strings.Builder
+		args, err := commandArgs(line)
+		if err == nil && t.HookCommand != nil {
+			err = t.HookCommand(context.Background(), t.Storage, args[1:], &output)
+		}
+		if err != nil && output.Len() == 0 {
+			fmt.Fprintln(&output, err)
+		}
+		t.print(output.String())
 	case "/mcp":
 		var output strings.Builder
 		cwd, err := os.Getwd()
@@ -850,8 +1091,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if err == nil {
 			err = next.SetAgentProfile(t.Agent.Session.AgentProfile())
 			if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
-				if id := t.Agent.Session.SavedModel(c.ConnectionID()); id != "" {
-					err = next.SetModel(c.ConnectionID(), id)
+				if id := t.Agent.Session.SavedModel(c.SessionConnectionID()); id != "" || c.Connection != nil {
+					err = next.SetModel(c.SessionConnectionID(), id)
 				}
 			}
 			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
@@ -932,21 +1173,17 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: /permissions [ask|auto|full-access|reset]\n")
 			break
 		}
-		if err := t.setSavedPermissionMode(selected); err != nil {
+		if err := t.changePermissionMode(selected, permissionChange{save: true, reset: strings.EqualFold(fields[1], "reset"), announce: true}); err != nil {
 			t.print(err.Error() + "\n")
-			break
 		}
-		if strings.EqualFold(fields[1], "reset") {
-			t.Agent.ClearGrants()
-		}
-		t.print("Permission mode: " + selected + " (saved)\n")
 	case "/mode":
 		if len(fields) > 1 {
 			switch fields[1] {
 			case "ask", "auto", "full-access":
-				if err := t.Agent.SetPermissionMode(fields[1]); err != nil {
+				if err := t.changePermissionMode(fields[1], permissionChange{announce: true}); err != nil {
 					t.print(err.Error() + "\n")
 				}
+				return false, true
 			default:
 				t.print("Choose auto, ask or full-access.\n")
 			}
@@ -975,6 +1212,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
+	defer t.sessionHooks.Close()
+	defer t.sessionHooks.End(t.Agent, "exit")
+	defer t.settingCheck.stop()
 	defer t.Agent.Workspace.CloseShellJobs()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
@@ -1022,8 +1262,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				speed = &standard
 			}
 		}
-		if t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway") {
-			if err := t.Agent.Session.SetModelOptions(c.ConnectionID(), t.Model, "", speed, ""); err != nil {
+		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway" || provider.OverridesSessionConnection(t.Agent.Session.SavedConnection(), t.ExplicitProvider)) {
+			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), t.Model, "", speed, ""); err != nil {
 				return err
 			}
 		}
@@ -1047,18 +1287,33 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.Agent.MCP.Notice = func(s string) { t.print(s + "\n") }
 		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer, urlNotice: t.print}.confirmMCP
 	}
+	var cooked *term.State
 	if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {
 			return err
 		}
+		cooked = state
 		t.raw, t.fd = true, outputFile.Fd()
 		t.display.width, t.display.height, _ = term.GetSize(t.fd)
 		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
 		defer func() {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
-			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
+			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
 		}()
+	}
+	t.sound, runErr = profile.SoundPreferences(t.Storage, t.Repo)
+	if runErr != nil {
+		t.print("Sound settings: " + runErr.Error() + "\n")
+	}
+	t.playSound("bloom")
+	t.messageBackground, _, runErr = profile.JSONBoolSetting(t.Storage, profile.MessageBackground)
+	if runErr != nil {
+		t.print("Message background: " + runErr.Error() + "\n")
+	}
+	t.slashMenuCategories, _, runErr = profile.JSONBoolSetting(t.Storage, profile.SlashMenuCategories)
+	if runErr != nil {
+		t.print("Slash menu categories: " + runErr.Error() + "\n")
 	}
 	t.collapseTools, _, runErr = profile.JSONBoolSetting(t.Storage, profile.CollapseToolCalls)
 	if runErr != nil {
@@ -1081,11 +1336,32 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go readInput(in, t.raw, events, stopInput)
 	launchPrompt := t.InitialPrompt
 	initialEvent := make(chan inputEvent, 2)
+	var monitor themeMonitor
+	defer func() {
+		if !monitor.rearm.IsZero() {
+			_ = t.writeControl(disableThemeReports)
+		}
+	}()
 	if t.colorEnabled() && profile.ThemeFollowsBackground(t.Storage) {
-		t.backgroundLight = detectBackground(t.Out, events, initialEvent)
+		t.terminalBG = detectBackground(t.Out, events, &initialEvent)
+		if t.terminalBG != nil {
+			t.backgroundLight = &t.terminalBG.light
+		}
 	}
+	var themeNotice string
+	var themeTick <-chan time.Time
 	if interactiveTTY {
-		palette := t.currentPalette(t.colorEnabled())
+		t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
+		timer := time.NewTicker(2 * time.Second)
+		defer timer.Stop()
+		themeTick = timer.C
+		name, source := profile.RequestTheme(t.Storage, "")
+		t.themeName = name
+		palette, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &t.themeFiles, "")
+		themeNotice = notice
+		if notice == "" {
+			t.themeShown = name
+		}
 		t.themePalette = &palette
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
@@ -1093,11 +1369,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
 	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
+	if themeNotice != "" {
+		t.print(gateway.SafeLine(themeNotice) + "\n")
+	}
 	if resumed {
 		t.transcript()
 	}
 	var input composer
 	input.mods = t.ModCommand != nil
+	input.loadSkills = t.Agent.Workspace.SkillCatalog
 	input.themeOptions = t.themeOptions
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.Server {
@@ -1205,7 +1485,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var done chan error
 	var feedbackExpiry <-chan time.Time
 	var creditsReply <-chan string
-	var manualCompaction bool
+	var manualCompaction, hookRunning bool
 	var workingTurn bool
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
@@ -1231,6 +1511,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		<-revocationsDone
 	}()
 	var cancel context.CancelFunc
+	var cancelTurn context.CancelCauseFunc
+	var turnCtx context.Context
+	startTurnContext := func() context.Context {
+		ctx, stop := context.WithCancelCause(turns)
+		turnCtx, cancelTurn = ctx, stop
+		cancel = func() { stop(nil) }
+		return ctx
+	}
+	cancelFromInput := func() {
+		if cancelTurn != nil {
+			if turnCtx.Err() == nil {
+				t.playSound("press")
+			}
+			cancelTurn(agent.ErrUserInterrupt)
+		} else if cancel != nil {
+			cancel()
+		}
+	}
 	statusOffset := -1
 	var helpMenu *commandHelp
 	var settingsMenu *settingsPanel
@@ -1251,6 +1549,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return t.drawStatus(offset)
 	}
+	childDrafts := map[string]*composer{}
+	var directChildID string
+	var initialMainTurns int
+	var cancelDirect context.CancelCauseFunc
+	var childFinished <-chan error
+	var directErr error
 	var pager *transcriptPager
 	var pagerTimer *time.Ticker
 	var pagerTick <-chan time.Time
@@ -1263,8 +1567,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		pager = nil
 		t.closeTranscript()
 	}
+	var pendingQuestions []question
 	var waiting *question
 	var savedDraft composer
+	leaveAgentView := func() {
+		childApproval := pager.agents.approval
+		closePager()
+		if childApproval != nil && waiting == childApproval {
+			savedDraft = input
+			input = composer{approval: waiting.approval}
+			prefix = "Allow? [y/N] "
+			t.print(waiting.text + "\n")
+		}
+		if waiting != nil && waiting.batch != nil {
+			t.drawQuestion(waiting.batch)
+		} else {
+			t.draw(prefix, &input)
+		}
+	}
 	dismissQuestion := func() {
 		t.hide()
 		input = savedDraft
@@ -1297,6 +1617,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 			return false
 		}
+		if picker != nil && workingTurn && (picker.label == "Resume" || picker.label == "Fork") {
+			picker = nil
+			prefix = "gx> "
+			t.draw(prefix, &input)
+			return false
+		}
 		if picker != nil {
 			picker = nil
 			launchPrompt = ""
@@ -1309,7 +1635,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if cancel != nil {
 			stopping := t.raw && t.showCompactionStopping()
-			cancel()
+			cancelFromInput()
 			return stopping
 		} else {
 			input.clear()
@@ -1348,6 +1674,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer disarmEscape()
 	pressCtrlC := func() bool {
 		disarmEscape()
+		if t.settingCheck.answer != nil {
+			t.settingCheck.cancel()
+			return false
+		}
 		if picker != nil || waiting != nil || shortcutModel {
 			disarmExit()
 			interrupt()
@@ -1488,8 +1818,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			case caps == nil:
 				t.print("Fast mode availability is unknown for " + t.Model + ".\n")
 			case caps.Fast:
-				if t.setFast(true) && caps.TokenPass {
-					t.print("Fast mode bills AI Gateway credits. Run /fast off to use Token Pass credit.\n")
+				if err := t.setFast(true, false, caps.TokenPass); err != nil {
+					t.print(err.Error() + "\n")
 				}
 			default:
 				t.print("This model does not offer fast mode.\n")
@@ -1579,7 +1909,40 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var tabTick <-chan time.Time
 	var tabDeadline time.Time
 	settledStatus := programIdle
+	t.joinForSessionSwitch = func() (int, error) {
+		if done == nil {
+			return 0, nil
+		}
+		if !workingTurn || cancelTurn == nil {
+			return 0, errors.New("another command is running")
+		}
+		cause := new(agent.SessionSwitch)
+		cancelTurn(cause)
+		err := <-done
+		if cancelDirect != nil {
+			cancelDirect(nil)
+			cancelDirect = nil
+		}
+		directChildID = ""
+		childFinished = nil
+		done, cancel, cancelTurn = nil, nil, nil
+		workingTurn = false
+		settledStatus = programIdle
+		disarmEscape()
+		if progressTimer != nil {
+			progressTimer.Stop()
+			progressTimer, progressTick = nil, nil
+			t.resetTurnProgress()
+		}
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, cause) {
+			return cause.Stopped(), err
+		}
+		return cause.Stopped(), nil
+	}
+	defer func() { t.joinForSessionSwitch = nil }()
+	childRecords := make(childProgramRecords)
 	var lastStatus string
+	var screenStatus screenProgramStatus
 	var compacted bool
 	if t.raw {
 		fallbackTab = workspaceTab(t.Repo)
@@ -1588,7 +1951,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if tabTimer != nil {
 				tabTimer.Stop()
 			}
-			end := clearTitle + clearProgramStatus
+			end := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
 			if tab.progress {
 				end += clearProgress
 			}
@@ -1649,10 +2012,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
-			if t.Agent.Session.HasPendingTurn() {
+			if t.Agent.ChildProvider != nil {
+				if err := t.Agent.Session.RestoreNestedTasks(); err != nil {
+					return err
+				}
+			}
+			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
 				t.hide()
-				ctx, stop := context.WithCancel(turns)
-				cancel = stop
+				ctx := startTurnContext()
 				done = make(chan error, 1)
 				workingTurn = true
 				if t.raw {
@@ -1671,6 +2038,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			initialEvent <- inputEvent{line: launchPrompt, submit: true}
 			launchPrompt = ""
 		}
+		if t.colorEnabled() && profile.NamedThemeFollowsBackground(t.currentTheme()) {
+			if monitor.timeout == nil && time.Now().After(monitor.rearm) {
+				_ = t.writeControl(enableThemeReports)
+				monitor.rearm = time.Now().Add(30 * time.Second)
+			}
+		} else if !monitor.rearm.IsZero() {
+			_ = t.writeControl(disableThemeReports)
+			monitor = themeMonitor{}
+		}
 		source := events
 		if clipboard.result == nil && len(clipboardKeys) > 0 {
 			source = clipboardKeys
@@ -1681,23 +2057,43 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			source = initialEvent
 		}
 		if t.raw {
-			state := tabIdle
+			children := t.Agent.ActiveSubagents()
 			status := settledStatus
+			if pager != nil && pager.agents != nil && pager.agents.selected != observed.ID() {
+				status = screenStatus.childStatus(t.Agent, pager.agents.selected, children, waiting, pendingQuestions)
+			} else {
+				screenStatus = screenProgramStatus{}
+				switch {
+				case waiting != nil && (pager == nil || pager.agents == nil || pager.agents.approval != waiting):
+					status = waiting.status
+				case workingTurn || manualCompaction:
+					status = programWorking
+					if pager != nil && pager.agents != nil && pager.agents.browsing {
+						for i := range pendingQuestions {
+							q := &pendingQuestions[i]
+							if (q.childID == "" || q.childID == observed.ID()) && q.ctx.Err() == nil {
+								status = q.programFrame()
+								break
+							}
+						}
+					}
+				}
+			}
+			state := tabIdle
 			switch {
-			case waiting != nil:
-				state = tabBlocked
-				status = waiting.status
-			case workingTurn || manualCompaction:
+			case status == programWorking:
 				state = tabWorking
-				status = programWorking
-			case settledStatus == programError:
+			case status == programError:
 				state = tabFailed
+			case strings.HasPrefix(status, programPrefix+"blocked") || waiting != nil && pager == nil:
+				state = tabBlocked
 			}
 			wire, wake := tab.update(time.Now(), state)
 			if status != lastStatus {
 				wire += status
 				lastStatus = status
 			}
+			wire += childRecords.update(children, waiting, pendingQuestions)
 			if wire != "" {
 				_ = t.writeControl(wire)
 			}
@@ -1720,6 +2116,65 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			progressTimer = time.NewTicker(100 * time.Millisecond)
 			progressTick = progressTimer.C
 		}
+		// The roster previews conversations. Park the active prompt only once
+		// the user enters another conversation, so Escape can restore it.
+		if waiting != nil && pager != nil && pager.agents != nil && !pager.agents.browsing && !waiting.visibleIn(pager) {
+			if pager.agents.approval == waiting {
+				pager.agents.approval = nil
+			} else {
+				draft := input
+				waiting.replyDraft = &draft
+				input, prefix = savedDraft, "gx> "
+			}
+			pendingQuestions = append(pendingQuestions, *waiting)
+			waiting = nil
+		}
+		pendingQuestions = slices.DeleteFunc(pendingQuestions, func(q question) bool { return q.ctx.Err() != nil })
+		readyQuestion := slices.IndexFunc(pendingQuestions, func(q question) bool { return q.visibleIn(pager) })
+		if waiting == nil && readyQuestion >= 0 {
+			q := pendingQuestions[readyQuestion]
+			pendingQuestions = slices.Delete(pendingQuestions, readyQuestion, readyQuestion+1)
+			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+				waiting = &q
+				pager.agents.approval = &q
+				pager.agents.approvalOffset = 0
+				pager.render(t, 0)
+				continue
+			}
+			closePager()
+			disarmEscape()
+			wireClipboard.abandon()
+			clipboard.stop()
+			if len(clipboardKeys) > 0 {
+				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
+			}
+			t.hide()
+			statusOffset = -1
+			settingsMenu = nil
+			helpMenu = nil
+			usage.close()
+			savedDraft = input
+			input = composer{}
+			if q.replyDraft != nil {
+				input = *q.replyDraft
+			}
+			waiting = &q
+			if q.batch != nil {
+				waiting.status = q.batch.status()
+				t.drawQuestion(q.batch)
+				continue
+			}
+			if t.raw {
+				input.approval = q.approval
+			}
+			prefix = q.prefix
+			if prefix == "" {
+				prefix = "Allow? [y/N] "
+			}
+			t.print(q.text + "\n")
+			t.draw(prefix, &input)
+			continue
+		}
 		var questionDone <-chan struct{}
 		if waiting != nil {
 			questionDone = waiting.ctx.Done()
@@ -1728,12 +2183,85 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if waiting != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || done != nil {
 			visibleCredits = nil
 		}
+		redraw := func() {
+			if pager != nil {
+				pager.palette = t.currentPalette(t.colorEnabled())
+				pager.render(t, 0)
+				return
+			}
+			if waiting != nil && waiting.batch != nil {
+				t.drawQuestion(waiting.batch)
+				return
+			}
+			if workspacePicker != nil {
+				t.drawWorkspaceMenu(workspacePicker)
+				return
+			}
+			if statusOffset >= 0 {
+				statusOffset = drawStatus(statusOffset)
+				return
+			}
+			if picker != nil {
+				t.drawPicker(picker, prefix)
+				return
+			}
+			if t.raw {
+				t.mu.Lock()
+				hasFrame := t.frame != ""
+				t.mu.Unlock()
+				if done == nil || waiting != nil || len(input.text) > 0 || hasFrame {
+					t.draw(prefix, &input)
+				} else if w, h, err := term.GetSize(t.fd); err == nil {
+					t.mu.Lock()
+					t.resizeTranscriptLocked(w, h, 1)
+					t.mu.Unlock()
+				}
+			}
+		}
+		if monitor.ready && picker == nil && monitor.apply(t) {
+			if pager != nil {
+				pager.cache = nil
+			}
+			redraw()
+		}
 		select {
+		case answer := <-t.settingCheck.ready(done != nil):
+			t.hide()
+			t.finishSetting(answer)
+			disarmEscape()
+			if statusOffset >= 0 {
+				statusOffset = drawStatus(statusOffset)
+			} else if picker != nil {
+				t.drawPicker(picker, prefix)
+			} else if pager != nil {
+				pager.render(t, 0)
+			} else {
+				t.draw(prefix, &input)
+			}
 		case <-questionDone:
+			if pager != nil && pager.agents != nil && pager.agents.approval != nil {
+				pager.agents.approval = nil
+				waiting = nil
+				pager.render(t, 0)
+				continue
+			}
 			dismissQuestion()
-			t.draw(prefix, &input)
+			redraw()
+		case <-monitor.timeout:
+			monitor.sample = nil
+			monitor.settle()
+		case <-themeTick:
+			if picker == nil && t.refreshTheme() {
+				redraw()
+			}
 		case <-progressTick:
-			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
+			if waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+				t.mu.Lock()
+				editing := t.frame != ""
+				t.mu.Unlock()
+				if editing && prefix == "gx> " && t.drawnActivity != t.Agent.HiddenActivity("") {
+					t.draw(prefix, &input)
+				}
 				t.paintTurnProgress()
 			}
 		case <-pagerTick:
@@ -1815,35 +2343,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case s := <-signals:
 			if resized(s) {
-				if pager != nil {
-					pager.render(t, 0)
-					continue
-				}
-				if waiting != nil && waiting.batch != nil {
-					t.drawQuestion(waiting.batch)
-					continue
-				}
-				if workspacePicker != nil {
-					t.drawWorkspaceMenu(workspacePicker)
-					continue
-				}
-				if statusOffset >= 0 {
-					statusOffset = drawStatus(statusOffset)
-					continue
-				}
-				if picker != nil {
-					t.drawPicker(picker, prefix)
-					continue
-				}
-				if t.raw {
-					if done == nil || waiting != nil || len(input.text) > 0 || t.frame != "" {
-						t.draw(prefix, &input)
-					} else if w, h, err := term.GetSize(t.fd); err == nil {
-						t.mu.Lock()
-						t.resizeTranscriptLocked(w, h, 1)
-						t.mu.Unlock()
-					}
-				}
+				redraw()
 			} else if runtime.GOOS != "windows" {
 				closeTurns(agent.ErrSessionClosing)
 				return ExitSignal(s.(syscall.Signal))
@@ -1864,48 +2364,55 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return nil
 			}
 		case q := <-t.questions:
-			if waiting != nil && waiting.ctx.Err() != nil {
-				dismissQuestion()
+			if q.ctx.Err() == nil {
+				pendingQuestions = append(pendingQuestions, q)
+				t.playSound("attention")
 			}
-			if q.ctx.Err() != nil {
-				continue
+		case err := <-childFinished:
+			directErr = err
+			if t.Agent.Session.HasPendingTurn() && pager != nil && pager.agents != nil && pager.agents.selected == directChildID {
+				pager.agents.notice = "Child turn finished. Main is working."
+				if err != nil {
+					pager.agents.notice = clean(err.Error())
+				}
+				pager.render(t, 0)
 			}
-			closePager()
-			disarmEscape()
-			wireClipboard.abandon()
-			clipboard.stop()
-			if len(clipboardKeys) > 0 {
-				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
-			}
-			t.hide()
-			statusOffset = -1
-			settingsMenu = nil
-			helpMenu = nil
-			usage.close()
-			savedDraft = input
-			input = composer{}
-			waiting = &q
-			if q.batch != nil {
-				waiting.status = q.batch.status()
-				t.drawQuestion(q.batch)
-				continue
-			}
-			if t.raw {
-				input.approval = q.approval
-			}
-			prefix = q.prefix
-			if prefix == "" {
-				prefix = "Allow? [y/N] "
-			}
-			t.print(q.text + "\n")
-			t.draw(prefix, &input)
+			childFinished = nil
 		case err := <-done:
+			mainRan := directChildID == "" || t.Agent.Session.TurnCount() != initialMainTurns
+			if directChildID != "" && err == nil && t.Agent.Session.HasPendingForegroundWork() {
+				checkedSession = nil
+			}
+			if directChildID != "" && pager != nil && pager.agents != nil && pager.agents.selected == directChildID {
+				pager.agents.notice = "Child turn finished."
+				select {
+				case directErr = <-childFinished:
+				default:
+				}
+				if directErr != nil {
+					pager.agents.notice = clean(directErr.Error())
+				}
+				if err != nil {
+					pager.agents.notice = clean(err.Error())
+				}
+			}
+			if cancelDirect != nil {
+				cancelDirect(nil)
+				cancelDirect = nil
+			}
+			childFinished = nil
+			directChildID = ""
 			t.flushGroup()
 			if t.raw {
 				t.refreshContextLabel()
 			}
 			if workingTurn && t.raw {
 				if err == nil {
+					t.playSound("success")
+				} else if !errors.Is(err, context.Canceled) {
+					t.playSound("error")
+				}
+				if err == nil && mainRan {
 					if summary, ops, ok := t.Agent.Session.LatestCompletedTurn(); ok {
 						var recap turnRecap
 						for _, op := range ops {
@@ -1917,6 +2424,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.refreshWorkspaceLabel()
 				reloadShortcuts()
 			}
+			hookRunning = false
 			wasManual := manualCompaction
 			if progressTimer != nil {
 				progressTimer.Stop()
@@ -1954,7 +2462,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			cancel()
 			cancel = nil
+			cancelTurn = nil
 			done = nil
+			if waiting != nil {
+				if pager != nil && pager.agents != nil && pager.agents.approval == waiting {
+					pager.agents.approval = nil
+				} else {
+					input = savedDraft
+				}
+				waiting = nil
+			}
 			if pager != nil {
 				pager.render(t, 0)
 				if pagerTimer != nil {
@@ -1968,10 +2485,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.close()
 				statusOffset = -1
 				helpMenu = nil
-			}
-			if waiting != nil {
-				input = savedDraft
-				waiting = nil
 			}
 			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
 				teamAction = ""
@@ -1988,6 +2501,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				err = nil
 			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast on":
 				err = errors.New("gx cannot confirm that this model has an Ultrafast mode")
+			case errors.Is(err, agent.ErrPromptBlocked), wasManual && errors.Is(err, agent.ErrCompactHookBlocked):
+				err = nil // The hook already displayed the reason.
 			case errors.Is(err, agent.ErrCompactionCancelled):
 				message = "Compaction cancelled. Try /compact again when ready."
 			case wasManual && err == nil && !compacted:
@@ -2063,11 +2578,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if statusOffset >= 0 {
 				statusOffset = drawStatus(statusOffset)
+			} else if picker != nil {
+				prefix = picker.prefix()
+				t.drawPicker(picker, prefix)
 			} else {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
-			if ev.background != nil || ev.deviceAttributes {
+			if cooked != nil && !ev.pasted && (ev.key == 26 || ev.chord == "ctrl+z") {
+				clear := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
+				if tab.progress {
+					clear += clearProgress
+				}
+				if !monitor.rearm.IsZero() {
+					clear += disableThemeReports
+					monitor = themeMonitor{}
+				}
+				if err := t.suspend(inputFile.Fd(), &cooked, clear, pasteEvents, events, &initialEvent); err != nil {
+					return err
+				}
+				if lastStatus == programDone || lastStatus == programError {
+					settledStatus = programIdle
+					screenStatus.settled = programIdle
+				}
+				lastStatus = ""
+				tab = tabActivity{base: tab.base, progress: tab.progress}
+				if pager != nil {
+					pager.lastFrame = ""
+				}
+				redraw()
+				continue
+			}
+			if ev.schemeLight != nil || ev.background != nil || ev.deviceAttributes {
+				monitor.handle(t, ev)
 				continue
 			}
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
@@ -2076,12 +2619,120 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
+			if ev.pasted && pager != nil && pager.agents != nil && pager.agents.browsing {
+				list := pager.agents
+				list.browsing = false
+				list.armedID, list.editKey, list.closeError = "", 0, ""
+				list.search = composer{}
+				if list.selected == t.Agent.Session.ID() {
+					leaveAgentView()
+				}
+			}
+			if !ev.eof && pager != nil && pager.agents != nil {
+				list := pager.agents
+				if list.showingApproval() && ev.key == 24 && !ev.pasted {
+					list.input(ev.key)
+					pager.render(t, 0)
+					continue
+				}
+				if list.showingApproval() {
+					if answer, ok := list.approvalInput(ev.key); ok {
+						list.approval.response <- answer
+						list.approval = nil
+						waiting = nil
+					}
+					pager.render(t, 0)
+					continue
+				}
+				if ev.key == 3 && !list.browsing && directChildID == list.selected && cancelDirect != nil && childFinished != nil {
+					cancelDirect(agent.ErrUserInterrupt)
+					continue
+				}
+				if ev.key == 3 && !list.browsing && t.Agent.InterruptDirectChild(list.selected) {
+					continue
+				}
+				if prompt, handled := list.editChild(ev); handled {
+					if prompt != "" {
+						row := list.rows[list.index(list.selected)].agent
+						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
+						}
+						if done != nil {
+							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm); err != nil {
+								list.notice = clean(err.Error())
+							} else {
+								list.draft().remember(prompt)
+								list.notice = "Sent to " + row.Name
+							}
+							pager.render(t, 0)
+							continue
+						}
+						list.draft().remember(prompt)
+						ctx := startTurnContext()
+						done = make(chan error, 1)
+						directChildID = row.ID
+						initialMainTurns = t.Agent.Session.TurnCount()
+						workingTurn = true
+						t.startTurnClock()
+						childCtx, childCancel := context.WithCancelCause(ctx)
+						cancelDirect = childCancel
+						completion := make(chan error, 1)
+						childFinished = completion
+						directErr = nil
+						list.notice = "Working…"
+						if pagerTimer == nil {
+							pagerTimer = time.NewTicker(150 * time.Millisecond)
+							pagerTick = pagerTimer.C
+						}
+						go func(result chan error) {
+							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, confirm, func(err error) { completion <- err })
+						}(done)
+					}
+					pager.render(t, 0)
+					continue
+				}
+				if list.closeKey(ev.key, func(row session.LiveAgent) error {
+					return t.Agent.CloseListedChild(row, done != nil)
+				}) {
+					pager.render(t, 0)
+					continue
+				}
+				wasBrowsing := list.browsing
+				backToMain := list.input(ev.key)
+				onWaitingAgent := wasBrowsing && !list.browsing && list.approval == nil && waiting != nil && waiting.childID == list.selected
+				if backToMain || onWaitingAgent {
+					leaveAgentView()
+				} else {
+					k := ev.key
+					if wasBrowsing || list.browsing {
+						k = 0
+					}
+					pager.render(t, k)
+				}
+				continue
+			}
 			if !ev.eof && pager != nil {
 				if ev.key == 15 || ev.key == 27 || ev.key == 3 {
 					closePager()
 					t.draw(prefix, &input)
 				} else if ev.key != 0 {
 					pager.render(t, ev.key)
+				}
+				continue
+			}
+			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
+			if t.raw && agentShortcut && !ev.pasted && (waiting == nil || ev.key == 24) && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
+				list := &agentList{drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
+				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
+				disarmExit()
+				disarmEscape()
+				clipboard.stop()
+				wireClipboard.abandon()
+				t.openTranscript()
+				pager.render(t, 0)
+				if done != nil {
+					pagerTimer = time.NewTicker(400 * time.Millisecond)
+					pagerTick = pagerTimer.C
 				}
 				continue
 			}
@@ -2152,6 +2803,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				disarmEscape()
 				t.draw(prefix, &input)
 			}
+			if t.settingCheck.answer != nil && !ev.pasted && (ev.key == 27 || ev.key == 3) {
+				if ev.key == 3 || confirmEscape("esc again to interrupt", time.Second) {
+					t.settingCheck.cancel()
+				}
+				if settingsMenu != nil {
+					t.drawSettings(settingsMenu, historyEnabled)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
+			}
 			shortcutCommand := false
 			action := shortcuts[ev.chord]
 			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
@@ -2185,7 +2847,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					} else {
 						head, _, args := strings.Cut(action, " ")
 						switch head {
-						case "/fast", "/ultrafast", "/status", "/usage", "/help":
+						case "/sound", "/fast", "/ultrafast", "/status", "/usage", "/help":
 							shortcutCommand = true
 						case "/effort":
 							shortcutCommand = args
@@ -2342,7 +3004,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					settingsMenu.attempted = true
 					loadCatalog("settings")
 				}
-				if needsModelCatalog(key) || key == "permission_mode" {
+				if needsModelCatalog(key) || key == "permission_mode" || key == "sound_level" {
 					delta := 1
 					if ev.key == left {
 						delta = -1
@@ -2357,8 +3019,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					var err error
 					if key == "history" {
 						v := !historyEnabled
-						_, err = profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v)
-						if err == nil {
+						err = t.changeSetting("settings", "prompt_history", onOff(historyEnabled), onOff(v), "setting", func() error {
+							if _, err := profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v); err != nil {
+								return err
+							}
 							historyEnabled = v
 							input.history = nil
 							input.historyImageBytes = 0
@@ -2367,21 +3031,38 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							if v {
 								loadHistory()
 							}
-						}
-					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.CollapseToolCalls {
+							return nil
+						})
+					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls {
 						setting := &t.rexSessionRename
 						if key == profile.SessionTitles {
 							setting = &t.sessionTitles
+						} else if key == profile.MessageBackground {
+							setting = &t.messageBackground
+						} else if key == profile.SlashMenuCategories {
+							setting = &t.slashMenuCategories
 						} else if key == profile.CollapseToolCalls {
 							setting = &t.collapseTools
 						}
 						v := !*setting
-						_, err = profile.SetJSONBoolSetting(t.Storage, key, &v)
-						if err == nil {
-							*setting = v
-						}
+						err = t.changeSetting("settings", key, onOff(*setting), onOff(v), "setting", func() error {
+							if _, err := profile.SetJSONBoolSetting(t.Storage, key, &v); err != nil {
+								return err
+							}
+							if key == profile.MessageBackground {
+								t.mu.Lock()
+								t.messageBackground = v
+								if t.raw && t.display.width > 0 && t.display.height > 1 {
+									t.repaintTranscriptLocked(t.display.width, t.display.height, strings.Count(t.frame, "\n")+1, nil)
+								}
+								t.mu.Unlock()
+							} else {
+								*setting = v
+							}
+							return nil
+						})
 					} else {
-						err = t.toggleStatusItem(key)
+						err = t.toggleStatusItem(key, false)
 					}
 					if err != nil {
 						t.print(err.Error() + "\n")
@@ -2652,22 +3333,32 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				switch ev.key {
+				case backTab:
+					if !ev.pasted && waiting == nil {
+						next := nextPermissionMode(t.Agent.PermissionMode(), 1)
+						if err := t.changePermissionMode(next, permissionChange{save: true, announce: true}); err != nil {
+							t.print(err.Error() + "\n")
+						}
+						t.draw(prefix, &input)
+					}
+					continue
 				case 27:
 					switch {
 					case waiting != nil || manualCompaction:
 						interrupt()
-					case workingTurn:
+					case workingTurn || hookRunning:
 						if confirmEscape("esc again to interrupt", time.Second) {
 							t.hide()
 							if t.raw && t.showCompactionStopping() {
-								cancel()
+								cancelFromInput()
 								continue
 							}
-							cancel()
+							cancelFromInput()
 						}
 						t.draw(prefix, &input)
 					case done == nil && (len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != ""):
 						if confirmEscape("esc again to clear", 500*time.Millisecond) {
+							t.playSound("release")
 							input.clear()
 							t.images = nil
 						}
@@ -2701,7 +3392,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					if t.raw && waiting == nil {
 						refreshFiles()
+						wasVisible := len(input.slash.items) > 0
 						input.slash.update(&input)
+						if !wasVisible && len(input.slash.items) > 0 {
+							t.playSound("toggle")
+						}
 						input.updateWorkspaceActions()
 						input.updateInline(t.Agent.Workspace)
 					}
@@ -2775,8 +3470,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if done != nil && waiting == nil {
-				fields := strings.Fields(line)
+			spans := input.skillSpans(line)
+			fieldsForSwitch := strings.Fields(line)
+			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
+				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
+				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
+			if done != nil && waiting == nil && !switchWhileDelegating {
+				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
 					t.hide()
 					t.command(strings.TrimSpace(line))
@@ -2794,15 +3494,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				catalog, _, releaseSkills := t.Agent.Workspace.DiscoverSkillsPinned()
 				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
 				releaseSkills()
+				var role string
 				if err == nil {
-					err = t.Agent.Session.QueueSteering(line, slices.Concat(t.images, input.draftImages()), skills)
+					queue := t.Agent.Session.QueueForegroundInput
+					if directChildID != "" {
+						queue = t.Agent.Session.QueueChildHostInput
+					}
+					role, err = queue(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")
 					continue
 				}
 				t.hide()
-				t.print("┋ " + line + "\n")
+				marker := "┋ "
+				if role == "user" {
+					marker = "gx> "
+				}
+				t.printUserMessage(marker, line, spans)
 				t.images = nil
 				rememberInput(line)
 				t.draw(prefix, &input)
@@ -2815,7 +3524,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if input.approval != nil {
 					line = input.approval.answer(line)
 				}
-				t.print(prefix + line + "\n")
+				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
+					t.printUserMessage(prefix, line, spans)
+				} else {
+					t.print(prefix + line + "\n")
+				}
 			}
 			if waiting != nil {
 				waiting.response <- strings.TrimSpace(line)
@@ -2857,10 +3570,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print(r.label + ": " + t.settingValue(panel, r.key, historyEnabled) + "\n")
 					}
 				case compact && len(fields) == 2 && slices.Contains([]string{"context", "session", "workspace"}, fields[1]):
-					if err := t.toggleStatusItem(fields[1]); err != nil {
+					if err := t.toggleStatusItem(fields[1], true); err != nil {
 						t.print(err.Error() + "\n")
-					} else {
-						t.print("statusline: " + fields[1] + ": " + onOff(t.statusItems[fields[1]]) + "\n")
 					}
 				default:
 					t.print("usage: /settings or /statusline [context|session|workspace]\n")
@@ -3005,7 +3716,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case arg != "" && arg != "on" && arg != "off":
 					t.print("usage: /fast [on|off]\n")
 				case arg == "off" || (arg == "" && !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
-					t.setFast(false)
+					if err := t.setFast(false, false, false); err != nil {
+						t.print(err.Error() + "\n")
+					}
 				case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
 					t.print("This model does not offer fast mode.\n")
 				case catalog == nil:
@@ -3077,6 +3790,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			if len(fields) >= 2 && fields[0] == "/hook" && fields[1] == "test" && t.HookCommand != nil {
+				hookRunning = true
+				t.print("Running /hook test…\n")
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, line string) {
+					var output strings.Builder
+					args, err := commandArgs(line)
+					if err == nil {
+						err = t.HookCommand(ctx, t.Storage, args[1:], &output)
+					}
+					if ctx.Err() != nil {
+						output.Reset()
+						output.WriteString("/hook test was cancelled. Its hooks were stopped.\n")
+					}
+					if output.Len() > 0 {
+						t.print(output.String())
+						err = nil
+					}
+					result <- err
+				}(done, line)
+				continue
+			}
 			if interactiveTTY && t.ModCommand != nil && len(fields) >= 2 && fields[0] == "/mods" && (fields[1] == "add" || fields[1] == "update") {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
@@ -3136,8 +3873,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			ctx, stop := context.WithCancel(turns)
-			cancel = stop
+			ctx := startTurnContext()
 			done = make(chan error, 1)
 			images := slices.Concat(t.images, draftImages)
 			t.images = nil
@@ -3145,7 +3881,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if t.raw {
 				t.startTurnClock()
 			}
-			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills) }(done)
+			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills, spans...) }(done)
 		}
 	}
 }

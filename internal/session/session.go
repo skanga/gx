@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gx/internal/filelock"
@@ -39,32 +40,41 @@ type modelPreference struct {
 }
 
 type snapshot struct {
+	ClientPrompt    clientPrompt          `json:",omitempty"`
+	Children        map[string]string     `json:",omitempty"`
+	ChildOrder      []string              `json:",omitempty"`
+	ChildWork       *ChildWork            `json:",omitempty"`
+	ClosedChildren  map[string]string     `json:",omitempty"`
 	PendingProgress *model.TurnSummary    `json:",omitempty"`
 	RequestRetry    *RequestRetry         `json:",omitempty"`
 	AgentProfile    *profile.AgentProfile `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
-	Workspace       string           `json:",omitempty"`
-	InteractiveAt   int64            `json:",omitempty"`
-	Checkpoints     []Checkpoint     `json:",omitempty"`
-	Model           *modelPreference `json:",omitempty"`
-	ActiveAt        int64
-	Version         int
-	Repository      string
-	Language        string          `json:",omitempty"`
-	Summary         *displaySummary `json:",omitempty"`
-	TurnSeals       []turnSeal      `json:",omitempty"`
-	Operations      []Operation
-	Messages        []model.Message
-	Ultrafast       *bool           `json:",omitempty"`
-	FastBinding     string          `json:",omitempty"`
-	Fast            *bool           `json:",omitempty"`
-	Effort          string          `json:",omitempty"`
-	Title           string          `json:",omitempty"`
-	Interrupted     bool            `json:",omitempty"`
-	SuspendedSystem *string         `json:",omitempty"`
-	PendingSteering []model.Message `json:",omitempty"`
-	TurnRunning     bool            `json:",omitempty"`
-	TurnCrashes     uint8           `json:",omitempty"`
+	Workspace           string           `json:",omitempty"`
+	InteractiveAt       int64            `json:",omitempty"`
+	Checkpoints         []Checkpoint     `json:",omitempty"`
+	Model               *modelPreference `json:",omitempty"`
+	ActiveAt            int64
+	Version             int
+	Repository          string
+	Language            string          `json:",omitempty"`
+	Summary             *displaySummary `json:",omitempty"`
+	TurnSeals           []turnSeal      `json:",omitempty"`
+	Operations          []Operation
+	Messages            []model.Message
+	Ultrafast           *bool           `json:",omitempty"`
+	FastBinding         string          `json:",omitempty"`
+	Fast                *bool           `json:",omitempty"`
+	Effort              string          `json:",omitempty"`
+	Title               string          `json:",omitempty"`
+	Interrupted         bool            `json:",omitempty"`
+	SuspendedSystem     *string         `json:",omitempty"`
+	ChildTasks          []ChildTask     `json:",omitempty"`
+	ChildReports        []string        `json:",omitempty"`
+	PendingPrompts      []model.Message `json:",omitempty"`
+	PendingEditorInputs []string        `json:",omitempty"`
+	PendingSteering     []model.Message `json:",omitempty"`
+	TurnRunning         bool            `json:",omitempty"`
+	TurnCrashes         uint8           `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {
@@ -80,6 +90,8 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	nestedWorkChecked  bool
+	childDepth         int
 	transcriptRevision uint64
 	firstSave          chan struct{}
 	undo               []int // Indices of edits completed during this open session.
@@ -283,7 +295,12 @@ func OpenID(root, repo, target string) (*Session, error) {
 		}
 		target = id
 	}
-	return open(root, repo, target, true)
+	return OpenStoredID(root, repo, target)
+}
+
+// OpenStoredID reopens a profile session in repo, rebinding it under the writer lock.
+func OpenStoredID(root, repo, id string) (*Session, error) {
+	return open(root, repo, id, true)
 }
 
 // OpenWorkspaceID resolves a workspace-scoped continuation under the writer lock.
@@ -472,7 +489,31 @@ func (s *Session) saveMetadata(next snapshot) error {
 	return s.saveAt(next, next.ActiveAt)
 }
 
-func (s *Session) saveAt(next snapshot, activity int64) error {
+// SaveError reports an error writing a session snapshot, retaining its filesystem cause.
+type SaveError struct{ Cause error }
+
+func (e *SaveError) Unwrap() error { return e.Cause }
+func (e *SaveError) Error() string {
+	reason := e.Cause.Error()
+	switch {
+	case errors.Is(e.Cause, os.ErrPermission):
+		reason = "permission denied"
+	case errors.Is(e.Cause, syscall.EROFS):
+		reason = "the disk is read-only"
+	case errors.Is(e.Cause, syscall.ENOSPC):
+		reason = "the disk is full"
+	case errors.Is(e.Cause, syscall.EFBIG):
+		reason = "a file-size limit was reached"
+	}
+	return "Session could not be saved: " + reason
+}
+
+func (s *Session) saveAt(next snapshot, activity int64) (saveErr error) {
+	defer func() {
+		if saveErr != nil {
+			saveErr = &SaveError{Cause: saveErr}
+		}
+	}()
 	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
@@ -529,18 +570,36 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	return filelock.SyncDir(dir)
 }
 
+// SavedConnection identifies the endpoint that owns the session's model choice.
+func (s *Session) SavedConnection() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Model != nil {
+		return s.state.Model.Connection
+	}
+	// Older sessions started with an explicit model sometimes recorded the
+	// connection only on the provider's completed request.
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		if last := s.state.Messages[i].RequestEstimate; last != nil && last.Connection != "" {
+			return last.Connection
+		}
+	}
+	return ""
+}
+
 // SavedModel returns the user's choice for this provider connection.
 func (s *Session) SavedModel(connection string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if m := s.state.Model; m != nil && m.Connection == connection {
+	legacy, _, _ := strings.Cut(connection, ":v1:")
+	if m := s.state.Model; m != nil && (m.Connection == connection || m.Connection == legacy) {
 		return m.ID
 	}
-	// Older Gateway sessions recorded the launch model on requests only.
-	if strings.HasPrefix(connection, "gateway:") {
+	// Older sessions recorded the launch model on requests only.
+	if s.state.Model == nil || strings.HasPrefix(connection, "gateway:") {
 		for i := len(s.state.Messages) - 1; i >= 0; i-- {
 			last := s.state.Messages[i].RequestEstimate
-			if last != nil && last.Connection == connection && last.Model != "" {
+			if last != nil && (last.Connection == connection || last.Connection == legacy) && last.Model != "" {
 				return last.Model
 			}
 		}
@@ -785,6 +844,8 @@ func (s *Session) InOriginalWorkspace(repo string) bool {
 	return s.state.Repository == repo
 }
 
+func (s *Session) TranscriptPath() string { return s.path }
+
 func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()
@@ -857,18 +918,34 @@ func (s *Session) BeginTurn(m model.Message, system string, interactive bool) er
 	if m.Role != "user" {
 		return errors.New("turn must start with a user message")
 	}
-	return s.appendMessage(m, &system, interactive, false)
+	return s.appendMessage(m, &system, interactive, appendRegular)
 }
 
-func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, false) }
+// BeginQueuedTurn consumes the oldest foreground prompt in the same snapshot
+// that records its submission and makes the turn resumable.
+func (s *Session) BeginQueuedTurn(m model.Message, system string, interactive bool) error {
+	return s.appendMessage(m, &system, interactive, appendQueuedPrompt)
+}
+
+func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, appendRegular) }
 
 // AppendReply rejects a provider response superseded by live user input.
-func (s *Session) AppendReply(m model.Message) error { return s.appendMessage(m, nil, false, true) }
+func (s *Session) AppendReply(m model.Message) error {
+	return s.appendMessage(m, nil, false, appendProviderReply)
+}
 
-func (s *Session) appendMessage(m model.Message, system *string, interactive, providerReply bool) error {
+type appendSource uint8
+
+const (
+	appendRegular appendSource = iota
+	appendProviderReply
+	appendQueuedPrompt
+)
+
+func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if providerReply && len(s.state.PendingSteering) > 0 {
+	if source == appendProviderReply && len(s.state.PendingSteering) > 0 {
 		return ErrSteered
 	}
 	if m.Role == "assistant" && len(m.Calls) > 0 {
@@ -910,7 +987,13 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
-	if providerReply || m.Role == "assistant" || m.Role == "user" {
+	if source == appendQueuedPrompt {
+		if m.Role != "user" || len(next.PendingPrompts) == 0 || m.SentAtMS != next.PendingPrompts[0].SentAtMS {
+			return errors.New("queued prompt is missing")
+		}
+		next.PendingPrompts = slices.Clone(next.PendingPrompts[1:])
+	}
+	if source == appendProviderReply || m.Role == "assistant" || m.Role == "user" {
 		next.RequestRetry = nil
 	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
@@ -923,6 +1006,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive, pr
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		if m.ChildMail {
+			next.takeChildReport(m.Content)
+		}
 		next.PendingProgress = nil
 		next.Interrupted = false
 		if tag := promptLanguage(m.Content); tag != "" {
@@ -944,7 +1030,7 @@ func (s *Session) HasPendingTurn() bool {
 
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
-func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped bool, err error) {
+func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, stopped bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -960,6 +1046,24 @@ func (s *Session) ClaimPendingTurn(interactive bool) (system string, stopped boo
 			return "", true, s.saveMetadata(next)
 		}
 		next.TurnCrashes++
+	}
+	if editor {
+		const notice = "Resuming from unexpected session interruption."
+		// A notice is model context within the open turn, including after a second crash.
+		seen := false
+		for i := len(next.Messages) - 1; i >= 0; i-- {
+			m := next.Messages[i]
+			if m.Role == "user" {
+				break
+			}
+			if m.Role == model.HookContextRole && m.Content == notice {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			next.Messages = append(slices.Clip(next.Messages), model.Message{Role: model.HookContextRole, Content: notice})
+		}
 	}
 	next.TurnRunning = true
 	if interactive {
@@ -985,6 +1089,69 @@ func (s *Session) SuspendRequest(system string, progress model.TurnSummary) erro
 	next.PendingProgress = &progress
 	next.SuspendedSystem = &system
 	return s.save(next)
+}
+
+// InterruptedTurn retains the recovery state displaced by a new editor prompt
+// until the provider answers. Transcript messages and tool results stay in the session.
+type InterruptedTurn struct {
+	messages             int
+	seals                []turnSeal
+	checkpoints          []Checkpoint
+	system               *string
+	progress             *model.TurnSummary
+	retry                *RequestRetry
+	running, interrupted bool
+	crashes              uint8
+	language             string
+}
+
+func (s *Session) InterruptedTurn() *InterruptedTurn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := &s.state
+	if state.SuspendedSystem == nil {
+		return nil
+	}
+	return &InterruptedTurn{
+		messages: len(state.Messages), seals: state.TurnSeals, checkpoints: state.Checkpoints,
+		system: state.SuspendedSystem, progress: state.PendingProgress, retry: state.RequestRetry,
+		running: state.TurnRunning, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
+	}
+}
+
+// DiscardUnansweredTurn supersedes an open editor prompt only while it is
+// still the last message. Completed tool steps and steering stay in history.
+func (s *Session) DiscardUnansweredTurn(previous *InterruptedTurn) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	end := len(next.Messages) - 1
+	if !next.TurnRunning || end < 0 || next.Messages[end].Role != "user" || len(next.PendingSteering) > 0 {
+		return false, nil
+	}
+	if next.Messages[end].ChildMail {
+		return false, nil
+	}
+	next.Messages = next.Messages[:end]
+	if previous != nil && previous.messages == end {
+		// Beginning the replacement sealed the old turn. Remove that provisional
+		// seal and restore its checkpoint and retry position in the same write.
+		next.TurnSeals = previous.seals
+		next.Checkpoints = previous.checkpoints
+		next.SuspendedSystem = previous.system
+		next.TurnRunning, next.TurnCrashes = previous.running, previous.crashes
+		next.Interrupted, next.Language = previous.interrupted, previous.language
+		next.PendingProgress, next.RequestRetry = previous.progress, previous.retry
+	} else {
+		next.trimSeals(end)
+		for len(next.Checkpoints) > 0 && next.Checkpoints[len(next.Checkpoints)-1].End > end {
+			next.Checkpoints = next.Checkpoints[:len(next.Checkpoints)-1]
+		}
+		next.Interrupted = len(next.TurnSeals) > 0 && next.TurnSeals[len(next.TurnSeals)-1].Interrupted
+		next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
+		next.RequestRetry = nil
+	}
+	return true, s.save(next)
 }
 
 // MarkInterrupted closes the current turn for transcript readers while
@@ -1043,6 +1210,21 @@ func (s *Session) FinishWithUsage(id, status, result string, edit *model.Edit, u
 	return s.finish(id, status, result, edit, false, nil, "", usage, "", "")
 }
 
+// AppendHookContext publishes the batch's notes together without starting a new user turn.
+func (s *Session) AppendHookContext(notes []string) error {
+	if len(notes) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.Messages = slices.Clip(next.Messages)
+	for _, note := range notes {
+		next.Messages = append(next.Messages, model.Message{Role: model.HookContextRole, Content: note})
+	}
+	return s.save(next)
+}
+
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
 	return s.finish(id, status, result, nil, fullFileView, image, "", nil, "", "")
@@ -1062,6 +1244,22 @@ func (s *Session) FinishVision(id, status string, result model.VisionResult) err
 }
 
 func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError, contextNote string) error {
+	return s.FinishTool(id, status, ToolResultRecord{Text: result, Edit: edit, FullFileView: fullFileView, Image: image, ImageHandle: handle, Usage: usage, DisplayError: displayError, ContextNote: contextNote})
+}
+
+// ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
+type ToolResultRecord struct {
+	ChildTask                                    *ChildTask
+	ChildMail                                    string // Mail delivered by a wait is committed with its tool result.
+	Text, DisplayError, ContextNote, ImageHandle string
+	FullFileView                                 bool
+	Edit                                         *model.Edit
+	Image                                        *model.Image
+	Usage                                        *model.Usage
+}
+
+func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
+	result, handle, image, edit := r.Text, r.ImageHandle, r.Image, r.Edit
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -1085,22 +1283,29 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
-		op.Status, op.Result, op.DisplayError = status, result, displayError
+		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {
 			op.ShellOwner = s.id
 		}
-		op.FullFileView = fullFileView
+		op.FullFileView = r.FullFileView
 		if edit != nil {
 			copy := *edit
 			op.Edit = &copy
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{ContextNote: contextNote, Usage: usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
+		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}
 		next.Messages = append(slices.Clip(next.Messages), msg)
+		if r.ChildTask != nil {
+			next.ChildTasks = append(slices.Clip(next.ChildTasks), *r.ChildTask)
+		}
+		if r.ChildMail != "" {
+			next.takeChildReport(r.ChildMail)
+			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})
+		}
 		if err := s.save(next); err != nil {
 			return err
 		}
@@ -1154,11 +1359,25 @@ func (s *Session) LastInputTokens() (int64, bool) {
 	defer s.mu.Unlock()
 	for i := len(s.state.Messages) - 1; i >= 0; i-- {
 		m := &s.state.Messages[i]
-		if m.Role == "assistant" && m.Usage != nil && m.Usage.Input != nil {
+		if (m.Role == "assistant" || m.Role == model.StopContinuationRole) && m.Usage != nil && m.Usage.Input != nil {
 			return *m.Usage.Input, true
 		}
 	}
 	return 0, false
+}
+
+// NewestTurnEndMS returns the completion time of the most recent turn.
+func (s *Session) NewestTurnEndMS() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Interrupted || len(s.state.Messages) == 0 {
+		return 0
+	}
+	last := &s.state.Messages[len(s.state.Messages)-1]
+	if last.Role != "assistant" || len(last.Calls) != 0 || last.OutputCut != nil || last.TurnSummary == nil {
+		return 0
+	}
+	return last.TurnSummary.CompletedMS
 }
 
 // LatestCompletedTurn returns the final assistant summary and the operations

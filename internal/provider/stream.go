@@ -135,8 +135,8 @@ func readModelStream(body io.Reader, codex bool, requestedModel string, emit fun
 
 func (s *stream) result() (model.Message, error) {
 	msg := assistantReply(s.text.String(), s.generationID, s.requestedModel, s.responseModel)
-	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil {
-		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite}
+	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil || s.usage.reasoning != nil {
+		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite, Reasoning: s.usage.reasoning}
 	}
 	if len(s.reasoning) > 0 {
 		msg.Codex = &model.CodexReplay{}
@@ -315,9 +315,10 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			Error      json.RawMessage
 			Output     []responseItem
 			Usage      struct {
-				Input   *int64          `json:"input_tokens"`
-				Output  *int64          `json:"output_tokens"`
-				Details json.RawMessage `json:"input_tokens_details"`
+				Input         *int64          `json:"input_tokens"`
+				Output        *int64          `json:"output_tokens"`
+				Details       json.RawMessage `json:"input_tokens_details"`
+				OutputDetails json.RawMessage `json:"output_tokens_details"`
 			}
 		}
 	}
@@ -417,6 +418,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, err
 		}
 		s.usage.cacheRead, s.usage.cacheWrite = cacheDetails(e.Response.Usage.Details)
+		s.usage.reasoning = reasoningDetails(e.Response.Usage.OutputDetails)
 		for i, item := range e.Response.Output {
 			if err := s.item(i, item, true); err != nil {
 				return false, err
@@ -473,6 +475,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, err
 		}
 		s.usage.cacheRead, s.usage.cacheWrite = cacheDetails(e.Response.Usage.Details)
+		s.usage.reasoning = reasoningDetails(e.Response.Usage.OutputDetails)
 		s.finish = "length"
 		return true, nil
 	case "response.cancelled":

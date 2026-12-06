@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 var ErrContextOverflow = errors.New("request exceeds the model context window")
@@ -14,15 +16,33 @@ type Usage struct {
 	Output     *int64 `json:"output_tokens"`
 	CacheRead  *int64 `json:"cache_read_tokens,omitempty"`
 	CacheWrite *int64 `json:"cache_write_tokens,omitempty"`
+	Reasoning  *int64 `json:"reasoning_tokens,omitempty"`
 }
 
 // Image holds a snapshot so resumed turns do not depend on the original file.
 type Image struct {
 	Name, MediaType, Base64 string
-	SavedPath               string `json:"-"` // Absolute location on the outbound request copy.
+	SourceRef               string `json:",omitempty"` // Opaque editor reference saved with inline image bytes.
+	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.
 	Width                   uint32 `json:",omitempty"`
 	Height                  uint32 `json:",omitempty"`
 	ID                      int    `json:",omitempty"`
+}
+
+func (img Image) Placeholder() string {
+	return "[Image #" + strconv.Itoa(img.ID) + "]"
+}
+
+// ImagePlaceholdersOnly reports whether each attachment appears once, in order.
+func ImagePlaceholdersOnly(text string, images []Image) bool {
+	for i, img := range images {
+		line, rest, more := strings.Cut(text, "\n")
+		if img.ID <= 0 || line != img.Placeholder() || more != (i+1 < len(images)) {
+			return false
+		}
+		text = rest
+	}
+	return len(images) > 0
 }
 
 // RequestEstimate measures the input of the provider call that produced a reply.
@@ -35,9 +55,29 @@ type RequestEstimate struct {
 // SummaryRequestRole marks a blank provider reply that prompted a follow-up
 // in the same turn. Its replay data and usage belong to the original reply.
 const SummaryRequestRole = "summary_request"
+
+// HookContextRole stores provider-facing hook guidance within an existing turn.
+const HookContextRole = "hook_context"
+
+// StopContinuationRole retains an assistant reply and the hook note that continued its turn.
+const StopContinuationRole = "stop_continuation"
 const ToolSummaryPrompt = "Summarize what you just did."
 
+// SkillSpan identifies a picker-bound reference by byte offset in the original prompt.
+type SkillSpan struct {
+	Start     int
+	Name      string
+	Path      string
+	OwnsSpace bool `json:",omitempty"`
+}
+
+func (s SkillSpan) Matches(text string) bool {
+	return s.Start >= 0 && s.Start < len(text) && s.Name != "" && strings.HasPrefix(text[s.Start:], "$"+s.Name)
+}
+
 type Message struct {
+	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.
+	ChildMail            bool             `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary     `json:",omitempty"`
 	SentAtMS             int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
 	ModelCalls           []CallRecord     `json:",omitempty"`
@@ -52,12 +92,13 @@ type Message struct {
 	Anthropic            *AnthropicReplay `json:",omitempty"`
 	RequestEstimate      *RequestEstimate `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
-	InterruptedReply string  `json:",omitempty"`
-	SkillContext     string  `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
-	ContextNote      string  `json:",omitempty"` // Local guidance appended only to the provider-facing tool result.
-	ToolImageHandle  string  `json:",omitempty"`
-	Images           []Image `json:",omitempty"`
-	Usage            *Usage  `json:",omitempty"`
+	InterruptedReply string      `json:",omitempty"`
+	SkillSpans       []SkillSpan `json:",omitempty"`
+	SkillContext     string      `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	ContextNote      string      `json:",omitempty"` // Local hook or tool guidance projected into provider history.
+	ToolImageHandle  string      `json:",omitempty"`
+	Images           []Image     `json:",omitempty"`
+	Usage            *Usage      `json:",omitempty"`
 	Role             string
 	Content          string
 	ToolCallID       string
@@ -112,11 +153,12 @@ func (m Message) Clone() Message {
 		v := *m.RequestEstimate
 		m.RequestEstimate = &v
 	}
+	m.SkillSpans = slices.Clone(m.SkillSpans)
 	m.Images = slices.Clone(m.Images)
 	m.Calls = slices.Clone(m.Calls)
 	if m.Usage != nil {
 		u := *m.Usage
-		for _, field := range []**int64{&u.Input, &u.Output, &u.CacheRead, &u.CacheWrite} {
+		for _, field := range []**int64{&u.Input, &u.Output, &u.CacheRead, &u.CacheWrite, &u.Reasoning} {
 			if *field != nil {
 				v := **field
 				*field = &v
@@ -170,6 +212,7 @@ func (u *Usage) Add(v *Usage) {
 	addCount(&u.Output, v.Output)
 	addCount(&u.CacheRead, v.CacheRead)
 	addCount(&u.CacheWrite, v.CacheWrite)
+	addCount(&u.Reasoning, v.Reasoning)
 }
 func addCount(total **int64, count *int64) {
 	if count != nil {

@@ -21,19 +21,23 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
-	HiddenTool   func(string) bool
-	ResolveLimit func(string, int) (int, string)
-	Notice       func(string)
-	Confirm      Confirmation
-	releaseMods  func()
-	AgentServers profile.NameList
-	ctx          context.Context
-	storage, cwd string
-	servers      []Server
-	connections  map[string]*connection
-	aliases      map[string]Match
-	reserved     map[string]toolIdentity
-	failures     map[string]error
+	EditorInventory *EditorInventory
+	editorState     *editorInventoryState
+	HiddenTool      func(string) bool
+	ResolveLimit    func(string, int) (int, string)
+	Notice          func(string)
+	Confirm         Confirmation
+	releaseMods     func()
+	WorkspaceOnly   bool
+	EditorServers   []Server
+	AgentServers    profile.NameList
+	ctx             context.Context
+	storage, cwd    string
+	servers         []Server
+	connections     map[string]*connection
+	aliases         map[string]Match
+	reserved        map[string]toolIdentity
+	failures        map[string]error
 }
 
 var errOperationTimeout = errors.New("MCP operation timeout")
@@ -64,8 +68,13 @@ func sameServer(s, v *Server) bool {
 // Refresh reconciles the inventory without starting a server. The context
 // governs this operation and later tool calls until the next refresh.
 func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
+	if r.EditorInventory != nil {
+		state := r.EditorInventory.current.Load()
+		r.EditorServers, r.WorkspaceOnly = state.servers, state.workspaceOnly
+		r.editorState = state
+	}
 	mods, release := profile.PinMCPMods(storage)
-	servers, notes, err := inventory(storage, cwd, mods)
+	servers, notes, err := scopedInventory(storage, cwd, mods, r.WorkspaceOnly)
 	if err != nil {
 		release()
 		r.Close()
@@ -79,9 +88,16 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		r.aliases = map[string]Match{}
 		r.reserved = map[string]toolIdentity{}
 	}
+	if len(r.EditorServers) > 0 {
+		editorNames := make(map[string]bool, len(r.EditorServers))
+		for _, server := range r.EditorServers {
+			editorNames[server.Name] = true
+		}
+		servers = slices.Concat(r.EditorServers, slices.DeleteFunc(servers, func(s Server) bool { return editorNames[s.Name] }))
+	}
 	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
 	for name, c := range r.connections {
-		if c.dead.Load() || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
+		if c.dead.Load() || c.editorLifetime != nil && c.editorLifetime.Err() != nil || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
 			r.dropServer(name)
 		}
 	}
@@ -95,6 +111,37 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 	r.cwd = cwd
 	r.failures = map[string]error{}
 	return notes, nil
+}
+
+type InventorySnapshot map[string]inventoryKey
+
+type inventoryKey struct {
+	Identity             [32]byte
+	Source, File, Status string
+}
+
+// SnapshotInventory resolves the editor's effective inventory without opening
+// transports or reading the runtime that a foreground worker is using.
+func SnapshotInventory(storage, cwd string, editor []Server, workspaceOnly bool) (InventorySnapshot, error) {
+	r := Runtime{EditorServers: editor, WorkspaceOnly: workspaceOnly}
+	defer r.Close()
+	if _, err := r.Refresh(context.Background(), storage, cwd); err != nil {
+		return nil, err
+	}
+	keys := make(InventorySnapshot, len(r.servers))
+	for _, server := range r.servers {
+		keys[server.Name] = inventoryKey{server.identity, server.Source, server.File, server.Status}
+	}
+	return keys, nil
+}
+
+// RefreshEditor takes the latest session inventory between provider requests.
+func (r *Runtime) RefreshEditor() error {
+	if r.EditorInventory == nil || r.EditorInventory.current.Load() == r.editorState {
+		return nil
+	}
+	_, err := r.Refresh(r.ctx, r.storage, r.cwd)
+	return err
 }
 
 func (r *Runtime) dropServer(name string) {
@@ -122,7 +169,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -214,6 +261,52 @@ func (r *Runtime) ReviewSchema(alias string) string {
 	return schema
 }
 
+// AdvertisedTools returns editor tools in catalog order within the shared
+// schema budget. Other tools remain accessible through toolbox discovery.
+func (r *Runtime) AdvertisedTools(visible func(string) bool) ([]model.Tool, string) {
+	var tools []model.Tool
+	remaining, _ := r.limit("mcp_selected_schema_bytes", 64<<10)
+	omitted := 0
+	for i := range r.servers {
+		s := &r.servers[i]
+		if !s.alwaysLoaded || r.load(s) != nil {
+			continue
+		}
+		for _, tool := range r.connections[s.Name].catalog.Tools {
+			if !visible(tool.alias) {
+				continue
+			}
+			if omitted > 0 {
+				omitted++
+				continue
+			}
+			m := r.Selected(r.aliases[tool.alias])
+			schema, err := r.selectedSchema(m)
+			if err != nil {
+				continue
+			}
+			if len(schema) > remaining {
+				omitted++
+				continue
+			}
+			parameters, ok := argumentValue(string(m.Arguments)).(map[string]any)
+			if !ok {
+				continue
+			}
+			tools = append(tools, model.Tool{Name: m.Name, Description: m.Description, Parameters: parameters})
+			remaining -= len(schema)
+		}
+	}
+	if omitted > 0 {
+		plural := "s"
+		if omitted == 1 {
+			plural = ""
+		}
+		return tools, fmt.Sprintf("[context] %d always-loaded MCP tool%s exceeded the mcp_selected_schema_bytes budget and stay available through toolbox", omitted, plural)
+	}
+	return tools, ""
+}
+
 func (r *Runtime) KnownTool(alias string) bool {
 	_, ok := r.aliases[alias]
 	return ok
@@ -230,6 +323,14 @@ func (s *Server) environmentProblem() string {
 }
 
 func (r *Runtime) load(s *Server) error {
+	var lifetime context.Context
+	if r.EditorInventory != nil {
+		entry, ok := r.EditorInventory.current.Load().entries[s.Name]
+		if !ok || entry.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
+			return fmt.Errorf("MCP server %q changed during editor reload", s.Name)
+		}
+		lifetime = entry.ctx
+	}
 	if problem := s.environmentProblem(); problem != "" {
 		return errors.New(problem)
 	}
@@ -237,9 +338,15 @@ func (r *Runtime) load(s *Server) error {
 		return fmt.Errorf("MCP server %q is unavailable (%s, %s)", s.Name, s.Transport, s.Status)
 	}
 	// Recheck workspace approval and launch configuration before each access.
-	current, _, err := Inventory(r.storage, r.cwd)
-	if err != nil {
-		return err
+	current := r.EditorServers
+	var err error
+	if s.Source != "acp" {
+		mods, release := profile.PinMCPMods(r.storage)
+		defer release()
+		current, _, err = scopedInventory(r.storage, r.cwd, mods, r.WorkspaceOnly)
+		if err != nil {
+			return err
+		}
 	}
 	valid := false
 	for _, v := range current {
@@ -257,6 +364,10 @@ func (r *Runtime) load(s *Server) error {
 	}
 	copy := *s
 	c := r.connections[s.Name]
+	if c != nil && c.editorLifetime != lifetime {
+		r.dropServer(s.Name)
+		c = nil
+	}
 	if c != nil {
 		expired := !c.expires.IsZero() && !time.Now().Before(c.expires)
 		if !c.firstListFailed && !expired && c.listedGeneration == c.generation.Load() {
@@ -281,10 +392,23 @@ func (r *Runtime) load(s *Server) error {
 			return nil
 		}
 	} else {
-		c, err = startServer(r.ctx, r.storage, r.cwd, &copy, r.Confirm != nil)
+		startup := r.ctx
+		if lifetime != nil {
+			var cancel context.CancelFunc
+			startup, cancel = context.WithCancel(startup)
+			stop := context.AfterFunc(lifetime, cancel)
+			defer func() { stop(); cancel() }()
+		}
+		c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil)
 		if err != nil {
 			r.failures[s.Name] = err
 			return err
+		}
+		if lifetime != nil {
+			c.editorLifetime = lifetime
+			stop := context.AfterFunc(lifetime, c.interrupt)
+			closeConnection := c.close
+			c.close = func() { stop(); closeConnection() }
 		}
 		r.connections[s.Name] = c
 	}
@@ -445,11 +569,11 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 		case "missing_env", "invalid_env":
 			if s.Status == "missing_env" && authentication == nil && (server != "" || retrieval.ContainsIdentity(query, s.Name)) {
 				authentication = &AuthenticationRequired{
-					Server: modelScalar(s.Name), Environment: modelScalar(s.missing),
+					Server: model.ContextScalar(s.Name), Environment: model.ContextScalar(s.missing),
 					Message: "Set this environment variable before starting gx.",
 				}
 			}
-			unavailable = append(unavailable, modelScalar(s.environmentProblem()))
+			unavailable = append(unavailable, model.ContextScalar(s.environmentProblem()))
 			continue
 		case "disabled", "rejected", "waiting_for_approval", "not_supported":
 			continue
@@ -458,7 +582,7 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 			if r.ctx.Err() != nil {
 				return SearchResult{}, r.ctx.Err()
 			}
-			detail := modelScalar(s.failureMessage(err))
+			detail := model.ContextScalar(s.failureMessage(err))
 			if server != "" {
 				return SearchResult{State: "server_failed", Failure: detail}, nil
 			}
@@ -605,6 +729,9 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			result, e = c.callTool(opCtx, m, json.RawMessage(args), ask)
 			return e
 		})
+	}
+	if c.editorLifetime != nil && c.editorLifetime.Err() != nil && err != nil {
+		return "", fmt.Errorf("MCP server %q changed during editor reload; the call was cancelled", m.Server)
 	}
 	if err != nil {
 		if errors.Is(err, ErrInputCancelled) {

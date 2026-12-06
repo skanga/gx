@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"gx/internal/model"
+
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -72,7 +74,7 @@ func usageTags(server, tool string) []string {
 func (r *Runtime) searchRow(m Match) Match {
 	limit, source := r.limit("mcp_description_bytes", 1024)
 	m.Usage = usageTags(m.Server, m.wireName)
-	text := modelScalar(m.fullDescription)
+	text := model.ContextScalar(m.fullDescription)
 	m.Description = utf8Prefix(text, limit)
 	if len(text) > limit {
 		if i := strings.LastIndexByte(m.Description, '&'); i >= 0 && !strings.Contains(m.Description[i:], ";") {

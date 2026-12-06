@@ -332,6 +332,51 @@ func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *
 }
 
 func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, fast *bool, ultra bool) {
+	oldModel := t.Model
+	switchModel := func() error {
+		return t.checkModelSwitch("PreModelSwitch", oldModel, id, func() error {
+			if t.Model != oldModel || t.Agent.Provider != client {
+				return errors.New("The active model changed. Select the model again.")
+			}
+			if err := t.commitModel(client, id, effort, fast, ultra); err != nil {
+				return err
+			}
+			return t.checkModelSwitch("PostModelSwitch", oldModel, id, func() error { return nil })
+		})
+	}
+	checkSpeed := func() error {
+		if fast != nil || ultra {
+			wasFast := !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+			wantFast := fast != nil && *fast && !ultra
+			switch {
+			case ultra && !t.ultrafastMode():
+				return t.changeSpeed("ultrafast_mode", false, true, switchModel)
+			case wantFast && !wasFast:
+				return t.changeSpeed("fast_mode", false, true, switchModel)
+			case t.ultrafastMode() && !ultra:
+				return t.changeSpeed("ultrafast_mode", true, false, switchModel)
+			case wasFast && !wantFast:
+				return t.changeSpeed("fast_mode", true, false, switchModel)
+			}
+		}
+		return switchModel()
+	}
+	var err error
+	if effort == "" {
+		err = checkSpeed()
+	} else {
+		oldEffort := t.Agent.Session.ReasoningEffort()
+		if oldEffort == "" {
+			oldEffort = "auto"
+		}
+		err = t.changeSetting("effort", "effort", oldEffort, effort, "setting", checkSpeed)
+	}
+	if err != nil {
+		t.print(err.Error() + "\n")
+	}
+}
+
+func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast *bool, ultra bool) error {
 	wasUltra := t.ultrafastMode()
 	oldModel := t.Model
 	binding := profile.FastBinding(client.ConnectionID(), id)
@@ -339,9 +384,8 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 	if ultra || wasUltra && (oldModel != id || fast != nil) {
 		selectedUltra = &ultra
 	}
-	if err := t.Agent.Session.SetModelSpeed(client.ConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
-		t.print(err.Error() + "\n")
-		return
+	if err := t.Agent.Session.SetModelSpeed(client.SessionConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
+		return err
 	}
 	client.Model, t.Model = id, id
 	if oldModel != id || fast != nil {
@@ -365,6 +409,8 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 		t.print(err.Error() + "\n")
 	}
 	t.print("Model: " + id + "\n")
+	t.playSound("click")
+	return nil
 }
 
 func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogModel, label string, choices []string, current, effort string) *sessionPicker {

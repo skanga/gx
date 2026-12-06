@@ -4,11 +4,27 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "provider_order": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" } },
+    "provider_strict": { "type": "boolean", "default": false },
     "$schema": {
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "experimental": {
+      "type": "object",
+      "properties": {
+        "hooks": {"type": "boolean", "default": false, "description": "Run approved command hooks during compaction."}
+      }
+    },
     "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
+    "sound": {
+      "type": "object",
+      "properties": {
+        "attention_required": {"type": "boolean"},
+        "turn_end": {"type": "boolean"},
+        "max": {"type": "boolean"}
+      }
+    },
     "status_line": {
       "type": "object",
       "properties": {
@@ -40,6 +56,8 @@
       }
     },
     "ultrafast_mode": { "type": "boolean", "default": false },
+    "message_background": { "type": "boolean", "default": false, "description": "Fill the background behind your sent messages." },
+    "slash_menu_categories": { "type": "boolean", "default": true, "description": "Show command categories and skill sources in slash-command results." },
     "collapse_tool_calls": { "type": "boolean", "default": false },
     "session_titles": { "type": "boolean", "default": true },
     "rex_session_rename": {
@@ -77,6 +95,9 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "provider_order": {"$ref": "#/properties/provider_order"},
+        "provider_strict": {"$ref": "#/properties/provider_strict"},
+        "sound": {"$ref": "#/properties/sound"},
         "status_line": {
           "type": "object",
           "description": "Legacy overrides for context and session visibility.",

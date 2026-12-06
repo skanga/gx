@@ -33,9 +33,11 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 			width = w
 		}
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	palette := t.currentPalette(color)
 	layout := func(w int) string { return questionTranscript(batch, w, color, t.displayPalette(palette)) }
-	t.printWithLayout(layout(width), layout)
+	t.printWithLayoutLocked(layout(width), layout)
 	return true
 }
 

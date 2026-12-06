@@ -17,7 +17,7 @@ import (
 
 var errReported = errors.New("command failed")
 
-const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id|folder]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
+const sessionUsage = "gx session <last|id|id/name>|--id <address> [--tail <1-1000>] [--json]\ngx session resume [last|id|folder]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
 
 type sessionTarget struct {
 	id               string
@@ -199,7 +199,11 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		detail = session.Detail{ID: id, Created: summary.Created, Updated: summary.Updated, Language: summary.Language, Total: summary.Turns}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[session] %s\ncreated_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", transcriptLabel(detail.ID), detail.Created, detail.Updated, transcriptLabel(detail.Language), detail.Total)
+	fmt.Fprintf(&b, "[session] %s\n", transcriptLabel(detail.ID))
+	if detail.Address != "" {
+		fmt.Fprintf(&b, "address: %s\n", transcriptLabel(detail.Address))
+	}
+	fmt.Fprintf(&b, "created_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", detail.Created, detail.Updated, transcriptLabel(detail.Language), detail.Total)
 	if detail.First > 0 {
 		fmt.Fprintf(&b, "first_turn: %d\n", detail.First)
 	}
@@ -307,6 +311,13 @@ func escapeTranscript(s string, multiline bool) string {
 
 func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 	code := "InvalidSessionFormat"
+	var addressErr *session.AgentAddressError
+	if errors.As(err, &addressErr) {
+		code = addressErr.Code
+	}
+	if errors.Is(err, session.ErrInvalidSessionID) {
+		code = "InvalidSessionId"
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		code = "SessionNotFound"
 		err = errors.New("record not found")
@@ -321,6 +332,10 @@ func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 		code = "DurablePathUnsafe"
 	}
 	if !asJSON {
+		if addressErr != nil {
+			fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
+			return errReported
+		}
 		return err
 	}
 	if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": err.Error(), "code": code}); err != nil {

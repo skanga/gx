@@ -22,7 +22,7 @@ type resultSelector struct {
 	Count  *uint64 `json:"byte_count"`
 }
 
-func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
+func (a *Agent) readToolResult(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return a.recordSkipped(call, "invalid", "expected an object for read_tool_result")
@@ -101,11 +101,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 		status = "error"
 		text = err.Error()
 	}
-	if imageHandle != "" {
-		err = a.Session.FinishImageRecall(call.ID, text, imageHandle)
-	} else {
-		err = a.Session.Finish(call.ID, status, text, nil)
-	}
+	text, err = lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: text, ImageHandle: imageHandle})
 	if err != nil {
 		return err
 	}

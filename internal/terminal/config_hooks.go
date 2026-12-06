@@ -1,0 +1,180 @@
+package terminal
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"gx/internal/gateway"
+	"gx/internal/hooks"
+	"gx/internal/profile"
+)
+
+type settingAnswer struct {
+	refusal     string
+	notices     []hooks.Notice
+	contextNote string
+}
+
+type settingCheck struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	answer chan settingAnswer
+	label  string
+	apply  func() error
+}
+
+func (c *settingCheck) status() string {
+	if c.answer == nil {
+		return ""
+	}
+	label := c.label
+	if label == "model switch hooks" {
+		return "Running the model switch hooks… Esc twice stops them"
+	}
+	if label == "setting" {
+		label = "setting change"
+	}
+	return "Checking hooks for the " + label + "… Esc twice stops it"
+}
+
+// Apply provider changes between requests. A turn can start while a hook
+// runs, and its worker still reads the active model and speed.
+func (c *settingCheck) ready(busy bool) <-chan settingAnswer {
+	if !busy || c.ctx == nil || c.ctx.Err() != nil || c.label == "permission mode" || c.label == "model switch hooks" {
+		return c.answer
+	}
+	return nil
+}
+
+// Only the input loop applies a pending change. On session switch or exit it
+// stops the hook and discards its answer before releasing the session.
+func (c *settingCheck) stop() {
+	if c.answer != nil {
+		c.cancel()
+		<-c.answer
+		*c = settingCheck{}
+	}
+}
+
+func (t *Terminal) changeSetting(source, key, oldValue, newValue, label string, apply func() error) error {
+	return t.checkSetting(source, key, oldValue, newValue, label, oldValue != newValue, apply)
+}
+
+func (t *Terminal) checkSetting(source, key, oldValue, newValue, label string, changed bool, apply func() error) error {
+	return t.checkChange("ConfigChange", source, label, changed, func(ctx context.Context) settingAnswer {
+		refusal, notices := t.Agent.ConfigChange(ctx, source, key, oldValue, newValue)
+		return settingAnswer{refusal: refusal, notices: notices}
+	}, apply)
+}
+
+func (t *Terminal) checkModelSwitch(event, oldModel, newModel string, apply func() error) error {
+	label := "model change"
+	if event == "PostModelSwitch" {
+		label = "model switch hooks"
+	}
+	return t.checkChange(event, "", label, oldModel != newModel, func(ctx context.Context) settingAnswer {
+		outcome, refusal := t.Agent.ModelSwitch(ctx, event, oldModel, newModel)
+		answer := settingAnswer{refusal: refusal, notices: outcome.Notices}
+		if event == "PostModelSwitch" && outcome.Context != nil {
+			answer.contextNote = *outcome.Context
+		}
+		return answer
+	}, apply)
+}
+
+func (t *Terminal) checkChange(event, match, label string, changed bool, run func(context.Context) settingAnswer, apply func() error) error {
+	if t.settingCheck.answer != nil {
+		return errors.New("A hook check is still running. Press Esc twice to stop it.")
+	}
+	if !changed || t.Agent.Profile == "" {
+		return apply()
+	}
+	enabled, err := profile.HooksEnabled(t.Agent.Profile)
+	if err != nil || !enabled {
+		return apply()
+	}
+	inventory, err := profile.LoadHooks(t.Agent.Profile, t.Agent.Workspace.LaunchDirectory)
+	if err != nil {
+		return err
+	}
+	if inventory.Refused || !slices.ContainsFunc(inventory.Hooks, func(h profile.Hook) bool {
+		return h.Event == event && h.Matches(match) && (h.Status == "trusted" || h.Status == "changed")
+	}) {
+		return apply()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	answer := make(chan settingAnswer, 1)
+	t.settingCheck = settingCheck{ctx, cancel, answer, label, apply}
+	if !t.raw {
+		t.print(t.settingCheck.status() + "\n")
+	}
+	go func() {
+		answer <- run(ctx)
+	}()
+	return nil
+}
+
+func (t *Terminal) finishSetting(answer settingAnswer) {
+	c := t.settingCheck
+	t.settingCheck = settingCheck{}
+	defer c.cancel()
+	if c.ctx.Err() != nil {
+		label := c.label
+		if label == "model switch hooks" {
+			t.print("The model switch hooks were stopped.\n")
+			return
+		}
+		if label != "model change" {
+			label += " change"
+		}
+		t.print("The " + label + " was cancelled.\n")
+		return
+	}
+	for _, n := range answer.notices {
+		text := "Hook " + n.Text
+		if n.Kind == "message" {
+			text = "Hook " + n.ID + ": " + n.Text
+		}
+		t.print(gateway.SafeLine(text) + "\n")
+	}
+	if answer.refusal != "" {
+		t.print(answer.refusal + "\n")
+		return
+	}
+	t.Agent.QueueModelSwitchContext(answer.contextNote)
+	if err := c.apply(); err != nil {
+		t.print(err.Error() + "\n")
+	}
+}
+
+type permissionChange struct{ save, reset, announce bool }
+
+func nextPermissionMode(current string, delta int) string {
+	modes := []string{"ask", "auto", "full-access"}
+	return modes[(slices.Index(modes, current)+len(modes)+delta)%len(modes)]
+}
+
+func (t *Terminal) changePermissionMode(selected string, change permissionChange) error {
+	return t.changeSetting("permissions", "permission_mode", t.Agent.PermissionMode(), selected, "permission mode", func() error {
+		if change.save {
+			if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
+				return err
+			}
+		}
+		if err := t.Agent.SetPermissionMode(selected); err != nil {
+			return err
+		}
+		if change.reset {
+			t.Agent.ClearGrants()
+		}
+		if change.announce {
+			text := "Permission mode: " + selected
+			if change.save {
+				text += " (saved)"
+			}
+			t.print(text + "\n")
+		}
+		return nil
+	})
+}

@@ -80,7 +80,11 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 }
 
 func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool, error) {
+	state.ChildTasks = nil
+	state.ChildReports = nil
+	state.PendingEditorInputs = nil
 	state.PendingSteering = nil
+	state.PendingPrompts = nil
 	state.RequestRetry = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {
@@ -120,6 +124,9 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool,
 	if state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
 		state.Title += " (fork)"
 	}
+	state.Children = nil
+	state.ChildOrder = nil
+	state.ClosedChildren = nil
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0
