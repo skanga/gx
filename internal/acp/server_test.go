@@ -46,6 +46,7 @@ func TestEditorSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := &editorProvider{waiting: make(chan struct{})}
+	var active *agent.Agent
 	opts := Options{Storage: storage, Version: "test", Authenticate: func(context.Context) error { return nil }, Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		w, err := workspace.Open(cwd, "")
 		if err != nil {
@@ -60,7 +61,8 @@ func TestEditorSession(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return &agent.Agent{Session: s, Workspace: w, Provider: provider, Mode: "ask"}, nil
+		active = &agent.Agent{Session: s, Workspace: w, Provider: provider, Mode: "ask"}
+		return active, nil
 	}}
 	in, send := io.Pipe()
 	recv, out := io.Pipe()
@@ -106,7 +108,14 @@ func TestEditorSession(t *testing.T) {
 	if call("initialize", object{"protocolVersion": 2})["result"].(map[string]any)["protocolVersion"] != float64(1) {
 		t.Fatal("version negotiation")
 	}
-	id := call("session/new", object{"cwd": root})["result"].(map[string]any)["sessionId"]
+	server := object{"name": "editor", "type": "http", "url": "https://example.org", "headers": []object{}}
+	id := call("session/new", object{"cwd": root, "mcpServers": []object{server}})["result"].(map[string]any)["sessionId"]
+	if len(active.MCP.EditorServers) != 1 || !active.MCP.WorkspaceOnly {
+		t.Fatal("missing editor inventory")
+	}
+	if m := call("session/resume", object{"sessionId": id, "cwd": root, "mcpServers": nil}); m["error"] == nil || len(active.MCP.EditorServers) != 1 {
+		t.Fatal("invalid inventory changed active session")
+	}
 	prompt := object{"sessionId": id, "prompt": []object{{"type": "text", "text": "inspect"}}}
 	write(object{"id": "prompt", "method": "session/prompt", "params": prompt})
 	var text string
@@ -146,7 +155,7 @@ func TestEditorSession(t *testing.T) {
 			t.Fatal(result)
 		}
 	}
-	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root}})
+	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "cwd": root, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
 	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk"} {
 		m := read()
 		u := m["params"].(map[string]any)["update"].(map[string]any)
@@ -171,8 +180,14 @@ func TestEditorSession(t *testing.T) {
 	if m := read(); m["id"] != "load" || m["result"] == nil {
 		t.Fatal(m)
 	}
+	if len(active.MCP.EditorServers) != 1 || active.MCP.WorkspaceOnly {
+		t.Fatal("load lost requested inventory")
+	}
 	if call("session/resume", object{"sessionId": id, "cwd": root})["error"] != nil {
 		t.Fatal("resume")
+	}
+	if len(active.MCP.EditorServers) != 0 || !active.MCP.WorkspaceOnly {
+		t.Fatal("resume retained prior inventory")
 	}
 	write(object{"id": "cancelled", "method": "session/prompt", "params": prompt})
 	select {

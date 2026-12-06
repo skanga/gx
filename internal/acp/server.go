@@ -18,6 +18,7 @@ import (
 
 	"gx/internal/agent"
 	"gx/internal/attachment"
+	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -83,6 +84,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		cancel()
 		s.workers.Wait()
 		for _, v := range s.sessions {
+			v.a.MCP.Close()
 			v.a.Session.Close()
 		}
 	}()
@@ -147,7 +149,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32600, err.Error()}
 		}
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"loadSession": true, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -156,9 +158,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
-		SessionID       string
-		Cwd             string
-		MCPServers      []json.RawMessage
+		SessionID  string
+		Cwd        string
+		MCPServers json.RawMessage
+		Meta       struct {
+			FX struct{ ProfileMCPServers bool }
+		} `json:"_meta"`
 		ModeID          string
 		ConfigID, Value string
 		Prompt          []struct{ Type, Text, Data, MimeType string }
@@ -178,8 +183,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if !filepath.IsAbs(a.Cwd) {
 			return nil, &rpcError{-32602, "cwd must be an absolute path"}
 		}
-		if len(a.MCPServers) > 0 {
-			return nil, &rpcError{-32602, "Client-supplied MCP servers are not supported"}
+		servers, err := mcp.ParseEditorServers(a.MCPServers)
+		if err != nil {
+			return nil, &rpcError{-32602, err.Error()}
 		}
 		id := ""
 		if p.Method != "session/new" {
@@ -214,6 +220,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 		}
+		if v.a.MCP == nil {
+			v.a.MCP = new(mcp.Runtime)
+		} else {
+			v.a.MCP.Close()
+		}
+		v.a.MCP.EditorServers = servers
+		v.a.MCP.WorkspaceOnly = !a.Meta.FX.ProfileMCPServers
 		modes, options := s.configOptions(ctx, v)
 		result := object{"modes": modes, "configOptions": options}
 		if p.Method == "session/new" {
@@ -242,6 +255,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if err := v.a.Session.Close(); err != nil {
 			return nil, &rpcError{-32603, err.Error()}
 		}
+		v.a.MCP.Close()
 		delete(s.sessions, a.SessionID)
 		return object{}, nil
 	case "session/set_mode", "session/set_config_option":

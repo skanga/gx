@@ -21,19 +21,21 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
-	HiddenTool   func(string) bool
-	ResolveLimit func(string, int) (int, string)
-	Notice       func(string)
-	Confirm      Confirmation
-	releaseMods  func()
-	AgentServers profile.NameList
-	ctx          context.Context
-	storage, cwd string
-	servers      []Server
-	connections  map[string]*connection
-	aliases      map[string]Match
-	reserved     map[string]toolIdentity
-	failures     map[string]error
+	HiddenTool    func(string) bool
+	ResolveLimit  func(string, int) (int, string)
+	Notice        func(string)
+	Confirm       Confirmation
+	releaseMods   func()
+	WorkspaceOnly bool
+	EditorServers []Server
+	AgentServers  profile.NameList
+	ctx           context.Context
+	storage, cwd  string
+	servers       []Server
+	connections   map[string]*connection
+	aliases       map[string]Match
+	reserved      map[string]toolIdentity
+	failures      map[string]error
 }
 
 var errOperationTimeout = errors.New("MCP operation timeout")
@@ -65,7 +67,7 @@ func sameServer(s, v *Server) bool {
 // governs this operation and later tool calls until the next refresh.
 func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
 	mods, release := profile.PinMCPMods(storage)
-	servers, notes, err := inventory(storage, cwd, mods)
+	servers, notes, err := scopedInventory(storage, cwd, mods, r.WorkspaceOnly)
 	if err != nil {
 		release()
 		r.Close()
@@ -78,6 +80,13 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		r.connections = map[string]*connection{}
 		r.aliases = map[string]Match{}
 		r.reserved = map[string]toolIdentity{}
+	}
+	if len(r.EditorServers) > 0 {
+		editorNames := make(map[string]bool, len(r.EditorServers))
+		for _, server := range r.EditorServers {
+			editorNames[server.Name] = true
+		}
+		servers = slices.Concat(r.EditorServers, slices.DeleteFunc(servers, func(s Server) bool { return editorNames[s.Name] }))
 	}
 	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
 	for name, c := range r.connections {
@@ -122,7 +131,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -237,9 +246,15 @@ func (r *Runtime) load(s *Server) error {
 		return fmt.Errorf("MCP server %q is unavailable (%s, %s)", s.Name, s.Transport, s.Status)
 	}
 	// Recheck workspace approval and launch configuration before each access.
-	current, _, err := Inventory(r.storage, r.cwd)
-	if err != nil {
-		return err
+	current := r.EditorServers
+	var err error
+	if s.Source != "acp" {
+		mods, release := profile.PinMCPMods(r.storage)
+		defer release()
+		current, _, err = scopedInventory(r.storage, r.cwd, mods, r.WorkspaceOnly)
+		if err != nil {
+			return err
+		}
 	}
 	valid := false
 	for _, v := range current {
