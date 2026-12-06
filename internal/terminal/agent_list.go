@@ -410,10 +410,11 @@ func (l *agentList) input(k key) bool {
 	return !l.browsing && l.index(l.selected) <= 0
 }
 
-func (l *agentList) footer(height, width int) []string {
+func (l *agentList) footer(height, width, hiddenWorkers int) []string {
 	if !l.browsing {
 		prompt, _ := l.draft().viewport(max(1, width-4))
-		lines := []string{"PgUp/PgDn scroll · Ctrl+X agents · Esc main", "> " + clean(prompt)}
+		hint := withWorkingCount("PgUp/PgDn scroll · Ctrl+X agents · Esc main", hiddenWorkers, width)
+		lines := []string{hint, "> " + clean(prompt)}
 		if l.notice != "" {
 			lines = append([]string{l.notice}, lines...)
 		}
@@ -441,6 +442,16 @@ func (l *agentList) footer(height, width int) []string {
 		return append(lines, "↑/↓ preview · Enter switch · Delete close · Esc back")
 	}
 	return append(lines, "↑/↓ preview · Enter switch · Esc back")
+}
+
+func withWorkingCount(label string, count, width int) string {
+	if count > 0 {
+		line := label + " · " + recapCount(count, "subagent working", "subagents working")
+		if uniseg.StringWidth(line) <= width {
+			return line
+		}
+	}
+	return label
 }
 
 func agentDraftShortcut(c *composer) string {

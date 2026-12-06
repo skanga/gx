@@ -1093,6 +1093,21 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
 }
 
+// HiddenWorkingChildren counts live subagent turns outside the selected view.
+func (a *Agent) HiddenWorkingChildren(selected string) int {
+	count := 0
+	a.runningChildren.Range(func(id, writer any) bool {
+		if id != selected {
+			turn := writer.(*Agent).rosterTurn.Load()
+			if turn != nil && (turn.state == "" || turn.state == "working") {
+				count++
+			}
+		}
+		return true
+	})
+	return count
+}
+
 // EndedTurns counts turns that left the worker during this agent's lifetime.
 func (a *Agent) EndedTurns() uint64 { return a.endedTurns.Load() }
 

@@ -1418,6 +1418,9 @@ t.expect(b"Ctrl+X agents")
 prompt = "Keep the lead request open."
 held, release = threading.Event(), threading.Event()
 suspended_requests[prompt] = held, release
+helper_prompt = "Continue the helper conversation."
+helper_held, helper_release = threading.Event(), threading.Event()
+suspended_requests[helper_prompt] = helper_held, helper_release
 try:
     t.send(prompt.encode())
     t.expect("Working…".encode())
@@ -1426,20 +1429,25 @@ try:
     t.expect(b"Agents 3")
     os.write(t.fd, b"\x1b[B\r")
     t.expect(b"Ctrl+X agents")
-    t.send(b"Continue the helper conversation.")
+    t.expect(b"1 subagent working")
+    t.send(helper_prompt.encode())
     t.expect(b"Sent to helper")
-    deadline = time.monotonic() + 10
-    while len(requests) < 2 and time.monotonic() < deadline:
-        time.sleep(.02)
+    assert helper_held.wait(10)
     msgs = requests[1]["messages"]
     assert msgs[-1]["content"] == "Continue the helper conversation."
     assert any(m.get("content") == "Check the nested fixture." for m in msgs)
     assert not any(m.get("content") == prompt for m in msgs)
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1049l")
+    t.expect(b"2 subagents working")
+    helper_release.set()
+    t.expect(b"1 subagent working")
 finally:
+    helper_release.set()
+    del suspended_requests[helper_prompt]
     release.set()
     del suspended_requests[prompt]
+t.expect(b"state=done:app=gx")
 t.close()
 requests.clear()
 

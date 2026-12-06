@@ -433,7 +433,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			}
 			return
 		}
-		footer = list.footer(h, w)
+		footer = list.footer(h, w, t.Agent.HiddenWorkingChildren(row.ID))
 		if list.sourceID != row.ID {
 			list.sourceID = row.ID
 			list.generation = nil

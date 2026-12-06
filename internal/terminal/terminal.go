@@ -96,6 +96,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	drawnWorkingChildren int
 	joinForSessionSwitch func() (int, error)
 
 	settingCheck        settingCheck
@@ -415,6 +416,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
+	if isDraft && t.Agent != nil {
+		t.drawnWorkingChildren = t.Agent.HiddenWorkingChildren("")
+	}
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
 		var feedback []string
@@ -428,7 +432,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			spare -= len(feedback)
 		}
 		if spare > 0 && t.Agent != nil && t.Agent.Session != nil && len(t.Agent.Session.OpenChildNames()) > 0 {
-			feedback = append(feedback, palette.Paint("statusline", agentDraftShortcut(c)))
+			feedback = append(feedback, palette.Paint("statusline", withWorkingCount(agentDraftShortcut(c), t.drawnWorkingChildren, width-1)))
 			spare--
 		}
 		if spare > 0 && len(t.statusItems) > 0 {
@@ -2087,7 +2091,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				redraw()
 			}
 		case <-progressTick:
-			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
+			if waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+				t.mu.Lock()
+				editing := t.frame != ""
+				t.mu.Unlock()
+				if editing && prefix == "gx> " && t.drawnWorkingChildren != t.Agent.HiddenWorkingChildren("") {
+					t.draw(prefix, &input)
+				}
 				t.paintTurnProgress()
 			}
 		case <-pagerTick:
