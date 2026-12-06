@@ -66,10 +66,14 @@ func ValidChildName(name string) bool { return name != "parent" && agentNamePatt
 
 // HasChild checks saved membership without opening or creating a child session.
 func (s *Session) HasChild(name string) bool {
+	return s.ChildID(name) != ""
+}
+
+// ChildID returns the current conversation at a child name.
+func (s *Session) ChildID(name string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.state.Children[name]
-	return ok
+	return s.state.Children[name]
 }
 
 // ArchiveChild keeps the last transcript address readable after a close.
@@ -83,6 +87,7 @@ func (s *Session) ArchiveChild(name string) error {
 	next := s.state
 	next.Children = maps.Clone(next.Children)
 	delete(next.Children, name)
+	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(task ChildTask) bool { return task.ChildID == id })
 	next.ChildOrder = slices.DeleteFunc(slices.Clone(next.ChildOrder), func(n string) bool { return n == name })
 	next.ClosedChildren = maps.Clone(next.ClosedChildren)
 	if next.ClosedChildren == nil {

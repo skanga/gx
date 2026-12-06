@@ -23,6 +23,9 @@ type agentList struct {
 	rows             []agentListRow
 	selected, origin string
 	browsing         bool
+	armedID          string
+	editKey          key
+	closeError       string
 	search           composer
 	matches          []agentListRow
 	labels           map[string]session.AgentSearchLabels
@@ -39,6 +42,9 @@ func (l *agentList) refresh(s *session.Session) {
 	l.addChildren(s.AgentRoster(), "")
 	if l.index(l.selected) < 0 {
 		l.selected = root.ID
+	}
+	if l.armedID != l.selected {
+		l.armedID = ""
 	}
 	l.matches = l.rows
 	query := foldAgentSearch(string(l.search.text))
@@ -157,6 +163,45 @@ func (l *agentList) matchIndex() int {
 	return slices.IndexFunc(l.matches, func(row agentListRow) bool { return row.agent.ID == l.selected })
 }
 
+// A held delete key may empty the query. It must be released and followed
+// by another key before it can arm a close.
+func (l *agentList) closeKey(k key, closeChild func(session.LiveAgent) error) bool {
+	if !l.browsing {
+		return false
+	}
+	if k == 8 {
+		k = 127
+	}
+	if k != l.editKey {
+		l.editKey = 0
+	}
+	l.closeError = ""
+	if k != del && k != 127 {
+		l.armedID = ""
+		return false
+	}
+	if len(l.search.text) != 0 {
+		l.editKey = k
+		l.armedID = ""
+		return false
+	}
+	index := l.index(l.selected)
+	if l.editKey == k || index <= 0 {
+		return true
+	}
+	if l.armedID != l.selected {
+		l.armedID = l.selected
+		return true
+	}
+	l.armedID = ""
+	if err := closeChild(l.rows[index].agent); err != nil {
+		l.closeError = clean(err.Error())
+		return true
+	}
+	l.selected = l.rows[index-1].agent.ID
+	return true
+}
+
 func (l *agentList) input(k key) bool {
 	if !l.browsing {
 		switch k {
@@ -232,8 +277,17 @@ func (l *agentList) footer(height, width int) []string {
 		}
 		lines = append(lines, line)
 	}
+	if l.closeError != "" {
+		return append(lines, l.closeError)
+	}
+	if l.armedID != "" {
+		return append(lines, "Press Delete again to close this subagent")
+	}
 	if len(l.search.text) > 0 {
 		return append(lines, "↑/↓ preview · Enter switch · Esc clear")
+	}
+	if l.index(l.selected) > 0 {
+		return append(lines, "↑/↓ preview · Enter switch · Delete close · Esc back")
 	}
 	return append(lines, "↑/↓ preview · Enter switch · Esc back")
 }

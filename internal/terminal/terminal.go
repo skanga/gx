@@ -2444,6 +2444,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.pasted && pager != nil && pager.agents != nil && pager.agents.browsing {
 				list := pager.agents
 				list.browsing = false
+				list.armedID, list.editKey, list.closeError = "", 0, ""
 				list.search = composer{}
 				if list.selected == t.Agent.Session.ID() {
 					closePager()
@@ -2504,6 +2505,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, confirm, func(err error) { completion <- err })
 						}(done)
 					}
+					pager.render(t, 0)
+					continue
+				}
+				if list.closeKey(ev.key, func(row session.LiveAgent) error {
+					return t.Agent.CloseListedChild(row, done != nil)
+				}) {
 					pager.render(t, 0)
 					continue
 				}

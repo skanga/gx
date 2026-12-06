@@ -9,6 +9,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/session"
 )
 
 func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
@@ -234,5 +235,52 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	}
 	if a.Session.HasPendingForegroundWork() {
 		t.Fatal("unsettled work")
+	}
+}
+
+func TestCloseListedChildChecksSelectedConversation(t *testing.T) {
+	a, store := newTestAgent(t, "ask")
+	lead, err := a.Session.OpenChild("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := lead.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.Close(); err != nil {
+		t.Fatal(err)
+	}
+	row := a.Session.AgentRoster()[0].Agents[0]
+	if err := a.CloseListedChild(row, false); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := session.Inspect(store, a.Workspace.Root, row.Address, 0)
+	if err != nil || detail.ID != row.ID {
+		t.Fatal("closed transcript", detail.ID, err)
+	}
+	lead, err = a.Session.OpenChild("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := lead.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := replacement.ID()
+	if err := replacement.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CloseListedChild(row, false); err == nil {
+		t.Fatal("accepted a stale row")
+	}
+	if got := a.Session.AgentRoster()[0].Agents[0].ID; got != id {
+		t.Fatalf("replacement = %s, want %s", got, id)
 	}
 }

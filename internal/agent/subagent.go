@@ -846,22 +846,74 @@ func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, pr
 }
 
 func (a *Agent) submitDirectPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
+	return a.onInteractiveHost(func() error { return a.startInteractiveChild(ctx, row, prompt, confirm, finished) })
+}
+
+func (a *Agent) onInteractiveHost(run func() error) error {
 	if h := a.interactiveHost.Load(); h != nil {
-		start := func() error { return a.startInteractiveChild(ctx, row, prompt, confirm, finished) }
 		h.directMu.Lock()
 		if h.acceptDirect {
 			defer h.directMu.Unlock()
-			return start()
+			return run()
 		}
 		h.directMu.Unlock()
 		result := make(chan error, 1)
 		select {
-		case h.direct <- func() { result <- start() }:
+		case h.direct <- func() { result <- run() }:
 			return <-result
 		default:
 		}
 	}
-	return errors.New("Parent is busy. Your draft is still here.")
+	return errors.New("Parent is busy. Try again.")
+}
+
+// CloseListedChild closes the conversation shown in the terminal's roster.
+// The foreground scheduler owns live workers. Between turns the session owns
+// the saved tree and can archive an idle branch directly.
+func (a *Agent) CloseListedChild(row session.LiveAgent, foreground bool) error {
+	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
+	if !ok || row.ID == "" || row.ID == a.Session.ID() {
+		return errors.New("this child belongs to another session")
+	}
+	if foreground {
+		return a.onInteractiveHost(func() error { return a.closeListedPath(a.Session, path, row.ID, a.children) })
+	}
+	return a.closeListedPath(a.Session, path, row.ID, nil)
+}
+
+func (a *Agent) closeListedPath(parent *session.Session, path, id string, host *askChildren) error {
+	name, rest, nested := strings.Cut(path, "/")
+	current := parent.ChildID(name)
+	if current == "" || (!nested && current != id) {
+		return errors.New("this child is no longer available")
+	}
+	if !nested {
+		if host == nil {
+			return parent.ArchiveChild(name)
+		}
+		message, problem := a.endOneChild(name, true)
+		if problem != "" {
+			return errors.New(message)
+		}
+		return nil
+	}
+	if host != nil {
+		if child := host.named[name]; child != nil {
+			host.mu.Lock()
+			busy := child.outstanding > 0
+			host.mu.Unlock()
+			c := child.agent
+			if busy {
+				return c.onInteractiveHost(func() error { return c.closeListedPath(c.Session, rest, id, c.children) })
+			}
+			return c.closeListedPath(c.Session, rest, id, nil)
+		}
+	}
+	child, err := parent.OpenChild(name)
+	if err != nil {
+		return err
+	}
+	return errors.Join(a.closeListedPath(child, rest, id, nil), child.Close())
 }
 
 func (a *Agent) startInteractiveChild(childContext context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {

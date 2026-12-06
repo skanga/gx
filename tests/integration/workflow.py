@@ -445,6 +445,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 held, release = suspended_requests[prompt]
                 held.set()
                 release.wait(15)
+                if prompt == "Hold the lead while the user closes it.":
+                    self.close_connection = True
+                    return
             step = nested_prompts.index(prompt) if prompt in nested_prompts[:2] else len(steps)
             answer = "Nested step finished."
             if prompt == "Continue the helper conversation.":
@@ -1363,6 +1366,45 @@ try:
 finally:
     release.set()
     del suspended_requests[prompt]
+t.close()
+requests.clear()
+
+# Erasing a filter cannot close its last match, even if Backspace repeats.
+# Closing its active parent cancels the branch and leaves main selected.
+t = Terminal(True, extra_env=nested_env, second_http=True)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"helper")
+t.expect(b"Search: helper")
+os.write(t.fd, b"\x7f" * 8)
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[A")
+t.expect(b"Delete close")
+os.write(t.fd, b"\x1b[3~")
+t.expect(b"Press Delete again")
+os.write(t.fd, b"\x1b[B")
+t.expect(b"Delete close")
+os.write(t.fd, b"\x1b[A\r")
+t.expect(b"Ctrl+X agents")
+held, release = threading.Event(), threading.Event()
+prompt = "Hold the lead while the user closes it."
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[3~")
+    t.expect(b"Press Delete again")
+    os.write(t.fd, b"\x1b[3~")
+    t.expect(b"Agents 1")
+    t.expect(b"main  idle")
+finally:
+    release.set()
+    del suspended_requests[prompt]
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
 t.close()
 requests.clear()
 
