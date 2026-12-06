@@ -22,7 +22,7 @@ import (
 
 var subagentTool = model.Tool{
 	Name:        "subagent",
-	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order. Use status with an optional agent name to inspect current work. Use wait to receive a child report or approval request during this turn.",
+	Description: "Send work to a named coding agent. The agent keeps its own conversation and reports back when it finishes. A child can message its immediate parent with agent \"parent\". Answer a pending approval request with approve or deny. Stop a child to end its turn and drop queued messages. Close a child to retire its conversation, or pass agents to close several in order. Use status with an optional agent name to inspect current work. Use wait to receive a child report or approval request during this turn.",
 	Parameters: map[string]any{
 		"type":                 "object",
 		"required":             []string{"request"},
@@ -325,6 +325,15 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		}
 		return a.childStatus(ctx, call, lifecycle, req.Agent)
 	}
+	if req.Agent != nil && *req.Agent == "parent" {
+		if err := a.Session.Start(call, "Send message to parent"); err != nil {
+			return err
+		}
+		if req.Action != "message" || req.Profile != "" || req.Report != nil || strings.TrimSpace(req.Message) == "" {
+			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message with no profile or reporting rule."}, "")
+		}
+		return a.messageParent(ctx, call, lifecycle, req.Message)
+	}
 	if req.Agent == nil || !session.ValidChildName(*req.Agent) {
 		return a.recordSkipped(call, "invalid", "Expected a child agent name.")
 	}
@@ -385,6 +394,50 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		a.printToolResult(text+"\n", false)
 	}
 	return nil
+}
+
+func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *toolHooks, message string) error {
+	if a.parentAgent == nil {
+		return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "no_parent", "result": "This is the main agent. Give your message in the reply to the user."}, "")
+	}
+	direct, typed := a.Session.ChildMessageInput(a.userStartedChildTurn)
+	frame := map[string]any{"agent": a.agentName, "child_id": a.Session.ID(), "message": limitChildOutput(message, a.Workspace.MaxToolResultBytes)}
+	if direct {
+		frame["started_by"] = "user"
+	}
+	if len(typed) > 0 {
+		frame["user_typed"] = typed
+	}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	text := session.ChildMessageHeader + string(raw) + "\n"
+	err = a.parentAgent.receiveChildMessage(ctx, text)
+	if err != nil {
+		code := "host_failure"
+		if errors.Is(err, session.ErrParentQueueFull) {
+			code = "queue_full"
+		}
+		return a.finishChildAction(ctx, call, lifecycle, "parent", "error", map[string]any{"ok": false, "result": err.Error(), "error_code": code}, "")
+	}
+	return a.finishChildAction(ctx, call, lifecycle, "parent", "completed", map[string]any{"ok": true, "result": "Sent to your parent as a subagent message."}, "")
+}
+
+func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
+	h := a.children
+	if h != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	queued, err := a.Session.PostChildMessage(text)
+	if err == nil && queued && h != nil {
+		h.enqueueReport(finishedReport{text: text, intermediate: true})
+	}
+	return err
 }
 
 // The parent schedules and stops work. The lock orders a stop against the
@@ -800,6 +853,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	if err := a.Session.BeginChildPrompt(task); err != nil {
 		return err
 	}
+	c.userStartedChildTurn = true
 	c.childWorkID = task.WorkID
 	c.reportWhileWaiting = c.pendingTurnReporter(task, func(text string, count int) error { return a.Session.SaveChildTurnReport(task, text, count) })
 	c.Confirm = confirm

@@ -115,3 +115,34 @@ func TestChildReportOutcomeTable(t *testing.T) {
 		}
 	}
 }
+
+func TestParentMessageQueueAndTypedInputBounds(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	for i := 0; i < 64; i++ {
+		queued, err := s.PostChildMessage(ChildMessageHeader + "message")
+		if err != nil || !queued {
+			t.Fatal(i, err)
+		}
+	}
+	if _, err := s.PostChildMessage(ChildMessageHeader + "overflow"); err != ErrParentQueueFull {
+		t.Fatal(err)
+	}
+	if len(s.PendingChildReports()) != 64 {
+		t.Fatal("overflow changed mailbox")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s.BeginTurn(model.Message{Role: "user", Content: "initial"}, "", false))
+	for _, line := range []string{"1", "2", "3", "4", "5", "6", "7", "8", strings.Repeat("a", 2047) + "é"} {
+		check(s.Append(model.Message{Role: "steering", Content: line}))
+	}
+	check(s.Append(model.Message{Role: "steering", ChildMail: true, Content: "child-generated"}))
+	direct, lines := s.ChildMessageInput(true)
+	if !direct || len(lines) != 8 || lines[0] != "2" || lines[7] != strings.Repeat("a", 2047) {
+		t.Fatal(direct, lines)
+	}
+}

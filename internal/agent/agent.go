@@ -50,6 +50,7 @@ type Agent struct {
 	agentName               string
 	reportWhileWaiting      func() error
 	runningChildren         sync.Map // child session ID -> *session.Session during an addressed turn
+	userStartedChildTurn    bool
 	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
