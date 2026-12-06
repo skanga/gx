@@ -1,0 +1,88 @@
+package session
+
+import (
+	"encoding/json"
+	"slices"
+
+	"gx/internal/jsonwire"
+)
+
+func (s *InspectStep) addLegacyCall(data json.RawMessage) bool {
+	var saved struct {
+		ID             string  `json:"call_id"`
+		Name           string  `json:"tool_name"`
+		Args           string  `json:"arguments_json"`
+		Integrity      string  `json:"argument_integrity"`
+		ProviderResult *string `json:"provider_result"`
+	}
+	if len(s.Results) != 0 || json.Unmarshal(data, &saved) != nil || saved.ID == "" || saved.Name == "" || saved.Args == "" {
+		return false
+	}
+	for _, call := range s.Calls {
+		if call.ID == saved.ID {
+			return false
+		}
+	}
+	if (saved.Integrity == "" || saved.Integrity == "valid") && jsonwire.ExceedsDepth(saved.Args, 256) {
+		saved.Args = "{}"
+	}
+	provider, _ := json.Marshal(saved.ProviderResult)
+	s.Calls = append(s.Calls, InspectCall{ID: saved.ID, Name: saved.Name, Arguments: saved.Args, ProviderResult: provider})
+	return true
+}
+
+func (s *InspectStep) addLegacyResult(data json.RawMessage) bool {
+	var saved struct {
+		ID           string `json:"call_id"`
+		Name         string `json:"tool_name"`
+		Status       string
+		Handle       string `json:"artifact_ref"`
+		Stored       *int   `json:"stored_bytes"`
+		Bytes        *int   `json:"output_bytes"`
+		Completeness string
+		Preview      *string
+		Native       bool            `json:"provider_native"`
+		Created      int64           `json:"created_at_ms"`
+		Feedback     []string        `json:"permission_feedback"`
+		Presentation json.RawMessage `json:"committed_file_presentation"`
+	}
+	if json.Unmarshal(data, &saved) != nil || (saved.Status != "success" && saved.Status != "failure") || saved.Handle == "" || saved.Stored == nil || *saved.Stored < 0 || saved.Created < 0 || !slices.Contains([]string{"complete", "partial", "unknown"}, saved.Completeness) {
+		return false
+	}
+	if !slices.ContainsFunc(s.Calls, func(c InspectCall) bool { return c.ID == saved.ID && c.Name == saved.Name }) ||
+		slices.ContainsFunc(s.Results, func(r InspectResult) bool { return r.ID == saved.ID }) {
+		return false
+	}
+	if saved.Bytes == nil {
+		saved.Bytes = saved.Stored
+	}
+	if *saved.Bytes < 0 {
+		return false
+	}
+	if saved.Feedback == nil {
+		saved.Feedback = []string{}
+	}
+	if string(saved.Presentation) == "null" {
+		saved.Presentation = nil
+	}
+	m := &ResultMetadata{Handle: saved.Handle, Preview: saved.Preview, Truncated: saved.Completeness != "complete", ProviderNative: saved.Native, Created: saved.Created, Feedback: saved.Feedback, Presentation: saved.Presentation}
+	r := InspectResult{ResultMetadata: m, ID: saved.ID, Name: saved.Name, Status: saved.Status, StoredBytes: *saved.Stored, OutputBytes: *saved.Bytes}
+	if saved.Preview != nil {
+		r.Output = *saved.Preview
+	}
+	s.Results = append(s.Results, r)
+	return true
+}
+
+func (t *InspectTurn) finishLegacyStep(s *InspectStep) {
+	s.Assistant = t.Assistant
+	t.Assistant = nil
+	if s.Calls == nil {
+		s.Calls = []InspectCall{}
+	}
+	if s.Results == nil {
+		s.Results = []InspectResult{}
+	}
+	t.Execution.Steps = append(t.Execution.Steps, *s)
+	*s = InspectStep{}
+}

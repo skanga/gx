@@ -28,11 +28,23 @@ type TurnUser struct {
 	Images []TurnImage `json:"images"`
 }
 type InspectCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments_json"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Arguments      string          `json:"arguments_json"`
+	ProviderResult json.RawMessage `json:"provider_result,omitempty"`
 }
+type ResultMetadata struct {
+	Handle         string          `json:"output_handle"`
+	Preview        *string         `json:"preview,omitempty"`
+	Truncated      bool            `json:"truncated"`
+	ProviderNative bool            `json:"provider_native"`
+	Created        int64           `json:"created_at_ms"`
+	Feedback       []string        `json:"permission_feedback"`
+	Presentation   json.RawMessage `json:"committed_file_presentation,omitempty"`
+}
+
 type InspectResult struct {
+	*ResultMetadata
 	ID          string `json:"tool_call_id"`
 	Name        string `json:"tool_name"`
 	Status      string `json:"status"`
@@ -41,7 +53,7 @@ type InspectResult struct {
 	StoredBytes int    `json:"stored_output_bytes"`
 }
 type InspectStep struct {
-	Assistant string          `json:"assistant"`
+	Assistant *string         `json:"assistant"`
 	Calls     []InspectCall   `json:"tool_calls"`
 	Results   []InspectResult `json:"tool_results"`
 }
@@ -72,7 +84,14 @@ type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
 	Completed []string     `json:"completed_tool_names"`
 }
+type CompactedSummary struct {
+	Summary     string `json:"summary"`
+	Removed     int    `json:"removed_turn_count"`
+	Compactions int    `json:"compaction_count"`
+}
+
 type InspectTurn struct {
+	*CompactedSummary
 	*InterruptedTools
 	CancellationOrigin string         `json:"cancellation_origin,omitempty"`
 	Kind               string         `json:"kind"`
@@ -80,6 +99,18 @@ type InspectTurn struct {
 	Assistant          *string        `json:"assistant"`
 	Execution          *TurnExecution `json:"execution,omitempty"`
 }
+
+func (t InspectTurn) MarshalJSON() ([]byte, error) {
+	if t.CompactedSummary != nil {
+		return json.Marshal(struct {
+			Kind string `json:"kind"`
+			*CompactedSummary
+		}{t.Kind, t.CompactedSummary})
+	}
+	type plain InspectTurn
+	return json.Marshal(plain(t))
+}
+
 type Detail struct {
 	Address  string        `json:"address,omitempty"`
 	Kind     string        `json:"kind"`
@@ -278,7 +309,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 	var result Detail
 	s, err := readSnapshot(root, repo, id)
 	if errors.Is(err, os.ErrNotExist) {
-		return inspectLegacyText(root, id, tail)
+		return inspectLegacy(root, id, tail)
 	}
 	if err != nil {
 		return result, err
@@ -323,12 +354,15 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn = nil
 				continue
 			}
-			step := InspectStep{Assistant: m.Content, Results: []InspectResult{}}
+			step := InspectStep{Results: []InspectResult{}}
+			if m.Content != "" {
+				step.Assistant = &m.Content
+			}
 			for _, call := range m.Calls {
-				step.Calls = append(step.Calls, InspectCall{call.ID, call.Name, call.Arguments})
+				step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
 					turn.Execution.recordFile(op)
-					step.Results = append(step.Results, InspectResult{call.ID, call.Name, op.Status, op.Result, len(op.Result), len(op.Result)})
+					step.Results = append(step.Results, InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)})
 				}
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)

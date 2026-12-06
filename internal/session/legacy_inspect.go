@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// inspectLegacyText reads the v1 event log without modifying the old session.
+// inspectLegacy reads the v1 event log without modifying the old session.
 // Each terminal event commits a turn. A pending prompt is absent from history.
-func inspectLegacyText(root, id string, tail int) (Detail, error) {
+func inspectLegacy(root, id string, tail int) (Detail, error) {
 	var result Detail
 	if !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
 		return result, os.ErrNotExist
@@ -60,6 +60,9 @@ func inspectLegacyText(root, id string, tail int) (Detail, error) {
 	result = Detail{ID: id, Kind: "session_detail", Created: meta.Created, Updated: meta.Updated, Language: meta.Language, History: []InspectTurn{}}
 	lines := bufio.NewReader(f)
 	var turn *InspectTurn
+	var step InspectStep
+	compactions := 0
+	checkpoint := 0
 	for seq := 1; ; seq++ {
 		var record struct {
 			Version int `json:"schema_version"`
@@ -83,36 +86,110 @@ func inspectLegacyText(root, id string, tail int) (Detail, error) {
 			return Detail{}, fmt.Errorf("session %s can't be read: events.jsonl line %d is out of order; run `gx doctor`", id, seq)
 		}
 		for name, data := range record.Event {
+			badFrame := func() error {
+				return fmt.Errorf("session %s can't be read: events.jsonl line %d does not fit its turn (InvalidConversationFrame); run `gx doctor`", id, seq)
+			}
+			if name == "context_checkpoint" {
+				var saved struct {
+					Covers  *int `json:"covers_through_seq"`
+					Summary string
+				}
+				if json.Unmarshal(data, &saved) != nil || saved.Covers == nil || saved.Summary == "" || *saved.Covers < checkpoint || *saved.Covers >= seq {
+					return Detail{}, badFrame()
+				}
+				if len(step.Calls) != 0 {
+					return Detail{}, badFrame()
+				}
+				if turn != nil && turn.Assistant != nil && *turn.Assistant != "" {
+					turn.finishLegacyStep(&step)
+				}
+				removed := len(result.History) - compactions
+				compactions++
+				result.History = append(result.History, InspectTurn{Kind: "compacted_summary", CompactedSummary: &CompactedSummary{Summary: saved.Summary, Removed: removed, Compactions: compactions}})
+				checkpoint = *saved.Covers
+				continue
+			}
+			if name != "user" && turn == nil {
+				return Detail{}, badFrame()
+			}
 			switch name {
 			case "user":
 				var user TurnUser
 				if turn != nil || json.Unmarshal(data, &user) != nil || user.Images == nil {
 					return Detail{}, ErrInvalidSessionFormat
 				}
-				turn = &InspectTurn{Kind: "assistant", User: user}
+				turn = &InspectTurn{Kind: "assistant", User: user, Execution: &TurnExecution{SchemaVersion: 3, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
 			case "assistant":
-				var reply struct{ Text *string }
-				if turn == nil || turn.Assistant != nil || json.Unmarshal(data, &reply) != nil || reply.Text == nil {
+				var reply struct {
+					Text       *string
+					Standalone bool `json:"standalone_response"`
+				}
+				if len(step.Calls) != 0 || json.Unmarshal(data, &reply) != nil || reply.Text == nil {
 					return Detail{}, ErrInvalidSessionFormat
+				}
+				if turn.Assistant != nil && *turn.Assistant != "" {
+					turn.finishLegacyStep(&step)
 				}
 				turn.Assistant = reply.Text
+				if reply.Standalone {
+					turn.finishLegacyStep(&step)
+				}
+			case "tool_call":
+				if !step.addLegacyCall(data) {
+					return Detail{}, badFrame()
+				}
+			case "tool_result":
+				if !step.addLegacyResult(data) {
+					return Detail{}, badFrame()
+				}
+				if len(step.Results) == len(step.Calls) {
+					turn.finishLegacyStep(&step)
+				}
+			case "steering":
+				var steer struct{ Text *string }
+				if len(step.Calls) != 0 || json.Unmarshal(data, &steer) != nil || steer.Text == nil {
+					return Detail{}, badFrame()
+				}
+				turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: *steer.Text, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
+				turn.Assistant = nil
 			case "turn_completed":
 				var done struct{ Files []FileEvidence }
-				if turn == nil || turn.Assistant == nil || json.Unmarshal(data, &done) != nil || done.Files == nil {
+				if len(step.Calls) != 0 || json.Unmarshal(data, &done) != nil || done.Files == nil {
 					return Detail{}, ErrInvalidSessionFormat
 				}
-				turn.Execution = &TurnExecution{SchemaVersion: 3, Files: done.Files, Steps: []InspectStep{}, Steering: []InspectSteering{}}
+				turn.Execution.Files = done.Files
+				if turn.Assistant == nil {
+					turn.Assistant = new(string)
+				}
 				result.History = append(result.History, *turn)
 				turn = nil
 			case "interrupted":
 				var interrupted struct {
 					Partial *string `json:"partial_text"`
+					Files   []FileEvidence
 				}
-				if turn == nil || json.Unmarshal(data, &interrupted) != nil {
+				if len(step.Calls) > 1 || len(step.Results) != 0 {
+					return Detail{}, badFrame()
+				}
+				if json.Unmarshal(data, &interrupted) != nil {
 					return Detail{}, ErrInvalidSessionFormat
+				}
+				if len(step.Calls) == 0 && turn.Assistant != nil && *turn.Assistant != "" {
+					turn.finishLegacyStep(&step)
 				}
 				turn.Kind, turn.Assistant = "interrupted", interrupted.Partial
 				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+				if len(step.Calls) == 1 {
+					turn.Call = &step.Calls[0]
+					turn.Call.ProviderResult = nil
+				}
+				step = InspectStep{}
+				if interrupted.Files != nil {
+					turn.Execution.Files = interrupted.Files
+				}
+				if len(turn.Execution.Steps)+len(turn.Execution.Steering)+len(turn.Execution.Files) == 0 {
+					turn.Execution = nil
+				}
 				result.History = append(result.History, *turn)
 				turn = nil
 			default:

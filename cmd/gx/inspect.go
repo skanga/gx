@@ -231,7 +231,12 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		b.WriteString("\n(no history yet)\n")
 	}
 	for i, t := range detail.History {
-		fmt.Fprintf(&b, "\n[turn %d]\n[user]\n%s\n", max(1, detail.First)+i, transcriptText(t.User.Text))
+		fmt.Fprintf(&b, "\n[turn %d]\n", max(1, detail.First)+i)
+		if t.CompactedSummary != nil {
+			fmt.Fprintf(&b, "[compacted] removed_turns=%d compactions=%d\n%s\n", t.Removed, t.Compactions, transcriptText(t.Summary))
+			continue
+		}
+		fmt.Fprintf(&b, "[user]\n%s\n", transcriptText(t.User.Text))
 		if len(t.User.Images) > 0 {
 			fmt.Fprintf(&b, "[images] %d\n", len(t.User.Images))
 		}
@@ -263,8 +268,8 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 				break
 			}
 			step := steps[boundary]
-			if step.Assistant != "" {
-				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(step.Assistant))
+			if step.Assistant != nil && *step.Assistant != "" {
+				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(*step.Assistant))
 			}
 			for _, c := range step.Calls {
 				fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", transcriptLabel(c.ID), transcriptLabel(c.Name), transcriptText(c.Arguments))
@@ -275,7 +280,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		}
 		if t.Execution != nil {
 			for _, file := range t.Execution.Files {
-				fmt.Fprintf(&b, "file: %s %s %s\n", file.Action, file.Status, transcriptLabel(file.Path))
+				fmt.Fprintf(&b, "file: %s %s %s\n", transcriptLabel(file.Action), transcriptLabel(file.Status), transcriptLabel(file.Path))
 			}
 		}
 		if t.Assistant != nil {
