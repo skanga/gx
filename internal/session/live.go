@@ -17,6 +17,7 @@ import (
 
 type LiveAgent struct {
 	snapshotPath string
+	LiveModel    string `json:"-"`
 	updated      int64
 	Name         string      `json:"name"`
 	Address      string      `json:"address"`
@@ -279,6 +280,9 @@ func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
 			entry.updated = info.ModTime().UnixNano()
 			if live, err := readLiveSession(dir, child); err == nil && live != nil {
 				entry.State = live.State
+				if live.Model != nil {
+					entry.LiveModel = *live.Model
+				}
 			}
 			if depth < maxChildDepth {
 				entry.Agents = liveAgents(childRoot, dir, child, entry.Address, depth+1)
@@ -318,30 +322,40 @@ func sortAgentRoster(rows []LiveAgent) {
 	}
 }
 
-// AgentSearchLabels holds the title and purpose from one saved generation.
-type AgentSearchLabels struct {
-	Title, Purpose string
-	info           os.FileInfo
+// AgentDisplayLabels holds the agent-list labels from one saved generation.
+type AgentDisplayLabels struct {
+	Title, Purpose, Model, Effort, Profile string
+	info                                   os.FileInfo
 }
 
-func (a LiveAgent) SearchLabels(previous AgentSearchLabels) AgentSearchLabels {
+func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels {
 	f, err := openSnapshotFile(a.snapshotPath)
 	if err != nil {
-		return AgentSearchLabels{}
+		return AgentDisplayLabels{}
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return AgentSearchLabels{}
+		return AgentDisplayLabels{}
 	}
 	if previous.info != nil && os.SameFile(previous.info, info) && previous.info.ModTime() == info.ModTime() && previous.info.Size() == info.Size() {
 		return previous
 	}
 	state, err := decodeSnapshot(f, a.ID)
 	if err != nil {
-		return AgentSearchLabels{}
+		return AgentDisplayLabels{}
 	}
-	return AgentSearchLabels{Title: state.currentTitle(), Purpose: state.childWork().Purpose, info: info}
+	labels := AgentDisplayLabels{Title: state.currentTitle(), Purpose: state.childWork().Purpose, Effort: state.Effort, info: info}
+	if p := state.AgentProfile; p != nil {
+		labels.Profile, labels.Model = p.Name, p.Model
+		if labels.Effort == "" {
+			labels.Effort = p.Effort
+		}
+	}
+	if state.Model != nil {
+		labels.Model = state.Model.ID
+	}
+	return labels
 }
 
 // Transcript reads an immutable snapshot without acquiring the child's writer

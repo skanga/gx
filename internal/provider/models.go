@@ -54,6 +54,28 @@ func (c *Client) currentCatalog() *capabilityCatalog {
 	return cached
 }
 
+// DisplayEffort uses capabilities already available to the terminal. Opening
+// the agent list must not fetch a catalog or interrupt an active model request.
+func (c *Client) DisplayEffort(id, selected string) string {
+	if selected == "" || selected == "auto" {
+		return ""
+	}
+	if c.Connection != nil {
+		selected = model.EffectiveEffort(c.Connection.ModelMetadata(id).EffortNames(), selected)
+	} else if c.Protocol == "codex" || c.Protocol == "gateway" {
+		if catalog := c.currentCatalog(); catalog != nil {
+			selected = model.EffectiveEffort(catalog.models[id].Efforts, selected)
+		}
+		if c.Protocol == "codex" && selected == "minimal" {
+			selected = "low"
+		}
+	}
+	if selected == "auto" {
+		return ""
+	}
+	return selected
+}
+
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
 	if c.Connection != nil {
 		caps := connectionCapabilities(c.Connection.ModelMetadata(id))

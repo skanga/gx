@@ -1,18 +1,22 @@
 package terminal
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/rivo/uniseg"
+
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
 type agentListRow struct {
 	agent  session.LiveAgent
 	branch string
-	label  string
+	cells  [5]string
 }
 
 type agentList struct {
@@ -28,12 +32,14 @@ type agentList struct {
 	closeError       string
 	search           composer
 	matches          []agentListRow
-	labels           map[string]session.AgentSearchLabels
+	labels           map[string]session.AgentDisplayLabels
 	sourceID         string
 	generation       os.FileInfo
 }
 
-func (l *agentList) refresh(s *session.Session) {
+func (l *agentList) refresh(t *Terminal) {
+	s := t.Agent.Session
+	client, _ := t.Agent.Provider.(*provider.Client)
 	root := session.LiveAgent{ID: s.ID(), Name: "main", State: "idle"}
 	if s.HasPendingTurn() {
 		root.State = "working"
@@ -48,33 +54,110 @@ func (l *agentList) refresh(s *session.Session) {
 	}
 	l.matches = l.rows
 	query := foldAgentSearch(string(l.search.text))
-	if !l.browsing || query == "" {
+	if !l.browsing {
 		return
 	}
 	if l.labels == nil {
-		l.labels = make(map[string]session.AgentSearchLabels)
+		l.labels = make(map[string]session.AgentDisplayLabels)
 	}
 	l.matches = nil
+	mainEffort := s.ReasoningEffort()
 	for _, row := range l.rows {
-		var labels session.AgentSearchLabels
+		var labels session.AgentDisplayLabels
 		if row.agent.ID == root.ID {
-			labels.Title = s.CurrentTitle()
+			labels.Title, labels.Profile = s.CurrentTitle(), s.AgentProfile().Name
 		} else {
-			labels = row.agent.SearchLabels(l.labels[row.agent.ID])
+			labels = row.agent.DisplayLabels(l.labels[row.agent.ID])
 			l.labels[row.agent.ID] = labels
 		}
-		if strings.Contains(foldAgentSearch(row.agent.Name), query) || strings.Contains(foldAgentSearch(labels.Title), query) || strings.Contains(foldAgentSearch(labels.Purpose), query) {
-			row.branch = ""
-			row.label = labels.Title
-			if row.label == "" {
-				row.label = labels.Purpose
+		if query != "" {
+			if !strings.Contains(foldAgentSearch(row.agent.Name), query) && !strings.Contains(foldAgentSearch(labels.Title), query) && !strings.Contains(foldAgentSearch(labels.Purpose), query) {
+				continue
 			}
-			l.matches = append(l.matches, row)
+			row.branch = ""
 		}
+		model := cmp.Or(row.agent.LiveModel, labels.Model, t.Model)
+		effort := cmp.Or(labels.Effort, mainEffort)
+		if client != nil {
+			effort = client.DisplayEffort(model, effort)
+		}
+		if labels.Profile == "main" {
+			labels.Profile = ""
+		}
+		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), row.agent.State, agentModelLabel(model, effort), labels.Profile}
+		for i, value := range row.cells {
+			row.cells[i] = strings.Join(strings.Fields(clean(value)), " ")
+		}
+		l.matches = append(l.matches, row)
 	}
 	if len(l.matches) > 0 && l.matchIndex() < 0 {
 		l.selected = l.matches[0].agent.ID
 	}
+}
+
+func agentModelLabel(model, effort string) string {
+	model = model[strings.LastIndexByte(model, '/')+1:]
+	if name, ok := strings.CutPrefix(model, "claude-"); ok {
+		model = name
+		family, version, found := strings.Cut(name, "-")
+		if found && (family == "opus" || family == "sonnet" || family == "haiku") {
+			model = family + " " + version
+		}
+	}
+	if model != "" && effort != "" && effort != "auto" {
+		model += " " + effort
+	}
+	return model
+}
+
+// Size columns across all matches so scrolling never shifts a column.
+func agentColumnWidths(rows []agentListRow, width int) [5]int {
+	var cols [5]int
+	for _, row := range rows {
+		for i, cell := range row.cells {
+			cols[i] = max(cols[i], uniseg.StringWidth(cell))
+		}
+	}
+	cols[0] = min(cols[0], 22)
+	cols[2] = min(cols[2], 14)
+	cols[3] = min(cols[3], 24)
+	cols[4] = min(cols[4], 16)
+	// Reserve the selection marker, two gaps, and the last terminal cell.
+	room := max(0, width-7-cols[0]-cols[2])
+	for _, i := range []int{4, 3} {
+		need := min(cols[1], 14)
+		for _, w := range cols[3:] {
+			if w > 0 {
+				need += w + 2
+			}
+		}
+		if need > room {
+			cols[i] = 0
+		}
+	}
+	for _, w := range cols[3:] {
+		if w > 0 {
+			room -= w + 2
+		}
+	}
+	cols[1] = min(cols[1], max(0, room))
+	return cols
+}
+
+func (r agentListRow) line(cols [5]int, selected bool) string {
+	marker := "  "
+	if selected {
+		marker = "› "
+	}
+	line := marker
+	for i, width := range cols {
+		if width == 0 {
+			continue
+		}
+		cell := clipPanelText(r.cells[i], width)
+		line += cell + strings.Repeat(" ", width-uniseg.StringWidth(cell)+2)
+	}
+	return strings.TrimRight(line, " ")
 }
 
 func foldAgentSearch(s string) string {
@@ -266,16 +349,9 @@ func (l *agentList) footer(height, width int) []string {
 	start := max(0, min(l.matchIndex()-limit/2, count-limit))
 	query, _ := l.search.viewport(max(1, width-8))
 	lines := []string{fmt.Sprintf("Agents %d", count), "Search: " + clean(query)}
+	cols := agentColumnWidths(l.matches, width)
 	for _, row := range l.matches[start : start+limit] {
-		marker := "  "
-		if row.agent.ID == l.selected {
-			marker = "› "
-		}
-		line := marker + row.branch + row.agent.Name + "  " + row.agent.State
-		if row.label != "" {
-			line += "  " + strings.Join(strings.Fields(clean(row.label)), " ")
-		}
-		lines = append(lines, line)
+		lines = append(lines, row.line(cols, row.agent.ID == l.selected))
 	}
 	if l.closeError != "" {
 		return append(lines, l.closeError)

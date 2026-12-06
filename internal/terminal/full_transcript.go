@@ -411,7 +411,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	var ops []session.Operation
 	main := true
 	if list := p.agents; list != nil {
-		list.refresh(t.Agent.Session)
+		list.refresh(t)
 		index := list.index(list.selected)
 		row := list.rows[index].agent
 		main = index == 0
