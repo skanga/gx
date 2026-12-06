@@ -42,9 +42,6 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if err != nil {
 		return result, err
 	}
-	if err = validateCheckpoints(state); err != nil {
-		return result, err
-	}
 	// Legacy transcripts can predate saved turn boundaries.
 	state.sealFinishedTurns()
 	turns, end := len(state.TurnSeals), 0
@@ -206,9 +203,6 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 		return "", false, err
 	}
 	child.sealFinishedTurns()
-	if err := validateCheckpoints(child); err != nil {
-		return "", false, err
-	}
 	end := 0
 	outcome := ""
 	for _, seal := range child.TurnSeals {

@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	ErrInvalidStorePath   = errors.New("record is corrupt; run `gx doctor` for recovery guidance")
-	ErrRecoveryBoundary   = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
-	ErrUnsafeRecoveryPath = errors.New("durable session storage is unsafe or does not support required private permissions")
+	ErrInvalidSessionFormat = errors.New("record is corrupt; run `gx doctor` for recovery guidance")
+	ErrRecoveryBoundary     = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
+	ErrUnsafeRecoveryPath   = errors.New("durable session storage is unsafe or does not support required private permissions")
 )
 
 type RecoveryResult struct {
@@ -62,6 +62,9 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	state, complete, err := recoverySnapshot(data)
+	if err == nil && state.Version > 1 {
+		return result, ErrUnsupportedVersion
+	}
 	if err != nil || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
 		return result, ErrRecoveryBoundary
 	}

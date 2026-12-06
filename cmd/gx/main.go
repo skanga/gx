@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/filelock"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
@@ -674,6 +675,22 @@ func run() error {
 		var folder *session.InvalidSessionFolder
 		if errors.As(err, &folder) {
 			return &usageError{folder.Error()}
+		}
+		if launch.resume || launch.remembered {
+			switch {
+			case errors.Is(err, session.ErrNoSavedSessions):
+				return errors.New("no saved sessions for this workspace.")
+			case errors.Is(err, os.ErrNotExist):
+				return errors.New("saved session not found.")
+			case errors.Is(err, session.ErrInvalidSessionID):
+				return errors.New("invalid argument")
+			case errors.Is(err, filelock.ErrBusy):
+				return errors.New("another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process")
+			case errors.Is(err, session.ErrUnsupportedVersion):
+				return errors.New("saved session uses an unsupported version and cannot be resumed by this gx build.")
+			case errors.Is(err, session.ErrInvalidSessionFormat):
+				return errors.New("saved session is unreadable. Run `gx doctor`; if it is recoverable, use `gx session recover <id>`.")
+			}
 		}
 		return err
 	}

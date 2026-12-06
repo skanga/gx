@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,7 +171,7 @@ func profileDir(root string) (string, error) {
 	}
 	root = filepath.Clean(root)
 	if info, err := os.Lstat(filepath.Dir(root)); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", ErrInvalidStorePath
+		return "", ErrInvalidSessionFormat
 	}
 	return root, checkStoreDirectory(root)
 }
@@ -392,21 +391,8 @@ func (s *Session) load(repo string, rebind bool) error {
 		return err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	saved, err := readStoredSnapshot(f, s.id)
 	if err != nil {
-		return err
-	}
-	var saved snapshot
-	if err = json.Unmarshal(data, &saved); err != nil {
-		return err
-	}
-	if saved.Version != 1 || repositoryKey(saved.Repository) != filepath.Base(filepath.Dir(s.path)) {
-		return errors.New("incompatible session or repository")
-	}
-	if n, _ := saved.verifiedTurns(); n != len(saved.TurnSeals) {
-		return errors.New("saved turn checksum mismatch; use gx session recover " + s.id)
-	}
-	if err := validateCheckpoints(saved); err != nil {
 		return err
 	}
 	if !rebind && repo != saved.workspace() {

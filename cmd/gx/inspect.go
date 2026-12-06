@@ -68,10 +68,11 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 func sessionUsageFailure(out io.Writer, asJSON bool, kind, code, usage string, reason error) error {
 	problem := &usageError{reason.Error()}
 	if !asJSON {
-		if problem.Error() == "invalid arguments" {
-			return &usageError{"usage: " + usage}
+		if reason.Error() != "invalid arguments" {
+			fmt.Fprintf(os.Stderr, "gx %s: %s\n", kind, reason)
 		}
-		return problem
+		fmt.Fprintln(os.Stderr, "usage:", usage)
+		return errors.Join(errReported, problem)
 	}
 	if e := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": reason.Error(), "code": code}); e != nil {
 		return e
@@ -352,12 +353,15 @@ func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) erro
 	if errors.Is(err, session.ErrUnsafeRecoveryPath) {
 		code = "DurablePathUnsafe"
 	}
+	if errors.Is(err, session.ErrInvalidSessionFormat) {
+		err = session.ErrInvalidSessionFormat
+	}
+	if errors.Is(err, session.ErrUnsupportedVersion) {
+		code = "UnsupportedSessionSchema"
+	}
 	if !asJSON {
-		if addressErr != nil || errors.Is(err, session.ErrUnsafeRecoveryPath) || errors.Is(err, session.ErrInvalidStorePath) {
-			fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
-			return errReported
-		}
-		return err
+		fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
+		return errReported
 	}
 	if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": err.Error(), "code": code}); err != nil {
 		return err

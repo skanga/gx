@@ -3,6 +3,8 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,8 @@ import (
 
 	"gx/internal/model"
 )
+
+var ErrUnsupportedVersion = errors.New("record uses an unsupported session version")
 
 var ErrNoSavedSessions = errors.New("no saved sessions for this workspace")
 
@@ -220,16 +224,9 @@ func readSnapshot(root, repo, id string) (snapshot, error) {
 }
 
 func decodeSnapshot(f *os.File, id string) (snapshot, error) {
-	var state snapshot
-	path := f.Name()
-	if err := json.NewDecoder(f).Decode(&state); err != nil {
+	state, err := readStoredSnapshot(f, id)
+	if err != nil {
 		return state, err
-	}
-	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
-		return state, errors.New("invalid saved session")
-	}
-	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
-		return state, errors.New("saved turn checksum mismatch; use gx session recover " + id)
 	}
 	if state.ActiveAt == 0 {
 		info, err := f.Stat()
@@ -237,6 +234,31 @@ func decodeSnapshot(f *os.File, id string) (snapshot, error) {
 			return state, err
 		}
 		state.ActiveAt = info.ModTime().UnixNano()
+	}
+	return state, nil
+}
+
+// Read the whole snapshot so inspection and resume agree on damaged trailing data.
+func readStoredSnapshot(f *os.File, id string) (snapshot, error) {
+	var state snapshot
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return state, err
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, fmt.Errorf("%w: %w", ErrInvalidSessionFormat, err)
+	}
+	if state.Version > 1 {
+		return state, ErrUnsupportedVersion
+	}
+	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(f.Name())) {
+		return state, ErrInvalidSessionFormat
+	}
+	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
+		return state, fmt.Errorf("%w: saved turn checksum mismatch; use gx session recover %s", ErrInvalidSessionFormat, id)
+	}
+	if err := validateCheckpoints(state); err != nil {
+		return state, fmt.Errorf("%w: %w", ErrInvalidSessionFormat, err)
 	}
 	return state, nil
 }

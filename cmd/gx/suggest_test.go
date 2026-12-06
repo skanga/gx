@@ -33,6 +33,8 @@ func TestTypoCLI(t *testing.T) {
 		want := "gx: " + tc.want + "\n"
 		if tc.args[0] == "ask" {
 			want = "gx ask: " + tc.want + "\nusage: gx ask [options] [--] <prompt>\n"
+		} else if tc.args[0] == "session" {
+			want = "gx session: " + tc.want + "\nusage: " + sessionUsage + "\n"
 		}
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != want {
 			t.Fatalf("%q: %v %q", tc.args, err, output)

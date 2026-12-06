@@ -422,3 +422,62 @@ func TestSessionStoreDirectoryLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionReadDiagnostics(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args []string, want string, status int) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
+		cmd.Dir = repo
+		b, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != status || string(b) != want {
+			t.Fatalf("%v: %v %q, want %q", args, err, b, want)
+		}
+	}
+	run([]string{"session", "last"}, "gx session: no saved sessions for this workspace\n", 1)
+	run([]string{"--resume", "last"}, "gx: no saved sessions for this workspace.\n", 1)
+	run([]string{"session", "resume", "missing"}, "gx: saved session not found.\n", 1)
+	run([]string{"session", "last", "--tail=0"}, "gx session: --tail takes a whole number from 1 to 1000, not 0\nusage: "+sessionUsage+"\n", 2)
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Append(model.Message{Role: "user", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"--resume", s.ID()}, "gx: another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process\n", 1)
+	s.Close()
+	files, err := filepath.Glob(filepath.Join(root, "sessions", "*", s.ID()+".json"))
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(files[0], append(data, []byte("{}")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"session", s.ID()}, "gx session: record is corrupt; run `gx doctor` for recovery guidance\n", 1)
+	run([]string{"--resume", s.ID()}, "gx: saved session is unreadable. Run `gx doctor`; if it is recoverable, use `gx session recover <id>`.\n", 1)
+	var state map[string]any
+	if err = json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	state["Version"] = 2
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(files[0], data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"session", s.ID()}, "gx session: record uses an unsupported session version\n", 1)
+	run([]string{"session", "fork", s.ID()}, "gx session: record uses an unsupported session version\n", 1)
+	run([]string{"session", "recover", s.ID()}, "gx session: record uses an unsupported session version\n", 1)
+	run([]string{"--resume", s.ID()}, "gx: saved session uses an unsupported version and cannot be resumed by this gx build.\n", 1)
+}
