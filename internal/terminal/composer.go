@@ -33,6 +33,15 @@ const (
 	wheelUp
 	wheelDown
 	backTab
+	selectLeft
+	selectRight
+	selectUp
+	selectDown
+	selectWordLeft
+	selectWordRight
+	selectHome
+	selectEnd
+	selectAll
 )
 
 type boundSkill struct {
@@ -69,6 +78,8 @@ type composer struct {
 	workspaceActions  []string
 	workspaceAction   int
 	text              []rune
+	anchor            int
+	selecting         bool
 	cursor            int
 	preferredColumn   int
 	movingVertically  bool
@@ -92,6 +103,7 @@ func (c *composer) set(text string) {
 }
 
 func (c *composer) setDraft(text string) {
+	c.selecting = false
 	c.edits = editHistory{}
 	c.movingVertically = false
 	c.rows = nil
@@ -136,7 +148,33 @@ func (c *composer) remember(line string) {
 	c.clear()
 }
 
+func (c *composer) selectedRange() (int, int) {
+	if c.selecting {
+		return min(c.anchor, c.cursor), max(c.anchor, c.cursor)
+	}
+	return c.cursor, c.cursor
+}
+
+func (c *composer) insertAtSelection(chars []rune, blocks []pasteBlock) bool {
+	start, end := c.selectedRange()
+	return c.replaceWithPastes(start, end, chars, start+len(chars), blocks)
+}
+
+var selectionMotion = map[key]key{
+	selectLeft: left, selectRight: right, selectUp: up, selectDown: down,
+	selectWordLeft: wordLeft, selectWordRight: wordRight, selectHome: home, selectEnd: end,
+}
+
 func (c *composer) edit(k key) {
+	motion, extend := selectionMotion[k]
+	if extend {
+		if !c.selecting {
+			c.anchor = c.cursor
+		}
+		c.selecting = true
+		k = motion
+	}
+	start, stop := c.selectedRange()
 	if k != up && k != down && k != 14 && k != 16 {
 		c.movingVertically = false
 	}
@@ -152,35 +190,58 @@ func (c *composer) edit(k key) {
 			return
 		}
 	}
-	oldCursor := c.cursor
+	yankStart := start
 	var yank killedText
 	switch k {
+	case selectAll:
+		c.anchor, c.cursor = 0, len(c.text)
+		c.selecting = c.cursor > 0
 	case 31, redoEdit:
 		c.replayEdit(k == redoEdit)
 	case wordLeft, wordRight:
-		c.cursor = c.wordBoundary(k)
+		if !extend && start != stop {
+			if k == wordLeft {
+				c.cursor = start
+			} else {
+				c.cursor = stop
+			}
+		} else {
+			c.cursor = c.wordBoundary(k)
+		}
 	case deleteWordLeft, deleteWordRight, 8, 127, del, 4:
-		start, end := c.editRange(k)
-		c.replaceText(start, end, nil, start)
+		if start == stop {
+			start, stop = c.editRange(k)
+		}
+		c.replaceText(start, stop, nil, start)
 	case left, 2:
-		c.cursor, _ = c.editRange(left)
+		if !extend && start != stop {
+			c.cursor = start
+		} else {
+			c.cursor, _ = c.editRange(left)
+		}
 	case right, 6:
-		_, c.cursor = c.editRange(right)
+		if !extend && start != stop {
+			c.cursor = stop
+		} else {
+			_, c.cursor = c.editRange(right)
+		}
 	case home, 1:
 		c.cursor = c.lineStart(c.cursor)
 	case end, 5:
 		c.cursor = c.lineEnd(c.cursor)
 	case 21, 11, 23:
 		start, end := c.cursor, c.cursor
-		switch k {
-		case 21:
+		switch {
+		case c.selecting:
+			start, end = c.selectedRange()
+		case k == 21:
 			start = 0
-		case 11:
+		case k == 11:
 			end = c.lineEnd(c.cursor)
 			if end == c.cursor && end < len(c.text) {
 				end++
 			}
-		case 23:
+		case k == 23:
 			start = c.whitespaceWordStart()
 		}
 		if start < end {
@@ -188,8 +249,11 @@ func (c *composer) edit(k key) {
 			c.replaceText(start, end, nil, start)
 		}
 	case 25:
+		if len(c.killed.text) == 0 {
+			return
+		}
 		yank = c.freshImageIDs(c.killed)
-		if !c.replaceWithPastes(c.cursor, c.cursor, yank.text, c.cursor+len(yank.text), yank.blocks) {
+		if !c.insertAtSelection(yank.text, yank.blocks) {
 			return
 		}
 	case up, 16:
@@ -200,7 +264,7 @@ func (c *composer) edit(k key) {
 			c.moveToLine(draftRow{start: start}, draftRow{start: c.lineStart(start - 1), last: start - 1})
 			break
 		}
-		if c.index > 0 {
+		if !extend && c.index > 0 {
 			if c.index == len(c.history) {
 				c.draft = c.snapshot()
 			}
@@ -215,7 +279,7 @@ func (c *composer) edit(k key) {
 			c.moveToLine(draftRow{start: c.lineStart(c.cursor)}, draftRow{start: end + 1, last: c.lineEnd(end + 1)})
 			break
 		}
-		if c.index < len(c.history) {
+		if !extend && c.index < len(c.history) {
 			c.index++
 			if c.index == len(c.history) {
 				c.restoreDraft(c.draft)
@@ -229,21 +293,25 @@ func (c *composer) edit(k key) {
 			r = ' '
 		}
 		if k >= 0 && k <= unicode.MaxRune && !unicode.IsControl(r) {
-			c.replaceText(c.cursor, c.cursor, []rune{r}, c.cursor+1)
+			c.insertAtSelection([]rune{r}, nil)
 		}
+	}
+	switch k {
+	case left, right, 2, 6, wordLeft, wordRight, home, end, 1, 5, up, down, 14, 16:
+		c.selecting = extend && c.anchor != c.cursor
 	}
 	if k == 25 && len(yank.bound) != 0 {
 		c.edits = editHistory{}
 		at := len(c.bound)
 		for i, b := range c.bound {
-			if b.start >= oldCursor {
+			if b.start >= yankStart {
 				at = i
 				break
 			}
 		}
 		c.bound = slices.Insert(c.bound, at, yank.bound...)
 		for i := range yank.bound {
-			c.bound[at+i].start += oldCursor
+			c.bound[at+i].start += yankStart
 		}
 	}
 }

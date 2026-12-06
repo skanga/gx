@@ -113,7 +113,11 @@ func draftTabWidth(prefix, column, width int) int {
 }
 
 func (c *composer) rowSegment(row draftRow, end int, palette syntax.Palette) string {
-	start, column := row.start, 0
+	return c.rowRange(row, row.start, end, 0, palette)
+}
+
+func (c *composer) rowRange(row draftRow, start, end, column int, palette syntax.Palette) string {
+	originalStart := start
 	var b strings.Builder
 	for i := start; i < end; i++ {
 		if c.text[i] != '\t' {
@@ -128,7 +132,7 @@ func (c *composer) rowSegment(row draftRow, end int, palette syntax.Palette) str
 		start = i + 1
 	}
 	tail := c.renderDraftRange(start, end, palette)
-	if start == row.start {
+	if start == originalStart {
 		return tail
 	}
 	b.WriteString(tail)
@@ -136,7 +140,18 @@ func (c *composer) rowSegment(row draftRow, end int, palette syntax.Palette) str
 }
 
 func (c *composer) displayRow(row draftRow, palette syntax.Palette) string {
-	text := c.rowSegment(row, row.end, palette)
+	lo, hi := c.selectedRange()
+	lo, hi = max(row.start, lo), min(row.end, hi)
+	var text string
+	if lo < hi {
+		before := c.rowSegment(row, lo, palette)
+		column := blockWidth(before)
+		selected := c.rowRange(row, lo, hi, column, palette)
+		after := c.rowRange(row, hi, row.end, column+blockWidth(selected), palette)
+		text = before + "\x1b[7m" + strings.ReplaceAll(selected, "\x1b[0m", "\x1b[0m\x1b[7m") + "\x1b[27m" + after
+	} else {
+		text = c.rowSegment(row, row.end, palette)
+	}
 	if blockWidth(text) <= row.width {
 		return text
 	}

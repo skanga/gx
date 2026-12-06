@@ -2647,6 +2647,20 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "héllo.a_b! now? tail"
 t.close()
 
+# Shift+Arrow replaces the highlighted graphemes. Command+A replaces the draft.
+t = Terminal()
+os.write(t.fd, b"alpha\x1b[D\x1b[1;2D\x1b[1;2D")
+t.expect(b"\x1b[7mph\x1b[27m")
+os.write(t.fd, b"X\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "alXa"
+os.write(t.fd, b"alpha beta\x1b[1;9D(\x1b[1;9C)\x1b[1;4DX\x1b[97;9uY\x1b[122;9u\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "(alpha X"
+t.close()
+
 # Backward deletion consumes the previous word. Forward deletion consumes
 # the current word and its following separators, and keeps the next word.
 t = Terminal()

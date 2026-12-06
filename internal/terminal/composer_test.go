@@ -528,3 +528,55 @@ func TestVerticalMotionKeepsColumnAcrossBoundSkill(t *testing.T) {
 		t.Fatal(c.cursor)
 	}
 }
+
+func TestSelectionDirectionAndAtomicEdits(t *testing.T) {
+	var c composer
+	c.setDraft("ae\u0301z")
+	c.edit(left)
+	c.edit(selectLeft)
+	if start, end := c.selectedRange(); start != 1 || end != 3 {
+		t.Fatalf("selected %d:%d", start, end)
+	}
+	c.edit(right)
+	if c.cursor != 3 || c.selecting {
+		t.Fatal("right failed to collapse selection", c.cursor)
+	}
+	c.edit(selectLeft)
+	c.insertPaste("paste", false)
+	if got := string(c.text); got != "apastez" {
+		t.Fatal(got)
+	}
+	c.edit(31)
+	if got := string(c.text); got != "ae\u0301z" {
+		t.Fatal(got)
+	}
+
+	c.setDraft("")
+	pasted := strings.Repeat("wide", 300)
+	c.insertPaste(pasted, true)
+	c.edit(selectLeft)
+	c.edit(23)
+	if len(c.text) != 0 {
+		t.Fatal("cut left a partial paste block")
+	}
+	c.edit(25)
+	if c.expandedDraft() != pasted {
+		t.Fatal("yank lost the paste block")
+	}
+}
+
+func TestVerticalSelectionSkipsHistory(t *testing.T) {
+	var c composer
+	c.remember("previous")
+	c.setDraft("abcdef")
+	c.layoutDraft(6, 4)
+	c.edit(selectUp)
+	c.edit(selectUp)
+	if start, end := c.selectedRange(); start != 2 || end != 6 || c.index != len(c.history) {
+		t.Fatalf("range %d:%d, history %d", start, end, c.index)
+	}
+	c.edit(del)
+	if string(c.text) != "ab" {
+		t.Fatal(string(c.text))
+	}
+}

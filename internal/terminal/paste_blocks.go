@@ -70,7 +70,7 @@ func imageBlock(id int, img *model.Image) ([]rune, pasteBlock) {
 
 func (c *composer) insertImage(img *model.Image) bool {
 	label, block := imageBlock(c.lastImageID+1, img)
-	return c.replaceWithPastes(c.cursor, c.cursor, label, c.cursor+len(label), []pasteBlock{block})
+	return c.insertAtSelection(label, []pasteBlock{block})
 }
 
 func (c *composer) draftImages() []model.Image {
@@ -214,7 +214,7 @@ func (c *composer) fitsEdit(start, end int, inserted []rune, blocks []pasteBlock
 func (c *composer) insertPaste(text string, compact bool) bool {
 	if !compact || utf8.RuneCountInString(text) <= 1000 {
 		chars := []rune(text)
-		return c.replaceWithPastes(c.cursor, c.cursor, chars, c.cursor+len(chars), nil)
+		return c.insertAtSelection(chars, nil)
 	}
 	lines := strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1
 	noun := "lines"
@@ -224,7 +224,7 @@ func (c *composer) insertPaste(text string, compact bool) bool {
 	id := c.lastPasteID + 1
 	label := []rune(fmt.Sprintf("[Pasted text #%d, %d %s]", id, lines, noun))
 	block := pasteBlock{end: len(label), id: id, text: text}
-	return c.replaceWithPastes(c.cursor, c.cursor, label, c.cursor+len(label), []pasteBlock{block})
+	return c.insertAtSelection(label, []pasteBlock{block})
 }
 
 // Paste spans in cut buffers and edit records are relative to the replaced text.
