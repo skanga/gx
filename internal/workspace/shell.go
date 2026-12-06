@@ -92,6 +92,8 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 	if cmd.Env == nil {
 		cmd.Env = childEnvironment()
 	}
+	// os/exec keeps the last value when the parent already set AI_AGENT.
+	cmd.Env = append(cmd.Env, "AI_AGENT=gx")
 	cmd.Dir = a.Target
 	configureProcess(cmd)
 	cmd.WaitDelay = time.Second

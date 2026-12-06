@@ -546,8 +546,17 @@ func (e UsageError) Error() string { return e.Message }
 func Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
 	var runtime Runtime
 	defer runtime.Close()
-	return runtime.Command(ctx, storage, cwd, args, out, notesOut)
+	err := runtime.Command(ctx, storage, cwd, args, out, notesOut)
+	if errors.Is(err, errAgentApproval) {
+		if _, err := fmt.Fprintln(notesOut, "gx mcp", err); err != nil {
+			return err
+		}
+		return ErrReported
+	}
+	return err
 }
+
+var errAgentApproval = errors.New("approve needs a person, so it does not run inside gx's own agent.")
 
 func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "add" || args[0] == "remove") {
@@ -569,34 +578,55 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 		return nil
 	}
-	if len(args) == 0 || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		_, err := fmt.Fprintln(out, Usage)
+	options := args
+	if end := slices.Index(options, "--"); end >= 0 {
+		options = options[:end]
+	}
+	if len(args) == 0 || slices.Contains(options, "--help") || slices.Contains(options, "-h") {
+		usage := Usage
+		if len(args) > 0 {
+			switch args[0] {
+			case "list":
+				usage = "usage: gx mcp list [--json]"
+			case "show":
+				usage = "usage: gx mcp show NAME [--json]"
+			}
+		}
+		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
 	var showName string
 	op := args[0]
 	args = args[1:]
 	switch op {
-	case "list":
+	case "list", "show":
+		var names []string
 		for _, arg := range args {
-			if arg == "--json" {
-				continue
+			switch {
+			case arg == "--json":
+			case arg == "--":
+				return UsageError{"gx mcp " + op + " takes no command after --."}
+			case arg != "-" && strings.HasPrefix(arg, "-"):
+				return UsageError{"unknown flag " + arg}
+			default:
+				names = append(names, arg)
 			}
-			msg := "gx mcp list takes no server name."
-			if strings.HasPrefix(arg, "-") {
-				msg = "unknown flag " + arg
+		}
+		if op == "list" && len(names) > 0 {
+			return UsageError{"gx mcp list takes no server name."}
+		}
+		if op == "show" {
+			if len(names) != 1 {
+				return UsageError{"gx mcp show needs one server NAME."}
 			}
-			return UsageError{msg}
+			showName = names[0]
 		}
-	case "show":
-		names := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--json" })
-		if len(names) != 1 || !validName.MatchString(names[0]) || strings.HasPrefix(names[0], "--") {
-			return UsageError{"gx mcp show takes one server name"}
-		}
-		showName = names[0]
 	case "approve", "reject":
 		if len(args) != 1 || !(validName.MatchString(args[0]) && !strings.HasPrefix(args[0], "--") || op == "approve" && args[0] == "--all") {
 			return UsageError{Usage}
+		}
+		if op == "approve" && os.Getenv("AI_AGENT") == "gx" {
+			return errAgentApproval
 		}
 	default:
 		return UsageError{Usage}
@@ -626,7 +656,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 				return r.show(ctx, server, out, slices.Contains(args, "--json"))
 			}
 		}
-		return fmt.Errorf("No MCP server named %s. gx mcp list shows them.", showName)
+		return fmt.Errorf("No MCP server named %s. gx mcp list shows them.", safeText(showName))
 	}
 	var names, lines []string
 	for _, s := range servers {

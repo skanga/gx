@@ -352,6 +352,19 @@ func TestShellOmitsConnectionKeys(t *testing.T) {
 	}
 }
 
+func TestShellIdentifiesAgent(t *testing.T) {
+	t.Setenv("AI_AGENT", "outer-agent")
+	w := testWorkspace(t)
+	command := "printenv AI_AGENT"
+	if runtime.GOOS == "windows" {
+		command = "echo %AI_AGENT%"
+	}
+	got, err := prep(t, w, "shell", map[string]string{"command": command}).Execute(context.Background())
+	if err != nil || !strings.Contains(got, "gx") || strings.Contains(got, "outer-agent") {
+		t.Fatalf("shell agent identity: %q, %v", got, err)
+	}
+}
+
 func TestConcurrentEditsRequireFreshPreviews(t *testing.T) {
 	w := testWorkspace(t)
 	put(t, w, "file", strings.Repeat("previous line\n", 100000))

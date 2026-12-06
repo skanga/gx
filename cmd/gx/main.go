@@ -294,11 +294,17 @@ func run() error {
 		}
 		var problem mcp.UsageError
 		if errors.As(err, &problem) {
-			if subcommand == "list" && slices.Contains(command[2:], "--json") {
-				if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "mcp_list", "error": problem.Error(), "code": "InvalidLocalSurfaceArgs"}); e != nil {
-					return e
+			if subcommand == "list" || subcommand == "show" {
+				options := command[2:]
+				if end := slices.Index(options, "--"); end >= 0 {
+					options = options[:end]
 				}
-				return errors.Join(errReported, &usageError{problem.Error()})
+				if slices.Contains(options, "--json") {
+					if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "mcp_" + subcommand, "error": problem.Error(), "code": "InvalidLocalSurfaceArgs"}); e != nil {
+						return e
+					}
+					return errors.Join(errReported, &usageError{problem.Error()})
+				}
 			}
 			return &usageError{problem.Error()}
 		}

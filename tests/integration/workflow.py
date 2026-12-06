@@ -4962,7 +4962,35 @@ assert listed[4]["file"] == str(project_file) and listed[4]["tools"] is None
 assert "needs $GX_FIXTURE_MISSING_TOKEN" in mcp("list").stdout
 bad = mcp("list", "extra", "--json", check=False)
 assert bad.returncode == 2 and not bad.stderr and json.loads(bad.stdout)["code"] == "InvalidLocalSurfaceArgs"
-mcp("reject", "project-docs")
+for verb, options, message in (
+    ("show", ["--json"], "gx mcp show needs one server NAME."),
+    ("show", ["docs", "extra", "--json"], "gx mcp show needs one server NAME."),
+    ("show", ["--oops", "--json"], "unknown flag --oops"),
+    ("list", ["--json", "--", "name"], "gx mcp list takes no command after --."),
+):
+    bad = mcp(verb, *options, check=False)
+    assert bad.returncode == 2 and not bad.stderr
+    assert json.loads(bad.stdout) == {"kind": "mcp_" + verb, "code": "InvalidLocalSurfaceArgs", "error": message}
+bad = mcp("show", "--", "--json", check=False)
+assert bad.returncode == 2 and not bad.stdout and "takes no command after --" in bad.stderr
+assert mcp("show", "--help").stdout == "usage: gx mcp show NAME [--json]\n"
+assert mcp("list", "-h").stdout == "usage: gx mcp list [--json]\n"
+bad = mcp("show", "--", "--help", check=False)
+assert bad.returncode == 2 and not bad.stdout
+agent_env = dict(mcp_env, AI_AGENT="gx")
+settings_before = profile_settings.read_bytes()
+for target in ("project-docs", "--all"):
+    refused = subprocess.run([binary, "mcp", "approve", target], cwd=repo, env=agent_env,
+                             text=True, capture_output=True)
+    assert refused.returncode == 1 and not refused.stdout
+    assert refused.stderr == "gx mcp approve needs a person, so it does not run inside gx's own agent.\n"
+    assert profile_settings.read_bytes() == settings_before
+nested = Terminal(extra_env={"AI_AGENT": "gx"})
+nested.send(b"/mcp approve project-docs")
+nested.expect(b"approve needs a person")
+nested.close(terminate=True)
+assert json.loads(mcp("list", "--json").stdout)["servers"][4]["status"] == "waiting_for_approval"
+subprocess.run([binary, "mcp", "reject", "project-docs"], cwd=repo, env=agent_env, check=True)
 mcp("approve", "--all")
 after = mcp("list", "--json")
 assert "sensitive-prefix" not in after.stderr and "GX_FIXTURE_UNSET" in after.stderr
