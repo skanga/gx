@@ -233,3 +233,58 @@ func TestCancelHTTPToolCall(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogCursorRestartKeepsLastGoodList(t *testing.T) {
+	c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+	c.modern = true
+	defer c.close()
+	const token = `"<&\u0061\/"`
+	var calls, code int
+	var failFirst bool
+	c.http.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		var msg struct {
+			ID     int
+			Params map[string]json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return nil, err
+		}
+		calls++
+		next := msg.Params["cursor"] != nil
+		if next && string(msg.Params["cursor"]) != token {
+			t.Errorf("cursor changed: %s", msg.Params["cursor"])
+		}
+		field := fmt.Sprintf(`"result":{"tools":[{"name":"page%d","inputSchema":{"type":"object"}}],"nextCursor":%s}`, calls, token)
+		if code != 0 && (failFirst || next) {
+			field = fmt.Sprintf(`"error":{"code":%d,"message":"error"}`, code)
+		} else if next {
+			field = `"result":{"tools":[]}`
+		}
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, msg.ID, field)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	var snapshot Server
+	if err := c.list(&snapshot); err != nil || calls != 2 {
+		t.Fatalf("initial listing: %v (%d calls)", err, calls)
+	}
+	for _, tc := range []struct {
+		code     int
+		first    bool
+		requests int
+	}{
+		{-32602, false, 4}, {-32602, false, 4}, {-32602, true, 1}, {-32603, false, 2},
+	} {
+		code, failFirst = tc.code, tc.first
+		before := calls
+		if err := c.list(&snapshot); err == nil || calls-before != tc.requests {
+			t.Fatalf("code %d: %v (%d calls)", code, err, calls-before)
+		}
+		if len(snapshot.Tools) != 1 || snapshot.Tools[0].Name != "page1" {
+			t.Fatalf("stale snapshot lost: %v", snapshot.Tools)
+		}
+	}
+}

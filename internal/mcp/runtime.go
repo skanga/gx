@@ -255,9 +255,6 @@ func (r *Runtime) load(s *Server) error {
 				c.catalog.ToolsError = &msg
 				return catalogRefusal(msg)
 			}
-			if errors.Is(err, errListChanged) {
-				return err
-			}
 			return nil
 		}
 	} else {

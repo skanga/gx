@@ -32,6 +32,7 @@ def change_catalog(listen_id):
 
 held_id = None
 listen_id = None
+catalog_page = 0
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
@@ -68,6 +69,22 @@ for line in sys.stdin:
     elif method == "initialize":
         send(dict(id=msg["id"], result={"protocolVersion": "2025-03-26", "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
     elif method == "tools/list":
+        if mode.startswith("cursor-"):
+            catalog_page += 1
+            cursor = r'"page\u0020<&\/"'
+            if "cursor" in msg["params"]:
+                assert '"cursor":' + cursor in line
+                if mode == "cursor-refused" or (mode == "cursor-restart" and catalog_page == 2):
+                    send(dict(id=msg["id"], error={"code": -32602, "message": "invalid cursor"}))
+                    continue
+            if mode == "cursor-change" and catalog_page == 1:
+                send(dict(method="notifications/tools/list_changed", params={}))
+            page = {"tools": [{"name": f"page{catalog_page}", "inputSchema": {"type": "object"}}]}
+            result = json.dumps(page)
+            if mode == "cursor-repeat" or (mode != "cursor-change" and "cursor" not in msg["params"]):
+                result = result[:-1] + ',"nextCursor":' + cursor + '}'
+            print('{"jsonrpc":"2.0","id":%d,"result":%s}' % (msg["id"], result), flush=True)
+            continue
         if mode == "refuse":
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue

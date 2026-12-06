@@ -17,7 +17,7 @@ import (
 
 const modernVersion = "2026-07-28"
 
-var errListChanged = errors.New("MCP tool list changed during discovery")
+var errInvalidCursor = errors.New("the server answered the list with an error")
 var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
@@ -245,7 +245,8 @@ func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
 
 func (c *rpcClient) list(s *Server) error {
 	err := c.listPages(s)
-	if errors.Is(err, errListChanged) {
+	if err == errInvalidCursor {
+		// Discard the unfinished pages and ask for a new first page.
 		return c.listPages(s)
 	}
 	return err
@@ -254,21 +255,24 @@ func (c *rpcClient) listPages(s *Server) error {
 	generation := c.generation.Load()
 	var expires time.Time
 	projections := map[string][]projection{}
-	var cursor string
+	var cursor json.RawMessage
 	totalBytes := 0
-	seenCursors := map[string]bool{}
 	names := map[string]bool{}
 	var tools []Tool
 	var omitted omissions
-	for page := 0; page < 256; page++ {
+	const maxPages = 100
+	for page := 1; ; page++ {
 		params := map[string]any{}
-		if page > 0 {
+		if cursor != nil {
 			params["cursor"] = cursor
 		}
 		result, err := c.call("tools/list", params)
 		if err != nil {
 			var rpc *responseError
 			if errors.As(err, &rpc) {
+				if rpc.Code == -32602 && cursor != nil {
+					return errInvalidCursor
+				}
 				return errors.New("the server answered the list with an error")
 			}
 			if errors.Is(err, errDuplicate) {
@@ -276,8 +280,11 @@ func (c *rpcClient) listPages(s *Server) error {
 			}
 			return errListUnreadable
 		}
-		if c.modern && string(result["resultType"]) != `"complete"` {
-			return errors.New("the server's answer was not a finished list")
+		if raw := result["resultType"]; raw != nil {
+			var kind string
+			if json.Unmarshal(raw, &kind) != nil || kind != "complete" {
+				return errors.New("the server's answer was not a finished list")
+			}
 		}
 		if c.modern {
 			var ttl uint64
@@ -318,16 +325,18 @@ func (c *rpcClient) listPages(s *Server) error {
 
 			tools = append(tools, t)
 		}
-		cursor = ""
-		if r := result["nextCursor"]; r != nil && json.Unmarshal(r, &cursor) != nil {
+		cursor = result["nextCursor"]
+		if string(cursor) == "null" {
+			cursor = nil
+		}
+		if cursor != nil && cursor[0] != '"' {
 			return errListUnreadable
 		}
-		if result["nextCursor"] == nil || string(result["nextCursor"]) == "null" {
-			if generation != c.generation.Load() {
-				return errListChanged
-			}
+		if cursor == nil || page == maxPages {
 			c.firstListFailed = false
 			c.expires = expires
+			// A change received during discovery makes this snapshot stale
+			// on the next use, even if its TTL has not expired.
 			c.listedGeneration = generation
 			if c.http != nil {
 				c.http.projections = projections
@@ -339,12 +348,7 @@ func (c *rpcClient) listPages(s *Server) error {
 			}
 			return nil
 		}
-		if seenCursors[cursor] {
-			return errors.New("server repeated a tools/list cursor")
-		}
-		seenCursors[cursor] = true
 	}
-	return errors.New("tool list exceeds page limit")
 }
 
 type connection struct {

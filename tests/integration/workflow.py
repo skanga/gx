@@ -4874,7 +4874,7 @@ fixture_dir = tmp / "server cwd"
 fixture_dir.mkdir()
 mcp_env["GX_FIXTURE_PRIVATE"] = "private"
 mcp_env["GX_FIXTURE_SCRIPT"] = str(root / "tests/integration/mcp_stdio.py")
-for mode in ("modern", "legacy", "refuse", "partial-ack", "stall"):
+for mode in ("modern", "legacy", "refuse", "partial-ack", "cursor-restart", "cursor-refused", "cursor-repeat", "cursor-change", "stall"):
     wire.write_text("")
     cfg = {"command": sys.executable, "args": ["${GX_FIXTURE_SCRIPT}"], "cwd": str(fixture_dir),
            "env": {"MODE": mode, "WIRE": str(wire), "EXPECTED_DIR": str(fixture_dir)}}
@@ -4889,6 +4889,14 @@ for mode in ("modern", "legacy", "refuse", "partial-ack", "stall"):
         continue
     assert result.returncode == 0 and shown["status"] == "ready"
     assert shown["version"] == ("2025-03-26" if mode == "legacy" else "2026-07-28")
+    if mode.startswith("cursor-"):
+        names = [tool["name"] for tool in shown["tools"]]
+        expected = {"cursor-change": ["page1"], "cursor-restart": ["page3", "page4"], "cursor-refused": [],
+                    "cursor-repeat": [f"page{i}" for i in range(1, 101)]}
+        assert names == expected[mode], (mode, names)
+        assert wire.read_text().splitlines().count("tools/list") == {"cursor-repeat": 100, "cursor-change": 1}.get(mode, 4)
+        assert shown["tools_error"] == ("the server answered the list with an error" if mode == "cursor-refused" else None)
+        continue
     if mode == "refuse":
         assert shown["tools_error"] == "a field is written twice" and not shown["tools"]
         continue
