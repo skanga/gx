@@ -63,3 +63,19 @@ func TestFallbackCapabilityForDeclaredModels(t *testing.T) {
 		}
 	}
 }
+
+func TestTextOnlyVisionReferences(t *testing.T) {
+	native := false
+	c := Client{Connection: &profile.ModProvider{VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text", Vision: &native}}}}
+	history := []model.Message{
+		{Role: "user", Content: "look", Images: []model.Image{{ID: 7}, {ID: 2}, {ID: 7}}},
+		{Role: "tool", Content: "tool output", Images: []model.Image{{ID: 4}}},
+	}
+	got := c.projectVisionReferences("text", history)
+	if got[0].Content != "look\n\n<available_images>\n[Image #2]\n[Image #7]\n</available_images>" || got[1].Content != "tool output" || len(got[0].Images)+len(got[1].Images) != 0 {
+		t.Fatal(got)
+	}
+	if history[0].Content != "look" || len(history[0].Images) != 3 || len(history[1].Images) != 1 {
+		t.Fatal("projection mutated source messages")
+	}
+}

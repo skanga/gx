@@ -90,11 +90,20 @@ func (a *Agent) pendingVisionIDs() []int {
 	for start >= 0 && messages[start].Role != "user" {
 		start--
 	}
-	if start < 0 || len(messages[start].Images) == 0 {
+	if start < 0 {
+		return nil
+	}
+	count := len(messages[start].Images)
+	for _, m := range messages[start+1:] {
+		if m.Role == "steering" {
+			count += len(m.Images)
+		}
+	}
+	if count == 0 {
 		return nil
 	}
 	images := a.Session.AttachmentCatalog()
-	current := images[len(images)-len(messages[start].Images):]
+	current := images[len(images)-count:]
 	settled := map[int]bool{}
 	calls := map[string]workspace.VisionRequest{}
 	for _, m := range messages[start+1:] {

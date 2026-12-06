@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/session"
 )
 
 type visionTransport func(*http.Request) (*http.Response, error)
@@ -166,5 +168,119 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				t.Fatal(op.Result)
 			}
 		})
+	}
+}
+
+func TestSteeredVisionIDsSurviveResume(t *testing.T) {
+	for _, initial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initial=%v", initial), func(t *testing.T) {
+			a, store := newTestAgent(t, "ask")
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			img := model.Image{MediaType: "image/png", Base64: "YQ=="}
+			// A legacy turn used an unnumbered attachment.
+			check(a.Session.Append(model.Message{Role: "user", Content: "before", Images: []model.Image{img}}))
+			var initialImages []model.Image
+			if initial {
+				initialImages = []model.Image{img}
+			}
+			check(a.Session.BeginTurn(model.Message{Role: "user", Content: "current", Images: initialImages}, "system", true))
+			check(a.Session.QueueSteering("second", []model.Image{img}, ""))
+			check(a.Session.QueueSteering("third", []model.Image{img}, ""))
+			id := a.Session.ID()
+			check(a.Session.Close())
+			var err error
+			a.Session, err = session.OpenID(store, a.Workspace.Root, id)
+			check(err)
+			_, cancel, err := a.Session.StartRequest(context.Background(), "")
+			check(err)
+			cancel()
+			want := []int{2, 3}
+			if initial {
+				want = append(want, 4)
+			}
+			if got := a.pendingVisionIDs(); !slices.Equal(got, want) {
+				t.Fatalf("pending %v, want %v", got, want)
+			}
+			messages := a.Session.VisionContextMessages()
+			var ids []int
+			for _, m := range messages {
+				for _, im := range m.Images {
+					ids = append(ids, im.ID)
+				}
+			}
+			if !slices.Equal(ids, append([]int{1}, want...)) {
+				t.Fatalf("projected IDs %v", ids)
+			}
+			for _, m := range a.Session.Messages() {
+				if m.Role == "steering" && m.Images[0].ID == 0 {
+					t.Fatal("steering lost its saved ID")
+				}
+			}
+		})
+	}
+}
+
+func TestImageSteeringDuringTextOnlyRequest(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	img := model.Image{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nsteered image"))}
+	native := false
+	c := &provider.Client{Model: "text", Connection: &profile.ModProvider{
+		Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1",
+		ToolChoice: "send", VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text", Vision: &native}},
+	}}
+	main, inspections := 0, 0
+	c.HTTP = &http.Client{Transport: visionTransport(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Model    string
+			Choice   string `json:"tool_choice"`
+			Messages []struct{ Content json.RawMessage }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		content, _ := json.Marshal(req.Messages)
+		if req.Model == "eyes" {
+			inspections++
+			if !strings.Contains(string(content), img.Base64) {
+				t.Fatal("missing steered image in vision request")
+			}
+			return chatReply(`{"images":[{"image_id":1,"status":"ok","summary":"caption","details":[],"visible_text":[]}]}`, nil), nil
+		}
+		main++
+		if strings.Contains(string(content), img.Base64) {
+			t.Fatal("image sent to text model")
+		}
+		switch main {
+		case 1:
+			if err := a.Session.QueueSteering("inspect this", []model.Image{img}, ""); err != nil {
+				return nil, err
+			}
+			return nil, r.Context().Err()
+		case 2:
+			if req.Choice != "required" || strings.Count(string(content), "[Image #1]") != 1 {
+				t.Fatalf("incorrect vision request: %s", content)
+			}
+			return chatReply("", &model.Call{ID: "inspect", Name: "vision", Arguments: `{"image_ids":[1],"focus":"caption"}`}), nil
+		case 3:
+			if req.Choice == "required" || inspections != 1 {
+				t.Fatalf("choice=%s inspections=%d last=%s", req.Choice, inspections, req.Messages[len(req.Messages)-1].Content)
+			}
+			return chatReply("done", nil), nil
+		default:
+			t.Fatalf("unexpected text request %d", main)
+			return nil, nil
+		}
+	})}
+	a.Provider = c
+	if err := a.RunWithImages(context.Background(), "start", nil); err != nil {
+		t.Fatal(err)
+	}
+	if main != 3 {
+		t.Fatalf("got %d text requests", main)
 	}
 }

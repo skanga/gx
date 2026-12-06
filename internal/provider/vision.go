@@ -210,18 +210,33 @@ func (c *Client) projectVisionReferences(name string, history []model.Message) [
 	}
 	var projected []model.Message
 	for i, m := range history {
-		if m.Role != "user" || len(m.Images) == 0 {
+		if len(m.Images) == 0 {
 			continue
 		}
 		if projected == nil {
 			projected = slices.Clone(history)
 		}
+		projected[i].Images = nil
+		if m.Role != "user" {
+			continue
+		}
+		var ids []int
 		for _, im := range m.Images {
 			if im.ID > 0 {
-				projected[i].Content += fmt.Sprintf("\n[Image #%d]", im.ID)
+				ids = append(ids, im.ID)
 			}
 		}
-		projected[i].Images = nil
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			var refs strings.Builder
+			for _, id := range slices.Compact(ids) {
+				fmt.Fprintf(&refs, "\n[Image #%d]", id)
+			}
+			if projected[i].Content != "" {
+				projected[i].Content += "\n\n"
+			}
+			projected[i].Content += "<available_images>" + refs.String() + "\n</available_images>"
+		}
 	}
 	if projected != nil {
 		return projected

@@ -413,17 +413,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	tools, behind := turnWorkspace.ToolCatalog()
 	textOnlyVision := turnWorkspace.InspectImages != nil
+	contextMessages := a.Session.ContextMessages
 	if textOnlyVision {
-		catalog := a.Session.AttachmentCatalog()
-		if len(catalog) > 0 && turnWorkspace.AllowsAgentTool("vision") {
-			var refs strings.Builder
-			refs.WriteString("\n<available_images>")
-			for _, im := range catalog {
-				fmt.Fprintf(&refs, "\n[Image #%d]", im.ID)
-			}
-			refs.WriteString("\n</available_images>")
-			refs.WriteString("\nUse vision with the selected image IDs to obtain evidence before making visual claims.")
-			basePrompt += refs.String()
+		contextMessages = a.Session.VisionContextMessages
+		if turnWorkspace.AllowsAgentTool("vision") {
+			basePrompt += "\nUse vision with the selected image IDs to obtain evidence before making visual claims."
 		}
 	}
 	if len(behind) > 0 {
@@ -435,7 +429,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	basePrompt += turnWorkspace.MCP.Menu()
 	requestHistory := func() []model.Message {
-		history := append([]model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}, a.Session.ContextMessages()...)
+		history := append([]model.Message{{Role: "system", Content: basePrompt + "\n" + instructions}}, contextMessages()...)
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
 		return history
 	}
