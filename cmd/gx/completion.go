@@ -109,7 +109,7 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
+	"config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }

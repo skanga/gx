@@ -37,7 +37,7 @@ type Workspace struct {
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
 	Root                  string
-	omitInstructions      bool
+	OmitInstructions      bool
 	MaxAgentSteps         uint64
 	AutoCompactPercent    uint64
 	MaxToolResultBytes    uint64
@@ -160,7 +160,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
-	w.omitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
+	w.OmitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
 	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
 		n, set, err := profile.SavedLimit(storage, key)
 		if err != nil {
@@ -322,7 +322,7 @@ func readTextFrom(f io.Reader, path string) (string, error) {
 
 // Instructions returns the root and nested AGENTS.md files in precedence order.
 func (w *Workspace) Instructions(path string) (string, error) {
-	if w.omitInstructions {
+	if w.OmitInstructions {
 		return "", nil
 	}
 	target, err := w.resolve(path)

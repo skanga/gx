@@ -234,6 +234,21 @@ func TestAskCLI(t *testing.T) {
 		check(invoke("inspect file", 0, "--no-save", "--json"))
 	}
 	t.Setenv("GX_TEST_CONTEXT", "off")
+	check(invoke("inspect file", 0, "--no-save", "--config", "context=true", "--config", "context=off", "--json"))
+	t.Setenv("GX_TEST_CONTEXT", "on")
+	check(invoke("inspect file", 0, "--no-save", "--json"))
+	check(invoke("inspect file", 1, "--no-save", "--config", "max_agent_steps=1", "--json"))
+	if result.Error != "StepLimit" {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_MAX_AGENT_STEPS", "0")
+	check(invoke("inspect file", 0, "--no-save", "--config", "max_agent_steps=1", "--json"))
+	t.Setenv("GX_MAX_AGENT_STEPS", "")
+	check(invoke("inspect file", 2, "--config", "fast_mode=bogus", "--config", "fast_mode=on", "--json"))
+	if result.Error != "InvalidAskArgs" {
+		t.Fatal(result)
+	}
+	t.Setenv("GX_TEST_CONTEXT", "off")
 	check(invoke("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "--no-save", "--json"))
 	t.Setenv("GX_TEST_CONTEXT", "")
 	lines := strings.Split(strings.TrimSpace(invoke("", 0, "--stream-events", "--full-access", "inspect", "file")), "\n")

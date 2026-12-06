@@ -30,7 +30,80 @@ import (
 	"gx/internal/workspace"
 )
 
+type askOverrides struct {
+	effort                       string
+	fast, ultra, strict, context *bool
+	limits                       map[string]uint64
+}
+
+func (o *askOverrides) set(raw string) error {
+	key, value, ok := strings.Cut(raw, "=")
+	if !ok || key == "" {
+		return errors.New("--config needs key=value, such as --config fast_mode=on")
+	}
+	switch key {
+	case "effort":
+		v, err := model.ParseEffort(value)
+		if err != nil {
+			return err
+		}
+		o.effort = v
+	case profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting:
+		n, ok := profile.ParseLimit(key, value)
+		if !ok {
+			return fmt.Errorf("invalid value for %s: %s", key, value)
+		}
+		if o.limits == nil {
+			o.limits = make(map[string]uint64)
+		}
+		o.limits[key] = n
+	case "fast_mode", "ultrafast_mode", "provider_strict", "context":
+		enabled := value == "on" || value == "true"
+		if !enabled && value != "off" && value != "false" {
+			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
+		}
+		switch key {
+		case "fast_mode":
+			o.fast = &enabled
+		case "ultrafast_mode":
+			o.ultra = &enabled
+		case "provider_strict":
+			o.strict = &enabled
+		case "context":
+			o.context = &enabled
+		}
+	case "sandbox_team", "sandbox_project":
+		return errors.New("the sandbox destination is saved with gx config set, never for one run")
+	default:
+		return fmt.Errorf("unsupported one-run setting %s", key)
+	}
+	return nil
+}
+
+func (o askOverrides) apply(w *workspace.Workspace) {
+	if o.context != nil {
+		w.OmitInstructions = !*o.context
+	}
+	if o.strict != nil && profile.RoutingEnvironment().Strict == nil {
+		w.Routing.Strict = o.strict
+	}
+	for key, n := range o.limits {
+		if _, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(profile.LimitEnv(key)))); ok {
+			continue
+		}
+		switch key {
+		case profile.StepSetting:
+			w.MaxAgentSteps = n
+		case profile.ToolBytesSetting:
+			w.MaxToolResultBytes = n
+		case profile.CompactSetting:
+			w.AutoCompactPercent = n
+		}
+	}
+}
+
 type askOptions struct {
+	overrides                                               askOverrides
 	finalReply                                              *string
 	explicitProvider                                        string
 	directories                                             profile.DirectoryLaunch
@@ -43,6 +116,7 @@ type askOptions struct {
 }
 
 func (o *askOptions) flags(f *flag.FlagSet) {
+	f.Func("config", "override a setting for this request (key=value, repeatable)", o.overrides.set)
 	f.Func("image", "attach an image file (repeatable)", func(path string) error { o.imagePaths = append(o.imagePaths, path); return nil })
 	f.BoolFunc("json", "write one JSON result", func(string) error { o.json = true; o.events = false; return nil })
 	f.BoolFunc("stream-events", "stream lifecycle events as JSON lines", func(string) error { o.json = false; o.events = true; return nil })
@@ -265,6 +339,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, "WorkspaceError", err)
 	}
+	o.overrides.apply(w)
 	warnProjectSettings("gx ask:")
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
@@ -306,6 +381,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	client.Routing = w.Routing.With(client.Routing)
+	runEffort := o.overrides.effort
+	if effort != "" {
+		runEffort = ""
+	}
+	if fast == nil {
+		fast = o.overrides.fast
+	}
+	if ultra == nil {
+		ultra = o.overrides.ultra
+	}
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}
@@ -363,6 +448,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	client.FastMode = func() bool { return s.FastMode(fast, defaultFast) }
 	client.ReasoningEffort = s.ReasoningEffort
+	if runEffort != "" {
+		client.ReasoningEffort = func() string { return runEffort }
+	}
 	if err = s.TrackLive(client.Model); err != nil {
 		return fail(1, "SessionError", err)
 	}
@@ -384,7 +472,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 				return fail(1, "TerminalError", err)
 			}
 		}
-		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
+		display.header(client.Model, client.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), color, background)
 		defer display.finishLine()
 	}
 	a := agent.Agent{HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
