@@ -85,17 +85,22 @@ func (s *Session) ChildID(name string) string {
 
 // ArchiveChild keeps the last transcript address readable after a close.
 func (s *Session) ArchiveChild(name string) error {
-	_, err := s.archiveChild(name, nil)
+	_, err := s.endListedWork(name, nil, true, "")
 	return err
 }
 
 // ArchiveListedChild commits removal and the report owed for cancelled work
 // together, so recovery cannot restart the work or lose the close notice.
 func (s *Session) ArchiveListedChild(name string, work ChildWork) (string, error) {
-	return s.archiveChild(name, &work)
+	return s.endListedWork(name, &work, true, "")
 }
 
-func (s *Session) archiveChild(name string, work *ChildWork) (string, error) {
+// StopListedChild retires the pending work and saves its report while keeping the conversation.
+func (s *Session) StopListedChild(name string, work ChildWork, evidence string) (string, error) {
+	return s.endListedWork(name, &work, false, evidence)
+}
+
+func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evidence string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.state.Children[name]
@@ -117,22 +122,29 @@ func (s *Session) archiveChild(name string, work *ChildWork) (string, error) {
 				dropped++
 			}
 		}
+		cause, verb := "user_close", "closed"
+		if !archive {
+			cause, verb = "user_stop", "stopped"
+		}
 		if active.WorkID != "" {
 			if active.ReportedThrough == 0 && work.reportsSuccess(active) {
-				report = active.report("cancelled", "", "user_close", dropped)
+				report = active.report("cancelled", evidence, cause, dropped)
 			} else if dropped > 0 {
 				notice := ChildTask{Agent: name, ChildID: id}
-				output := fmt.Sprintf("The user closed it, and %d of your messages waiting for it were dropped.", dropped)
-				report = notice.report("cancelled", output, "user_close", dropped)
+				output := fmt.Sprintf("The user %s it, and %d of your messages waiting for it were dropped.", verb, dropped)
+				report = notice.report("cancelled", output, cause, dropped)
 			}
 		}
 		if report != "" {
 			next.ChildReports = append(slices.Clip(next.ChildReports), report)
 		}
 	}
+	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(task ChildTask) bool { return task.ChildID == id })
+	if !archive {
+		return report, s.saveMetadata(next)
+	}
 	next.Children = maps.Clone(next.Children)
 	delete(next.Children, name)
-	next.ChildTasks = slices.DeleteFunc(slices.Clone(next.ChildTasks), func(task ChildTask) bool { return task.ChildID == id })
 	next.ChildOrder = slices.DeleteFunc(slices.Clone(next.ChildOrder), func(n string) bool { return n == name })
 	next.ClosedChildren = maps.Clone(next.ClosedChildren)
 	if next.ClosedChildren == nil {

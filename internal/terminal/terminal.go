@@ -1604,7 +1604,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	childDrafts := map[string]*composer{}
 	var directChildID string
 	var initialMainTurns int
-	var cancelDirect context.CancelCauseFunc
 	var childFinished <-chan error
 	var directErr error
 	var pager *transcriptPager
@@ -1971,10 +1970,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		cause := new(agent.SessionSwitch)
 		cancelTurn(cause)
 		err := <-done
-		if cancelDirect != nil {
-			cancelDirect(nil)
-			cancelDirect = nil
-		}
 		directChildID = ""
 		childFinished = nil
 		done, cancel, cancelTurn = nil, nil, nil
@@ -2530,16 +2525,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case directErr = <-childFinished:
 				default:
 				}
-				if directErr != nil {
+				if errors.Is(directErr, context.Canceled) {
+					pager.agents.notice = "Interrupted. What can gx do differently?"
+				} else if directErr != nil {
 					pager.agents.notice = clean(directErr.Error())
 				}
 				if err != nil {
 					pager.agents.notice = clean(err.Error())
 				}
-			}
-			if cancelDirect != nil {
-				cancelDirect(nil)
-				cancelDirect = nil
 			}
 			childFinished = nil
 			directChildID = ""
@@ -2827,12 +2820,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if ev.key == 3 && !list.browsing && directChildID == list.selected && cancelDirect != nil && childFinished != nil {
-					cancelDirect(agent.ErrUserInterrupt)
-					continue
+				if ev.key != 27 || ev.pasted {
+					list.interruptDeadline = time.Time{}
 				}
-				if ev.key == 3 && !list.browsing && t.Agent.InterruptDirectChild(list.selected) {
-					continue
+				if !ev.pasted && !list.browsing && (ev.key == 3 || ev.key == 27) {
+					if working, _ := t.Agent.ChildScreenState(list.selected); working {
+						if ev.key == 27 && !time.Now().Before(list.interruptDeadline) {
+							list.interruptDeadline = time.Now().Add(time.Second)
+						} else {
+							list.interruptDeadline = time.Time{}
+							if err := t.Agent.InterruptListedChild(list.selected); err != nil {
+								list.notice = clean(err.Error())
+							} else {
+								list.notice = "Interrupted. What can gx do differently?"
+							}
+						}
+						pager.render(t, 0)
+						continue
+					}
 				}
 				if prompt, handled := list.editChild(ev); handled {
 					if prompt != "" {
@@ -2857,8 +2862,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						initialMainTurns = t.Agent.Session.TurnCount()
 						workingTurn = true
 						t.startTurnClock()
-						childCtx, childCancel := context.WithCancelCause(ctx)
-						cancelDirect = childCancel
 						completion := make(chan error, 1)
 						childFinished = completion
 						directErr = nil
@@ -2868,7 +2871,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pagerTick = pagerTimer.C
 						}
 						go func(result chan error) {
-							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, confirm, func(err error) { completion <- err })
+							result <- t.Agent.RunInteractiveChild(ctx, ctx, row, prompt, confirm, func(err error) { completion <- err })
 						}(done)
 					}
 					pager.render(t, 0)

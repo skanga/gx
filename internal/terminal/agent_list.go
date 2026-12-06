@@ -38,6 +38,8 @@ type agentList struct {
 	mainSeen         uint64
 	sourceID         string
 	generation       os.FileInfo
+
+	interruptDeadline time.Time
 }
 
 func (l *agentList) refresh(t *Terminal) {
@@ -411,11 +413,18 @@ func (l *agentList) input(k key) bool {
 	return !l.browsing && l.index(l.selected) <= 0
 }
 
-func (l *agentList) footer(height, width int, note agent.ActivityNote) []string {
+func (l *agentList) footer(height, width int, note agent.ActivityNote, working bool) []string {
 	if !l.browsing {
 		draft := l.draft()
 		prompt, _ := draft.viewport(max(1, width-4))
-		hint := withActivityNote("PgUp/PgDn scroll · Ctrl+X agents · Esc main", note, width)
+		action := "Esc main"
+		if working {
+			action = "Esc twice to interrupt"
+		}
+		hint := withActivityNote("PgUp/PgDn scroll · Ctrl+X agents · "+action, note, width)
+		if time.Now().Before(l.interruptDeadline) {
+			hint = "esc again to interrupt"
+		}
 		lines := []string{hint, "> " + clean(prompt)}
 		if wait := subagentWaitLabel(note, agentSwitchKey(draft, false)); wait != "" {
 			lines = append([]string{wait}, lines...)

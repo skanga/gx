@@ -10,6 +10,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/session"
 )
 
 func TestChildReportingRulesAcrossResume(t *testing.T) {
@@ -99,13 +100,23 @@ func TestChildReportingRulesAcrossResume(t *testing.T) {
 
 // A user's close interrupts the delegated turn and drops the next queued
 // message. The parent receives one report, even while its own request is open.
-func TestUserClosesDelegatedWorkWithQueuedMessage(t *testing.T) {
-	a, _ := newTestAgent(t, "auto")
+func TestUserEndsDelegatedWorkWithQueuedMessage(t *testing.T) {
+	for _, action := range []string{"stop", "close"} {
+		t.Run(action, func(t *testing.T) { userEndsDelegatedWork(t, action) })
+	}
+}
+
+func userEndsDelegatedWork(t *testing.T, action string) {
+	a, store := newTestAgent(t, "full-access")
 	mainReady, childReady, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	report := make(chan string, 2)
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
-			if msgs[len(msgs)-1].Content != "First task." {
+			last := msgs[len(msgs)-1]
+			if action == "stop" && last.Content == "First task." {
+				return model.Message{Role: "assistant", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "notes.txt", "content": "partial"})}}, nil
+			}
+			if last.Content != "First task." && last.ToolCallID != "edit" {
 				return model.Message{}, errors.New("queued child message ran")
 			}
 			close(childReady)
@@ -149,7 +160,13 @@ func TestUserClosesDelegatedWorkWithQueuedMessage(t *testing.T) {
 		}
 	}
 	row := a.Session.AgentRoster()[0]
-	if err := a.CloseListedChild(row, true); err != nil {
+	var err error
+	if action == "stop" {
+		err = a.InterruptListedChild(row.ID)
+	} else {
+		err = a.CloseListedChild(row, true)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if saved := a.Session.PendingChildReports(); len(saved) != 1 {
@@ -164,12 +181,26 @@ func TestUserClosesDelegatedWorkWithQueuedMessage(t *testing.T) {
 		t.Fatalf("got %d delivered reports", len(report))
 	}
 	text := <-report
-	for _, want := range []string{`"cause":"user_close"`, `"dropped":1`, `"work_id":"first"`, `"outcome":"cancelled"`} {
+	for _, want := range []string{`"cause":"user_` + action + `"`, `"dropped":1`, `"work_id":"first"`, `"outcome":"cancelled"`} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %s in %s", want, text)
 		}
 	}
-	if a.Session.HasChild("worker") || a.Session.HasPendingForegroundWork() {
+	if a.Session.HasChild("worker") != (action == "stop") || a.Session.HasPendingForegroundWork() {
 		t.Fatal("closed work remained active")
+	}
+	if action == "stop" && !strings.Contains(text, "Files it changed before it ended: notes.txt") {
+		t.Fatalf("missing edit evidence: %s", text)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.Session, err = session.OpenID(store, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Session.HasPendingForegroundWork() || (a.Session.ChildID("worker") == row.ID) != (action == "stop") {
+		t.Fatal("resumed parent has incorrect child state")
 	}
 }

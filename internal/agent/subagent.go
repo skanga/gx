@@ -51,7 +51,7 @@ type askChild struct {
 	agent       *Agent
 	done        chan struct{}
 	ctx         context.Context
-	cancel      context.CancelFunc
+	cancel      context.CancelCauseFunc
 	awaiting    bool
 	toolName    string
 	toolStart   time.Time
@@ -567,7 +567,7 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func(context.Context) string) {
 	h := a.children
 	if child.ctx == nil {
-		child.ctx, child.cancel = context.WithCancel(h.ctx)
+		child.ctx, child.cancel = context.WithCancelCause(h.ctx)
 	}
 	ctx := child.ctx
 	prev := child.done
@@ -779,6 +779,7 @@ type childEnd int
 
 const (
 	stopByParent childEnd = iota
+	stopByUser
 	closeByParent
 	closeByUser
 )
@@ -797,6 +798,8 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			reason := "Your parent stopped you before answering this request. Do not retry it."
 			if end == closeByUser {
 				reason = "The person closed you before this request was answered. Do not retry it."
+			} else if end == stopByUser {
+				reason = "The person stopped you before this request was answered. Do not retry it."
 			} else if end == closeByParent {
 				reason = "Your parent closed you before answering this request. Do not retry it."
 			}
@@ -805,7 +808,11 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		}
 		n = child.outstanding
 		if child.cancel != nil {
-			child.cancel()
+			var cause error
+			if end == stopByUser {
+				cause = ErrUserInterrupt
+			}
+			child.cancel(cause)
 		}
 		child.outstanding = 0
 		h.mu.Unlock()
@@ -840,7 +847,7 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		return result + ".", ""
 	}
 	var err error
-	if end == closeByUser {
+	if end == closeByUser || end == stopByUser {
 		// Serialize durable and live enqueue order with other children's reports.
 		var work session.ChildWork
 		if child != nil {
@@ -848,7 +855,19 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		}
 		h.mu.Lock()
 		var report string
-		report, err = a.Session.ArchiveListedChild(name, work)
+		if end == stopByUser {
+			var evidence string
+			for _, task := range a.Session.PendingChildTasks() {
+				if child != nil && task.ChildID == child.agent.Session.ID() {
+					_, _, evidence = child.agent.Session.ChildTaskEvidence(task.WorkID)
+					evidence = limitChildOutput("The user stopped its turn before it finished."+evidence, child.agent.Workspace.MaxToolResultBytes)
+					break
+				}
+			}
+			report, err = a.Session.StopListedChild(name, work, evidence)
+		} else {
+			report, err = a.Session.ArchiveListedChild(name, work)
+		}
 		if err == nil && report != "" {
 			h.pending++
 			h.enqueueReport(finishedReport{text: report})
@@ -858,7 +877,13 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		err = a.Session.ArchiveChild(name)
 	}
 	if err != nil {
+		if end == stopByUser {
+			return err.Error(), "host_failure"
+		}
 		return fmt.Sprintf("The close of %s could not be saved: %v", name, err), "close_not_saved"
+	}
+	if end == stopByUser {
+		return "Stopped " + name + ".", ""
 	}
 	result := "Closed " + name
 	if n > 0 {
@@ -1147,12 +1172,6 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 // The same writer can return to delegated work after the direct turn.
 func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
 	root := a.rootAgent()
-	ctx, cancel := context.WithCancelCause(ctx)
-	root.directCancels.Store(c.Session.ID(), cancel)
-	defer func() {
-		root.directCancels.Delete(c.Session.ID())
-		cancel(nil)
-	}()
 	approval, previousConfirm, questions := c.parentApproval, c.Confirm, c.AskQuestions
 	c.parentApproval = nil
 	c.Confirm = confirm
@@ -1405,13 +1424,25 @@ func (a *Agent) RosterActivity(id string, now time.Time) string {
 	return "working " + elapsed.String()
 }
 
-// InterruptDirectChild cancels the selected user-started turn.
-func (a *Agent) InterruptDirectChild(id string) bool {
-	cancel, ok := a.directCancels.Load(id)
-	if ok {
-		cancel.(context.CancelCauseFunc)(ErrUserInterrupt)
+// InterruptListedChild stops work on the selected writer, including queued parent messages.
+func (a *Agent) InterruptListedChild(id string) error {
+	writer, ok := a.runningChildren.Load(id)
+	if !ok {
+		return errors.New("This child has no running turn.")
 	}
-	return ok
+	c := writer.(*Agent)
+	parent := c.parentAgent
+	return parent.onInteractiveHost(func() error {
+		child := parent.children.named[c.agentName]
+		if child == nil || child.agent != c {
+			return errors.New("This child is no longer available.")
+		}
+		message, problem := parent.endOneChild(c.agentName, stopByUser)
+		if problem != "" {
+			return errors.New(message)
+		}
+		return nil
+	})
 }
 
 // SteerChild saves input on the writer for the selected child's current turn.

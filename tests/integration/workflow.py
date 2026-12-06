@@ -1579,7 +1579,7 @@ class Terminal:
             os.kill(self.pid, signal.SIGTERM)
         elif not finished:
             # A visible reply can precede the durable end of the turn.
-            states = re.findall(rb"\x1b\]7501;state=([a-z]+)", self.output)
+            states = re.findall(rb"\x1b\]7501;state=([a-z]+):app=gx", self.output)
             while states and states[-1] == b"working":
                 self.expect(b"\x1b]7501;state=")
                 self.expect(b"\x1b\\")
@@ -2361,7 +2361,9 @@ try:
     assert msgs[-1]["content"] == "Continue the helper conversation."
     assert any(m.get("content") == "Check the nested fixture." for m in msgs)
     assert not any(m.get("content") == prompt for m in msgs)
-    os.write(t.fd, b"\x1b")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"main\r")
     t.expect(b"\x1b[?1049l")
     t.expect(b"waiting on 1 subagent (")
     t.expect(b"2 subagents working")
@@ -5921,7 +5923,7 @@ finally:
 # Pending input in other roots stays on its own screen. Multiple waits
 # collapse to a count, and continuing a turn clears only its notice.
 notice_env = {"GX_HOME": str(tmp / "notice-state"), "GX_MODE": "ask"}
-host = Terminal(flags=("--instances", "3"), extra_env=notice_env, first_output=b"gx 1/3")
+host = Terminal(flags=("--instances", "3"), extra_env=notice_env, first_output=b"gx 1/3", second_http=True)
 host.expect(b"gx> ")
 requests.clear()
 steps = [("ask_user_question", {"questions": [{"question": "Choose the report format.",
@@ -5992,6 +5994,21 @@ steps = []
 os.write(host.fd, b"y\r")
 host.expect(b"Child turn finished.")
 assert (repo / "host-notice.txt").read_text() == "reviewed"
+# Stop the selected writer while it is waiting for a model reply.
+prompt = "Wait while I interrupt the writer."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    host.send(prompt.encode())
+    host.expect(b"Working")
+    assert held.wait(10)
+    os.write(host.fd, b"\x1b")
+    host.expect(b"esc again to interrupt")
+    os.write(host.fd, b"\x1b")
+    host.expect(b"What can gx do differently?")
+finally:
+    release.set()
+    del suspended_requests[prompt]
 # Close a working child from a different root while its next edit awaits approval.
 requests.clear()
 steps = [("write_file", {"path": "closed-child-edit", "content": "unexpected"})]
