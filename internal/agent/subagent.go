@@ -283,8 +283,8 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 				if task.UserStarted {
 					starter = turnStarter(task, child.Messages())
 				}
-				found, completed, evidence := child.ChildTaskEvidence(task.WorkID)
-				if !owned && a.children != nil && a.parentAgent == nil && (found || task.RecoveredChildren) && child.HasPendingForegroundWork() {
+				evidence := child.ChildTaskEvidence(task.WorkID)
+				if !owned && a.children != nil && a.parentAgent == nil && (evidence.Found || task.RecoveredChildren) && child.HasPendingForegroundWork() {
 					if child.HasPendingTurn() {
 						err = child.MarkInterrupted("")
 					}
@@ -300,10 +300,10 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					resume = append(resume, task)
 					continue
 				}
-				if found {
-					outcome, output = "interrupted", "gx stopped before it finished."+evidence
-					if completed {
-						outcome, output = "completed", evidence
+				if evidence.Found {
+					outcome, output = "interrupted", evidence.EndedOutput("gx stopped before it finished.", "What it had written")
+					if evidence.Completed {
+						outcome, output = "completed", evidence.Reply
 					}
 				}
 				if task.ReportedThrough > 0 && len(child.Messages()) <= task.ReportedThrough {
@@ -312,7 +312,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 				if outcome == "interrupted" && child.HasPendingTurn() {
 					err = child.MarkInterrupted("")
 				}
-				if err == nil && !(task.RecoveredChildren && !found) {
+				if err == nil && !(task.RecoveredChildren && !evidence.Found) {
 					err = child.SetChildWork("", outcome)
 				}
 			}
@@ -325,9 +325,9 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 		}
 		report := work.TurnReport(starter, outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
 		if task.RecoveredChildren && outcome == "lost" {
-			report = ""
+			report = session.ChildReport{}
 		}
-		if err := a.Session.SaveChildReport(task, report); err != nil {
+		if _, err := a.Session.SaveChildReport(task, report); err != nil {
 			return nil, err
 		}
 	}
@@ -576,10 +576,10 @@ func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
 // The parent schedules and stops work. The lock orders a stop against the
 // worker publishing its finished report, including while the parent is busy.
 func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message string) {
-	a.startChildWork(child, task, func(ctx context.Context) string { return a.runChild(ctx, child.agent, task, message) })
+	a.startChildWork(child, task, func(ctx context.Context) session.ChildReport { return a.runChild(ctx, child.agent, task, message) })
 }
 
-func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func(context.Context) string) {
+func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func(context.Context) session.ChildReport) {
 	h := a.children
 	if child.ctx == nil {
 		child.ctx, child.cancel = context.WithCancelCause(h.ctx)
@@ -622,7 +622,8 @@ func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func
 			return
 		}
 		child.outstanding--
-		h.enqueueReport(finishedReport{text: report, err: h.parent.SaveChildReport(task, report)})
+		text, err := h.parent.SaveChildReport(task, report)
+		h.enqueueReport(finishedReport{text: text, err: err})
 	}()
 }
 
@@ -639,7 +640,7 @@ func (a *Agent) pendingTurnReporter(task session.ChildTask, save func(string, in
 		if last.Role != "assistant" || len(last.Calls) != 0 {
 			return nil
 		}
-		text := a.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), "completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), a.Workspace.MaxToolResultBytes))
+		text := a.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), "completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), a.Workspace.MaxToolResultBytes)).Message(false)
 		if text != "" {
 			if err := save(text, len(msgs)); err != nil {
 				return err
@@ -985,18 +986,24 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		}
 		h.mu.Lock()
 		var report string
-		if end == stopByUser {
-			var evidence string
+		reason := "The user stopped its turn before it finished."
+		if end == closeByUser {
+			reason = "The user closed it before it finished. A later message to its name starts a new one."
+		}
+		output := reason
+		if child != nil {
 			for _, task := range a.Session.PendingChildTasks() {
-				if child != nil && task.ChildID == child.agent.Session.ID() {
-					_, _, evidence = child.agent.Session.ChildTaskEvidence(task.WorkID)
-					evidence = limitChildOutput("The user stopped its turn before it finished."+evidence, child.agent.Workspace.MaxToolResultBytes)
+				if task.ChildID == child.agent.Session.ID() {
+					evidence := child.agent.Session.ChildTaskEvidence(task.WorkID)
+					output = limitChildOutput(evidence.EndedOutput(reason, "What it had written"), child.agent.Workspace.MaxToolResultBytes)
 					break
 				}
 			}
-			report, err = a.Session.StopListedChild(name, work, evidence)
+		}
+		if end == stopByUser {
+			report, err = a.Session.StopListedChild(name, work, output)
 		} else {
-			report, err = a.Session.ArchiveListedChild(name, work)
+			report, err = a.Session.ArchiveListedChild(name, work, output)
 		}
 		if err == nil && report != "" {
 			h.pending++
@@ -1199,7 +1206,7 @@ func (a *Agent) closeListedPath(parent *session.Session, path, id string, host *
 	}
 	if !nested {
 		if host == nil {
-			_, err := parent.ArchiveListedChild(name, session.ChildWork{})
+			_, err := parent.ArchiveListedChild(name, session.ChildWork{}, "The user closed it before it finished. A later message to its name starts a new one.")
 			return err
 		}
 		message, problem := a.endOneChild(name, closeByUser)
@@ -1265,7 +1272,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 	if err != nil {
 		return err
 	}
-	a.startChildWork(child, task, func(worker context.Context) string {
+	a.startChildWork(child, task, func(worker context.Context) session.ChildReport {
 		c.childWorkID = task.WorkID
 		defer func() { c.childWorkID = "" }()
 		start := len(c.Session.Messages())
@@ -1374,7 +1381,8 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	if saveErr != nil {
 		return errors.Join(err, saveErr)
 	}
-	return errors.Join(err, a.Session.SaveChildReport(task, report))
+	_, saveErr = a.Session.SaveChildReport(task, report)
+	return errors.Join(err, saveErr)
 }
 
 type rosterTurn struct {
@@ -1599,7 +1607,7 @@ func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	return run()
 }
 
-func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {
+func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) session.ChildReport {
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
@@ -1617,13 +1625,14 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 	return report
 }
 
-func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start int, err error) (string, error) {
+func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start int, err error) (session.ChildReport, error) {
 	msgs := child.Session.Messages()
 	outcome, output := "completed", ""
 	if err != nil {
-		outcome, output = "failed", err.Error()
+		evidence := child.Session.ChildTaskEvidence(task.WorkID)
+		outcome, output = "failed", evidence.EndedOutput("Subagent failed: "+err.Error()+". Earlier tool calls may have completed; their effects are not rolled back.", "Partial result")
 		if errors.Is(err, context.Canceled) {
-			outcome = "cancelled"
+			outcome, output = "cancelled", evidence.EndedOutput("Its turn was cancelled before it finished.", "What it had written")
 		}
 	} else {
 		for i := len(msgs) - 1; i >= start; i-- {
@@ -1634,10 +1643,10 @@ func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start 
 		}
 	}
 	if prompt == "" && task.RecoveredChildren && len(msgs) == start && err == nil {
-		return "", nil
+		return session.ChildReport{}, nil
 	}
 	if saveErr := child.Session.SetChildWork(prompt, outcome); saveErr != nil {
-		return "", saveErr
+		return session.ChildReport{}, saveErr
 	}
 	return child.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), outcome, limitChildOutput(output, child.Workspace.MaxToolResultBytes)), nil
 }

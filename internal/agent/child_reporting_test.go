@@ -114,7 +114,7 @@ func userEndsDelegatedWork(t *testing.T, action string) {
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := msgs[len(msgs)-1]
-			if action == "stop" && last.Content == "First task." {
+			if last.Content == "First task." {
 				return model.Message{Role: "assistant", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "notes.txt", "content": "partial"})}}, nil
 			}
 			if last.Content != "First task." && last.ToolCallID != "edit" {
@@ -190,7 +190,10 @@ func userEndsDelegatedWork(t *testing.T, action string) {
 	if a.Session.HasChild("worker") != (action == "stop") || a.Session.HasPendingForegroundWork() {
 		t.Fatal("closed work remained active")
 	}
-	if action == "stop" && !strings.Contains(text, "Files it changed before it ended: notes.txt") {
+	if strings.Contains(text, `"next":`) != (action == "stop") {
+		t.Fatalf("incorrect availability: %s", text)
+	}
+	if !strings.Contains(text, "Files it changed before it ended: notes.txt") {
 		t.Fatalf("missing edit evidence: %s", text)
 	}
 	id := a.Session.ID()
@@ -321,5 +324,79 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 		if strings.HasPrefix(m.Content, "Runtime context: your subagents.") {
 			t.Fatal("team note persisted as conversation history")
 		}
+	}
+}
+
+// Both reports reach the parent after it has assigned a second task to the same writer.
+func TestChildReportAvailabilityWithQueuedWork(t *testing.T) {
+	a, store := newTestAgent(t, "full-access")
+	release := make(chan struct{})
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+			last := msgs[len(msgs)-1]
+			switch {
+			case last.Content == "First":
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				}
+				return model.Message{Role: "assistant", Content: "First finished."}, nil
+			case last.Content == "Second":
+				return model.Message{Role: "assistant", Content: "Recording the findings.", Calls: []model.Call{toolCall("edit", "write_file", map[string]string{"path": "findings.txt", "content": "observed"})}}, nil
+			case last.ToolCallID == "edit":
+				return model.Message{}, errors.New("fixture request failed")
+			default:
+				return model.Message{}, fmt.Errorf("unexpected child request %q", last.Content)
+			}
+		}), "fixture"
+	}
+	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		last := msgs[len(msgs)-1]
+		if last.Content == "Delegate." || last.ToolCallID == "First" {
+			task := "First"
+			if last.ToolCallID == "First" {
+				task = "Second"
+			}
+			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(task, "subagent", map[string]string{"action": "message", "agent": "writer", "message": task})}}, nil
+		}
+		if last.ToolCallID == "Second" {
+			close(release)
+		}
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.Run(ctx, "Delegate."); err != nil {
+		t.Fatal(err)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(store, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports []session.ChildReport
+	for _, m := range a.Session.Messages() {
+		if m.Role != "user" || !strings.HasPrefix(m.Content, "Subagent report (") {
+			continue
+		}
+		_, payload, _ := strings.Cut(m.Content, "\n")
+		var r session.ChildReport
+		if err := json.Unmarshal([]byte(payload), &r); err != nil {
+			t.Fatal(err)
+		}
+		reports = append(reports, r)
+	}
+	if len(reports) != 2 || reports[0].Outcome != "completed" || reports[0].Next != "" || reports[0].Output != "First finished." {
+		t.Fatalf("unexpected reports: %+v", reports)
+	}
+	if r := reports[1]; r.Outcome != "failed" || !strings.HasPrefix(r.Next, "writer is idle now and keeps this conversation.") ||
+		!strings.Contains(r.Output, "fixture request failed") || !strings.Contains(r.Output, "Partial result:\nRecording the findings.") ||
+		!strings.Contains(r.Output, "Files it changed before it ended: findings.txt") {
+		t.Fatal(r)
 	}
 }

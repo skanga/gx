@@ -562,7 +562,8 @@ func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	first := newSession(t, root, repo)
 	task := ChildTask{Agent: "reviewer", WorkID: "work"}
-	requireOK(t, first.SaveChildReport(task, task.Report("completed", "ready")))
+	_, err := first.SaveChildReport(task, task.Report("completed", "ready"))
+	requireOK(t, err)
 	_, wake := first.WatchNextPrompt()
 	image := model.Image{Name: "frame.png", MediaType: "image/png", Base64: "AQ=="}
 	requireOK(t, first.QueueSteering("first", []model.Image{image}, "skill context", model.SkillSpan{Name: "skill"}))

@@ -56,14 +56,14 @@ func TestInterruptedChildReportEvidence(t *testing.T) {
 		{Call: model.Call{ID: "unrelated"}, Edit: &model.Edit{Path: "earlier.go"}},
 		{Call: model.Call{ID: "changed"}, Edit: &model.Edit{Path: "test.go"}},
 	}
-	found, completed, text := s.ChildTaskEvidence("active")
-	if !found || completed || text != "\n\nWhat it had written:\nI updated the test.\n\nFiles it changed before it ended: test.go" {
-		t.Fatal(found, completed, text)
+	active := s.ChildTaskEvidence("active")
+	if !active.Found || active.Completed || active.EndedOutput("", "What it had written") != "\n\nWhat it had written:\nI updated the test.\n\nFiles it changed before it ended: test.go" {
+		t.Fatal(active)
 	}
-	if found, completed, text = s.ChildTaskEvidence("older"); !found || !completed || text != "Old reply." {
-		t.Fatal(found, completed, text)
+	if older := s.ChildTaskEvidence("older"); !older.Found || !older.Completed || older.Reply != "Old reply." {
+		t.Fatal(older)
 	}
-	if found, _, _ = s.ChildTaskEvidence("queued"); found {
+	if s.ChildTaskEvidence("queued").Found {
 		t.Fatal("queued work looked started")
 	}
 }
@@ -120,7 +120,7 @@ func TestChildReportOutcomeTable(t *testing.T) {
 			for _, end := range []string{"completed", "cancelled", "failed", "lost", "interrupted"} {
 				failure := end == "failed" || end == "interrupted" || end == "lost"
 				want := failure || rule == "every_turn" || !user && rule == "final"
-				got := (ChildWork{Report: rule}).TurnReport(ChildTask{UserStarted: user}, end, "evidence")
+				got := (ChildWork{Report: rule}).TurnReport(ChildTask{UserStarted: user}, end, "evidence").Message(false)
 				if (got != "") != want {
 					t.Fatalf("rule=%s user=%t outcome=%s report=%q", rule, user, end, got)
 				}
@@ -184,8 +184,8 @@ func TestWaitingChildrenCountsDistinctOpenHelpers(t *testing.T) {
 	s.state.Children = map[string]string{"lead": lead.ChildID, "helper": helper.ChildID, "closed": "new-id"}
 	s.state.ChildTasks = []ChildTask{lead, {ChildID: "host-id", RecoveredChildren: true}}
 	s.state.ChildReports = []string{
-		lead.Report("completed", "First result"), helper.Report("completed", "Another result"),
-		lead.Report("completed", "Later result"), closed.Report("completed", "Already closed"),
+		lead.Report("completed", "First result").Message(false), helper.Report("completed", "Another result").Message(false),
+		lead.Report("completed", "Later result").Message(false), closed.Report("completed", "Already closed").Message(false),
 		ChildMessageHeader + "Ordinary mail",
 	}
 	if got := s.WaitingChildren(map[string]bool{lead.ChildID: true}); got != 2 {

@@ -19,7 +19,7 @@ func TestForkPickerSkipsChildMailAfterResume(t *testing.T) {
 	}
 	defer func() { s.Close() }()
 	// A user can paste a report verbatim; only the recorded author distinguishes it.
-	report := (session.ChildTask{Agent: "reviewer"}).Report("completed", "ok")
+	report := (session.ChildTask{Agent: "reviewer"}).Report("completed", "ok").Message(true)
 	for _, m := range []model.Message{
 		{Role: "user", Content: report}, {Role: "assistant", Content: "first answer"},
 		{Role: "user", ChildMail: true, Content: report}, {Role: "assistant", Content: "report received"},

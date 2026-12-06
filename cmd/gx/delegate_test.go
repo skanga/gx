@@ -646,7 +646,7 @@ func TestTerminalDelegation(t *testing.T) {
 				t.Fatal(err)
 			}
 			task := session.ChildTask{Agent: "reviewer", WorkID: "saved"}
-			err = parent.SaveChildReport(task, task.Report("completed", "saved report"))
+			_, err = parent.SaveChildReport(task, task.Report("completed", "saved report"))
 			closeErr := parent.Close()
 			if err != nil || closeErr != nil {
 				cancel()

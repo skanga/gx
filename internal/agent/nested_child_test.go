@@ -36,8 +36,14 @@ func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 		case last == "Start main.":
 			return delegate("lead"), nil
 		case strings.Contains(last, "Lead started helper."):
+			if strings.Contains(last, `"next":`) {
+				t.Error("lead advertised availability while waiting for its helper", last)
+			}
 			close(leadReported)
 		case strings.Contains(last, "Lead heard helper."):
+			if !strings.Contains(last, `"next":"lead is idle now`) {
+				t.Error("missing availability after the helper finished", last)
+			}
 			mainSawHelper = true
 		}
 		return answer("Main finished."), nil

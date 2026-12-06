@@ -91,8 +91,8 @@ func (s *Session) ArchiveChild(name string) error {
 
 // ArchiveListedChild commits removal and the report owed for cancelled work
 // together, so recovery cannot restart the work or lose the close notice.
-func (s *Session) ArchiveListedChild(name string, work ChildWork) (string, error) {
-	return s.endListedWork(name, &work, true, "")
+func (s *Session) ArchiveListedChild(name string, work ChildWork, evidence string) (string, error) {
+	return s.endListedWork(name, &work, true, evidence)
 }
 
 // StopListedChild retires the pending work and saves its report while keeping the conversation.
@@ -127,12 +127,14 @@ func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evid
 			cause, verb = "user_stop", "stopped"
 		}
 		if active.WorkID != "" {
+			ended := active.Report("cancelled", evidence)
+			ended.Cause, ended.Dropped = cause, dropped
 			if active.ReportedThrough == 0 && work.reportsSuccess(active) {
-				report = active.report("cancelled", evidence, cause, dropped)
+				report = ended.Message(!archive)
 			} else if dropped > 0 {
-				notice := ChildTask{Agent: name, ChildID: id}
-				output := fmt.Sprintf("The user %s it, and %d of your messages waiting for it were dropped.", verb, dropped)
-				report = notice.report("cancelled", output, cause, dropped)
+				ended.WorkID, ended.StartedBy = "", ""
+				ended.Output = fmt.Sprintf("The user %s it, and %d of your messages waiting for it were dropped.", verb, dropped)
+				report = ended.Message(false)
 			}
 		}
 		if report != "" {
