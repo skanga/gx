@@ -15,6 +15,8 @@ import (
 type ShellRun struct {
 	Force, TTY                      bool
 	Chars                           string
+	Profile                         string `json:",omitempty"`
+	ShellPath                       string `json:",omitempty"`
 	Command, Cwd, Action, SessionID string
 	Yield                           time.Duration
 	Timeout                         time.Duration
@@ -195,6 +197,11 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)
 		}
 		switch name {
+		case "profile":
+			if json.Unmarshal(raw, &run.Profile) != nil || run.Profile != "clean" && run.Profile != "user" {
+				return run, shellProblem("profile must be clean or user.", nil)
+			}
+		case "shell": // Checked after tty and profile have been decoded.
 		case "tty":
 			if string(raw) != "true" && string(raw) != "false" {
 				return run, shellProblem("tty must be a boolean.", nil)
@@ -215,6 +222,11 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 		case "timeout_ms":
 		default:
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for run.", name), nil)
+		}
+	}
+	if raw := fields["shell"]; raw != nil && run.Action == "run" {
+		if err := run.selectExecutable(raw); err != nil {
+			return run, err
 		}
 	}
 	if run.Chars != "" {
@@ -249,6 +261,11 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 	return run, nil
 }
 
+// ShellStartup returns the prepared startup profile and executable.
+func (a *Action) ShellStartup() (string, string) {
+	return a.shell.Profile, a.shell.ShellPath
+}
+
 // PermissionCommand identifies a prepared local shell run for a saved fx rule.
 func (a *Action) PermissionCommand() (command, execution string, grantable bool) {
 	if a.Call.Name != "shell" || a.shell.Action != "run" {
@@ -258,6 +275,9 @@ func (a *Action) PermissionCommand() (command, execution string, grantable bool)
 	// Keep literal commands distinct from fx's encoded placement and environment identities.
 	grantable = a.install == nil && !strings.HasPrefix(command, "@fx-placement:") &&
 		!strings.HasPrefix(command, "@fx-terminal-env:") && !strings.HasPrefix(command, "@fx-shell-mode:tty:")
+	if a.shell.Profile != "" {
+		command = fmt.Sprintf("@fx-terminal-env:%s:%d:%s::%s", a.shell.Profile, len(a.shell.ShellPath), a.shell.ShellPath, command)
+	}
 	if a.shell.TTY {
 		return "@fx-shell-mode:tty:" + command, "tty", grantable
 	}

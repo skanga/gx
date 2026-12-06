@@ -585,14 +585,25 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if run.TTY && !supportsShellTTY {
 			return nil, shellProblem("Interactive shell terminals are unavailable on this platform.", nil)
 		}
+		if run.Profile != "" {
+			if !supportsShellTTY {
+				return nil, shellProblem("Shell profiles require a supported Unix host.", nil)
+			}
+			if run.ShellPath == "" {
+				a.shell.ShellPath, err = loginShell(ctx)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		if skillInstallCommand(args["command"]) {
-			if run.TTY {
-				return nil, shellProblem("Skill installation does not accept terminal input.", nil)
+			if run.TTY || run.Profile != "" {
+				return nil, shellProblem("Skill installation requires an ordinary captured shell command.", nil)
 			}
 			a.install, err = w.prepareInstall(args["command"], "", target)
 			return a, err
 		}
-		if run.TTY {
+		if run.TTY || run.Profile != "" {
 			break
 		}
 		a.direct = directCommand(args["command"], target)

@@ -32,6 +32,16 @@ func Tools() []model.Tool {
 		if s.name == "shell" {
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
 			if supportsShellTTY {
+				props["profile"] = map[string]any{"type": "string", "enum": []string{"clean", "user"}, "description": "Use the account shell with clean or user startup."}
+				props["shell"] = map[string]any{
+					"type": "object", "description": "For tty=true, choose a Bash or Zsh executable instead of profile.",
+					"properties": map[string]any{
+						"kind":        map[string]any{"type": "string", "enum": []string{"executable"}},
+						"path":        map[string]string{"type": "string"},
+						"clean_start": map[string]string{"type": "boolean"},
+					},
+					"required": []string{"kind", "path"}, "additionalProperties": false,
+				}
 				props["tty"] = map[string]string{"type": "boolean", "description": "Run with a controlling terminal to support interactive programs."}
 				props["chars"] = map[string]string{"type": "string", "description": "Text to send to a tty session with interact. Include a newline to submit a line."}
 			}

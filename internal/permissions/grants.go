@@ -10,7 +10,8 @@ import (
 
 // Grant describes the scope shown to the user before a session approval.
 type Grant struct {
-	kind, target, command string
+	kind, target, command, identity string
+	profile, shell                  string
 }
 
 func fileKind(tool string) string {
@@ -53,7 +54,9 @@ func Offer(root string, a *workspace.Action) Grant {
 	case "terminal":
 		return Grant{kind: "terminal"}
 	case "shell":
-		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand()}
+		identity, _, _ := a.PermissionCommand()
+		profile, shell := a.ShellStartup()
+		return Grant{kind: "shell", target: a.Target, command: a.ShellCommand(), identity: identity, profile: profile, shell: shell}
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
 		if within(root, a.Target) {
@@ -73,7 +76,8 @@ func (g Grant) Allows(a *workspace.Action) bool {
 	case "terminal":
 		return a.PermissionTool() == "terminal"
 	case "shell":
-		return a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command
+		id, _, _ := a.PermissionCommand()
+		return a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command && id == g.identity
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
 		return (g.kind == "workspace files" || g.kind == kind) && within(g.target, a.Target)
@@ -88,6 +92,9 @@ func (g Grant) String() string {
 	case "workspace files":
 		return fmt.Sprintf("read, list, search and edit files under %q", g.target)
 	case "shell":
+		if g.profile != "" {
+			return fmt.Sprintf("run %q in %q using %q with the %s profile", g.command, g.target, g.shell, g.profile)
+		}
 		return fmt.Sprintf("run %q in %q", g.command, g.target)
 	case "read", "list", "edit", "search":
 		return fmt.Sprintf("%s files under %q", g.kind, g.target)

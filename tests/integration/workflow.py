@@ -6970,7 +6970,8 @@ assert configure("get", compact_key)["entries"][0]["value"] == 65
 env["GX_AUTO_COMPACT_PERCENT"] = "20"
 assert configure("get", compact_key)["entries"][0]["value"] == 20
 del env["GX_AUTO_COMPACT_PERCENT"]
-chat_catalog.append({"id": "fixture", "context_length": 5000, "max_output_tokens": 300})
+# Leave space for the tool catalog and checkpoint after the large tool result is compacted.
+chat_catalog.append({"id": "fixture", "context_length": 5600, "max_output_tokens": 300})
 requests.clear()
 steps = [("read_file", {"path": "large.txt"})]
 t = Terminal()

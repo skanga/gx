@@ -402,6 +402,31 @@ func TestShellGrantMatchesCommandAndDirectory(t *testing.T) {
 	}
 }
 
+func TestSessionGrantBindsShellProfile(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	plain := toolCall("plain", "shell", map[string]string{"command": "pwd"})
+	clean := toolCall("clean", "shell", map[string]string{"command": "pwd", "profile": "clean"})
+	user := toolCall("user", "shell", map[string]string{"command": "pwd", "profile": "user"})
+	ctx := context.Background()
+	cleanAction, err := a.Workspace.Prepare(ctx, clean)
+	if err != nil {
+		if strings.Contains(err.Error(), "Shell profiles require a supported Unix host.") {
+			t.Skip("requires a Unix login shell")
+		}
+		t.Fatal(err)
+	}
+	grant := permissions.Offer(a.Workspace.Root, cleanAction)
+	if !grant.Allows(cleanAction) || !strings.Contains(grant.String(), "clean profile") {
+		t.Fatal(grant)
+	}
+	for _, call := range []model.Call{plain, user} {
+		other, err := a.Workspace.Prepare(ctx, call)
+		if err != nil || grant.Allows(other) {
+			t.Fatal(call, err)
+		}
+	}
+}
+
 func TestConfiguredShellRuleMatchesExactWorkspaceCommand(t *testing.T) {
 	a, _ := newTestAgent(t, "ask")
 	a.Profile = t.TempDir()

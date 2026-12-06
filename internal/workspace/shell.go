@@ -61,6 +61,9 @@ func (a *Action) CommandExecutable() string {
 	if len(a.direct) > 0 {
 		return a.direct[0]
 	}
+	if a.shell.ShellPath != "" {
+		return a.shell.ShellPath
+	}
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
 	}
@@ -84,6 +87,8 @@ func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
 		if a.direct[0] == "/usr/bin/git" {
 			cmd.Env = gitEnvironment()
 		}
+	} else if a.shell.Profile != "" {
+		cmd = exec.CommandContext(ctx, a.CommandExecutable(), a.shell.profileArgs()...)
 	} else if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, a.CommandExecutable(), "/d", "/s", "/c", a.args["command"])
 	} else {
