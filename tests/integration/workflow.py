@@ -2333,6 +2333,45 @@ t.send(b"/effort high")
 t.expect(b"Reasoning effort: high")
 t.close(terminate=True)
 
+# A status-line hook sees the same key from the settings panel and the command.
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+(mode_home / "deny").touch()
+t.send(b"/settings")
+t.expect(b"Settings   [All]")
+os.write(t.fd, b"Status line workspace\x1b[C")
+t.expect(b"A hook refused this setting change: locked")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+(mode_home / "deny").unlink()
+t.send(b"/statusline workspace")
+t.expect(b"statusline: workspace: on")
+status_events = [json.loads(line) for line in (mode_home / "events").read_text().splitlines()[-2:]]
+assert all((e["source"], e["key"], e["old_value"], e["new_value"]) ==
+           ("settings", "statusline_workspace", "off", "on") for e in status_events)
+t.close(terminate=True)
+
+# Refusing a settings row keeps its value; approving the retry updates the row.
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+for label, key in [(b"Collapse tool calls", "collapse_tool_calls"),
+                   (b"Session titles", "session_titles"),
+                   (b"Rex session names", "rex_session_rename"),
+                   (b"Prompt history", "prompt_history")]:
+    t.send(b"/settings")
+    t.expect(b"Settings   [All]")
+    (mode_home / "deny").touch()
+    os.write(t.fd, label + b"\x1b[C")
+    t.expect(b"A hook refused this setting change: locked")
+    refused = json.loads((mode_home / "events").read_text().splitlines()[-1])
+    assert (refused["source"], refused["key"]) == ("settings", key)
+    (mode_home / "deny").unlink()
+    os.write(t.fd, b"\x1b[C")
+    t.expect(b"> " + label.ljust(23) + b" " + refused["new_value"].encode())
+    approved = json.loads((mode_home / "events").read_text().splitlines()[-1])
+    assert all(approved[k] == refused[k] for k in ("source", "key", "old_value", "new_value"))
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+t.close(terminate=True)
+
 # At idle the same gesture clears the draft. An intervening Meta chord
 # cancels the first press, and neither the clear nor the chord submits text.
 t = Terminal()
@@ -4149,6 +4188,16 @@ ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}
 ultra_env = {"GX_PROVIDER":"gateway", "GX_HOME":str(ultra_home), "VERCEL_OIDC_TOKEN":"",
              "AI_GATEWAY_API_KEY":"ultra-fixture", "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
 ultra_options = {"gateway":{"only":["openai"]},"openai":{"serviceTier":"ultrafast"}}
+# The hook decides a speed change before it reaches the profile or the provider.
+ultra_env["AI_AGENT"] = ""
+ultra_settings = json.loads(ultra_file.read_text())
+ultra_settings["experimental"] = {"hooks": True}
+ultra_file.write_text(json.dumps(ultra_settings))
+(ultra_home / "hooks.json").write_text((mode_home / "hooks.json").read_text())
+(ultra_home / "release").touch()
+(ultra_home / "deny").touch()
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **ultra_env),
+               capture_output=True, check=True)
 t = Terminal(model="openai/fixture",extra_env=ultra_env)
 t.send(b"/ultrafast")
 t.expect(b"requested: off")
@@ -4156,6 +4205,10 @@ t.expect(b"gx> ")
 t.send(b"/settings")
 t.expect(b"Settings   [All]")
 os.write(t.fd,b"ultra\x1b[C")
+t.expect(b"A hook refused this setting change: locked")
+assert not json.loads(ultra_file.read_text())["ultrafast_mode"]
+(ultra_home / "deny").unlink()
+os.write(t.fd,b"\x1b[C")
 t.expect(b"> Ultrafast mode          on")
 os.write(t.fd,b"\x1b")
 t.expect(b"gx> ")
@@ -4167,9 +4220,14 @@ def speed_turn(t,want):
     assert ultrafast_requests[-1].get("providerOptions") == want
 speed_turn(t,ultra_options)
 t.close()
-ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}))
+ultra_file.write_text(json.dumps(ultra_settings))
 t = Terminal(True,model="openai/fixture",extra_env=ultra_env)
 speed_turn(t,ultra_options)
+(ultra_home / "deny").touch()
+t.send(b"/fast on")
+t.expect(b"A hook refused this setting change: locked")
+speed_turn(t,ultra_options)
+(ultra_home / "deny").unlink()
 t.send(b"/fast on")
 t.expect(b"Fast mode: on")
 t.expect(b"gx> ")
@@ -4182,6 +4240,17 @@ t.send(b"/ultrafast off")
 t.expect(b"requested off")
 t.expect(b"gx> ")
 speed_turn(t,None)
+t.send(b"/ultrafast off")
+t.expect(b"requested off")
+speed_events = [json.loads(line) for line in (ultra_home / "events").read_text().splitlines()]
+assert [(e["source"], e["key"], e["old_value"], e["new_value"]) for e in speed_events] == [
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "fast_mode", "off", "on"),
+    ("settings", "fast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "off", "on"),
+    ("settings", "ultrafast_mode", "on", "off"),
+], speed_events
 t.send(b"/model openai/fixture default ultrafast")
 t.expect(b"Model: openai/fixture")
 t.expect(b"gx> ")

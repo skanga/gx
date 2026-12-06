@@ -176,13 +176,7 @@ func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) er
 		if enabled && !p.supportsFast(t.Model) {
 			return nil
 		}
-		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
-			return err
-		}
-		if enabled {
-			t.UltrafastOverride = nil
-		}
-		t.saveFastDefault(enabled, true)
+		return t.setFast(enabled, true, false)
 	}
 	return nil
 }
@@ -326,17 +320,23 @@ func (t *Terminal) statusSegments(width int) string {
 	return strings.Join(parts, " · ")
 }
 
-func (t *Terminal) toggleStatusItem(key string) error {
-	v := !t.statusItems[key]
-	if _, err := profile.SetStatusLine(t.Storage, key, &v); err != nil {
-		return err
-	}
-	t.statusItems[key] = v
-	if key == "context" {
-		t.refreshContextLabel()
-	}
-	if key == "workspace" {
-		t.refreshWorkspaceLabel()
-	}
-	return nil
+func (t *Terminal) toggleStatusItem(key string, announce bool) error {
+	current := t.statusItems[key]
+	enabled := !current
+	return t.changeSetting("settings", "statusline_"+key, onOff(current), onOff(enabled), "setting", func() error {
+		if _, err := profile.SetStatusLine(t.Storage, key, &enabled); err != nil {
+			return err
+		}
+		t.statusItems[key] = enabled
+		switch key {
+		case "context":
+			t.refreshContextLabel()
+		case "workspace":
+			t.refreshWorkspaceLabel()
+		}
+		if announce {
+			t.print("statusline: " + key + ": " + onOff(enabled) + "\n")
+		}
+		return nil
+	})
 }

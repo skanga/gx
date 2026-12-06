@@ -171,7 +171,7 @@ Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool an
 
 A `SessionStart` hook runs before the first prompt in a saved session. Use the `startup` matcher for a new session and `resume` when reopening one. Its output becomes system context for subsequent requests in that session. A `SessionEnd` hook receives `reason=other` when switching or closing a session and `reason=exit` when quitting gx. A switch runs the hook in the background. Exit hooks share a 1.5-second budget. `--no-save` skips both session hooks.
 
-In the terminal, Shift+Tab cycles through ask, auto, and full access. Permission-mode and reasoning-effort changes wait for matching `ConfigChange` hooks while the composer remains editable. Press Escape twice to cancel a pending check.
+In the terminal, Shift+Tab cycles through ask, auto, and full access. Changes to permission mode, reasoning effort, inference speed, status line items, prompt history, session titles, Rex session names, and tool-call grouping wait for matching `ConfigChange` hooks while the composer remains editable. Press Escape twice to cancel a pending check.
 
 ACP checks `ConfigChange` before changing permission mode, reasoning effort, Fast mode, or Ultrafast mode. Hooks receive the setting key and its old and new values. A refusal leaves the setting in place and returns its reason to the editor.
 

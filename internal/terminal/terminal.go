@@ -707,11 +707,25 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 
 func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
 
+func (t *Terminal) changeSpeed(key string, current, enabled bool, apply func() error) error {
+	modelID := t.Model
+	owner, _ := t.Agent.Provider.(*provider.Client)
+	return t.changeSetting("settings", key, onOff(current), onOff(enabled), "setting", func() error {
+		client, _ := t.Agent.Provider.(*provider.Client)
+		if t.Model != modelID || client != owner {
+			return errors.New("The model changed while checking this setting. Select the speed again.")
+		}
+		return apply()
+	})
+}
+
 func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
-	if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
-		return err
-	}
-	return t.saveUltrafastDefault(enabled, fromSettings)
+	return t.changeSpeed("ultrafast_mode", t.ultrafastMode(), enabled, func() error {
+		if err := t.Agent.Session.SetUltrafast(enabled); err != nil {
+			return err
+		}
+		return t.saveUltrafastDefault(enabled, fromSettings)
+	})
 }
 
 func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
@@ -731,21 +745,24 @@ func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
 	return nil
 }
 
-func (t *Terminal) setFast(enabled bool) bool {
-	if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
-		t.print(err.Error() + "\n")
-		return false
-	}
-	if enabled {
-		t.UltrafastOverride = nil
-	}
-	t.saveFastDefault(enabled, false)
-	if enabled {
-		t.print("Fast mode: on\n")
-	} else {
-		t.print("Fast mode: off\n")
-	}
-	return true
+func (t *Terminal) setFast(enabled, fromSettings, tokenPass bool) error {
+	current := !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
+	return t.changeSpeed("fast_mode", current, enabled, func() error {
+		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
+			return err
+		}
+		if enabled {
+			t.UltrafastOverride = nil
+		}
+		t.saveFastDefault(enabled, fromSettings)
+		if !fromSettings {
+			t.print("Fast mode: " + onOff(enabled) + "\n")
+			if enabled && tokenPass {
+				t.print("Fast mode bills AI Gateway credits. Run /fast off to use Token Pass credit.\n")
+			}
+		}
+		return nil
+	})
 }
 
 func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
@@ -1570,8 +1587,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			case caps == nil:
 				t.print("Fast mode availability is unknown for " + t.Model + ".\n")
 			case caps.Fast:
-				if t.setFast(true) && caps.TokenPass {
-					t.print("Fast mode bills AI Gateway credits. Run /fast off to use Token Pass credit.\n")
+				if err := t.setFast(true, false, caps.TokenPass); err != nil {
+					t.print(err.Error() + "\n")
 				}
 			default:
 				t.print("This model does not offer fast mode.\n")
@@ -2466,8 +2483,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					var err error
 					if key == "history" {
 						v := !historyEnabled
-						_, err = profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v)
-						if err == nil {
+						err = t.changeSetting("settings", "prompt_history", onOff(historyEnabled), onOff(v), "setting", func() error {
+							if _, err := profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v); err != nil {
+								return err
+							}
 							historyEnabled = v
 							input.history = nil
 							input.historyImageBytes = 0
@@ -2476,7 +2495,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							if v {
 								loadHistory()
 							}
-						}
+							return nil
+						})
 					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.CollapseToolCalls {
 						setting := &t.rexSessionRename
 						if key == profile.SessionTitles {
@@ -2485,12 +2505,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							setting = &t.collapseTools
 						}
 						v := !*setting
-						_, err = profile.SetJSONBoolSetting(t.Storage, key, &v)
-						if err == nil {
+						err = t.changeSetting("settings", key, onOff(*setting), onOff(v), "setting", func() error {
+							if _, err := profile.SetJSONBoolSetting(t.Storage, key, &v); err != nil {
+								return err
+							}
 							*setting = v
-						}
+							return nil
+						})
 					} else {
-						err = t.toggleStatusItem(key)
+						err = t.toggleStatusItem(key, false)
 					}
 					if err != nil {
 						t.print(err.Error() + "\n")
@@ -2975,10 +2998,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print(r.label + ": " + t.settingValue(panel, r.key, historyEnabled) + "\n")
 					}
 				case compact && len(fields) == 2 && slices.Contains([]string{"context", "session", "workspace"}, fields[1]):
-					if err := t.toggleStatusItem(fields[1]); err != nil {
+					if err := t.toggleStatusItem(fields[1], true); err != nil {
 						t.print(err.Error() + "\n")
-					} else {
-						t.print("statusline: " + fields[1] + ": " + onOff(t.statusItems[fields[1]]) + "\n")
 					}
 				default:
 					t.print("usage: /settings or /statusline [context|session|workspace]\n")
@@ -3123,7 +3144,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case arg != "" && arg != "on" && arg != "off":
 					t.print("usage: /fast [on|off]\n")
 				case arg == "off" || (arg == "" && !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
-					t.setFast(false)
+					if err := t.setFast(false, false, false); err != nil {
+						t.print(err.Error() + "\n")
+					}
 				case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
 					t.print("This model does not offer fast mode.\n")
 				case catalog == nil:
