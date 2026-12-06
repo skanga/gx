@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +19,10 @@ import (
 	"gx/internal/workspace"
 )
 
-type reconnectModel func([]model.Message) model.Message
+type reconnectModel func([]model.Message, []model.Tool) model.Message
 
-func (f reconnectModel) Turn(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
-	return f(h), nil
+func (f reconnectModel) Turn(_ context.Context, h []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+	return f(h, tools), nil
 }
 
 func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
@@ -42,23 +42,44 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			root, store := t.TempDir(), t.TempDir()
 			wire, release := filepath.Join(store, "wire"), filepath.Join(store, "release")
-			result := make(chan string, 1)
+			type observed struct {
+				content string
+				tools   []string
+			}
+			results := map[string]chan observed{"editor": make(chan observed, 1), "other": make(chan observed, 1)}
 			call := func(name, args string) model.Message {
 				return model.Message{Role: "assistant", Calls: []model.Call{{ID: name, Name: name, Arguments: args}}}
 			}
-			parent := reconnectModel(func(h []model.Message) model.Message {
+			parent := reconnectModel(func(h []model.Message, _ []model.Tool) model.Message {
 				if h[len(h)-1].Content == "delegate" {
-					return call("subagent", `{"request":{"action":"message","agent":"helper","message":"run the tool"}}`)
+					var calls []model.Call
+					for _, name := range []string{"editor", "other"} {
+						args := `{"request":{"action":"message","agent":"` + name + `","message":"` + name + `"}}`
+						calls = append(calls, model.Call{ID: name, Name: "subagent", Arguments: args})
+					}
+					return model.Message{Role: "assistant", Calls: calls}
 				}
 				return model.Message{Role: "assistant", Content: "done"}
 			})
-			child := reconnectModel(func(h []model.Message) model.Message {
+			child := reconnectModel(func(h []model.Message, tools []model.Tool) model.Message {
 				last := h[len(h)-1]
 				if last.Role == "tool" {
-					result <- last.Content
+					var names []string
+					for _, tool := range tools {
+						names = append(names, tool.Name)
+					}
+					results[last.ToolCallID] <- observed{last.Content, names}
 					return model.Message{Role: "assistant", Content: "checked"}
 				}
-				return call("mcp_editor_echo", `{"tag":"kept-call"}`)
+				name := last.Content
+				if strings.Contains(name, "editor") {
+					name = "editor"
+				} else {
+					name = "other"
+				}
+				answer := call("mcp_"+name+"_echo", `{"tag":"kept-call"}`)
+				answer.Calls[0].ID = name
+				return answer
 			})
 			var output bytes.Buffer
 			s := server{initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
@@ -86,12 +107,11 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				}
 				return r
 			}
-			env := []object{}
-			for name, value := range map[string]string{"EXPECTED_DIR": root, "WIRE": wire, "RELEASE": release, "MODE": "parallel-shell"} {
-				env = append(env, object{"name": name, "value": value})
+			editor := func(name, mode string) object {
+				env := []object{{"name": "EXPECTED_DIR", "value": root}, {"name": "WIRE", "value": wire + name}, {"name": "RELEASE", "value": release}, {"name": "MODE", "value": mode}}
+				return object{"name": name, "command": python, "args": []string{script}, "env": env, "_meta": object{"fx": object{"shared": false}}}
 			}
-			editor := object{"name": "editor", "command": python, "args": []string{script}, "env": env, "_meta": object{"fx": object{"shared": false}}}
-			params := object{"cwd": root, "mcpServers": []object{editor}}
+			params := object{"cwd": root, "mcpServers": []object{editor("editor", "parallel-shell"), editor("other", "parallel-shell")}}
 			params["sessionId"] = request("session/new", params).(object)["sessionId"]
 			prompt := func(text string) {
 				request("session/prompt", object{"sessionId": params["sessionId"], "prompt": []object{{"type": "text", "text": text}}})
@@ -99,47 +119,64 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 			prompt("delegate")
 			deadline := time.Now().Add(10 * time.Second)
 			for {
-				log, _ := os.ReadFile(wire)
-				if strings.Contains(string(log), "tools/call") {
+				left, _ := os.ReadFile(wire + "editor")
+				right, _ := os.ReadFile(wire + "other")
+				if strings.Contains(string(left), "tools/call") && strings.Contains(string(right), "tools/call") {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("child never called tool: %s", log)
+					t.Fatalf("expected two live MCP calls: %s / %s", left, right)
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+			kept, stopped := "editor", "other"
 			if !keep {
-				params["mcpServers"] = []object{}
+				kept, stopped = stopped, kept
 			}
+			next := []object{editor(kept, "parallel-shell"), editor("added", "modern")}
+			if keep {
+				next = append(next, editor(stopped, "modern"))
+			}
+			params["mcpServers"] = next
 			request(method, params)
 			if !strings.Contains(output.String(), `"stopReason":"cancelled"`) {
 				t.Fatalf("original prompt did not end as cancelled: %s", output.String())
 			}
-			if s.active.busy() || s.active.a.EditorChildrenWorking() != keep {
+			if s.active.busy() || !s.active.a.EditorChildrenWorking() {
 				t.Fatal("unexpected parent or child state after reload")
+			}
+			wait := func(name string) observed {
+				t.Helper()
+				select {
+				case got := <-results[name]:
+					return got
+				case <-time.After(5 * time.Second):
+					t.Fatalf("child %s did not finish", name)
+					return observed{}
+				}
+			}
+			got := wait(stopped)
+			if !strings.Contains(got.content, "cancelled") || !slices.Contains(got.tools, "mcp_added_echo") || slices.Contains(got.tools, "mcp_"+stopped+"_echo") != keep {
+				t.Fatalf("wrong result or catalog after cancellation: %v", got)
 			}
 			if err := os.WriteFile(release, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if keep {
-				select {
-				case got := <-result:
-					if !strings.Contains(got, "kept-call") {
-						t.Fatal(got)
-					}
-				case <-time.After(5 * time.Second):
-					t.Fatal("child failed to finish the original call")
-				}
-				prompt("collect the report")
-				select {
-				case <-s.active.done:
-				case <-time.After(5 * time.Second):
-					t.Fatal("new prompt did not drain the retained host")
-				}
+			got = wait(kept)
+			if !strings.Contains(got.content, "kept-call") || !slices.Contains(got.tools, "mcp_added_echo") {
+				t.Fatal(got)
 			}
-			log, err := os.ReadFile(wire)
-			if err != nil || strings.Count(string(log), "tools/call") != 1 {
-				t.Fatal(string(log), err)
+			prompt("collect the reports")
+			select {
+			case <-s.active.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("new prompt did not drain the retained host")
+			}
+			for _, name := range []string{kept, stopped} {
+				log, err := os.ReadFile(wire + name)
+				if err != nil || strings.Count(string(log), "tools/call") != 1 {
+					t.Fatal(string(log), err)
+				}
 			}
 		})
 	}

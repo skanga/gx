@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,8 +52,7 @@ type active struct {
 	catalog         []provider.CatalogModel
 	catalogChecked  time.Time
 	a               *agent.Agent
-	inventory       mcp.InventorySnapshot
-	workspaceOnly   bool
+	inventory       mcp.EditorInventory
 	cancel          context.CancelCauseFunc
 	done            chan struct{}
 }
@@ -249,7 +247,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			if err != nil || filepath.Clean(cwd) != v.a.Workspace.Root {
 				return nil, &rpcError{-32602, "Active session belongs to another workspace"}
 			}
-			if inventory != nil && v.inventory != nil && v.workspaceOnly == workspaceOnly && maps.Equal(inventory, v.inventory) {
+			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
 				s.stopPrompt(agent.ErrEditorReconnect)
 			} else {
 				s.stopPrompt(nil)
@@ -291,7 +289,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		v.a.MCP.EditorServers = servers
 		v.a.MCP.WorkspaceOnly = workspaceOnly
-		v.inventory, v.workspaceOnly = inventory, workspaceOnly
+		v.inventory.Replace(servers, workspaceOnly, inventory)
+		v.a.MCP.EditorInventory = nil
+		if inventory != nil {
+			v.a.MCP.EditorInventory = &v.inventory
+		}
 		if p.Method != "session/new" {
 			if err := s.commands(); err != nil {
 				return nil, &rpcError{-32603, err.Error()}

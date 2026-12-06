@@ -440,7 +440,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		diagnostics = append(diagnostics, notes...)
 		runtime.ResolveLimit = turnWorkspace.ContextLimits.Resolve
-		if runtime.Configured() {
+		if runtime.Configured() || runtime.EditorInventory != nil {
 			turnWorkspace.MCP = runtime
 			turnWorkspace.ShellSteering.Lookup = runtime.Lookup
 		} else {
@@ -627,6 +627,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			pending = a.pendingVisionIDs()
 		}
 		visionRequired = len(pending) > 0
+		if runtime := turnWorkspace.MCP; runtime != nil {
+			if err := runtime.RefreshEditor(); err != nil {
+				return model.Message{}, err
+			}
+		}
 		if visionRequired {
 			if !turnWorkspace.AllowsAgentTool("vision") {
 				return model.Message{}, errors.New("the agent profile disables vision for this text-only model")

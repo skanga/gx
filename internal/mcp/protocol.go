@@ -420,10 +420,11 @@ func (c *rpcClient) listPages(s *Server) error {
 }
 
 type connection struct {
-	borrowers int
-	retired   bool
-	attach    func() (string, bool, error)
-	catalog   Server
+	editorLifetime context.Context
+	borrowers      int
+	retired        bool
+	attach         func() (string, bool, error)
+	catalog        Server
 	*rpcClient
 	close     func()
 	interrupt func()

@@ -1,11 +1,13 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // ParseEditorServers reads the ACP session inventory. Editor values are literal
@@ -141,4 +143,43 @@ func editorPairs(raw json.RawMessage, headers bool) (map[string]string, bool) {
 		values[name] = *value
 	}
 	return values, true
+}
+
+// EditorInventory is shared by a session and its delegated workers. Only the
+// editor dispatcher replaces it. Each worker owns its own transport clients.
+type EditorInventory struct {
+	current atomic.Pointer[editorInventoryState]
+}
+type editorInventoryState struct {
+	servers       []Server
+	workspaceOnly bool
+	entries       map[string]editorServerLifetime
+}
+type editorServerLifetime struct {
+	key    inventoryKey
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (i *EditorInventory) Replace(servers []Server, workspaceOnly bool, keys InventorySnapshot) {
+	previous := i.current.Load()
+	next := &editorInventoryState{servers: servers, workspaceOnly: workspaceOnly, entries: make(map[string]editorServerLifetime, len(keys))}
+	for name, key := range keys {
+		if previous != nil {
+			if old, ok := previous.entries[name]; ok && old.key == key {
+				next.entries[name] = old
+				continue
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		next.entries[name] = editorServerLifetime{key, ctx, cancel}
+	}
+	i.current.Store(next)
+	if previous != nil {
+		for name, old := range previous.entries {
+			if entry, ok := next.entries[name]; !ok || entry.key != old.key {
+				old.cancel()
+			}
+		}
+	}
 }

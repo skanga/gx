@@ -21,21 +21,23 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
-	HiddenTool    func(string) bool
-	ResolveLimit  func(string, int) (int, string)
-	Notice        func(string)
-	Confirm       Confirmation
-	releaseMods   func()
-	WorkspaceOnly bool
-	EditorServers []Server
-	AgentServers  profile.NameList
-	ctx           context.Context
-	storage, cwd  string
-	servers       []Server
-	connections   map[string]*connection
-	aliases       map[string]Match
-	reserved      map[string]toolIdentity
-	failures      map[string]error
+	EditorInventory *EditorInventory
+	editorState     *editorInventoryState
+	HiddenTool      func(string) bool
+	ResolveLimit    func(string, int) (int, string)
+	Notice          func(string)
+	Confirm         Confirmation
+	releaseMods     func()
+	WorkspaceOnly   bool
+	EditorServers   []Server
+	AgentServers    profile.NameList
+	ctx             context.Context
+	storage, cwd    string
+	servers         []Server
+	connections     map[string]*connection
+	aliases         map[string]Match
+	reserved        map[string]toolIdentity
+	failures        map[string]error
 }
 
 var errOperationTimeout = errors.New("MCP operation timeout")
@@ -66,6 +68,11 @@ func sameServer(s, v *Server) bool {
 // Refresh reconciles the inventory without starting a server. The context
 // governs this operation and later tool calls until the next refresh.
 func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
+	if r.EditorInventory != nil {
+		state := r.EditorInventory.current.Load()
+		r.EditorServers, r.WorkspaceOnly = state.servers, state.workspaceOnly
+		r.editorState = state
+	}
 	mods, release := profile.PinMCPMods(storage)
 	servers, notes, err := scopedInventory(storage, cwd, mods, r.WorkspaceOnly)
 	if err != nil {
@@ -90,7 +97,7 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 	}
 	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
 	for name, c := range r.connections {
-		if c.dead.Load() || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
+		if c.dead.Load() || c.editorLifetime != nil && c.editorLifetime.Err() != nil || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
 			r.dropServer(name)
 		}
 	}
@@ -128,6 +135,15 @@ func SnapshotInventory(storage, cwd string, editor []Server, workspaceOnly bool)
 	return keys, nil
 }
 
+// RefreshEditor takes the latest session inventory between provider requests.
+func (r *Runtime) RefreshEditor() error {
+	if r.EditorInventory == nil || r.EditorInventory.current.Load() == r.editorState {
+		return nil
+	}
+	_, err := r.Refresh(r.ctx, r.storage, r.cwd)
+	return err
+}
+
 func (r *Runtime) dropServer(name string) {
 	if c := r.connections[name]; c != nil {
 		if c.borrowers == 0 {
@@ -153,7 +169,7 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -307,6 +323,14 @@ func (s *Server) environmentProblem() string {
 }
 
 func (r *Runtime) load(s *Server) error {
+	var lifetime context.Context
+	if r.EditorInventory != nil {
+		entry, ok := r.EditorInventory.current.Load().entries[s.Name]
+		if !ok || entry.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
+			return fmt.Errorf("MCP server %q changed during editor reload", s.Name)
+		}
+		lifetime = entry.ctx
+	}
 	if problem := s.environmentProblem(); problem != "" {
 		return errors.New(problem)
 	}
@@ -340,6 +364,10 @@ func (r *Runtime) load(s *Server) error {
 	}
 	copy := *s
 	c := r.connections[s.Name]
+	if c != nil && c.editorLifetime != lifetime {
+		r.dropServer(s.Name)
+		c = nil
+	}
 	if c != nil {
 		expired := !c.expires.IsZero() && !time.Now().Before(c.expires)
 		if !c.firstListFailed && !expired && c.listedGeneration == c.generation.Load() {
@@ -364,10 +392,23 @@ func (r *Runtime) load(s *Server) error {
 			return nil
 		}
 	} else {
-		c, err = startServer(r.ctx, r.storage, r.cwd, &copy, r.Confirm != nil)
+		startup := r.ctx
+		if lifetime != nil {
+			var cancel context.CancelFunc
+			startup, cancel = context.WithCancel(startup)
+			stop := context.AfterFunc(lifetime, cancel)
+			defer func() { stop(); cancel() }()
+		}
+		c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil)
 		if err != nil {
 			r.failures[s.Name] = err
 			return err
+		}
+		if lifetime != nil {
+			c.editorLifetime = lifetime
+			stop := context.AfterFunc(lifetime, c.interrupt)
+			closeConnection := c.close
+			c.close = func() { stop(); closeConnection() }
 		}
 		r.connections[s.Name] = c
 	}
@@ -688,6 +729,9 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			result, e = c.callTool(opCtx, m, json.RawMessage(args), ask)
 			return e
 		})
+	}
+	if c.editorLifetime != nil && c.editorLifetime.Err() != nil && err != nil {
+		return "", fmt.Errorf("MCP server %q changed during editor reload; the call was cancelled", m.Server)
 	}
 	if err != nil {
 		if errors.Is(err, ErrInputCancelled) {
