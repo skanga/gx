@@ -13,6 +13,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 const permissionUsage = "usage: /permissions [ask|auto|full-access|reset]\n       /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>"
@@ -41,10 +42,17 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		if (decision != "allow" && decision != "deny") || tool == "" || args == "" {
 			return errors.New(permissionUsage)
 		}
-		if tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
+		if tool != "vision" && tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
 			return errors.New("could not prepare that exact permission action without executing it")
 		}
-		action, e := t.Agent.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
+		call := model.Call{Name: tool, Arguments: args}
+		var action *workspace.Action
+		var e error
+		if tool == "vision" {
+			action, e = t.Agent.Workspace.PrepareVisionPermission(call)
+		} else {
+			action, e = t.Agent.Workspace.Prepare(ctx, call)
+		}
 		if e != nil {
 			return fmt.Errorf("could not prepare exact permission action: %s", gateway.SafeLine(e.Error()))
 		}
@@ -53,7 +61,10 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New("this action does not support saved permission rules")
 		}
 		var display string
-		if action.Edit != nil {
+		if tool == "vision" {
+			display = "vision"
+			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
+		} else if action.Edit != nil {
 			display = action.MutationPermissionLabel()
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
 		} else if tool == "shell" {

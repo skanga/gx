@@ -123,7 +123,7 @@ func TestResumedCommandRulesAtAdmission(t *testing.T) {
 	}
 }
 
-func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
+func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	a, store := newTestAgent(t, "ask")
 	root := a.Workspace.Root
 	a.Session.Close()
@@ -138,19 +138,32 @@ func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
 	if err := os.WriteFile(target, []byte("demo"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Encode the five fx fields independently of the runtime key builder.
-	rule := func(id uint64, tool, args, target, decision string) map[string]any {
+	// Encode fx fields independently of the runtime key builder.
+	rule := func(id uint64, tool, args, decision string, targets ...string) map[string]any {
 		var key []byte
-		for _, s := range []string{"fx-permission-state-v1", tool, args, "target", target} {
+		for _, s := range append([]string{"fx-permission-state-v1", tool, args}, targets...) {
 			key = binary.BigEndian.AppendUint64(key, uint64(len(s)))
 			key = append(key, s...)
 		}
 		return map[string]any{"id": id, "generation": id, "kind": "structured_tool", "canonical": string(key), "decision": decision, "display_identity": tool}
 	}
-	rules := []map[string]any{rule(1, "read_file", readArgs, target, "allow"), rule(2, "glob_files", globArgs, root, "deny"), rule(3, "grep_files", grepArgs, root, "allow")}
+	rules := []map[string]any{rule(1, "read_file", readArgs, "allow", "target", target), rule(2, "glob_files", globArgs, "deny", "target", root), rule(3, "grep_files", grepArgs, "allow", "target", root)}
+	const pathArgs = `{"paths":["sample","second"],"focus":"compare"}`
+	const idArgs = `{"image_ids":[1],"focus":"inspect"}`
+	second := filepath.Join(root, "second")
+	if err := os.WriteFile(second, []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rules = append(rules, rule(4, "vision", pathArgs, "allow", "image", target, "image", second),
+		rule(5, "vision", idArgs, "deny", "target", "vision"))
+	a.Workspace.AttachmentCatalog = func() []model.Image { return []model.Image{{ID: 1}} }
+	a.Workspace.InspectImages = func(context.Context, string, []model.Image, int) (model.VisionResult, error) {
+		t.Fatal("preparing permission read image contents")
+		return model.VisionResult{}, nil
+	}
 	file := filepath.Join(store, "sessions", id, "permissions.json")
 	save := func(rows []map[string]any) {
-		raw, err := json.Marshal(map[string]any{"schema_version": 2, "next_generation": 5, "rules": rows})
+		raw, err := json.Marshal(map[string]any{"schema_version": 2, "next_generation": 7, "rules": rows})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +171,7 @@ func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save(append(rules, rule(4, "unported", readArgs, target, "deny")))
+	save(append(rules, rule(6, "unported", readArgs, "deny", "target", target)))
 	if s, err := session.OpenStoredID(store, root, id); err == nil {
 		s.Close()
 		t.Fatal("silently imported unsupported deny")
@@ -187,6 +200,10 @@ func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
 			t.Fatalf("%s %s allow %v asked %v err %v", tool, args, allow, asked, err)
 		}
 	}
+	check("vision", pathArgs, true, false)
+	check("vision", idArgs, false, false)
+	check("vision", `{"paths":["second","sample"],"focus":"compare"}`, false, true)
+	check("vision", `{"image_ids":[1],"focus":"other"}`, false, true)
 	check("read_file", readArgs, true, false)
 	check("read_file", `{"path":"sample"}`, false, true)
 	check("glob_files", globArgs, false, false)

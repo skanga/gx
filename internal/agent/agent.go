@@ -462,6 +462,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(visionProvider); ok {
 		if name, fallback := p.VisionRoute(); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
+			turnWorkspace.AttachmentCatalog = a.Session.AttachmentCatalog
 			if len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {
 				images = a.Session.NumberAttachments(images)
 			}
@@ -1093,15 +1094,6 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if h := a.children; h != nil {
 		h.setAcceptDirect(true)
 		defer h.setAcceptDirect(false)
-	}
-	if call.Name == "vision" {
-		req, err := workspace.ParseVisionRequest(call.Arguments)
-		if err != nil {
-			return a.recordSkipped(call, "invalid", err.Error())
-		}
-		if len(req.IDs) > 0 {
-			return a.inspectImages(ctx, call, req, lifecycle)
-		}
 	}
 	if call.Name == "ask_user_question" {
 		return a.askQuestions(ctx, call, lifecycle)

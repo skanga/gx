@@ -14,59 +14,6 @@ type visionProvider interface {
 	InspectImages(context.Context, string, []model.Image, int) (model.VisionResult, error)
 }
 
-func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspace.VisionRequest, lifecycle *toolHooks) error {
-	p, ok := a.Provider.(visionProvider)
-	if !ok {
-		return a.recordSkipped(call, "invalid", "Unsupported tool: vision")
-	}
-	if name, fallback := p.VisionRoute(); name == "" || !fallback {
-		return a.recordSkipped(call, "invalid", "Unsupported tool: vision")
-	}
-	catalog := map[int]model.Image{}
-	for _, im := range a.Session.AttachmentCatalog() {
-		catalog[im.ID] = im
-	}
-	selected := make([]model.Image, 0, len(args.IDs))
-	for _, id := range args.IDs {
-		im, ok := catalog[id]
-		if !ok {
-			return a.recordSkipped(call, "invalid", "Each image ID must identify a distinct authorized attachment.")
-		}
-		selected = append(selected, im)
-		delete(catalog, id)
-	}
-	if err := a.Session.Start(call, "User-attached image snapshots"); err != nil {
-		return err
-	}
-	result, err := p.InspectImages(ctx, args.Focus, selected, a.Workspace.ContextLimits.VisionOutputBytes())
-	out := result.Content
-	status := "completed"
-	if !result.Success || err != nil {
-		status = "error"
-	}
-	if err != nil {
-		out = err.Error()
-	}
-	if ctx.Err() != nil {
-		status = "cancelled"
-	}
-	if err != nil || ctx.Err() != nil {
-		result = model.VisionResult{Content: out, Usage: result.Usage}
-	}
-	display, err := lifecycle.finish(ctx, call, status, visionRecord(result))
-	if err != nil {
-		return err
-	}
-	if a.ToolEvent != nil {
-		a.ToolEvent(call, "", status, display, nil)
-	}
-	if !a.groupsTool(call) {
-		a.printToolResult(display+"\n", status != "completed")
-	}
-	a.visionNotice(result)
-	return ctx.Err()
-}
-
 func (a *Agent) visionNotice(result model.VisionResult) {
 	if !result.ProviderUnavailable {
 		return
@@ -101,6 +48,12 @@ func (a *Agent) pendingVisionIDs() []int {
 	}
 	images := a.Session.AttachmentCatalog()
 	current := images[len(images)-count:]
+	denied := map[string]bool{}
+	for _, op := range a.Session.Operations() {
+		if op.Call.Name == "vision" && op.Status == "denied" {
+			denied[op.Call.ID] = true
+		}
+	}
 	settled := map[int]bool{}
 	calls := map[string]workspace.VisionRequest{}
 	for _, m := range messages[start+1:] {
@@ -117,6 +70,12 @@ func (a *Agent) pendingVisionIDs() []int {
 		}
 		req, ok := calls[m.ToolCallID]
 		if !ok || len(req.IDs) == 0 {
+			continue
+		}
+		if denied[m.ToolCallID] {
+			for _, id := range req.IDs {
+				settled[id] = true
+			}
 			continue
 		}
 		var r struct {

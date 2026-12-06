@@ -34,14 +34,23 @@ func chatReply(content string, call *model.Call) *http.Response {
 }
 
 func TestConfiguredVisionFromAgent(t *testing.T) {
-	for _, source := range []string{"attachments", "path", "replaced path", "attachment outage", "path outage"} {
+	for _, source := range []string{"attachments", "path", "replaced path", "retargeted alias", "attachment outage", "path outage", "attachment denied"} {
 		t.Run(source, func(t *testing.T) {
 			a, _ := newTestAgent(t, "ask")
 			img := model.Image{MediaType: "image/png", Name: "sample.png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\noriginal"))}
 			var images []model.Image
 			args := `{"focus":"visible text","paths":["sample.png"]}`
 			file := filepath.Join(a.Workspace.Root, "sample.png")
-			if source == "attachments" || source == "attachment outage" {
+			if strings.HasPrefix(source, "attachment") {
+				a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+					if !strings.Contains(p.Text, "vision") {
+						t.Fatal(p.Text)
+					}
+					if source == "attachment denied" {
+						return "no", nil
+					}
+					return "yes", nil
+				}
 				images = []model.Image{img, img}
 				args = `{"focus":"visible text","image_ids":[2,1]}`
 			} else {
@@ -49,7 +58,22 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				if err := os.WriteFile(file, data, 0600); err != nil {
 					t.Fatal(err)
 				}
+				alias := filepath.Join(a.Workspace.Root, "alias.png")
+				if source == "retargeted alias" {
+					if err := os.Symlink(file, alias); err != nil {
+						t.Skipf("symlinks unavailable: %v", err)
+					}
+					args = `{"focus":"visible text","paths":["alias.png"]}`
+				}
 				a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+					if source == "retargeted alias" {
+						if err := os.Remove(alias); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Symlink(file+".missing", alias); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if !strings.Contains(p.Text, file) {
 						t.Fatal(p.Text)
 					}
@@ -131,6 +155,12 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 			}
 			ops := a.Session.Operations()
 			op := ops[len(ops)-1]
+			if source == "attachment denied" {
+				if vision != 0 || op.Status != "denied" || !strings.Contains(op.Result, "user_denied") {
+					t.Fatal(vision, op)
+				}
+				return
+			}
 			if outage {
 				if vision != 1 || len(notices) != 1 || op.Status != "error" || op.DisplayError != "Vision is unavailable right now" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "vision_unavailable") {
 					t.Fatal(vision, notices, op)
@@ -226,7 +256,7 @@ func TestSteeredVisionIDsSurviveResume(t *testing.T) {
 }
 
 func TestImageSteeringDuringTextOnlyRequest(t *testing.T) {
-	a, _ := newTestAgent(t, "ask")
+	a, _ := newTestAgent(t, "auto")
 	img := model.Image{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nsteered image"))}
 	native := false
 	c := &provider.Client{Model: "text", Connection: &profile.ModProvider{

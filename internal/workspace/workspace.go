@@ -22,6 +22,7 @@ import (
 type Workspace struct {
 	ContextNotice         func(string)
 	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
+	AttachmentCatalog     func() []model.Image
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
 	ShellSteering         *ShellSteering
@@ -371,7 +372,7 @@ type Action struct {
 	VisionResult    *model.VisionResult
 	Usage           *model.Usage
 	find            *findInput
-	vision          *visionPaths
+	vision          *visionRequestAction
 	ReadImage       *model.Image
 	FullFileView    bool
 	lines           readRange
@@ -691,7 +692,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if a.vision != nil {
-		return a.inspectPaths(ctx)
+		return a.inspectVision(ctx)
 	}
 	if a.mcpRun {
 		return a.workspace.MCP.RunPrepared(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)

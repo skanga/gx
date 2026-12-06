@@ -49,6 +49,9 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 		}
 		return encodeKey("file_mutation", fields...), true
 	}
+	if fields := a.VisionPermissionFields(); len(fields) > 0 {
+		return encodeKey("structured_tool", append([]string{"fx-permission-state-v1", "vision", a.Call.Arguments}, fields...)...), true
+	}
 	if IsFileQuery(a.Call.Name) {
 		return encodeKey("structured_tool", "fx-permission-state-v1", a.Call.Name, a.Call.Arguments, "target", a.Target), true
 	}
@@ -86,7 +89,23 @@ func (key ExactKey) Supported() bool {
 	version, tool := next(), next()
 	switch key.Kind {
 	case "structured_tool":
-		return version == "fx-permission-state-v1" && IsFileQuery(tool) && next() != "" && next() == "target" && next() != "" && data == ""
+		if version != "fx-permission-state-v1" || next() == "" {
+			return false
+		}
+		role := next()
+		if tool != "vision" {
+			return IsFileQuery(tool) && role == "target" && next() != "" && data == ""
+		}
+		if role == "target" {
+			return next() == "vision" && data == ""
+		}
+		for role == "image" && next() != "" {
+			if data == "" {
+				return true
+			}
+			role = next()
+		}
+		return false
 	case "file_mutation":
 		if version != "fx-permission-state-file-v1" || (tool != "write_file" && tool != "edit_file") || len(next()) != 32 || next() == "" {
 			return false
