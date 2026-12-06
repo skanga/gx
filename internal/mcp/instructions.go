@@ -18,7 +18,7 @@ func (c *rpcClient) keepInstructions(result map[string]json.RawMessage) {
 	c.instructions = instructions
 }
 
-func utf8Prefix(s string, limit int) string {
+func utf8Prefix[S ~string | ~[]byte](s S, limit int) S {
 	if len(s) <= limit {
 		return s
 	}

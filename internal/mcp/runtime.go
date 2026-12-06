@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"gx/internal/profile"
+	"gx/internal/retrieval"
 )
 
 // Runtime owns the servers used by one interactive session or one CLI command.
@@ -274,7 +276,7 @@ func (r *Runtime) load(s *Server) error {
 			delete(r.aliases, alias)
 		}
 	}
-	for _, t := range copy.Tools {
+	for i, t := range copy.Tools {
 		buf := []byte("mcp_" + s.Name + "_" + t.Name)
 		for i, b := range buf {
 			if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') {
@@ -288,6 +290,7 @@ func (r *Runtime) load(s *Server) error {
 			suffix := fmt.Sprintf("_%d", n)
 			alias = base[:min(len(base), 64-len(suffix))] + suffix
 		}
+		c.catalog.Tools[i].alias = alias
 		r.reserved[alias] = identity
 		r.aliases[alias] = Match{Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name}
 	}
@@ -358,16 +361,33 @@ func (r *Runtime) Open(name string) (string, error) {
 	return string(data), err
 }
 
-func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
+type SearchResult struct {
+	Matches      []Match
+	Unavailable  []string
+	CursorPrefix string
+}
+
+// Bind the cursor to all searchable fields, including tools outside the
+// current page. Wire order alone does not change the catalog.
+func catalogCursor(query, server string, docs []retrieval.Document) string {
+	ordered := slices.Clone(docs)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Key < ordered[j].Key })
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	enc.Encode(server)
+	enc.Encode(query)
+	for _, doc := range ordered {
+		enc.Encode(doc)
+	}
+	return fmt.Sprintf("m:%x:", sum.Sum(nil)[:12])
+}
+
+func (r *Runtime) Search(query, server string) (SearchResult, error) {
 	if server != "" && !r.HasServer(server) {
-		return nil, nil, fmt.Errorf("unknown MCP server %q", server)
+		return SearchResult{}, fmt.Errorf("unknown MCP server %q", server)
 	}
-	words := strings.FieldsFunc(strings.ToLower(query), func(c rune) bool { return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') })
-	type hit struct {
-		m     Match
-		score int
-	}
-	var hits []hit
+	var docs []retrieval.Document
+	var candidates []Match
 	var unavailable []string
 	for i := range r.servers {
 		s := &r.servers[i]
@@ -376,49 +396,42 @@ func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
 		}
 		if err := r.load(s); err != nil {
 			if r.ctx.Err() != nil {
-				return nil, nil, r.ctx.Err()
+				return SearchResult{}, r.ctx.Err()
 			}
 			if server != "" {
-				return nil, nil, err
+				return SearchResult{}, err
 			}
 			unavailable = append(unavailable, s.Name)
 			continue
 		}
-		instructionTerms := ""
+		var instructions string
 		if p := r.connections[s.Name].instructions; p != nil {
-			instructionTerms = strings.ToLower(utf8Prefix(*p, defaultInstructionBytes))
+			instructions = utf8Prefix(*p, defaultInstructionBytes)
 		}
-		for _, m := range r.aliases {
-			if m.Server != s.Name {
-				continue
+		for _, t := range r.connections[s.Name].catalog.Tools {
+			m := r.aliases[t.alias]
+			document := retrieval.Document{
+				Key:        m.Name,
+				Identities: []string{s.Name, m.wireName, m.Name},
 			}
-			score := 0
-			for _, term := range words {
-				if strings.Contains(strings.ToLower(m.Name), term) {
-					score += 3
-				} else if strings.Contains(strings.ToLower(m.fullDescription), term) || strings.Contains(instructionTerms, term) {
-					score++
-				}
+			if query != "" || server != "" {
+				document.Primary = append([]string{s.Name, m.wireName, m.Name, t.title}, usageTags(s.Name, m.wireName)...)
+				document.Secondary = []string{utf8Prefix(m.fullDescription, 2<<10), string(utf8Prefix(m.Arguments, 4<<10)), instructions}
 			}
-			if strings.EqualFold(query, m.Name) || strings.EqualFold(query, m.wireName) {
-				score += 100
-			}
-			if query == "" || score > 0 {
-				hits = append(hits, hit{m, score})
-			}
+			docs = append(docs, document)
+			candidates = append(candidates, m)
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].score != hits[j].score {
-			return hits[i].score > hits[j].score
-		}
-		return hits[i].m.Name < hits[j].m.Name
-	})
-	matches := make([]Match, len(hits))
-	for i, h := range hits {
-		matches[i] = h.m
+	positions := retrieval.Rank(query, docs, server != "")
+	matches := make([]Match, len(positions))
+	for i, pos := range positions {
+		matches[i] = candidates[pos]
 	}
-	return matches, unavailable, nil
+	result := SearchResult{Matches: matches, Unavailable: unavailable}
+	if server != "" {
+		result.CursorPrefix = catalogCursor(query, server, docs)
+	}
+	return result, nil
 }
 
 // PrepareArguments uses an already discovered definition for the review

@@ -144,6 +144,13 @@ for line in sys.stdin:
                 result = result[:-1] + ',"nextCursor":' + cursor + '}'
             print('{"jsonrpc":"2.0","id":%d,"result":%s}' % (msg["id"], result), flush=True)
             continue
+        if mode == "ranking":
+            common = {"inputSchema":{"type":"object"}, "description":"Standard procedure"}
+            tools = [dict(common, name="list"), dict(common, name="list_notes", title="Latency signals"),
+                     dict(common, name="manual", description="Standard procedure for latency signals"),
+                     dict(common, name="fetch", inputSchema={"type":"object", "properties":{"quasar_ledger":{"type":"string"}}})]
+            send(dict(id=msg["id"], result={"resultType":"complete", "tools":tools}))
+            continue
         if mode == "search-page":
             tools = [{"name":f"entry{i}", "description":"café<context>" * 8,
                       "inputSchema":{"type":"object", "description":"argument docs " * 12}} for i in range(8)]

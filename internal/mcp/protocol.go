@@ -21,6 +21,7 @@ var errDuplicate = errors.New("a field is written twice")
 
 type Tool struct {
 	fullDescription string
+	title, alias    string
 	schema          json.RawMessage
 	Name            string `json:"name"`
 	Description     string `json:"description"`

@@ -1,12 +1,9 @@
 package workspace
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gx/internal/mcp"
-	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,7 +12,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/mcp"
 	"gx/internal/model"
+	"gx/internal/retrieval"
 )
 
 type toolboxSearch struct {
@@ -76,6 +75,9 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		limit := 5
 		if v, ok := args["limit"]; ok && (json.Unmarshal(v, &limit) != nil || limit < 1 || limit > 20) {
 			return nil, errors.New("toolbox limit must be a whole number from 1 to 20")
+		}
+		if strings.Trim(target, " \t\r\n") == "" {
+			target = ""
 		}
 		if len(target) > 4096 {
 			return nil, errors.New("toolbox search is too long")
@@ -195,109 +197,35 @@ func termCounts(text string) (map[string]int, int) {
 }
 
 type skillHit struct {
-	skill                         Skill
-	name, description             map[string]int
-	nameLen, descLen, primaryHits int
-	exact                         bool
-	score                         float64
-	path                          string
-}
-
-func bm25(tf, length int, average float64) float64 {
-	return float64(tf) * 2.2 / (float64(tf) + 1.2*(0.25+0.75*float64(length)/average))
+	skill Skill
+	path  string
 }
 
 func (q *toolboxSearch) ranked(root string) []skillHit {
 	if q.server != "" {
 		return nil
 	}
-	var docs []skillHit
+	var docs []retrieval.Document
+	var hits []skillHit
 	seen := map[[2]string]bool{}
-	query := strings.ToLower(q.query)
-	terms := searchWord.FindAllString(query, -1)
-	sort.Strings(terms)
-	terms = slices.Compact(terms)
-	df := map[string]int{}
-	var totalName, totalDesc int
 	for _, s := range q.skills {
 		key := [2]string{s.Name, s.Description}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		n, nl := termCounts(s.Name)
-		d, dl := termCounts(s.Description)
-		for _, term := range terms {
-			if n[term]+d[term] > 0 {
-				df[term]++
-			}
-		}
-		totalName += nl
-		totalDesc += dl
 		path := filepath.Dir(s.Path)
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}
-		docs = append(docs, skillHit{skill: s, name: n, description: d, nameLen: nl, descLen: dl, path: path})
+		docs = append(docs, retrieval.Document{Key: path, Identities: []string{s.Name}, Primary: []string{s.Name}, Secondary: []string{s.Description}})
+		hits = append(hits, skillHit{skill: s, path: path})
 	}
-	count := float64(len(docs))
-	if count == 0 {
-		return nil
+	var ranked []skillHit
+	for _, pos := range retrieval.Rank(q.query, docs, false) {
+		ranked = append(ranked, hits[pos])
 	}
-	avgN, avgD := max(1, float64(totalName)/count), max(1, float64(totalDesc)/count)
-	hits := make([]skillHit, 0)
-	for _, doc := range docs {
-		name := strings.ToLower(doc.skill.Name)
-		doc.exact = wholeIdentity(query, name)
-		secondary := 0
-		for _, term := range terms {
-			n, d := doc.name[term], doc.description[term]
-			if n > 0 {
-				doc.primaryHits++
-			}
-			if d > 0 && ((len(term) >= 4 && df[term] < len(docs)) || (len(term) < 4 && df[term] <= len(docs)/32)) {
-				secondary++
-			}
-			idf := math.Log1p((count - float64(df[term]) + 0.5) / (float64(df[term]) + 0.5))
-			doc.score += idf * (3*bm25(n, doc.nameLen, avgN) + bm25(d, doc.descLen, avgD))
-		}
-		if doc.exact || len(terms) == 1 && doc.primaryHits > 0 || doc.primaryHits+secondary >= 2 {
-			hits = append(hits, doc)
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		a, b := hits[i], hits[j]
-		if a.exact != b.exact {
-			return a.exact
-		}
-		if a.score != b.score {
-			return a.score > b.score
-		}
-		if a.primaryHits != b.primaryHits {
-			return a.primaryHits > b.primaryHits
-		}
-		return strings.ToLower(a.path) < strings.ToLower(b.path)
-	})
-	return hits
-}
-func wholeIdentity(query, name string) bool {
-	if name == "" {
-		return false
-	}
-	ident := func(b byte) bool { return alphanumeric(b) || b == '_' || b == '-' }
-	for pos := 0; pos < len(query); {
-		i := strings.Index(query[pos:], name)
-		if i < 0 {
-			return false
-		}
-		i += pos
-		end := i + len(name)
-		if (i == 0 || !ident(query[i-1])) && (end == len(query) || !ident(query[end])) {
-			return true
-		}
-		pos = i + 1
-	}
-	return false
+	return ranked
 }
 
 type builtinMatch struct {
@@ -319,7 +247,7 @@ func (q *toolboxSearch) builtins(w *Workspace) []builtinMatch {
 	for _, tool := range behind {
 		words, _ := termCounts(tool.Name)
 		description := strings.ToLower(tool.Description)
-		m := builtinMatch{Name: tool.Name, Description: tool.Description, Arguments: tool.Parameters, exact: wholeIdentity(query, tool.Name)}
+		m := builtinMatch{Name: tool.Name, Description: tool.Description, Arguments: tool.Parameters, exact: retrieval.ContainsIdentity(query, tool.Name)}
 		for term := range terms {
 			if words[term] > 0 {
 				m.strong++
@@ -368,26 +296,20 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 	tools := q.builtins(w)
 	var remote []mcp.Match
 	var unavailable []string
+	var cursorPrefix string
 	if w.MCP != nil {
-		var err error
-		remote, unavailable, err = w.MCP.Search(q.query, q.server)
+		result, err := w.MCP.Search(q.query, q.server)
 		if err != nil {
 			return "", err
 		}
+		remote, unavailable, cursorPrefix = result.Matches, result.Unavailable, result.CursorPrefix
 	}
 	remoteTotal := len(remote)
 	start := 0
-	var cursorPrefix string
 	if q.server != "" {
-		hash := sha256.New()
-		fmt.Fprintf(hash, "%s\x00%s\x00", q.server, q.query)
-		for _, m := range remote {
-			fmt.Fprintf(hash, "%s\x00", m.Name)
-		}
-		cursorPrefix = fmt.Sprintf("m:%x:", hash.Sum(nil)[:8])
 		if q.cursor != "" {
 			pos, err := strconv.Atoi(strings.TrimPrefix(q.cursor, cursorPrefix))
-			if !strings.HasPrefix(q.cursor, cursorPrefix) || err != nil || pos < 0 || pos >= remoteTotal {
+			if !strings.HasPrefix(q.cursor, cursorPrefix) || err != nil || pos < 0 || pos > remoteTotal {
 				return "", errors.New("invalid MCP search cursor")
 			}
 			start = pos

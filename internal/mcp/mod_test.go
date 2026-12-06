@@ -68,7 +68,7 @@ func TestModServersAcrossRefresh(t *testing.T) {
 	if s == nil || s.Mod != "alpha" || s.argv[0] != filepath.Join(s.cwd, "bin", "helper") || !strings.Contains(s.cwd, ".store") {
 		t.Fatal(s)
 	}
-	if _, _, err := r.Search("echo", "echo"); err != nil {
+	if _, err := r.Search("echo", "echo"); err != nil {
 		t.Fatal(err)
 	}
 	result, err := r.Run(ctx, "mcp_echo_echo", `{"text":"hello","count":3,"items":["x",2]}`)

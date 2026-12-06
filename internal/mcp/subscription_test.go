@@ -94,7 +94,8 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 	defer r.Close()
 	list := func(want string) {
 		t.Helper()
-		matches, _, err := r.Search("", "remote")
+		result, err := r.Search("", "remote")
+		matches := result.Matches
 		if err != nil || len(matches) != 1 || matches[0].wireName != want {
 			t.Fatalf("wanted %s, got %v (%v)", want, matches, err)
 		}

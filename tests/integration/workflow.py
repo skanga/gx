@@ -5076,7 +5076,7 @@ for mode in ("modern", "legacy"):
     cfg["env"]["MODE"] = mode
     mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
     requests.clear()
-    steps = [("toolbox", {"search": "Handbook", "server": "fixture", "limit": 1}),
+    steps = [("toolbox", {"search": "Handbook catalog", "server": "fixture", "limit": 1}),
              ("toolbox", {"open": alias, "kind": "tool"}),
              ("toolbox", {"run": alias, "arguments": typed})]
     extra = ("--context-limit", "mcp_server_instructions_bytes=10") if mode == "legacy" else ()
@@ -5183,6 +5183,34 @@ for budget in (1100, 0):
     else:
         assert items == [] and second == first
     t.close(terminate=True)
+
+# The relevance corpus is the visible catalog. A single weak description
+# token is insufficient, while complete identities and pairs of terms qualify.
+cfg["env"]["MODE"] = "ranking"
+mcp_file.write_text(json.dumps({"mcpServers":{"fixture":cfg}}))
+cases = [
+    ("please LIST now", True, ["list"]),
+    ("latency signals", True, ["list_notes","manual"]),
+    ("latency latency", True, ["list_notes"]),
+    ("quasar ledger", True, ["fetch"]),
+    ("lat", True, []),
+    ("Handbook", True, []),
+    ("standard procedure", False, []),
+    ("fixture", False, None),
+]
+requests.clear()
+steps = [("toolbox", {"search":query, **({"server":"fixture"} if scoped else {})}) for query,scoped,_ in cases]
+t = Terminal(flags=("--full-access",))
+exchange(t, "Find the matching tools in the fixture catalog.")
+pages = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+assert len(pages) == len(cases)
+for page, (query, _, expected) in zip(pages, cases):
+    names = [m["name"].removeprefix("mcp_fixture_") for m in page["mcp_tools"]]
+    if expected is None:
+        assert sorted(names) == ["fetch","list","list_notes","manual"]
+    else:
+        assert names == expected, (query, names)
+t.close(terminate=True)
 
 # The selected schema types the arguments shown for approval and sent to
 # the server. A direct cold call gets the same repair after discovery.
