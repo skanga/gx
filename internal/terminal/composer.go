@@ -72,6 +72,9 @@ type composer struct {
 	cursor            int
 	preferredColumn   int
 	movingVertically  bool
+	rows              []draftRow
+	layoutCols        int
+	layoutFirstWidth  int
 	autoSpaceCursor   int
 	historyImageBytes int
 	history           []draftSnapshot
@@ -91,6 +94,7 @@ func (c *composer) set(text string) {
 func (c *composer) setDraft(text string) {
 	c.edits = editHistory{}
 	c.movingVertically = false
+	c.rows = nil
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
 	c.pastes = nil
@@ -189,8 +193,11 @@ func (c *composer) edit(k key) {
 			return
 		}
 	case up, 16:
+		if c.moveVisualRow(-1) {
+			break
+		}
 		if start := c.lineStart(c.cursor); start > 0 {
-			c.moveToLine(c.lineStart(start-1), start-1)
+			c.moveToLine(draftRow{start: start}, draftRow{start: c.lineStart(start - 1), last: start - 1})
 			break
 		}
 		if c.index > 0 {
@@ -201,8 +208,11 @@ func (c *composer) edit(k key) {
 			c.recall(c.history[c.index])
 		}
 	case down, 14:
+		if c.moveVisualRow(1) {
+			break
+		}
 		if end := c.lineEnd(c.cursor); end < len(c.text) {
-			c.moveToLine(end+1, c.lineEnd(end+1))
+			c.moveToLine(draftRow{start: c.lineStart(c.cursor)}, draftRow{start: end + 1, last: c.lineEnd(end + 1)})
 			break
 		}
 		if c.index < len(c.history) {
@@ -439,18 +449,18 @@ func (c *composer) lineEnd(at int) int {
 }
 
 // Move vertically by display cells, keeping the cursor at a grapheme boundary.
-func (c *composer) moveToLine(start, end int) {
+func (c *composer) moveToLine(source, target draftRow) {
 	if !c.movingVertically {
-		c.preferredColumn = uniseg.StringWidth(c.renderDraftRange(c.lineStart(c.cursor), c.cursor, syntax.Palette{}))
+		c.preferredColumn = uniseg.StringWidth(c.rowSegment(source, c.cursor, syntax.Palette{}))
 		c.movingVertically = true
 	}
 	column := c.preferredColumn
-	clusters := uniseg.NewGraphemes(string(c.text[start:end]))
-	c.cursor = start
+	clusters := uniseg.NewGraphemes(string(c.text[target.start:target.last]))
+	c.cursor = target.start
 	for clusters.Next() {
 		width := clusters.Width()
 		if clusters.Str() == "\t" {
-			width = 4
+			width = draftTabWidth(target.prefix, c.preferredColumn-column, target.width)
 		}
 		if c.hiddenSkillPrefix(c.cursor) {
 			width = 0

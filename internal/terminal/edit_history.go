@@ -95,6 +95,7 @@ func (c *composer) replaceWithPastes(start, end int, inserted []rune, cursor int
 // a history boundary because replaying its text would lose the selected path.
 func (c *composer) applyEdit(start, end int, inserted []rune, cursor int, blocks []pasteBlock) (removedBinding bool) {
 	c.movingVertically = false
+	c.rows = nil
 	delta := len(inserted) - (end - start)
 	c.shiftBlocks(start, end, delta, blocks)
 	kept := c.bound[:0]

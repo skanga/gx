@@ -2688,7 +2688,8 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "draftY"
 os.write(t.fd, b"keep\x1b[200~ pasted\ntext\x1b[201~")
-t.expect(b"gx> text")
+t.expect(b"keep pasted\r\n")
+t.expect(b" text")
 os.write(t.fd, b"\x1f\r")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -2722,6 +2723,20 @@ t.expect(b"THIRD")
 os.write(t.fd, b"\x1b[A\x01HOME_\x05_END\x0b\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "FIRST\nHOME_SECOND_ENDTHIRD"
+t.close()
+
+# A resize reflows a pending prompt. Moving up inserts at the matching cell
+# of the previous visual row while the model receives one logical line.
+t = Terminal(extra_env=dict(paste_home, NO_COLOR="1"))
+phrase = b"alpha bravo charlie delta echo foxtrot golf hotel india juliet"
+os.write(t.fd, phrase)
+t.expect(phrase)
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 32, 0, 0))
+t.expect("┃ foxtrot golf hotel india \r\n┃ juliet".encode())
+os.write(t.fd,b"\x1b[AX\r")
+t.expect(b"Session continued.")
+assert requests.pop()["messages"][-1]["content"] == phrase.decode().replace("foxtrot","foxtroXt")
+t.expect(b"gx> ")
 t.close()
 
 # Registered large pastes move and edit as one block. A typed copy of
@@ -2999,7 +3014,8 @@ utf8_mime = b"text/plain;charset=utf-8"
 offer_clipboard(b"image/png text/plain " + utf8_mime, primary=True)
 t.expect(paste_read(utf8_mime, primary=True))
 paste_reply(utf8_mime, b"line one\r\n  line two")
-t.expect(b"gx>   line two")
+t.expect(b"line one\r\n")
+t.expect(b"   line two")
 os.write(t.fd,b"\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "line one\n  line two"
@@ -3073,7 +3089,8 @@ try:
     time.sleep(1.25)
 finally:
     os.kill(t.pid, signal.SIGCONT)
-t.expect(b"gx> gamma")
+t.expect(b"pre alphabeta\r\n")
+t.expect(b" gamma")
 os.write(t.fd, b"!\r")
 t.expect(b"Session continued.")
 assert requests.pop()["messages"][-1]["content"] == "pre alphabeta\ngamma!"

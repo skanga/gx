@@ -320,10 +320,46 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		prefix = ">"
 	}
 	available := max(0, width-uniseg.StringWidth(prefix)-1)
+	var palette syntax.Palette
+	if t.themePalette != nil {
+		palette = *t.themePalette
+	}
+	firstPrefix := prefix
+	continuation := strings.Repeat(" ", min(2, max(0, width-1)))
+	active := 0
+	var draft string
+	wrapped := false
+	var back int
+	if isDraft {
+		if width < 3 {
+			prefix = ""
+			firstPrefix = ""
+		}
+		available = max(1, width-uniseg.StringWidth(prefix))
+		c.layoutDraft(width, available)
+		wrapped = len(c.rows) > 1 || c.rows[0].width > available
+		if wrapped && width >= 3 {
+			firstPrefix = "┃ "
+			prefix = firstPrefix
+			available = c.rows[0].width
+			continuation = "┃ "
+		}
+		active = draftRowAt(c.rows, c.cursor)
+		row := c.rows[active]
+		if active > 0 {
+			prefix = continuation
+			available = row.width
+		}
+		draft = c.displayRow(row, palette)
+		column := min(blockWidth(c.rowSegment(row, c.cursor, syntax.Palette{})), blockWidth(draft))
+		back = blockWidth(draft) - column
+	} else {
+		c.rows = nil
+		draft, back = c.draftViewport(c.cursor, available, palette)
+	}
 	hint := ""
 	if isDraft && c.inline != nil {
-		visible, _ := c.viewport(available)
-		suffix := c.inline.visibleSuffix(available - uniseg.StringWidth(visible))
+		suffix := c.inline.visibleSuffix(available - blockWidth(draft))
 		hint = suffix + c.inline.hint(min(available/2, available-uniseg.StringWidth(suffix)))
 	}
 	if len(c.workspaceActions) > 0 {
@@ -334,8 +370,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	c.slash.suffixVisible = false
 	if isDraft && hint == "" && c.files == nil && c.slash.suffix != "" {
-		visible, _ := c.viewport(available)
-		space := available - uniseg.StringWidth(visible)
+		space := available - blockWidth(draft)
 		if space > 0 {
 			// Built-in command names use ASCII, one cell per byte.
 			hint = c.slash.suffix[:min(space, len(c.slash.suffix))]
@@ -349,15 +384,15 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		const exitHint = "press Ctrl+C again to exit"
 		hint = exitHint[:min(available, len(exitHint))]
 	}
+	hint = clipPanelText(hint, max(0, available-blockWidth(draft)))
 	hintWidth := uniseg.StringWidth(hint)
-	var palette syntax.Palette
-	if t.themePalette != nil {
-		palette = *t.themePalette
-	}
-	draft, back := c.draftViewport(c.cursor, available-hintWidth, palette)
 	displayPrefix := prefix
 	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
 		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
+	}
+	if wrapped && width >= 3 {
+		rail := palette.Paint("hint", "┃") + " "
+		firstPrefix, displayPrefix, continuation = rail, rail, rail
 	}
 	frame := displayPrefix + draft
 	if hint != "" {
@@ -394,25 +429,33 @@ func (t *Terminal) draw(prefix string, c *composer) {
 				spare--
 			}
 		}
-		top, bottom := c.lineStart(c.cursor), c.lineEnd(c.cursor)
+		top, bottom := active, active
 		var below []string
-		for spare > 0 && (top > 0 || bottom < len(c.text)) {
+		for spare > 0 && (top > 0 || bottom+1 < len(c.rows)) {
 			if top > 0 {
-				prev := c.lineStart(top - 1)
-				visible, _ := c.draftViewport(prev, width-3, palette)
-				above = append(above, "  "+visible)
-				top = prev
+				top--
+				lead := continuation
+				if top == 0 {
+					lead = firstPrefix
+				}
+				above = append(above, lead+c.displayRow(c.rows[top], palette))
 				spare--
 			}
-			if spare > 0 && bottom < len(c.text) {
-				next := c.lineEnd(bottom + 1)
-				visible, _ := c.draftViewport(bottom+1, width-3, palette)
-				below = append(below, "  "+visible)
-				bottom = next
+			if spare > 0 && bottom+1 < len(c.rows) {
+				bottom++
+				below = append(below, continuation+c.displayRow(c.rows[bottom], palette))
 				spare--
 			}
 		}
 		slices.Reverse(above)
+		if top > 0 && wrapped && width >= 3 {
+			hidden := palette.Paint("hint", "┃↑")
+			if len(above) > 0 {
+				above[0] = hidden + strings.TrimPrefix(above[0], continuation)
+			} else {
+				frame = hidden + strings.TrimPrefix(frame, displayPrefix)
+			}
+		}
 		above = append(feedback, above...)
 		if len(above) > 0 {
 			frame = strings.Join(above, "\r\n") + "\r\n" + frame
@@ -425,7 +468,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			frame += fmt.Sprintf("\x1b[%dC", col)
 		}
 	} else if back > 0 {
-		frame += fmt.Sprintf("\x1b[%dD", back)
+		printed := uniseg.StringWidth(prefix) + blockWidth(draft) + hintWidth
+		back = min(printed, width-1) - min(printed-back, width-1)
+		if back > 0 {
+			frame += fmt.Sprintf("\x1b[%dD", back)
+		}
 	}
 	t.paintFrame(frame, len(above), width, height)
 }

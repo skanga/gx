@@ -1,0 +1,63 @@
+package terminal
+
+import (
+	"slices"
+	"testing"
+
+	"gx/internal/syntax"
+	"gx/internal/workspace"
+)
+
+func TestDraftVisualRows(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		cols int
+		want []string
+	}{
+		{"hello brave world", 12, []string{"hello ", "brave ", "world"}},
+		{"abcde    f", 7, []string{"abcde", "f"}},
+		{"abcde\n\n", 6, []string{"abcd", "e", "", ""}},
+		{"🇺🇸🇫🇷a", 6, []string{"🇺🇸🇫🇷", "a"}},
+		{"a\tb", 10, []string{"a     b"}},
+	} {
+		var c composer
+		c.setDraft(tc.text)
+		rows := c.visualRows(tc.cols, tc.cols-2)
+		var got []string
+		for i, row := range rows {
+			got = append(got, c.displayRow(row, syntax.Palette{}))
+			if draftRowAt(rows, row.start) != i {
+				t.Fatal(rows)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: got %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestDraftSoftBoundaryAndAtomicSkill(t *testing.T) {
+	var c composer
+	c.setDraft("a $deploy z")
+	c.bound = []boundSkill{{start: 2, skill: workspace.Skill{Name: "deploy"}}}
+	c.layoutDraft(7, 5)
+	if len(c.rows) != 3 || c.rows[1].start != 2 || c.displayRow(c.rows[1], syntax.Palette{}) != "deplo" {
+		t.Fatal(c.rows)
+	}
+	c.cursor = len(c.text)
+	c.edit(up)
+	if c.cursor != 2 {
+		t.Fatal("inside oversized skill", c.cursor)
+	}
+	c.edit(up)
+	if c.cursor != 1 {
+		t.Fatal("lost preferred column", c.cursor)
+	}
+	c.setDraft("abcdef")
+	c.layoutDraft(6, 4)
+	c.cursor = 4
+	c.edit(up)
+	if c.cursor != 0 {
+		t.Fatal("soft boundary belongs to following row", c.cursor)
+	}
+}

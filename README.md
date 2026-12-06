@@ -161,6 +161,8 @@ To put a built-in behind toolbox for one launch, use `gx --tool-placement read_f
 
 Turn on **Message background** in `/settings` to shade your sent and queued prompts in the terminal and full transcript.
 
+Long drafts wrap at word boundaries. Up and Down move between the displayed rows and keep the cursor in the same column when space permits. Resizing the terminal reflows the draft.
+
 Type `/` followed by part of a name to see matching commands and skills. The right column shows a command’s category or a skill’s source. Turn off **Slash menu categories** in `/settings` to hide that column. Tab or Enter inserts the selected skill into the draft. Its name appears in the theme’s tag color, and the arrow keys move across it as a unit. gx keeps the selected copy when names overlap. Sent prompts highlight the selected name, including after a session restart.
 
 Use `/skills` to list available skills. To share a skill across repositories, put its `SKILL.md` in `skills/<name>/` inside the gx profile. gx also reads the user skill directories for Codex, Claude, OpenCode, Claw, and `~/.agents/skills`. The list shows each skill’s path so you can select a particular copy when names overlap. The model receives a scoped location for each listed copy. It can search skill names and descriptions with `toolbox search`, then pass a matching location to `toolbox open` to load the instructions or add a relative `resource` path to read a supporting file. In ask mode, gx shows the target file for approval.
