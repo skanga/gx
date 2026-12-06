@@ -25,6 +25,8 @@ import (
 )
 
 type Client struct {
+	ProviderOrder                              []string
+	ProviderStrict                             bool
 	configuredTransportOnce                    sync.Once
 	configuredTransport                        *http.Transport
 	helperMu                                   sync.Mutex
@@ -301,6 +303,9 @@ func (c *Client) CheckUltrafast(ctx context.Context) error {
 	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
 		return ErrUltrafastUnavailable
 	}
+	if c.ProviderStrict && len(c.ProviderOrder) > 0 && !slices.Contains(c.ProviderOrder, "openai") {
+		return errors.New("ultrafast requires openai in the strict provider order")
+	}
 	caps, err := c.modelCapabilities(ctx, c.Model)
 	if err != nil {
 		return err
@@ -418,6 +423,14 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			options["maxOutputTokens"] = limit
 			delete(options, "max_tokens")
 		}
+		gatewayOptions := object{}
+		if !ultra && len(c.ProviderOrder) > 0 {
+			field := "order"
+			if c.ProviderStrict {
+				field = "only"
+			}
+			gatewayOptions[field] = c.ProviderOrder
+		}
 		if hasEffort || fast {
 			caps, err := c.modelCapabilities(ctx, name)
 			if err != nil {
@@ -426,9 +439,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			if effective := model.EffectiveEffort(caps.Efforts, effort); hasEffort && effective != "auto" {
 				options["reasoning"] = effective
 			}
-			if fast && caps.Fast {
-				options["providerOptions"] = object{"gateway": object{"speed": "fast"}}
+			if fast && caps.Fast && !ultra {
+				gatewayOptions["speed"] = "fast"
 			}
+		}
+		if len(gatewayOptions) > 0 {
+			options["providerOptions"] = object{"gateway": gatewayOptions}
 		}
 	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)

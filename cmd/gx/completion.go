@@ -83,7 +83,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
+	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test", "hooks": "list ls show trust untrust enable disable test",
@@ -94,6 +94,7 @@ var completionCommands = map[string]string{
 }
 
 var completionFlags = map[string]string{
+	"pr": workflowFlags + " --create --help", "issue": workflowFlags + " --create --help",
 	"hook test": "--input --json --match", "hooks test": "--input --json --match",
 	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
 	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
@@ -108,7 +109,7 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
-	"add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
+	"provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
@@ -145,7 +146,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			positional = true
 		}
 	}
-	if positional && path == "ask" {
+	if positional && (path == "ask" || path == "pr" || path == "issue") {
 		return nil
 	}
 	current := words[len(words)-1]

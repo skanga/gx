@@ -61,7 +61,8 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"))}, nil
 	}
 	var req struct {
-		Prompt []struct {
+		ProviderOptions struct{ Gateway struct{ Only []string } }
+		Prompt          []struct {
 			Role    string
 			Content json.RawMessage
 		}
@@ -73,6 +74,9 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, err
+	}
+	if expected := os.Getenv("GX_TEST_STRICT_ROUTE"); expected != "" && strings.Join(req.ProviderOptions.Gateway.Only, ",") != expected {
+		return nil, errors.New("missing strict Gateway route")
 	}
 	hasRead := false
 	for _, tool := range req.Tools {
@@ -112,9 +116,9 @@ func TestGatewayAskToolTurn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("gateway fixture contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--json", "Read sample.txt.")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--json", "--provider-order", "azure,openai", "--provider-strict", "Read sample.txt.")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_API_KEY=unrelated", "GX_MODE=full-access")
+	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_TEST_STRICT_ROUTE=azure,openai", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_API_KEY=unrelated", "GX_MODE=full-access")
 	raw, err := cmd.Output()
 	var result askResult
 	if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != "File read." || result.Resolved == nil || *result.Resolved != "token-pass" || len(result.Calls) != 1 || result.Usage.Input == nil || *result.Usage.Input != 7 {

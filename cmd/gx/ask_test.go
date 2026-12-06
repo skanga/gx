@@ -61,12 +61,18 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("provider received unexpected prompt")
 		}
 	}
+	if path := os.Getenv("GX_TEST_CAPTURE_PROMPT"); path != "" && f.requests == 0 {
+		if err := os.WriteFile(path, []byte(in.Messages[len(in.Messages)-1].Content), 0600); err != nil {
+			return nil, err
+		}
+	}
+	draftTool := os.Getenv("GX_TEST_DRAFT_TOOL") == "1"
 	f.requests++
 	var delta any
 	reason := "stop"
 	switch f.requests {
 	case 1:
-		if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" {
+		if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" && !draftTool {
 			delta = map[string]string{"content": reply}
 			break
 		}
@@ -89,7 +95,7 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			delta = map[string]string{"content": "Loaded."}
 			break
 		}
-		if in.Messages[len(in.Messages)-1].Content != "inspect file" {
+		if in.Messages[len(in.Messages)-1].Content != "inspect file" && !draftTool {
 			return nil, fmt.Errorf("unexpected prompt")
 		}
 		reason = "tool_calls"
@@ -99,7 +105,11 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if last.Role != "tool" || last.Content != "<path>sample.txt</path>\n<content>\n1\tfrom fixture\n</content>" {
 			return nil, fmt.Errorf("missing read result")
 		}
-		delta = map[string]string{"content": "Verified."}
+		reply := "Verified."
+		if draftTool {
+			reply = os.Getenv("GX_TEST_FINAL_REPLY")
+		}
+		delta = map[string]string{"content": reply}
 	default:
 		return nil, fmt.Errorf("extra call")
 	}

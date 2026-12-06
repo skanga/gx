@@ -69,6 +69,23 @@ func run() error {
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
+	var route []string
+	var strict bool
+	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
+		order, err := providerOrder(raw)
+		if err == nil {
+			route = order
+		}
+		return err
+	})
+	cli.BoolVar(&strict, "provider-strict", false, "restrict Gateway routing to the listed providers")
+	cli.BoolFunc("no-provider-strict", "clear strict Gateway routing", func(raw string) error {
+		value, err := strconv.ParseBool(raw)
+		if err == nil {
+			strict = !value
+		}
+		return err
+	})
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast, ultra *bool
@@ -170,6 +187,25 @@ func run() error {
 	if len(command) > 1 {
 		subcommand = command[1]
 	}
+	workflow := verb == "pr" || verb == "issue"
+	var draftPrompt string
+	var createDraft bool
+	if workflow {
+		extra, create, err := workflowOptions(cli, verb, command[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		draftPrompt, err = workflowPrompt(ctx, verb, extra)
+		stop()
+		if err != nil {
+			return err
+		}
+		createDraft = create
+	}
 	if verb == "help" && subcommand == "acp" || verb == "acp" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println(acpHelp)
 		return nil
@@ -185,7 +221,7 @@ func run() error {
 	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
-	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
+	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !workflow && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
 	}
 	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
@@ -366,7 +402,7 @@ func run() error {
 	}
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if workflow || verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
 			if err != nil && verb == "doctor" {
 				configErr = err
@@ -420,7 +456,7 @@ func run() error {
 	}
 
 	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		client := &provider.Client{ProviderOrder: route, ProviderStrict: strict, Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
 		if connection := configured[protocol]; connection != nil {
 			client.Connection = connection
 			client.BaseURL = connection.BaseURL
@@ -510,12 +546,29 @@ func run() error {
 	if verb == "acp" {
 		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient)
 	}
-	if isAsk {
+	if isAsk || workflow {
 		ask.explicitProvider = explicitProvider
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
-		return ask.run(cli.Args(), storage, client, names, newClient, *mode, effort, fast, ultra)
+		args := cli.Args()
+		var final string
+		if workflow {
+			args = []string{draftPrompt}
+			if createDraft {
+				ask.quiet = true
+				ask.finalReply = &final
+			}
+		}
+		if err := ask.run(args, storage, client, names, newClient, *mode, effort, fast, ultra); err != nil {
+			return err
+		}
+		if createDraft {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return publishWorkflow(ctx, verb, final)
+		}
+		return nil
 	}
 	resumeID := launch.resumeID
 	if verb == "session" && subcommand == "resume" {

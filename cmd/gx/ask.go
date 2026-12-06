@@ -31,6 +31,7 @@ import (
 )
 
 type askOptions struct {
+	finalReply                                              *string
 	explicitProvider                                        string
 	directories                                             profile.DirectoryLaunch
 	placement                                               workspace.ToolPlacement
@@ -567,6 +568,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
+	}
+	if o.finalReply != nil {
+		*o.finalReply = result.Final
 	}
 	return o.writeResult(result)
 }

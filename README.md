@@ -53,6 +53,10 @@ Up and Down recall recent interactive input from the current repository across l
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 
+Run `gx pr "context for reviewers"` to draft a pull request from the current Git worktree, or `gx issue "describe the problem"` to draft an issue. Both commands print the draft. To publish, place `--create` before the context. gx passes the final title and Markdown body to the GitHub CLI and prints the result.
+
+On Gateway, `--provider-order openai,azure` sets a routing preference for the run. Add `--provider-strict` to limit routing to those providers.
+
 For an eligible OpenAI model on Gateway, use `/ultrafast on` to request the paid Ultrafast tier. Check the current request with `/ultrafast status` or disable it with `/ultrafast off`. For a single launch, use `--ultrafast` or `--no-ultrafast`. The launch flags override `GX_ULTRAFAST` and saved preferences.
 
 Open `/settings` to choose a model, adjust reasoning effort or fast mode, select a permission mode, and configure prompt history, Rex session names, or the status line. Use `/statusline workspace` to toggle the repository path and Git branch directly. To enable it before launch, run `gx config set status_line.workspace true`. Codex and Gateway name new sessions from the first prompt. Other provider connections can declare a `title_model`. Disable this with `gx config set session_titles false` to keep the prompt excerpt as the title.

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -150,9 +153,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
 			case "setup":
 				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
-			case "hook", "hooks", "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
+			case "pr", "issue", "hook", "hooks", "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
 				command = args[i:]
-			case "pr", "issue", "slack", "upgrade", "update":
+			case "slack", "upgrade", "update":
 				return launch, nil, fmt.Errorf("gx command %q is not implemented", word)
 			}
 			if command != nil {
@@ -199,4 +202,24 @@ func askCommandIndex(cli *flag.FlagSet, args []string) int {
 		}
 	}
 	return -1
+}
+
+var providerSlugPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$")
+
+func providerOrder(raw string) ([]string, error) {
+	var result []string
+	for _, field := range strings.Split(raw, ",") {
+		slug := strings.Trim(field, " \t\r\n")
+		if slug == "" {
+			continue
+		}
+		if !providerSlugPattern.MatchString(slug) || len(result) >= 8 || slices.Contains(result, slug) {
+			return nil, errors.New("invalid provider order")
+		}
+		result = append(result, slug)
+	}
+	if len(result) == 0 {
+		return nil, errors.New("empty provider order")
+	}
+	return result, nil
 }

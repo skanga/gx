@@ -15,6 +15,8 @@ Usage:
 
 Commands:
   ask <prompt>               Run one request and exit
+  pr [context]               Draft a pull request or publish it with --create
+  issue [context]            Draft a GitHub issue or publish it with --create
   sessions                   List saved sessions for this workspace
   session <last|id>          Inspect a saved conversation
   session resume [last|id]   Resume a conversation by ID, folder, or picker
@@ -68,6 +70,18 @@ func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 		fmt.Fprintf(out, "gx %s\n%s\n", buildVersion(), rootGuide)
 	}
 	fmt.Fprintln(out, "\nFlags:")
+	if err := writeFlagGuide(out, cli, !ask); err != nil {
+		return err
+	}
+	examples := rootExamples
+	if ask {
+		examples = askExamples
+	}
+	_, err := fmt.Fprintf(out, "\n%s\n", examples)
+	return err
+}
+
+func writeFlagGuide(out io.Writer, cli *flag.FlagSet, root bool) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	cli.VisitAll(func(f *flag.Flag) {
 		prefix := "--"
@@ -78,23 +92,15 @@ func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 		if value != "" {
 			value = " <" + value + ">"
 		}
-		if !ask && (f.Name == "r" || f.Name == "resume") {
+		if root && (f.Name == "r" || f.Name == "resume") {
 			value = " [last|id|folder]"
 			desc = "pick a saved session or resume the specified one"
 		}
 		fmt.Fprintf(w, "  %s%s%s\t%s\n", prefix, f.Name, value, desc)
 	})
 	fmt.Fprintln(w, "  -h, --help\tShow this help")
-	if !ask {
+	if root {
 		fmt.Fprintln(w, "  -v, --version\tShow the gx version")
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	examples := rootExamples
-	if ask {
-		examples = askExamples
-	}
-	_, err := fmt.Fprintf(out, "\n%s\n", examples)
-	return err
+	return w.Flush()
 }
