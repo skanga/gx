@@ -165,7 +165,12 @@ func TestEditorSteeringQueueLimits(t *testing.T) {
 		}
 	}
 	for _, size := range []int{1, 64 << 10} {
-		q := new(editorSteering)
+		ss, err := session.Open(t.TempDir(), t.TempDir(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ss.Close() })
+		q := &editorSteering{saved: ss}
 		item := text(strings.Repeat("x", size))
 		count := min(64, (1<<20)/size)
 		for range count {
@@ -176,5 +181,59 @@ func TestEditorSteeringQueueLimits(t *testing.T) {
 		if issue := q.enqueue(text("x")); issue == nil || issue.Code != -32600 || issue.Message != "Steering queue is full" {
 			t.Fatal(issue)
 		}
+	}
+}
+
+func TestRecoverQueuedEditorInputsOnce(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	saved, err := session.Open(home, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &editorSteering{saved: saved}
+	for i, text := range []string{"first\nline", "second"} {
+		params, err := json.Marshal(object{"prompt": []object{{"type": "text", "text": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issue := q.enqueue(packet{ID: json.RawMessage{byte('1' + i)}, Params: params}); issue != nil {
+			t.Fatal(issue)
+		}
+	}
+	id := saved.ID()
+	saved.Close()
+	for i := 0; i < 2; i++ {
+		saved, err = session.OpenID(home, repo, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire bytes.Buffer
+		s := server{out: json.NewEncoder(&wire)}
+		if err := s.reportUndelivered(saved); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			var frame struct {
+				Params struct {
+					Update struct {
+						SessionUpdate string
+						Content       struct{ Text string }
+					}
+				}
+			}
+			if err := json.Unmarshal(wire.Bytes(), &frame); err != nil {
+				t.Fatal(err)
+			}
+			update := frame.Params.Update
+			if update.SessionUpdate != "agent_message_chunk" || update.Content.Text != "2 prompts you sent before gx stopped were not delivered:\n\nfirst\nline\n\nsecond" {
+				t.Fatal(update)
+			}
+		} else if wire.Len() != 0 {
+			t.Fatal(wire.String())
+		}
+		if len(saved.Messages()) != 0 {
+			t.Fatal(saved.Messages())
+		}
+		saved.Close()
 	}
 }

@@ -47,31 +47,32 @@ type snapshot struct {
 	RequestRetry    *RequestRetry         `json:",omitempty"`
 	AgentProfile    *profile.AgentProfile `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
-	Workspace       string           `json:",omitempty"`
-	InteractiveAt   int64            `json:",omitempty"`
-	Checkpoints     []Checkpoint     `json:",omitempty"`
-	Model           *modelPreference `json:",omitempty"`
-	ActiveAt        int64
-	Version         int
-	Repository      string
-	Language        string          `json:",omitempty"`
-	Summary         *displaySummary `json:",omitempty"`
-	TurnSeals       []turnSeal      `json:",omitempty"`
-	Operations      []Operation
-	Messages        []model.Message
-	Ultrafast       *bool           `json:",omitempty"`
-	FastBinding     string          `json:",omitempty"`
-	Fast            *bool           `json:",omitempty"`
-	Effort          string          `json:",omitempty"`
-	Title           string          `json:",omitempty"`
-	Interrupted     bool            `json:",omitempty"`
-	SuspendedSystem *string         `json:",omitempty"`
-	ChildTasks      []ChildTask     `json:",omitempty"`
-	ChildReports    []string        `json:",omitempty"`
-	PendingPrompts  []model.Message `json:",omitempty"`
-	PendingSteering []model.Message `json:",omitempty"`
-	TurnRunning     bool            `json:",omitempty"`
-	TurnCrashes     uint8           `json:",omitempty"`
+	Workspace           string           `json:",omitempty"`
+	InteractiveAt       int64            `json:",omitempty"`
+	Checkpoints         []Checkpoint     `json:",omitempty"`
+	Model               *modelPreference `json:",omitempty"`
+	ActiveAt            int64
+	Version             int
+	Repository          string
+	Language            string          `json:",omitempty"`
+	Summary             *displaySummary `json:",omitempty"`
+	TurnSeals           []turnSeal      `json:",omitempty"`
+	Operations          []Operation
+	Messages            []model.Message
+	Ultrafast           *bool           `json:",omitempty"`
+	FastBinding         string          `json:",omitempty"`
+	Fast                *bool           `json:",omitempty"`
+	Effort              string          `json:",omitempty"`
+	Title               string          `json:",omitempty"`
+	Interrupted         bool            `json:",omitempty"`
+	SuspendedSystem     *string         `json:",omitempty"`
+	ChildTasks          []ChildTask     `json:",omitempty"`
+	ChildReports        []string        `json:",omitempty"`
+	PendingPrompts      []model.Message `json:",omitempty"`
+	PendingEditorInputs []string        `json:",omitempty"`
+	PendingSteering     []model.Message `json:",omitempty"`
+	TurnRunning         bool            `json:",omitempty"`
+	TurnCrashes         uint8           `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {

@@ -300,6 +300,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			v.a.MCP.EditorInventory = &v.inventory
 		}
 		if p.Method != "session/new" {
+			if err := s.reportUndelivered(v.a.Session); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
 			if err := s.commands(); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
@@ -420,7 +423,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	compact := len(images) == 0 && len(a.Meta.FX.Rerun) == 0 && strings.TrimSpace(prompt) == "/compact"
 	v.compacting = compact
-	steering := &editorSteering{promptID: p.ID}
+	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
 	v.steering = steering
 	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
 	turn, cancel := context.WithCancelCause(ctx)
@@ -490,14 +493,16 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
 		v.a.PlaceSteering = nil
-		absorbed, dropped := steering.finish()
+		absorbed, dropped, dropIssue := steering.finish()
 		close(done)
 		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
 		for _, id := range absorbed {
 			s.reply(id, steeringOutcome(reason, "absorbed"), issue)
 		}
 		for _, msg := range dropped {
-			if reason == "cancelled" {
+			if dropIssue != nil {
+				s.reply(msg.id, nil, dropIssue)
+			} else if reason == "cancelled" {
 				s.reply(msg.id, steeringOutcome(reason, "dropped"), nil)
 			} else {
 				s.reply(msg.id, nil, undeliveredSteer())

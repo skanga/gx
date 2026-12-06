@@ -107,6 +107,20 @@ func (s *Session) WatchSteering() (bool, <-chan struct{}) {
 	return false, s.steeringQueued
 }
 
+// ReplaceEditorInputs records accepted but unplaced ACP messages. It returns
+// the previous queue so recovery can consume and report it once.
+func (s *Session) ReplaceEditorInputs(texts []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	previous := next.PendingEditorInputs
+	if slices.Equal(previous, texts) {
+		return previous, nil
+	}
+	next.PendingEditorInputs = slices.Clone(texts)
+	return previous, s.saveMetadata(next)
+}
+
 // PlaceSteering saves editor input at a boundary between model requests. Its
 // first transcript index lets the editor identify the same messages on replay.
 func (s *Session) PlaceSteering(texts []string, precedingReply string) (int, error) {
@@ -124,6 +138,7 @@ func (s *Session) PlaceSteering(texts []string, precedingReply string) (int, err
 	for _, text := range texts {
 		next.Messages = append(next.Messages, model.Message{Role: "steering", Content: text, SentAtMS: time.Now().UnixMilli()})
 	}
+	next.PendingEditorInputs = nil
 	next.RequestRetry = nil
 	return first, s.save(next)
 }

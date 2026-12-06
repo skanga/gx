@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"gx/internal/session"
 )
 
 type steer struct {
@@ -14,6 +16,7 @@ type steer struct {
 }
 type editorSteering struct {
 	mu       sync.Mutex
+	saved    *session.Session
 	promptID json.RawMessage
 	pending  []steer
 	absorbed []json.RawMessage
@@ -64,9 +67,36 @@ func (q *editorSteering) enqueue(p packet) *rpcError {
 	if len(q.pending) >= 64 || q.bytes+len(text) > 1<<20 {
 		return &rpcError{-32600, "Steering queue is full"}
 	}
-	q.pending = append(q.pending, steer{p.ID, text})
+	next := append(slices.Clip(q.pending), steer{p.ID, text})
+	if issue := q.persist(next); issue != nil {
+		return issue
+	}
+	q.pending = next
 	q.bytes += len(text)
 	return nil
+}
+
+func (q *editorSteering) persist(next []steer) *rpcError {
+	texts := make([]string, len(next))
+	for i, msg := range next {
+		texts[i] = msg.text
+	}
+	if _, err := q.saved.ReplaceEditorInputs(texts); err != nil {
+		return &rpcError{-32603, err.Error()}
+	}
+	return nil
+}
+
+func (s *server) reportUndelivered(saved *session.Session) error {
+	texts, err := saved.ReplaceEditorInputs(nil)
+	if err != nil || len(texts) == 0 {
+		return err
+	}
+	prefix := "1 prompt you sent before gx stopped was not delivered"
+	if len(texts) > 1 {
+		prefix = fmt.Sprintf("%d prompts you sent before gx stopped were not delivered", len(texts))
+	}
+	return s.update(saved.ID(), object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": prefix + ":\n\n" + strings.Join(texts, "\n\n")}})
 }
 
 func (q *editorSteering) place(s *server, v *active, partial string) (bool, error) {
@@ -101,13 +131,16 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 	return true, nil
 }
 
-func (q *editorSteering) finish() ([]json.RawMessage, []steer) {
+func (q *editorSteering) finish() ([]json.RawMessage, []steer, *rpcError) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
 	absorbed, pending := q.absorbed, q.pending
 	q.absorbed, q.pending = nil, nil
-	return absorbed, pending
+	if len(pending) > 0 {
+		return absorbed, pending, q.persist(nil)
+	}
+	return absorbed, pending, nil
 }
 
 func steeringMetadata(id json.RawMessage) object {
@@ -135,8 +168,13 @@ func (s *server) cancelRequest(raw json.RawMessage) {
 	q.mu.Lock()
 	for i, msg := range q.pending {
 		if !q.closed && sameRequestID(msg.id, p.RequestID) {
+			next := slices.Delete(slices.Clone(q.pending), i, i+1)
+			if issue := q.persist(next); issue != nil {
+				q.mu.Unlock()
+				return
+			}
 			q.bytes -= len(msg.text)
-			q.pending = slices.Delete(q.pending, i, i+1)
+			q.pending = next
 			q.mu.Unlock()
 			s.reply(msg.id, steeringOutcome("cancelled", "dropped"), nil)
 			return
