@@ -1040,20 +1040,28 @@ func (s *Session) Finish(id, status, result string, edit *model.Edit) error {
 }
 
 func (s *Session) FinishWithUsage(id, status, result string, edit *model.Edit, usage *model.Usage) error {
-	return s.finish(id, status, result, edit, false, nil, "", usage, "")
+	return s.finish(id, status, result, edit, false, nil, "", usage, "", "")
 }
 
 // FinishRead records whether the complete file fit in the model's result.
 func (s *Session) FinishRead(id, status, result string, fullFileView bool, image *model.Image) error {
-	return s.finish(id, status, result, nil, fullFileView, image, "", nil, "")
+	return s.finish(id, status, result, nil, fullFileView, image, "", nil, "", "")
 }
 
 // FinishWithDiagnostic preserves the model result and its terminal diagnostic together.
 func (s *Session) FinishWithDiagnostic(id, status, result, display string, usage *model.Usage) error {
-	return s.finish(id, status, result, nil, false, nil, "", usage, display)
+	return s.finish(id, status, result, nil, false, nil, "", usage, display, "")
 }
 
-func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError string) error {
+func (s *Session) FinishVision(id, status string, result model.VisionResult) error {
+	note := ""
+	if result.ProviderUnavailable {
+		note = model.VisionOutageNotice
+	}
+	return s.finish(id, status, result.Content, nil, false, nil, "", result.Usage, result.FailureDetail, note)
+}
+
+func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError, contextNote string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -1088,7 +1096,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{Usage: usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
+		msg := model.Message{ContextNote: contextNote, Usage: usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}

@@ -28,7 +28,7 @@ func TestVisionBatchLimits(t *testing.T) {
 	}
 	images[9].MediaType = "image/jpeg"
 	result, err := c.InspectImages(context.Background(), "focus", images, 7)
-	if err != nil || result.Success || len(sizes) != 2 || sizes[0] != 8 || sizes[1] != 1 {
+	if err != nil || result.Success || result.ProviderUnavailable || result.FailureDetail != "some images were unavailable and the remaining Vision requests failed" || len(sizes) != 2 || sizes[0] != 8 || sizes[1] != 1 {
 		t.Fatal(sizes, result.Success, err)
 	}
 	var records struct {
@@ -61,5 +61,21 @@ func TestFallbackCapabilityForDeclaredModels(t *testing.T) {
 		if err != nil || fallback != (id == "text") || (caps.ImageInput == nil) != (id == "unknown") || caps.ImageInput != nil && *caps.ImageInput != (id == "eyes") {
 			t.Fatal(id, caps, fallback, err)
 		}
+	}
+}
+
+func TestTextOnlyVisionReferences(t *testing.T) {
+	native := false
+	c := Client{Connection: &profile.ModProvider{VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text", Vision: &native}}}}
+	history := []model.Message{
+		{Role: "user", Content: "look", Images: []model.Image{{ID: 7}, {ID: 2}, {ID: 7}}},
+		{Role: "tool", Content: "tool output", Images: []model.Image{{ID: 4}}},
+	}
+	got := c.projectVisionReferences("text", history)
+	if got[0].Content != "look\n\n<available_images>\n[Image #2]\n[Image #7]\n</available_images>" || got[1].Content != "tool output" || len(got[0].Images)+len(got[1].Images) != 0 {
+		t.Fatal(got)
+	}
+	if history[0].Content != "look" || len(history[0].Images) != 3 || len(history[1].Images) != 1 {
+		t.Fatal("projection mutated source messages")
 	}
 }

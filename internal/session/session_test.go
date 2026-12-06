@@ -506,3 +506,32 @@ func TestResumeSessionFolder(t *testing.T) {
 		t.Fatal("lost saved conversation")
 	}
 }
+
+func TestVisionReferencesAfterCompaction(t *testing.T) {
+	s := newSession(t, t.TempDir(), t.TempDir())
+	img := model.Image{MediaType: "image/png", Base64: "YQ=="}
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "old", Images: []model.Image{img}}))
+	requireOK(t, s.AppendReply(model.Message{Role: "assistant", Content: "done"}))
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "continue", Images: []model.Image{img}}, "", true))
+	requireOK(t, s.QueueSteering("update", []model.Image{img}, ""))
+	_, cancel, err := s.StartRequest(context.Background(), "")
+	requireOK(t, err)
+	cancel()
+	requireOK(t, s.SaveCheckpoint(0, 2, "done", CompactionFollowUp{}, ""))
+	history := s.VisionContextMessages()
+	var refs []int
+	for _, m := range history {
+		for _, im := range m.Images {
+			refs = append(refs, im.ID)
+			if im.ID == 1 && (m.Content != "continue" || im.Base64 != "") {
+				t.Fatalf("misplaced archived image: %+v", m)
+			}
+		}
+	}
+	if !reflect.DeepEqual(refs, []int{2, 1, 3}) {
+		t.Fatalf("projected references %v", refs)
+	}
+	if len(s.Messages()[2].Images) != 1 {
+		t.Fatal("projection changed the session")
+	}
+}

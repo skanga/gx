@@ -173,6 +173,15 @@ func (s *Session) AttachmentCatalog() []model.Image {
 func (s *Session) NumberAttachments(images []model.Image) []model.Image {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	all := attachmentCatalog(append(slices.Clip(s.state.Messages), model.Message{Role: "user", Images: images}))
+	return s.numberAttachments(images)
+}
+
+// Called with the session locked so queued updates reserve distinct IDs.
+func (s *Session) numberAttachments(images []model.Image) []model.Image {
+	if len(images) == 0 {
+		return nil
+	}
+	messages := append(slices.Clip(s.state.Messages), s.state.PendingSteering...)
+	all := attachmentCatalog(append(messages, model.Message{Role: "user", Images: images}))
 	return all[len(all)-len(images):]
 }

@@ -48,14 +48,66 @@ func validateCheckpoints(state snapshot) error {
 }
 
 func (s *Session) ContextMessages() []model.Message {
-	s.mu.Lock()
+	return s.contextMessages(false)
+}
 
-	history := checkpointHistory(s.state)
+// VisionContextMessages restores stable attachment IDs before checkpoints select
+// which messages reach a text-only model, including for older saved sessions.
+func (s *Session) VisionContextMessages() []model.Message {
+	return s.contextMessages(true)
+}
+
+func (s *Session) contextMessages(vision bool) []model.Message {
+	s.mu.Lock()
+	state := s.state
+	var catalog []model.Image
+	if vision {
+		catalog = attachmentCatalog(state.Messages)
+		images := catalog
+		if len(images) > 0 {
+			state.Messages = slices.Clone(state.Messages)
+			for i, m := range state.Messages {
+				if (m.Role == "user" || m.Role == "steering") && len(m.Images) > 0 {
+					state.Messages[i].Images = images[:len(m.Images):len(m.Images)]
+					images = images[len(m.Images):]
+				}
+			}
+		}
+	}
+	history := checkpointHistory(state)
 	start := 0
 	if n := len(s.state.Checkpoints); n > 0 {
 		start = s.state.Checkpoints[n-1].End
 	}
-	history = appendContext(history, s.state.Messages[start:])
+	// A checkpoint can replace the message that introduced an image. Keep its
+	// authorized ID discoverable on the live turn without reopening the file.
+	if start > 0 && len(catalog) > 0 {
+		seen := make(map[int]bool)
+		for _, group := range [][]model.Message{history, state.Messages[start:]} {
+			for _, m := range group {
+				if m.Role == "user" || m.Role == "steering" {
+					for _, im := range m.Images {
+						seen[im.ID] = true
+					}
+				}
+			}
+		}
+		current := len(state.Messages) - 1
+		for current >= 0 && state.Messages[current].Role != "user" {
+			current--
+		}
+		if current >= 0 {
+			for _, im := range catalog {
+				if !seen[im.ID] {
+					state.Messages[current].Images = append(state.Messages[current].Images, model.Image{ID: im.ID})
+				}
+			}
+			if current < start && len(seen) < len(catalog) {
+				history = checkpointHistory(state)
+			}
+		}
+	}
+	history = appendContext(history, state.Messages[start:])
 	// Older saves record tool failures only in the operation ledger.
 	failed := make(map[string]bool)
 	for _, op := range s.state.Operations {
@@ -83,6 +135,10 @@ func appendContext(history, messages []model.Message) []model.Message {
 	var note string
 	left := 0
 	for _, m := range messages {
+		if m.Role == "tool" && m.ContextNote != "" {
+			m.Content += "\n\n" + m.ContextNote
+			m.ContextNote = ""
+		}
 		m.ModelCalls = nil
 		m.SentAtMS = 0
 		m.TurnSummary = nil

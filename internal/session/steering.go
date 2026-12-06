@@ -20,7 +20,7 @@ func (s *Session) QueueSteering(text string, images []model.Image, skills string
 		return errors.New("no running turn")
 	}
 	next := s.state
-	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: slices.Clone(images), SkillContext: skills})
+	next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: s.numberAttachments(images), SkillContext: skills})
 	if err := s.save(next); err != nil {
 		return err
 	}

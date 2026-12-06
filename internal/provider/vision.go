@@ -101,6 +101,7 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 		return result, errors.New("Vision is unavailable for this request.")
 	}
 	results := make([]object, 0, len(selected))
+	failureCode := ""
 
 	for start := 0; start < len(selected); start += 8 {
 		if err := ctx.Err(); err != nil {
@@ -161,9 +162,30 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 		}
 		for _, im := range batch {
 			r := records[im.ID]
-			result.Success = result.Success || r["status"] == "ok"
+			if r["status"] == "ok" {
+				result.Success = true
+			} else {
+				code := r["error"].(object)["code"].(string)
+				if failureCode == "" {
+					failureCode = code
+				} else if failureCode != code {
+					failureCode = "mixed"
+				}
+			}
 			results = append(results, r)
 		}
+	}
+	if !result.Success {
+		result.FailureDetail = map[string]string{
+			"":                          "Vision produced no image results",
+			"mixed":                     "some images were unavailable and the remaining Vision requests failed",
+			"image_unavailable":         "requested images were unavailable or failed verification",
+			"provider_response_invalid": "provider response stayed invalid after one retry",
+			"output_limit_exceeded":     "response exceeded the configured output budget",
+			"vision_unavailable":        "Vision is unavailable right now",
+			"missing_provider_record":   "provider omitted every requested image",
+		}[failureCode]
+		result.ProviderUnavailable = failureCode == "vision_unavailable"
 	}
 	raw, err := json.Marshal(object{"images": results})
 	result.Content = string(raw)
@@ -188,18 +210,33 @@ func (c *Client) projectVisionReferences(name string, history []model.Message) [
 	}
 	var projected []model.Message
 	for i, m := range history {
-		if m.Role != "user" || len(m.Images) == 0 {
+		if len(m.Images) == 0 {
 			continue
 		}
 		if projected == nil {
 			projected = slices.Clone(history)
 		}
+		projected[i].Images = nil
+		if m.Role != "user" {
+			continue
+		}
+		var ids []int
 		for _, im := range m.Images {
 			if im.ID > 0 {
-				projected[i].Content += fmt.Sprintf("\n[Image #%d]", im.ID)
+				ids = append(ids, im.ID)
 			}
 		}
-		projected[i].Images = nil
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			var refs strings.Builder
+			for _, id := range slices.Compact(ids) {
+				fmt.Fprintf(&refs, "\n[Image #%d]", id)
+			}
+			if projected[i].Content != "" {
+				projected[i].Content += "\n\n"
+			}
+			projected[i].Content += "<available_images>" + refs.String() + "\n</available_images>"
+		}
 	}
 	if projected != nil {
 		return projected
