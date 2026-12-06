@@ -56,6 +56,18 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
+	t.Setenv("GX_THEME", "")
+	if got := run(0, "config", "get", "theme"); strings.TrimSpace(got) != "fx" {
+		t.Fatal(got)
+	}
+	if got := run(0, "config", "set", "theme", "OFF"); !strings.Contains(got, "off") {
+		t.Fatal(got)
+	}
+	run(2, "config", "set", "theme", "absent")
+	if got := run(0, "config", "get", "theme", "--global"); strings.TrimSpace(got) != "off" {
+		t.Fatal(got)
+	}
+	run(0, "config", "unset", "theme")
 	run(0, "config", "set", "shortcuts.Alt+Ctrl+K", "/model")
 	settingsPath := filepath.Join(home, "settings.json")
 	before, err := os.ReadFile(settingsPath)

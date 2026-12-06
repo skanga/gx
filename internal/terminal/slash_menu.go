@@ -38,6 +38,7 @@ type slashMenu struct {
 	servers         []mcp.Server
 	copySource      []string
 	copyLabels      []string
+	themeRows       []slashCommand
 	loaded          time.Time
 }
 
@@ -46,6 +47,9 @@ func (m *slashMenu) update(c *composer) {
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	name, arg, hasArg := strings.Cut(query, " ")
+	if name != "/theme" || !hasArg {
+		m.themeRows = nil
+	}
 	m.command = ""
 	m.moreArguments = false
 	m.suffix, m.suffixVisible = "", false
@@ -68,7 +72,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	if hasArg && !(name == "/mods" && c.mods) && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" {
+	if hasArg && !(name == "/mods" && c.mods) && name != "/permissions" && name != "/mcp" && name != "/allowlist" && name != "/copy" && name != "/theme" {
 		m.dismissed = false
 		return
 	}
@@ -77,7 +81,23 @@ func (m *slashMenu) update(c *composer) {
 	}
 	if hasArg {
 		m.command = name
-		if name == "/copy" {
+		if name == "/theme" && c.themeOptions != nil {
+			filter := strings.ToLower(strings.TrimSpace(arg))
+			if m.themeRows == nil {
+				m.themeRows = c.themeOptions()
+			}
+			for _, item := range m.themeRows {
+				if filter == "" && (item.name == "dark" || item.name == "light") {
+					continue
+				}
+				if strings.HasPrefix(strings.ToLower(item.name), filter) {
+					if strings.EqualFold(item.name, filter) {
+						m.selected = len(m.items)
+					}
+					m.items = append(m.items, item)
+				}
+			}
+		} else if name == "/copy" {
 			if c.copyReplies == nil {
 				return
 			}

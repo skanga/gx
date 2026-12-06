@@ -4,8 +4,6 @@ import (
 	"os"
 	"strings"
 
-	"gx/internal/profile"
-
 	"github.com/charmbracelet/x/term"
 )
 
@@ -27,7 +25,7 @@ func (t *Terminal) colorEnabled() bool {
 func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
 	color := t.colorEnabled()
-	s.renderer = NewMarkdownStream(&s.output, color, profile.SyntaxPalette(t.Storage, color, t.backgroundLight), func() int {
+	s.renderer = NewMarkdownStream(&s.output, color, t.currentPalette(color), func() int {
 		w, _, _ := term.GetSize(t.markdownOutput.Fd())
 		return w
 	})
@@ -93,7 +91,7 @@ func (s *replyStream) finish() {
 		t.display.entries = t.display.entries[:s.first]
 		t.display.append(shown.String(), func(width int) string {
 			var out strings.Builder
-			renderer := NewMarkdownStream(&out, color, palette, func() int { return width })
+			renderer := NewMarkdownStream(&out, color, t.displayPalette(palette), func() int { return width })
 			renderer.Push(source)
 			renderer.Finish()
 			return out.String()

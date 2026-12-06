@@ -30,6 +30,7 @@ import (
 	"gx/internal/provider"
 	"gx/internal/rex"
 	"gx/internal/session"
+	"gx/internal/syntax"
 )
 
 // ExitSignal reports the signal to deliver after the session and terminal close.
@@ -41,6 +42,7 @@ const modHelp = "/mods                 List, inspect, install, update, enable, d
 
 const help = `/help                 Show commands and keys
 /settings             Browse and change preferences
+/theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
 /version              Show the gx build version
 /status               Show current session and connection details
@@ -131,6 +133,9 @@ type Terminal struct {
 	lineOpen           bool
 	markdownOutput     *os.File
 	backgroundLight    *bool
+	themeName          string
+	themePalette       *syntax.Palette
+	assistantStream    *replyStream
 
 	display      transcriptDisplay
 	progress     turnStatus
@@ -733,6 +738,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		} else {
 			t.print(strings.Replace(help, modHelp, "", 1))
 		}
+	case "/theme":
+		t.themeCommand(fields[1:])
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
 	case "/mcp":
@@ -1037,6 +1044,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if interactiveTTY {
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
+		t.assistantStream = stream
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
 	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
@@ -1045,6 +1053,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var input composer
 	input.mods = t.ModCommand != nil
+	input.themeOptions = t.themeOptions
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.Server {
 		cwd, err := os.Getwd()

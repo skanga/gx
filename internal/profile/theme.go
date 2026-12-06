@@ -12,23 +12,33 @@ import (
 	"gx/internal/syntax"
 )
 
-func configuredTheme(storage string) string {
-	name := os.Getenv("GX_THEME")
-	if name == "" && storage != "" {
-		var settings struct {
-			Theme string `json:"theme"`
-		}
-		data, err := SettingsJSON(storage)
-		if err == nil && json.Unmarshal(data, &settings) == nil {
-			name = settings.Theme
+func SavedTheme(storage string) (string, error) {
+	data, err := SettingsJSON(storage)
+	if err != nil || data == nil {
+		return "", err
+	}
+	var settings struct {
+		Theme string `json:"theme"`
+	}
+	err = json.Unmarshal(data, &settings)
+	return settings.Theme, err
+}
+
+func ConfiguredTheme(storage string) string {
+	if name := os.Getenv("GX_THEME"); name != "" {
+		return name
+	}
+	if storage != "" {
+		if name, _ := SavedTheme(storage); name != "" {
+			return name
 		}
 	}
-	return name
+	return "fx"
 }
 
 // ThemeFollowsBackground reports whether terminal detection can affect the palette.
 func ThemeFollowsBackground(storage string) bool {
-	switch strings.ToLower(configuredTheme(storage)) {
+	switch strings.ToLower(ConfiguredTheme(storage)) {
 	case "light", "dark", "fx-light", "fx-dark":
 		return false
 	}
@@ -37,10 +47,13 @@ func ThemeFollowsBackground(storage string) bool {
 
 // SyntaxPalette resolves the selected profile theme for terminal Markdown.
 func SyntaxPalette(storage string, color bool, background *bool) syntax.Palette {
+	return NamedPalette(storage, ConfiguredTheme(storage), color, background)
+}
+
+func NamedPalette(storage, name string, color bool, background *bool) syntax.Palette {
 	if !color {
 		return syntax.Palette{}
 	}
-	name := configuredTheme(storage)
 	light := lightBackground(os.Getenv("COLORFGBG"))
 	if background != nil {
 		light = *background
@@ -111,6 +124,8 @@ func siblingTheme(name string, light bool) string {
 	return name[:start] + to
 }
 
+var errThemeJSON = errors.New("not valid JSON")
+
 func readTheme(dir, name string, truecolor bool) (syntax.Palette, error) {
 	path := filepath.Join(dir, name+".json")
 	info, err := os.Lstat(path)
@@ -132,6 +147,9 @@ func readTheme(dir, name string, truecolor bool) (syntax.Palette, error) {
 	}
 	p, ok := syntax.ParsePalette(data, truecolor)
 	if !ok {
+		if !json.Valid(data) {
+			return syntax.Palette{}, errThemeJSON
+		}
 		return syntax.Palette{}, fs.ErrInvalid
 	}
 	return p, nil

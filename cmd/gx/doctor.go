@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -100,6 +101,11 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
+	}
+	for _, theme := range profile.ThemeCatalog(storage) {
+		if theme.Invalid {
+			d.add("Themes", "theme", "warn", filepath.Join(storage, "themes", theme.Name+".json")+": "+theme.Description, "fix the theme file or select another with /theme")
+		}
 	}
 	unknown, ignored := settingDiagnostics(storage, cwd, false, false, true)
 	for _, issue := range ignored {

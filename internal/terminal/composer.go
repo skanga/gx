@@ -57,6 +57,7 @@ type composer struct {
 	edits             editHistory
 	killed            killedText
 	slash             slashMenu
+	themeOptions      func() []slashCommand
 	copyReplies       func() []string
 	loadServers       func() []mcp.Server
 	bound             []boundSkill

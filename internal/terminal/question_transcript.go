@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"gx/internal/model"
-	"gx/internal/profile"
 	"gx/internal/syntax"
 
 	"github.com/charmbracelet/x/term"
@@ -34,8 +33,8 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 			width = w
 		}
 	}
-	palette := profile.SyntaxPalette(t.Storage, color, t.backgroundLight)
-	layout := func(w int) string { return questionTranscript(batch, w, color, palette) }
+	palette := t.currentPalette(color)
+	layout := func(w int) string { return questionTranscript(batch, w, color, t.displayPalette(palette)) }
 	t.printWithLayout(layout(width), layout)
 	return true
 }
