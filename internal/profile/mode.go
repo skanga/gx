@@ -11,6 +11,21 @@ import (
 
 const ModeFile = "permission-mode"
 
+type ModeChoice struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	PermissionLabel string `json:"-"`
+}
+
+func ModeChoices() []ModeChoice {
+	return []ModeChoice{
+		{"auto", "Auto", "Check actions with an automatic safety review instead of asking", "auto"},
+		{"ask", "Ask", "Request permission before making any changes", "ask"},
+		{"full-access", "Full access", "Run every action without gx permission checks", "yolo"},
+	}
+}
+
 func ValidMode(mode string) bool {
 	return mode == "ask" || mode == "auto" || mode == "full-access"
 }

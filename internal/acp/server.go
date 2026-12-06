@@ -28,6 +28,7 @@ import (
 )
 
 type Options struct {
+	StartingMode  func() (string, error)
 	ProviderNames []string
 	NewProvider   func(string) *provider.Client
 	Storage       string
@@ -501,13 +502,20 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				run.Session.Close()
 				return nil, &rpcError{-32603, err.Error()}
 			}
-			if s.permissionMode != "" {
-				run.Mode = s.permissionMode
-			}
 			id = run.Session.ID()
 			v = &active{a: run}
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
+		}
+		if s.opts.StartingMode != nil {
+			if mode, err := s.opts.StartingMode(); err == nil {
+				s.permissionMode = mode
+			}
+		}
+		if s.permissionMode != "" && s.permissionMode != v.a.PermissionMode() {
+			if err := v.a.SetPermissionMode(s.permissionMode); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
 		}
 		if p.Method == "session/load" {
 			if err := s.replay(v.a.Session); err != nil {
@@ -597,7 +605,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			a.ModeID = a.Value
 		}
 		if !profile.ValidMode(a.ModeID) {
-			return nil, &rpcError{-32602, "Invalid modeId"}
+			return nil, &rpcError{-32602, "Unknown mode"}
 		}
 		if issue := s.checkConfigChange(ctx, v, "permissions", "permission_mode", v.a.PermissionMode(), a.ModeID); issue != nil {
 			return nil, issue
@@ -776,12 +784,12 @@ func promptUsage(usage model.Usage) map[string]int64 {
 }
 
 func modeOptions(current string) (object, []object) {
-	var modes, options []object
-	for _, m := range []struct{ id, name string }{{"auto", "Auto"}, {"ask", "Ask"}, {"full-access", "Full access"}} {
-		modes = append(modes, object{"id": m.id, "name": m.name})
-		options = append(options, object{"value": m.id, "name": m.name})
+	modes := profile.ModeChoices()
+	var options []object
+	for _, m := range modes {
+		options = append(options, object{"value": m.ID, "name": m.Name, "description": m.Description, "_meta": object{"fx": object{"permissionMode": m.PermissionLabel}}})
 	}
-	return object{"currentModeId": current, "availableModes": modes}, []object{{"id": "mode", "category": "mode", "name": "Session Mode", "type": "select", "currentValue": current, "options": options}}
+	return object{"currentModeId": current, "availableModes": modes}, []object{{"id": "mode", "category": "mode", "name": "Session Mode", "description": "Controls how the agent requests permission", "type": "select", "currentValue": current, "options": options}}
 }
 func (s *server) compact(ctx context.Context, v *active) *rpcError {
 	a := v.a

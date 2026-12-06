@@ -403,6 +403,7 @@ func run() error {
 	if verb == "permissions" && modeFlag {
 		return fmt.Errorf("permission mode flags apply to an agent run; use gx permissions to inspect the configured mode")
 	}
+	modeOverride := *mode != ""
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
 		if workflow || verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
@@ -547,7 +548,7 @@ func run() error {
 		}
 	}
 	if verb == "acp" {
-		return runACP(storage, *mode, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
+		return runACP(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
 	}
 	if isAsk || workflow {
 		ask.explicitProvider = explicitProvider

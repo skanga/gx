@@ -15,12 +15,18 @@ import (
 
 const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
 
-func runACP(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, explicit, names, newClient, limits))
+func runACP(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
+	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, modeOverride, effort, fast, ultra, initial, explicit, names, newClient, limits))
 }
 
-func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) acp.Options {
+func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) acp.Options {
 	opts := acp.Options{Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
+	opts.StartingMode = func() (string, error) {
+		if modeOverride {
+			return mode, nil
+		}
+		return profile.PermissionMode(storage)
+	}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		client := newClient(initial)
 		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, profile.DirectoryLaunch{})

@@ -59,7 +59,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	if err := profile.SaveModel(storage, factory("remote").ConnectionID(), "remote-model"); err != nil {
 		t.Fatal(err)
 	}
-	opts := editorOptions(storage, "ask", "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
+	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
 	var id string
 	var replay []string
 	open := func() (func(string, obj) obj, func()) {
@@ -180,6 +180,39 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 				}
 			}
 
+		}()
+	}
+	for _, override := range []string{"", "auto"} {
+		opts = editorOptions(storage, "auto", override != "", "", nil, nil, "local", "", []string{"local"}, factory, nil)
+		func() {
+			request, stop := open()
+			defer stop()
+			request("initialize", obj{"protocolVersion": 1})
+			if err := profile.SavePermissionMode(storage, "ask"); err != nil {
+				t.Fatal(err)
+			}
+			created := request("session/new", obj{"cwd": repo})
+			check := func(reply obj, saved string) {
+				t.Helper()
+				want := saved
+				if override != "" {
+					want = override
+				}
+				if mode := config(reply, "mode"); mode != want {
+					t.Fatalf("override %q saved %q: got mode %q, want %q", override, saved, mode, want)
+				}
+			}
+			check(created, "ask")
+			sessionID := created["result"].(obj)["sessionId"]
+			selected := request("session/set_config_option", obj{"sessionId": sessionID, "configId": "mode", "value": "full-access"})
+			if config(selected, "mode") != "full-access" {
+				t.Fatal(selected)
+			}
+			if err := profile.SavePermissionMode(storage, "ask"); err != nil {
+				t.Fatal(err)
+			}
+			check(request("session/resume", obj{"sessionId": sessionID}), "ask")
+			check(request("session/new", obj{"cwd": repo}), "ask")
 		}()
 	}
 	if !slices.Equal(sent, []string{"remote.invalid unlisted high"}) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
 )
@@ -53,5 +54,20 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	}
 	if err := s.selectConfig(ctx, v, "fast", "true"); err == nil {
 		t.Fatal("enabled unsupported speed")
+	}
+}
+
+func TestEditorModeDescriptions(t *testing.T) {
+	modes, config := modeOptions("full-access")
+	picker := config[0]
+	if picker["description"] != "Controls how the agent requests permission" || picker["currentValue"] != modes["currentModeId"] {
+		t.Fatal(picker)
+	}
+	for i, choice := range picker["options"].([]object) {
+		mode := modes["availableModes"].([]profile.ModeChoice)[i]
+		want := []string{"auto", "ask", "yolo"}[i]
+		if mode.Description == "" || mode.Description != choice["description"] || choice["_meta"].(object)["fx"].(object)["permissionMode"] != want {
+			t.Fatalf("inconsistent mode choice %v and %v", choice, mode)
+		}
 	}
 }

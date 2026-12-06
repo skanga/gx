@@ -145,6 +145,8 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 		field("auth_help", auth.Help)
 	}
 	field("permission_mode", mode)
+	data["mode"] = mode
+	data["modes"] = profile.ModeChoices()
 	field("workspace", w.Root)
 	field("gx_home", storage)
 	field("history_turns", 0)
