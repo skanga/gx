@@ -38,7 +38,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -129,6 +129,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			words[1] += "." + field
 		}
 	}
+	routingKey := len(words) > 1 && (words[1] == "provider_order" || words[1] == "provider_strict")
 	soundKey := len(words) > 1 && slices.Contains([]string{"sound", "sound.turn_end", "sound.attention_required", "sound.max"}, words[1])
 	statusKey := len(words) > 1 && slices.Contains([]string{"status_line", "status_line.context", "status_line.session", "status_line.workspace"}, words[1])
 	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
@@ -139,10 +140,10 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "theme" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != "theme" && words[1] != "effort" && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
-			known := []string{"auto_compact_percent", "context", "context_limits", "effort", "theme", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls, profile.UltrafastSetting, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "sound", "sound.max", "sound.turn_end", "sound.attention_required", "status_line.context", "status_line.session", "status_line.workspace", "skill_symlink_authorities", "tool_placement"}
+			known := []string{"provider_order", "provider_strict", "auto_compact_percent", "context", "context_limits", "effort", "theme", "fast_mode", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls, profile.UltrafastSetting, "max_agent_steps", "max_tool_result_bytes", historyKey, "provider", "shortcuts", "sound", "sound.max", "sound.turn_end", "sound.attention_required", "status_line.context", "status_line.session", "status_line.workspace", "skill_symlink_authorities", "tool_placement"}
 			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
 		}
 		return fail("UnknownConfigSetting", msg)
@@ -156,6 +157,48 @@ func configCommand(root string, args []string, out io.Writer) error {
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
+		if key == "" || routingKey {
+			layers, err := profile.RoutingLayers(root, ".", global, workspace)
+			if err != nil {
+				return err
+			}
+			for _, layer := range layers {
+				entry := configEntry{Origin: layer.Origin, File: layer.File, Workspace: layer.Workspace}
+				raw := layer.Settings
+				if op == "list" || global || workspace {
+					if (key == "" || key == "provider_order") && raw.ProviderOrder != nil {
+						entry.Key, entry.Value = "provider_order", raw.ProviderOrder
+						entries = append(entries, entry)
+					}
+					if (key == "" || key == "provider_strict") && raw.ProviderStrict != nil {
+						entry.Key, entry.Value = "provider_strict", raw.ProviderStrict
+						entries = append(entries, entry)
+					}
+				} else {
+					r := raw.Effective()
+					if key == "provider_order" && r.Order != nil {
+						entry.Key, entry.Value = key, r.Order
+						entries = append(entries, entry)
+					}
+					if key == "provider_strict" && r.Strict != nil {
+						entry.Key, entry.Value = key, *r.Strict
+						entries = append(entries, entry)
+					}
+				}
+			}
+			if !global && !workspace {
+				env := profile.RoutingEnvironment()
+				if (key == "" || key == "provider_order") && env.Order != nil {
+					entries = append(entries, configEntry{Key: "provider_order", Value: env.Order, Origin: "env", Variable: "GX_PROVIDER_ORDER"})
+				}
+				if (key == "" || key == "provider_strict") && env.Strict != nil {
+					entries = append(entries, configEntry{Key: "provider_strict", Value: *env.Strict, Origin: "env", Variable: "GX_PROVIDER_STRICT"})
+				}
+				if op == "get" && key == "provider_order" && (len(entries) == 0 || len(entries[len(entries)-1].Value.([]string)) == 0) {
+					return fail("ConfigKeyNotSet", key+" isn't set")
+				}
+			}
+		}
 		if !workspace && (key == "" || key == "theme") {
 			saved, err := profile.SavedTheme(root)
 			if err != nil {
@@ -368,7 +411,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				if workspace || global || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
-				var v any = key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
+				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
 				if key == "theme" {
 					v = "fx"
 				}
@@ -433,7 +476,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			}
 			display := fmt.Sprint(e.Value)
 			switch values := e.Value.(type) {
-			case []string, map[string]any:
+			case []string, map[string]any, json.RawMessage:
 				raw, err := json.Marshal(values)
 				if err != nil {
 					return err
@@ -450,6 +493,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 	file := filepath.Join(root, name)
 	if workspace && !placementKey {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
+	}
+	if key == "provider_order" {
+		return fail("RefusedConfigSetting", "can't change provider_order with gx config; use --provider-order for one run, or edit "+filepath.Join(root, profile.SettingsFile))
 	}
 	if key == "skill_symlink_authorities" {
 		return fail("RefusedConfigSetting", "edit "+filepath.Join(root, profile.SettingsFile)+" to change "+key)
@@ -578,7 +624,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		} else if statusKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
-		} else if key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
+		} else if key == "provider_strict" || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {

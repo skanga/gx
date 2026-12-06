@@ -4,6 +4,8 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "provider_order": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" } },
+    "provider_strict": { "type": "boolean", "default": false },
     "$schema": {
       "type": "string",
       "description": "Schema used by editors to check this file."
@@ -93,6 +95,8 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "provider_order": {"$ref": "#/properties/provider_order"},
+        "provider_strict": {"$ref": "#/properties/provider_strict"},
         "sound": {"$ref": "#/properties/sound"},
         "status_line": {
           "type": "object",

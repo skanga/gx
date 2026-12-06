@@ -31,6 +31,7 @@ type Workspace struct {
 	AdditionalDirectories []string
 	MCP                   *mcp.Runtime
 	LaunchDirectory       string
+	Routing               profile.GatewayRouting
 	DefaultEffort         string
 	SettingsWarnings      []string
 	Placement             ToolPlacement
@@ -141,6 +142,20 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
+	projectRouting := profile.RoutingSettings{ProviderOrder: settings["provider_order"], ProviderStrict: settings["provider_strict"]}
+	w.Routing = projectRouting.Effective()
+	if primary == w.Root {
+		for _, layer := range layers {
+			w.Routing = w.Routing.With(layer.Routing)
+		}
+	} else {
+		routing, err := profile.SavedRouting(storage, primary)
+		if err != nil {
+			return nil, err
+		}
+		w.Routing = w.Routing.With(routing)
+	}
+	w.Routing = w.Routing.With(profile.RoutingEnvironment())
 	enabled, set, err := profile.BoolSetting(storage, profile.ContextSetting)
 	if err != nil {
 		return nil, err

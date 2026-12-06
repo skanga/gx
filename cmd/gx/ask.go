@@ -305,6 +305,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return o.inputFailure(1, "SessionError", err.Error())
 		}
 	}
+	client.Routing = w.Routing.With(client.Routing)
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}

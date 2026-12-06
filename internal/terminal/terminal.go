@@ -705,6 +705,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	}
 	if client != nil {
 		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
+			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
 			client.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
 			client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 			client.UltrafastMode = t.ultrafastMode
@@ -734,6 +735,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 }
 
 func (t *Terminal) activateProvider(next *provider.Client) error {
+	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
 	connection, id := next.ConnectionID(), next.Model
 	if err := t.Agent.Session.SetModel(next.SessionConnectionID(), id); err != nil {
 		return err

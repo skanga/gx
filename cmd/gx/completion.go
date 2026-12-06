@@ -88,7 +88,7 @@ var completionCommands = map[string]string{
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test", "hooks": "list ls show trust untrust enable disable test",
 	"mcp": "list show approve reject add remove call", "mcp call": "list search help",
-	"config": "list get set unset schema", "config get": historyKey + " effort", "config set": historyKey + " effort", "config unset": historyKey + " effort", "config set " + historyKey: "true false",
+	"config": "list get set unset schema", "config get": historyKey + " effort provider_order provider_strict", "config set": historyKey + " effort provider_strict", "config unset": historyKey + " effort provider_strict", "config set " + historyKey: "true false", "config set provider_strict": "true false",
 	"workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }

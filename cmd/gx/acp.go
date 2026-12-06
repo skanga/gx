@@ -76,6 +76,7 @@ func editorOptions(storage, mode, effort string, fast, ultra *bool, initial, exp
 			s.Close()
 			return nil, err
 		}
+		client.Routing = w.Routing.With(client.Routing)
 		client.ReasoningEffort = s.ReasoningEffort
 		client.FastMode = func() bool { return s.FastMode(nil, false) }
 		client.UltrafastMode = func() bool { return s.UltrafastMode(nil) }

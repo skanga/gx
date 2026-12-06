@@ -69,23 +69,26 @@ func run() error {
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
-	var route []string
-	var strict bool
+	var route profile.GatewayRouting
 	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
-		order, err := providerOrder(raw)
+		order, err := profile.ParseProviderOrder(raw)
 		if err == nil {
-			route = order
+			route.Order = order
 		}
 		return err
 	})
-	cli.BoolVar(&strict, "provider-strict", false, "restrict Gateway routing to the listed providers")
-	cli.BoolFunc("no-provider-strict", "clear strict Gateway routing", func(raw string) error {
-		value, err := strconv.ParseBool(raw)
-		if err == nil {
-			strict = !value
-		}
-		return err
-	})
+	for _, flagName := range []string{"provider-strict", "no-provider-strict"} {
+		cli.BoolFunc(flagName, "restrict or relax Gateway routing for this launch", func(raw string) error {
+			value, err := strconv.ParseBool(raw)
+			if err == nil {
+				if flagName == "no-provider-strict" {
+					value = !value
+				}
+				route.Strict = &value
+			}
+			return err
+		})
+	}
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast, ultra *bool
@@ -456,7 +459,7 @@ func run() error {
 	}
 
 	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{ProviderOrder: route, ProviderStrict: strict, Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
 		if connection := configured[protocol]; connection != nil {
 			client.Connection = connection
 			client.BaseURL = connection.BaseURL
@@ -639,6 +642,7 @@ func run() error {
 			return err
 		}
 	}
+	client.Routing = w.Routing.With(client.Routing)
 	ap := s.AgentProfile()
 	if agentName != "" {
 		ap, err = profile.LoadAgent(storage, repo, agentName)

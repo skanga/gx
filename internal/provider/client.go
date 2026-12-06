@@ -25,8 +25,7 @@ import (
 )
 
 type Client struct {
-	ProviderOrder                              []string
-	ProviderStrict                             bool
+	Routing                                    profile.GatewayRouting
 	configuredTransportOnce                    sync.Once
 	configuredTransport                        *http.Transport
 	helperMu                                   sync.Mutex
@@ -303,7 +302,7 @@ func (c *Client) CheckUltrafast(ctx context.Context) error {
 	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
 		return ErrUltrafastUnavailable
 	}
-	if c.ProviderStrict && len(c.ProviderOrder) > 0 && !slices.Contains(c.ProviderOrder, "openai") {
+	if c.Routing.Strict != nil && *c.Routing.Strict && len(c.Routing.Order) > 0 && !slices.Contains(c.Routing.Order, "openai") {
 		return errors.New("ultrafast requires openai in the strict provider order")
 	}
 	caps, err := c.modelCapabilities(ctx, c.Model)
@@ -424,12 +423,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			delete(options, "max_tokens")
 		}
 		gatewayOptions := object{}
-		if !ultra && len(c.ProviderOrder) > 0 {
+		if !ultra && len(c.Routing.Order) > 0 {
 			field := "order"
-			if c.ProviderStrict {
+			if c.Routing.Strict != nil && *c.Routing.Strict {
 				field = "only"
 			}
-			gatewayOptions[field] = c.ProviderOrder
+			gatewayOptions[field] = c.Routing.Order
 		}
 		if hasEffort || fast {
 			caps, err := c.modelCapabilities(ctx, name)

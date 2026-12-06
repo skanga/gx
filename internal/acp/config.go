@@ -212,6 +212,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 			return nil
 		}
 		target = s.opts.NewProvider(value)
+		target.Routing = client.Routing
 	} else if !validModel(value) {
 		return &rpcError{-32602, "Invalid session model"}
 	}

@@ -162,6 +162,7 @@ func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 const SettingsFile = "settings.json"
 
 type SettingsLayer struct {
+	Routing                 GatewayRouting
 	Ultrafast               *bool
 	Sound                   map[string]bool
 	StatusLine              map[string]bool
@@ -176,6 +177,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	RoutingSettings
 	Sound       json.RawMessage `json:"sound"`
 	Permission  json.RawMessage `json:"permission"`
 	Ultrafast   *bool           `json:"ultrafast_mode"`
@@ -271,7 +273,7 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
 		entry.Sound, err = soundFields(layer.Sound)
 		if err != nil {
 			return nil, err

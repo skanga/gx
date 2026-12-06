@@ -55,7 +55,7 @@ With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish se
 
 Run `gx pr "context for reviewers"` to draft a pull request from the current Git worktree, or `gx issue "describe the problem"` to draft an issue. Both commands print the draft. To publish, place `--create` before the context. gx passes the final title and Markdown body to the GitHub CLI and prints the result.
 
-On Gateway, `--provider-order openai,azure` sets a routing preference for the run. Add `--provider-strict` to limit routing to those providers.
+On Gateway, `--provider-order openai,azure` sets a routing preference for the run. Add `--provider-strict` to limit routing to those providers. Save the same choices in `settings.json` with `"provider_order": ["openai", "azure"]` and `"provider_strict": true`. Project settings supply defaults. Profile settings override the project, and the profile’s entry for the current workspace overrides both. An empty list clears the inherited order. `GX_PROVIDER_ORDER` and `GX_PROVIDER_STRICT` override the files, and launch flags take precedence. Use `gx config get provider_order --show-origin` to inspect the active list.
 
 For an eligible OpenAI model on Gateway, use `/ultrafast on` to request the paid Ultrafast tier. Check the current request with `/ultrafast status` or disable it with `/ultrafast off`. For a single launch, use `--ultrafast` or `--no-ultrafast`. The launch flags override `GX_ULTRAFAST` and saved preferences.
 

@@ -1,11 +1,8 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
-	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -202,24 +199,4 @@ func askCommandIndex(cli *flag.FlagSet, args []string) int {
 		}
 	}
 	return -1
-}
-
-var providerSlugPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$")
-
-func providerOrder(raw string) ([]string, error) {
-	var result []string
-	for _, field := range strings.Split(raw, ",") {
-		slug := strings.Trim(field, " \t\r\n")
-		if slug == "" {
-			continue
-		}
-		if !providerSlugPattern.MatchString(slug) || len(result) >= 8 || slices.Contains(result, slug) {
-			return nil, errors.New("invalid provider order")
-		}
-		result = append(result, slug)
-	}
-	if len(result) == 0 {
-		return nil, errors.New("empty provider order")
-	}
-	return result, nil
 }
