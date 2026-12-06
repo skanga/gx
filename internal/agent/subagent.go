@@ -443,6 +443,10 @@ func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
 // The parent schedules and stops work. The lock orders a stop against the
 // worker publishing its finished report, including while the parent is busy.
 func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message string) {
+	a.startChildWork(child, task, func(ctx context.Context) string { return a.runChild(ctx, child.agent, task, message) })
+}
+
+func (a *Agent) startChildWork(child *askChild, task session.ChildTask, run func(context.Context) string) {
 	h := a.children
 	if child.ctx == nil {
 		child.ctx, child.cancel = context.WithCancel(h.ctx)
@@ -477,7 +481,7 @@ func (a *Agent) scheduleChild(child *askChild, task session.ChildTask, message s
 			h.enqueueReport(finishedReport{text: text, intermediate: true})
 			return nil
 		})
-		report := a.runChild(ctx, child.agent, task, message)
+		report := run(ctx)
 		child.agent.reportWhileWaiting = nil
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -807,6 +811,94 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	return child, nil
 }
 
+// RunInteractiveChild keeps the parent available for prompts and tool calls
+// while the selected descendant runs. childContext cancels only that prompt.
+func (a *Agent) RunInteractiveChild(ctx, childContext context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
+	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
+	if !ok || a.ChildProvider == nil {
+		return errors.New("this child belongs to another session")
+	}
+	return a.withChildren(ctx, func(ctx context.Context) error {
+		name, leaf, nested := strings.Cut(path, "/")
+		if !a.Session.HasChild(name) || (nested && (leaf != row.Name || a.parentAgent != nil)) || (!nested && name != row.Name) {
+			return errors.New("this child is no longer available")
+		}
+		h := a.children
+		child := h.named[name]
+		if child != nil {
+			return errors.New("this child is already working")
+		}
+		child, err := a.openAskChild(name, "")
+		if err != nil {
+			return err
+		}
+		h.named[name] = child
+		c := child.agent
+		if !nested && c.Session.ID() != row.ID {
+			return errors.New("this child conversation has been replaced")
+		}
+		task, err := a.beginDirectChild(name, c.Session.ID(), nested)
+		if err != nil {
+			return err
+		}
+		a.startChildWork(child, task, func(worker context.Context) string {
+			c.childWorkID = task.WorkID
+			defer func() { c.childWorkID = "" }()
+			start := len(c.Session.Messages())
+			var turnErr error
+			if nested {
+				c.AskQuestions = a.AskQuestions
+				defer func() { c.AskQuestions = nil }()
+				row.Address = c.Session.ID() + "/" + leaf
+				turnErr = c.RunInteractiveChild(worker, childContext, row, prompt, confirm, finished)
+			} else {
+				local, cancel := context.WithCancelCause(worker)
+				stop := context.AfterFunc(childContext, func() { cancel(context.Cause(childContext)) })
+				if childContext.Err() != nil {
+					cancel(context.Cause(childContext))
+				}
+				turnErr = a.runTypedTurn(local, c, prompt, confirm)
+				stop()
+				cancel(nil)
+				finished(turnErr)
+			}
+			workPrompt := prompt
+			if nested {
+				workPrompt = ""
+			}
+			report, err := finishChildTurn(c, task, workPrompt, start, turnErr)
+			if err != nil {
+				return task.Report("failed", err.Error())
+			}
+			return report
+		})
+		return nil
+	})
+}
+
+// The same writer can return to delegated work after the direct turn.
+func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
+	approval, previousConfirm, questions := c.parentApproval, c.Confirm, c.AskQuestions
+	c.parentApproval = nil
+	c.Confirm = confirm
+	c.AskQuestions = a.AskQuestions
+	c.userStartedChildTurn = true
+	defer func() {
+		c.parentApproval, c.Confirm, c.AskQuestions = approval, previousConfirm, questions
+		c.userStartedChildTurn = false
+	}()
+	return a.runAddressedTurn(c, func() error { return c.Run(ctx, prompt) })
+}
+
+func (a *Agent) beginDirectChild(name, id string, nested bool) (session.ChildTask, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return session.ChildTask{}, err
+	}
+	task := session.ChildTask{Agent: name, ChildID: id, WorkID: fmt.Sprintf("gxuser:%x", nonce), UserStarted: true, RecoveredChildren: nested}
+	return task, a.Session.BeginChildPrompt(task)
+}
+
 // RunChildPrompt runs a turn the user addressed to an existing child. Its
 // answers belong to that conversation. An interrupted task stays recoverable.
 func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
@@ -845,21 +937,14 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	if c.Session.ID() != row.ID {
 		return errors.New("this child conversation has been replaced")
 	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
+	task, err := a.beginDirectChild(row.Name, row.ID, false)
+	if err != nil {
 		return err
 	}
-	task := session.ChildTask{Agent: row.Name, ChildID: row.ID, WorkID: fmt.Sprintf("gxuser:%x", id), UserStarted: true}
-	if err := a.Session.BeginChildPrompt(task); err != nil {
-		return err
-	}
-	c.userStartedChildTurn = true
 	c.childWorkID = task.WorkID
 	c.reportWhileWaiting = c.pendingTurnReporter(task, func(text string, count int) error { return a.Session.SaveChildTurnReport(task, text, count) })
-	c.Confirm = confirm
-	c.AskQuestions = a.AskQuestions
 	start := len(c.Session.Messages())
-	err = a.runAddressedTurn(c, func() error { return c.Run(ctx, prompt) })
+	err = a.runTypedTurn(ctx, c, prompt, confirm)
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 		return err
 	}

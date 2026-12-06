@@ -1,0 +1,120 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/profile"
+)
+
+func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
+	for _, scenario := range []string{"stop reviewer", "stop lead with helper", "independent turn"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, _ := newTestAgent(t, "ask")
+			c, err := a.Session.OpenChild("reviewer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			nested := scenario == "stop lead with helper"
+			if nested {
+				helper, err := c.OpenChild("helper")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := helper.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			row := a.Session.AgentRoster()[0]
+			if nested {
+				row = row.Agents[0]
+			}
+			waiting, answered, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+				return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+					if msgs[len(msgs)-1].Content != "Direct child request." {
+						return model.Message{}, errors.New("unexpected child input")
+					}
+					close(waiting)
+					select {
+					case <-ctx.Done():
+						return model.Message{}, ctx.Err()
+					case <-release:
+					}
+					return model.Message{Role: "assistant", Content: "Child finished."}, nil
+				}), "fixture"
+			}
+			a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+				last := msgs[len(msgs)-1]
+				if last.Role == "user" && last.Content == "Main request." && scenario != "independent turn" {
+					return model.Message{Role: "assistant", Calls: []model.Call{toolCall("stop", "subagent", map[string]string{"action": "stop", "agent": "reviewer"})}}, nil
+				}
+				if scenario != "independent turn" && (last.Role != "tool" || !strings.Contains(last.Content, "Stopped reviewer")) {
+					return model.Message{}, errors.New("missing stop receipt: " + last.Content)
+				}
+				close(answered)
+				return model.Message{Role: "assistant", Content: "Main answered."}, nil
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			done := make(chan struct{})
+			finished := make(chan error, 1)
+			var runErr error
+			go func() {
+				defer close(done)
+				runErr = a.RunInteractiveChild(ctx, ctx, row, "Direct child request.", a.Confirm, func(err error) { finished <- err })
+			}()
+			defer func() { cancel(); <-done }()
+			select {
+			case <-waiting:
+			case <-done:
+				t.Fatal("child did not start", runErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			role, err := a.Session.QueueForegroundInput("Main request.", nil, "")
+			if err != nil || role != "user" {
+				t.Fatal(role, err)
+			}
+			select {
+			case <-answered:
+			case <-done:
+				if runErr != nil {
+					t.Fatal(runErr)
+				}
+				select {
+				case <-answered:
+				default:
+					t.Fatal("main did not answer")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if scenario == "independent turn" {
+				select {
+				case <-finished:
+					t.Fatal("main ended the child turn")
+				default:
+				}
+				close(release)
+			}
+			<-done
+			if runErr != nil {
+				t.Fatal(runErr)
+			}
+			childErr := <-finished
+			if (scenario != "independent turn") != errors.Is(childErr, context.Canceled) {
+				t.Fatal(childErr)
+			}
+			if a.Session.HasPendingForegroundWork() {
+				t.Fatal("settled work remained queued")
+			}
+		})
+	}
+}

@@ -36,7 +36,7 @@ type turnStatus struct {
 	compacting    time.Time
 	summary       compactionProgress
 	stopping      bool
-	promptOpen    bool
+	openPrompts   int
 	phase         string
 	input, output uint64
 	painted       string
@@ -69,7 +69,7 @@ func (t *Terminal) updateCompaction(stage agent.CompactionStage, percent int) {
 	case agent.CompactionEnded:
 		p.compacting = time.Time{}
 		p.stopping = false
-		p.clock.wait(p.promptOpen, now)
+		p.clock.wait(p.openPrompts > 0, now)
 	}
 }
 
@@ -89,8 +89,12 @@ func (t *Terminal) showCompactionStopping() bool {
 func (t *Terminal) setPromptOpen(open bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.progress.promptOpen = open
-	t.progress.clock.wait(open || !t.progress.compacting.IsZero(), time.Now())
+	if open {
+		t.progress.openPrompts++
+	} else if t.progress.openPrompts > 0 {
+		t.progress.openPrompts--
+	}
+	t.progress.clock.wait(t.progress.openPrompts > 0 || !t.progress.compacting.IsZero(), time.Now())
 }
 
 func (t *Terminal) updateTurnProgress(phase string, input, output uint64) {

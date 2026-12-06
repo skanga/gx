@@ -1481,6 +1481,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	childDrafts := map[string]*composer{}
 	var directChildID string
+	var initialMainTurns int
+	var cancelDirect context.CancelCauseFunc
+	var childFinished <-chan error
+	var directErr error
 	var pager *transcriptPager
 	var pagerTimer *time.Ticker
 	var pagerTick <-chan time.Time
@@ -1829,6 +1833,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		cause := new(agent.SessionSwitch)
 		cancelTurn(cause)
 		err := <-done
+		if cancelDirect != nil {
+			cancelDirect(nil)
+			cancelDirect = nil
+		}
+		directChildID = ""
+		childFinished = nil
 		done, cancel, cancelTurn = nil, nil, nil
 		workingTurn = false
 		settledStatus = programIdle
@@ -1990,7 +2000,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			progressTick = progressTimer.C
 		}
 		var questionDone <-chan struct{}
+		questions := t.questions
 		if waiting != nil {
+			questions = nil
 			questionDone = waiting.ctx.Done()
 		}
 		visibleCredits := creditsReply
@@ -2162,7 +2174,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else {
 				return nil
 			}
-		case q := <-t.questions:
+		case q := <-questions:
 			if waiting != nil && waiting.ctx.Err() != nil {
 				dismissQuestion()
 			}
@@ -2207,19 +2219,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
-		case err := <-done:
-			if directChildID != "" && pager != nil && pager.agents != nil {
-				pager.agents.approval = nil
-				if pager.agents.selected == directChildID {
-					pager.agents.notice = "Child turn finished."
-					if err != nil {
-						pager.agents.notice = clean(err.Error())
-					}
+		case err := <-childFinished:
+			directErr = err
+			if t.Agent.Session.HasPendingTurn() && pager != nil && pager.agents != nil && pager.agents.selected == directChildID {
+				pager.agents.notice = "Child turn finished. Main is working."
+				if err != nil {
+					pager.agents.notice = clean(err.Error())
 				}
+				pager.render(t, 0)
 			}
-			if directChildID != "" && t.Agent.Session.HasPendingForegroundWork() {
+			childFinished = nil
+		case err := <-done:
+			mainRan := directChildID == "" || t.Agent.Session.TurnCount() != initialMainTurns
+			if directChildID != "" && err == nil && t.Agent.Session.HasPendingForegroundWork() {
 				checkedSession = nil
 			}
+			if directChildID != "" && pager != nil && pager.agents != nil && pager.agents.selected == directChildID {
+				pager.agents.notice = "Child turn finished."
+				select {
+				case directErr = <-childFinished:
+				default:
+				}
+				if directErr != nil {
+					pager.agents.notice = clean(directErr.Error())
+				}
+				if err != nil {
+					pager.agents.notice = clean(err.Error())
+				}
+			}
+			if cancelDirect != nil {
+				cancelDirect(nil)
+				cancelDirect = nil
+			}
+			childFinished = nil
 			directChildID = ""
 			t.flushGroup()
 			if t.raw {
@@ -2231,7 +2263,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else if !errors.Is(err, context.Canceled) {
 					t.playSound("error")
 				}
-				if err == nil {
+				if err == nil && mainRan {
 					if summary, ops, ok := t.Agent.Session.LatestCompletedTurn(); ok {
 						var recap turnRecap
 						for _, op := range ops {
@@ -2420,8 +2452,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if ev.key == 3 && !list.browsing && directChildID == list.selected && cancelTurn != nil {
-					cancelFromInput()
+				if ev.key == 3 && !list.browsing && directChildID == list.selected && cancelDirect != nil && childFinished != nil {
+					cancelDirect(agent.ErrUserInterrupt)
 					continue
 				}
 				if prompt, handled := list.editChild(ev); handled {
@@ -2441,15 +2473,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						ctx := startTurnContext()
 						done = make(chan error, 1)
 						directChildID = row.ID
+						initialMainTurns = t.Agent.Session.TurnCount()
+						workingTurn = true
+						t.startTurnClock()
+						childCtx, childCancel := context.WithCancelCause(ctx)
+						cancelDirect = childCancel
+						completion := make(chan error, 1)
+						childFinished = completion
+						directErr = nil
 						list.notice = "Working…"
 						if pagerTimer == nil {
 							pagerTimer = time.NewTicker(150 * time.Millisecond)
 							pagerTick = pagerTimer.C
 						}
 						go func(result chan error) {
-							result <- t.Agent.RunChildPrompt(ctx, row, prompt, func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+							result <- t.Agent.RunInteractiveChild(ctx, childCtx, row, prompt, func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
 								return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
-							})
+							}, func(err error) { completion <- err })
 						}(done)
 					}
 					pager.render(t, 0)
@@ -3253,7 +3293,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				releaseSkills()
 				var role string
 				if err == nil {
-					role, err = t.Agent.Session.QueueForegroundInput(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
+					queue := t.Agent.Session.QueueForegroundInput
+					if directChildID != "" {
+						queue = t.Agent.Session.QueueChildHostInput
+					}
+					role, err = queue(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")
