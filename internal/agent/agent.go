@@ -39,6 +39,8 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type ApprovalPrompt struct {
+	Call         model.Call
+	Explanation  string
 	Text         string
 	Label        string
 	SessionScope string
@@ -257,8 +259,10 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		label = action.ShellCommand()
 	}
 	prompt := ApprovalPrompt{
-		Label: action.Call.Name + " " + label,
-		Text:  fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+		Call:        action.Call,
+		Explanation: reason,
+		Label:       action.Call.Name + " " + label,
+		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
 	}
 	if action.Edit != nil {
 		prompt.Text += "\n" + session.FormatEdit(*action.Edit)

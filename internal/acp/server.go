@@ -583,11 +583,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.AssistantText = func(t string) {
 		update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": t}})
 	}
-	var toolCallID string
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
-		if status == "started" {
-			toolCallID = c.ID
-		}
 		update(toolUpdate(c, status, result))
 	}
 	a.Confirm = func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
@@ -596,7 +592,20 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		ch := make(chan packet, 1)
 		s.pending.Store(key, ch)
 		defer s.pending.Delete(key)
-		err := s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": object{"toolCallId": toolCallID, "title": p.Text}, "options": []object{{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}})
+		card := toolUpdate(p.Call, "started", "")
+		delete(card, "sessionUpdate")
+		card["title"] = p.Label
+		explanation := p.Explanation
+		options := []object{{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}}
+		if p.SessionScope != "" {
+			options = append(options, object{"optionId": "allow_always", "name": "Allow for this session", "kind": "allow_always"})
+			explanation += "\nSession scope: " + p.SessionScope
+		}
+		if explanation != "" {
+			card["content"] = []object{{"type": "content", "content": object{"type": "text", "text": explanation}}}
+		}
+		options = append(options, object{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"})
+		err := s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": card, "options": options}})
 		if err != nil {
 			return "", err
 		}
@@ -605,13 +614,20 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			return "", ctx.Err()
 		case reply := <-ch:
 			if reply.Error != nil {
-				return "", errors.New(reply.Error.Message)
+				return "no", nil
 			}
 			var r struct {
 				Outcome struct{ Outcome, OptionID string }
 			}
-			if json.Unmarshal(reply.Result, &r) == nil && r.Outcome.Outcome == "selected" && r.Outcome.OptionID == "allow" {
-				return "yes", nil
+			if json.Unmarshal(reply.Result, &r) == nil && r.Outcome.Outcome == "selected" {
+				switch r.Outcome.OptionID {
+				case "allow_once":
+					return "yes", nil
+				case "allow_always":
+					if p.SessionScope != "" {
+						return "session", nil
+					}
+				}
 			}
 			return "no", nil
 		}

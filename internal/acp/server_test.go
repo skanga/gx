@@ -178,7 +178,7 @@ func TestEditorSession(t *testing.T) {
 			if m["params"].(map[string]any)["toolCall"].(map[string]any)["toolCallId"] != "read" {
 				t.Fatal(m)
 			}
-			write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "selected", "optionId": "allow"}}})
+			write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "selected", "optionId": "allow_once"}}})
 		default:
 			if m["id"] != "prompt" || m["result"].(map[string]any)["stopReason"] != "end_turn" || text != "done" {
 				t.Fatal(m, text)

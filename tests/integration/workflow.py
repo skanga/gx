@@ -759,11 +759,17 @@ def editor_process(workspace, state, port):
             msg["id"] = request_id
         proc.stdin.write((json.dumps(msg) + "\n").encode())
 
-    def receive(request_id):
+    def receive(request_id, permission=None):
         updates = []
         deadline = time.monotonic() + 10
         while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
             msg = json.loads(proc.stdout.readline())
+            if msg.get("method") == "session/request_permission":
+                assert permission is not None, msg
+                decision = permission(msg["params"], updates)
+                reply = {"jsonrpc": "2.0", "id": msg["id"], **decision}
+                proc.stdin.write((json.dumps(reply) + "\n").encode())
+                continue
             if msg.get("id") == request_id:
                 return msg, updates
             if msg.get("method") == "session/update":
@@ -783,6 +789,52 @@ def editor_process(workspace, state, port):
                 proc.kill()
                 proc.wait()
             proc.stdout.close()
+
+
+def editor_permission_grants():
+    workspace = tmp / "permission-workspace"
+    workspace.mkdir()
+    target = tmp / "permission-external" / "approved.txt"
+    target.parent.mkdir()
+    port = server.server_port if server else 80
+    with editor_process(workspace, tmp / "permission-state", port) as (_, send, receive):
+        cases = [
+            ("first", "reject_once", None), ("second", "cancelled", None),
+            ("third", "allow_once", "third"), ("fourth", "allow_always", "fourth"),
+            ("fifth", None, "fifth"), ("sixth", "reject_once", "fifth"),
+            ("seventh", "error", "fifth"), ("eighth", "unknown", "fifth"),
+        ]
+        for i, (content, choice, expected) in enumerate(cases):
+            if i in (0, 5):
+                send("session/new", {"cwd": str(workspace)}, "new")
+                sid = receive("new")[0]["result"]["sessionId"]
+                send("session/set_mode", {"sessionId": sid, "modeId": "ask"}, "mode")
+                assert "result" in receive("mode")[0]
+            count = 0
+
+            def select_option(params, updates):
+                nonlocal count
+                count += 1
+                card = params["toolCall"]
+                pending = next(u for u in updates if u.get("toolCallId") == card["toolCallId"])
+                assert pending["status"] == card["status"] == "pending"
+                assert pending["rawInput"] == card["rawInput"] == steps[0][1]
+                assert params["sessionId"] == sid and card["name"] == "write_file" and card["kind"] == "edit"
+                assert params["options"] == [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "allow_always", "name": "Allow for this session", "kind": "allow_always"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}]
+                if choice == "error":
+                    return {"error": {"code": -32603, "message": "Permission dialog closed"}}
+                outcome = {"outcome": "cancelled"} if choice == "cancelled" else {"outcome": "selected", "optionId": choice}
+                return {"result": {"outcome": outcome}}
+
+            steps[:] = [("write_file", {"path": str(target), "content": content})]
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Write the file."}]}, "prompt")
+            reply, _ = receive("prompt", select_option if choice else None)
+            assert reply["result"]["stopReason"] == "end_turn" and count == int(choice is not None)
+            assert (target.read_text() if target.exists() else None) == expected
 
 
 def editor_crash_during_mcp():
@@ -984,6 +1036,7 @@ original_steps = steps
 steps = [("toolbox", {"open": "mcp_web_echo"}),
          ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
 editor_crash_during_mcp()
+editor_permission_grants()
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
