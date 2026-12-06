@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -369,7 +368,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		display.header(client.Model, s.ReasoningEffort(), client.FastMode(), client.UltrafastMode(), !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb")
 		defer display.finishLine()
 	}
-	in := bufio.NewReader(os.Stdin)
+	readLine := terminal.NewPromptReader(os.Stdin)
 	confirm := func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
 		if !stdinTTY || (!plain && !o.promptPermissions) {
 			return "", agent.ErrApprovalUnavailable
@@ -378,18 +377,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			display.finishLine()
 		}
 		fmt.Fprint(os.Stderr, question.Text, "\nAllow? [y/N] ")
-		answer := make(chan string, 1)
-		go func() { line, _ := in.ReadString('\n'); answer <- strings.TrimSpace(line) }()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case line := <-answer:
-			return line, nil
+		line, err := readLine(ctx)
+		if err == io.EOF {
+			err = nil
 		}
+		return strings.TrimSpace(line), err
 	}
 	a := agent.Agent{RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Confirm: confirm, Print: func(string) {}}
 	if display != nil && stdinTTY && term.IsTerminal(os.Stderr.Fd()) {
-		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(in, os.Stderr, display.finishLine)}
+		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, display.finishLine)}
 		defer a.MCP.Close()
 	}
 	if ms, err := strconv.ParseUint(os.Getenv("GX_TEST_RECOVERY_RETRY_BUDGET_MS"), 10, 32); err == nil && ms >= 100 && ms <= 300000 {

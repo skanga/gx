@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -14,24 +13,7 @@ import (
 
 // LineFormConfirmation presents numbered choices on the one-shot terminal.
 // Scalar input has its own prompt so numbers and control labels remain literal values.
-func LineFormConfirmation(in *bufio.Reader, out io.Writer, beforePrompt func()) mcp.Confirmation {
-	read := func(ctx context.Context) (string, error) {
-		type result struct {
-			text string
-			err  error
-		}
-		ch := make(chan result, 1)
-		go func() {
-			line, err := in.ReadString('\n')
-			ch <- result{strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), err}
-		}()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case r := <-ch:
-			return r.text, r.err
-		}
-	}
+func LineFormConfirmation(read func(context.Context) (string, error), out io.Writer, beforePrompt func()) mcp.Confirmation {
 	selectAnswer := func(ctx context.Context, text string, options []string, free bool) (formSelection, error) {
 		cancelled := formSelection{index: -1}
 		if err := ctx.Err(); err != nil {

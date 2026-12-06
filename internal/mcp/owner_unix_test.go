@@ -288,3 +288,55 @@ func TestLegacyConfirmationRoutedToCallingPeer(t *testing.T) {
 		t.Fatalf("wire %q, err %v", wire, err)
 	}
 }
+
+func TestSharedOwnerForwardsRequiredURLCompletion(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	trigger := filepath.Join(dir, "urls")
+	env := map[string]string{"MODE": "direct-required", "DIRECT_ACTION": "auto", "LEGACY_VERSION": "2025-11-25", "WIRE": filepath.Join(dir, "wire"), "EXPECTED_DIR": dir, "DESTINATION": "https://example.test/private", "COMPLETE_URLS": trigger}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	up, peer := net.Pipe()
+	go owner.serve(up)
+	c := sharedConnection(peer, a)
+	defer c.close()
+	c.forms = true
+	if _, _, err := c.attach(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	consents := 0
+	err = c.withContext(ctx, func() error {
+		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(q context.Context, _ string, f Form) (FormAnswer, error) {
+			if f.Browser != nil {
+				consents++
+				return FormAnswer{Action: "accept"}, nil
+			}
+			if !f.ConfirmBrowserCompletion || consents != 2 {
+				t.Fatal("expected completion after two consents")
+			}
+			for _, path := range []string{trigger, trigger + ".finish"} {
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			<-q.Done()
+			return FormAnswer{}, q.Err()
+		})
+		if err == nil && !strings.Contains(string(result["content"]), "AUTHORIZED_OK") {
+			t.Fatalf("unexpected result %s", result["content"])
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

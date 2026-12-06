@@ -79,6 +79,9 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 			return form, malformedRound
 		}
 		form.Browser, err = browserRequest(destination)
+		if err == nil {
+			form.Browser.id = eid
+		}
 		return form, err
 	}
 	if mode := params["mode"]; mode != nil && string(mode) != `"form"` {

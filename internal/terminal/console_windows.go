@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -52,3 +53,5 @@ func readNativeConsole(in io.Reader, send func(inputEvent) bool) bool {
 		}
 	}
 }
+
+func terminalPromptReader(*os.File) func(context.Context) (string, error) { return nil }

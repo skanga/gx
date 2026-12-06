@@ -121,7 +121,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	finished := make(chan struct{})
 	defer close(finished)
 	done := make(chan struct{})
-	requests := make(chan ownerRequest, 1)
+	requests := make(chan ownerRequest, 2)
 	var relay directRelay
 	go func() {
 		defer func() {
@@ -144,7 +144,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				continue
 			}
 			var next ownerRequest
-			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call") {
+			if json.Unmarshal(scan.Bytes(), &next) != nil || (next.Method != "tools/list" && next.Method != "tools/call" && next.Method != "gx/endURLWait") {
 				return
 			}
 			select {
@@ -172,7 +172,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
 		return
 	}
-	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools}}) != nil {
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools, "urlCompletions": true}}) != nil {
 		return
 	}
 	go func() {
@@ -188,11 +188,30 @@ func (o *sharedOwner) serve(peer ownerStream) {
 			}
 		}
 	}()
+	var releaseWait func()
+	var waitRequest int
+	defer func() {
+		if releaseWait != nil {
+			releaseWait()
+		}
+	}()
 	for {
 		select {
 		case <-done:
 			return
 		case next := <-requests:
+			if next.Method == "gx/endURLWait" {
+				if releaseWait != nil && string(next.Params["requestId"]) == strconv.Itoa(waitRequest) {
+					releaseWait()
+					releaseWait = nil
+				}
+				continue
+			}
+			if next.Method == "tools/call" && releaseWait != nil {
+				releaseWait()
+				releaseWait = nil
+			}
+			var wait *urlWait
 			params := make(map[string]any, len(next.Params))
 			for k, v := range next.Params {
 				params[k] = v
@@ -225,6 +244,10 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					}
 					return relay.ask(ctx, raw, send, done)
 				})
+				if server.version == "2025-11-25" && string(req.Params["forms"]) == "true" && string(req.Params["urlCompletions"]) == "true" {
+					waitRequest = next.ID
+					wait, releaseWait = server.conn.completions.watch(upstream["id"].(int))
+				}
 				response, err = server.conn.exchangeStdio(upstream, next.Method, done)
 				cancel()
 				finish()
@@ -245,12 +268,27 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				peer.Close()
 				return
 			}
+			if wait != nil && response["error"] != nil {
+				go func(w *urlWait, id int) {
+					select {
+					case <-done:
+						return
+					case <-w.ctx.Done():
+					}
+					if context.Cause(w.ctx) != errURLsCompleted {
+						return
+					}
+					if send(map[string]any{"method": "gx/urlsCompleted", "params": map[string]int{"requestId": id}}) != nil {
+						peer.Close()
+					}
+				}(wait, next.ID)
+			}
 		}
 	}
 }
 
 func sharedConnection(peer ownerStream, a attachment) *connection {
-	client := &rpcClient{in: peer, pending: make(map[string]chan wireReply)}
+	client := &rpcClient{sharedPeer: true, in: peer, pending: make(map[string]chan wireReply)}
 	done := make(chan struct{})
 	go func() { defer close(done); client.readStdio(wireScanner(peer)) }()
 	detach := func() {
@@ -263,7 +301,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": true})
 		if err != nil {
 			return "", false, err
 		}
@@ -275,6 +313,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		if json.Unmarshal(result["version"], &version) != nil || json.Unmarshal(result["tools"], &tools) != nil {
 			return "", false, errors.New("invalid MCP owner response")
 		}
+		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
 		client.legacyVersion = version
 		client.modern = version == modernVersion
 		return version, tools, nil

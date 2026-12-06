@@ -17,7 +17,7 @@ if "LIFECYCLE" in os.environ:
 
 
 def send(message):
-    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
 def change_catalog(listen_id):
@@ -28,6 +28,20 @@ def change_catalog(listen_id):
         send(dict(method="notifications/tools/list_changed",
                   params={"_meta": {"io.modelcontextprotocol/subscriptionId": listen_id}}))
     send(dict(id="observed-change", method="ping", params={}))
+
+
+def complete_urls():
+    trigger = Path(os.environ["COMPLETE_URLS"])
+    while not trigger.exists():
+        time.sleep(.01)
+    for eid in ("unknown", "private-id", "private-id"):
+        send(dict(method="notifications/elicitation/complete", params={"elicitationId": eid}))
+    for v in ("1.0", 2):
+        send(dict(jsonrpc=v, method="notifications/elicitation/complete", params={"elicitationId": "private-id#second"}))
+    trigger.with_suffix(".partial").touch()
+    while not trigger.with_suffix(".finish").exists():
+        time.sleep(.01)
+    send(dict(method="notifications/elicitation/complete", params={"elicitationId": "private-id#second"}))
 
 
 held_id = None
@@ -179,6 +193,8 @@ for line in sys.stdin:
                          "elicitationId": "private-id" + suffix} for suffix in ("", "#second")]
                 send(dict(id=required_call, error={"code": -32042, "message": "URL elicitation required",
                                                    "data": {"elicitations": urls}}))
+                if "COMPLETE_URLS" in os.environ:
+                    threading.Thread(target=complete_urls, daemon=True).start()
             else:
                 assert required_call != msg["id"]
                 send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "AUTHORIZED_OK"}]}))

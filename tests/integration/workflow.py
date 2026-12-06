@@ -5218,7 +5218,11 @@ for surface, decision in [("ask", "retry"), ("shell", "decline"), ("shell", "can
     else:
         t.close(finished=True)
 # A URL-required error holds the call until the user confirms completion.
-for action in ("retry", "decline"):
+for action in ("retry", "decline", "auto", "shell-auto"):
+    auto = action.endswith("auto")
+    if auto:
+        trigger = tmp / ("url-completion-" + action)
+        cfg["env"]["COMPLETE_URLS"] = str(trigger)
     open_log.write_text("prepare opener\n")
     cfg["env"].update(MODE="direct-required", LEGACY_VERSION="2025-11-25", DIRECT_ACTION=action, DESTINATION=destination)
     cfg["operation_timeout_ms"] = 500
@@ -5226,24 +5230,45 @@ for action in ("retry", "decline"):
     requests.clear()
     wire.write_text("")
     steps = [("toolbox", {"run": alias, "arguments": typed})]
-    t = Terminal(flags=("ask", "--no-color", "--yolo", "--no-save", "Call the legacy URL tool."),
+    if action == "shell-auto":
+        t = Terminal(flags=("--full-access",), extra_env=open_env)
+        t.send(b"Call the legacy URL tool.")
+        choose = lambda key: os.write(t.fd, key)
+    else:
+        t = Terminal(flags=("ask", "--no-color", "--yolo", "--no-save", "Call the legacy URL tool."),
                  first_output=b"gx ask --help", extra_env=open_env)
+        choose = t.send
     t.expect(destination.encode())
-    t.send(b"1")
+    choose(b"1")
     t.expect((destination + "#second").encode())
-    t.send(b"1" if action == "retry" else b"2")
-    if action == "retry":
+    choose(b"2" if action == "decline" else b"1")
+    if action != "decline":
         t.expect(b"I completed it / Retry")
+        if auto:
+            trigger.touch()
+            for _ in range(200):
+                if trigger.with_suffix(".partial").exists():
+                    break
+                time.sleep(.01)
+            assert trigger.with_suffix(".partial").exists()
         time.sleep(.6)
         assert wire.read_text().splitlines().count("tools/call") == 1
-        t.send(b"1")
+        if auto:
+            trigger.with_suffix(".finish").touch()
+        else:
+            choose(b"1")
     t.expect(b"Session continued.")
-    t.close(finished=True)
-    assert wire.read_text().splitlines().count("tools/call") == (2 if action == "retry" else 1)
+    if action == "shell-auto":
+        t.expect(b"gx> ")
+        t.close()
+    else:
+        t.close(finished=True)
+    cfg["env"].pop("COMPLETE_URLS", None)
+    assert wire.read_text().splitlines().count("tools/call") == (2 if action != "decline" else 1)
     final_tool = requests[-1]["messages"][-1]["content"]
-    assert ("AUTHORIZED_OK" if action == "retry" else "-32042") in final_tool
+    assert ("AUTHORIZED_OK" if action != "decline" else "-32042") in final_tool
     assert "private-marker" not in json.dumps(requests) and "private-id" not in json.dumps(requests)
-    expected = [destination, destination + "#second"] if action == "retry" else [destination]
+    expected = [destination, destination + "#second"] if action != "decline" else [destination]
     assert open_log.read_text().splitlines()[1:] == expected
 cfg.pop("operation_timeout_ms")
 del cfg["env"]["LEGACY_VERSION"], cfg["env"]["DIRECT_ACTION"]

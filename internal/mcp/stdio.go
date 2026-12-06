@@ -196,12 +196,21 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		}
 		msg, err := object(line)
 		if err == nil && string(msg["jsonrpc"]) != `"2.0"` {
+			if msg["id"] == nil && msg["method"] != nil {
+				continue
+			}
 			err = errors.New("invalid JSON-RPC version")
 		}
 		if err != nil {
 			terminalErr = err
 			return
 		}
+		if c.sharedPeer && string(msg["method"]) == `"gx/urlsCompleted"` && msg["id"] == nil {
+			p, _ := object(msg["params"])
+			c.completions.completedByOwner(p["requestId"])
+			continue
+		}
+		c.completions.observe(msg)
 		if method := msg["method"]; method != nil {
 			if err := c.direct.route(context.Background(), msg, func(_ context.Context, reply map[string]any) error { return c.send(reply) }); err != nil {
 				terminalErr = err

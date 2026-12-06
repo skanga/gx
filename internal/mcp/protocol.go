@@ -30,25 +30,28 @@ type omissions struct {
 }
 
 type rpcClient struct {
-	forms            bool
-	legacyVersion    string
-	direct           directSlot
-	dead             atomic.Bool
-	changed          func()
-	nextID           atomic.Int64
-	sentToolID       atomic.Int64
-	http             *httpWire
-	in               io.Writer
-	writeMu          sync.Mutex
-	pendingMu        sync.Mutex
-	pending          map[string]chan wireReply
-	readErr          error
-	notices          subscription
-	generation       atomic.Uint64
-	firstListFailed  bool
-	listedGeneration uint64
-	expires          time.Time
-	modern           bool
+	forms               bool
+	legacyVersion       string
+	direct              directSlot
+	completions         urlCompletions
+	sharedPeer          bool
+	ownerURLCompletions bool
+	dead                atomic.Bool
+	changed             func()
+	nextID              atomic.Int64
+	sentToolID          atomic.Int64
+	http                *httpWire
+	in                  io.Writer
+	writeMu             sync.Mutex
+	pendingMu           sync.Mutex
+	pending             map[string]chan wireReply
+	readErr             error
+	notices             subscription
+	generation          atomic.Uint64
+	firstListFailed     bool
+	listedGeneration    uint64
+	expires             time.Time
+	modern              bool
 }
 
 func (c *rpcClient) send(value map[string]any) error {
@@ -119,7 +122,9 @@ func (e *responseError) Error() string {
 }
 
 func (c *rpcClient) call(method string, params map[string]any) (map[string]json.RawMessage, error) {
-	req := c.request(method, params)
+	return c.callRequest(c.request(method, params), method)
+}
+func (c *rpcClient) callRequest(req map[string]any, method string) (map[string]json.RawMessage, error) {
 	if c.http != nil {
 		msg, err := c.http.exchange(req, c.modern)
 		if err != nil {

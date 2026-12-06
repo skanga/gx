@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"bufio"
 	"context"
 	"io"
 	"strings"
@@ -21,7 +20,7 @@ func TestLineFormLiteralAndMenuAnswers(t *testing.T) {
 		{"Cancel\n1\nSkip\nDecline\n", "decline"},
 		{"value\n", "cancel"},
 	} {
-		confirm := LineFormConfirmation(bufio.NewReader(strings.NewReader(test.input)), io.Discard, func() {})
+		confirm := LineFormConfirmation(NewPromptReader(strings.NewReader(test.input)), io.Discard, func() {})
 		answer, err := confirm(context.Background(), "fixture", form)
 		if err != nil || answer.Action != test.action {
 			t.Fatalf("%q: %+v %v", test.input, answer, err)

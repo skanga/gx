@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ func TestBrowserRetriesEndInCancellation(t *testing.T) {
 	t.Setenv("PATH", dir)
 	t.Setenv("GX_OPEN_LOG", log)
 	var out strings.Builder
-	confirm := LineFormConfirmation(bufio.NewReader(strings.NewReader("1\n2\n2\n2\n")), &out, func() {})
+	confirm := LineFormConfirmation(NewPromptReader(strings.NewReader("1\n2\n2\n2\n")), &out, func() {})
 	form := mcp.Form{Browser: &mcp.BrowserRequest{URL: "https://exämple.test/private", Host: "exämple.test"}}
 	answer, err := confirm(context.Background(), "fixture", form)
 	if err != nil || answer.Action != "cancel" || answer.Content != nil {

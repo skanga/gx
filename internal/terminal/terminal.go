@@ -1204,6 +1204,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var waiting *question
 	var savedDraft composer
+	dismissQuestion := func() {
+		t.hide()
+		input = savedDraft
+		prefix = "gx> "
+		waiting = nil
+	}
 	defer func() {
 		closePager()
 		if cancel != nil {
@@ -1653,11 +1659,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			progressTimer = time.NewTicker(100 * time.Millisecond)
 			progressTick = progressTimer.C
 		}
+		var questionDone <-chan struct{}
+		if waiting != nil {
+			questionDone = waiting.ctx.Done()
+		}
 		visibleCredits := creditsReply
 		if waiting != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || done != nil {
 			visibleCredits = nil
 		}
 		select {
+		case <-questionDone:
+			dismissQuestion()
+			t.draw(prefix, &input)
 		case <-progressTick:
 			if waiting == nil && pager == nil && picker == nil && statusOffset < 0 {
 				t.paintTurnProgress()
@@ -1790,6 +1803,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return nil
 			}
 		case q := <-t.questions:
+			if waiting != nil && waiting.ctx.Err() != nil {
+				dismissQuestion()
+			}
 			if q.ctx.Err() != nil {
 				continue
 			}

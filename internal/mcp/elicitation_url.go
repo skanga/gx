@@ -10,7 +10,10 @@ import (
 )
 
 // BrowserRequest keeps the destination as written. Only the displayed host is decoded.
-type BrowserRequest struct{ URL, Host string }
+type BrowserRequest struct {
+	URL, Host string
+	id        string
+}
 
 var validScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 

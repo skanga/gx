@@ -104,27 +104,68 @@ func (c *rpcClient) legacyTool(ctx context.Context, server string, params map[st
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := c.legacyToolOnce(ctx, server, params, confirm)
-		var failure *responseError
-		if !errors.As(err, &failure) || failure.Code != -32042 || c.legacyVersion != "2025-11-25" {
+		result, err, retry := c.legacyToolAttempt(ctx, server, params, confirm)
+		if !retry {
 			return result, err
 		}
-		forms := requiredURLForms(failure.Data.Elicitations)
-		if len(forms) == 0 {
-			return nil, err
+	}
+}
+
+func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error, bool) {
+	req := c.request("tools/call", params)
+	var wait *urlWait
+	if c.http == nil && c.legacyVersion == "2025-11-25" {
+		var release func()
+		wait, release = c.completions.watch(req["id"].(int))
+		defer release()
+	}
+	result, err := c.legacyToolOnce(ctx, server, req, confirm)
+	var failure *responseError
+	if !errors.As(err, &failure) || failure.Code != -32042 || c.legacyVersion != "2025-11-25" {
+		return result, err, false
+	}
+	if c.ownerURLCompletions {
+		defer c.send(map[string]any{"jsonrpc": "2.0", "method": "gx/endURLWait", "params": map[string]any{"requestId": req["id"]}})
+	}
+	forms := requiredURLForms(failure.Data.Elicitations)
+	if len(forms) == 0 {
+		return nil, err, false
+	}
+	for _, form := range forms {
+		answer, askErr := confirm(ctx, server, form)
+		if askErr != nil {
+			return nil, askErr, false
 		}
-		// Consent to opening every destination precedes confirmation that the
-		// browser flow finished. Neither interaction sends a JSON-RPC reply.
-		for _, form := range append(forms, Form{ConfirmBrowserCompletion: true}) {
-			answer, askErr := confirm(ctx, server, form)
+		if answer.Action != "accept" {
+			return nil, failure, false
+		}
+	}
+	waitCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	completed := func() bool { return wait != nil && context.Cause(wait.ctx) == errURLsCompleted }
+	if wait != nil {
+		unsubscribe := context.AfterFunc(wait.ctx, func() {
+			if completed() {
+				stop()
+			}
+		})
+		defer unsubscribe()
+	}
+	if !completed() {
+		answer, askErr := confirm(waitCtx, server, Form{ConfirmBrowserCompletion: true})
+		if !completed() {
 			if askErr != nil {
-				return nil, askErr
+				return nil, askErr, false
 			}
 			if answer.Action != "accept" {
-				return nil, failure
+				return nil, failure, false
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err(), false
+	}
+	return nil, nil, true
 }
 
 func requiredURLForms(raw json.RawMessage) []Form {
@@ -143,7 +184,7 @@ func requiredURLForms(raw json.RawMessage) []Form {
 	return forms
 }
 
-func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, params map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
+func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
 	var cancelled atomic.Bool
 	finish := c.direct.begin(ctx, func(questionCtx context.Context, raw json.RawMessage) map[string]any {
 		form, err := parseInputParams(raw, c.legacyVersion)
@@ -163,7 +204,7 @@ func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, params ma
 		}
 		return map[string]any{"result": response}
 	})
-	result, err := c.call("tools/call", params)
+	result, err := c.callRequest(req, "tools/call")
 	finish()
 	if cancelled.Load() {
 		return nil, ErrInputCancelled
