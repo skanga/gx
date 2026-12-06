@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,7 +56,6 @@ type askChild struct {
 
 type askChildren struct {
 	ctx        context.Context
-	provider   func(profile.AgentProfile) (Provider, string)
 	named      map[string]*askChild
 	approvals  chan *childApproval
 	waiting    *childApproval
@@ -91,7 +91,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	h := &askChildren{ctx: ctx, provider: a.ChildProvider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
+	h := &askChildren{ctx: ctx, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
 	h.parent = a.Session
 	for _, report := range a.Session.PendingChildReports() {
 		h.reports = append(h.reports, finishedReport{text: report})
@@ -185,7 +185,11 @@ func (a *Agent) recoverChildTasks() error {
 				return closeErr
 			}
 		}
-		if err := a.Session.SaveChildReport(task, task.Report(outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))); err != nil {
+		report := task.Report(outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
+		if task.UserStarted && outcome == "completed" {
+			report = ""
+		}
+		if err := a.Session.SaveChildReport(task, report); err != nil {
 			return err
 		}
 	}
@@ -518,7 +522,32 @@ func (a *Agent) endOneChild(name string, closeChild bool) (string, string) {
 }
 
 func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
+	child, err := a.openProfiledChild(name, profileName)
+	if err != nil {
+		return nil, err
+	}
 	h := a.children
+	child.agent.parentApproval = func(ctx context.Context, action *workspace.Action, reason string) (bool, string, error) {
+		h.mu.Lock()
+		child.awaiting = true
+		h.mu.Unlock()
+		defer func() { h.mu.Lock(); child.awaiting = false; h.mu.Unlock() }()
+		return h.requestApproval(ctx, name, child.agent.Session.ID(), action, reason)
+	}
+	child.agent.ToolEvent = func(call model.Call, _ string, status, _ string, _ *session.EditSummary) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if status == "started" {
+			child.toolName = call.Name
+			child.toolStart = time.Now()
+		} else {
+			child.toolName = ""
+		}
+	}
+	return child, nil
+}
+
+func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 	p := a.Session.AgentProfile()
 	if profileName != "" && profileName != "main" {
 		var err error
@@ -546,7 +575,7 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 	if p.Mode == "full-access" || parentMode == "ask" {
 		p.Mode = parentMode
 	}
-	childProvider, childModel := h.provider(p)
+	childProvider, childModel := a.ChildProvider(p)
 	if err = s.SetAgentProfile(p); err == nil {
 		err = s.TrackLive(childModel)
 	}
@@ -567,24 +596,51 @@ func (a *Agent) openAskChild(name, profileName string) (*askChild, error) {
 		ShellTimeout:   a.ShellTimeout,
 		Print:          func(string) {},
 	}}
-	child.agent.parentApproval = func(ctx context.Context, action *workspace.Action, reason string) (bool, string, error) {
-		h.mu.Lock()
-		child.awaiting = true
-		h.mu.Unlock()
-		defer func() { h.mu.Lock(); child.awaiting = false; h.mu.Unlock() }()
-		return h.requestApproval(ctx, name, s.ID(), action, reason)
+	return child, nil
+}
+
+// RunChildPrompt runs a turn the user addressed to an existing child. Its
+// answers belong to that conversation. An interrupted task stays recoverable.
+func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
+	if row.Address != a.Session.ID()+"/"+row.Name || !a.Session.HasChild(row.Name) {
+		return errors.New("this child is no longer available")
 	}
-	child.agent.ToolEvent = func(call model.Call, _ string, status, _ string, _ *session.EditSummary) {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if status == "started" {
-			child.toolName = call.Name
-			child.toolStart = time.Now()
-		} else {
-			child.toolName = ""
+	child, err := a.openProfiledChild(row.Name, "")
+	if err != nil {
+		return err
+	}
+	c := child.agent
+	defer c.Session.Close()
+	defer c.Workspace.CloseShellJobs()
+	if c.Session.ID() != row.ID {
+		return errors.New("this child conversation has been replaced")
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	task := session.ChildTask{Agent: row.Name, ChildID: row.ID, WorkID: fmt.Sprintf("gxuser:%x", id), UserStarted: true}
+	if err := a.Session.BeginChildPrompt(task); err != nil {
+		return err
+	}
+	c.childWorkID = task.WorkID
+	c.Confirm = confirm
+	c.AskQuestions = a.AskQuestions
+	err = c.Run(ctx, prompt)
+	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
+		return err
+	}
+	outcome := "completed"
+	if err != nil {
+		outcome = "failed"
+		if errors.Is(err, context.Canceled) {
+			outcome = "cancelled"
 		}
 	}
-	return child, nil
+	if saveErr := c.Session.SetChildWork(prompt, outcome); saveErr != nil {
+		return errors.Join(err, saveErr)
+	}
+	return errors.Join(err, a.Session.SaveChildReport(task, ""))
 }
 
 func runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) string {

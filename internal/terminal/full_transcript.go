@@ -416,7 +416,23 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		row := list.rows[index].agent
 		main = index == 0
 		title = row.Name
-		footer = list.footer(h)
+		if q := list.approval; q != nil {
+			var rows []string
+			for _, line := range strings.Split(clean(q.text), "\n") {
+				rows = append(rows, wrapRows(line, w)...)
+			}
+			choices := q.approval.rows(w, min(5, max(1, h-2)), "", syntax.Palette{})
+			available := max(1, h-1-len(choices))
+			list.approvalOffset = min(list.approvalOffset, max(0, len(rows)-available))
+			rows = rows[list.approvalOffset:min(len(rows), list.approvalOffset+available)]
+			frame := "\x1b[H\x1b[2J" + clipPanelText("Approval for "+title, w) + "\r\n" + strings.Join(append(rows, choices...), "\r\n")
+			if frame != p.lastFrame {
+				_ = t.writeControl(frame)
+				p.lastFrame = frame
+			}
+			return
+		}
+		footer = list.footer(h, w)
 		if list.sourceID != row.ID {
 			list.sourceID = row.ID
 			list.generation = nil

@@ -86,6 +86,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
+	childID  string
 	approval *approvalMenu
 	prefix   string
 	batch    *questionBatch
@@ -1478,6 +1479,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return t.drawStatus(offset)
 	}
+	childDrafts := map[string]*composer{}
+	var directChildID string
 	var pager *transcriptPager
 	var pagerTimer *time.Ticker
 	var pagerTick <-chan time.Time
@@ -2039,6 +2042,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case <-questionDone:
+			if pager != nil && pager.agents != nil && pager.agents.approval != nil {
+				pager.agents.approval = nil
+				waiting = nil
+				pager.render(t, 0)
+				continue
+			}
 			dismissQuestion()
 			t.draw(prefix, &input)
 		case <-themeTick:
@@ -2155,6 +2164,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
+			if q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+				waiting = &q
+				pager.agents.approval = &q
+				pager.agents.approvalOffset = 0
+				t.playSound("attention")
+				pager.render(t, 0)
+				continue
+			}
 			closePager()
 			disarmEscape()
 			wireClipboard.abandon()
@@ -2186,6 +2203,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			if directChildID != "" && pager != nil && pager.agents != nil {
+				pager.agents.approval = nil
+				if pager.agents.selected == directChildID {
+					pager.agents.notice = "Child turn finished."
+					if err != nil {
+						pager.agents.notice = clean(err.Error())
+					}
+				}
+			}
+			directChildID = ""
 			t.flushGroup()
 			if t.raw {
 				t.refreshContextLabel()
@@ -2376,6 +2403,39 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
+				if list.approval != nil {
+					if answer, ok := list.approvalInput(ev.key); ok {
+						list.approval.response <- answer
+						list.approval = nil
+						waiting = nil
+					}
+					pager.render(t, 0)
+					continue
+				}
+				if ev.key == 3 && !list.browsing && directChildID == list.selected && cancelTurn != nil {
+					cancelFromInput()
+					continue
+				}
+				if prompt, handled := list.editChild(ev, done != nil); handled {
+					if prompt != "" {
+						row := list.rows[list.index(list.selected)].agent
+						ctx := startTurnContext()
+						done = make(chan error, 1)
+						directChildID = row.ID
+						list.notice = "Working…"
+						if pagerTimer == nil {
+							pagerTimer = time.NewTicker(150 * time.Millisecond)
+							pagerTick = pagerTimer.C
+						}
+						go func(result chan error) {
+							result <- t.Agent.RunChildPrompt(ctx, row, prompt, func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+								return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
+							})
+						}(done)
+					}
+					pager.render(t, 0)
+					continue
+				}
 				wasBrowsing := list.browsing
 				if list.input(ev.key) {
 					closePager()
@@ -2400,7 +2460,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
 			if t.raw && agentShortcut && !ev.pasted && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
-				list := &agentList{browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
+				list := &agentList{drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
 				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
 				disarmExit()
 				disarmEscape()

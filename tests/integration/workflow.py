@@ -1157,7 +1157,7 @@ t.expect(b"Session continued.")
 t.expect(b"Session continued.")
 t.close()
 steps = []
-t = Terminal(True, extra_env=agent_list_env)
+t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"))
 assert "main ↓".encode() in t.output
 os.write(t.fd, b"\x1b[B")
 t.expect(b"Agents 2")
@@ -1168,6 +1168,25 @@ t.expect(b"Inspect child fixture.")
 t.expect(b"Enter switch")
 os.write(t.fd, b"\r")
 t.expect(b"Ctrl+X agents")
+# A direct follow-up uses the child's history, and its approval goes to the
+# person on this screen. Escape denies the first write; Enter confirms the next.
+for allow in (False, True):
+    requests.clear()
+    steps = [("write_file", {"path": "direct-child-result", "content": "approved"})]
+    t.send(b"Write the child result.")
+    t.expect(b"Approval for reviewer")
+    t.expect(b"direct-child-result")
+    assert not (repo / "direct-child-result").exists()
+    os.write(t.fd, b"y\r" if allow else b"\x1b")
+    deadline = time.monotonic() + 10
+    while len(requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert len(requests) == 2 and requests[0]["messages"][-1]["content"] == "Write the child result.", requests
+    assert any(m.get("content") == "Inspect child fixture." for m in requests[0]["messages"])
+    assert not any(m.get("content") == "Delegate the inspection." for m in requests[0]["messages"])
+    assert (repo / "direct-child-result").exists() == allow
+    t.expect(b"Child turn finished.")
+steps = []
 os.write(t.fd, b"\x1b")
 t.expect(b"\x1b[?1049l")
 os.write(t.fd, b"pending draft")
