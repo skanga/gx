@@ -12,6 +12,8 @@ import (
 
 const MaxClientPromptBytes = 64 << 10
 
+var ErrInvalidClientPrompt = errors.New("Session client system prompt could not be restored")
+
 type clientPrompt string
 
 // DecodeClientText rejects invalid Unicode before encoding/json can replace it.
@@ -50,7 +52,7 @@ func DecodeClientText(raw json.RawMessage) (string, bool) {
 func (p *clientPrompt) UnmarshalJSON(raw []byte) error {
 	text, ok := DecodeClientText(raw)
 	if !ok || strings.Trim(text, " \t\r\n") == "" || len(text) > MaxClientPromptBytes {
-		return errors.New("Session client system prompt could not be restored")
+		return ErrInvalidClientPrompt
 	}
 	*p = clientPrompt(text)
 	return nil

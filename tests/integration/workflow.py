@@ -1325,7 +1325,8 @@ def editor_system_prompt():
         saved.write_text(json.dumps({**snapshot, "ClientPrompt": invalid}))
         with editor_process(workspace, state, port) as (_, send, receive):
             send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
-            assert receive(2)[0]["error"]["message"] == "Session client system prompt could not be restored"
+            assert receive(2)[0]["error"] == {
+                "code": -32603, "message": "Session client system prompt could not be restored"}
     with editor_process(workspace, state, port) as (_, send, receive):
         send("session/new", {"cwd": str(workspace), "_meta": {"fx": {"systemPrompt": blocks}}}, 2)
         other = receive(2)[0]["result"]["sessionId"]
@@ -1644,7 +1645,7 @@ editor_durable_recovery(1, reject_prompt="same process")
 editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
-for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
+for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("codex", True)]:
     requests, reviews = [], []
     repo = tmp / (protocol + ("-crash" if crash else "")) / "repo"
     shutil.copytree(root / "testdata/failing-test", repo)
@@ -1734,6 +1735,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
         time.sleep(0.01)
     assert (repo / "count").read_text() == "invoked\n"
     assert t.status(1, True) == initial_id
+    edited = repo / "add.go"
+    edit_time = edited.stat().st_mtime_ns
     if crash:
         t.close(kill=True)
     else:
@@ -1789,6 +1792,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:
     assert len(results) == 5, results
     assert "want 5" in results[0] and "ok" in results[3], results
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
+    assert edited.stat().st_mtime_ns == edit_time, "resume rewrote the edited file"
+    subprocess.run(["go", "test", "-count=1", "./..."], cwd=repo, check=True)
     print(protocol, "crash" if crash else "interrupt", "passed")
 
     if protocol == "chat" and not crash:

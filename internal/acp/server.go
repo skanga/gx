@@ -488,6 +488,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
 					return nil, &rpcError{-32600, err.Error()}
 				}
+				if errors.Is(err, session.ErrInvalidClientPrompt) {
+					return nil, &rpcError{-32603, session.ErrInvalidClientPrompt.Error()}
+				}
 				if id != "" && errors.Is(err, filelock.ErrBusy) {
 					return nil, &rpcError{-32603, "Session is busy"}
 				}
