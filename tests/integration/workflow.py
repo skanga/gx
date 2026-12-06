@@ -2671,6 +2671,21 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "XEND"
 t.close()
 
+# The same logical-line cut works through raw, enhanced, and Command shortcuts.
+t = Terminal()
+for cut, expected in [
+    (b"\x15", "alpha\nright\ngamma"), (b"\x1b[117;5u", "alpha\nright\ngamma"),
+    (b"\x1b[127;9u", "alpha\nright\ngamma"), (b"\x0b", "alpha\nleftMID\ngamma"),
+    (b"\x1b[107;5u", "alpha\nleftMID\ngamma"), (b"\x1b[3;9~", "alpha\nleftMID\ngamma"),
+]:
+    os.write(t.fd, b"\x1b[200~alpha\nleftMIDright\ngamma\x1b[201~")
+    t.expect(b"gamma")
+    os.write(t.fd, b"\x1b[D" * 11 + cut + b"\r")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests.pop()["messages"][-1]["content"] == expected
+t.close()
+
 # Backward deletion consumes the previous word. Forward deletion consumes
 # the current word and its following separators, and keeps the next word.
 t = Terminal()

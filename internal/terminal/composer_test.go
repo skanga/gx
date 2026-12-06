@@ -594,3 +594,26 @@ func TestParagraphBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestCutsStayOnLogicalLine(t *testing.T) {
+	var c composer
+	c.setDraft("alpha\nbeta\tword")
+	c.edit(23)
+	if string(c.text) != "alpha\nbeta\t" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(23)
+	c.edit(23)
+	if string(c.text) != "alpha\n" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(21)
+	c.edit('X')
+	if string(c.text) != "alphaX" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(25)
+	if string(c.text) != "alphaX\n" {
+		t.Fatal(string(c.text))
+	}
+}

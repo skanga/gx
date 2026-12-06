@@ -251,7 +251,10 @@ func (c *composer) edit(k key) {
 		case c.selecting:
 			start, end = c.selectedRange()
 		case k == 21:
-			start = 0
+			start = c.lineStart(c.cursor)
+			if start == c.cursor && start > 0 {
+				start--
+			}
 		case k == 11:
 			end = c.lineEnd(c.cursor)
 			if end == c.cursor && end < len(c.text) {
@@ -377,11 +380,12 @@ func (c *composer) captureKill(start, end int) {
 
 func (c *composer) whitespaceWordStart() int {
 	start := c.cursor
-	for start > 0 && c.text[start-1] == ' ' {
+	line := c.lineStart(start)
+	for start > line && (c.text[start-1] == ' ' || c.text[start-1] == '\t') {
 		start--
 	}
 	wordEnd := start
-	for start > 0 && c.text[start-1] != ' ' {
+	for start > line && c.text[start-1] != ' ' && c.text[start-1] != '\t' {
 		start--
 	}
 	// A bound skill may contain spaces, or touch ordinary text on its left.

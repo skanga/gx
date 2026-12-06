@@ -57,6 +57,8 @@ func shortcutReport(seq string) (string, key) {
 				return "", 0
 			}
 			switch n {
+			case 57426:
+				name = "delete"
 			case 57352, 57419:
 				name = "up"
 			case 57353, 57420:
@@ -112,8 +114,26 @@ func shortcutReport(seq string) (string, key) {
 		}
 	}
 	fallback := motion[bits&1] // Shift extends the selection.
-	if bits&4 != 0 && bits&3 == 0 && name == "f" {
-		fallback = 6
+	switch {
+	case bits&8 != 0 && name == "backspace":
+		fallback = 21
+	case bits&8 != 0 && name == "delete":
+		fallback = 11
+	case bits&6 != 0 && name == "backspace":
+		fallback = deleteWordLeft
+	case bits&6 != 0 && name == "delete":
+		fallback = deleteWordRight
+	case bits&4 != 0 && bits&3 == 0:
+		switch name {
+		case "f":
+			fallback = 6
+		case "u":
+			fallback = 21
+		case "k":
+			fallback = 11
+		case "w":
+			fallback = 23
+		}
 	}
 	var chord strings.Builder
 	for _, m := range []struct {
