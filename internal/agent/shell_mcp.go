@@ -10,15 +10,19 @@ import (
 	"gx/internal/mcpbridge"
 	"gx/internal/model"
 	"gx/internal/permissions"
-	"gx/internal/profile"
 	"gx/internal/workspace"
 )
 
 // The parent shell owns the operation in the transcript. Its model call ID
 // supplies the review context. Only the command's stdout/stderr becomes shell output.
-func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent string, rules profile.MCPRules, turn *permissions.Turn, name, args string) mcpbridge.Reply {
+func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent string, turn *permissions.Turn, name, args string) mcpbridge.Reply {
 	if err := mcp.ValidateCommandArguments(args); err != nil {
 		return mcpbridge.Reply{Code: 2, Text: err.Error()}
+	}
+	mode := a.PermissionMode()
+	rules, err := a.mcpRules(w, mode)
+	if err != nil {
+		return mcpbridge.Reply{Code: 5, Text: "Cannot read configured permission rules: " + err.Error()}
 	}
 	decision := rules.Decision(name, name)
 	if decision == "deny" || slices.Contains(w.AgentTools, "!"+name) || (!w.AllowsAgentTool("toolbox") && !w.AllowsAgentTool(name)) {
@@ -31,7 +35,7 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 	if err != nil {
 		return mcpbridge.Reply{Code: 1, Text: err.Error()}
 	}
-	allowed, reason, err := a.authorize(ctx, a.PermissionMode(), decision, "", "", action, turn)
+	allowed, reason, err := a.authorize(ctx, mode, decision, "", "", action, turn)
 	if err != nil || !allowed {
 		if err != nil {
 			reason = err.Error()
@@ -42,6 +46,9 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 	}
 	if err := ctx.Err(); err != nil {
 		return mcpbridge.Reply{Code: 1, Text: err.Error()}
+	}
+	if a.PermissionMode() != mode {
+		return mcpbridge.Reply{Code: 5, Text: modeChangedDuringReview}
 	}
 	data, err := action.ExecuteMCPCommand(ctx)
 	var busy workspace.MCPRoomTimeout

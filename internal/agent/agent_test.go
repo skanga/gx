@@ -598,3 +598,21 @@ func TestExternalDeclineUsesCanonicalTargetAndRequestedChange(t *testing.T) {
 		t.Fatal(string(body), err)
 	}
 }
+
+func TestPermissionModeChangeDuringApprovalCancelsTool(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	call := toolCall("write", "write_file", map[string]string{"path": "pending.txt", "content": "approved"})
+	a.Provider = scripted(t, []model.Call{call}, nil)
+	a.Confirm = func(context.Context, ApprovalPrompt) (string, error) {
+		return "yes", a.SetPermissionMode("auto")
+	}
+	if err := a.Run(context.Background(), "write a file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Workspace.Root, "pending.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending tool changed the workspace: %v", err)
+	}
+	if ops := a.Session.Operations(); len(ops) != 1 || ops[0].Status != "cancelled" {
+		t.Fatalf("expected cancelled operation, got %#v", ops)
+	}
+}

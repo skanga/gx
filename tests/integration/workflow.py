@@ -2274,6 +2274,65 @@ assert interrupt_event == {"session_id": interrupt_event["session_id"], "transcr
                            "fx_surface": "interactive", "fx_turn_id": 1}
 assert interrupt_event["session_id"]
 
+# A setting check runs beside the composer. A second request cannot replace it.
+mode_home = tmp / "permission-mode-hooks"
+mode_home.mkdir()
+mode_env = {"GX_HOME": str(mode_home), "AI_AGENT": ""}
+(mode_home / "settings.json").write_text('{"experimental":{"hooks":true}}')
+gate_command = ('cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; '
+                'while ! test -f "$GX_HOME/release"; do sleep .05; done; '
+                'if test -f "$GX_HOME/deny"; then echo locked >&2; exit 2; fi')
+(mode_home / "hooks.json").write_text(json.dumps({"hooks": {"ConfigChange": [
+    {"hooks": [{"type": "command", "command": gate_command}]}
+]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **mode_env),
+               capture_output=True, check=True)
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"Checking hooks for the permission mode")
+os.write(t.fd, b"draft survives")
+t.expect(b"gx> draft survives")
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"A hook check is still running")
+(mode_home / "release").touch()
+t.expect(b"Permission mode: auto (saved)")
+t.expect(b"gx> draft survives")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+(mode_home / "deny").touch()
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"A hook refused this setting change: locked")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+(mode_home / "release").unlink()
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"Checking hooks for the permission mode")
+for _ in range(500):
+    if len((mode_home / "events").read_text().splitlines()) == 3:
+        break
+    time.sleep(.01)
+os.write(t.fd, b"\x1b[27u")
+t.expect(b"esc again to interrupt")
+os.write(t.fd, b"\x1b[27u")
+t.expect(b"The permission mode change was cancelled")
+t.expect(b"gx> draft survives")
+assert (mode_home / "permission-mode").read_text().strip() == "auto"
+events = [json.loads(line) for line in (mode_home / "events").read_text().splitlines()]
+assert [(ev["old_value"], ev["new_value"]) for ev in events] == [
+    ("ask", "auto"), ("auto", "full-access"), ("auto", "full-access")]
+assert all(ev["source"] == "permissions" and ev["key"] == "permission_mode" for ev in events)
+t.close(terminate=True)
+
+# Direct effort selection uses the same check before changing the session.
+(mode_home / "release").touch()
+t = Terminal(flags=("--ask",), extra_env=mode_env)
+t.send(b"/effort high")
+t.expect(b"A hook refused this setting change: locked")
+effort_event = json.loads((mode_home / "events").read_text().splitlines()[-1])
+assert (effort_event["source"], effort_event["key"], effort_event["new_value"]) == ("effort", "effort", "high")
+(mode_home / "deny").unlink()
+t.send(b"/effort high")
+t.expect(b"Reasoning effort: high")
+t.close(terminate=True)
+
 # At idle the same gesture clears the draft. An intervening Meta chord
 # cancels the first press, and neither the clear nor the chord submits text.
 t = Terminal()

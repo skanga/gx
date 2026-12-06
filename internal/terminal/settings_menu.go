@@ -157,20 +157,14 @@ func (p *settingsPanel) supportsFast(id string) bool {
 func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
 	switch change.key {
 	case "permission_mode":
-		modes := []string{"ask", "auto", "full-access"}
-		current := slices.Index(modes, t.Agent.PermissionMode())
-		return t.setSavedPermissionMode(modes[(current+len(modes)+change.delta)%len(modes)])
+		return t.changePermissionMode(nextPermissionMode(t.Agent.PermissionMode(), change.delta), permissionChange{save: true})
 	case "model":
 		p.picker = t.modelPicker(p.catalog)
 	case "effort":
 		levels := t.effortLevels(p.catalog)
 		current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
 		next := levels[(slices.Index(levels, current)+len(levels)+change.delta)%len(levels)]
-		if err := t.Agent.Session.SetEffort(next); err != nil {
-			return err
-		}
-		_, err := profile.SetEffort(t.Storage, next)
-		return err
+		return t.changeEffort(next, true)
 	case "ultrafast":
 		enabled := !t.ultrafastMode()
 		if enabled && !slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast }) {
@@ -261,6 +255,12 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 	}
 	if len(rows) == 0 {
 		lines = append(lines, "No settings found.")
+	}
+	if pending := t.settingCheck.status(); pending != "" {
+		hint = pending
+		if t.escapeHint != "" {
+			hint = t.escapeHint
+		}
 	}
 	lines = append(lines, hint)
 	clipPanelLines(lines, w-1)

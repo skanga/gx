@@ -45,6 +45,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	modeMu                  sync.RWMutex
 	heldHookNotices         map[string][2]string
 	sessionStartMu          sync.Mutex
 	sessionStarts           map[string]startedSession
@@ -129,6 +130,8 @@ func (a *Agent) PermissionMode() string {
 			return mode
 		}
 	}
+	a.modeMu.RLock()
+	defer a.modeMu.RUnlock()
 	return a.Mode
 }
 
@@ -139,7 +142,9 @@ func (a *Agent) SetPermissionMode(mode string) error {
 			return err
 		}
 	}
+	a.modeMu.Lock()
 	a.Mode = mode
+	a.modeMu.Unlock()
 	return nil
 }
 
@@ -561,7 +566,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			requestTools = []model.Tool{workspace.VisionTool}
 		} else if runtime := turnWorkspace.MCP; runtime != nil && len(runtime.EditorServers) > 0 {
-			rules, err := a.mcpRules(&turnWorkspace)
+			rules, err := a.mcpRules(&turnWorkspace, a.PermissionMode())
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -823,8 +828,10 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	return allowed, reason, err
 }
 
-func (a *Agent) mcpRules(w *workspace.Workspace) (profile.MCPRules, error) {
-	if a.Profile == "" || a.PermissionMode() == "full-access" {
+const modeChangedDuringReview = "The permission mode changed while this tool was being checked. Submit the call again under the current mode."
+
+func (a *Agent) mcpRules(w *workspace.Workspace, mode string) (profile.MCPRules, error) {
+	if a.Profile == "" || mode == "full-access" {
 		return nil, nil
 	}
 	return profile.EffectiveMCPRules(a.Profile, w.Root)
@@ -855,7 +862,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	mode := a.PermissionMode()
 	mcpDecision := ""
 	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
-		rules, err := a.mcpRules(w)
+		rules, err := a.mcpRules(w, mode)
 		if err != nil {
 			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
 		}
@@ -864,7 +871,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		}
 		if call.Name == "shell" && w.ShellSteering != nil {
 			w.ShellSteering.Call = func(ctx context.Context, target, args string) mcpbridge.Reply {
-				return a.shellMCP(ctx, w, call.ID, rules, permissionTurn, target, args)
+				return a.shellMCP(ctx, w, call.ID, permissionTurn, target, args)
 			}
 		}
 		if strings.HasPrefix(call.Name, "mcp_") {
@@ -938,6 +945,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	// during recovery, even when preparation typed its arguments for review.
 	submitted := *action
 	submitted.Call = call
+	originalMode := mode
 	retry := a.repeatOf(&submitted)
 	if retry != "" {
 		mode = "ask"
@@ -955,6 +963,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if err = ctx.Err(); err != nil {
 		return a.recordSkipped(call, "cancelled", err.Error())
+	}
+	if a.PermissionMode() != originalMode {
+		return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
 	}
 	if err = a.Session.StartAt(call, reason, action.Target, retry); err != nil {
 		return err

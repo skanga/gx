@@ -80,7 +80,7 @@ const help = `/help                 Show commands and keys
 Enter sends input. Esc cancels an approval. Press Esc twice to interrupt a turn or clear a draft.
 Ctrl-C interrupts a turn or clears a draft. Press it twice within three seconds to exit.
 Ctrl-O opens the full transcript.
-Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
+Shift+Tab cycles permission modes. Ctrl-P opens the model picker and preserves your draft. Ctrl-T cycles advertised reasoning levels. Up/Down recall history. Left/Right move the cursor. Ctrl/Alt+Left/Right or Alt+B/F move by word. Home/End jump to either end.
 On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y restores the last Ctrl-U, Ctrl-K or Ctrl-W cut. Ctrl-W erases a whitespace-delimited word and Ctrl-D exits at an empty prompt.
 `
 
@@ -94,6 +94,7 @@ type question struct {
 	response chan string
 }
 type Terminal struct {
+	settingCheck       settingCheck
 	sessionHooks       agent.SessionHooks
 	ExplicitProvider   string
 	HookCommand        func(context.Context, string, []string, io.Writer) error
@@ -371,8 +372,12 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if isDraft && height > 1 {
 		spare := max(0, height-1-len(rows))
 		var feedback []string
-		if t.compactionFeedback != "" && spare > 0 {
-			feedback = wrapRows(t.compactionFeedback, max(1, width-1))
+		statusText := t.compactionFeedback
+		if pending := t.settingCheck.status(); pending != "" {
+			statusText = pending
+		}
+		if statusText != "" && spare > 0 {
+			feedback = wrapRows(statusText, max(1, width-1))
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
 		}
@@ -658,6 +663,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 		client.Model = modelID
 	}
 	t.Model = modelID
+	t.settingCheck.stop()
 	previous := t.Agent.Session
 	t.sessionHooks.End(t.Agent, "other")
 	t.Agent.Workspace.CloseShellJobs()
@@ -697,13 +703,6 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	}
 	t.print("Provider: " + next.Protocol + " · Model: " + id + "\n")
 	return nil
-}
-
-func (t *Terminal) setSavedPermissionMode(selected string) error {
-	if err := profile.SavePermissionMode(t.Storage, selected); err != nil {
-		return err
-	}
-	return t.Agent.SetPermissionMode(selected)
 }
 
 func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
@@ -771,16 +770,38 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 
 func (t *Terminal) showEffort(choice string) {
 	if choice != "" {
-		if err := t.Agent.Session.SetEffort(choice); err != nil {
+		if err := t.changeEffort(choice, false); err != nil {
 			t.print(err.Error() + "\n")
-			return
 		}
+		return
 	}
 	level := t.Agent.Session.ReasoningEffort()
 	if level == "" || level == "auto" {
 		level = "default"
 	}
 	t.print("Reasoning effort: " + level + "\n")
+}
+
+func (t *Terminal) changeEffort(choice string, save bool) error {
+	level, err := model.ParseEffort(choice)
+	if err != nil {
+		return err
+	}
+	old := t.Agent.Session.ReasoningEffort()
+	if old == "" {
+		old = "auto"
+	}
+	return t.changeSetting("effort", "effort", old, level, "setting", func() error {
+		if err := t.Agent.Session.SetEffort(level); err != nil {
+			return err
+		}
+		if save {
+			_, err := profile.SetEffort(t.Storage, level)
+			return err
+		}
+		t.showEffort("")
+		return nil
+	})
 }
 
 // Session commands write previews before committing and share the terminal's output lock.
@@ -976,21 +997,17 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: /permissions [ask|auto|full-access|reset]\n")
 			break
 		}
-		if err := t.setSavedPermissionMode(selected); err != nil {
+		if err := t.changePermissionMode(selected, permissionChange{save: true, reset: strings.EqualFold(fields[1], "reset"), announce: true}); err != nil {
 			t.print(err.Error() + "\n")
-			break
 		}
-		if strings.EqualFold(fields[1], "reset") {
-			t.Agent.ClearGrants()
-		}
-		t.print("Permission mode: " + selected + " (saved)\n")
 	case "/mode":
 		if len(fields) > 1 {
 			switch fields[1] {
 			case "ask", "auto", "full-access":
-				if err := t.Agent.SetPermissionMode(fields[1]); err != nil {
+				if err := t.changePermissionMode(fields[1], permissionChange{announce: true}); err != nil {
 					t.print(err.Error() + "\n")
 				}
+				return false, true
 			default:
 				t.print("Choose auto, ask or full-access.\n")
 			}
@@ -1021,6 +1038,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
 	defer t.sessionHooks.Close()
 	defer t.sessionHooks.End(t.Agent, "exit")
+	defer t.settingCheck.stop()
 	defer t.Agent.Workspace.CloseShellJobs()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
@@ -1408,6 +1426,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer disarmEscape()
 	pressCtrlC := func() bool {
 		disarmEscape()
+		if t.settingCheck.answer != nil {
+			t.settingCheck.cancel()
+			return false
+		}
 		if picker != nil || waiting != nil || shortcutModel {
 			disarmExit()
 			interrupt()
@@ -1788,6 +1810,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			visibleCredits = nil
 		}
 		select {
+		case answer := <-t.settingCheck.answer:
+			t.hide()
+			t.finishSetting(answer)
+			disarmEscape()
+			if statusOffset >= 0 {
+				statusOffset = drawStatus(statusOffset)
+			} else if picker != nil {
+				t.drawPicker(picker, prefix)
+			} else if pager != nil {
+				pager.render(t, 0)
+			} else {
+				t.draw(prefix, &input)
+			}
 		case <-questionDone:
 			dismissQuestion()
 			t.draw(prefix, &input)
@@ -2214,6 +2249,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.key != 27 && t.escapeHint != "" {
 				disarmEscape()
 				t.draw(prefix, &input)
+			}
+			if t.settingCheck.answer != nil && !ev.pasted && (ev.key == 27 || ev.key == 3) {
+				if ev.key == 3 || confirmEscape("esc again to interrupt", time.Second) {
+					t.settingCheck.cancel()
+				}
+				if settingsMenu != nil {
+					t.drawSettings(settingsMenu, historyEnabled)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
 			}
 			shortcutCommand := false
 			action := shortcuts[ev.chord]
@@ -2715,6 +2761,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				switch ev.key {
+				case backTab:
+					if !ev.pasted && waiting == nil {
+						next := nextPermissionMode(t.Agent.PermissionMode(), 1)
+						if err := t.changePermissionMode(next, permissionChange{save: true, announce: true}); err != nil {
+							t.print(err.Error() + "\n")
+						}
+						t.draw(prefix, &input)
+					}
+					continue
 				case 27:
 					switch {
 					case waiting != nil || manualCompaction:
