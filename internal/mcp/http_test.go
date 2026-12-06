@@ -840,3 +840,27 @@ func TestModernHTTPInterruptedCommandKeepsOtherRequestsAlive(t *testing.T) {
 		t.Fatalf("rediscovered server %d times", discoveries.Load())
 	}
 }
+
+func TestHTTPMessageLimit(t *testing.T) {
+	for _, contentType := range []string{"application/json", "text/event-stream"} {
+		t.Run(contentType, func(t *testing.T) {
+			c := openHTTP(context.Background(), &Server{endpoint: "http://localhost"})
+			defer c.close()
+			for _, size := range []int{maxMessageBytes, maxMessageBytes + 1} {
+				prefix, suffix := `{"jsonrpc":"2.0","id":1,"result":{"s":"`, `"}}`
+				if contentType == "text/event-stream" {
+					prefix = "data: " + prefix
+					suffix += "\n\n"
+				}
+				body := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+				c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				_, err := c.http.exchange(map[string]any{"id": 1, "method": "tools/list"}, true)
+				if size == maxMessageBytes && err != nil || size > maxMessageBytes && err == nil {
+					t.Fatalf("%d bytes: %v", size, err)
+				}
+			}
+		})
+	}
+}

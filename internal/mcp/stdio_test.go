@@ -189,3 +189,19 @@ func TestInterruptedStdioFrame(t *testing.T) {
 		t.Fatalf("partial write: %v, dead %v", err, c.dead.Load())
 	}
 }
+
+func TestServerMessageBoundary(t *testing.T) {
+	const limit = 5000
+	for _, ending := range []string{"", "\n", "\r\n"} {
+		for _, n := range []int{limit - 1, limit, limit + 1} {
+			scan := messageScanner(strings.NewReader(strings.Repeat("s", n)+ending), limit)
+			if n <= limit {
+				if !scan.Scan() || len(scan.Bytes()) != n || scan.Scan() || scan.Err() != nil {
+					t.Fatalf("size %d ending %q: %v", n, ending, scan.Err())
+				}
+			} else if scan.Scan() || !errors.Is(scan.Err(), errMessageTooLarge) {
+				t.Fatalf("accepted overflow ending %q: %v", ending, scan.Err())
+			}
+		}
+	}
+}

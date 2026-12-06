@@ -629,14 +629,18 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			return "", err
 		}
 		var lost *lostToolCall
-		if errors.As(err, &lost) {
+		if errors.Is(err, errMessageTooLarge) && c.http == nil {
+			err = fmt.Errorf("MCP server %q: %w. gx discarded the reply and will reconnect on the next call. The tool may have run.", m.Server, errMessageTooLarge)
+		} else if errors.As(err, &lost) {
 			err = fmt.Errorf("MCP server '%s' ended the call: the server went away. %w", m.Server, lost)
 		}
 		var rpc *responseError
 		if !errors.As(err, &rpc) {
 			if r.connections[m.Server] == c {
 				r.dropServer(m.Server)
-				r.failures[m.Server] = err
+				if !errors.Is(err, errMessageTooLarge) {
+					r.failures[m.Server] = err
+				}
 			}
 		} else if rpc.Code == -32601 || rpc.Code == -32602 {
 			// The server may have replaced this tool or its argument schema.
@@ -645,7 +649,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		return "", err
 	}
 	if command {
-		return commandData(result)
+		return commandData(m, result, maxMessageBytes)
 	}
 	return formatCallResult(m, result)
 }

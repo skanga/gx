@@ -39,6 +39,15 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ow
 	key := sha256.Sum256(data)
 	o.mu.Lock()
 	s := o.servers[key]
+	if s != nil {
+		select {
+		case <-s.ready:
+			if s.conn != nil && s.conn.dead.Load() {
+				s = nil
+			}
+		default:
+		}
+	}
 	if s == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		s = &ownedServer{legacyCalls: make(chan struct{}, 1), cancel: cancel, ready: make(chan struct{}), peers: map[chan struct{}]bool{}}
@@ -71,7 +80,7 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ow
 		o.mu.Lock()
 		delete(s.peers, peer)
 		last := len(s.peers) == 0
-		if last {
+		if last && o.servers[key] == s {
 			delete(o.servers, key)
 		}
 		o.mu.Unlock()
@@ -86,9 +95,7 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ow
 }
 
 func wireScanner(r io.Reader) *bufio.Scanner {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
-	return scanner
+	return messageScanner(r, maxMessageBytes+64<<10)
 }
 
 type ownerRequest struct {
@@ -264,6 +271,9 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					if ctx.Err() != nil {
 						return
 					}
+					if errors.Is(err, errMessageTooLarge) {
+						send(map[string]any{"method": "gx/replyTooLarge"})
+					}
 					if err != nil || send(ownerReply(id, response)) != nil {
 						peer.Close()
 					}
@@ -303,6 +313,9 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				response, err = server.conn.exchangeStdio(upstream, next.Method, peerCtx)
 			}
 			if err != nil {
+				if errors.Is(err, errMessageTooLarge) {
+					send(map[string]any{"method": "gx/replyTooLarge"})
+				}
 				return
 			}
 			if send(ownerReply(next.ID, response)) != nil {

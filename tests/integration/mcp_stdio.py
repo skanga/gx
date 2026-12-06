@@ -206,7 +206,18 @@ for line in sys.stdin:
         if mode == "shell-call":
             args = msg["params"]["arguments"]
             assert msg["params"]["name"] == "echo"
-            if args.get("fail"):
+            if args.get("boundary"):
+                def reply(blob):
+                    return dict(jsonrpc="2.0", id=msg["id"], result={"resultType":"complete",
+                                "content":[{"type":"text","text":'{ "blob": "' + blob + '" }'}],
+                                "structuredContent":{"blob":blob}})
+                empty = len(json.dumps(reply(""), separators=(",",":")))
+                blob = "q" * (((16 << 20) - 4 - empty) // 2)
+                print(json.dumps(reply(blob), separators=(",",":")), flush=True)
+                continue
+            if args.get("oversized"):
+                result = {"content":[{"type":"text","text":"x" * (17 << 20)}]}
+            elif args.get("fail"):
                 result = {"isError":True,"content":[{"type":"text","text":"bad input\nsecond\x1b[31m"}]}
             elif args.get("large"):
                 result = {"content":[{"type":"text","text":"x"*(1536*1024)+"DATA_TAIL"}]}

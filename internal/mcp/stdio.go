@@ -90,12 +90,17 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 		timer.Stop()
 		output.Close()
 	}
-	lines := bufio.NewScanner(output)
-	lines.Buffer(make([]byte, 4096), 4<<20)
+	lines := messageScanner(output, maxMessageBytes)
 	client := newStdioClient(input)
 	client.changed = changed
 	c := &connection{rpcClient: client, close: closeConn, interrupt: interrupt}
-	go func() { defer close(readerDone); c.readStdio(lines) }()
+	go func() {
+		defer close(readerDone)
+		c.readStdio(lines)
+		if errors.Is(lines.Err(), errMessageTooLarge) {
+			cmd.Cancel()
+		}
+	}()
 	return c, nil
 }
 
@@ -105,6 +110,25 @@ func newStdioClient(input io.WriteCloser) *rpcClient {
 		c.writeDeadline = w.SetWriteDeadline
 	}
 	return c
+}
+
+const maxMessageBytes = 16 << 20
+
+var errMessageTooLarge = errors.New("reply was larger than 16 MiB")
+
+// Allow space for CRLF after a full-size frame. Detect overflow explicitly
+// so a discarded reply is distinguishable from a server crash.
+func messageScanner(r io.Reader, limit int) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4096), limit+2)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, line, err := bufio.ScanLines(data, atEOF)
+		if len(line) > limit || line == nil && len(data) > limit && !(len(data) == limit+1 && data[limit] == '\r') {
+			return 0, nil, errMessageTooLarge
+		}
+		return advance, line, err
+	})
+	return scanner
 }
 
 type lostToolCall struct{ cause error }
@@ -247,6 +271,10 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		}
 		if err != nil {
 			terminalErr = err
+			return
+		}
+		if c.sharedPeer && string(msg["method"]) == `"gx/replyTooLarge"` && msg["id"] == nil {
+			terminalErr = errMessageTooLarge
 			return
 		}
 		if c.sharedPeer && string(msg["method"]) == `"gx/urlsCompleted"` && msg["id"] == nil {

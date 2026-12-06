@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -46,65 +48,281 @@ func commandLine(text string) string {
 	return text + "\n"
 }
 
-func commandData(result map[string]json.RawMessage) (string, error) {
+// Project strings to the same text representation used in command output while
+// retaining field order and numeric tokens from the server.
+func commandJSON(raw json.RawMessage) ([]byte, error) {
+	if exceedsDepth(string(raw), 127) {
+		return nil, errors.New("MCP server reply is nested deeper than 128 levels")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, err
+	}
+	data := compact.Bytes()
+	if !utf8.Valid(data) {
+		return nil, errors.New("invalid UTF-8 in MCP result")
+	}
+	if !bytes.ContainsRune(data, '\\') {
+		return data, nil
+	}
+	var out bytes.Buffer
+	last := 0
+	for i := 0; i < len(data); i++ {
+		if data[i] != '"' {
+			continue
+		}
+		start := i
+		escaped := false
+		for i++; data[i] != '"'; i++ {
+			if data[i] != '\\' {
+				continue
+			}
+			escaped = true
+			i++
+			if data[i] == 'u' {
+				v, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+				i += 4
+				if utf16.IsSurrogate(rune(v)) {
+					if v > 0xdbff || len(data) < i+7 || string(data[i+1:i+3]) != "\\u" {
+						return nil, errors.New("invalid surrogate in MCP result")
+					}
+					next, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+					if err != nil || next < 0xdc00 || next > 0xdfff {
+						return nil, errors.New("invalid surrogate in MCP result")
+					}
+					i += 6
+				}
+			}
+		}
+		if !escaped {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(data[start:i+1], &value); err != nil {
+			return nil, err
+		}
+		if strings.ContainsRune(value, 0) && (i+1 == len(data) || data[i+1] != ':') {
+			value = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(value))
+		}
+		out.Write(data[last:start])
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(value); err != nil {
+			return nil, err
+		}
+		out.Truncate(out.Len() - 1)
+		last = i + 1
+	}
+	if last == 0 {
+		return data, nil
+	}
+	out.Write(data[last:])
+	return out.Bytes(), nil
+}
+
+func commandImageType(mime string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	}
+	return false
+}
+
+func commandObject(fields []entry) []byte {
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, f := range fields {
+		if i != 0 {
+			out.WriteByte(',')
+		}
+		out.Write(f.key)
+		out.WriteByte(':')
+		out.Write(f.raw)
+	}
+	out.WriteByte('}')
+	return out.Bytes()
+}
+
+// The model projection removes inline bytes and appends a delivery description.
+func commandMedia(raw json.RawMessage, binaryField, delivery string) ([]byte, error) {
+	fields, err := members(raw)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range fields {
+		if f.name == binaryField {
+			fields[i] = fields[len(fields)-1]
+			fields = fields[:len(fields)-1]
+			break
+		}
+	}
+	value, _ := json.Marshal(delivery)
+	for i, f := range fields {
+		if f.name == "delivery" {
+			fields[i].raw = value
+			return commandObject(fields), nil
+		}
+	}
+	return commandObject(append(fields, entry{key: []byte(`"delivery"`), raw: value})), nil
+}
+
+func commandData(m Match, result map[string]json.RawMessage, limit int) (string, error) {
 	if kind := result["resultType"]; kind != nil && string(kind) != `"complete"` {
 		return "", errors.New("MCP tool did not return a complete result")
 	}
 	var outcome error
+	flag := "false"
 	switch string(result["isError"]) {
 	case "", "false":
 	case "true":
+		flag = "true"
 		outcome = ErrCommandTool
 	default:
 		return "", errors.New("MCP tool result isError must be a boolean")
 	}
-	var items []map[string]json.RawMessage
-	if json.Unmarshal(result["content"], &items) != nil || items == nil {
+	content, err := commandJSON(result["content"])
+	if err != nil {
+		return "", err
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(content, &items) != nil || items == nil {
 		return "", errors.New("MCP tool result must contain a content array")
 	}
-	var texts strings.Builder
-	for _, item := range items {
-		var kind string
-		if json.Unmarshal(item["type"], &kind) != nil || kind == "" {
+	var texts []string
+	changed := false
+	for i, raw := range items {
+		var item struct {
+			Type     string
+			Text     *string
+			MimeType string
+			Resource json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &item); err != nil || item.Type == "" {
 			return "", errors.New("invalid MCP content item")
 		}
-		switch kind {
+		switch item.Type {
 		case "text":
-			var text string
-			if json.Unmarshal(item["text"], &text) != nil || string(item["text"]) == "null" {
+			if item.Text == nil {
 				return "", errors.New("invalid MCP text item")
 			}
-			texts.WriteString(commandLine(text))
+			texts = append(texts, *item.Text)
 		case "image", "audio":
-			delete(item, "data")
-			item["delivery"], _ = json.Marshal(kind + " content")
+			delivery := "unsupported media; content was not sent to the model"
+			if item.Type == "image" && commandImageType(item.MimeType) {
+				delivery = "image content"
+			}
+			items[i], err = commandMedia(raw, "data", delivery)
+			changed = true
+		case "resource":
+			var res struct {
+				Blob     *string
+				MimeType string
+			}
+			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
+				delivery := "binary resource content was not sent to the model"
+				if commandImageType(res.MimeType) {
+					delivery = "image content"
+				}
+				projected, e := commandMedia(item.Resource, "blob", delivery)
+				if e != nil {
+					return "", e
+				}
+				fields, e := members(raw)
+				if e != nil {
+					return "", e
+				}
+				for j := range fields {
+					if fields[j].name == "resource" {
+						fields[j].raw = projected
+					}
+				}
+				items[i] = commandObject(fields)
+				changed = true
+			}
+		}
+		if err != nil {
+			return "", err
 		}
 	}
+	if changed {
+		var arr bytes.Buffer
+		arr.WriteByte('[')
+		for i, item := range items {
+			if i > 0 {
+				arr.WriteByte(',')
+			}
+			arr.Write(item)
+		}
+		arr.WriteByte(']')
+		content = arr.Bytes()
+	}
 	structured := result["structuredContent"]
-	if len(structured) > 0 && string(structured) != "null" && len(structured)+len(result["content"]) < 16<<20 {
+	if structured != nil {
+		structured, err = commandJSON(structured)
+		if err != nil {
+			return "", err
+		}
+	}
+	// Server and tool names are part of the envelope whose size fx compares.
+	server, _ := json.Marshal(m.Server)
+	tool, _ := json.Marshal(m.Name)
+	envelope := len(`{"server":,"tool":,"result":{"content":,"isError":}}`) + len(server) + len(tool) + len(content) + len(flag)
+	if structured != nil {
+		envelope += len(`,"structuredContent":`) + len(structured)
+	}
+	if envelope > limit {
+		text := strings.Join(texts, "\n")
+		return commandLine(fitCommandText(text, m, envelope, limit)), outcome
+	}
+	if len(structured) > 0 && string(structured) != "null" {
 		if fields, err := members(structured); err == nil && len(fields) == 1 && fields[0].name == "result" && len(fields[0].raw) > 0 && fields[0].raw[0] == '"' {
 			var value string
 			if json.Unmarshal(fields[0].raw, &value) == nil {
 				return commandLine(value), outcome
 			}
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, structured); err != nil {
-			return "", err
+		return string(structured) + "\n", outcome
+	}
+	if len(texts) > 0 {
+		var lines strings.Builder
+		for _, t := range texts {
+			lines.WriteString(commandLine(t))
 		}
-		return compact.String() + "\n", outcome
+		return lines.String(), outcome
 	}
-	if texts.Len() > 0 {
-		return texts.String(), outcome
+	return `{"content":` + string(content) + `,"isError":` + flag + "}\n", outcome
+}
+
+// Count the encoded text inside the truncated JSON envelope. Keep only whole
+// UTF-8 characters and reserve room for the marker before choosing the prefix.
+func fitCommandText(text string, m Match, original, limit int) string {
+	marker := fmt.Sprintf("\n... [mcp tool result truncated for %s/%s: original %d bytes; cap is %d bytes]\n", m.Server, m.Name, original, limit)
+	header := fmt.Sprintf(`{"server":%q,"tool":%q,"result":{"content":[{"type":"text","text":""}],"truncated":true,"original_bytes":%d,"cap_bytes":%d}}`, m.Server, m.Name, original, limit)
+	if text == "" {
+		return marker
 	}
-	raw, err := json.Marshal(struct {
-		Content []map[string]json.RawMessage `json:"content"`
-		Failed  bool                         `json:"isError"`
-	}{items, outcome != nil})
-	if err != nil {
-		return "", err
+	budget := limit - len(header)
+	markerBytes := len(marker) + 2 // Both newlines become two-byte JSON escapes.
+	length, keep := 0, 0
+	for i, r := range text {
+		size := utf8.RuneLen(r)
+		switch r {
+		case '"', '\\', '\n', '\r', '\t', '\b', '\f':
+			size = 2
+		default:
+			if r < 32 {
+				size = 6
+			}
+		}
+		length += size
+		if length <= budget-markerBytes {
+			keep = i + utf8.RuneLen(r)
+		}
+		if length > budget {
+			return text[:keep] + marker
+		}
 	}
-	return string(raw) + "\n", outcome
+	return text
 }
 
 // Error output can go directly to a terminal. Preserve lines while making

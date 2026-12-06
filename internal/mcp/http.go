@@ -187,12 +187,12 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	var msg map[string]json.RawMessage
 	switch typ {
 	case "application/json":
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMessageBytes+1))
 		if err != nil {
 			return nil, errors.New("could not read MCP HTTP response")
 		}
-		if len(raw) > 4<<20 {
-			return nil, errors.New("MCP HTTP response exceeds 4 MiB")
+		if len(raw) > maxMessageBytes {
+			return nil, errMessageTooLarge
 		}
 		msg, err = object(raw)
 		if err != nil {
@@ -202,7 +202,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		if !modern && (method == "tools/call" || method == "tools/list") {
 			msg, err = w.legacyEventResponse(resp, id, req.Context(), cancelStream, method)
 		} else {
-			msg, err = w.readEventResponse(io.LimitReader(resp.Body, 4<<20+1), id, req.Context(), cancelStream, 4<<20, nil)
+			msg, err = w.readEventResponse(resp.Body, id, req.Context(), cancelStream, maxMessageBytes, nil)
 		}
 		if cause := context.Cause(req.Context()); cause != nil {
 			return nil, cause
@@ -272,7 +272,7 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 	cursor := ""
 	delay := time.Second
 	for resumes := 0; ; resumes++ {
-		msg, err := w.readEventResponse(resp.Body, id, ctx, cancel, 16<<20, func(event streamEvent) {
+		msg, err := w.readEventResponse(resp.Body, id, ctx, cancel, maxMessageBytes, func(event streamEvent) {
 			if event.id != "" {
 				cursor = event.id
 			}
@@ -353,7 +353,7 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 }
 
 func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
-	return readEventStream(body, visit, 4<<20, nil)
+	return readEventStream(body, visit, maxMessageBytes, nil)
 }
 
 type streamEvent struct {
@@ -369,14 +369,22 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 	skipLF := false
 	event := ""
 	var meta streamEvent
-	for n := 0; n <= limit; n++ {
+	n := 0
+	for {
 		b, err := reader.ReadByte()
 		if err != nil {
 			return io.ErrUnexpectedEOF
 		}
+		n++
+		if n > limit {
+			return fmt.Errorf("MCP server reply was larger than gx reads in one message (%d MiB), so gx dropped it", limit>>20)
+		}
 		if skipLF {
 			skipLF = false
 			if b == '\n' {
+				if n == 1 {
+					n = 0
+				} // LF following a CR that ended the previous event.
 				continue
 			}
 		}
@@ -424,7 +432,6 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 		}
 		line.Reset()
 	}
-	return fmt.Errorf("MCP server reply was larger than gx reads in one message (%d MiB), so gx dropped it", limit>>20)
 }
 
 // A response to a server request is a separate POST on the same session.

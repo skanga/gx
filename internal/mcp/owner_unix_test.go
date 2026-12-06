@@ -377,7 +377,7 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 			result, err := c.callTool(ctx, Match{wireName: "echo"}, args, nil)
 			if err == nil {
 				var data string
-				data, err = commandData(result)
+				data, err = commandData(Match{}, result, maxMessageBytes)
 				if err == nil && data != tag+"\n" {
 					err = fmt.Errorf("unexpected result %q", data)
 				}
@@ -411,5 +411,55 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 	}
 	if err := <-run(ctx, "later"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An idle peer can still hold the old owner entry when the next call
+// reconnects. Releasing that peer must leave the replacement registered.
+func TestSharedOwnerOversizeRecovery(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	wire := filepath.Join(dir, "wire")
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: map[string]string{"MODE": "shell-call", "WIRE": wire, "EXPECTED_DIR": dir}}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	attach := func() *connection {
+		t.Helper()
+		server, peer := net.Pipe()
+		go owner.serve(server)
+		c := sharedConnection(peer, a)
+		if _, _, err := c.attach(); err != nil {
+			c.close()
+			t.Fatal(err)
+		}
+		return c
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	idle := attach()
+	first := attach()
+	_, err = first.callTool(ctx, Match{wireName: "echo"}, json.RawMessage(`{"oversized":true}`), nil)
+	first.close()
+	if !errors.Is(err, errMessageTooLarge) {
+		idle.close()
+		t.Fatalf("lost size diagnostic: %v", err)
+	}
+	replacement := attach()
+	defer replacement.close()
+	idle.close()
+	third := attach()
+	defer third.close()
+	if _, err := third.callTool(ctx, Match{wireName: "echo"}, json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(wire)
+	if err != nil || strings.Count(string(log), "server/discover\n") != 2 || strings.Count(string(log), "tools/call\n") != 2 {
+		t.Fatalf("unexpected requests %q (%v)", log, err)
 	}
 }

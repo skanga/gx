@@ -5364,6 +5364,24 @@ assert call_file.stat().st_size==1536*1024+10 and f"wrote {call_file.stat().st_s
 assert len(seen)<2048 and "DATA_TAIL" in seen and "invalid=2" in seen and "failure=6" in seen, seen
 assert "bad input\nsecond\\x1b[31m" in seen and not (tmp/"failed.txt").read_bytes()
 assert wire.read_text().splitlines().count("tools/call")==2
+# The stdio response fits under 16 MiB, but the tool envelope is larger.
+# Save the text copy byte-for-byte. A subsequent over-limit reply ends that
+# connection, and an explicit new call can use the server again.
+requests.clear()
+wire.write_text("")
+command = (f"""{run_echo} '{{"boundary":true}}' > {saved_data}; echo boundary=$?; """
+           f"""{run_echo} '{{"oversized":true}}' > {failed_data}; echo large=$?; """
+           f"""{run_echo} '{{"text":"reconnected"}}'; echo again=$?""")
+steps=[("shell",{"command":command,"yield_time_ms":60000})]
+t=Terminal(flags=("ask","--yolo","--no-save","--no-color","Save the boundary result and check reconnection."),first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+seen=json.loads(requests[-1]["messages"][-1]["content"])["output_delta"]
+assert "boundary=0" in seen and "large=1" in seen and "again=0" in seen and "larger than 16 MiB" in seen, seen
+assert "reconnected" in seen and not (tmp/"failed.txt").read_bytes()
+saved=call_file.read_bytes()
+assert len(saved)>8*1024*1024-100 and saved==b'{ "blob": "'+b'q'*(len(saved)-len(b'{ "blob": "" }\n'))+b'" }\n'
+assert wire.read_text().splitlines().count("tools/call")==3 and wire.read_text().splitlines().count("server/discover")==2
 # Hold sixteen calls at the same server and observe admission through its wire log.
 for count, room_timeout in ((80, False), (17, True)):
     results = tmp / f"parallel-shell-{count}"
