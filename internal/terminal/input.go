@@ -304,6 +304,8 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 }
 
 var escapeKeys = map[string]key{
+	"\x1b\x1b[A": paragraphUp, "\x1b\x1b[B": paragraphDown,
+	"\x1b\x1bOA": paragraphUp, "\x1b\x1bOB": paragraphDown,
 	"\x1b[1;2D": selectLeft, "\x1b[1;2C": selectRight, "\x1b[1;2A": selectUp, "\x1b[1;2B": selectDown,
 	"\x1b[57417;2u": selectLeft, "\x1b[57418;2u": selectRight, "\x1b[57419;2u": selectUp, "\x1b[57420;2u": selectDown,
 	"\x1b[1;4D": selectWordLeft, "\x1b[1;4C": selectWordRight, "\x1b[1;6D": selectWordLeft, "\x1b[1;6C": selectWordRight,

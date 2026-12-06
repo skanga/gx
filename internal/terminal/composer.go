@@ -42,6 +42,14 @@ const (
 	selectHome
 	selectEnd
 	selectAll
+	draftStart
+	draftEnd
+	selectDraftStart
+	selectDraftEnd
+	paragraphUp
+	paragraphDown
+	selectParagraphUp
+	selectParagraphDown
 )
 
 type boundSkill struct {
@@ -162,6 +170,8 @@ func (c *composer) insertAtSelection(chars []rune, blocks []pasteBlock) bool {
 
 var selectionMotion = map[key]key{
 	selectLeft: left, selectRight: right, selectUp: up, selectDown: down,
+	selectDraftStart: draftStart, selectDraftEnd: draftEnd,
+	selectParagraphUp: paragraphUp, selectParagraphDown: paragraphDown,
 	selectWordLeft: wordLeft, selectWordRight: wordRight, selectHome: home, selectEnd: end,
 }
 
@@ -225,6 +235,12 @@ func (c *composer) edit(k key) {
 		} else {
 			_, c.cursor = c.editRange(right)
 		}
+	case draftStart:
+		c.cursor = 0
+	case draftEnd:
+		c.cursor = len(c.text)
+	case paragraphUp, paragraphDown:
+		c.cursor = c.paragraphBoundary(k)
 	case home, 1:
 		c.cursor = c.lineStart(c.cursor)
 	case end, 5:
@@ -297,7 +313,7 @@ func (c *composer) edit(k key) {
 		}
 	}
 	switch k {
-	case left, right, 2, 6, wordLeft, wordRight, home, end, 1, 5, up, down, 14, 16:
+	case left, right, 2, 6, wordLeft, wordRight, home, end, draftStart, draftEnd, paragraphUp, paragraphDown, 1, 5, up, down, 14, 16:
 		c.selecting = extend && c.anchor != c.cursor
 	}
 	if k == 25 && len(yank.bound) != 0 {
@@ -514,6 +530,44 @@ func (c *composer) lineEnd(at int) int {
 		at++
 	}
 	return at
+}
+
+// Paragraphs are runs of nonblank logical lines. Wrapping does not create a paragraph.
+func (c *composer) paragraphBoundary(direction key) int {
+	start := c.lineStart(c.cursor)
+	if direction == paragraphUp && start == c.cursor && start > 0 {
+		start = c.lineStart(start - 1)
+	}
+	crossedBoundary := false
+	for {
+		end := c.lineEnd(start)
+		blank := true
+		for _, r := range c.text[start:end] {
+			if r != ' ' && r != '\t' && r != '\r' {
+				blank = false
+				break
+			}
+		}
+		if direction == paragraphUp {
+			if blank && crossedBoundary {
+				return end + 1
+			}
+			crossedBoundary = !blank
+			if start == 0 {
+				return 0
+			}
+			start = c.lineStart(start - 1)
+		} else {
+			if !blank && crossedBoundary {
+				return start
+			}
+			crossedBoundary = blank
+			if end == len(c.text) {
+				return end
+			}
+			start = end + 1
+		}
+	}
 }
 
 // Move vertically by display cells, keeping the cursor at a grapheme boundary.

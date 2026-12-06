@@ -2661,6 +2661,16 @@ t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "(alpha X"
 t.close()
 
+# Navigate a multiline draft and replace selections spanning paragraph boundaries.
+t = Terminal()
+os.write(t.fd, b"\x1b[200~one\nline\n \t\ntwo\nthree\x1b[201~")
+t.expect(b"three")
+os.write(t.fd, b"\x1b[1;9A>\x1b[1;3B\x1b[57353;10uEND\x1b[1;9A\x1b[1;4BX\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "XEND"
+t.close()
+
 # Backward deletion consumes the previous word. Forward deletion consumes
 # the current word and its following separators, and keeps the next word.
 t = Terminal()

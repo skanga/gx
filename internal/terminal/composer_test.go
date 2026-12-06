@@ -580,3 +580,17 @@ func TestVerticalSelectionSkipsHistory(t *testing.T) {
 		t.Fatal(string(c.text))
 	}
 }
+
+func TestParagraphBoundaries(t *testing.T) {
+	var c composer
+	c.setDraft("a\nb\n \t\nc\n\nd")
+	for _, tc := range []struct{ at, prev, next int }{
+		{0, 0, 7}, {2, 0, 7}, {4, 0, 7}, {6, 0, 7},
+		{7, 0, 10}, {8, 7, 10}, {9, 7, 10}, {10, 7, 11}, {11, 10, 11},
+	} {
+		c.cursor = tc.at
+		if prev, next := c.paragraphBoundary(paragraphUp), c.paragraphBoundary(paragraphDown); prev != tc.prev || next != tc.next {
+			t.Errorf("from %d got (%d,%d), want (%d,%d)", tc.at, prev, next, tc.prev, tc.next)
+		}
+	}
+}
