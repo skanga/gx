@@ -1492,20 +1492,23 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 	decision := ""
 	if a.HookSurface == "acp" {
 		ctx = context.WithValue(ctx, approvalAgentKey{}, r.agent)
-		if r.action.IsMCPCall() {
-			name := r.action.Call.Name
-			if !slices.ContainsFunc(a.children.advertisedTools, func(t model.Tool) bool { return t.Name == name }) {
-				return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
-			}
-			rules, err := a.mcpRules(a.Workspace, mode)
-			if err != nil {
-				return approvalAnswer{reason: err.Error()}
-			}
-			decision = rules.Decision(name, name)
-			if decision == "deny" {
-				return approvalAnswer{reason: permissions.PolicyDenied(name)}
-			}
+	}
+	name := r.action.Call.Name
+	matches := func(t model.Tool) bool { return t.Name == name }
+	if strings.HasPrefix(name, "mcp_") {
+		if a.children == nil || !slices.ContainsFunc(a.children.advertisedTools, matches) {
+			return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
 		}
+		rules, err := a.mcpRules(a.Workspace, mode)
+		if err != nil {
+			return approvalAnswer{reason: err.Error()}
+		}
+		decision = rules.Decision(name, name)
+		if decision == "deny" {
+			return approvalAnswer{reason: permissions.PolicyDenied(name)}
+		}
+	} else if name != workspace.VisionTool.Name && name != subagentTool.Name && !slices.ContainsFunc(workspace.Tools(), matches) {
+		return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
 	}
 	var turn permissions.Turn
 	ok, why, err := a.authorize(ctx, mode, decision, "", "", r.action, &turn, false)

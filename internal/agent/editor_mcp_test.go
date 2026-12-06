@@ -13,6 +13,7 @@ import (
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/workspace"
 )
 
 func TestEditorToolsOfferedToProvider(t *testing.T) {
@@ -112,5 +113,34 @@ func TestEditorToolsOfferedToProvider(t *testing.T) {
 	}
 	if _, err := os.Stat(wire + "lazy"); !os.IsNotExist(err) {
 		t.Fatalf("lazy server started: %v", err)
+	}
+}
+
+// fx refuses a waiting child's call when main cannot resolve its name.
+func TestParentChecksDelegatedToolNames(t *testing.T) {
+	for _, surface := range []string{"terminal", "acp"} {
+		t.Run(surface, func(t *testing.T) {
+			a, storage := newTestAgent(t, "ask")
+			a.HookSurface, a.Profile = surface, storage
+			a.children = &askChildren{advertisedTools: []model.Tool{{Name: "mcp_allowed"}, {Name: "mcp_denied"}}}
+			if err := os.WriteFile(filepath.Join(storage, profile.SettingsFile), []byte(`{"permission":{"mcp_allowed":"allow","mcp_denied":"deny"}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name, reason string
+				allow        bool
+			}{
+				{"unknown_builtin", "cannot check", false},
+				{"mcp_only_in_child", "cannot check", false},
+				{"mcp_allowed", "Configured MCP allow rule", true},
+				{"mcp_denied", "policy_denied", false},
+			} {
+				ctx := context.Background()
+				reply := a.checkChildApproval(ctx, &childApproval{ctx: ctx, agent: "helper", action: &workspace.Action{Call: model.Call{Name: tc.name, Arguments: "{}"}}})
+				if reply.allow != tc.allow || !strings.Contains(reply.reason, tc.reason) {
+					t.Errorf("%s: %+v", tc.name, reply)
+				}
+			}
+		})
 	}
 }

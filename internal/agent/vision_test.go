@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/model"
 	"gx/internal/permissions"
@@ -446,4 +447,64 @@ func TestVisionSessionApprovalCoversEachCanonicalPath(t *testing.T) {
 	a.ClearGrants()
 	check(`["first"]`, "yes", true, true)
 	check(`["first"]`, "no", false, true)
+}
+
+type childVisionProvider struct {
+	Provider
+	inspections int
+}
+
+func (*childVisionProvider) VisionRoute() (string, bool) { return "eyes", true }
+
+func (p *childVisionProvider) InspectImages(_ context.Context, _ string, images []model.Image, _ int) (model.VisionResult, error) {
+	if len(images) != 1 || images[0].Base64 == "" {
+		return model.VisionResult{}, fmt.Errorf("expected one image snapshot")
+	}
+	p.inspections++
+	return model.VisionResult{Content: `{"images":[{"image_id":1,"status":"ok","summary":"photo"}]}`, Success: true}, nil
+}
+
+func TestDelegatedVisionApprovals(t *testing.T) {
+	for _, answer := range []string{"session", "yes", "no"} {
+		t.Run(answer, func(t *testing.T) {
+			a, _ := newTestAgent(t, "ask")
+			a.HookSurface = "acp"
+			path := filepath.Join(a.Workspace.Root, "photo.png")
+			if err := os.WriteFile(path, []byte("\x89PNG\r\n\x1a\nphoto"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var prompts int
+			a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+				if p.Call.Name != "vision" {
+					return "yes", nil
+				}
+				if p.AgentName != "helper" || p.Label != "vision "+path || !strings.HasPrefix(p.Call.ID, "subagent:helper:") {
+					return "", fmt.Errorf("unexpected delegated prompt %+v", p)
+				}
+				prompts++
+				return answer, nil
+			}
+			a.Provider = scripted(t, []model.Call{{ID: "delegate", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"Inspect the photo twice."}}`}}, nil)
+			check := &childVisionProvider{Provider: scripted(t, []model.Call{
+				{ID: "first", Name: "vision", Arguments: `{"focus":"inspect","paths":["photo.png"]}`},
+				{ID: "second", Name: "vision", Arguments: `{"focus":"compare","paths":["./photo.png"]}`},
+			}, nil)}
+			a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return check, "fixture" }
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := a.Run(ctx, "delegate"); err != nil {
+				t.Fatal(err)
+			}
+			wantPrompts, wantGrants, wantInspections := 2, 0, 2
+			if answer == "session" {
+				wantPrompts, wantGrants = 1, 1
+			}
+			if answer == "no" {
+				wantInspections = 0
+			}
+			if prompts != wantPrompts || len(a.SessionGrants()) != wantGrants || check.inspections != wantInspections {
+				t.Fatalf("prompts=%d grants=%v inspections=%d", prompts, a.SessionGrants(), check.inspections)
+			}
+		})
+	}
 }

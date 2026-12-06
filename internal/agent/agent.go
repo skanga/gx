@@ -769,9 +769,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			defer a.AssistantTextDone()
 		}
 		if h := a.children; h != nil {
-			if a.HookSurface == "acp" {
-				h.advertisedTools = requestTools
-			}
+			h.advertisedTools = requestTools
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
 		}
