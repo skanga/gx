@@ -94,6 +94,7 @@ func (c *composer) replaceWithPastes(start, end int, inserted []rune, cursor int
 // A text delta can shift skill locations. Removing a binding makes the edit
 // a history boundary because replaying its text would lose the selected path.
 func (c *composer) applyEdit(start, end int, inserted []rune, cursor int, blocks []pasteBlock) (removedBinding bool) {
+	c.movingVertically = false
 	delta := len(inserted) - (end - start)
 	c.shiftBlocks(start, end, delta, blocks)
 	kept := c.bound[:0]

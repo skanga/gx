@@ -9,6 +9,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/mcp"
+	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
 
@@ -69,6 +70,8 @@ type composer struct {
 	workspaceAction   int
 	text              []rune
 	cursor            int
+	preferredColumn   int
+	movingVertically  bool
 	autoSpaceCursor   int
 	historyImageBytes int
 	history           []draftSnapshot
@@ -87,6 +90,7 @@ func (c *composer) set(text string) {
 
 func (c *composer) setDraft(text string) {
 	c.edits = editHistory{}
+	c.movingVertically = false
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
 	c.pastes = nil
@@ -129,6 +133,9 @@ func (c *composer) remember(line string) {
 }
 
 func (c *composer) edit(k key) {
+	if k != up && k != down && k != 14 && k != 16 {
+		c.movingVertically = false
+	}
 	if c.autoSpaceCursor != 0 {
 		claim := k == ' ' && c.cursor == c.autoSpaceCursor && c.text[c.cursor-1] == ' '
 		c.autoSpaceCursor = 0
@@ -433,7 +440,11 @@ func (c *composer) lineEnd(at int) int {
 
 // Move vertically by display cells, keeping the cursor at a grapheme boundary.
 func (c *composer) moveToLine(start, end int) {
-	column := uniseg.StringWidth(displayText(c.text[c.lineStart(c.cursor):c.cursor]))
+	if !c.movingVertically {
+		c.preferredColumn = uniseg.StringWidth(c.renderDraftRange(c.lineStart(c.cursor), c.cursor, syntax.Palette{}))
+		c.movingVertically = true
+	}
+	column := c.preferredColumn
 	clusters := uniseg.NewGraphemes(string(c.text[start:end]))
 	c.cursor = start
 	for clusters.Next() {
@@ -441,11 +452,20 @@ func (c *composer) moveToLine(start, end int) {
 		if clusters.Str() == "\t" {
 			width = 4
 		}
+		if c.hiddenSkillPrefix(c.cursor) {
+			width = 0
+		}
 		if width > column {
 			break
 		}
 		column -= width
 		c.cursor += utf8.RuneCountInString(clusters.Str())
+	}
+	for _, b := range c.bound {
+		if c.cursor > b.start && c.cursor < b.end() {
+			c.cursor = b.start
+			break
+		}
 	}
 	for _, b := range c.pastes {
 		if c.cursor > b.start && c.cursor < b.end {
@@ -471,29 +491,100 @@ func displayCell(r rune) string {
 // Keep the cursor visible without wrapping into scrollback. Measure visible
 // text in terminal cells, including wide characters and combining marks.
 func (c *composer) viewport(width int) (text string, back int) {
-	start, stop := c.cursor, c.cursor
+	return c.draftViewport(c.cursor, width, syntax.Palette{})
+}
+
+func (c *composer) hiddenSkillPrefix(i int) bool {
+	if c.text[i] != '$' {
+		return false
+	}
+	for _, b := range c.bound {
+		if b.start == i {
+			return true
+		}
+	}
+	return false
+}
+
+// Render the visible slice of each selected name. The dollar sign remains in
+// the editable buffer and the prompt passed to the provider.
+func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) string {
+	if len(c.bound) == 0 {
+		return displayText(c.text[start:stop])
+	}
+	var out strings.Builder
+	at := start
+	for _, b := range c.bound {
+		if b.end() <= start {
+			continue
+		}
+		if b.start >= stop {
+			break
+		}
+		if at < b.start {
+			out.WriteString(displayText(c.text[at:b.start]))
+		}
+		lo, hi := max(at, b.start+1), min(stop, b.end())
+		if lo < hi {
+			out.WriteString(palette.Paint("tag", displayText(c.text[lo:hi])))
+		}
+		at = hi
+	}
+	out.WriteString(displayText(c.text[at:stop]))
+	return out.String()
+}
+
+func (c *composer) draftViewport(cursor, width int, palette syntax.Palette) (text string, back int) {
+	// An ASCII-only viewport needs no scan of the rest of the draft. Index
+	// grapheme clusters on demand when a Unicode character reaches the window.
+	type cell struct{ start, end, width int }
+	var clusters map[int]cell
+	cellAt := func(i int) cell {
+		if c.hiddenSkillPrefix(i) {
+			return cell{i, i + 1, 0}
+		}
+		if clusters == nil && (c.text[i] >= utf8.RuneSelf || i+1 < len(c.text) && c.text[i+1] >= utf8.RuneSelf) {
+			clusters = make(map[int]cell)
+			start := c.lineStart(i)
+			g := uniseg.NewGraphemes(string(c.text[start:c.lineEnd(i)]))
+			for g.Next() {
+				n := utf8.RuneCountInString(g.Str())
+				if n > 1 {
+					for j := start; j < start+n; j++ {
+						clusters[j] = cell{start, start + n, g.Width()}
+					}
+				}
+				start += n
+			}
+		}
+		if cluster, ok := clusters[i]; ok {
+			return cluster
+		}
+		return cell{i, i + 1, uniseg.StringWidth(displayCell(c.text[i]))}
+	}
+	start, stop := cursor, cursor
 	cells := 0
 	leftWidth := width
 	if stop < len(c.text) && c.text[stop] != '\n' {
-		leftWidth = max(0, width-uniseg.StringWidth(displayCell(c.text[stop])))
+		leftWidth = max(0, width-cellAt(stop).width)
 	}
 	for start > 0 && c.text[start-1] != '\n' {
-		n := uniseg.StringWidth(displayCell(c.text[start-1]))
-		if cells+n > leftWidth {
+		cell := cellAt(start - 1)
+		if cells+cell.width > leftWidth {
 			break
 		}
-		cells += n
-		start--
+		cells += cell.width
+		start = cell.start
 	}
 	for stop < len(c.text) && c.text[stop] != '\n' {
-		n := uniseg.StringWidth(displayCell(c.text[stop]))
-		if cells+n > width {
+		cell := cellAt(stop)
+		if cells+cell.width > width {
 			break
 		}
-		cells += n
-		stop++
+		cells += cell.width
+		stop = cell.end
 	}
-	return displayText(c.text[start:stop]), uniseg.StringWidth(displayText(c.text[c.cursor:stop]))
+	return c.renderDraftRange(start, stop, palette), uniseg.StringWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
 }
 
 func clean(s string) string {

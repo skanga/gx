@@ -2380,7 +2380,7 @@ t.close(terminate=True)
 menu_home = tmp / "slash-metadata-profile"
 menu_home.mkdir()
 (menu_home / "themes").mkdir()
-(menu_home / "themes/selector.json").write_text('{"colors":{"user_card_accent":"#123456"}}')
+(menu_home / "themes/selector.json").write_text('{"colors":{"user_card_accent":"#123456","tag":"#345678"}}')
 menu_env = {"GX_HOME": str(menu_home), "GX_THEME": "selector", "TERM":"xterm-256color",
             "COLORTERM":"truecolor", "NO_COLOR":""}
 for folder, first, body in [
@@ -2417,7 +2417,11 @@ slash_preview(t,b"/model",b"Pick a model or switch directly",b"Model",False)
 os.write(t.fd,b"\x15")
 slash_preview(t,b"/parity-selector",b"managed selector",b"global .gx",False)
 os.write(t.fd,b"\x1b[B\t")
-t.expect(b"gx> $parity-selector ")
+draft_skill = b"\x1b[38;2;52;86;120mparity-selector\x1b[39m "
+t.expect(b"gx> " + draft_skill)
+os.write(t.fd,b"\x1b[D\x1b[Dsee ")
+t.expect(b"gx> see " + draft_skill + b"\x1b[16D")
+os.write(t.fd,b"\x05")
 t.send(b"inspect selection; literal $parity-selector now")
 accented = b"\x1b[38;2;18;52;86mparity-selector\x1b[39m\x1b[1m inspect selection; literal $parity-selector now"
 t.expect(accented)
@@ -2426,7 +2430,7 @@ t.expect(b"gx> ")
 request = json.dumps(requests[-1])
 assert "body of workspace selection" in request and "body of managed selection" not in request
 t.close(terminate=True)
-assert "$parity-selector inspect selection; literal $parity-selector now" in request and "SkillSpans" not in request
+assert "see $parity-selector inspect selection; literal $parity-selector now" in request and "SkillSpans" not in request
 shutil.rmtree(repo / ".gx/skills/parity-selector")
 t = Terminal(resume=True, extra_env=menu_env, first_output=accented)
 t.expect(b"gx> ")
@@ -7067,11 +7071,11 @@ for folder, marker in [("first-copy", "FIRST_PICKER_BODY"), ("second-copy", "SEC
     (directory / "SKILL.md").write_text(f"---\nname: picker-twin\ndescription: {folder}\n---\n{marker}")
 requests.clear()
 steps = []
-t = Terminal()
+t = Terminal(extra_env={"NO_COLOR":"1"})
 t.send(b"/skills")
 t.expect(b"Skills [")
 t.send(b"second-copy")
-t.expect(b"$picker-twin ")
+t.expect(b"gx> picker-twin ")
 assert not requests
 exchange(t, "check the selected copy")
 picked = requests[0]["messages"][-1]["content"]
@@ -7081,7 +7085,7 @@ assert "FIRST_PICKER_BODY" not in picked and "Ambiguous skill" not in picked
 t.send(b"/skills show picker-twin")
 t.expect(b"Skills [")
 t.send(b"second-copy")
-t.expect(b"$picker-twin ")
+t.expect(b"gx> picker-twin ")
 (repo / ".gx" / "skills" / "second-copy" / "SKILL.md").unlink()
 exchange(t, "check after removal")
 missing = requests[-1]["messages"][-1]["content"]
@@ -7096,14 +7100,14 @@ t = Terminal(extra_env={"NO_COLOR":"1"})
 os.write(t.fd, b"Use $picker-tw")
 t.expect(b"[1/2] picker-twin")
 os.write(t.fd, b"\x1b[B\r")
-t.expect(b"Use $picker-twin ")
+t.expect(b"Use picker-twin ")
 os.write(t.fd, b" and $PICKER-tw")
 t.expect(b"and $PICKER-twin")
 os.write(t.fd, b"\x1b[C")
-t.expect(b"and $picker-twin ")
+t.expect(b"and picker-twin ")
 # Cut the entire draft, then restore both independently bound skill locations.
 os.write(t.fd, b"\x15\x19")
-t.expect(b"gx> Use $picker-twin and $picker-twin ")
+t.expect(b"gx> Use picker-twin and picker-twin ")
 assert not requests
 exchange(t, "together.")
 picked = requests[0]["messages"][-1]["content"]

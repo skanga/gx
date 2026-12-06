@@ -477,3 +477,54 @@ func TestEscapeInputReports(t *testing.T) {
 		t.Fatalf("unexpected event %+v", ev)
 	}
 }
+
+func TestBoundSkillDisplayAndCursor(t *testing.T) {
+	var c composer
+	c.setDraft("$a🇺🇸b $plain\n12345")
+	c.bound = []boundSkill{{start: 0, skill: workspace.Skill{Name: "a🇺🇸b", Path: "selected"}}}
+	c.cursor = c.bound[0].end()
+	if text, back := c.viewport(4); text != "🇺🇸b " || back != 1 {
+		t.Fatalf("scrolled skill %q, cursor back %d", text, back)
+	}
+	c.edit(left)
+	if c.cursor != 0 {
+		t.Fatal(c.cursor)
+	}
+	if text, back := c.viewport(3); text != "a🇺🇸" || back != 3 {
+		t.Fatalf("clipped skill %q, cursor back %d", text, back)
+	}
+	c.edit(right)
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal("column after skill", c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	if c.cursor != 0 {
+		t.Fatal("vertical motion landed inside skill", c.cursor)
+	}
+	if text, _ := c.viewport(40); text != "a🇺🇸b $plain" {
+		t.Fatal(text)
+	}
+}
+
+func TestVerticalMotionKeepsColumnAcrossBoundSkill(t *testing.T) {
+	var c composer
+	c.setDraft("1234\n$review\nabcdef")
+	c.bound = []boundSkill{{start: 5, skill: workspace.Skill{Name: "review"}}}
+	c.cursor = 4
+	c.edit(down)
+	if c.cursor != 5 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	c.edit(up)
+	if c.cursor != 3 {
+		t.Fatal(c.cursor)
+	}
+}

@@ -350,14 +350,14 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		hint = exitHint[:min(available, len(exitHint))]
 	}
 	hintWidth := uniseg.StringWidth(hint)
-	draft, back := c.viewport(available - hintWidth)
-	displayPrefix := prefix
-	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
-		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
-	}
 	var palette syntax.Palette
 	if t.themePalette != nil {
 		palette = *t.themePalette
+	}
+	draft, back := c.draftViewport(c.cursor, available-hintWidth, palette)
+	displayPrefix := prefix
+	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
+		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
 	}
 	frame := displayPrefix + draft
 	if hint != "" {
@@ -399,16 +399,14 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		for spare > 0 && (top > 0 || bottom < len(c.text)) {
 			if top > 0 {
 				prev := c.lineStart(top - 1)
-				row := composer{text: c.text[prev : top-1]}
-				visible, _ := row.viewport(width - 3)
+				visible, _ := c.draftViewport(prev, width-3, palette)
 				above = append(above, "  "+visible)
 				top = prev
 				spare--
 			}
 			if spare > 0 && bottom < len(c.text) {
 				next := c.lineEnd(bottom + 1)
-				row := composer{text: c.text[bottom+1 : next]}
-				visible, _ := row.viewport(width - 3)
+				visible, _ := c.draftViewport(bottom+1, width-3, palette)
 				below = append(below, "  "+visible)
 				bottom = next
 				spare--
@@ -423,7 +421,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	if len(rows) > 0 {
 		frame += "\r\n" + strings.Join(rows, "\r\n") + fmt.Sprintf("\r\x1b[%dA", len(rows))
-		if col := uniseg.StringWidth(prefix+draft) + hintWidth - back; col > 0 {
+		if col := uniseg.StringWidth(prefix) + blockWidth(draft) + hintWidth - back; col > 0 {
 			frame += fmt.Sprintf("\x1b[%dC", col)
 		}
 	} else if back > 0 {
