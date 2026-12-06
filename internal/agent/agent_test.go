@@ -495,7 +495,7 @@ func TestAssistantTextFinishesBeforeToolAndAfterProviderError(t *testing.T) {
 	var output strings.Builder
 	a.AssistantText = func(text string) { output.WriteString(text) }
 	a.AssistantTextDone = func() { output.WriteString("[end]") }
-	a.ToolEvent = func(_ model.Call, status, _ string, _ *session.EditSummary) { output.WriteString("[" + status + "]") }
+	a.ToolEvent = func(_ model.Call, _, status, _ string, _ *session.EditSummary) { output.WriteString("[" + status + "]") }
 	broken := errors.New("stream ended")
 	calls := 0
 	a.Provider = turnFunc(func(_ context.Context, _ []model.Message, _ []model.Tool, emit func(string)) (model.Message, error) {

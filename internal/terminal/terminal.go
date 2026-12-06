@@ -484,7 +484,7 @@ func (t *Terminal) transcript() {
 			if op.Status != "" {
 				result = op.Result
 			}
-			t.observeTool(op.Call, status, result, stats, false)
+			t.observeTool(op.Call, op.Target, status, result, stats, false)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole {
 			t.flushGroup()
 			op, question := questions[m.ToolCallID]
@@ -1009,12 +1009,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.Agent.GroupToolOutput = t.groupsTool
 	previousToolEvent := t.Agent.ToolEvent
-	t.Agent.ToolEvent = func(c model.Call, status, result string, e *session.EditSummary) {
+	t.Agent.ToolEvent = func(c model.Call, target, status, result string, e *session.EditSummary) {
 		if previousToolEvent != nil {
-			previousToolEvent(c, status, result, e)
+			previousToolEvent(c, target, status, result, e)
 		}
 		if t.groupsTool(c) {
-			t.observeTool(c, status, result, e, true)
+			t.observeTool(c, target, status, result, e, true)
 		}
 	}
 	if interactiveTTY {

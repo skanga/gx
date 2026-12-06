@@ -110,7 +110,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, text, nil)
+		a.ToolEvent(call, "", status, text, nil)
 	}
 	if !a.groupsTool(call) {
 		a.Print(text + "\n")

@@ -545,6 +545,10 @@ if os.environ.get("GX_FIXTURE_RACE") == "1":
 subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/gx"], check=True, cwd=root)
 
 
+def plain_file_links(output):
+    return re.sub(rb"\x1b\]8;;file://[^\x1b]*\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\", rb"\1", output)
+
+
 class Terminal:
     def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None):
         request_read, request_write = os.pipe()
@@ -613,7 +617,7 @@ class Terminal:
                 raise AssertionError((needle,self.output[-4000:],chunk))
             if not chunk:
                 raise AssertionError((needle, self.output[-4000:]))
-            self.buf += chunk
+            self.buf = plain_file_links(self.buf + chunk)
             self.output += chunk
         _, self.buf = self.buf.split(needle, 1)
 
@@ -1033,7 +1037,7 @@ def story_followup(action, **fields):
         return {"request": dict(action=action, session_id=json.loads(launch["content"])["session_id"], **fields)}
     return arguments
 def assert_story_rows(output):
-    assert "├ Stopped sleep · 3 calls".encode() in output and "└ Read job-story.txt".encode() in output
+    assert "├ Stopped sleep · 3 calls".encode() in output and "└ Read job-story.txt".encode() in plain_file_links(output)
     assert b"UNPRINTEDJOBVALUE" not in output
 steps = [("shell", {"command": "STORY_TOKEN=UNPRINTEDJOBVALUE sleep 60", "yield_time_ms": 0}),
          ("shell", story_followup("interact", command=None, yield_time_ms=10)),
@@ -1132,6 +1136,35 @@ assert fixed_row in t.output and b"Couldn't run" not in t.output and b"invalid f
 t.close()
 script.unlink()
 (repo / "retry-count").unlink()
+steps = []
+requests.clear()
+
+# The same file can appear through different names and on both sides of another read.
+note = repo / "real note.md"
+alias = repo / "alias.md"
+other = repo / "second.md"
+note.write_text("one")
+other.write_text("two")
+alias.symlink_to(note.name)
+steps = [("read_file", {"path": str(path)}) for path in (alias.name, other.name, note)]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Read the fixture notes.")
+t.expect(b"Read alias.md " + "· 2 parts".encode())
+t.expect(b"Session continued.")
+def check_file_story(output):
+    target = note.resolve().as_uri().encode()
+    linked = b"\x1b]8;;" + target + b"\x1b\\alias.md\x1b]8;;\x1b\\"
+    assert linked in output
+    assert "├ Read alias.md · 2 parts".encode() in plain_file_links(output)
+    assert "└ Read second.md".encode() in plain_file_links(output)
+check_file_story(t.output)
+t.close()
+t = Terminal(True, extra_env=job_env)
+check_file_story(t.output)
+t.close()
+for path in (alias, note, other):
+    path.unlink()
 steps = []
 requests.clear()
 
@@ -5144,7 +5177,7 @@ results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"
 found = json.loads(results[0])["tools"][0]
 assert found["name"] == "read_file" and "path" in found["arguments"]["required"]
 assert '"name":"read_file"' in results[1] and "PLACED_READ_BODY" in results[2], results
-assert b"Read placed.txt" in t.output
+assert b"Read placed.txt" in plain_file_links(t.output)
 t.close(terminate=True)
 assert configure("unset", "tool_placement.read_file", "--workspace")["changed"]
 assert configure("get", "tool_placement.read_file")["entries"][0]["value"] == "direct"

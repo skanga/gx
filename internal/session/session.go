@@ -771,6 +771,12 @@ func (s *Session) SavedID() string {
 	return ""
 }
 
+func (s *Session) InOriginalWorkspace(repo string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Repository == repo
+}
+
 func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()

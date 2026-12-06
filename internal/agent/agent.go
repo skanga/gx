@@ -49,7 +49,7 @@ type Agent struct {
 	MCP                 *mcp.Runtime
 	Profile             string
 	GroupToolOutput     func(model.Call) bool
-	ToolEvent           func(call model.Call, status, result string, edit *session.EditSummary)
+	ToolEvent           func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider            Provider
 	Workspace           *workspace.Workspace
 	Session             *session.Session
@@ -664,7 +664,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		call = workspace.CarriedTool(call)
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, "started", "", nil)
+		a.ToolEvent(call, "", "started", "", nil)
 	}
 	if !a.groupsTool(call) && (call.Name != "ask_user_question" || a.ShowQuestionResult == nil) {
 		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
@@ -800,7 +800,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		patch, summary = text, &stats
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, output, summary)
+		a.ToolEvent(call, action.Target, status, output, summary)
 	}
 	if a.groupsTool(call) {
 		return nil
@@ -854,7 +854,7 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, reason, nil)
+		a.ToolEvent(call, "", status, reason, nil)
 	}
 	return nil
 }

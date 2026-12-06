@@ -3,21 +3,25 @@ package terminal
 import (
 	"gx/internal/model"
 	"gx/internal/session"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
 func TestCollapsedToolStory(t *testing.T) {
 	var g toolGroup
-	g.add(model.Call{Name: "shell"}, "completed", `{"exit_code":0}`, nil)
-	g.add(model.Call{Name: "shell"}, "completed", `{"exit_code":1}`, nil)
+	g.add(model.Call{Name: "shell"}, "", "completed", `{"exit_code":0}`, nil)
+	g.add(model.Call{Name: "shell"}, "", "completed", `{"exit_code":1}`, nil)
 	if got := g.header(true); got != "● Ran commands ✗\n" {
 		t.Fatal(got)
 	}
 	g = toolGroup{}
-	g.add(model.Call{Name: "read_file"}, "completed", "source", nil)
-	g.add(model.Call{Name: "shell"}, "completed", `{"exit_code":0}`, nil)
-	g.add(model.Call{Name: "edit_file"}, "completed", "patch", &session.EditSummary{Added: 1, Removed: 1})
-	g.add(model.Call{Name: "search"}, "completed", "found", nil)
+	g.add(model.Call{Name: "read_file"}, "", "completed", "source", nil)
+	g.add(model.Call{Name: "shell"}, "", "completed", `{"exit_code":0}`, nil)
+	g.add(model.Call{Name: "edit_file"}, "", "completed", "patch", &session.EditSummary{Added: 1, Removed: 1})
+	g.add(model.Call{Name: "search"}, "", "completed", "found", nil)
 	if got := g.header(true); got != "● Edited a file +1 -1, ran a command, read a file, and more ✓\n" {
 		t.Fatal(got)
 	}
@@ -25,7 +29,9 @@ func TestCollapsedToolStory(t *testing.T) {
 
 func TestExpandedBuildStory(t *testing.T) {
 	var g toolGroup
-	shell := func(args, result string) { g.add(model.Call{Name: "shell", Arguments: args}, "completed", result, nil) }
+	shell := func(args, result string) {
+		g.add(model.Call{Name: "shell", Arguments: args}, "", "completed", result, nil)
+	}
 	shell(`{"command":"sh check.sh status"}`, `{"exit_code":0}`)
 	shell(`{"command":"sh check.sh remote"}`, `{"exit_code":0}`)
 	shell(`{"command":"sh build.sh"}`, `{"exit_code":1,"output":"Expected 1 arguments, but got 3.\n"}`)
@@ -33,9 +39,9 @@ func TestExpandedBuildStory(t *testing.T) {
 		t.Fatal(got)
 	}
 	g = toolGroup{}
-	g.add(model.Call{Name: "grep_files", Arguments: `{"pattern":"createWindow("}`}, "completed", "", nil)
-	g.add(model.Call{Name: "read_file", Arguments: `{"path":"desktop/src/window.ts"}`}, "completed", "", nil)
-	g.add(model.Call{Name: "edit_file", Arguments: `{"path":"desktop/src/main.ts"}`}, "completed", "", &session.EditSummary{Path: "desktop/src/main.ts", Added: 1, Removed: 1})
+	g.add(model.Call{Name: "grep_files", Arguments: `{"pattern":"createWindow("}`}, "", "completed", "", nil)
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"desktop/src/window.ts"}`}, "", "completed", "", nil)
+	g.add(model.Call{Name: "edit_file", Arguments: `{"path":"desktop/src/main.ts"}`}, "", "completed", "", &session.EditSummary{Path: "desktop/src/main.ts", Added: 1, Removed: 1})
 	shell(`{"command":"sh build.sh"}`, `{"exit_code":0}`)
 	if got := g.text(false); got != "● Edited a file, ran a command, read a file, and more ✓\n├ Searched createWindow(\n├ Read window.ts\n├ Edited main.ts +1/-1\n└ Ran sh build.sh\n" {
 		t.Fatal(got)
@@ -44,7 +50,9 @@ func TestExpandedBuildStory(t *testing.T) {
 
 func TestShellSessionStory(t *testing.T) {
 	var g toolGroup
-	shell := func(args, result string) { g.add(model.Call{Name: "shell", Arguments: args}, "completed", result, nil) }
+	shell := func(args, result string) {
+		g.add(model.Call{Name: "shell", Arguments: args}, "", "completed", result, nil)
+	}
 	shell(`{"command":"API_KEY=PRIVATE sleep 30","session_id":"null"}`, `{"state":"running","session_id":"one"}`)
 	if got := g.text(false); got != "● Still running sleep\n" {
 		t.Fatal(got)
@@ -72,33 +80,33 @@ func TestRepeatedShellCommandOutcomes(t *testing.T) {
 	bad := `{"exit_code":1,"output":"running 4 tests\n FAIL  quits on click\nError: Test timed out."}`
 	good := `{"exit_code":0,"output":"passed"}`
 	for range 3 {
-		g.add(call, "completed", bad, nil)
+		g.add(call, "", "completed", bad, nil)
 	}
 	if got := g.text(false); got != "● Ran sh test.sh ×3 · FAIL quits on click ✗\n" {
 		t.Fatal(got)
 	}
-	g.add(call, "completed", good, nil)
+	g.add(call, "", "completed", good, nil)
 	for _, collapsed := range []bool{false, true} {
 		if got := g.text(collapsed); got != "● Ran sh test.sh ×4 · passed on the 4th run ✓\n" {
 			t.Fatal(got)
 		}
 	}
 	g = toolGroup{}
-	g.add(model.Call{Name: "shell", Arguments: `{"command":"other"}`}, "completed", bad, nil)
-	g.add(call, "completed", bad, nil)
-	g.add(call, "completed", good, nil)
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"other"}`}, "", "completed", bad, nil)
+	g.add(call, "", "completed", bad, nil)
+	g.add(call, "", "completed", good, nil)
 	if g.header(false) != "● Ran commands ✗\n" {
 		t.Fatal(g.text(false))
 	}
 	g = toolGroup{}
-	g.add(call, "denied", "declined", nil)
-	g.add(call, "completed", good, nil)
-	g.add(call, "completed", good, nil)
+	g.add(call, "", "denied", "declined", nil)
+	g.add(call, "", "completed", good, nil)
+	g.add(call, "", "completed", good, nil)
 	if len(g.rows) != 2 || g.rows[1] != "Ran sh test.sh ×2" {
 		t.Fatal(g.text(false))
 	}
-	g.add(model.Call{Name: "read_file", Arguments: `{"path":"one"}`}, "completed", "", nil)
-	g.add(call, "completed", good, nil)
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"one"}`}, "", "completed", "", nil)
+	g.add(call, "", "completed", good, nil)
 	if len(g.rows) != 4 {
 		t.Fatal(g.text(false))
 	}
@@ -106,5 +114,62 @@ func TestRepeatedShellCommandOutcomes(t *testing.T) {
 		if ordinalRun(n) != want {
 			t.Fatal(n, ordinalRun(n))
 		}
+	}
+}
+
+func TestFileStoryLinkChecksCurrentTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix terminal links")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(dir, "real #%.md")
+	if err := os.WriteFile(note, []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := storyFileLink("alias.md", note); !strings.Contains(got, "real%20%23%25.md") || !strings.HasSuffix(got, "alias.md"+closeBlockLink) {
+		t.Fatal(got)
+	}
+	for _, name := range []string{"alias.command", "README"} {
+		if got := storyFileLink(name, note); got != name {
+			t.Fatal(got)
+		}
+	}
+	if err := os.Chmod(note, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := storyFileLink("alias.md", note); got != "alias.md" {
+		t.Fatal(got)
+	}
+	if err := os.Remove(note); err != nil {
+		t.Fatal(err)
+	}
+	if got := storyFileLink("alias.md", note); got != "alias.md" {
+		t.Fatal(got)
+	}
+	dest := filepath.Join(dir, "other.md")
+	if err := os.WriteFile(dest, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dest, note); err != nil {
+		t.Fatal(err)
+	}
+	if got := storyFileLink("alias.md", note); got != "alias.md" {
+		t.Fatal(got)
+	}
+}
+
+func TestInterleavedEditsOfFilesWithSameName(t *testing.T) {
+	var g toolGroup
+	edit := model.Call{Name: "edit_file", Arguments: `{"path":"alias/main.ts"}`}
+	stats := &session.EditSummary{Added: 2, Removed: 1}
+	g.add(edit, "/first/main.ts", "completed", "", stats)
+	g.add(edit, "/other/main.ts", "completed", "", stats)
+	edit.Arguments = `{"path":"/first/main.ts"}`
+	g.add(edit, "/first/main.ts", "completed", "", stats)
+	if got := g.text(false); got != "● Edited files\n├ Edited main.ts +4/-2 · 2 edits\n└ Edited main.ts +2/-1\n" {
+		t.Fatal(got)
 	}
 }

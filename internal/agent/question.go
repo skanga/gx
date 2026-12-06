@@ -208,7 +208,7 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 		return err
 	}
 	if a.ToolEvent != nil {
-		a.ToolEvent(call, status, result, nil)
+		a.ToolEvent(call, "", status, result, nil)
 	}
 	if a.ShowQuestionResult == nil || !a.ShowQuestionResult(status, result) {
 		a.Print(result + "\n")

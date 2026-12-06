@@ -11,6 +11,7 @@ import (
 )
 
 type toolCount struct {
+	identity       string
 	n              int
 	first          string
 	different      bool
@@ -18,6 +19,7 @@ type toolCount struct {
 }
 
 type toolGroup struct {
+	linkFiles  bool
 	counts     map[string]*toolCount
 	order      []string
 	failedRows int
@@ -29,12 +31,18 @@ type toolGroup struct {
 	entry      int
 	lastKey    string
 	repeats    int
-	lastEdit   session.EditSummary
+	files      map[string]*fileStoryRow
 	programs   map[string]string
 	jobs       map[string]shellStoryRow
 }
 
-func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSummary) {
+type fileStoryRow struct {
+	index, calls int
+	summary      session.EditSummary
+	name         string
+}
+
+func (g *toolGroup) add(c model.Call, target, status, result string, e *session.EditSummary) {
 	if c.Name == "shell" {
 		g.addShell(c, status, result)
 		return
@@ -50,64 +58,67 @@ func (g *toolGroup) add(c model.Call, status, result string, e *session.EditSumm
 		count.added += e.Added
 		count.removed += e.Removed
 	}
-	rawLabel := label
+	identity := target
+	if identity == "" && e != nil {
+		identity = e.Path
+	}
+	if identity == "" && label != "" {
+		identity = filepath.Clean(label)
+	}
 	label = statusLine(label, 100)
 	if count.n == 0 {
 		count.first = label
-	} else if count.first != label {
+		count.identity = identity
+	} else if count.identity != identity {
 		count.different = true
 	}
 	count.n++
 	if failed {
 		g.failedRows++
 	}
-	row := toolRowLabel(c.Name, label, args.Pattern, args.Query, e)
+	file := "a file"
+	if args.Path != "" {
+		file = statusLine(filepath.Base(args.Path), 100)
+	}
+	if g.linkFiles && !failed && target != "" && (c.Name == "read_file" || c.Name == "write_file" || c.Name == "edit_file") {
+		file = storyFileLink(file, target)
+	}
+	row := toolRowLabel(c.Name, file, args.Pattern, args.Query, e)
+	g.lastKey = ""
+	g.repeats = 0
 	if failed {
 		row = "Failed: " + row
 		if reason := statusLine(result, 150); reason != "" {
 			row += " · " + reason
 		}
-	}
-	// A run of equivalent calls has one row, with its accumulated counts.
-	var key, unit, base string
-	switch c.Name {
-	case "read_file":
-		if rawLabel != "" {
-			key = filepath.Clean(rawLabel)
-			base = row
-			unit = "parts"
+	} else if identity != "" && (c.Name == "read_file" || (e != nil && (c.Name == "write_file" || c.Name == "edit_file"))) {
+		if g.files == nil {
+			g.files = make(map[string]*fileStoryRow)
 		}
-	case "edit_file", "write_file":
+		key := c.Name + " " + identity
+		f := g.files[key]
+		if f == nil {
+			f = &fileStoryRow{index: len(g.rows), name: file}
+			g.files[key] = f
+		}
+		f.calls++
 		if e != nil {
-			key = e.Path
-			unit = "edits"
-			if c.Name == "write_file" {
+			f.summary.Added += e.Added
+			f.summary.Removed += e.Removed
+		}
+		if f.calls > 1 {
+			unit := "parts"
+			if c.Name == "edit_file" {
+				unit = "edits"
+			} else if c.Name == "write_file" {
 				unit = "writes"
 			}
+			base := toolRowLabel(c.Name, f.name, "", "", &f.summary)
+			g.rows[f.index] = fmt.Sprintf("%s · %d %s", base, f.calls, unit)
+			return
 		}
 	}
-	if failed {
-		key = ""
-	}
-	if key != "" {
-		key = c.Name + " " + key
-	}
-	if key != "" && key == g.lastKey {
-		g.repeats++
-		if e != nil {
-			g.lastEdit.Added += e.Added
-			g.lastEdit.Removed += e.Removed
-			base = toolRowLabel(c.Name, label, "", "", &g.lastEdit)
-		}
-		g.rows[len(g.rows)-1] = fmt.Sprintf("%s · %d %s", base, g.repeats, unit)
-	} else {
-		g.rows = append(g.rows, row)
-		g.repeats = 1
-		if e != nil {
-			g.lastEdit = *e
-		}
-	}
-	g.lastKey = key
+	g.rows = append(g.rows, row)
 }
 
 func (g *toolGroup) count(name string) *toolCount {
@@ -225,14 +236,8 @@ func commandDiagnostic(output string) string {
 	return fallback
 }
 
-func toolRowLabel(name, path, pattern, query string, e *session.EditSummary) string {
-	file := "a file"
-	if path != "" {
-		file = statusLine(filepath.Base(path), 100)
-	}
+func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) string {
 	switch name {
-	case "shell":
-		return strings.TrimSpace("Ran " + statusLine(path, 100))
 	case "read_file":
 		return "Read " + file
 	case "edit_file", "write_file":
@@ -312,7 +317,7 @@ func (g toolGroup) text(collapsed bool) string {
 	return out.String()
 }
 
-func (t *Terminal) observeTool(c model.Call, status, result string, edit *session.EditSummary, live bool) {
+func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if c.Name == "ask_user_question" {
@@ -333,7 +338,8 @@ func (t *Terminal) observeTool(c model.Call, status, result string, edit *sessio
 		}
 		return
 	}
-	t.group.add(c, status, result, edit)
+	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.Repo))
+	t.group.add(c, target, status, result, edit)
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()
 	}
