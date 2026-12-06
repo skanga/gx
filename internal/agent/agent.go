@@ -45,6 +45,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	ChildProvider           func(profile.AgentProfile) (Provider, string)
 	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
@@ -277,11 +278,14 @@ func (a *Agent) RunWithImages(ctx context.Context, prompt string, images []model
 }
 
 func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans ...model.SkillSpan) error {
-	return a.runTurn(ctx, prompt, images, selected, spans, false)
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, prompt, images, selected, spans, false) })
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
-	return a.runTurn(ctx, "", nil, nil, nil, true)
+	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingChildWork() {
+		return a.withChildren(ctx, nil)
+	}
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true) })
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool) (runErr error) {

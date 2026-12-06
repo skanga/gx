@@ -603,7 +603,7 @@ func (t *Terminal) transcript() {
 				if m.Role == "tool" {
 					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
 				} else if m.Role == "user" || m.Role == "steering" {
-					t.printUserMessage(m.Role+"> ", m.Content, m.SkillSpans)
+					t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans)
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
 				}
@@ -1857,7 +1857,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
-			if t.Agent.Session.HasPendingTurn() {
+			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingChildWork() {
 				t.hide()
 				ctx := startTurnContext()
 				done = make(chan error, 1)

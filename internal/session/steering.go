@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"gx/internal/model"
@@ -34,11 +35,33 @@ func (s *Session) QueueSteering(text string, images []model.Image, skills string
 	return nil
 }
 
-// HasQueuedChildMail covers repeated waits in a single model tool batch.
-func (s *Session) HasQueuedChildMail() bool {
+// SteeringNeedsAnswer checks whether a child wait would delay a reply to a
+// live user message. One model step after a held wait may choose to wait again.
+func (s *Session) SteeringNeedsAnswer(heldWaitID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.ContainsFunc(s.state.PendingSteering, func(m model.Message) bool { return m.ChildMail })
+	modelStep := false
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		m := s.state.Messages[i]
+		switch m.Role {
+		case "user":
+			return false
+		case "steering":
+			if !m.ChildMail {
+				return true
+			}
+		case "assistant":
+			if strings.TrimSpace(m.Content) != "" {
+				return false
+			}
+			modelStep = true
+		case "tool":
+			if modelStep && heldWaitID != "" && m.ToolCallID == heldWaitID {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // WatchSteering reports queued input or signals when new input arrives.
@@ -91,7 +114,7 @@ func (s *Session) RetractSteering() (*model.Message, error) {
 	defer s.mu.Unlock()
 	next := s.state
 	n := len(next.PendingSteering)
-	if n == 0 || s.cancelRequest != nil {
+	if n == 0 || s.cancelRequest != nil || next.PendingSteering[n-1].ChildMail {
 		return nil, nil
 	}
 	draft := next.PendingSteering[n-1].Clone()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,6 +41,22 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	text, reason := "", "stop"
 	var delta any
 	switch {
+	case !parent && last.Content == "hold":
+		select {
+		case <-f.workingStatusRead:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		text = "Finished waiting."
+	case parent && last.Role == "tool" && strings.Contains(last.Content, "Sent to reviewer") && os.Getenv("GX_TEST_STEER_WAIT") == "1":
+		reason = "tool_calls"
+		delta = delegateCall("blocked-wait", "subagent", map[string]string{"action": "wait"})
+	case parent && last.Role == "user" && strings.Contains(last.Content, "<user_steering>") && strings.Contains(last.Content, "Status please"):
+		reason = "tool_calls"
+		delta = delegateCall("answer-before-wait", "subagent", map[string]string{"action": "wait"})
+	case parent && last.Role == "tool" && strings.Contains(last.Content, "You have not answered the user's message"):
+		close(f.workingStatusRead)
+		text = "I am waiting for the reviewer."
 	case parent && last.Role == "user" && strings.HasPrefix(last.Content, "Batch "):
 		var args map[string]any
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(last.Content, "Batch ")), &args); err != nil {
@@ -551,5 +568,120 @@ func testAskReportRecovery(t *testing.T, atApproval bool) {
 	second, err := invoke(wait, false)
 	if err != nil || !strings.Contains(second.Final, "No subagent is working") {
 		t.Fatal(second, err)
+	}
+}
+
+func TestTerminalDelegation(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("file evidence"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(storage, "agents", "writer")
+	if err := os.MkdirAll(config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "profile.json"), []byte(`{"description":"Write the result","permission_mode":"ask","tools":["write_file"],"model":"child-model"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		message, want string
+		resume, steer bool
+	}{
+		{"Delegate first", "Parent received child one", false, false},
+		{"Delegate second", "Parent received child two", true, false},
+		{"", "Parent received saved report", true, false},
+		{"Delegate hold", "Parent received Finished waiting.", false, true},
+		{"Review approval", "Parent received ", false, false},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		args := []string{"-test.run=^TestAskProcess$", "--"}
+		if tc.resume {
+			args = append(args, "-c")
+		}
+		if tc.message == "" {
+			parent, err := session.Open(storage, repo, true)
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			task := session.ChildTask{Agent: "reviewer", WorkID: "saved"}
+			err = parent.SaveChildReport(task, task.Report("completed", "saved report"))
+			closeErr := parent.Close()
+			if err != nil || closeErr != nil {
+				cancel()
+				t.Fatal(err, closeErr)
+			}
+		} else {
+			args = append(args, tc.message)
+		}
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE=auto")
+		if tc.message == "Review approval" {
+			cmd.Env = append(cmd.Env, "GX_TEST_APPROVAL_DECISION=approve", "GX_MODE=ask")
+		}
+		if tc.steer {
+			cmd.Env = append(cmd.Env, "GX_TEST_STEER_WAIT=1")
+		}
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(out)
+		var transcript strings.Builder
+		sent := false
+		for {
+			line, err := r.ReadString('\n')
+			transcript.WriteString(line)
+			if err != nil {
+				cancel()
+				cmd.Wait()
+				t.Fatal(err, transcript.String(), diag.String())
+			}
+			if tc.message == "Review approval" && strings.Contains(line, "Target:") && strings.Contains(line, "result.txt") {
+				if _, err = io.WriteString(in, "y\n"); err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+			}
+			if tc.steer && !sent && strings.Contains(line, `"action":"wait"`) {
+				if _, err = io.WriteString(in, "Status please\n"); err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				sent = true
+			}
+			if strings.Contains(line, tc.want) {
+				break
+			}
+		}
+		if _, err = r.ReadString('>'); err == nil {
+			_, err = io.WriteString(in, "/quit\n")
+		}
+		in.Close()
+		waitErr := cmd.Wait()
+		cancel()
+		if err != nil || waitErr != nil || tc.steer && !strings.Contains(transcript.String(), "I am waiting for the reviewer.") {
+			t.Fatal(err, waitErr, transcript.String(), diag.String())
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "result.txt"))
+	if err != nil || string(data) != "approved" {
+		t.Fatal("child write", string(data), err)
 	}
 }

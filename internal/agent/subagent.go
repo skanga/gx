@@ -62,6 +62,7 @@ type askChildren struct {
 	mu         sync.Mutex
 	reports    []finishedReport
 	parent     *session.Session
+	heldWaitID string
 	delivering bool
 	ready      chan struct{}
 	pending    int
@@ -73,15 +74,17 @@ type finishedReport struct {
 	err  error
 }
 
-// RunAsk keeps the command alive until every scheduled child has reported and
-// the parent has answered those reports. Each named child processes its own
-// messages in order. Different children can work while the parent is replying.
-func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image, provider func(profile.AgentProfile) (Provider, string)) error {
+// Keep the foreground invocation alive until the parent has handled its
+// children's reports. Each child runs its own messages in order.
+func (a *Agent) withChildren(ctx context.Context, run func(context.Context) error) error {
+	if a.ChildProvider == nil {
+		return run(ctx)
+	}
 	if err := a.recoverChildTasks(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	h := &askChildren{ctx: ctx, provider: provider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
+	h := &askChildren{ctx: ctx, provider: a.ChildProvider, named: map[string]*askChild{}, approvals: make(chan *childApproval), ready: make(chan struct{}, 1)}
 	h.parent = a.Session
 	for _, report := range a.Session.PendingChildReports() {
 		h.reports = append(h.reports, finishedReport{text: report})
@@ -100,7 +103,10 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 		}
 		a.children = nil
 	}()
-	err := a.RunWithImages(ctx, prompt, images)
+	var err error
+	if run != nil {
+		err = run(ctx)
+	}
 	for err == nil {
 		if h.waiting != nil {
 			h.waiting.answer <- approvalAnswer{reason: "Your parent ended its turn without answering, so this request was refused."}
@@ -109,7 +115,7 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 		if h.pending == 0 {
 			break
 		}
-		mail, errMail := h.nextMail(ctx)
+		mail, errMail := h.nextMail(ctx, nil)
 		if errMail != nil {
 			return errMail
 		}
@@ -117,7 +123,7 @@ func (a *Agent) RunAsk(ctx context.Context, prompt string, images []model.Image,
 			a.AssistantText("\n")
 		}
 		h.delivering = true
-		err = a.Run(ctx, mail)
+		err = a.runTurn(ctx, mail, nil, nil, nil, false)
 		h.delivering = false
 	}
 	return err
@@ -162,8 +168,10 @@ func (a *Agent) recoverChildTasks() error {
 	return nil
 }
 
-func (h *askChildren) nextMail(ctx context.Context) (string, error) {
+func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
 	select {
+	case <-steering:
+		return "", nil
 	case request := <-h.approvals:
 		h.waiting = request
 		return request.notice(), nil
@@ -767,8 +775,12 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 	response := map[string]any{"ok": true}
 	status := "completed"
 	var mail string
+	queued, wake := a.Session.WatchSteering()
 	switch {
-	case a.Session.HasQueuedChildMail():
+	case a.HookSurface == "interactive" && a.Session.SteeringNeedsAnswer(h.heldWaitID):
+		h.heldWaitID = call.ID
+		response["result"] = "You have not answered the user's message yet, so wait returned at once. Answer the user in text first, then call wait again if you still need a report."
+	case queued:
 		response["result"] = "A report or message arrived. It follows this result."
 	case h.waiting != nil:
 		response["result"] = "Answer the pending approval request for " + h.waiting.agent + " before waiting for more work."
@@ -790,7 +802,7 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 			response["subagents"] = names
 		}
 		var err error
-		mail, err = h.nextMail(ctx)
+		mail, err = h.nextMail(ctx, wake)
 		if err != nil {
 			status = "error"
 			if ctx.Err() != nil {

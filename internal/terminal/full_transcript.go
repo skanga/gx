@@ -221,15 +221,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			entries = append(entries, transcriptEntry{userPrefix: "user> ", text: m.Content, skillSpans: m.SkillSpans})
+			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
 		case "steering":
 			flush("", false)
 			steering++
-			prefix := "steering> "
-			if m.ChildMail {
-				prefix = "subagent> "
-			}
-			entries = append(entries, transcriptEntry{userPrefix: prefix, text: m.Content, skillSpans: m.SkillSpans})
+			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
@@ -480,4 +476,11 @@ func (t *Terminal) closeTranscript() {
 	fmt.Fprint(t.Out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
+}
+
+func transcriptPrompt(m model.Message) string {
+	if m.ChildMail {
+		return "subagent> "
+	}
+	return m.Role + "> "
 }

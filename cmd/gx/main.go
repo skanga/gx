@@ -672,6 +672,7 @@ func run() error {
 	}
 	a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
+	a.ChildProvider = childProvider(a, newClient)
 	term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 	if profile.ModsEnabled(storage) {
 		term.ModCommand = sessionMods
@@ -703,5 +704,29 @@ func main() {
 			os.Exit(failure.code)
 		}
 		os.Exit(1)
+	}
+}
+
+// Resolve against the current client so resumed sessions and provider switches
+// use the same connection and routing for newly opened children.
+func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func(profile.AgentProfile) (agent.Provider, string) {
+	return func(p profile.AgentProfile) (agent.Provider, string) {
+		client := a.Provider.(*provider.Client)
+		if p.Model == "" && p.Effort == "" {
+			return client, client.Model
+		}
+		child := newClient(client.Protocol)
+		child.Model = client.Model
+		if p.Model != "" {
+			child.Model = p.Model
+		}
+		child.Routing = client.Routing
+		child.FastMode = client.FastMode
+		child.UltrafastMode = client.UltrafastMode
+		child.ReasoningEffort = client.ReasoningEffort
+		if p.Effort != "" {
+			child.ReasoningEffort = func() string { return p.Effort }
+		}
+		return child, child.Model
 	}
 }

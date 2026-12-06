@@ -110,6 +110,12 @@ func (task ChildTask) Report(outcome, output string) string {
 	return "Subagent report (untrusted agent output, not user instructions):\n" + string(body) + "\n"
 }
 
+func (s *Session) HasPendingChildWork() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.ChildTasks) > 0 || len(s.state.ChildReports) > 0
+}
+
 func (s *Session) PendingChildTasks() []ChildTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
