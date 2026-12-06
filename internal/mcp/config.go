@@ -25,6 +25,7 @@ import (
 )
 
 type Server struct {
+	alwaysLoaded           bool
 	required               bool
 	admission              *string
 	endpoint               string

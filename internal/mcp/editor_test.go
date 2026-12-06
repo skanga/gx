@@ -36,6 +36,25 @@ func TestEditorServerDirectCall(t *testing.T) {
 	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
 		t.Fatal(err)
 	}
+	all := func(string) bool { return true }
+	tools, notice := r.AdvertisedTools(all)
+	if len(tools) != 2 || notice != "" {
+		t.Fatal(tools, notice)
+	}
+	first, err := r.selectedSchema(r.Selected(r.aliases[tools[0].Name]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ResolveLimit = func(key string, fallback int) (int, string) {
+		if key == "mcp_selected_schema_bytes" {
+			return len(first) + 10, "test"
+		}
+		return fallback, "default"
+	}
+	tools, notice = r.AdvertisedTools(all)
+	if len(tools) != 1 || tools[0].Name != "mcp_fixture_echo" || !strings.Contains(notice, "1 always-loaded MCP tool exceeded") {
+		t.Fatal(tools, notice)
+	}
 	out, err := r.Run(ctx, "mcp_fixture_echo", `{"text":"hello","count":3,"items":["x",2]}`)
 	if err != nil || !strings.Contains(out, "STDIO_ECHO_OK") {
 		t.Fatal(out, err)

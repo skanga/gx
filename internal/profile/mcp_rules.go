@@ -1,6 +1,10 @@
 package profile
 
-import "strings"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
 // MCP permission names and targets use fx's byte-oriented * and ? wildcards.
 func matchPermission(pattern, value string) bool {
@@ -53,4 +57,61 @@ func (rules MCPRules) DenyAll(tool string) bool {
 		return true
 	}
 	return false
+}
+
+// EffectiveMCPRules reads the user's ordered permission settings. A workspace
+// entry replaces the profile setting. The gx allowlist remains the fallback.
+func EffectiveMCPRules(storage, repo string) (MCPRules, error) {
+	layers, err := readSettingsLayers(storage, repo)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(layers) - 1; i >= 0; i-- {
+		if raw := layers[i].Permission; raw != nil {
+			return parseMCPRules(raw)
+		}
+	}
+	return Rules(storage, repo, "effective")
+}
+
+func parseMCPRules(raw json.RawMessage) (MCPRules, error) {
+	var rules MCPRules
+	add := func(name, pattern string, raw json.RawMessage) error {
+		var action string
+		if json.Unmarshal(raw, &action) != nil || (action != "deny" && action != "allow" && action != "ask") {
+			return fmt.Errorf("invalid permission action for %q", name)
+		}
+		rules = append(rules, Rule{Permission: name, Pattern: strings.TrimSpace(pattern), Action: action})
+		return nil
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		err := add("*", "*", raw)
+		return rules, err
+	}
+	entries, err := modMembers(raw)
+	if err != nil {
+		return nil, fmt.Errorf("permission: %w", err)
+	}
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.name)
+		if name == "" {
+			return nil, fmt.Errorf("empty permission name")
+		}
+		if entry.raw[0] == '"' {
+			if err := add(name, "*", entry.raw); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		targets, err := modMembers(entry.raw)
+		if err != nil {
+			return nil, fmt.Errorf("permission %q: %w", name, err)
+		}
+		for _, target := range targets {
+			if err := add(name, target.name, target.raw); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rules, nil
 }

@@ -175,6 +175,7 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
+	Permission  json.RawMessage `json:"permission"`
 	Ultrafast   *bool           `json:"ultrafast_mode"`
 	StatusLine  json.RawMessage `json:"status_line"`
 	Directories json.RawMessage `json:"additional_directories"`

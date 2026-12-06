@@ -223,6 +223,52 @@ func (r *Runtime) ReviewSchema(alias string) string {
 	return schema
 }
 
+// AdvertisedTools returns editor tools in catalog order within the shared
+// schema budget. Other tools remain accessible through toolbox discovery.
+func (r *Runtime) AdvertisedTools(visible func(string) bool) ([]model.Tool, string) {
+	var tools []model.Tool
+	remaining, _ := r.limit("mcp_selected_schema_bytes", 64<<10)
+	omitted := 0
+	for i := range r.servers {
+		s := &r.servers[i]
+		if !s.alwaysLoaded || r.load(s) != nil {
+			continue
+		}
+		for _, tool := range r.connections[s.Name].catalog.Tools {
+			if !visible(tool.alias) {
+				continue
+			}
+			if omitted > 0 {
+				omitted++
+				continue
+			}
+			m := r.Selected(r.aliases[tool.alias])
+			schema, err := r.selectedSchema(m)
+			if err != nil {
+				continue
+			}
+			if len(schema) > remaining {
+				omitted++
+				continue
+			}
+			parameters, ok := argumentValue(string(m.Arguments)).(map[string]any)
+			if !ok {
+				continue
+			}
+			tools = append(tools, model.Tool{Name: m.Name, Description: m.Description, Parameters: parameters})
+			remaining -= len(schema)
+		}
+	}
+	if omitted > 0 {
+		plural := "s"
+		if omitted == 1 {
+			plural = ""
+		}
+		return tools, fmt.Sprintf("[context] %d always-loaded MCP tool%s exceeded the mcp_selected_schema_bytes budget and stay available through toolbox", omitted, plural)
+	}
+	return tools, ""
+}
+
 func (r *Runtime) KnownTool(alias string) bool {
 	_, ok := r.aliases[alias]
 	return ok

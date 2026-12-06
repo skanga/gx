@@ -506,6 +506,18 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, errors.New("the agent profile disables vision for this text-only model")
 			}
 			requestTools = []model.Tool{workspace.VisionTool}
+		} else if runtime := turnWorkspace.MCP; runtime != nil && len(runtime.EditorServers) > 0 {
+			rules, err := a.mcpRules(&turnWorkspace)
+			if err != nil {
+				return model.Message{}, err
+			}
+			direct, notice := runtime.AdvertisedTools(func(name string) bool {
+				return turnWorkspace.AllowsAgentTool(name) && !rules.DenyAll(name)
+			})
+			requestTools = append(slices.Clone(tools), direct...)
+			if notice != "" && a.Print != nil {
+				a.Print(notice + "\n")
+			}
 		}
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
@@ -728,6 +740,13 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, 
 	return allowed, reason, err
 }
 
+func (a *Agent) mcpRules(w *workspace.Workspace) (profile.MCPRules, error) {
+	if a.Profile == "" || a.PermissionMode() == "full-access" {
+		return nil, nil
+	}
+	return profile.EffectiveMCPRules(a.Profile, w.Root)
+}
+
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn) error {
 	outerName := call.Name
 	if call.ArgumentError == "" {
@@ -751,13 +770,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	mode := a.PermissionMode()
 	mcpDecision := ""
 	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
-		var rules profile.MCPRules
-		if a.Profile != "" && mode != "full-access" {
-			var err error
-			rules, err = profile.Rules(a.Profile, w.Root, "effective")
-			if err != nil {
-				return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
-			}
+		rules, err := a.mcpRules(w)
+		if err != nil {
+			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
 		}
 		w.MCP.HiddenTool = func(tool string) bool {
 			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
@@ -767,7 +782,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 				return a.shellMCP(ctx, w, call.ID, rules, permissionTurn, target, args)
 			}
 		}
-		mcpDecision = rules.Decision(call.Name, call.Name)
+		if strings.HasPrefix(call.Name, "mcp_") {
+			mcpDecision = rules.Decision(call.Name, call.Name)
+		}
 		if mcpDecision == "deny" {
 			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}

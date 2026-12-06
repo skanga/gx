@@ -35,9 +35,12 @@ func ParseEditorServers(raw json.RawMessage) ([]Server, error) {
 		}
 		seen[name] = true
 		s := Server{Name: name, Source: "acp", Status: "not_started", required: true, label: "editor"}
-		var meta struct{ FX struct{ Shared *bool } }
+		var meta struct {
+			FX struct{ Shared, AlwaysLoaded json.RawMessage }
+		}
 		_ = json.Unmarshal(fields["_meta"], &meta)
-		s.shared = meta.FX.Shared == nil || *meta.FX.Shared
+		s.shared = string(meta.FX.Shared) != "false"
+		s.alwaysLoaded = string(meta.FX.AlwaysLoaded) != "false"
 		switch kind := read("type"); {
 		case fields["type"] == nil:
 			cmd := read("command")
