@@ -25,6 +25,7 @@ type delegateFixture struct{ workingStatusRead chan struct{} }
 func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	var req struct {
 		Model    string
+		Effort   string `json:"reasoning_effort"`
 		Messages []struct{ Role, Content string }
 		Tools    []struct{ Function struct{ Name string } }
 	}
@@ -37,6 +38,9 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if tool.Function.Name == "subagent" {
 			parent = !strings.Contains(req.Messages[0].Content, "You are the subagent")
 		}
+	}
+	if !parent && (last.Content == "first" || last.Content == "second" || last.Content == "update") && (req.Model != "review-model" || req.Effort != "high") {
+		return nil, fmt.Errorf("wrong child route: %s %s", req.Model, req.Effort)
 	}
 	text, reason := "", "stop"
 	var delta any
@@ -186,8 +190,10 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		args := map[string]string{"action": "message", "agent": "reviewer", "message": message}
 		switch message {
 		case "first":
+			args["model"], args["effort"] = "review-model", "high"
 			args["instructions"] = "Review the evidence.\nCite the source."
 		case "update":
+			args["model"], args["effort"] = "review-model", "high"
 			args["instructions"] = "Summarize the evidence."
 		}
 		reason = "tool_calls"
@@ -308,6 +314,12 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	quiet := invoke("--resume", first.Session, "Batch "+`{"action":"wait"}`)
 	if !strings.Contains(quiet.Final, "No subagent is working") {
 		t.Fatal(quiet)
+	}
+	for _, override := range []string{`"model":"other"`, `"effort":"low"`, `"profile":"different"`} {
+		got := invoke("--resume", first.Session, "Batch "+`{"action":"message","agent":"reviewer","message":"Do not run.",`+override+`}`)
+		if !strings.Contains(got.Final, `"error_code":"override_after_create"`) {
+			t.Fatal(got.Final)
+		}
 	}
 	next := invoke("--resume", first.Session, "Delegate second")
 	if next.Final != "Parent received child two" {

@@ -811,7 +811,14 @@ func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func
 		if p.Model == "" && p.Effort == "" {
 			return client, client.Model
 		}
-		child := newClient(client.Protocol)
+		protocol := p.Provider
+		if protocol == "" {
+			protocol = client.Protocol
+		}
+		child := newClient(protocol)
+		if protocol == client.Protocol {
+			child.HTTP, child.BaseURL, child.APIKey, child.AuthPath, child.Connection = client.HTTP, client.BaseURL, client.APIKey, client.AuthPath, client.Connection
+		}
 		child.Model = client.Model
 		if p.Model != "" {
 			child.Model = p.Model

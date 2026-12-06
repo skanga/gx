@@ -36,6 +36,7 @@ type Capabilities struct {
 type capabilityCatalog struct {
 	connection string
 	credential [sha256.Size]byte
+	ids        []string
 	models     map[string]Capabilities
 }
 
@@ -123,6 +124,7 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	}
 	cached := &capabilityCatalog{connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
 	for _, row := range rows {
+		cached.ids = append(cached.ids, row.ID)
 		if row.Capabilities != nil {
 			caps := *row.Capabilities
 			caps.Efforts = slices.Clone(caps.Efforts)

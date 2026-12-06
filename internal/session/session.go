@@ -788,7 +788,7 @@ func (s *Session) SetAgentProfile(p profile.AgentProfile) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	if p.Name == "main" || p.Name == "" {
+	if (p.Name == "main" || p.Name == "") && s.childDepth == 0 {
 		if next.AgentProfile == nil {
 			return nil
 		}

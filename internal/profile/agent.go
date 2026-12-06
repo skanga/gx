@@ -24,6 +24,7 @@ func (l NameList) Allows(name string) bool {
 }
 
 type AgentProfile struct {
+	Provider                          string `json:",omitempty"` // The provider selected when a child was created.
 	Name, Model, Mode, Effort, Prompt string
 	Replace                           bool
 	Tools, Servers                    NameList

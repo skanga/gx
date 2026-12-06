@@ -18,6 +18,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -39,6 +40,8 @@ var subagentTool = model.Tool{
 					"agent":        map[string]string{"type": "string"},
 					"agents":       map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 256},
 					"message":      map[string]string{"type": "string"},
+					"model":        map[string]string{"type": "string", "description": "Model for the new subagent. Omit to inherit its profile or parent model."},
+					"effort":       map[string]string{"type": "string", "description": "Reasoning effort for the new subagent."},
 					"profile":      map[string]string{"type": "string"},
 					"instructions": map[string]string{"type": "string", "description": "Persistent instructions for a new or idle subagent. Omit to keep its current instructions."},
 					"report":       map[string]any{"type": "string", "enum": []string{"final", "every_turn", "never"}, "description": "For message, set when this agent reports back. final reports delegated work, every_turn includes user-started turns, and never reports only failures."},
@@ -403,6 +406,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	var req struct {
 		Action, Message, Profile string
 		Report, Instructions     *string
+		Model, Effort            *string
 		Agent                    *string
 		Agents                   json.RawMessage
 	}
@@ -410,6 +414,25 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
+	}
+	var requestedModel, requestedEffort string
+	if req.Model != nil || req.Effort != nil {
+		if req.Action != "message" {
+			return a.recordSkipped(call, "invalid", "Only message accepts model and effort.")
+		}
+		if req.Model != nil {
+			requestedModel = *req.Model
+			if !model.ValidModelID(requestedModel) {
+				return a.recordSkipped(call, "invalid", "model must be a nonempty, trimmed model ID of at most 1024 bytes with no control characters.")
+			}
+		}
+		if req.Effort != nil {
+			var err error
+			requestedEffort, err = model.ParseEffort(*req.Effort)
+			if err != nil {
+				return a.recordSkipped(call, "invalid", err.Error())
+			}
+		}
 	}
 	instructions := ""
 	if req.Instructions != nil {
@@ -451,8 +474,8 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		if err := a.Session.Start(call, "Send message to parent"); err != nil {
 			return err
 		}
-		if req.Action != "message" || req.Profile != "" || req.Report != nil || req.Instructions != nil || strings.TrimSpace(req.Message) == "" {
-			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message with no profile, instructions or reporting rule."}, "")
+		if req.Action != "message" || req.Profile != "" || req.Report != nil || req.Instructions != nil || req.Model != nil || req.Effort != nil || strings.TrimSpace(req.Message) == "" {
+			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message without child settings."}, "")
 		}
 		return a.messageParent(ctx, call, lifecycle, req.Message)
 	}
@@ -473,19 +496,62 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	created := !a.Session.HasChild(name)
 	wasUserClosed := created && slices.Contains(a.Session.UserClosedChildNames(), name)
 	child := h.named[name]
-	if child != nil && req.Profile != "" && req.Profile != child.agent.Session.AgentProfile().Name {
-		return a.recordSkipped(call, "invalid", "This child already has a different profile.")
-	}
-	if child == nil {
-		var err error
-		child, err = a.openAskChild(name, req.Profile)
-		if err != nil {
-			return a.recordSkipped(call, "error", err.Error())
-		}
-		h.named[name] = child
-	}
 	if err := a.Session.Start(call, "Send message to named child session"); err != nil {
 		return err
+	}
+	refuse := func(code, reason string) error {
+		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": code, "result": reason}, "")
+	}
+	p := a.Session.AgentProfile()
+	if created {
+		p.Name = "main"
+	}
+	if created && req.Profile != "" {
+		var err error
+		p, err = profile.LoadAgent(a.Profile, a.Workspace.Root, req.Profile)
+		if err != nil {
+			return refuse("profile_unavailable", err.Error())
+		}
+	}
+	query := requestedModel
+	if created && query == "" && req.Profile != "" {
+		query = p.Model
+	}
+	if client, ok := a.Provider.(*provider.Client); ok && query != "" {
+		id, code, detail := client.ResolveChildModel(ctx, query)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if code != "" {
+			return refuse(code, detail)
+		}
+		query = id
+	}
+	if child == nil {
+		if created {
+			if query != "" {
+				p.Model = query
+			}
+			if requestedEffort != "" {
+				p.Effort = requestedEffort
+			}
+		}
+		s, err := a.Session.OpenChild(name)
+		if err != nil {
+			return refuse("host_failure", err.Error())
+		}
+		child, err = a.configureChild(name, "", p, s)
+		if err != nil {
+			return refuse("host_failure", err.Error())
+		}
+		h.observeChild(name, child)
+		h.named[name] = child
+	}
+	if !created {
+		current := child.agent.Session.AgentProfile()
+		if req.Profile != "" && req.Profile != current.Name || requestedModel != "" && query != current.Model || requestedEffort != "" && requestedEffort != current.Effort {
+			return refuse("override_after_create", "model, effort and profile are fixed when a subagent is created, so this one keeps its own: send the message again without them. To change them, close it and start a new one, which loses its conversation.")
+		}
 	}
 	h.mu.Lock()
 	busy := child.outstanding > 0
@@ -1089,7 +1155,7 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 
 func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile, s *session.Session) (*askChild, error) {
 	saved := s.AgentProfile()
-	if saved.Name != "main" {
+	if saved.Name != "main" || saved.Model != "" || saved.Provider != "" || saved.Effort != "" {
 		if profileName != "" && saved.Name != profileName {
 			s.Close()
 			return nil, errors.New("This child already has a different profile.")
@@ -1103,7 +1169,16 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	if p.Mode == "full-access" || parentMode == "ask" {
 		p.Mode = parentMode
 	}
+	if client, ok := a.Provider.(*provider.Client); ok {
+		p.Provider = cmp.Or(p.Provider, client.Protocol)
+		p.Model = cmp.Or(p.Model, client.Model)
+		if p.Effort == "" && client.ReasoningEffort != nil {
+			p.Effort = client.ReasoningEffort()
+		}
+	}
+	p.Effort = cmp.Or(p.Effort, "auto")
 	childProvider, childModel := a.ChildProvider(p)
+	p.Model = cmp.Or(p.Model, childModel)
 	err := s.SetAgentProfile(p)
 	if err == nil {
 		err = s.TrackLive(childModel)
