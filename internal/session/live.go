@@ -3,8 +3,10 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,16 +14,24 @@ import (
 	"gx/internal/filelock"
 )
 
+type LiveAgent struct {
+	Name    string      `json:"name"`
+	Address string      `json:"address"`
+	ID      string      `json:"id"`
+	State   string      `json:"state"`
+	Agents  []LiveAgent `json:"agents"`
+}
+
 type LiveSession struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Workspace string   `json:"workspace_root"`
-	Model     *string  `json:"saved_model"`
-	State     string   `json:"state"`
-	PID       int      `json:"pid"`
-	Created   int64    `json:"created_at_ms"`
-	Updated   int64    `json:"updated_at_ms"`
-	Agents    []string `json:"agents"`
+	ID        string      `json:"id"`
+	Title     string      `json:"title"`
+	Workspace string      `json:"workspace_root"`
+	Model     *string     `json:"saved_model"`
+	State     string      `json:"state"`
+	PID       int         `json:"pid"`
+	Created   int64       `json:"created_at_ms"`
+	Updated   int64       `json:"updated_at_ms"`
+	Agents    []LiveAgent `json:"agents"`
 }
 
 type liveRecord struct {
@@ -73,7 +83,7 @@ func (s *Session) TrackLive(model string) error {
 		}
 	}
 	now := time.Now().UnixMilli()
-	row := LiveSession{ID: s.id, Title: "Untitled session", Workspace: s.state.workspace(), State: "idle", PID: os.Getpid(), Created: now, Updated: now, Agents: []string{}}
+	row := LiveSession{ID: s.id, Title: "Untitled session", Workspace: s.state.workspace(), State: "idle", PID: os.Getpid(), Created: now, Updated: now, Agents: []LiveAgent{}}
 	if model != "" {
 		row.Model = &model
 	}
@@ -149,28 +159,13 @@ func LiveSessions(root, repo string, all bool) ([]LiveSession, error) {
 			if !ok || !validID(id) || !entry.Type().IsRegular() {
 				continue
 			}
-			f, err := openForListing(filepath.Join(bucket, entry.Name()))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+			record, err := readLiveSession(bucket, id)
 			if err != nil {
 				return nil, err
 			}
-			var record liveRecord
-			err = json.NewDecoder(f).Decode(&record)
-			f.Close()
-			if err != nil || record.ID != id || !strings.HasPrefix(record.Lease, id+".owner-") || filepath.Base(record.Lease) != record.Lease {
-				continue
-			}
-			held, err := filelock.Held(filepath.Join(bucket, record.Lease))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if held && (all || record.Workspace == repo) {
-				rows = append(rows, record.LiveSession)
+			if record != nil && (all || record.Workspace == repo) {
+				record.Agents = liveAgents(root, bucket, id, id, 1)
+				rows = append(rows, *record)
 			}
 		}
 	}
@@ -181,4 +176,111 @@ func LiveSessions(root, repo string, all bool) ([]LiveSession, error) {
 		return rows[i].Updated > rows[j].Updated
 	})
 	return rows, nil
+}
+
+func readLiveSession(bucket, id string) (*LiveSession, error) {
+	f, err := openSnapshotFile(filepath.Join(bucket, id+".json.live"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var record liveRecord
+	if json.NewDecoder(f).Decode(&record) != nil || record.ID != id || !strings.HasPrefix(record.Lease, id+".owner-") || filepath.Base(record.Lease) != record.Lease {
+		return nil, nil
+	}
+	held, err := filelock.Held(filepath.Join(bucket, record.Lease))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, nil
+	}
+	return &record.LiveSession, nil
+}
+
+// Children and their creation order precede transcript data in a snapshot.
+// An older session with no child metadata needs only its first field read.
+func childLinks(bucket, id string) (map[string]string, []string) {
+	f, err := openSnapshotFile(filepath.Join(bucket, id+".json"))
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil
+	}
+	field, err := d.Token()
+	if err != nil || field != "Children" {
+		return nil, nil
+	}
+	var links map[string]string
+	if d.Decode(&links) != nil {
+		return nil, nil
+	}
+	var order []string
+	if field, err = d.Token(); err == nil && field == "ChildOrder" {
+		_ = d.Decode(&order)
+	}
+	return links, order
+}
+
+func orderedChildren(links map[string]string, order []string) []string {
+	names := make([]string, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	for _, name := range order {
+		if _, ok := links[name]; ok && !seen[name] {
+			names = append(names, name)
+			seen[name] = true
+		}
+	}
+	if len(names) < len(links) {
+		for _, name := range slices.Sorted(maps.Keys(links)) {
+			if !seen[name] {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
+	agents := []LiveAgent{}
+	links, order := childLinks(bucket, id)
+	if len(links) == 0 {
+		return agents
+	}
+	childRoot, err := childProfile(root, id, false)
+	var buckets []string
+	if err == nil {
+		buckets, _ = catalogDirs(filepath.Join(childRoot, "sessions", "_"))
+	}
+	for _, name := range orderedChildren(links, order) {
+		child := links[name]
+		if !validID(child) || !agentNamePattern.MatchString(name) {
+			continue
+		}
+		entry := LiveAgent{Name: name, ID: child, Address: address + "/" + name, State: "idle", Agents: []LiveAgent{}}
+		for _, dir := range buckets {
+			info, err := os.Lstat(filepath.Join(dir, child+".json"))
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if live, err := readLiveSession(dir, child); err == nil && live != nil {
+				entry.State = live.State
+			}
+			if depth < maxChildDepth {
+				entry.Agents = liveAgents(childRoot, dir, child, entry.Address, depth+1)
+			}
+			break
+		}
+		agents = append(agents, entry)
+	}
+	return agents
 }

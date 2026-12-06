@@ -121,6 +121,7 @@ func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool,
 		state.Title += " (fork)"
 	}
 	state.Children = nil
+	state.ChildOrder = nil
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0

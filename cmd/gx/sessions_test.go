@@ -125,3 +125,89 @@ func TestLiveSessionsGroupAndSummarize(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLiveSessionTreeCLI(t *testing.T) {
+	profile, repo := t.TempDir(), t.TempDir()
+	parent, err := session.Open(profile, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	if err := parent.TrackLive("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	open := func(s *session.Session, name string) *session.Session {
+		t.Helper()
+		child, err := s.OpenChild(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = child.Close() })
+		return child
+	}
+	lead := open(parent, "reviewer")
+	helper := open(lead, "helper")
+	scout := open(parent, "analyst")
+	if err := scout.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.TrackLive("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.SetWorking(true); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "sessions", "--live", "--all"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return string(out)
+	}
+	read := func() []session.LiveSession {
+		t.Helper()
+		var page struct {
+			Count    int
+			Sessions []session.LiveSession
+		}
+		raw := run("--json")
+		if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Count != len(page.Sessions) {
+			t.Fatal(err, raw)
+		}
+		return page.Sessions
+	}
+	rows := read()
+	if len(rows) != 1 || rows[0].ID != parent.ID() || len(rows[0].Agents) != 2 {
+		t.Fatal(rows)
+	}
+	a, b := rows[0].Agents[0], rows[0].Agents[1]
+	if a.Name != "reviewer" || a.ID != lead.ID() || len(a.Agents) != 1 || b.Name != "analyst" || b.State != "idle" || b.Agents == nil {
+		t.Fatal(a, b)
+	}
+	h := a.Agents[0]
+	if h.Address != parent.ID()+"/reviewer/helper" || h.ID != helper.ID() || h.State != "working" {
+		t.Fatal(h)
+	}
+	raw := run()
+	for _, want := range []string{"1 live session", "├─ reviewer", "│  └─ helper", "└─ analyst", "Read a subagent"} {
+		if !strings.Contains(raw, want) {
+			t.Fatal(raw)
+		}
+	}
+	if err := helper.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if state := read()[0].Agents[0].Agents[0].State; state != "idle" {
+		t.Fatal(state)
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := read(); len(rows) != 0 {
+		t.Fatal(rows)
+	}
+}

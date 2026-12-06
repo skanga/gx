@@ -97,6 +97,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		state.Title = state.Summary.Title
 	}
 	state.Children = nil
+	state.ChildOrder = nil
 	state.Summary = nil
 	state.Language = ""
 	state.ActiveAt = 0

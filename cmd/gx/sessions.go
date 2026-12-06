@@ -218,8 +218,9 @@ func (s sessionListStyle) table(out *strings.Builder, columns []string, rows [][
 		widths[0] = min(widths[0], max(20, room))
 	}
 	for n, row := range all {
-		if n > 1 && columns[1] == "STATUS" && all[n-1][1] == "working" && row[1] != "working" {
+		if len(row) == 0 {
 			out.WriteByte('\n')
+			continue
 		}
 		last := len(row) - 1
 		for last > 0 && row[last] == "" {
@@ -345,7 +346,10 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 		cols = append(cols, "MODEL")
 	}
 	var cells [][]string
-	for _, r := range rows {
+	for i, r := range rows {
+		if i > 0 && rows[i-1].State == "working" && r.State != "working" {
+			cells = append(cells, nil)
+		}
 		row := []string{gateway.SafeLine(r.Title), gateway.SafeLine(r.State), sessionAge(time.UnixMilli(r.Updated)), gateway.SafeLine(r.ID)}
 		if all {
 			row = append(row, style.workspace(r.Workspace))
@@ -354,10 +358,12 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 			row = append(row, gateway.SafeLine(*r.Model))
 		}
 		cells = append(cells, row)
+		cells = appendLiveAgents(cells, r.Agents, "")
 	}
 	style.table(&buf, cols, cells)
 	buf.WriteByte('\n')
 	style.hint(&buf, "Read a session", "gx session <session id> --tail 5")
+	style.hint(&buf, "Read a subagent", "gx session <session id>/<name> --tail 5")
 	flags := ""
 	if all {
 		flags = " --all"
@@ -365,4 +371,16 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 	style.hint(&buf, "Every field", "gx sessions --live"+flags+" --json")
 	_, err := io.WriteString(out, buf.String())
 	return err
+}
+
+func appendLiveAgents(rows [][]string, agents []session.LiveAgent, indent string) [][]string {
+	for i, agent := range agents {
+		branch, nested := "├─ ", "│  "
+		if i == len(agents)-1 {
+			branch, nested = "└─ ", "   "
+		}
+		rows = append(rows, []string{indent + branch + gateway.SafeLine(agent.Name), gateway.SafeLine(agent.State)})
+		rows = appendLiveAgents(rows, agent.Agents, indent+nested)
+	}
+	return rows
 }

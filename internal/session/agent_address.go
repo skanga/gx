@@ -97,6 +97,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		if next.Children == nil {
 			next.Children = map[string]string{}
 		}
+		next.ChildOrder = append(orderedChildren(next.Children, next.ChildOrder), name)
 		next.Children[name] = child.id
 		err = s.saveMetadata(next)
 	}
