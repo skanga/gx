@@ -233,7 +233,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 	for i, t := range detail.History {
 		fmt.Fprintf(&b, "\n[turn %d]\n", max(1, detail.First)+i)
 		if t.CompactedSummary != nil {
-			fmt.Fprintf(&b, "[compacted] removed_turns=%d compactions=%d\n%s\n", t.Removed, t.Compactions, transcriptText(t.Summary))
+			fmt.Fprintf(&b, "[compacted] removed_turns=%d compactions=%d\n%s\n", t.Removed, t.Compactions, transcriptText(t.CompactedSummary.Text()))
 			continue
 		}
 		fmt.Fprintf(&b, "[user]\n%s\n", transcriptText(t.User.Text))
