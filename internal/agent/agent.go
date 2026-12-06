@@ -698,6 +698,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		if ctx.Err() != nil {
 			return a.recordSkipped(call, "cancelled", ctx.Err().Error())
 		}
+		var failure *workspace.FileToolFailure
+		if errors.As(err, &failure) {
+			return a.recordSkipped(call, "error", failure.Error())
+		}
 		var unknown *workspace.UnknownShellSession
 		if errors.As(err, &unknown) && slices.Contains(a.EndedTerminals(), unknown.ID) {
 			envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"tool": "shell", "code": "TerminalEnded", "session_id": unknown.ID, "retryable": false, "message": "This terminal ended with its gx session owner. Start a new terminal with shell action run and tty true."}})
@@ -768,7 +772,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		defer stop()
 	}
 	output, runErr := action.Execute(execCtx)
-	if newInstructions {
+	// Keep a filesystem diagnostic valid JSON. Deliver any new project instructions
+	// with the next successful read of this scope.
+	var fileFailure *workspace.FileToolFailure
+	if newInstructions && !errors.As(runErr, &fileFailure) {
 		learned[action.Instructions] = true
 		output += "\nApplicable project instructions:\n" + action.Instructions
 	}

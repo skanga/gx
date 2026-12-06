@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"io"
-	"regexp"
+
 	"strings"
 
 	"gx/internal/model"
@@ -220,9 +220,6 @@ func gatewayServedBy(data json.RawMessage) string {
 	return name
 }
 
-var gatewaySecret = regexp.MustCompile(`(?i)(bearer[ \t]+|[a-z0-9_]*(?:api[_-]?key|token|password|secret)["']?\s*[:=]\s*["']?)[^\s,"';}]+`)
-var gatewayKey = regexp.MustCompile(`(?:sk-|ghp_|gho_|github_pat_|vcp_)[A-Za-z0-9_-]{12,}`)
-
 // Gateway reports both account denials and scoped key restrictions as HTTP 403.
 func gatewayForbidden(raw []byte, credential string) (detail string, noPass bool) {
 	var payload struct {
@@ -256,8 +253,7 @@ func gatewayForbidden(raw []byte, credential string) (detail string, noPass bool
 	if credential != "" {
 		detail = strings.ReplaceAll(detail, credential, "[redacted]")
 	}
-	detail = gatewaySecret.ReplaceAllString(detail, "${1}[redacted]")
-	detail = safeCallText(gatewayKey.ReplaceAllString(detail, "[redacted]"), 768)
+	detail = safeCallText(model.RedactDiagnostic(detail), 768)
 	lower := strings.ToLower(msg)
 	switch {
 	case strings.Contains(lower, "token pass credits are used up"):

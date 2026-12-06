@@ -1226,6 +1226,37 @@ t.send(b"Recall the selected lines.")
 t.expect(b"Session continued.")
 assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"] == [partial,whole]
 t.close()
+# A failed read stays machine-readable, including when a new instruction file applies.
+repair_dir = repo / "read-recovery"
+repair_dir.mkdir()
+(repair_dir / "AGENTS.md").write_text("RECOVERY_SCOPE")
+(repair_dir / "actual.txt").write_text("Found the requested note.")
+steps = [("read_file", {"path":"read-recovery/missing.txt"}),
+         ("read_file", {"path":"read-recovery"}),
+         ("glob_files", {"path":"read-recovery", "pattern":"*.txt"}),
+         ("read_file", {"path":"read-recovery/actual.txt"})]
+requests.clear()
+t = Terminal(extra_env=job_env)
+t.send(b"Find and read the missing note.")
+t.expect(b"Session continued.")
+results = [m["content"] for m in requests[-1]["messages"] if m["role"]=="tool"]
+missing, directory = (json.loads(raw)["error"] for raw in results[:2])
+assert missing["type"] == "tool_execution_failed" and missing["tool_name"] == "read_file"
+assert missing["details"] == {"field":"path","path":str(repair_dir / "missing.txt"),"error":"FileNotFound"}
+assert directory["details"] == {"field":"path","path":str(repair_dir),"error":"NotRegularFile"}
+assert all("glob_files" in d["suggestion"] for d in (missing, directory))
+assert "actual.txt" in results[2] and "Found the requested note." in results[3]
+assert any("RECOVERY_SCOPE" in result for result in results[2:])
+t.close()
+steps = []
+requests.clear()
+t = Terminal(True, extra_env=job_env)
+assert b"Path not found: read-recovery/missing.txt" in t.output and b"read_file requires a regular file" in t.output
+t.send(b"Recall how you recovered the note.")
+t.expect(b"Session continued.")
+assert [m["content"] for m in requests[-1]["messages"] if m["role"]=="tool"] == results
+t.close()
+shutil.rmtree(repair_dir)
 for path in (alias, note, other):
     path.unlink()
 steps = []

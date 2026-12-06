@@ -9,6 +9,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 type toolCount struct {
@@ -90,6 +91,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	g.repeats = 0
 	if failed {
 		row = "Failed: " + row
+		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
+			result = workspace.FileFailureSummary(c.Name, result, args.Path)
+		}
 		if reason := statusLine(result, 150); reason != "" {
 			row += " · " + reason
 		}

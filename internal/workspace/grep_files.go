@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -101,6 +103,9 @@ type grepHit struct {
 
 func (g *grepResults) scan(ctx context.Context, p *findInput, path, name string, private privateFile) error {
 	f, err := safepath.Open(path, false)
+	if errors.Is(err, os.ErrPermission) {
+		return err
+	}
 	if err != nil {
 		return nil
 	}

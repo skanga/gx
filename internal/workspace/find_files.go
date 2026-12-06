@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -194,6 +195,9 @@ func (a *Action) findFiles(ctx context.Context) (string, error) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		if errors.Is(report.RootError, os.ErrPermission) {
+			return "", report.RootError
+		}
 		if !ok {
 			report.Unreadable = true
 		}
@@ -252,6 +256,10 @@ func (a *Action) findFiles(ctx context.Context) (string, error) {
 			}
 		} else {
 			err = grep.scan(ctx, p, path, findSafe(name, false), private)
+			if info.IsDir() && errors.Is(err, os.ErrPermission) {
+				report.Unreadable = true
+				continue
+			}
 			if err != nil {
 				return "", err
 			}

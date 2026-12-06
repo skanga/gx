@@ -21,6 +21,7 @@ type scanFolder struct {
 }
 
 type Report struct {
+	RootError  error
 	Repository bool
 	Unreadable bool
 	Overlong   int
@@ -78,6 +79,7 @@ func Scan(ctx context.Context, root, ignoreRoot string, report *Report, add func
 			if err != nil {
 				report.Unreadable = true
 				if folder.rel == "" {
+					report.RootError = err
 					return false
 				}
 				continue

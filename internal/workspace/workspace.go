@@ -250,7 +250,7 @@ func (w *Workspace) openTextFile(path string) (*os.File, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is %w", path, errNotRegular)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -269,7 +269,7 @@ func (w *Workspace) openTextFile(path string) (*os.File, error) {
 	}
 	if !opened.Mode().IsRegular() {
 		f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is %w", path, errNotRegular)
 	}
 	if credential.matches(path, opened) {
 		f.Close()
@@ -462,15 +462,19 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	}
 	target, err := w.resolve(raw)
 	if err != nil {
-		return nil, err
+		return nil, fileFailure(call.Name, raw, err)
 	}
 	if call.Name != "shell" {
 		if err := w.checkFile(target); err != nil {
-			return nil, err
+			return nil, fileFailure(call.Name, target, err)
 		}
 	}
 	ins, err := w.Instructions(target)
 	if err != nil {
+		var pe *os.PathError
+		if errors.Is(err, os.ErrPermission) && errors.As(err, &pe) {
+			return nil, fileFailure(call.Name, pe.Path, err)
+		}
 		return nil, err
 	}
 	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, shell: run}
@@ -588,7 +592,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.workspace.jobs.control(ctx, a.shell, a.workspace.ShellSteering)
 	}
 	if err := a.checkTarget(); err != nil {
-		return "", err
+		return "", fileFailure(a.Call.Name, a.Target, err)
 	}
 	switch a.Call.Name {
 	case "write_file", "edit_file":
@@ -599,9 +603,11 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	case "skill", "toolbox":
 		return a.loadSkill(a.workspace.MaxToolResultBytes)
 	case "read_file":
-		return a.readFile()
+		body, err := a.readFile()
+		return body, fileFailure(a.Call.Name, a.Target, err)
 	case "glob_files", "grep_files":
-		return a.findFiles(ctx)
+		body, err := a.findFiles(ctx)
+		return body, fileFailure(a.Call.Name, a.Target, err)
 	case "search", "list_files":
 		return a.discover(ctx)
 	case "shell":

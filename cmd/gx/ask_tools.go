@@ -513,11 +513,8 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 		label = "Failed: " + label
 		if kind == "output read" {
 			label = "Couldn't read more output"
-		} else if call.Name == "read_file" && strings.HasSuffix(result, ": no such file or directory") {
-			label += ": Path not found: " + printableSetting(target)
-		} else if call.Name == "read_file" {
-			line, _, _ := strings.Cut(result, "\n")
-			label += ": " + printableSetting(line)
+		} else if call.Name == "read_file" || call.Name == "glob_files" || call.Name == "grep_files" {
+			label += ": " + printableSetting(workspace.FileFailureSummary(call.Name, result, target))
 		} else {
 			label += " · " + printableSetting(status)
 		}
