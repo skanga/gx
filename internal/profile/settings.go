@@ -308,13 +308,14 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 
 const RexResumeRule = "rex_resume_rule"
 
+const CollapseToolCalls = "collapse_tool_calls"
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
 func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	data, err := SettingsJSON(storage)
 	if err != nil || data == nil {
-		return true, false, err
+		return key != CollapseToolCalls, false, err
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -322,7 +323,7 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	}
 	switch string(doc[key]) {
 	case "":
-		return true, false, nil
+		return key != CollapseToolCalls, false, nil
 	case "true":
 		return true, true, nil
 	case "false":

@@ -53,6 +53,9 @@ func (s *replyStream) flush() {
 func (s *replyStream) push(text string) {
 	s.terminal.mu.Lock()
 	defer s.terminal.mu.Unlock()
+	if text != "" {
+		s.terminal.flushGroupLocked()
+	}
 	if s.terminal.raw {
 		s.terminal.activeReply = s
 		s.source.WriteString(text)

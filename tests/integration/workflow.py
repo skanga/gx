@@ -956,6 +956,34 @@ def configure(*args):
 assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
 steps = []
 requests, reviews = [], []
+# Collapsed tool groups retain each result in the full transcript and on resume.
+collapsed_env = dict(env, GX_HOME=str(tmp / "collapsed-tools"), NO_COLOR="1")
+def collapse_config(*args):
+    return json.loads(subprocess.check_output([binary, "config", *args, "--json"], cwd=repo, env=collapsed_env))
+assert collapse_config("get", "collapse_tool_calls")["entries"][0]["value"] is False
+collapse_config("set", "collapse_tool_calls", "true")
+for name in ("one", "two"):
+    (repo / ("collapse-" + name)).write_text("full transcript marker " + name)
+steps = [("read_file", {"path": "collapse-one"}), ("read_file", {"path": "collapse-two"})]
+requests.clear()
+t = Terminal(extra_env=collapsed_env)
+t.send(b"Read both fixture files.")
+t.expect("● Read files".encode())
+t.expect(b"Session continued.")
+assert b"full transcript marker" not in t.output
+t.close()
+t = Terminal(True, extra_env=collapsed_env)
+assert "● Read files".encode() in t.output and b"full transcript marker" not in t.output
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+t.expect(b"full transcript marker one")
+t.expect(b"full transcript marker two")
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+t.close()
+steps = []
+requests.clear()
+
 def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r

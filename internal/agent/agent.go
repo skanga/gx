@@ -48,6 +48,7 @@ type Agent struct {
 	RememberForContinue bool
 	MCP                 *mcp.Runtime
 	Profile             string
+	HideToolOutput      bool
 	ToolEvent           func(call model.Call, status, result string, edit *session.EditSummary)
 	Provider            Provider
 	Workspace           *workspace.Workspace
@@ -661,7 +662,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "started", "", nil)
 	}
-	if call.Name != "ask_user_question" || a.ShowQuestionResult == nil {
+	if !a.HideToolOutput && (call.Name != "ask_user_question" || a.ShowQuestionResult == nil) {
 		a.Print(fmt.Sprintf("\n[%s] %s\n", call.Name, call.Arguments))
 	}
 	if err := ctx.Err(); err != nil {
@@ -797,6 +798,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, status, output, summary)
 	}
+	if a.HideToolOutput {
+		return nil
+	}
 	if call.Name == "shell" && runErr == nil {
 		var result struct {
 			Output      string
@@ -839,7 +843,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 }
 
 func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
-	a.Print(reason + "\n")
+	if !a.HideToolOutput {
+		a.Print(reason + "\n")
+	}
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err
 	}

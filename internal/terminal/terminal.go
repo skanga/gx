@@ -111,6 +111,8 @@ type Terminal struct {
 	Storage, Repo      string
 	Version            string
 	sessionTitles      bool
+	collapseTools      bool
+	group              toolGroup
 	rexSessionRename   bool
 	statusItems        map[string]bool
 	workspaceLabel     string
@@ -173,6 +175,9 @@ func (t *Terminal) printRendered(s string) {
 func (t *Terminal) printWithLayout(s string, layout func(int) string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if strings.TrimSpace(s) != "" {
+		t.flushGroupLocked()
+	}
 	if t.raw {
 		t.display.append(s, layout)
 	}
@@ -420,6 +425,7 @@ func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (st
 }
 
 func (t *Terminal) awaitQuestion(q question) (string, error) {
+	t.flushGroup()
 	ctx := q.ctx
 	if t.raw {
 		t.setPromptOpen(true)
@@ -441,14 +447,32 @@ func (t *Terminal) awaitQuestion(q question) (string, error) {
 func (t *Terminal) transcript() {
 	messages := t.Agent.Session.Messages()
 	ops := t.Agent.Session.Operations()
+	byID := map[string]session.Operation{}
 	questions := map[string]session.Operation{}
 	for _, op := range ops {
+		byID[op.Call.ID] = op
 		if op.Call.Name == "ask_user_question" && op.Status == "completed" {
 			questions[op.Call.ID] = op
 		}
 	}
 	for i, m := range messages {
-		if m.Content != "" && m.Role != model.SummaryRequestRole {
+		op, known := byID[m.ToolCallID]
+		if t.collapseTools && m.Role == "tool" && known && op.Call.Name != "ask_user_question" {
+			var stats *session.EditSummary
+			if op.Edit != nil {
+				_, s := session.FormatEditWithSummary(*op.Edit)
+				stats = &s
+			}
+			status := op.Status
+			if status == "" {
+				status = "completed"
+				if m.ToolFailed {
+					status = "failed"
+				}
+			}
+			t.observeTool(op.Call, status, m.Content, stats)
+		} else if m.Content != "" && m.Role != model.SummaryRequestRole {
+			t.flushGroup()
 			op, question := questions[m.ToolCallID]
 			if m.Role == "assistant" {
 				t.replayAssistant(m.Content)
@@ -457,17 +481,22 @@ func (t *Terminal) transcript() {
 			}
 		}
 		for _, call := range m.Calls {
-			if _, question := questions[call.ID]; !question {
+			if _, ok := byID[call.ID]; !ok {
+				byID[call.ID] = session.Operation{Call: call}
+			}
+			if _, question := questions[call.ID]; !question && !t.collapseTools {
 				t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
 			}
 		}
 		if m.InterruptedReply != "" {
+			t.flushGroup()
 			t.replayAssistant(m.InterruptedReply)
 			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
 				t.print("[interrupted]\n")
 			}
 		}
 	}
+	t.flushGroup()
 	for _, op := range ops {
 		if op.Status == "uncertain" {
 			t.print("Unknown outcome: " + op.Call.Name + " " + op.Call.Arguments + "\n")
@@ -951,6 +980,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), state))
 		}()
+	}
+	t.collapseTools, _, runErr = profile.JSONBoolSetting(t.Storage, profile.CollapseToolCalls)
+	if runErr != nil {
+		t.print("Collapse tool calls: " + runErr.Error() + "\n")
+		runErr = nil
+	}
+	t.Agent.HideToolOutput = t.collapseTools
+	previousToolEvent := t.Agent.ToolEvent
+	t.Agent.ToolEvent = func(c model.Call, status, result string, e *session.EditSummary) {
+		if previousToolEvent != nil {
+			previousToolEvent(c, status, result, e)
+		}
+		if t.collapseTools {
+			t.observeTool(c, status, result, e)
+		}
 	}
 	if interactiveTTY {
 		t.markdownOutput = outputFile
@@ -1751,6 +1795,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(q.text + "\n")
 			t.draw(prefix, &input)
 		case err := <-done:
+			t.flushGroup()
 			if t.raw {
 				t.refreshContextLabel()
 			}
@@ -2206,15 +2251,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								loadHistory()
 							}
 						}
-					} else if key == profile.RexSessionRename || key == profile.SessionTitles {
+					} else if key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.CollapseToolCalls {
 						setting := &t.rexSessionRename
 						if key == profile.SessionTitles {
 							setting = &t.sessionTitles
+						} else if key == profile.CollapseToolCalls {
+							setting = &t.collapseTools
 						}
 						v := !*setting
 						_, err = profile.SetJSONBoolSetting(t.Storage, key, &v)
 						if err == nil {
 							*setting = v
+							t.Agent.HideToolOutput = t.collapseTools
 						}
 					} else {
 						err = t.toggleStatusItem(key)

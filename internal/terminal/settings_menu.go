@@ -23,6 +23,7 @@ var settingsRows = []settingRow{
 	{"context", "Status line context", "Interface", "Show context usage in the status line"},
 	{"session", "Status line session", "Interface", "Show the session title in the status line"},
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
+	{profile.CollapseToolCalls, "Collapse tool calls", "Interface", "Show only a summary for each group of tool calls"},
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
@@ -48,7 +49,7 @@ func (p *settingsPanel) rows() []settingRow {
 	var rows []settingRow
 	query := strings.ToLower(strings.TrimSpace(string(p.query.text)))
 	for _, row := range settingsRows {
-		if p.statusOnly && row.category != "Interface" || p.category != 0 && settingsCategories[p.category] != row.category {
+		if p.statusOnly && !strings.HasPrefix(row.label, "Status line ") || p.category != 0 && settingsCategories[p.category] != row.category {
 			continue
 		}
 		if strings.Contains(strings.ToLower(row.label+" "+row.category+" "+row.description), query) {
@@ -128,6 +129,8 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.CollapseToolCalls:
+		return onOff(t.collapseTools)
 	case profile.SessionTitles:
 		return onOff(t.sessionTitles)
 	case profile.RexSessionRename:

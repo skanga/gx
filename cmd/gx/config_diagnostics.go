@@ -83,7 +83,7 @@ func projectSettingFix(key, file string) string {
 		return "set " + key + " with gx config set " + key + " <value>"
 	case "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers":
 		return "use gx mcp approve or gx mcp reject to manage workspace approvals"
-	case "status_line", "shortcuts", "experimental", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.UltrafastSetting, "effort", "workspaces", "context_limits", "tool_placement", "skill_symlink_authorities":
+	case "status_line", "shortcuts", "experimental", profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.CollapseToolCalls, profile.UltrafastSetting, "effort", "workspaces", "context_limits", "tool_placement", "skill_symlink_authorities":
 		return "move " + key + " from " + file + " to the profile settings.json"
 	}
 	return ""
