@@ -17,17 +17,19 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
-	Notice       func(string)
-	Confirm      Confirmation
-	releaseMods  func()
-	AgentServers profile.NameList
-	ctx          context.Context
-	storage, cwd string
-	servers      []Server
-	connections  map[string]*connection
-	aliases      map[string]Match
-	reserved     map[string]toolIdentity
-	failures     map[string]error
+	InstructionBytes       int
+	InstructionLimitSource string
+	Notice                 func(string)
+	Confirm                Confirmation
+	releaseMods            func()
+	AgentServers           profile.NameList
+	ctx                    context.Context
+	storage, cwd           string
+	servers                []Server
+	connections            map[string]*connection
+	aliases                map[string]Match
+	reserved               map[string]toolIdentity
+	failures               map[string]error
 }
 
 var errOperationTimeout = errors.New("MCP operation timeout")
@@ -39,11 +41,12 @@ func (e catalogRefusal) Error() string { return string(e) }
 type toolIdentity struct{ server, name string }
 
 type Match struct {
-	Name        string          `json:"name"`
-	Server      string          `json:"server"`
-	Description string          `json:"description"`
-	Arguments   json.RawMessage `json:"arguments,omitempty"`
-	wireName    string
+	Name            string          `json:"name"`
+	Server          string          `json:"server"`
+	Description     string          `json:"description"`
+	Arguments       json.RawMessage `json:"arguments,omitempty"`
+	fullDescription string
+	wireName        string
 }
 
 func sameServer(s, v *Server) bool {
@@ -200,7 +203,7 @@ func (r *Runtime) ReviewSchema(alias string) string {
 		Name        string          `json:"name"`
 		Description string          `json:"description"`
 		InputSchema json.RawMessage `json:"inputSchema"`
-	}{"function", alias, m.Description, m.Arguments})
+	}{"function", alias, r.Selected(m).Description, m.Arguments})
 	if err != nil {
 		return ""
 	}
@@ -292,7 +295,7 @@ func (r *Runtime) load(s *Server) error {
 			alias = base[:min(len(base), 64-len(suffix))] + suffix
 		}
 		r.reserved[alias] = identity
-		r.aliases[alias] = Match{Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, wireName: t.Name}
+		r.aliases[alias] = Match{Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name}
 	}
 	return nil
 }
@@ -328,12 +331,18 @@ func (r *Runtime) Open(name string) (string, error) {
 			}
 		}
 		sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
-		page, err := json.Marshal(map[string]any{"tools": tools, "count": len(tools), "total_matches": len(tools)})
-		if err != nil {
-			return "", err
-		}
-		if len(tools) > 0 && len(tools) <= 10 && len(page) <= 8192 {
-			return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, page), nil
+		if len(tools) > 0 && len(tools) <= 10 {
+			selected := slices.Clone(tools)
+			for i, m := range selected {
+				selected[i] = r.Selected(m)
+			}
+			page, err := json.Marshal(map[string]any{"tools": selected, "count": len(tools), "total_matches": len(tools)})
+			if err != nil {
+				return "", err
+			}
+			if len(page) <= 8192 {
+				return fmt.Sprintf("Tools of MCP server %s, each with its arguments:\n%s\nRun one with toolbox run: its name and arguments matching its schema.", name, page), nil
+			}
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Tools of MCP server %s, one per line with what it does:\n", name)
@@ -347,7 +356,7 @@ func (r *Runtime) Open(name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		result = m
+		result = r.Selected(m)
 	}
 	data, err := json.Marshal(result)
 	return string(data), err
@@ -379,6 +388,10 @@ func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
 			unavailable = append(unavailable, s.Name)
 			continue
 		}
+		instructionTerms := ""
+		if p := r.connections[s.Name].instructions; p != nil {
+			instructionTerms = strings.ToLower(utf8Prefix(*p, defaultInstructionBytes))
+		}
 		for _, m := range r.aliases {
 			if m.Server != s.Name {
 				continue
@@ -387,7 +400,7 @@ func (r *Runtime) Search(query, server string) ([]Match, []string, error) {
 			for _, term := range words {
 				if strings.Contains(strings.ToLower(m.Name), term) {
 					score += 3
-				} else if strings.Contains(strings.ToLower(m.Description), term) {
+				} else if strings.Contains(strings.ToLower(m.fullDescription), term) || strings.Contains(instructionTerms, term) {
 					score++
 				}
 			}

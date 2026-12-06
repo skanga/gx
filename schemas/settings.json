@@ -140,12 +140,15 @@
     },
     "context_limits": {
       "type": "object",
-      "description": "Byte limits on project instructions and skills.",
+      "description": "Byte limits on project instructions, MCP server instructions, skills and image analysis.",
       "properties": {
         "project_instruction_file_bytes": {
           "$ref": "#/$defs/byte_limit"
         },
         "project_instructions_total_bytes": {
+          "$ref": "#/$defs/byte_limit"
+        },
+        "mcp_server_instructions_bytes": {
           "$ref": "#/$defs/byte_limit"
         },
         "skill_description_bytes": {

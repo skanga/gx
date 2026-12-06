@@ -394,6 +394,11 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 		}
 	}
 	remote = remote[start:min(start+q.limit, remoteTotal)]
+	previews := make([]string, len(remote))
+	for i, m := range remote {
+		previews[i] = m.Description
+		remote[i] = w.MCP.Selected(m)
+	}
 	allTools := len(tools)
 	for {
 		counts := map[string]int{"skills": len(rows), "mcp_tools": 0}
@@ -436,6 +441,7 @@ func (q *toolboxSearch) output(w *Workspace) (string, error) {
 			last := len(remote) - 1
 			if remote[last].Arguments != nil {
 				remote[last].Arguments = nil
+				remote[last].Description = previews[last]
 			} else {
 				remote = remote[:last]
 			}

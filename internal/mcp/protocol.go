@@ -20,9 +20,10 @@ var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
 type Tool struct {
-	schema      json.RawMessage
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	fullDescription string
+	schema          json.RawMessage
+	Name            string `json:"name"`
+	Description     string `json:"description"`
 }
 type omissions struct {
 	Count  int    `json:"count"`
@@ -30,6 +31,7 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	instructions        *string
 	forms               bool
 	version             string
 	direct              directSlot
@@ -244,6 +246,9 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	if err != nil {
 		return "", false, errors.New("invalid server capabilities")
 	}
+	if !legacy {
+		c.keepInstructions(desc)
+	}
 	if legacy && c.http != nil {
 		c.http.listenLegacy(c)
 	}
@@ -279,6 +284,7 @@ func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessa
 	if json.Unmarshal(desc["protocolVersion"], &version) != nil || !slices.Contains(legacyVersions, version) {
 		return nil, errors.New("unsupported MCP version")
 	}
+	c.keepInstructions(desc)
 	c.version = version
 	if c.http != nil {
 		c.http.sessionMu.Lock()

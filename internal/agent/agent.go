@@ -339,6 +339,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			diagnostics = append(diagnostics, "MCP configuration: "+err.Error())
 		}
 		diagnostics = append(diagnostics, notes...)
+		runtime.InstructionBytes, runtime.InstructionLimitSource = turnWorkspace.ContextLimits.MCPInstructionLimit()
 		if runtime.Configured() {
 			turnWorkspace.MCP = runtime
 		} else {

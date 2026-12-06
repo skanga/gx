@@ -5076,17 +5076,25 @@ for mode in ("modern", "legacy"):
     cfg["env"]["MODE"] = mode
     mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
     requests.clear()
-    steps = [("toolbox", {"search": "echo", "server": "fixture", "limit": 1}),
+    steps = [("toolbox", {"search": "Handbook", "server": "fixture", "limit": 1}),
              ("toolbox", {"open": alias, "kind": "tool"}),
              ("toolbox", {"run": alias, "arguments": typed})]
-    t = Terminal(flags=("--full-access",))
+    extra = ("--context-limit", "mcp_server_instructions_bytes=10") if mode == "legacy" else ()
+    t = Terminal(flags=("--full-access", *extra))
     exchange(t, "Find the fixture echo tool, inspect it, and call it.")
     messages = requests[-1]["messages"]
     outputs = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
     found = outputs[0]["mcp_tools"][0]
     assert found["name"] == alias and found["arguments"]["type"] == "object"
     assert outputs[0]["counts"]["mcp_tools"] == 1 and outputs[0]["next_cursor"]
-    assert outputs[1]["name"] == alias
+    assert outputs[1]["name"] == alias and outputs[1]["description"] == found["description"]
+    description = found["description"]
+    assert description.startswith(" Echo text.&#x0a;More.\n\nServer instructions: Handbook&#x0a;")
+    if mode == "legacy":
+        assert 'action="truncated"' in description and 'effective_bytes="10" source="command line"' in description
+        assert "catalog" not in description
+    else:
+        assert description.endswith("Use &lt;catalog&gt; &amp; café.")
     assert outputs[2] == {"server": "fixture", "tool": alias,
                           "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "isError": False}}
     assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 1

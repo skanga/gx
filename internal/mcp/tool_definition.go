@@ -99,6 +99,7 @@ func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
 		return Tool{}, "a name is used by two tools"
 	}
 	description, _ := def["description"].(string)
+	t.fullDescription = description
 	first, _, _ := strings.Cut(description, "\n")
 	t.Description = strings.Trim(first, " \t\v\f\r")
 	seen[t.Name] = true

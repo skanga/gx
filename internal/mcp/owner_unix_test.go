@@ -99,7 +99,7 @@ func TestSharedOwnerLifecycle(t *testing.T) {
 	attach := func(peer pipeEnd) *connection {
 		c := sharedConnection(peer, a)
 		version, tools, err := c.attach()
-		if err != nil || version != "2025-03-26" || !tools {
+		if err != nil || version != "2025-03-26" || !tools || c.instructions == nil || !strings.HasPrefix(*c.instructions, "Handbook") {
 			t.Fatalf("attach: %s %v %v", version, tools, err)
 		}
 		return c

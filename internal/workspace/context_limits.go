@@ -54,7 +54,7 @@ func (limits *ContextLimits) Set(spec string) error {
 
 func (limits *ContextLimits) set(key, value, source string) error {
 	switch key {
-	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "image_adapter_output_bytes":
+	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "mcp_server_instructions_bytes", "image_adapter_output_bytes":
 	default:
 		return fmt.Errorf("unknown context limit %q", key)
 	}
@@ -212,6 +212,10 @@ func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
 		}
 	}
 	return prefix, nil
+}
+
+func (limits ContextLimits) MCPInstructionLimit() (int, string) {
+	return limits.resolve("mcp_server_instructions_bytes", 2<<10)
 }
 
 func (limits ContextLimits) VisionOutputBytes() int {

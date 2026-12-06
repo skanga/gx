@@ -671,6 +671,8 @@ func TestLegacySessionRenewalBoundaries(t *testing.T) {
 			c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
 			defer c.close()
 			c.version, c.http.version, c.http.session = "2025-06-18", "2025-06-18", tc.session
+			old := "old instructions"
+			c.instructions = &old
 			var calls, inits int
 			var firstID string
 			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -720,6 +722,9 @@ func TestLegacySessionRenewalBoundaries(t *testing.T) {
 				}
 			})
 			_, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)})
+			if inits == 1 && !tc.initFails && c.instructions != nil {
+				t.Fatal("expired session instructions survived renewal")
+			}
 			if tc.repeat404 && !errors.Is(err, httpStatusError(404)) || tc.initFails && !errors.Is(err, httpStatusError(503)) || !tc.repeat404 && !tc.initFails && err != nil || calls != tc.calls || inits != tc.inits {
 				t.Fatalf("calls=%d inits=%d err=%v", calls, inits, err)
 			}

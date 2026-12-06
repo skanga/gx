@@ -172,7 +172,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
 		return
 	}
-	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools, "urlCompletions": true}}) != nil {
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true}}) != nil {
 		return
 	}
 	go func() {
@@ -314,6 +314,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 			return "", false, errors.New("invalid MCP owner response")
 		}
 		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
+		client.keepInstructions(result)
 		client.version = version
 		client.modern = version == modernVersion
 		return version, tools, nil

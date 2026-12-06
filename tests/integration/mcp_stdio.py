@@ -44,6 +44,7 @@ def complete_urls():
     send(dict(method="notifications/elicitation/complete", params={"elicitationId": "private-id#second"}))
 
 
+server_context = {"instructions": "Handbook\nUse <catalog> & café."}
 held_id = None
 listen_id = None
 catalog_page = 0
@@ -93,7 +94,7 @@ for line in sys.stdin:
         if mode == "legacy" or mode.startswith("direct-"):
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
-            send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}))
+            send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, **server_context}))
     elif method == "subscriptions/listen" and mode == "partial-ack":
         listen_id = msg["id"]
     elif method == "notifications/cancelled" and mode == "partial-ack":
@@ -114,7 +115,7 @@ for line in sys.stdin:
                 assert caps=={}
             else:
                 assert caps=={"elicitation":{"form":{},"url":{}}}, caps
-        send(dict(id=msg["id"], result={"protocolVersion": version, "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}}))
+        send(dict(id=msg["id"], result={"protocolVersion": version, "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}, **server_context}))
     elif method == "tools/list":
         if mode in ("catalog-validation", "catalog-large"):
             tool = {"name": "echo", "inputSchema": {"type": "object"}}
