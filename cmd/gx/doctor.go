@@ -101,6 +101,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
 	}
+	d.checkHooks(storage)
 	for _, theme := range profile.ThemeCatalog(storage) {
 		if theme.Diagnostic != "" {
 			d.add("Themes", "theme", "warn", theme.Diagnostic, "fix the theme file or select another with /theme")

@@ -172,3 +172,82 @@ func TestDoctorCLI(t *testing.T) {
 		t.Fatal(raw)
 	}
 }
+
+func TestStatusAndDoctorReportWorkspaceHooks(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(exe, append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODEL=fixture", "GX_HOME="+home, "GX_PROVIDER=chat", "GX_API_KEY=fixture")
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v: %s", args, err, raw)
+		}
+		return string(raw)
+	}
+	hooks := filepath.Join(repo, ".gx", "hooks.json")
+	if err := os.Mkdir(filepath.Dir(hooks), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const doc = `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"true","id":"guard"}]}]}}`
+	if err := os.WriteFile(hooks, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want hookSummary, text, severity string) {
+		t.Helper()
+		var status struct{ Hooks *hookSummary }
+
+		if err := json.Unmarshal([]byte(run("status", "--json")), &status); err != nil {
+			t.Fatal(err)
+		}
+		h := status.Hooks
+		if h == nil || *h != want {
+			t.Fatalf("hook status: %+v", h)
+		}
+		if got := run("status"); !strings.Contains(got, "[status] hooks="+text+"\n") {
+			t.Fatal(got)
+		}
+		var d diagnosis
+		if err := json.Unmarshal([]byte(run("doctor", "--json")), &d); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range d.Checks {
+			if c.Name == "hooks" {
+				if c.Status != severity {
+					t.Fatal(c)
+				}
+				return
+			}
+		}
+		t.Fatal("missing hooks check")
+	}
+	expect(hookSummary{Count: 1, Waiting: 1}, "off (experimental.hooks)", "ok")
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"hooks":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Count: 1, Waiting: 1}, "1 (0 trusted, 1 waiting for trust)", "ok")
+	run("hook", "trust")
+	expect(hookSummary{Enabled: true, Count: 1, Trusted: 1}, "1 (1 trusted, 0 waiting for trust)", "ok")
+	if err := os.WriteFile(hooks, []byte(strings.Replace(doc, "true", "false", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Count: 1, Changed: 1}, "1 (0 trusted, 0 waiting for trust, 1 changed)", "ok")
+	run("hook", "disable", "guard")
+	expect(hookSummary{Enabled: true, Count: 1, Disabled: 1}, "1 (0 trusted, 0 waiting for trust, 1 disabled)", "ok")
+	if err := os.WriteFile(hooks, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Problems: 1}, "0 (0 trusted, 0 waiting for trust, 1 problem)", "warn")
+	if err := os.WriteFile(filepath.Join(home, "hooks-trust.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Problems: 2, TrustRefused: true}, "0 (0 trusted, 0 waiting for trust, 2 problems; the trust file was refused)", "warn")
+}

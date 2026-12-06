@@ -148,6 +148,14 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	data["mode"] = mode
 	data["modes"] = profile.ModeChoices()
 	field("workspace", w.Root)
+	if inventory, err := profile.LoadHooks(storage, w.Root); err == nil {
+		summary := summarizeHooks(inventory)
+		data["hooks"] = summary
+		fmt.Fprintf(&text, "[status] hooks=%s\n", summary.statusText())
+	} else {
+		data["hooks"] = nil
+		text.WriteString("[status] hooks=unavailable\n")
+	}
 	field("gx_home", storage)
 	field("history_turns", 0)
 	field("session_permission_grants", 0)
