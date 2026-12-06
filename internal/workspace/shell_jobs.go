@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,13 +18,54 @@ import (
 	"gx/internal/mcpbridge"
 )
 
+var mcpCallSlots = make(chan struct{}, 16)
+
+type MCPRoomTimeout time.Duration
+
+func (wait MCPRoomTimeout) Error() string {
+	return fmt.Sprintf("gx already runs 16 gx mcp call requests at once in this process, and this one waited %d ms. Nothing ran.", time.Duration(wait).Milliseconds())
+}
+
+func reserveMCPCall(ctx context.Context) error {
+	wait := 2 * time.Minute
+	if ms, err := strconv.ParseUint(os.Getenv("GX_TEST_MCP_CALL_ROOM_WAIT_MS"), 10, 32); err == nil && ms > 0 {
+		wait = time.Duration(ms) * time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case mcpCallSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return MCPRoomTimeout(wait)
+	}
+}
+
 // ShellSteering belongs to a single turn. Only newly started jobs that yield
 // for steering follow that turn's cancellation.
 type ShellSteering struct {
+	review   sync.Mutex // Serializes approval prompts and MCP catalog access.
 	Call     func(context.Context, string, string) mcpbridge.Reply
 	Lookup   func(string, string) (string, error)
 	Watch    func() (bool, <-chan struct{})
 	detached []*shellJob
+}
+
+func (s *ShellSteering) executeCall(ctx context.Context, j *shellJob, req mcpbridge.Request) {
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(j.ctx, cancel)
+	defer stop()
+	req.Execute(callCtx, func(ctx context.Context, target, args string) mcpbridge.Reply {
+		s.review.Lock()
+		defer s.review.Unlock()
+		if err := ctx.Err(); err != nil {
+			return mcpbridge.Reply{Code: 1, Text: err.Error()}
+		}
+		return s.Call(ctx, target, args)
+	})
 }
 
 func (s *ShellSteering) StopDetached() {
@@ -352,12 +394,24 @@ func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration
 	if j.bridge != nil && steering != nil && steering.Lookup != nil {
 		requests = j.bridge.Requests
 	}
+	// Each accepted request holds the follower until its reply is written.
+	const maxWaiting = 64
+	finished := make(chan struct{}, maxWaiting)
+	pending := 0
 waiting:
 	for {
+		incoming := requests
+		if pending == maxWaiting {
+			incoming = nil
+		}
+
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case req := <-requests:
+			break waiting
+		case <-finished:
+			pending--
+			continue
+		case req := <-incoming:
 			select {
 			case <-j.done:
 				req.Respond("", errors.New("The shell command has ended."))
@@ -365,14 +419,16 @@ waiting:
 			default:
 			}
 			if req.Verb == "call" && steering.Call != nil {
-				callCtx, cancel := context.WithCancel(ctx)
-				stop := context.AfterFunc(j.ctx, cancel)
-				req.Execute(callCtx, steering.Call)
-				stop()
-				cancel()
+				pending++
+				go func() {
+					defer func() { finished <- struct{}{} }()
+					steering.executeCall(ctx, j, req)
+				}()
 				continue
 			}
+			steering.review.Lock()
 			text, err := steering.Lookup(req.Verb, req.Target)
+			steering.review.Unlock()
 			req.Respond(text, err)
 			continue
 		case <-j.done:
@@ -390,6 +446,13 @@ waiting:
 		if steered {
 			break
 		}
+	}
+	for pending > 0 {
+		<-finished
+		pending--
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()

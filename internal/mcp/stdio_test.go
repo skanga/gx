@@ -118,7 +118,7 @@ func TestPrivateStdioCancelByRequestID(t *testing.T) {
 	run := func(ctx context.Context, tag string) <-chan error {
 		finished := make(chan error, 1)
 		go func() {
-			result, err := r.RunCommand(ctx, alias, fmt.Sprintf(`{"tag":%q}`, tag), "")
+			result, err := r.RunCommand(ctx, alias, fmt.Sprintf(`{"tag":%q}`, tag), "", nil)
 			if err == nil && result != tag+"\n" {
 				err = fmt.Errorf("expected %s, got %q", tag, result)
 			}

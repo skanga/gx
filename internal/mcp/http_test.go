@@ -795,7 +795,7 @@ func TestModernHTTPInterruptedCommandKeepsOtherRequestsAlive(t *testing.T) {
 	run := func(ctx context.Context, tag string) <-chan error {
 		done := make(chan error, 1)
 		go func() {
-			value, err := runtime.RunCommand(ctx, "mcp_remote_echo", fmt.Sprintf(`{"tag":%q}`, tag), "")
+			value, err := runtime.RunCommand(ctx, "mcp_remote_echo", fmt.Sprintf(`{"tag":%q}`, tag), "", nil)
 			if err == nil && value != tag+"\n" {
 				err = fmt.Errorf("wrong caller received %q", value)
 			}

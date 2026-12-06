@@ -34,7 +34,6 @@ type httpWire struct {
 	notice           func(map[string]json.RawMessage) bool
 	listener         sync.WaitGroup
 	stopLegacy       context.CancelFunc
-	projections      map[string][]projection
 	ctx              context.Context
 	client           *http.Client
 	server           *Server
@@ -45,7 +44,7 @@ type httpWire struct {
 
 func openHTTP(parent context.Context, s *Server) *connection {
 	ctx, cancel := context.WithCancel(parent)
-	w := &httpWire{projections: map[string][]projection{}, ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	w := &httpWire{ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	c := &rpcClient{http: w}
 	w.direct = &c.direct
 	w.notice = c.observe
@@ -111,10 +110,10 @@ func (w *httpWire) cancelCall(id int) {
 }
 
 func (w *httpWire) exchange(message map[string]any, modern bool) (map[string]json.RawMessage, error) {
-	return w.exchangeContext(w.ctx, message, modern)
+	return w.exchangeContext(w.ctx, message, modern, nil)
 }
 
-func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, modern bool) (map[string]json.RawMessage, error) {
+func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, modern bool, fields []projection) (map[string]json.RawMessage, error) {
 	var payload bytes.Buffer
 	if err := encodeMessage(&payload, message); err != nil {
 		return nil, err
@@ -134,7 +133,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 			p := message["params"].(map[string]any)
 			name := p["name"].(string)
 			req.Header.Set("Mcp-Name", encodeHeaderValue(name))
-			if err := projectArguments(req.Header, w.projections[name], p["arguments"].(json.RawMessage)); err != nil {
+			if err := projectArguments(req.Header, fields, p["arguments"].(json.RawMessage)); err != nil {
 				return nil, err
 			}
 		}

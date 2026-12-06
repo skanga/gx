@@ -16,8 +16,12 @@ if "LIFECYCLE" in os.environ:
     atexit.register(record, "stop")
 
 
+output_lock = threading.Lock()
+
+
 def send(message):
-    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    with output_lock:
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
 def change_catalog(listen_id):
@@ -184,6 +188,13 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "parallel-shell":
+            def answer(call_id, tag):
+                while not Path(os.environ["RELEASE"]).exists():
+                    time.sleep(.01)
+                send(dict(id=call_id, result={"content":[{"type":"text","text":str(tag)}]}))
+            threading.Thread(target=answer, args=(msg["id"], msg["params"]["arguments"]["tag"]), daemon=True).start()
+            continue
         if mode == "overlapping-calls":
             tag = msg["params"]["arguments"]["tag"]
             if tag in ("first", "second"):

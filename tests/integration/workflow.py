@@ -5364,6 +5364,72 @@ assert call_file.stat().st_size==1536*1024+10 and f"wrote {call_file.stat().st_s
 assert len(seen)<2048 and "DATA_TAIL" in seen and "invalid=2" in seen and "failure=6" in seen, seen
 assert "bad input\nsecond\\x1b[31m" in seen and not (tmp/"failed.txt").read_bytes()
 assert wire.read_text().splitlines().count("tools/call")==2
+# Hold sixteen calls at the same server and observe admission through its wire log.
+for count, room_timeout in ((80, False), (17, True)):
+    results = tmp / f"parallel-shell-{count}"
+    results.mkdir()
+    release = results / "release"
+    cfg["env"].update(MODE="parallel-shell", RELEASE=str(release))
+    mcp_file.write_text(json.dumps({"mcpServers":{"fixture":cfg}}))
+    requests.clear()
+    wire.write_text("")
+    command = (f"cd {shlex.quote(str(results))} || exit 1; "
+               f"for i in $(seq 1 {count}); do "
+               f"""({run_echo} '{{"tag":'\"$i\"'}}' > "$i.out" 2> "$i.err"; echo $? > "$i.code") & """
+               "done; wait")
+    steps = [("shell", {"command":command, "yield_time_ms":60000})]
+    t = Terminal(flags=("ask","--yolo","--no-save","--no-color","Run the parallel tools."),
+                 extra_env={"GOMAXPROCS":"1","GX_TEST_MCP_CALL_ROOM_WAIT_MS":"1500" if room_timeout else "120000"},
+                 first_output=b"gx ask --help")
+    deadline = time.monotonic()+35
+    try:
+        while wire.read_text().splitlines().count("tools/call") < 16:
+            assert time.monotonic()<deadline, (wire.read_text(), list(results.glob("*.err"))[:4])
+            time.sleep(.02)
+        if room_timeout:
+            while not list(results.glob("*.code")):
+                assert time.monotonic()<deadline
+                time.sleep(.02)
+        else:
+            time.sleep(.35)
+            assert not list(results.glob("*.code"))
+        assert wire.read_text().splitlines().count("tools/call")==16
+    finally:
+        release.touch()
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    busy = 0
+    for i in range(1,count+1):
+        code = (results/f"{i}.code").read_text().strip()
+        data = (results/f"{i}.out").read_text()
+        if code=="4":
+            assert room_timeout and not data and "Nothing ran" in (results/f"{i}.err").read_text()
+            busy += 1
+        else:
+            assert code=="0" and data==f"{i}\n",(i,code,data,(results/f"{i}.err").read_text())
+    assert busy==int(room_timeout)
+    assert wire.read_text().splitlines().count("tools/call")==count-busy
+# Losing one caller sends its cancellation to the server while a sibling is held.
+cfg["env"]["MODE"]="overlapping-calls"
+mcp_file.write_text(json.dumps({"mcpServers":{"fixture":cfg}}))
+requests.clear()
+wire.write_text("")
+results=tmp/"parallel-shell-interrupt"
+results.mkdir()
+command=(f"cd {shlex.quote(str(results))} || exit 1; "
+         f"""{run_echo} '{{"tag":"first"}}' > first.out 2> first.err & first=$!; """
+         f"""{run_echo} '{{"tag":"second"}}' > second.out 2> second.err & second=$!; """
+         f"while [ ! -f {shlex.quote(str(wire)+'.first')} ] || [ ! -f {shlex.quote(str(wire)+'.second')} ]; do sleep .02; done; "
+         'kill "$first"; wait "$first"; wait "$second" && '
+         f"""{run_echo} '{{"tag":"later"}}' > later.out""")
+steps=[("shell",{"command":command,"yield_time_ms":10000})]
+t=Terminal(flags=("ask","--yolo","--no-save","--no-color","Interrupt the first tool caller."),first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+assert not (results/"first.out").read_bytes()
+assert (results/"second.out").read_text()=="second\n" and (results/"later.out").read_text()=="later\n"
+assert wire.read_text().splitlines().count("notifications/cancelled")==1
+del cfg["env"]["RELEASE"]
 cfg["env"]["MODE"]="ranking"
 
 # Missing, held and failed MCP servers have different recovery paths. A

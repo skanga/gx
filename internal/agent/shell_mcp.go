@@ -44,6 +44,10 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 		return mcpbridge.Reply{Code: 1, Text: err.Error()}
 	}
 	data, err := action.ExecuteMCPCommand(ctx)
+	var busy workspace.MCPRoomTimeout
+	if errors.As(err, &busy) {
+		return mcpbridge.Reply{Code: 4, Text: busy.Error()}
+	}
 	if errors.Is(err, mcp.ErrCommandTool) {
 		return mcpbridge.Reply{Code: 6, Text: name + " returned an error:\n" + data}
 	}

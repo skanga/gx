@@ -20,6 +20,7 @@ var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
 type Tool struct {
+	projections     []projection
 	fullDescription string
 	title, alias    string
 	schema          json.RawMessage
@@ -309,7 +310,6 @@ func (c *rpcClient) list(s *Server) error {
 func (c *rpcClient) listPages(s *Server) error {
 	generation := c.generation.Load()
 	var expires time.Time
-	projections := map[string][]projection{}
 	var cursor json.RawMessage
 	var totalBytes uint64
 	names := map[string]bool{}
@@ -361,7 +361,7 @@ func (c *rpcClient) listPages(s *Server) error {
 					reason = err.Error()
 					delete(names, t.Name)
 				} else if c.http != nil {
-					projections[t.Name] = projected
+					t.projections = projected
 				}
 			}
 			if reason != "" {
@@ -393,9 +393,6 @@ func (c *rpcClient) listPages(s *Server) error {
 			// A change received during discovery makes this snapshot stale
 			// on the next use, even if its TTL has not expired.
 			c.listedGeneration = generation
-			if c.http != nil {
-				c.http.projections = projections
-			}
 			s.Tools = tools
 			s.ToolsLeftOut = nil
 			if omitted.Count > 0 {
@@ -407,8 +404,10 @@ func (c *rpcClient) listPages(s *Server) error {
 }
 
 type connection struct {
-	attach  func() (string, bool, error)
-	catalog Server
+	borrowers int
+	retired   bool
+	attach    func() (string, bool, error)
+	catalog   Server
 	*rpcClient
 	close     func()
 	interrupt func()

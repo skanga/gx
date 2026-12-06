@@ -37,7 +37,7 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := c.toolRound(ctx, params)
+		result, err := c.toolRound(ctx, params, m.projections)
 		if cancelled {
 			return nil, ErrInputCancelled
 		}
@@ -82,13 +82,13 @@ func (c *rpcClient) independentCalls() bool {
 	return c.modern && (c.http != nil || (!c.sharedPeer || c.ownerRequestCancellation) && c.writeDeadline != nil)
 }
 
-func (c *rpcClient) toolRound(ctx context.Context, params map[string]any) (map[string]json.RawMessage, error) {
+func (c *rpcClient) toolRound(ctx context.Context, params map[string]any, fields []projection) (map[string]json.RawMessage, error) {
 	if c.independentCalls() {
 		req := c.request("tools/call", params)
 		var msg map[string]json.RawMessage
 		var err error
 		if c.http != nil {
-			msg, err = c.http.exchangeContext(ctx, req, true)
+			msg, err = c.http.exchangeContext(ctx, req, true, fields)
 		} else {
 			msg, err = c.exchangeStdio(req, "tools/call", ctx)
 		}

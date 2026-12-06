@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gx/internal/model"
@@ -44,6 +45,7 @@ func (e catalogRefusal) Error() string { return string(e) }
 type toolIdentity struct{ server, name string }
 
 type Match struct {
+	projections      []projection
 	Name             string             `json:"name"`
 	Server           string             `json:"server"`
 	Description      string             `json:"description"`
@@ -97,7 +99,11 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 
 func (r *Runtime) dropServer(name string) {
 	if c := r.connections[name]; c != nil {
-		c.close()
+		if c.borrowers == 0 {
+			c.close()
+		} else {
+			c.retired = true
+		}
 		delete(r.connections, name)
 	}
 	for alias, id := range r.reserved {
@@ -307,7 +313,7 @@ func (r *Runtime) load(s *Server) error {
 		}
 		c.catalog.Tools[i].alias = alias
 		r.reserved[alias] = identity
-		r.aliases[alias] = Match{Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name}
+		r.aliases[alias] = Match{projections: t.projections, Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name}
 	}
 	return nil
 }
@@ -516,13 +522,15 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 }
 
 func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
-	return r.runPrepared(ctx, alias, args, reviewedSchema, false)
-}
-func (r *Runtime) RunCommand(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
-	return r.runPrepared(ctx, alias, args, reviewedSchema, true)
+	return r.runPrepared(ctx, alias, args, reviewedSchema, false, nil)
 }
 
-func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool) (string, error) {
+// RunCommand enters and returns with gate held when called by a shell follower.
+func (r *Runtime) RunCommand(ctx context.Context, alias, args, reviewedSchema string, gate sync.Locker) (string, error) {
+	return r.runPrepared(ctx, alias, args, reviewedSchema, true, gate)
+}
+
+func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool, gate sync.Locker) (string, error) {
 	if _, err := object([]byte(args)); err != nil {
 		return "", errors.New("MCP tool arguments must be an object with unique fields")
 	}
@@ -558,6 +566,13 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 				return FormAnswer{}, errOperationTimeout
 			}
 			remaining -= time.Since(started)
+			if gate != nil && c.independentCalls() {
+				gate.Lock()
+				defer gate.Unlock()
+			}
+			if err := ctx.Err(); err != nil {
+				return FormAnswer{}, err
+			}
 			answer, err := confirm(ctx, server, form)
 			started = time.Now()
 			timer.Reset(remaining)
@@ -569,7 +584,18 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			stop := context.AfterFunc(c.http.ctx, func() { cancel(context.Canceled) })
 			defer stop()
 		}
+		if gate != nil {
+			c.borrowers++
+			gate.Unlock()
+		}
 		result, err = c.callTool(opCtx, m, json.RawMessage(args), ask)
+		if gate != nil {
+			gate.Lock()
+			c.borrowers--
+			if c.borrowers == 0 && c.retired {
+				c.close()
+			}
+		}
 		if opCtx.Err() != nil {
 			err = opCtx.Err()
 		}
@@ -608,8 +634,10 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		}
 		var rpc *responseError
 		if !errors.As(err, &rpc) {
-			r.dropServer(m.Server)
-			r.failures[m.Server] = err
+			if r.connections[m.Server] == c {
+				r.dropServer(m.Server)
+				r.failures[m.Server] = err
+			}
 		} else if rpc.Code == -32601 || rpc.Code == -32602 {
 			// The server may have replaced this tool or its argument schema.
 			c.generation.Add(1)
