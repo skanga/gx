@@ -25,9 +25,8 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "ls" {
 		args = args[1:]
 	}
-	const usage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json]\ngx sessions --live [--all] [--json]"
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		_, err := fmt.Fprintln(out, usage)
+		_, err := fmt.Fprintln(out, sessionsGuide)
 		return err
 	}
 	options, err := sessionArgs(args, "sessions")
@@ -42,7 +41,7 @@ func listSessions(storage string, args []string, out io.Writer) error {
 		err = fmt.Errorf("--live lists every live session, so it takes no %s", options.pagingFlag)
 	}
 	if err != nil {
-		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", usage, err)
+		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", sessionsUsage, err)
 	}
 	dir, err := os.Getwd()
 	if err != nil {

@@ -17,8 +17,6 @@ import (
 
 var errReported = errors.New("command failed")
 
-const sessionUsage = "gx session <last|id|id/name>|--id <address> [--tail <1-1000>] [--json]\ngx session resume [last|id|folder]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
-
 type sessionTarget struct {
 	id               string
 	explicit, asJSON bool
@@ -27,7 +25,7 @@ type sessionTarget struct {
 
 func sessionCommand(storage string, args []string, out io.Writer) error {
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		_, err := fmt.Fprintln(out, sessionUsage)
+		_, err := fmt.Fprintln(out, sessionGuide)
 		return err
 	}
 	forking := len(args) > 0 && args[0] == "fork"

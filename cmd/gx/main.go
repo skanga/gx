@@ -360,7 +360,7 @@ func run() error {
 		return configCommand("", []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "session" {
-		fmt.Println(sessionUsage)
+		fmt.Println(sessionGuide)
 		return nil
 	}
 	if verb == "help" && subcommand == "mcp" {

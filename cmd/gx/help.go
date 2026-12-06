@@ -19,7 +19,7 @@ Commands:
   issue [context]            Draft a GitHub issue or publish it with --create
   sessions                   List saved sessions for this workspace
   session <last|id>          Inspect a saved conversation
-  session resume [last|id]   Resume a conversation by ID, folder, or picker
+  session resume [last|id|folder]  Resume the latest or specified session
   session fork <last|id>     Copy a conversation to a new session
   session recover <id>       Recover the verified portion of a damaged session
 
@@ -41,6 +41,51 @@ Commands:
   acp                        Start an ACP server over stdio
   completion <shell>         Generate bash, zsh, or fish completions
   help                       Show this guide`
+
+const sessionUsage = "gx session <last|id|id/agent>|--id <id> [--tail <1-1000>] [--json] | session resume [last|<id>|<folder>] | session fork <last|id>|--id <id> [--json] | session recover <id>|--id <id> [--json]"
+
+const sessionGuide = `gx session
+
+Inspect, resume, fork, or recover saved sessions
+
+Usage:
+  ` + sessionUsage + `
+
+Commands:
+  last       Inspect the latest session for this workspace
+  resume     Resume the latest workspace session, or select one by ID or folder
+  fork       Copy a saved or live conversation into a new session
+  recover    Copy verified turns from a damaged session into a new session
+
+Options:
+  --id <id>        Use an exact session ID, including an ID named last
+  --tail <1-1000>  Show the most recent finished turns with their turn numbers
+  --json           Emit machine-readable JSON
+
+Use gx sessions --live to find open sessions and their agents. Read a child's
+transcript with gx session <id>/<agent>, or add /<agent> to read its child's
+transcript. You can inspect a session while another gx process has it open.`
+
+const sessionsUsage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json] | sessions [ls] --live [--all] [--json]"
+
+const sessionsGuide = `gx sessions
+
+List saved sessions for the current workspace
+
+Usage:
+  ` + sessionsUsage + `
+
+Commands:
+  ls                 List saved sessions (default)
+
+Options:
+  --all              Include every workspace in this profile
+  --limit <1-100>    Set the maximum number of saved sessions per page
+  --cursor <cursor>  Continue from the cursor on the previous page
+  --live             List open sessions, their states, models, and subagents
+  --json             Emit machine-readable JSON
+
+Use gx session <id>/<agent> to inspect a listed subagent's transcript.`
 
 const rootExamples = `Examples:
   gx "Fix the failing test"

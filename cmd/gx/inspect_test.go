@@ -558,3 +558,23 @@ func TestRecoveryCopiesVerifiedToolImages(t *testing.T) {
 		t.Fatal("recovery changed source history")
 	}
 }
+
+func TestSessionCommandHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"session", "--help"}, {"session", "resume", "-h"}, {"session", "fork", "--help"},
+		{"session", "recover", "-h"}, {"sessions", "--help"}, {"sessions", "ls", "-h"},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		want := []string{"Inspect, resume, fork, or recover saved sessions", "session resume [last|<id>|<folder>]", "gx session <id>/<agent>", "--tail <1-1000>"}
+		if args[0] == "sessions" {
+			want = []string{"List saved sessions for the current workspace", "List saved sessions (default)", "--cursor <cursor>", "--live"}
+		}
+		for _, phrase := range want {
+			if err != nil || !strings.Contains(string(out), phrase) {
+				t.Fatalf("%v: %v, missing %q in %s", args, err, phrase, out)
+			}
+		}
+	}
+}
