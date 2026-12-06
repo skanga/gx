@@ -3,6 +3,7 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -204,23 +205,27 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if s.initialized {
 			return nil, &rpcError{-32600, "Already initialized"}
 		}
-		var a struct {
-			ProtocolVersion    uint32
-			ClientCapabilities any
-			Meta               struct {
-				FX struct{ Terminal json.RawMessage }
-			} `json:"_meta"`
+		var params object
+		decoder := json.NewDecoder(bytes.NewReader(p.Params))
+		decoder.UseNumber()
+		if err := decoder.Decode(&params); err != nil {
+			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
-		if json.Unmarshal(p.Params, &a) != nil || a.ProtocolVersion == 0 {
+		number, _ := params["protocolVersion"].(json.Number)
+		version, err := number.Int64()
+		if err != nil || version < 0 || version > 65535 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
 		if err := s.opts.Authenticate(ctx); err != nil {
 			return nil, &rpcError{-32600, err.Error()}
 		}
-		caps, _ := a.ClientCapabilities.(map[string]any)
+		caps, _ := params["clientCapabilities"].(object)
 		sessionCaps, _ := caps["session"].(map[string]any)
 		_, s.notices = sessionCaps["notices"].(map[string]any)
-		s.embeddedClient = string(a.Meta.FX.Terminal) == "false"
+		meta, _ := params["_meta"].(object)
+		fx, _ := meta["fx"].(object)
+		terminal, specified := fx["terminal"].(bool)
+		s.embeddedClient = specified && !terminal
 		s.initialized = true
 		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}

@@ -300,3 +300,46 @@ func TestEditorSession(t *testing.T) {
 	}
 
 }
+
+func TestInitializeProtocolVersion(t *testing.T) {
+	for _, tc := range []struct {
+		params string
+		valid  bool
+	}{
+		{`{"protocolVersion":0}`, true},
+		{`{"protocolVersion":1}`, true},
+		{`{"protocolVersion":2}`, true},
+		{`{"protocolVersion":65535}`, true},
+		{`{"protocolVersion":1,"_meta":"future"}`, true},
+		{`{"ProtocolVersion":1}`, false},
+		{`{"protocolVersion":65536}`, false},
+		{`{"protocolVersion":-1}`, false},
+		{`{"protocolVersion":1.5}`, false},
+		{`{"protocolVersion":"1"}`, false},
+		{`{"protocolVersion":null}`, false},
+		{`{}`, false},
+	} {
+		t.Run(tc.params, func(t *testing.T) {
+			input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + tc.params + "}"
+			var output strings.Builder
+			opts := Options{Authenticate: func(context.Context) error { return nil }}
+			if err := Serve(context.Background(), strings.NewReader(input), &output, opts); err != nil {
+				t.Fatal(err)
+			}
+			var reply struct {
+				Result *struct{ ProtocolVersion int }
+				Error  *rpcError
+			}
+			if err := json.Unmarshal([]byte(output.String()), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if tc.valid {
+				if reply.Result == nil || reply.Result.ProtocolVersion != 1 || reply.Error != nil {
+					t.Fatal(output.String())
+				}
+			} else if reply.Error == nil || reply.Error.Code != -32602 || reply.Result != nil {
+				t.Fatal(output.String())
+			}
+		})
+	}
+}
