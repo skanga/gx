@@ -482,6 +482,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                         for m in request.get("messages", [])):
             self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
             return
+        if prompt == "Reject the first request for this replacement turn.":
+            requests.append(request)
+            self.mcp_reply(400, b'{"error":{"message":"replacement declined","type":"invalid_request_error"}}')
+            return
         terminal_tasks = ("Delegate terminal input.", "Read two lines in the terminal.")
         if request.get("tools") and any(m.get("content") in terminal_tasks for m in request.get("messages", [])):
             requests.append(request)
@@ -1098,8 +1102,8 @@ def editor_instruction_notice(structured):
                 assert 'name="project_instructions_total_bytes"' in system
 
 
-def editor_durable_recovery(crashes, save_failure=None):
-    workspace = tmp / f"editor-recovery-{crashes}-{save_failure}"
+def editor_durable_recovery(crashes, save_failure=None, reject_prompt=None):
+    workspace = tmp / f"editor-recovery-{crashes}-{save_failure}-{reject_prompt}"
     workspace.mkdir()
     state = workspace / "state"
     port = server.server_port if server else 80
@@ -1109,14 +1113,14 @@ def editor_durable_recovery(crashes, save_failure=None):
     follow_up = "Continue with a fresh question."
     notice = "Resuming from unexpected session interruption."
     recover = {"prompt": [], "_meta": {"fx": {"continueRecovery": True, "rerun": ["old-call"]}}}
-    with_step = save_failure == "reload"
+    with_step = save_failure == "reload" or reject_prompt is not None
     evidence = "<path>notes.txt</path>\n<content>\n1\tDURABLE_TOOL_EVIDENCE\n</content>"
     steps.clear()
     if with_step:
         (workspace / "notes.txt").write_text("DURABLE_TOOL_EVIDENCE\n")
         steps.append(("read_file", {"path": "notes.txt"}))
     requests.clear()
-    for attempt in range(crashes + 1 + (save_failure == "reload")):
+    for attempt in range(crashes + 1 + (save_failure == "reload" or reject_prompt == "reload")):
         limited = save_failure and attempt == crashes
         with editor_process(workspace, state, port, file_limit=65536 if limited else None) as (proc, send, receive):
             if attempt == 0:
@@ -1138,6 +1142,15 @@ def editor_durable_recovery(crashes, save_failure=None):
                 send("session/prompt", {"sessionId": sid, **recover, "prompt": [{"type": "text", "text": "foreign input"}]}, 3)
                 assert receive(3)[0]["error"]["message"] == "Recovery continuation cannot include a new prompt"
                 params = recover
+                if reject_prompt and attempt == 1:
+                    rejected = "Reject the first request for this replacement turn."
+                    steps.clear()
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": rejected}]}, 4)
+                    reply, _ = receive(4)
+                    assert reply.get("result", {}).get("stopReason") == "refusal", reply
+                    requests.clear()
+                    if reject_prompt == "reload":
+                        continue
             if attempt < crashes:
                 prompt = notice if attempt else (evidence if with_step else original)
                 held, release = threading.Event(), threading.Event()
@@ -1174,7 +1187,7 @@ def editor_durable_recovery(crashes, save_failure=None):
                 send("session/prompt", {"sessionId": sid, **params}, 4)
                 reply, _ = receive(4)
                 if crashes == 1:
-                    assert reply["result"]["stopReason"] == "end_turn"
+                    assert reply.get("result", {}).get("stopReason") == "end_turn", reply
                     assert len(requests) == 1
                     user = [m["content"] for m in requests[0]["messages"] if m["role"] == "user"]
                     assert user == [original, notice] + ([follow_up] if save_failure == "follow-up" else []), user
@@ -1185,6 +1198,22 @@ def editor_durable_recovery(crashes, save_failure=None):
                     assert not requests
                 send("session/prompt", {"sessionId": sid, **recover}, 5)
                 assert receive(5)[0]["error"] == {"code": -32602, "message": "No interrupted turn to resume"}
+
+                if reject_prompt:
+                    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Inspect the restored history."}]}, 6)
+                    assert receive(6)[0]["result"]["stopReason"] == "end_turn"
+                    live_history = requests[-1]["messages"][1:-1]
+                    assert all(rejected not in str(m) for m in live_history)
+    if reject_prompt:
+        with editor_process(workspace, state, port) as (_, send, receive):
+            send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
+            assert "result" in receive(2)[0]
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Inspect it again."}]}, 3)
+            assert receive(3)[0]["result"]["stopReason"] == "end_turn"
+            assert requests[-1]["messages"][1:1 + len(live_history)] == live_history
+        snapshot, = state.glob(f"sessions/*/{sid}.json")
+        saved = json.loads(snapshot.read_text())
+        assert len(saved["TurnSeals"]) == 3 and rejected not in str(saved["Messages"])
 
 
 def editor_image_references():
@@ -1611,6 +1640,8 @@ editor_durable_recovery(3)
 editor_durable_recovery(1, "same process")
 editor_durable_recovery(1, "reload")
 editor_durable_recovery(1, "follow-up")
+editor_durable_recovery(1, reject_prompt="same process")
+editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True)]:

@@ -1086,9 +1086,37 @@ func (s *Session) SuspendRequest(system string, progress model.TurnSummary) erro
 	return s.save(next)
 }
 
+// InterruptedTurn retains the recovery state displaced by a new editor prompt
+// until the provider answers. Transcript messages and tool results stay in the session.
+type InterruptedTurn struct {
+	messages             int
+	seals                []turnSeal
+	checkpoints          []Checkpoint
+	system               *string
+	progress             *model.TurnSummary
+	retry                *RequestRetry
+	running, interrupted bool
+	crashes              uint8
+	language             string
+}
+
+func (s *Session) InterruptedTurn() *InterruptedTurn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := &s.state
+	if state.SuspendedSystem == nil {
+		return nil
+	}
+	return &InterruptedTurn{
+		messages: len(state.Messages), seals: state.TurnSeals, checkpoints: state.Checkpoints,
+		system: state.SuspendedSystem, progress: state.PendingProgress, retry: state.RequestRetry,
+		running: state.TurnRunning, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
+	}
+}
+
 // DiscardUnansweredTurn supersedes an open editor prompt only while it is
 // still the last message. Completed tool steps and steering stay in history.
-func (s *Session) DiscardUnansweredTurn() (bool, error) {
+func (s *Session) DiscardUnansweredTurn(previous *InterruptedTurn) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -1100,13 +1128,24 @@ func (s *Session) DiscardUnansweredTurn() (bool, error) {
 		return false, nil
 	}
 	next.Messages = next.Messages[:end]
-	next.trimSeals(end)
-	for len(next.Checkpoints) > 0 && next.Checkpoints[len(next.Checkpoints)-1].End > end {
-		next.Checkpoints = next.Checkpoints[:len(next.Checkpoints)-1]
+	if previous != nil && previous.messages == end {
+		// Beginning the replacement sealed the old turn. Remove that provisional
+		// seal and restore its checkpoint and retry position in the same write.
+		next.TurnSeals = previous.seals
+		next.Checkpoints = previous.checkpoints
+		next.SuspendedSystem = previous.system
+		next.TurnRunning, next.TurnCrashes = previous.running, previous.crashes
+		next.Interrupted, next.Language = previous.interrupted, previous.language
+		next.PendingProgress, next.RequestRetry = previous.progress, previous.retry
+	} else {
+		next.trimSeals(end)
+		for len(next.Checkpoints) > 0 && next.Checkpoints[len(next.Checkpoints)-1].End > end {
+			next.Checkpoints = next.Checkpoints[:len(next.Checkpoints)-1]
+		}
+		next.Interrupted = len(next.TurnSeals) > 0 && next.TurnSeals[len(next.TurnSeals)-1].Interrupted
+		next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
+		next.RequestRetry = nil
 	}
-	next.Interrupted = len(next.TurnSeals) > 0 && next.TurnSeals[len(next.TurnSeals)-1].Interrupted
-	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
-	next.RequestRetry = nil
 	return true, s.save(next)
 }
 

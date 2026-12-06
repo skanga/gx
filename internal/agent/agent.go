@@ -363,6 +363,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		basePrompt = system
 	}
 	var partial strings.Builder
+	var displaced *session.InterruptedTurn
 	ownsTurn := resume
 	savedSystem := basePrompt
 	defer func() {
@@ -371,7 +372,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		var failure *ProviderTurnError
 		if ctx.Err() == nil && errors.As(runErr, &failure) {
-			dropped, err := a.Session.DiscardUnansweredTurn()
+			dropped, err := a.Session.DiscardUnansweredTurn(displaced)
 			if err != nil {
 				runErr = err
 				return
@@ -509,6 +510,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				basePrompt += "\n\n" + ap.Prompt
 			}
 			savedSystem = basePrompt
+		}
+		if a.DiscardUnansweredPrompt {
+			displaced = a.Session.InterruptedTurn()
 		}
 		fresh := a.Session.CanGenerateTitle()
 		m := model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
