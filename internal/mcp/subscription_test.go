@@ -27,6 +27,7 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 	}
 	opened := make(chan stream, 1)
 	var phase string
+	var reject int
 	var calls []string
 	lists := 0
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -69,7 +70,11 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 			result = page
 		case "tools/call":
 			calls = append(calls, msg.Params["name"].(string))
-			result = map[string]any{"resultType": "complete", "content": []any{}}
+			if reject != 0 {
+				resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":%d,"message":"failed"}}`, msg.ID, reject)))
+				return resp, nil
+			}
+			result = map[string]any{"content": []any{}}
 		default:
 			return nil, fmt.Errorf("unexpected method %s", msg.Method)
 		}
@@ -135,6 +140,21 @@ func TestSubscriptionRefreshPublishesOnlyCompleteCatalog(t *testing.T) {
 	}
 	if fmt.Sprint(calls) != "[old fresh]" || lists != 6 {
 		t.Fatalf("calls %v and list pages %d", calls, lists)
+	}
+	for _, code := range []int{-32603, -32601, -32602} {
+		reject = code
+		beforeLists, beforeCalls := lists, len(calls)
+		if _, err := r.Run(context.Background(), "mcp_remote_fresh", "{}"); err == nil {
+			t.Fatal("expected JSON-RPC failure")
+		}
+		list("fresh")
+		wantLists := beforeLists
+		if code != -32603 {
+			wantLists++
+		}
+		if lists != wantLists || len(calls) != beforeCalls+1 {
+			t.Errorf("code %d: lists %d, calls %v", code, lists, calls)
+		}
 	}
 }
 

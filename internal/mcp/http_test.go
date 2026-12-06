@@ -96,3 +96,32 @@ func TestDiscoveryHTTPFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestCallResultEnvelope(t *testing.T) {
+	m := Match{Server: "demo", Name: "mcp_demo_probe"}
+	for _, tc := range []struct {
+		raw, want string
+		failed    bool
+	}{
+		{`{"content":[],"_meta":{"private":"internal"}}`, `{"content":[],"isError":false}`, false},
+		{`{"resultType":"complete","content":[],"structuredContent":9007199254740993,"isError":true}`, `{"content":[],"structuredContent":9007199254740993,"isError":true}`, true},
+		{`{"resultType":"task","content":[]}`, "", true},
+		{`{"structuredContent":{}}`, "", true},
+		{`{"content":null}`, "", true},
+		{`{"content":[],"isError":"false"}`, "", true},
+		{`{"content":[],"isError":null}`, "", true},
+	} {
+		result, err := object([]byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := formatCallResult(m, result)
+		want := tc.want
+		if want != "" {
+			want = `{"server":"demo","tool":"mcp_demo_probe","result":` + want + "}"
+		}
+		if (err != nil) != tc.failed || got != want {
+			t.Errorf("%s: got %q, %v", tc.raw, got, err)
+		}
+	}
+}

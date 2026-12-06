@@ -438,21 +438,48 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 		if !errors.As(err, &rpc) {
 			r.dropServer(m.Server)
 			r.failures[m.Server] = err
+		} else if rpc.Code == -32601 || rpc.Code == -32602 {
+			// The server may have replaced this tool or its argument schema.
+			c.generation.Add(1)
 		}
 		return "", err
 	}
-	if c.modern && string(result["resultType"]) != `"complete"` {
-		return "", errors.New("MCP tool did not return a complete result")
+	return formatCallResult(m, result)
+}
+
+func formatCallResult(m Match, result map[string]json.RawMessage) (string, error) {
+	if raw := result["resultType"]; raw != nil {
+		var kind string
+		if json.Unmarshal(raw, &kind) != nil || kind != "complete" {
+			return "", errors.New("MCP tool did not return a complete result")
+		}
 	}
-	if result["content"] == nil && result["structuredContent"] == nil {
-		return "", errors.New("MCP tool returned no content")
+	content := result["content"]
+	if len(content) == 0 || content[0] != '[' {
+		return "", errors.New("MCP tool result must contain a content array")
 	}
-	delete(result, "resultType")
-	out, err := json.Marshal(map[string]any{"server": m.Server, "tool": m.Name, "result": result})
+	var failed bool
+	switch string(result["isError"]) {
+	case "", "false":
+	case "true":
+		failed = true
+	default:
+		return "", errors.New("MCP tool result isError must be a boolean")
+	}
+	payload := struct {
+		Content    json.RawMessage `json:"content"`
+		Structured json.RawMessage `json:"structuredContent,omitempty"`
+		Failed     bool            `json:"isError"`
+	}{content, result["structuredContent"], failed}
+	out, err := json.Marshal(struct {
+		Server string `json:"server"`
+		Tool   string `json:"tool"`
+		Result any    `json:"result"`
+	}{m.Server, m.Name, payload})
 	if err != nil {
 		return "", err
 	}
-	if string(result["isError"]) == "true" {
+	if failed {
 		return string(out), errors.New("MCP tool reported an error")
 	}
 	return string(out), nil

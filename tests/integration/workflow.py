@@ -4933,7 +4933,7 @@ for mode in ("modern", "legacy"):
     assert outputs[0]["counts"]["mcp_tools"] == 1 and outputs[0]["next_cursor"]
     assert outputs[1]["name"] == alias
     assert outputs[2] == {"server": "fixture", "tool": alias,
-                          "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}]}}
+                          "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "isError": False}}
     assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 1
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
     assert "fixture (not_started)" in messages[0]["content"]

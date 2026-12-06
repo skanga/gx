@@ -80,7 +80,7 @@ for line in sys.stdin:
         assert msg["params"]["name"] == ("fresh" if mode == "changing" else "echo")
         args = msg["params"]["arguments"]
         assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
-        result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}]}
+        result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "_meta": {"fixture": "server-only"}}
         if mode != "legacy":
             result["resultType"] = "complete"
         send(dict(id=msg["id"], result=result))
