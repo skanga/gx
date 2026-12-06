@@ -404,16 +404,33 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		args = string(raw.Request)
 	}
 	var req struct {
-		Action, Message, Profile string
-		Report, Instructions     *string
-		Model, Effort            *string
-		Agent                    *string
-		Agents                   json.RawMessage
+		Action, Profile      string
+		Message              *string
+		Report, Instructions *string
+		Model, Effort        *string
+		Agent                *string
+		Agents               json.RawMessage
 	}
 	dec := json.NewDecoder(strings.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return a.recordSkipped(call, "invalid", err.Error())
+	}
+	message := ""
+	if req.Message != nil {
+		message = *req.Message
+	}
+	if req.Action == "message" || req.Action == "deny" && req.Message != nil {
+		if len(message) == 0 || len(message) > 64*1024 || strings.IndexByte(message, 0) >= 0 || !utf8.ValidString(args) {
+			if err := a.Session.Start(call, "Validate subagent message"); err != nil {
+				return err
+			}
+			target := ""
+			if req.Agent != nil {
+				target = *req.Agent
+			}
+			return a.finishChildAction(ctx, call, lifecycle, target, "invalid", map[string]any{"ok": false, "error_code": "invalid_message", "result": "message must be 1 to 65536 bytes of valid text with no NUL character. Send it again within that limit."}, "")
+		}
 	}
 	var requestedModel, requestedEffort string
 	if req.Model != nil || req.Effort != nil {
@@ -449,7 +466,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		}
 	}
 	if req.Agents != nil {
-		if req.Agent != nil || req.Action != "close" || req.Message != "" || req.Profile != "" {
+		if req.Agent != nil || req.Action != "close" || req.Message != nil || req.Profile != "" {
 			return a.recordSkipped(call, "invalid", "Use agents only with close and without agent, message or profile.")
 		}
 		names, err := batchChildNames(req.Agents)
@@ -459,13 +476,13 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return a.endChildWork(ctx, call, lifecycle, names, true, true)
 	}
 	if req.Action == "wait" {
-		if req.Agent != nil || req.Message != "" || req.Profile != "" {
+		if req.Agent != nil || req.Message != nil || req.Profile != "" {
 			return a.recordSkipped(call, "invalid", "wait takes no other fields")
 		}
 		return a.waitForChild(ctx, call, lifecycle)
 	}
 	if req.Action == "status" {
-		if req.Message != "" || req.Profile != "" || req.Agent != nil && !session.ValidChildName(*req.Agent) {
+		if req.Message != nil || req.Profile != "" || req.Agent != nil && !session.ValidChildName(*req.Agent) {
 			return a.recordSkipped(call, "invalid", "status takes an optional child name")
 		}
 		return a.childStatus(ctx, call, lifecycle, req.Agent)
@@ -474,10 +491,10 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		if err := a.Session.Start(call, "Send message to parent"); err != nil {
 			return err
 		}
-		if req.Action != "message" || req.Profile != "" || req.Report != nil || req.Instructions != nil || req.Model != nil || req.Effort != nil || strings.TrimSpace(req.Message) == "" {
+		if req.Action != "message" || req.Profile != "" || req.Report != nil || req.Instructions != nil || req.Model != nil || req.Effort != nil {
 			return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "invalid_parent_message", "result": "The parent target accepts a message without child settings."}, "")
 		}
-		return a.messageParent(ctx, call, lifecycle, req.Message)
+		return a.messageParent(ctx, call, lifecycle, message)
 	}
 	if req.Agent == nil || !session.ValidChildName(*req.Agent) {
 		return a.recordSkipped(call, "invalid", "Expected a child agent name.")
@@ -487,9 +504,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return a.endChildWork(ctx, call, lifecycle, []string{name}, req.Action == "close", false)
 	}
 	if req.Action == "approve" || req.Action == "deny" {
-		return a.answerChildApproval(ctx, call, lifecycle, name, req.Action, req.Message)
+		return a.answerChildApproval(ctx, call, lifecycle, name, req.Action, message)
 	}
-	if req.Action != "message" || strings.TrimSpace(req.Message) == "" {
+	if req.Action != "message" {
 		return a.recordSkipped(call, "invalid", "Expected action message, an agent name, and a nonempty message.")
 	}
 	h := a.children
@@ -559,7 +576,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if busy && instructions != "" {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "child_busy", "result": "The subagent is busy, and instructions can only be set while it is idle. Send the message again without instructions, or wait for its report and then send it with them."}, "")
 	}
-	if err := child.agent.Session.AssignChildWork(req.Message, rule, instructions); err != nil {
+	if err := child.agent.Session.AssignChildWork(message, rule, instructions); err != nil {
 		return err
 	}
 	receipt := fmt.Sprintf("Sent to %s, which works on it now. Do not call wait. Do any other work you have, then end your turn with a short status. Its report starts your next turn when the work ends.", name)
@@ -585,7 +602,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if err != nil {
 		return err
 	}
-	a.scheduleChild(child, task, req.Message)
+	a.scheduleChild(child, task, message)
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, name, "completed", text, nil)
 	}
@@ -600,7 +617,7 @@ func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *t
 		return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "no_parent", "result": "This is the main agent. Give your message in the reply to the user."}, "")
 	}
 	direct, typed := a.Session.ChildMessageInput(a.userStartedChildTurn)
-	frame := map[string]any{"agent": a.agentName, "child_id": a.Session.ID(), "message": limitChildOutput(message, a.Workspace.MaxToolResultBytes)}
+	frame := map[string]any{"agent": a.agentName, "child_id": a.Session.ID(), "message": message}
 	if direct {
 		frame["started_by"] = "user"
 	}
@@ -742,7 +759,7 @@ func batchChildNames(raw json.RawMessage) ([]string, error) {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, err
 	}
-	if len(list) == 0 || len(list) > 256 {
+	if len(list) == 0 || len(list) > session.MaxOpenChildren {
 		return nil, errors.New("close takes between 1 and 256 agent names")
 	}
 	seen := map[string]bool{}

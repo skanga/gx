@@ -14,6 +14,7 @@ import (
 )
 
 const maxChildDepth = 4
+const MaxOpenChildren = 256
 
 var agentNamePattern = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -179,6 +180,9 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 	defer s.mu.Unlock()
 	if s.childDepth >= maxChildDepth {
 		return nil, errors.New("session goes more than 4 agents deep")
+	}
+	if _, exists := s.state.Children[name]; !exists && len(s.state.Children) >= MaxOpenChildren {
+		return nil, fmt.Errorf("This session already has %d open subagents, the most it holds. Close one you are done with, or send a message to one that exists.", MaxOpenChildren)
 	}
 	if s.memory {
 		var id [16]byte
