@@ -11,6 +11,8 @@ import (
 )
 
 type inputEvent struct {
+	background          *bool
+	deviceAttributes    bool
 	chord               string
 	wire                *clipboardWireEvent
 	key                 key
@@ -106,7 +108,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			introducer := esc == "\x1b" || esc == "\x1b\x1b"
 			esc += string(r)
 			if esc == "\x1b]" {
-				if err := readClipboardOSC(reader, source, send); err != nil {
+				if err := readTerminalOSC(reader, source, send); err != nil {
 					if err == io.EOF {
 						err = nil
 					}
@@ -140,7 +142,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					return
 				}
 			default:
-				if rest, ok := strings.CutPrefix(esc, "\x1b[?5522;"); ok && len(rest) == 3 && rest[1:] == "$y" {
+				if strings.HasPrefix(esc, "\x1b[?") && strings.HasSuffix(esc, "c") {
+					if !send(inputEvent{deviceAttributes: true}) {
+						return
+					}
+				} else if rest, ok := strings.CutPrefix(esc, "\x1b[?5522;"); ok && len(rest) == 3 && rest[1:] == "$y" {
 					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
 						return
 					}

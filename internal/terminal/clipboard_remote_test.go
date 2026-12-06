@@ -58,7 +58,7 @@ func TestOversizedOSCPacketDoesNotConsumeFollowingKey(t *testing.T) {
 	source := &terminalInputReader{Reader: strings.NewReader("5522;" + strings.Repeat("A", maxClipboardPacket+1) + "\aX")}
 	reader := bufio.NewReader(source)
 	var result clipboardWireEvent
-	err := readClipboardOSC(reader, source, func(ev inputEvent) bool { result = *ev.wire; return true })
+	err := readTerminalOSC(reader, source, func(ev inputEvent) bool { result = *ev.wire; return true })
 	if err != nil || result.failure != clipboardMalformed {
 		t.Fatal(result.failure, err)
 	}

@@ -27,7 +27,7 @@ func (t *Terminal) colorEnabled() bool {
 func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
 	color := t.colorEnabled()
-	s.renderer = NewMarkdownStream(&s.output, color, profile.SyntaxPalette(t.Storage, color), func() int {
+	s.renderer = NewMarkdownStream(&s.output, color, profile.SyntaxPalette(t.Storage, color, t.backgroundLight), func() int {
 		w, _, _ := term.GetSize(t.markdownOutput.Fd())
 		return w
 	})

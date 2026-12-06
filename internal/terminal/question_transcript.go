@@ -34,7 +34,7 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 			width = w
 		}
 	}
-	palette := profile.SyntaxPalette(t.Storage, color)
+	palette := profile.SyntaxPalette(t.Storage, color, t.backgroundLight)
 	layout := func(w int) string { return questionTranscript(batch, w, color, palette) }
 	t.printWithLayout(layout(width), layout)
 	return true

@@ -130,6 +130,7 @@ type Terminal struct {
 	tail               strings.Builder
 	lineOpen           bool
 	markdownOutput     *os.File
+	backgroundLight    *bool
 
 	display      transcriptDisplay
 	progress     turnStatus
@@ -1024,17 +1025,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.observeTool(c, target, status, result, e, true)
 		}
 	}
-	if interactiveTTY {
-		t.markdownOutput = outputFile
-		stream := t.newReplyStream()
-		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
-	}
 	stopInput := make(chan struct{})
 	defer close(stopInput)
 	events := make(chan inputEvent)
 	go readInput(in, t.raw, events, stopInput)
 	launchPrompt := t.InitialPrompt
-	initialEvent := make(chan inputEvent, 1)
+	initialEvent := make(chan inputEvent, 2)
+	if t.colorEnabled() && profile.ThemeFollowsBackground(t.Storage) {
+		t.backgroundLight = detectBackground(t.Out, events, initialEvent)
+	}
+	if interactiveTTY {
+		t.markdownOutput = outputFile
+		stream := t.newReplyStream()
+		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
+	}
 	t.print("gx · " + t.Agent.PermissionMode() + " · /help for commands\n")
 	if resumed {
 		t.transcript()
@@ -2006,6 +2010,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.background != nil || ev.deviceAttributes {
+				continue
+			}
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
 				feedbackExpiry = nil
 				t.compactionFeedback = ""

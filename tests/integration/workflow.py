@@ -3226,12 +3226,28 @@ for name, capability, expected in [
         ("off", "", b"\x1b[35mvar\x1b[39m x = \x1b[33m42\x1b[39m"),
         ("plain", "truecolor", b"var x = 42\r\n")]:
     t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=b"gx ask --help",
-                 extra_env={"GX_HOME":str(theme_home), "GX_THEME":name, "COLORTERM":capability, "TERM":"xterm-256color", "NO_COLOR":""})
+                 extra_env={"GX_HOME":str(theme_home), "GX_THEME":name, "COLORTERM":capability, "TERM_PROGRAM":"Apple_Terminal", "COLORFGBG":"15;0", "TERM":"xterm-256color", "NO_COLOR":""})
     t.expect(expected)
     t.expect(b"Done.")
     t.close(finished=True)
+for background, color in [("0;15", b"120;32;188"), ("15;0", b"191;122;240")]:
+    t = Terminal(flags=("ask", "--no-save", "Render a streamed Markdown fixture."), first_output=b"gx ask --help",
+                 extra_env={"GX_HOME":str(theme_home), "GX_THEME":"geist", "COLORFGBG":background,
+                            "COLORTERM":"", "TERM_PROGRAM":"", "TERM":"xterm-256color", "NO_COLOR":""})
+    t.expect(b"\x1b[38;2;" + color + b"mvar\x1b[39m")
+    t.expect(b"Done.")
+    t.close(finished=True)
+t = Terminal(first_output=b"\x1b]11;?\x1b\\\x1b[c", extra_env={"GX_HOME":str(theme_home), "GX_THEME":"geist",
+             "COLORFGBG":"15;0", "COLORTERM":"truecolor", "NO_COLOR":"", "TERM":"xterm-256color"})
+os.write(t.fd, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c")
+t.expect(b"gx> ")
+t.send(b"Render a streamed Markdown fixture.")
+t.expect(b"\x1b[38;2;120;32;188mvar\x1b[39m")
+t.expect(b"Done.")
+t.expect(b"gx> ")
+t.close(terminate=True)
 (theme_home / "settings.json").write_text(json.dumps({"theme":"ocean"}))
-t = Terminal(extra_env={"GX_HOME": str(theme_home), "GX_THEME": "", "COLORTERM":"truecolor", "TERM": "xterm-256color", "NO_COLOR": ""})
+t = Terminal(extra_env={"GX_HOME": str(theme_home), "GX_THEME": "", "COLORTERM":"truecolor", "COLORFGBG":"15;0", "TERM": "xterm-256color", "NO_COLOR": ""})
 t.send(b"Render a streamed Markdown fixture.")
 t.expect(b"\x1b[1;38;2;170;187;204mvar\x1b[39m\x1b[22m x = \x1b[38;2;0;255;0m42\x1b[39m")
 t.expect(b"Done.")

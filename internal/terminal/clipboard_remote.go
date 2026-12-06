@@ -351,7 +351,7 @@ func (r *terminalClipboardRead) receiveOffer(p clipboardPacket) clipboardResult 
 
 // Frame OSC separately from keystrokes. A delayed or unsolicited reply must
 // never become draft text, even after the request has been cancelled.
-func readClipboardOSC(reader *bufio.Reader, source *terminalInputReader, send func(inputEvent) bool) error {
+func readTerminalOSC(reader *bufio.Reader, source *terminalInputReader, send func(inputEvent) bool) error {
 	source.timed = true
 	defer func() { source.timed = false }()
 	var body strings.Builder
@@ -384,6 +384,14 @@ func readClipboardOSC(reader *bufio.Reader, source *terminalInputReader, send fu
 			} else {
 				oversize = true
 			}
+		}
+	}
+	if !oversize {
+		if light, ok := backgroundReply(body.String()); ok {
+			if !send(inputEvent{background: &light}) {
+				return io.EOF
+			}
+			return nil
 		}
 	}
 	if payload, ok := strings.CutPrefix(body.String(), "5522;"); ok {
