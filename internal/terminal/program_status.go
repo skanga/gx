@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -19,11 +20,11 @@ const (
 )
 
 func permissionStatus(prompt agent.ApprovalPrompt) string {
-	choices := "[1] Yes [2] No"
-	if prompt.SessionScope != "" {
-		label := statusLine("Yes, for this session: "+prompt.SessionScope, 160)
-		choices = "[1] Yes [2] " + label + " [3] No"
+	var labels []string
+	for i, choice := range newApprovalMenu(prompt.SessionScope).choices {
+		labels = append(labels, fmt.Sprintf("[%d] %s", i+1, choice.label))
 	}
+	choices := strings.Join(labels, " ")
 	message := statusLine(prompt.Label, 2048-1-len(choices))
 	if message != "" {
 		message += " "

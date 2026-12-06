@@ -156,6 +156,7 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		b.renderedWidth, b.renderedPage = width, i
 	}
 	lines := strings.Split(head+b.questionText, "\n")
+	optionStart := len(lines)
 	selectedLine := 0
 	for n := 0; n < len(q.Options) || n == len(q.Options) && !b.choicesOnly; n++ {
 		label := "Other (free text)"
@@ -176,6 +177,7 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 			}
 		}
 	}
+	selectedOption := selectedLine
 	freeform := b.selected[i] == len(q.Options)
 	if !t.raw {
 		t.print(strings.Join(lines, "\n") + "\nChoose a number or enter an answer: ")
@@ -192,25 +194,36 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 		selectedLine = len(lines) - 1
 		cursorColumn = len(prefix) + uniseg.StringWidth(text) - back
 	}
+	var palette syntax.Palette
+	if t.themePalette != nil {
+		palette = *t.themePalette
+	}
 	var rows []string
 	selectedRow := 0
 	for j, line := range lines {
 		if j == selectedLine {
 			selectedRow = len(rows)
 		}
+		slot := ""
+		if j >= optionStart {
+			slot = "dim"
+		}
+		if j == selectedOption || freeform && j == selectedLine {
+			slot = "selected_completion"
+		}
 		g := uniseg.NewGraphemes(line)
 		var row strings.Builder
 		cols := 0
 		for g.Next() {
 			if cols > 0 && cols+g.Width() > width-1 {
-				rows = append(rows, row.String())
+				rows = append(rows, palette.Paint(slot, row.String()))
 				row.Reset()
 				cols = 0
 			}
 			row.WriteString(g.Str())
 			cols += g.Width()
 		}
-		rows = append(rows, row.String())
+		rows = append(rows, palette.Paint(slot, row.String()))
 	}
 	n := min(len(rows), height-1)
 	start := max(0, selectedRow-n+1)
@@ -224,5 +237,5 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	if freeform {
 		cursorRow = selectedRow - start
 	}
-	t.drawPanelAt(append(rows, hint), cursorRow, cursorColumn, width, height)
+	t.drawPanelAt(append(rows, palette.Paint("dim", hint)), cursorRow, cursorColumn, width, height)
 }

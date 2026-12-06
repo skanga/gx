@@ -49,6 +49,7 @@ type killedText struct {
 }
 
 type composer struct {
+	approval          *approvalMenu
 	mods              bool
 	pastes            []pasteBlock
 	lastPasteID       int

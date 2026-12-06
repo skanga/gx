@@ -2129,6 +2129,41 @@ t.expect(b"gx> ")
 assert undo_created.read_text() == "keep on resume"
 t.close()
 
+# The OSC permission choices and the interactive menu share their numbering.
+# Enter denies by default. Moving the highlight or typing 1 approves one write.
+menu_home = tmp / "approval-prompt-theme"
+(menu_home / "themes").mkdir(parents=True)
+(menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
+    "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef"}}))
+prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
+              "COLORTERM":"truecolor","TERM":"xterm-256color"}
+t = Terminal(flags=("--ask",),extra_env=prompt_env)
+for filename, keys, allowed in (("default-denied.txt", b"\r", False),
+                                ("arrow-approved.txt", b"\x1b[B\r", True),
+                                ("number-approved.txt", b"1\r", True)):
+    requests.clear()
+    steps = [("write_file", {"path":filename,"content":"confirmed"})]
+    t.send(b"Write the fixture.")
+    t.expect(b"Allow? [y/N] ")
+    t.expect(b"\x1b[38;2;103;137;171m  [1] Yes")
+    t.expect("\x1b[38;2;18;52;86m❯ [".encode())
+    os.write(t.fd, keys)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert (repo / filename).exists() == allowed
+requests.clear()
+steps = [("ask_user_question", {"questions": [batch[0]]})]
+t.send(b"Choose a format.")
+t.expect("\x1b[38;2;171;205;239m❯ [1] Short".encode())
+os.write(t.fd,b"\x1b[B")
+t.expect("\x1b[38;2;171;205;239m❯ [2] Long".encode())
+os.write(t.fd,b"\r")
+t.expect(b"Session continued.")
+assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+t.close()
+steps = []
+requests.clear()
+
 # An approval is cancelled by one Escape. The next turn remains usable.
 for esc in (b"\x1b", b"\x1b[27u"):
     steps = [("write_file", {"path": "escape-cancel.txt", "content": "unexpected"})]

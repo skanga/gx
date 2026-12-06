@@ -84,6 +84,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
+	approval *approvalMenu
 	prefix   string
 	batch    *questionBatch
 	ctx      context.Context
@@ -283,6 +284,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	if err != nil || width < 1 {
 		width, height = 80, 24
 	}
+	if m := c.approval; m != nil && m.selected != len(m.choices)-1 {
+		prefix = "Allow? "
+	}
 	isDraft := prefix == "gx> "
 	if isDraft && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
 		label := strings.Map(func(r rune) rune {
@@ -351,6 +355,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		back += hintWidth
 	}
 	rows := c.files.rows(width-1, height-1, palette)
+	if c.approval != nil {
+		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
+	}
 	if len(c.slash.items) > 0 {
 		rows = c.slash.rows(width-1, height-1, palette)
 	}
@@ -458,7 +465,7 @@ func (t *Terminal) hide() {
 }
 
 func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (string, error) {
-	return t.awaitQuestion(question{ctx: ctx, text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
+	return t.awaitQuestion(question{ctx: ctx, approval: newApprovalMenu(prompt.SessionScope), text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
 }
 
 func (t *Terminal) awaitQuestion(q question) (string, error) {
@@ -1883,6 +1890,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.drawQuestion(q.batch)
 				continue
 			}
+			if t.raw {
+				input.approval = q.approval
+			}
 			prefix = q.prefix
 			if prefix == "" {
 				prefix = "Allow? [y/N] "
@@ -2603,6 +2613,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				line = input.expandedDraft()
 			}
 			if !ev.submit {
+				if m := input.approval; m != nil && len(input.text) == 0 && !ev.pasted && (ev.key == up || ev.key == down) {
+					step := 1
+					if ev.key == up {
+						step = -1
+					}
+					m.selected = (m.selected + step + len(m.choices)) % len(m.choices)
+					t.draw(prefix, &input)
+					continue
+				}
 				if waiting == nil && !ev.pasted {
 					if handled, refresh := input.fileKey(ev.key); handled {
 						if refresh {
@@ -2793,6 +2812,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if t.raw {
 				feedbackExpiry = nil
 				t.compactionFeedback = ""
+				if input.approval != nil {
+					line = input.approval.answer(line)
+				}
 				t.print(prefix + line + "\n")
 			}
 			if waiting != nil {
