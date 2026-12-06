@@ -20,6 +20,7 @@ import (
 // ShellSteering belongs to a single turn. Only newly started jobs that yield
 // for steering follow that turn's cancellation.
 type ShellSteering struct {
+	Call     func(context.Context, string, string) mcpbridge.Reply
 	Lookup   func(string, string) (string, error)
 	Watch    func() (bool, <-chan struct{})
 	detached []*shellJob
@@ -44,6 +45,7 @@ type shellJobs struct {
 	finished []*shellJob
 }
 type shellJob struct {
+	ctx                       context.Context
 	bridge                    *mcpbridge.Bridge
 	id, target, launchCommand string
 	reviewTail                []byte
@@ -191,7 +193,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	j := &shellJob{ctx: child, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
 	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
@@ -361,6 +363,14 @@ waiting:
 				req.Respond("", errors.New("The shell command has ended."))
 				break waiting
 			default:
+			}
+			if req.Verb == "call" && steering.Call != nil {
+				callCtx, cancel := context.WithCancel(ctx)
+				stop := context.AfterFunc(j.ctx, cancel)
+				req.Execute(callCtx, steering.Call)
+				stop()
+				cancel()
+				continue
 			}
 			text, err := steering.Lookup(req.Verb, req.Target)
 			req.Respond(text, err)

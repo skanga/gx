@@ -5308,6 +5308,64 @@ assert followed["state"] == "completed" and followed["exit_code"] == 0, followed
 assert "mcp_fixture_fetch\t" in followed["output_delta"] and "Arguments: none" in followed["output_delta"]
 assert "tools/call" not in wire.read_text()
 
+# The shell's approval covers its command. An MCP operation inside that
+# command gets its own decision before any tools/call reaches the server.
+cfg["env"]["MODE"] = "shell-call"
+mcp_file.write_text(json.dumps({"mcpServers":{"fixture":cfg}}))
+run_echo = client + " mcp_fixture_echo"
+call_file = tmp / "from-mcp.txt"
+saved_data=shlex.quote(str(call_file))
+failed_data=shlex.quote(str(tmp / "failed.txt"))
+for decision in ("yes","no","rule"):
+    if decision == "rule":
+        t = Terminal()
+        t.send(b"/allowlist workspace add mcp deny mcp_fixture_echo")
+        t.expect(b"Configured rules (workspace)")
+        t.expect(b"gx> ")
+        t.close()
+    wire.write_text("")
+    requests.clear()
+    steps = [("shell", {"command":f"""printf '%s' '{{"text":"example"}}' | {run_echo} - > {saved_data}; echo exit=$?""",
+                        "yield_time_ms":10000})]
+    t = Terminal(flags=("ask","--ask","--no-save","--no-color","Save the echo response."), first_output=b"gx ask --help")
+    t.expect(b"Allow? [y/N]")
+    t.send(b"y")
+    if decision != "rule":
+        t.expect(b"mcp_fixture_echo {")
+        t.expect(b"Allow? [y/N]")
+        assert "tools/call" not in wire.read_text()
+        t.send(b"y" if decision=="yes" else b"n")
+    t.expect(b"Session continued.")
+    t.close(finished=True)
+    seen = json.loads(requests[-1]["messages"][-1]["content"])["output_delta"]
+    if decision=="yes":
+        assert call_file.read_bytes() == b'{"echo":{"text":"example"}}\n'
+        assert "exit=0" in seen and "bytes of JSON" in seen and "example" not in seen, seen
+        assert wire.read_text().splitlines().count("tools/call")==1
+    else:
+        assert not call_file.read_bytes() and "exit=5" in seen and "did not run" in seen, seen
+        assert "tools/call" not in wire.read_text()
+t = Terminal()
+t.send(b"/allowlist workspace remove mcp deny mcp_fixture_echo")
+t.expect(b"Configured rules")
+t.expect(b"gx> ")
+t.close()
+requests.clear()
+wire.write_text("")
+command = (f"""{run_echo} '{{"large":true}}' > {saved_data}; tail -c 10 {saved_data}; """
+           f"""{run_echo} '{{"fail":true}}' > {failed_data}; echo failure=$?; """
+           f"""{run_echo} '[1]' > /dev/null; echo invalid=$?""")
+steps = [("shell", {"command":command, "yield_time_ms":10000})]
+t = Terminal(flags=("ask","--yolo","--no-save","--no-color","Save the tool data and check errors."),first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+seen = json.loads(requests[-1]["messages"][-1]["content"])["output_delta"]
+assert call_file.stat().st_size==1536*1024+10 and f"wrote {call_file.stat().st_size} bytes of text" in seen
+assert len(seen)<2048 and "DATA_TAIL" in seen and "invalid=2" in seen and "failure=6" in seen, seen
+assert "bad input\nsecond\\x1b[31m" in seen and not (tmp/"failed.txt").read_bytes()
+assert wire.read_text().splitlines().count("tools/call")==2
+cfg["env"]["MODE"]="ranking"
+
 # Missing, held and failed MCP servers have different recovery paths. A
 # scoped lookup must never start another configured process.
 bad_wire = tmp / "refused-search-wire"

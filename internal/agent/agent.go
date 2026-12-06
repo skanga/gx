@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gx/internal/mcp"
+	"gx/internal/mcpbridge"
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
@@ -678,6 +679,48 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	return ErrStepLimit
 }
 
+func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn) (bool, string, error) {
+	var err error
+	if result := permissionTurn.Preserved(mode, action); result != "" {
+		return false, result, nil
+	}
+	allowed := false
+	reason := "Approved session grant"
+	if mcpDecision == "ask" {
+		mode = "ask"
+	}
+	if retry == "" && mcpDecision != "ask" && action.CanRemember() {
+		for _, g := range a.SessionGrants() {
+			if g.Allows(action) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if retry == "" && mcpDecision == "allow" {
+		allowed, reason = true, "Configured MCP allow rule"
+	}
+	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" && !strings.HasPrefix(action.Call.Name, "mcp_") {
+		rules, err := profile.Rules(a.Profile, a.Workspace.Root, "effective")
+		if err != nil {
+			return false, "Cannot read configured permission rules: " + err.Error(), nil
+		}
+		for _, r := range rules {
+			if permissions.RuleAllows(r, a.Workspace.Root, action) {
+				allowed = true
+				reason = "Configured allow rule: " + permissions.RuleText(r)
+				break
+			}
+		}
+	}
+	if !allowed {
+		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
+			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
+		})
+	}
+	return allowed, reason, err
+}
+
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn) error {
 	outerName := call.Name
 	if call.ArgumentError == "" {
@@ -711,6 +754,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		}
 		w.MCP.HiddenTool = func(tool string) bool {
 			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
+		}
+		if call.Name == "shell" && w.ShellSteering != nil {
+			w.ShellSteering.Call = func(ctx context.Context, target, args string) mcpbridge.Reply {
+				return a.shellMCP(ctx, w, call.ID, rules, permissionTurn, target, args)
+			}
 		}
 		mcpDecision = rules.Decision(call.Name, call.Name)
 		if mcpDecision == "deny" {
@@ -764,43 +812,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, call model.C
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	if result := permissionTurn.Preserved(mode, action); result != "" {
-		return a.recordSkipped(call, "denied", result)
-	}
-	allowed := false
-	reason := "Approved session grant"
-	if mcpDecision == "ask" {
-		mode = "ask"
-	}
-	if retry == "" && mcpDecision != "ask" && action.CanRemember() {
-		for _, g := range a.SessionGrants() {
-			if g.Allows(action) {
-				allowed = true
-				break
-			}
-		}
-	}
-	if retry == "" && mcpDecision == "allow" {
-		allowed, reason = true, "Configured MCP allow rule"
-	}
-	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" && !strings.HasPrefix(call.Name, "mcp_") {
-		rules, err := profile.Rules(a.Profile, w.Root, "effective")
-		if err != nil {
-			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
-		}
-		for _, r := range rules {
-			if permissions.RuleAllows(r, a.Workspace.Root, action) {
-				allowed = true
-				reason = "Configured allow rule: " + permissions.RuleText(r)
-				break
-			}
-		}
-	}
-	if !allowed {
-		allowed, reason, err = permissionTurn.Decide(ctx, mode, action, a.review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
-			return a.prompt(ctx, action, reason, retry == "" && action.CanRemember())
-		})
-	}
+	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, retry, action, permissionTurn)
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}

@@ -178,6 +178,17 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "shell-call":
+            args = msg["params"]["arguments"]
+            assert msg["params"]["name"] == "echo"
+            if args.get("fail"):
+                result = {"isError":True,"content":[{"type":"text","text":"bad input\nsecond\x1b[31m"}]}
+            elif args.get("large"):
+                result = {"content":[{"type":"text","text":"x"*(1536*1024)+"DATA_TAIL"}]}
+            else:
+                result = {"content":[],"structuredContent":{"echo":args}}
+            send(dict(id=msg["id"], result=result))
+            continue
         if mode == "ranking":
             name = msg["params"]["name"]
             assert name in ("list", "fetch") and msg["params"]["arguments"] == {}

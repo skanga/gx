@@ -543,7 +543,7 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL"
+const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
 
 type UsageError struct{ Message string }
 

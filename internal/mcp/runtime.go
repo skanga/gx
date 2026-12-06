@@ -139,7 +139,7 @@ func (r *Runtime) Menu() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\nShell commands can inspect the session catalog with gx mcp call list SERVER, search QUERY, or help TOOL.\nMCP servers (use toolbox open, or search with server):\n")
+	b.WriteString("\nShell commands can inspect the session catalog with gx mcp call list SERVER, search QUERY, or help TOOL. Run gx mcp call TOOL [JSON|-] to invoke a tool under the session permissions and pipe or redirect its result.\nMCP servers (use toolbox open, or search with server):\n")
 	for _, s := range r.servers {
 		fmt.Fprintf(&b, "- %s (%s)\n", s.Name, r.display(s).Status)
 	}
@@ -516,6 +516,13 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 }
 
 func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
+	return r.runPrepared(ctx, alias, args, reviewedSchema, false)
+}
+func (r *Runtime) RunCommand(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
+	return r.runPrepared(ctx, alias, args, reviewedSchema, true)
+}
+
+func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool) (string, error) {
 	if _, err := object([]byte(args)); err != nil {
 		return "", errors.New("MCP tool arguments must be an object with unique fields")
 	}
@@ -592,6 +599,9 @@ func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema s
 			c.generation.Add(1)
 		}
 		return "", err
+	}
+	if command {
+		return commandData(result)
 	}
 	return formatCallResult(m, result)
 }

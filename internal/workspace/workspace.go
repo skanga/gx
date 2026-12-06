@@ -393,6 +393,13 @@ func (a *Action) PermissionTool() string {
 	return a.Call.Name
 }
 
+func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
+	if !a.mcpRun {
+		return "", errors.New("not an MCP action")
+	}
+	return a.workspace.MCP.RunCommand(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
+}
+
 func (a *Action) CanRemember() bool {
 	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
 }
