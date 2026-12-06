@@ -7329,16 +7329,48 @@ for mode in ("--ask", "--yolo"):
             t.send(b"y")
     t.expect(b"Session continued.")
     t.close(finished=True)
-    inventory, exact, call, permitted = [json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool"]
+    inventory, exact, call, permitted = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+    inventory, exact = json.loads(inventory), json.loads(exact)
     assert "FETCH_OK" in str(permitted), permitted
     if mode == "--ask":
         assert [m["name"] for m in inventory["mcp_tools"]] == ["mcp_fixture_fetch"]
         assert all(m["name"] == "mcp_fixture_fetch" for m in exact["mcp_tools"]), exact
-        assert call["error"]["reason"] == "policy_denied", call
+        assert call == "No tool named mcp_fixture_list is in the toolbox. Use toolbox search to find it.", call
         assert wire.read_text().splitlines().count("tools/call") == 1
     else:
         assert len(inventory["mcp_tools"]) == 4 and exact["mcp_tools"] and "LIST_OK" in str(call)
         assert wire.read_text().splitlines().count("tools/call") == 2
+# The live mode controls visibility on every turn of the same saved session.
+requests.clear()
+steps = []
+t = Terminal(flags=("--full-access",))
+for mode in ("full-access", "auto", "full-access"):
+    t.send(("/permissions " + mode).encode())
+    t.expect(b"gx> ")
+    wire.write_text("")
+    steps.extend([("toolbox", {"open":"mcp_fixture_list"}),
+                  ("toolbox", {"run":"mcp_fixture_list", "arguments":{}})])
+    exchange(t, "Open and call the list tool.")
+    steps.append(None)  # The final assistant reply also consumed a request index.
+    opened, called = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
+    if mode == "auto":
+        assert opened == "Nothing named mcp_fixture_list is in the toolbox menu. Use toolbox search to find it.", opened
+        assert called == "No tool named mcp_fixture_list is in the toolbox. Use toolbox search to find it.", called
+        assert "tools/call" not in wire.read_text().splitlines()
+    else:
+        assert "mcp_fixture_list" in opened and "LIST_OK" in called, (opened, called)
+        assert wire.read_text().splitlines().count("tools/call") == 1
+    if mode == "auto":
+        t.send(b"/permissions remember deny mcp_fixture_list {}")
+        t.expect(b"could not prepare that exact permission action without executing it")
+        t.expect(b"gx> ")
+        t.send(b"/permissions")
+        t.expect(b"Saved rules: 0")
+        t.expect(b"gx> ")
+        assert "tools/call" not in wire.read_text().splitlines()
+t.close()
+profile_settings.write_bytes(saved_profile)
+
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.send(("/allowlist workspace remove mcp " + rule).encode())

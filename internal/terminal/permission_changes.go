@@ -38,8 +38,11 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		decision, args := nextWord(rest)
 		decision = strings.ToLower(decision)
 		tool, args := nextWord(args)
-		if (decision != "allow" && decision != "deny") || (tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool)) || args == "" {
+		if (decision != "allow" && decision != "deny") || tool == "" || args == "" {
 			return errors.New(permissionUsage)
+		}
+		if tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
+			return errors.New("could not prepare that exact permission action without executing it")
 		}
 		action, e := t.Agent.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
 		if e != nil {

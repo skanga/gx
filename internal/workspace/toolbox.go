@@ -128,6 +128,13 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		if args["resource"] != nil || args["offset"] != nil {
 			return nil, errors.New("resource and offset apply to skill files")
 		}
+		if !w.MCP.HasServer(target) && w.MCP.HiddenTool != nil && w.MCP.HiddenTool(target) {
+			subject := "Nothing"
+			if kind == "tool" {
+				subject = "No tool"
+			}
+			return nil, fmt.Errorf("%s named %s is in the toolbox menu. Use toolbox search to find it.", subject, model.ContextScalar(target))
+		}
 		return &Action{Call: call, Target: target, Routine: true, workspace: w, mcpOpen: target}, nil
 	}
 	if kind := stringsArg["kind"]; kind == "tool" || (kind == "" && len(matches) == 0) {

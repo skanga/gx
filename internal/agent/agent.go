@@ -1059,6 +1059,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			mcpDecision = rules.Decision(call.Name, call.Name)
 		}
 		if mcpDecision == "deny" {
+			if outerName == "toolbox" && rules.DenyAll(call.Name) {
+				return a.recordSkipped(call, "error", fmt.Sprintf("No tool named %s is in the toolbox. Use toolbox search to find it.", model.ContextScalar(call.Name)))
+			}
 			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}
 	}
