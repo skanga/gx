@@ -34,6 +34,7 @@ type agentList struct {
 	search           composer
 	matches          []agentListRow
 	labels           map[string]session.AgentDisplayLabels
+	mainSeen         uint64
 	sourceID         string
 	generation       os.FileInfo
 }
@@ -116,6 +117,12 @@ func (l *agentList) refresh(t *Terminal) {
 	}
 	if len(l.matches) > 0 && l.matchIndex() < 0 {
 		l.selected = l.matches[0].agent.ID
+	}
+	ended := t.Agent.EndedTurns()
+	if l.selected == root.ID || l.sourceID == root.ID {
+		l.mainSeen = ended
+	} else if ended != l.mainSeen && len(l.matches) > 0 && l.matches[0].agent.ID == root.ID && l.matches[0].cells[2] == "idle" {
+		l.matches[0].cells[2] = "finished"
 	}
 }
 

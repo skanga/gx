@@ -1211,11 +1211,22 @@ try:
         time.sleep(.02)
     assert len(requests) == 2 and requests[1]["messages"][-1]["content"] == child_prompt, requests
     assert any(m.get("content") == "Inspect child fixture." for m in requests[1]["messages"])
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    shell_release.touch()
+    t.expect(b"finished  ")
+    os.write(t.fd, b"\x1b[A")
+    t.expect("› main".encode())
+    t.expect(b"idle")
+    os.write(t.fd, b"\x1b[B")
+    t.expect(b"main  ")
+    t.expect(b"idle")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Ctrl+X agents")
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1049l")
 finally:
     shell_release.touch()
-t.expect(b"Session continued.")
 t.close()
 requests.clear()
 steps = []
@@ -1323,6 +1334,8 @@ deadline = time.monotonic() + 10
 while len(requests) < 2 and time.monotonic() < deadline:
     time.sleep(.02)
 assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
+# The follow-up request arrives before its turn releases the composer.
+t.expect(b"state=done:app=gx")
 t.close()
 requests.clear()
 

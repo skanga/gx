@@ -1093,6 +1093,9 @@ func (a *Agent) pauseRosterTurn(state string) func() {
 	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
 }
 
+// EndedTurns counts turns that left the worker during this agent's lifetime.
+func (a *Agent) EndedTurns() uint64 { return a.endedTurns.Load() }
+
 // RosterActivity identifies a live wait and reports working time excluding
 // user input and compaction. Main's row shows its state without a counter.
 func (a *Agent) RosterActivity(id string, now time.Time) string {

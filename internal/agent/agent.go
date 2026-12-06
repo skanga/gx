@@ -53,6 +53,7 @@ type Agent struct {
 	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
 	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
 	rosterTurn              atomic.Pointer[rosterTurn]
+	endedTurns              atomic.Uint64
 	userStartedChildTurn    bool
 	childWorkID             string
 	children                *askChildren
@@ -365,7 +366,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	a.rosterTurn.Store(&rosterTurn{started: progress.start.Add(-time.Duration(progress.priorMS) * time.Millisecond)})
-	defer a.rosterTurn.Store(nil)
+	defer func() {
+		a.endedTurns.Add(1)
+		a.rosterTurn.Store(nil)
+	}()
 	defer func() {
 		if err := a.Session.SetWorking(false); err != nil {
 			runErr = errors.Join(runErr, err)
