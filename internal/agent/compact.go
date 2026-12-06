@@ -57,6 +57,8 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string) (
 	if err != nil {
 		return false, err
 	}
+	resumeClock := a.pauseRosterTurn("working")
+	defer resumeClock()
 	started := time.Now()
 	var counter *session.CompactionNotes
 	report := a.CompactionProgress

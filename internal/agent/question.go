@@ -12,6 +12,14 @@ import (
 	"gx/internal/session"
 )
 
+type questionSessionKey struct{}
+
+// QuestionSession returns the conversation that issued the current question.
+func QuestionSession(ctx context.Context) string {
+	id, _ := ctx.Value(questionSessionKey{}).(string)
+	return id
+}
+
 type Question struct {
 	Text    string
 	Options []QuestionOption
@@ -182,7 +190,9 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call, lifecycle *to
 		if err != nil {
 			result = "(ask_user_question: " + err.Error() + ")"
 		} else {
-			answers, err := a.AskQuestions(ctx, questions)
+			resumeClock := a.pauseRosterTurn("has a question")
+			answers, err := a.AskQuestions(context.WithValue(ctx, questionSessionKey{}, a.Session.ID()), questions)
+			resumeClock()
 			switch {
 			case ctx.Err() != nil:
 				result = ctx.Err().Error()

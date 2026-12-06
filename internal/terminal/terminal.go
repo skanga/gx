@@ -1499,6 +1499,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var waiting *question
 	var savedDraft composer
+	leaveAgentView := func() {
+		childApproval := pager.agents.approval
+		closePager()
+		if childApproval != nil && waiting == childApproval {
+			savedDraft = input
+			input = composer{approval: waiting.approval}
+			prefix = "Allow? [y/N] "
+			t.print(waiting.text + "\n")
+		}
+		if waiting != nil && waiting.batch != nil {
+			t.drawQuestion(waiting.batch)
+		} else {
+			t.draw(prefix, &input)
+		}
+	}
 	dismissQuestion := func() {
 		t.hide()
 		input = savedDraft
@@ -2066,7 +2081,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			dismissQuestion()
-			t.draw(prefix, &input)
+			redraw()
 		case <-themeTick:
 			if t.refreshTheme() {
 				redraw()
@@ -2181,7 +2196,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if q.ctx.Err() != nil {
 				continue
 			}
-			if q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
 				waiting = &q
 				pager.agents.approval = &q
 				pager.agents.approvalOffset = 0
@@ -2315,6 +2330,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			cancel = nil
 			cancelTurn = nil
 			done = nil
+			if waiting != nil {
+				if pager != nil && pager.agents != nil && pager.agents.approval == waiting {
+					pager.agents.approval = nil
+				} else {
+					input = savedDraft
+				}
+				waiting = nil
+			}
 			if pager != nil {
 				pager.render(t, 0)
 				if pagerTimer != nil {
@@ -2328,10 +2351,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.close()
 				statusOffset = -1
 				helpMenu = nil
-			}
-			if waiting != nil {
-				input = savedDraft
-				waiting = nil
 			}
 			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
 				teamAction = ""
@@ -2447,12 +2466,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				list.armedID, list.editKey, list.closeError = "", 0, ""
 				list.search = composer{}
 				if list.selected == t.Agent.Session.ID() {
-					closePager()
+					leaveAgentView()
 				}
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
-				if list.approval != nil {
+				if list.showingApproval() && ev.key == 24 && !ev.pasted {
+					list.input(ev.key)
+					pager.render(t, 0)
+					continue
+				}
+				if list.showingApproval() {
 					if answer, ok := list.approvalInput(ev.key); ok {
 						list.approval.response <- answer
 						list.approval = nil
@@ -2515,9 +2539,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				wasBrowsing := list.browsing
-				if list.input(ev.key) {
-					closePager()
-					t.draw(prefix, &input)
+				backToMain := list.input(ev.key)
+				onWaitingAgent := wasBrowsing && !list.browsing && list.approval == nil && waiting != nil && waiting.childID == list.selected
+				if backToMain || onWaitingAgent {
+					leaveAgentView()
 				} else {
 					k := ev.key
 					if wasBrowsing || list.browsing {
@@ -2537,7 +2562,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
-			if t.raw && agentShortcut && !ev.pasted && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
+			if t.raw && agentShortcut && !ev.pasted && (waiting == nil || ev.key == 24) && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
 				list := &agentList{drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
 				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
 				disarmExit()

@@ -416,7 +416,8 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		row := list.rows[index].agent
 		main = index == 0
 		title = row.Name
-		if q := list.approval; q != nil {
+		if list.showingApproval() {
+			q := list.approval
 			var rows []string
 			for _, line := range strings.Split(clean(q.text), "\n") {
 				rows = append(rows, wrapRows(line, w)...)

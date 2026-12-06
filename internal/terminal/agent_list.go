@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rivo/uniseg"
 
@@ -62,6 +63,7 @@ func (l *agentList) refresh(t *Terminal) {
 	}
 	l.matches = nil
 	mainEffort := s.ReasoningEffort()
+	now := time.Now()
 	for _, row := range l.rows {
 		var labels session.AgentDisplayLabels
 		if row.agent.ID == root.ID {
@@ -84,7 +86,19 @@ func (l *agentList) refresh(t *Terminal) {
 		if labels.Profile == "main" {
 			labels.Profile = ""
 		}
-		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), row.agent.State, agentModelLabel(model, effort), labels.Profile}
+		state := t.Agent.RosterActivity(row.agent.ID, now)
+		if state == "" {
+			state = row.agent.State
+			if state == "idle" {
+				switch labels.Outcome {
+				case "failed", "lost":
+					state = "failed"
+				case "cancelled", "interrupted":
+					state = "stopped"
+				}
+			}
+		}
+		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), state, agentModelLabel(model, effort), labels.Profile}
 		for i, value := range row.cells {
 			row.cells[i] = strings.Join(strings.Fields(clean(value)), " ")
 		}
@@ -217,6 +231,10 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	}
 	l.notice = ""
 	return "", true
+}
+
+func (l *agentList) showingApproval() bool {
+	return l.approval != nil && !l.browsing && l.approval.childID == l.selected
 }
 
 func (l *agentList) approvalInput(k key) (string, bool) {

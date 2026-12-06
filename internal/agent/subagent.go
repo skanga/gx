@@ -840,7 +840,7 @@ func (h *askChildren) setAcceptDirect(active bool) {
 // foreground host while it waits for the model, a tool, or child mail.
 func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
 	if writer, ok := a.runningChildren.Load(row.ID); ok {
-		return writer.(*session.Session).QueueSteering(prompt, nil, "")
+		return writer.(*Agent).Session.QueueSteering(prompt, nil, "")
 	}
 	return a.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {})
 }
@@ -1077,6 +1077,50 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	return errors.Join(err, a.Session.SaveChildReport(task, report))
 }
 
+type rosterTurn struct {
+	started, paused time.Time
+	state           string
+}
+
+// The turn worker publishes immutable clock readings for the terminal.
+func (a *Agent) pauseRosterTurn(state string) func() {
+	turn := a.rosterTurn.Load()
+	if turn == nil {
+		return func() {}
+	}
+	now := time.Now()
+	a.rosterTurn.Store(&rosterTurn{started: turn.started, paused: now, state: state})
+	return func() { a.rosterTurn.Store(&rosterTurn{started: turn.started.Add(time.Since(now))}) }
+}
+
+// RosterActivity identifies a live wait and reports working time excluding
+// user input and compaction. Main's row shows its state without a counter.
+func (a *Agent) RosterActivity(id string, now time.Time) string {
+	main := id == a.Session.ID()
+	if !main {
+		writer, ok := a.runningChildren.Load(id)
+		if !ok {
+			return ""
+		}
+		a = writer.(*Agent)
+	}
+	turn := a.rosterTurn.Load()
+	if turn == nil {
+		return ""
+	}
+	if !turn.paused.IsZero() {
+		if turn.state != "working" {
+			return turn.state
+		}
+		now = turn.paused
+	}
+	if main {
+		return "working"
+	}
+	elapsed := max(time.Duration(0), now.Sub(turn.started)).Truncate(time.Second)
+	return "working " + elapsed.String()
+}
+
 // InterruptDirectChild cancels the selected user-started turn.
 func (a *Agent) InterruptDirectChild(id string) bool {
 	cancel, ok := a.directCancels.Load(id)
@@ -1092,7 +1136,7 @@ func (a *Agent) SteerChild(id, text string) error {
 	if !ok {
 		return errors.New("This child has no running turn. Your draft is still here.")
 	}
-	return writer.(*session.Session).QueueSteering(text, nil, "")
+	return writer.(*Agent).Session.QueueSteering(text, nil, "")
 }
 
 func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
@@ -1101,7 +1145,7 @@ func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	for root.parentAgent != nil {
 		root = root.parentAgent
 	}
-	root.runningChildren.Store(id, child.Session)
+	root.runningChildren.Store(id, child)
 	defer root.runningChildren.Delete(id)
 	return run()
 }

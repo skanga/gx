@@ -324,8 +324,8 @@ func sortAgentRoster(rows []LiveAgent) {
 
 // AgentDisplayLabels holds the agent-list labels from one saved generation.
 type AgentDisplayLabels struct {
-	Title, Purpose, Model, Effort, Profile string
-	info                                   os.FileInfo
+	Title, Purpose, Model, Effort, Profile, Outcome string
+	info                                            os.FileInfo
 }
 
 func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels {
@@ -345,7 +345,8 @@ func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels
 	if err != nil {
 		return AgentDisplayLabels{}
 	}
-	labels := AgentDisplayLabels{Title: state.currentTitle(), Purpose: state.childWork().Purpose, Effort: state.Effort, info: info}
+	work := state.childWork()
+	labels := AgentDisplayLabels{Title: state.currentTitle(), Purpose: work.Purpose, Outcome: work.Outcome, Effort: state.Effort, info: info}
 	if p := state.AgentProfile; p != nil {
 		labels.Profile, labels.Model = p.Name, p.Model
 		if labels.Effort == "" {

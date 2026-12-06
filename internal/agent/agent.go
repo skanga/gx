@@ -51,7 +51,8 @@ type Agent struct {
 	reportWhileWaiting      func() error
 	interactiveHost         atomic.Pointer[askChildren]
 	directCancels           sync.Map // child session ID -> context.CancelCauseFunc for typed turns
-	runningChildren         sync.Map // child session ID -> *session.Session during an addressed turn
+	runningChildren         sync.Map // child session ID -> *Agent during an addressed turn
+	rosterTurn              atomic.Pointer[rosterTurn]
 	userStartedChildTurn    bool
 	childWorkID             string
 	children                *askChildren
@@ -262,6 +263,8 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		prompt.SessionScope = offer.String()
 		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
 	}
+	resumeClock := a.pauseRosterTurn("needs approval")
+	defer resumeClock()
 	answer, err := a.Confirm(ctx, prompt)
 	if err != nil {
 		return false, err
@@ -361,6 +364,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.SetWorking(true); err != nil {
 		return err
 	}
+	a.rosterTurn.Store(&rosterTurn{started: progress.start.Add(-time.Duration(progress.priorMS) * time.Millisecond)})
+	defer a.rosterTurn.Store(nil)
 	defer func() {
 		if err := a.Session.SetWorking(false); err != nil {
 			runErr = errors.Join(runErr, err)
