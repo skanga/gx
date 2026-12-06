@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -14,6 +13,7 @@ import (
 
 	"gx/internal/attachment"
 	"gx/internal/model"
+	"gx/internal/safepath"
 )
 
 type VisionRequest struct {
@@ -28,6 +28,7 @@ var VisionTool = model.Tool{Name: "vision", Description: "Inspect images for fac
 var (
 	errVisionJSON          = errors.New("vision arguments are invalid: InvalidVisionJson. Send focus and exactly one of paths or image_ids, each a list.")
 	errVisionRequest       = errors.New("vision arguments are invalid: InvalidVisionRequest. Send focus and exactly one of paths or image_ids, each a list.")
+	errSameVisionTarget    = errors.New("Vision paths must reference different files; two paths resolve to the same file.")
 	errDuplicateVisionPath = errors.New("vision arguments are invalid: DuplicateImagePath. List each image once.")
 )
 
@@ -191,7 +192,7 @@ func (w *Workspace) PrepareVisionPermission(call model.Call) (*Action, error) {
 			return nil, err
 		}
 		if seen[target] {
-			return nil, errors.New("Vision paths must reference different files; two paths resolve to the same file.")
+			return nil, errSameVisionTarget
 		}
 		seen[target] = true
 		if err = w.checkFile(target); err != nil {
@@ -231,17 +232,35 @@ func (a *Action) VisionPermissionTargets() []PermissionTarget {
 }
 
 func (a *Action) inspectVision(ctx context.Context) (string, error) {
+	// Live approval binds canonical names. Revalidate the set before reading
+	// the first image so a merged pair has the same diagnostic in either order.
+	if len(a.vision.targets) > 1 {
+		seen := make(map[string]bool, len(a.vision.targets))
+		for _, target := range a.vision.targets {
+			path, err := a.workspace.resolve(target.canonical)
+			if err != nil {
+				return "", visionPathError(err, "ImageTargetChanged")
+			}
+			if seen[path] {
+				return "", errSameVisionTarget
+			}
+			seen[path] = true
+		}
+	}
 	images := a.vision.images
 	for i, t := range a.vision.targets {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		im, err := a.workspace.visionSnapshot(t)
+		im, err := a.workspace.visionSnapshot(ctx, t)
 		if err != nil {
 			return "", err
 		}
 		im.ID = i + 1
 		images = append(images, im)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	result, err := a.workspace.InspectImages(ctx, a.vision.focus, images, a.workspace.ContextLimits.VisionOutputBytes())
 	a.Usage = result.Usage
@@ -254,42 +273,77 @@ func (a *Action) inspectVision(ctx context.Context) (string, error) {
 	return result.Content, err
 }
 
-func (w *Workspace) visionSnapshot(t visionTarget) (model.Image, error) {
+func (w *Workspace) visionSnapshot(ctx context.Context, t visionTarget) (model.Image, error) {
 	var zero model.Image
-	path, err := w.resolve(t.canonical)
+	f, err := safepath.Open(t.canonical, false)
 	if err != nil {
-		return zero, err
-	}
-	if path != t.canonical {
-		return zero, errors.New("vision target changed after preview")
-	}
-	f, err := w.openTextFile(path)
-	if err != nil {
-		return zero, err
+		return zero, visionPathError(err, "ImageTargetChanged")
 	}
 	defer f.Close()
-	check := func() error {
-		info, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(info, t.identity) || info.Size() != t.identity.Size() || !info.ModTime().Equal(t.identity.ModTime()) {
-			return errors.New("vision target changed after preview")
-		}
-		return nil
-	}
-	if err = check(); err != nil {
-		return zero, err
-	}
-	if t.identity.Size() > attachment.MaxImageBytes {
-		return zero, fmt.Errorf("image exceeds %d bytes", attachment.MaxImageBytes)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, attachment.MaxImageBytes+1))
+	info, err := f.Stat()
 	if err != nil {
-		return zero, err
+		return zero, visionPathError(err, "ImageTargetChanged")
 	}
-	if err = check(); err != nil {
-		return zero, err
+	if !os.SameFile(info, t.identity) {
+		return zero, visionPathFailure("ImageTargetChanged")
 	}
-	return attachment.ImageFromBytes("", data)
+	credential, err := w.credential()
+	if err != nil {
+		return zero, visionPathError(err, "ImageTargetChanged")
+	}
+	if credential.matches(t.canonical, info) {
+		return zero, visionPathFailure("AccessDenied")
+	}
+	if info.Size() > attachment.MaxImageBytes {
+		return zero, visionPathFailure("ImageTooLarge")
+	}
+	data, err := io.ReadAll(io.LimitReader(visionReader{ctx, f}, attachment.MaxImageBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		return zero, visionPathError(err, "ReadFailed")
+	}
+	if len(data) > attachment.MaxImageBytes {
+		return zero, visionPathFailure("ImageTooLarge")
+	}
+	image, err := attachment.ImageFromBytes("", data)
+	if err != nil {
+		return zero, visionPathFailure("UnsupportedImageType")
+	}
+	return image, nil
+}
+
+type visionReader struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r visionReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.file.Read(p)
+}
+
+func visionPathError(err error, fallback string) error {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return visionPathFailure("FileNotFound")
+	case errors.Is(err, os.ErrPermission):
+		return visionPathFailure("AccessDenied")
+	default:
+		return visionPathFailure(fallback)
+	}
+}
+
+func visionPathFailure(code string) error {
+	data, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"type":       "tool_execution_failed",
+		"tool_name":  "vision",
+		"message":    "Vision could not load an approved image path.",
+		"details":    map[string]string{"error": code},
+		"suggestion": "Use an existing supported image under 20 MiB, or choose another image.",
+	}})
+	return errors.New(string(data))
 }

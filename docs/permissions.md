@@ -37,6 +37,8 @@ Rules cover `shell`, `read_file`, `glob_files`, `grep_files`, `write_file`, `edi
 
 In ask and auto modes, gx checks the `vision` rules in `settings.json` for each image in a request. For example, `{"permission":{"vision":{"*":"ask","*/private/*":"deny"}}}` asks for approval and blocks inspection of files under a directory named `private`. Rules match canonical file paths. Requests using attachment IDs match the target `vision`. The last matching rule for each target wins. If any target is denied, gx sends no images from the request to the vision provider.
 
+gx opens the canonical file shown at approval. If that file is replaced, gx reports the failed inspection and sends no images from the request. Edits made in place to the approved file are visible when gx reads it.
+
 At an approval prompt, `session` grants access to each listed image path for the open session. A later request may reuse those paths in any order. When you approve a delegated image inspection through the parent, the parent keeps the session grant. Choosing `yes` approves only the pending inspection. A saved rule created with `/permissions remember` also matches the exact submitted arguments, including the focus and image order, and survives a restart.
 
 ## MCP tool rules

@@ -198,7 +198,7 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				t.Fatal(notices)
 			}
 			if source == "replaced path" {
-				if vision != 0 || op.Status != "error" || !strings.Contains(op.Result, "changed") {
+				if vision != 0 || op.Status != "error" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "ImageTargetChanged") || strings.Contains(op.Result, file) {
 					t.Fatal(vision, op)
 				}
 				return
