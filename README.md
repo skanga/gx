@@ -163,7 +163,7 @@ Use `/skills` to list available skills. To share a skill across repositories, pu
 
 ## Connect an editor over ACP
 
-Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Use `session/list` to find saved conversations across workspaces or in a specific directory. Open one with `session/load` to replay messages, images, and tool activity. Use `session/resume` to continue a conversation already displayed in the editor.
+Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Use the editor’s session settings to switch providers or models and to select reasoning effort or speed on models that offer them. gx saves those choices with the conversation. Use `session/list` to find saved conversations across workspaces or in a specific directory. Open one with `session/load` to replay messages, images, and tool activity. Use `session/resume` to continue a conversation already displayed in the editor.
 
 ## Run one request from a script
 

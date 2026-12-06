@@ -68,8 +68,20 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 	}
 }
 
-// CheckSelectionAuth prepares subscription credentials before reusing a saved selection.
+// CheckSelectionAuth resolves credentials before a provider becomes active.
 func (c *Client) CheckSelectionAuth(ctx context.Context) error {
+	if c.Connection != nil {
+		for _, h := range c.Connection.Sends {
+			if os.Getenv(h.Env) == "" {
+				return errors.New("set " + h.Env)
+			}
+		}
+		if len(c.Connection.Command) > 0 {
+			_, err := c.helperCredential(ctx)
+			return err
+		}
+		return nil
+	}
 	if c.Protocol == "gateway" {
 		if status := c.LocalAuth(); status.Help != "" {
 			return errors.New(status.Help)

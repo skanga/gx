@@ -1,0 +1,223 @@
+package acp
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/provider"
+)
+
+func (s *server) configOptions(ctx context.Context, v *active) (object, []object) {
+	modes, mode := modeOptions(v.a.PermissionMode())
+	client, ok := v.a.Provider.(*provider.Client)
+	if !ok || s.opts.NewProvider == nil {
+		return modes, mode
+	}
+	providers := make([]object, 0, len(s.opts.ProviderNames))
+	for _, id := range s.opts.ProviderNames {
+		name := id
+		switch id {
+		case "gateway":
+			name = "Vercel AI Gateway"
+		case "codex":
+			name = "Codex subscription"
+		case "chat":
+			name = "OpenAI-compatible chat"
+		}
+		providers = append(providers, object{"value": id, "name": name})
+	}
+	if time.Since(v.catalogChecked) >= time.Minute {
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		rows, err := client.Models(bounded)
+		cancel()
+		if err == nil {
+			v.catalog = rows
+		}
+		v.catalogChecked = time.Now()
+	}
+	var ids []string
+	for _, row := range v.catalog {
+		ids = append(ids, row.ID)
+	}
+	if client.Model != "" && !slices.Contains(ids, client.Model) {
+		ids = append(ids, client.Model)
+	}
+	models := make([]object, 0, len(ids))
+	for _, id := range ids {
+		models = append(models, object{"value": id, "name": id})
+	}
+	options := append([]object{
+		{"id": "provider", "name": "Provider", "category": "model_config", "type": "select", "currentValue": client.Protocol, "options": providers},
+		{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": client.Model, "options": models},
+	}, mode...)
+	caps := routeCapabilities(v.catalog, client, client.Model)
+	if len(caps.Efforts) > 0 {
+		choices := []object{{"value": "auto", "name": "default"}}
+		for _, level := range caps.Efforts {
+			if level != "auto" {
+				choices = append(choices, object{"value": level, "name": level})
+			}
+		}
+		options = append(options, object{"id": "effort", "name": "Reasoning Effort", "description": "Controls how much the model thinks before responding", "category": "thought_level", "type": "select", "currentValue": model.EffectiveEffort(caps.Efforts, v.a.Session.ReasoningEffort()), "options": choices})
+	}
+	for _, speed := range []string{"fast", "ultrafast"} {
+		if speed == "fast" && !caps.Fast || speed == "ultrafast" && !caps.Ultrafast {
+			continue
+		}
+		current := v.a.Session.FastMode(nil, false)
+		label := "Fast Mode"
+		if speed == "ultrafast" {
+			current = v.a.Session.UltrafastMode(nil)
+			label = "Ultrafast Mode"
+		}
+		options = append(options, object{"id": speed, "name": label, "category": "model_config", "type": "select", "currentValue": strconv.FormatBool(current), "options": []object{{"value": "false", "name": "off"}, {"value": "true", "name": "on"}}})
+	}
+	return modes, options
+}
+
+func routeCapabilities(rows []provider.CatalogModel, c *provider.Client, id string) provider.Capabilities {
+	var caps provider.Capabilities
+	for _, row := range rows {
+		if row.ID == id && row.Capabilities != nil {
+			caps = *row.Capabilities
+			break
+		}
+	}
+	if c.Connection != nil {
+		caps.Efforts = c.Connection.ModelMetadata(id).EffortNames()
+	}
+	caps.Ultrafast = caps.Ultrafast && c.Protocol == "gateway" && strings.HasPrefix(id, "openai/")
+	return caps
+}
+
+func (s *server) selectConfig(ctx context.Context, v *active, key, value string) *rpcError {
+	c, ok := v.a.Provider.(*provider.Client)
+	if !ok {
+		return &rpcError{-32602, "Unknown config option"}
+	}
+	caps := routeCapabilities(v.catalog, c, c.Model)
+	var err error
+	switch key {
+	case "effort":
+		level, parseErr := model.ParseEffort(value)
+		if parseErr != nil {
+			return &rpcError{-32602, "Invalid reasoning effort"}
+		}
+		if len(caps.Efforts) == 0 {
+			return &rpcError{-32602, "Reasoning effort is unavailable for the active model"}
+		}
+		if level != "auto" && !slices.Contains(caps.Efforts, level) {
+			return &rpcError{-32602, "Reasoning effort is not available for the active model"}
+		}
+		err = v.a.Session.SetEffort(level)
+	case "fast", "ultrafast":
+		enabled := value == "true"
+		if !enabled && value != "false" {
+			return &rpcError{-32602, "Expected a boolean speed setting"}
+		}
+		if key == "fast" {
+			if !caps.Fast && enabled {
+				return &rpcError{-32602, "Fast mode is unavailable for the active model"}
+			}
+			err = v.a.Session.SetFast(enabled, profile.FastBinding(c.ConnectionID(), c.Model))
+		} else {
+			if !caps.Ultrafast && enabled {
+				return &rpcError{-32602, "Ultrafast mode is unavailable for the active model"}
+			}
+			err = v.a.Session.SetUltrafast(enabled)
+		}
+	default:
+		return s.selectRoute(ctx, v, key, value)
+	}
+	if err != nil {
+		return &rpcError{-32603, err.Error()}
+	}
+	return nil
+}
+
+func validModel(id string) bool {
+	return len(id) > 0 && len(id) <= 1024 && utf8.ValidString(id) && id[0] != ' ' && id[len(id)-1] != ' ' && strings.IndexFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0
+}
+
+func (s *server) selectRoute(ctx context.Context, v *active, key, value string) *rpcError {
+	client, ok := v.a.Provider.(*provider.Client)
+	if !ok || s.opts.NewProvider == nil || key != "model" && key != "provider" {
+		return &rpcError{-32602, "Unknown config option"}
+	}
+	target := client
+	selected := value
+	catalog := v.catalog
+	if key == "provider" {
+		if !slices.Contains(s.opts.ProviderNames, value) {
+			return &rpcError{-32602, "Invalid provider"}
+		}
+		if value == client.Protocol {
+			return nil
+		}
+		target = s.opts.NewProvider(value)
+	} else if !validModel(value) {
+		return &rpcError{-32602, "Invalid session model"}
+	}
+	if err := target.CheckSelectionAuth(ctx); err != nil {
+		return &rpcError{-32600, err.Error()}
+	}
+	if key == "provider" || target.Protocol == "codex" {
+		rows, err := target.Models(ctx)
+		if err != nil {
+			return &rpcError{-32600, err.Error()}
+		}
+		catalog = rows
+		if key == "provider" {
+			saved, err := profile.Model(s.opts.Storage, target.ConnectionID())
+			if err != nil {
+				return &rpcError{-32603, err.Error()}
+			}
+			if target.Connection != nil {
+				if saved == "" {
+					return &rpcError{-32600, "Configure a model for the selected provider"}
+				}
+				selected = saved
+			} else if len(catalog) == 0 {
+				return &rpcError{-32600, "Provider returned no supported models"}
+			} else if slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == saved }) {
+				selected = saved
+			} else {
+				selected = catalog[0].ID
+			}
+		} else if !slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == value }) {
+			return &rpcError{-32602, "Model is not available for the active provider"}
+		}
+	}
+	if !validModel(selected) {
+		return &rpcError{-32602, "Invalid session model"}
+	}
+	caps := routeCapabilities(catalog, target, selected)
+	var fast, ultra *bool
+	if v.a.Session.FastMode(nil, false) {
+		fast = &caps.Fast
+	}
+	if v.a.Session.UltrafastMode(nil) {
+		ultra = &caps.Ultrafast
+	}
+	if err := v.a.Session.SetModelSpeed(target.ConnectionID(), selected, "", fast, ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
+		return &rpcError{-32603, "Failed to persist session model"}
+	}
+	target.Model = selected
+	if target != client {
+		target.ReasoningEffort = client.ReasoningEffort
+		target.FastMode = client.FastMode
+		target.UltrafastMode = client.UltrafastMode
+		v.a.Provider = target
+	}
+	v.catalog = catalog
+	if key == "provider" || target.Protocol == "codex" {
+		v.catalogChecked = time.Now()
+	}
+	return nil
+}

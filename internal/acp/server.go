@@ -14,19 +14,23 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gx/internal/agent"
 	"gx/internal/attachment"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
 type Options struct {
-	Storage      string
-	Version      string
-	Authenticate func(context.Context) error
-	Open         func(context.Context, string, string) (*agent.Agent, error)
+	ProviderNames []string
+	NewProvider   func(string) *provider.Client
+	Storage       string
+	Version       string
+	Authenticate  func(context.Context) error
+	Open          func(context.Context, string, string) (*agent.Agent, error)
 }
 type object = map[string]any
 type rpcError struct {
@@ -42,9 +46,11 @@ type packet struct {
 	Error   *rpcError       `json:"error"`
 }
 type active struct {
-	a      *agent.Agent
-	cancel context.CancelFunc
-	done   chan struct{}
+	catalog        []provider.CatalogModel
+	catalogChecked time.Time
+	a              *agent.Agent
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 func (s *active) busy() bool {
@@ -208,7 +214,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 		}
-		modes, options := modeOptions(v.a.PermissionMode())
+		modes, options := s.configOptions(ctx, v)
 		result := object{"modes": modes, "configOptions": options}
 		if p.Method == "session/new" {
 			result["sessionId"] = id
@@ -241,7 +247,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	case "session/set_mode", "session/set_config_option":
 		if p.Method == "session/set_config_option" {
 			if a.ConfigID != "mode" {
-				return nil, &rpcError{-32602, "Unknown config option"}
+				if issue := s.selectConfig(ctx, v, a.ConfigID, a.Value); issue != nil {
+					return nil, issue
+				}
+				_, options := s.configOptions(ctx, v)
+				return object{"configOptions": options}, nil
 			}
 			a.ModeID = a.Value
 		}
@@ -252,7 +262,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32603, err.Error()}
 		}
 		if p.Method == "session/set_config_option" {
-			_, opts := modeOptions(a.ModeID)
+			_, opts := s.configOptions(ctx, v)
 			return object{"configOptions": opts}, nil
 		}
 		return json.RawMessage("null"), nil

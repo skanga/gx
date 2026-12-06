@@ -496,7 +496,7 @@ func run() error {
 		}
 	}
 	if verb == "acp" {
-		return runACP(storage, *mode, effort, fast, ultra, func() *provider.Client { return newClient(*protocol) })
+		return runACP(storage, *mode, effort, fast, ultra, *protocol, names, newClient)
 	}
 	if isAsk {
 		ask.directories = directories

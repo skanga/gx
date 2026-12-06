@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"gx/internal/acp"
@@ -14,10 +15,14 @@ import (
 
 const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
 
-func runACP(storage, mode, effort string, fast, ultra *bool, newClient func() *provider.Client) error {
-	opts := acp.Options{Storage: storage, Version: buildVersion(), Authenticate: newClient().CheckSelectionAuth}
+func runACP(storage, mode, effort string, fast, ultra *bool, initial string, names []string, newClient func(string) *provider.Client) error {
+	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, effort, fast, ultra, initial, names, newClient))
+}
+
+func editorOptions(storage, mode, effort string, fast, ultra *bool, initial string, names []string, newClient func(string) *provider.Client) acp.Options {
+	opts := acp.Options{Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
-		client := newClient()
+		client := newClient(initial)
 		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, profile.DirectoryLaunch{})
 		if err != nil {
 			return nil, err
@@ -31,6 +36,26 @@ func runACP(storage, mode, effort string, fast, ultra *bool, newClient func() *p
 		if err != nil {
 			return nil, err
 		}
+		if connection := s.SavedConnection(); id != "" && connection != "" {
+			found := false
+			for _, name := range names {
+				candidate := newClient(name)
+				if candidate.ConnectionID() == connection {
+					client = candidate
+					client.Model = s.SavedModel(connection)
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.Close()
+				return nil, errors.New("Saved provider connection is no longer configured")
+			}
+			if err := client.CheckSelectionAuth(ctx); err != nil {
+				s.Close()
+				return nil, err
+			}
+		}
 		if client.Model == "" {
 			client.Model = s.SavedModel(client.ConnectionID())
 		}
@@ -40,20 +65,25 @@ func runACP(storage, mode, effort string, fast, ultra *bool, newClient func() *p
 		if err == nil && client.Protocol == "gateway" && client.Model == "" {
 			client.Model = provider.GatewayDefaultModel
 		}
-		if err == nil && client.Model != "" {
-			err = s.SetModelSpeed(client.ConnectionID(), client.Model, effort, fast, ultra, "")
-		}
-		if err == nil && effort != "" {
-			err = s.SetEffort(effort)
+		if err == nil && id == "" {
+			initialEffort := effort
+			if initialEffort == "" {
+				initialEffort = w.DefaultEffort
+			}
+			if client.Model != "" {
+				err = s.SetModelSpeed(client.ConnectionID(), client.Model, initialEffort, fast, ultra, profile.FastBinding(client.ConnectionID(), client.Model))
+			} else if initialEffort != "" {
+				err = s.SetEffort(initialEffort)
+			}
 		}
 		if err != nil {
 			s.Close()
 			return nil, err
 		}
 		client.ReasoningEffort = s.ReasoningEffort
-		client.FastMode = func() bool { return s.FastMode(fast, false) }
-		client.UltrafastMode = func() bool { return s.UltrafastMode(ultra) }
+		client.FastMode = func() bool { return s.FastMode(nil, false) }
+		client.UltrafastMode = func() bool { return s.UltrafastMode(nil) }
 		return &agent.Agent{Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}, nil
 	}
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
+	return opts
 }

@@ -529,6 +529,16 @@ func (s *Session) saveAt(next snapshot, activity int64) error {
 	return filelock.SyncDir(dir)
 }
 
+// SavedConnection identifies the endpoint that owns the session's model choice.
+func (s *Session) SavedConnection() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Model == nil {
+		return ""
+	}
+	return s.state.Model.Connection
+}
+
 // SavedModel returns the user's choice for this provider connection.
 func (s *Session) SavedModel(connection string) string {
 	s.mu.Lock()
