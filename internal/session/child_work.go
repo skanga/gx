@@ -186,6 +186,28 @@ func (r ChildReport) Message(idle bool) string {
 	return childReportHeader + string(body) + "\n"
 }
 
+// ChildReportCallID resolves a queued report against the parent's actual tool calls.
+func (s *Session) ChildReportCallID(mail string) string {
+	body, ok := strings.CutPrefix(mail, childReportHeader)
+	if !ok {
+		return ""
+	}
+	var report ChildReport
+	if json.Unmarshal([]byte(body), &report) != nil || report.WorkID == "" || report.StartedBy == "user" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		for _, call := range s.state.Messages[i].Calls {
+			if call.ID == report.WorkID && call.Name == "subagent" {
+				return call.ID
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Session) HasPendingForegroundWork() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

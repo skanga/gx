@@ -84,6 +84,9 @@ def parallel_approval_reply(last):
         if len(parallel_notices) == 2:
             calls = [("approve-" + name, "subagent", {"request": {"action": "approve", "agent": name}})
                      for name in reversed(parallel_notices)]
+    if last["role"] == "user" and text.startswith("Subagent report"):
+        report = json.loads(text.split("\n", 1)[1])
+        return stream("chat", len(steps), f"Received report from {report['agent']}.")
     if not calls:
         return stream("chat", len(steps), "Finished this turn.")
     delta = {"tool_calls": [{"index": i, "id": call_id, "type": "function",
@@ -1412,6 +1415,17 @@ def editor_parallel_approvals():
         for name in asked:
             statuses = [u["status"] for u in updates if u.get("toolCallId") == f"subagent:{name}:shared"]
             assert statuses == ["pending", "completed" if name == "left" else "failed"], statuses
+            cards = [u for u in updates if u.get("toolCallId") == name]
+            assert [u["status"] for u in cards] == ["pending", "completed", "completed"], cards
+            report_text = cards[-1]["content"][0]["content"]["text"]
+            header, body = report_text.split("\n", 1)
+            assert header.startswith("Subagent report"), report_text
+            report = json.loads(body)
+            assert report["agent"] == report["work_id"] == name, report
+            assert report["output"] == "Finished this turn.", report
+            response = next(i for i, u in enumerate(updates) if u["sessionUpdate"] == "agent_message_chunk"
+                            and f"Received report from {name}." in u["content"]["text"])
+            assert updates.index(cards[-1]) < response
         assert (workspace / "left.txt").read_text() == "left\n"
         assert not (workspace / "right.txt").exists()
 

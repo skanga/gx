@@ -195,7 +195,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 				return err
 			}
 		}
-		mail, errMail := h.nextMail(ctx, wake)
+		mail, errMail := a.nextMail(ctx, wake)
 		if errMail != nil {
 			return errMail
 		}
@@ -408,7 +408,8 @@ func (h *askChildren) approvalIndex(name string) int {
 	return slices.IndexFunc(h.waiting, func(r *childApproval) bool { return r.agent == name })
 }
 
-func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
+func (a *Agent) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
+	h := a.children
 	select {
 	case start := <-h.direct:
 		start()
@@ -420,7 +421,6 @@ func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (s
 		return request.notice(), nil
 	case <-h.ready:
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		report := h.reports[0]
 		h.reports[0] = finishedReport{}
 		h.reports = h.reports[1:]
@@ -429,6 +429,12 @@ func (h *askChildren) nextMail(ctx context.Context, steering <-chan struct{}) (s
 		}
 		if !report.intermediate {
 			h.pending--
+		}
+		h.mu.Unlock()
+		if report.err == nil && a.ChildReportDelivered != nil {
+			if id := a.Session.ChildReportCallID(report.text); id != "" {
+				a.ChildReportDelivered(id, report.text)
+			}
 		}
 		return report.text, report.err
 	case <-ctx.Done():
@@ -2040,7 +2046,7 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 		}
 		var err error
 		for h.hasWork() && !queued && mail == "" && err == nil {
-			mail, err = h.nextMail(ctx, wake)
+			mail, err = a.nextMail(ctx, wake)
 			queued, wake = a.Session.WatchSteering()
 		}
 		if err != nil {

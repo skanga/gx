@@ -871,6 +871,10 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	if a.MCP != nil {
 		a.MCP.Notice = a.ContextNotice
 	}
+	a.ChildReportDelivered = func(callID, text string) {
+		update(object{"sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "completed",
+			"content": []object{{"type": "content", "content": object{"type": "text", "text": text}}}})
+	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		update(toolUpdate(c, status, result))
 	}

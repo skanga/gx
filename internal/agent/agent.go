@@ -95,6 +95,7 @@ type Agent struct {
 	Profile                 string
 	PrintToolResult         func(text string, failed bool)
 	GroupToolOutput         func(model.Call) bool
+	ChildReportDelivered    func(callID, text string)
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider                Provider
 	Workspace               *workspace.Workspace
