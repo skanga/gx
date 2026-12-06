@@ -10,7 +10,7 @@ import (
 func (t *Terminal) openForkPicker() *sessionPicker {
 	p := &sessionPicker{label: "Fork"}
 	for _, m := range t.Agent.Session.Messages() {
-		if m.Role != "user" {
+		if !m.IsForkPrompt() {
 			continue
 		}
 		text := strings.Join(strings.Fields(m.Content), " ")
@@ -28,9 +28,9 @@ func (t *Terminal) openForkPicker() *sessionPicker {
 	p.showRows(t)
 	return p
 }
-func (t *Terminal) forkBefore(index int) (model.Message, error) {
+func (t *Terminal) forkBefore(index int, bringChildren bool) (model.Message, error) {
 	source := t.Agent.Session.ID()
-	next, draft, err := t.Agent.Session.ForkBefore(t.Storage, index)
+	next, draft, err := t.Agent.Session.ForkBeforeWithChildren(t.Storage, index, bringChildren)
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -40,4 +40,26 @@ func (t *Terminal) forkBefore(index int) (model.Message, error) {
 	t.transcript()
 	t.print(fmt.Sprintf("Forked before prompt %d. Resume the source with gx --resume %s\n", index+1, source))
 	return draft, nil
+}
+
+func forkAnswer(ev inputEvent) (bring, answered bool) {
+	if ev.pasted {
+		return false, false
+	}
+	if ev.submit {
+		switch strings.ToLower(strings.TrimSpace(ev.line)) {
+		case "", "y", "yes":
+			return true, true
+		case "n", "no":
+			return false, true
+		}
+	} else {
+		switch ev.key {
+		case '\r', 'y', 'Y':
+			return true, true
+		case 27, 'n', 'N':
+			return false, true
+		}
+	}
+	return false, false
 }

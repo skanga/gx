@@ -107,6 +107,11 @@ type Message struct {
 	Codex            *CodexReplay `json:",omitempty"`
 }
 
+// IsForkPrompt indicates that a user or parent agent opened the turn.
+func (m Message) IsForkPrompt() bool {
+	return m.Role == "user" && !m.ChildMail
+}
+
 type ChatReplay struct {
 	Binding, Model, Parts string
 	CallIDs               []string

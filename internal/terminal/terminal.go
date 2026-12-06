@@ -2613,6 +2613,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				monitor.handle(t, ev)
 				continue
 			}
+			bringChildren := true
+			if picker != nil && picker.forkQuestion > 0 && !ev.eof && ev.err == nil && ev.key != 3 {
+				var answered bool
+				bringChildren, answered = forkAnswer(ev)
+				if !answered {
+					continue
+				}
+				ev = inputEvent{submit: true}
+			}
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
 				feedbackExpiry = nil
 				t.compactionFeedback = ""
@@ -3258,7 +3267,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				isFork := picker.label == "Fork"
 				var draft model.Message
 				if isFork {
-					draft, err = t.forkBefore(picker.selected)
+					if picker.forkQuestion == 0 {
+						picker.forkQuestion = t.Agent.Session.ForkChildCount(picker.selected)
+						if picker.forkQuestion > 0 {
+							prefix = picker.prefix()
+							t.drawPicker(picker, prefix)
+							continue
+						}
+					}
+					draft, err = t.forkBefore(picker.selected, bringChildren)
 				} else {
 					err = t.resume(picker.items[picker.selected].id)
 					if err != nil {

@@ -51,7 +51,7 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if turns > 0 {
 		end = state.TurnSeals[turns-1].End
 	}
-	fork, complete, err := copyPrefix(root, id, state, end)
+	fork, complete, err := copyForkPrefix(root, root, id, state, end, forkWithChildren)
 	if err != nil {
 		return result, err
 	}
@@ -62,34 +62,68 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 // ForkBefore copies the history preceding the selected user message. The
 // returned session is already locked and the prompt is an unsent draft.
 func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Message, error) {
+	return s.ForkBeforeWithChildren(root, promptIndex, true)
+}
+
+// ForkChildCount returns the roster size before the selected editable prompt.
+func (s *Session) ForkChildCount(promptIndex int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.forkPromptIndex(promptIndex)
+	for j := len(s.state.TurnSeals) - 1; j >= 0; j-- {
+		if seal := s.state.TurnSeals[j]; seal.End <= i {
+			return len(seal.Children)
+		}
+	}
+	return 0
+}
+
+func (s *Session) forkPromptIndex(index int) int {
+	for i, m := range s.state.Messages {
+		if m.IsForkPrompt() {
+			if index == 0 {
+				return i
+			}
+			index--
+		}
+	}
+	return -1
+}
+
+// ForkBeforeWithChildren applies the interactive picker's child-copy choice.
+func (s *Session) ForkBeforeWithChildren(root string, promptIndex int, includeChildren bool) (*Session, model.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lock == nil {
 		return nil, model.Message{}, errors.New("no saved session to fork")
 	}
-	for i, m := range s.state.Messages {
-		if m.Role != "user" {
-			continue
-		}
-		if promptIndex == 0 {
-			state := s.state
-			state.sealFinishedTurns()
-			dst, _, err := copyPrefix(root, s.id, state, i)
-			m.ModelCalls = nil
-			m.TurnSummary = nil
-			m.SentAtMS = 0
-			return dst, m.Clone(), err
-		}
-		promptIndex--
+	i := s.forkPromptIndex(promptIndex)
+	if i < 0 {
+		return nil, model.Message{}, errors.New("fork prompt does not exist")
 	}
-	return nil, model.Message{}, errors.New("fork prompt does not exist")
+	state := s.state
+	state.sealFinishedTurns()
+	kind := forkWithoutChildren
+	if includeChildren {
+		kind = forkWithChildren
+	}
+	dst, _, err := copyForkPrefix(root, root, s.id, state, i, kind)
+	m := state.Messages[i].Clone()
+	m.ModelCalls = nil
+	m.TurnSummary = nil
+	m.SentAtMS = 0
+	return dst, m, err
 }
 
-func copyPrefix(root, sourceID string, state snapshot, end int) (*Session, bool, error) {
-	return copyForkPrefix(root, root, sourceID, state, end, true)
-}
+type forkKind int
 
-func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end int, parent bool) (*Session, bool, error) {
+const (
+	forkWithChildren forkKind = iota
+	forkWithoutChildren
+	forkChildCopy
+)
+
+func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end int, kind forkKind) (*Session, bool, error) {
 	whole := end == len(state.Messages)
 	state.trimForkHistory(sourceID, end)
 	fork, err := newSavedCopy(dstRoot, state.workspace())
@@ -99,12 +133,12 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	if state.Title == "" && state.Summary != nil && state.Summary.Title != "Untitled session" {
 		state.Title = state.Summary.Title
 	}
-	if parent && state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
+	if kind != forkChildCopy && state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
 		state.Title += " (fork)"
 	}
 	var roster []forkChild
 	var cut int64
-	if parent && len(state.TurnSeals) > 0 {
+	if kind == forkWithChildren && len(state.TurnSeals) > 0 {
 		last := state.TurnSeals[len(state.TurnSeals)-1]
 		cut, roster = last.FinishedAt, last.Children
 		// Older snapshots have only the current roster. Use it at the tip.
@@ -200,7 +234,7 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 	if err != nil {
 		return "", false, err
 	}
-	copied, ok, err := copyForkPrefix(src, dir, entry.ID, child, end, false)
+	copied, ok, err := copyForkPrefix(src, dir, entry.ID, child, end, forkChildCopy)
 	if err != nil {
 		return "", false, err
 	}

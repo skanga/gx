@@ -22,6 +22,7 @@ type pickerItem struct {
 	skill            *workspace.Skill
 }
 type sessionPicker struct {
+	forkQuestion          int
 	localRows, globalRows []pickerItem
 	allWorkspaces         bool
 	loading               bool
@@ -101,6 +102,13 @@ func (p *sessionPicker) filter(query string) {
 	}
 }
 func (p *sessionPicker) prefix() string {
+	if p.forkQuestion > 0 {
+		label := "subagents"
+		if p.forkQuestion == 1 {
+			label = "subagent"
+		}
+		return fmt.Sprintf("Bring %d %s into the fork? [Y/n] ", p.forkQuestion, label)
+	}
 	index := 0
 	if len(p.items) > 0 {
 		index = p.selected + 1
@@ -109,7 +117,7 @@ func (p *sessionPicker) prefix() string {
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
-	if t.raw {
+	if t.raw && p.forkQuestion == 0 {
 		text := "No matches"
 		if p.loading {
 			text = "Loading models…"

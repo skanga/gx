@@ -324,3 +324,54 @@ func TestInspectNamedChildCLI(t *testing.T) {
 	}
 
 }
+
+func TestInteractiveForkChildChoice(t *testing.T) {
+	for _, answer := range []string{"", "n"} {
+		t.Run("answer="+answer, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			src, err := session.Open(root, repo, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, err := src.OpenChild("reviewer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			child.Close()
+			for _, text := range []string{"first", "second"} {
+				for _, m := range []model.Message{{Role: "user", Content: text}, {Role: "assistant", Content: "ok"}} {
+					if err := src.Append(m); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			src.Close()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--resume", src.ID())
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_HOME="+root, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
+			cmd.Stdin = strings.NewReader("/fork\n2\n" + answer + "\n/quit\n")
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.Count(string(out), "Bring 1 subagent into the fork?") != 1 || !strings.Contains(string(out), "Forked before prompt 2.") {
+				t.Fatalf("%v: %s", err, out)
+			}
+			ids, err := session.List(root, repo)
+			if err != nil || len(ids) != 2 {
+				t.Fatal(ids, err)
+			}
+			for _, id := range ids {
+				s, err := session.OpenID(root, repo, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				has := s.HasChild("reviewer")
+				s.Close()
+				if has != (answer == "" || id == src.ID()) {
+					t.Fatalf("source=%v, answer=%q, has child=%v", id == src.ID(), answer, has)
+				}
+			}
+		})
+	}
+}
