@@ -27,6 +27,7 @@ func (h *SessionHooks) End(a *Agent, reason string) {
 	a.sessionStartMu.Lock()
 	entry, started := a.sessionStarts[id]
 	delete(a.sessionStarts, id)
+	delete(a.modelSwitchNotes, id)
 	delete(a.heldHookNotices, id)
 	a.sessionStartMu.Unlock()
 	a.instructionMu.Lock()

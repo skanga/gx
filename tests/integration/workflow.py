@@ -2372,6 +2372,84 @@ for label, key in [(b"Collapse tool calls", "collapse_tool_calls"),
     t.expect(b"gx> ")
 t.close(terminate=True)
 
+# The picker and the typed command use the same model checks. A post-switch
+# hook observes the committed choice and supplies context for just one turn.
+switch_home = tmp / "model-switch-hooks"
+switch_home.mkdir()
+switch_env = {"GX_HOME": str(switch_home), "AI_AGENT": ""}
+(switch_home / "settings.json").write_text('{"experimental":{"hooks":true},"session_titles":false}')
+post_output = json.dumps({"systemMessage":"switch observed","hookSpecificOutput":{
+    "hookEventName":"PostModelSwitch","additionalContext":"one-turn switch note" + "é"*10000}})
+(switch_home / "post-output").write_text(post_output)
+(switch_home / "hooks.json").write_text(json.dumps({"hooks":{
+    "PreModelSwitch":[{"hooks":[{"type":"command","command":gate_command}]}],
+    "PostModelSwitch":[{"hooks":[{"type":"command","command":
+        'cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; cat "$GX_HOME/post-output"'}]}]}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **switch_env),
+               capture_output=True, check=True)
+(switch_home / "release").touch()
+(switch_home / "deny").touch()
+t = Terminal(extra_env=switch_env)
+t.send(b"/model local-chat")
+t.expect(b"A hook refused the model change: locked")
+def switch_turn(prompt, selected, has_note):
+    t.send(prompt)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests[-1]["model"] == selected
+    assert ("one-turn switch note" in json.dumps(requests[-1])) == has_note
+switch_turn(b"After refusal.", "fixture", False)
+(switch_home / "deny").unlink()
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.send(b"local-chat")
+t.expect(b"Model: local-chat")
+t.expect(b"the added context was cut to 10000 characters")
+switch_turn(b"After switching.", "local-chat", True)
+switch_turn(b"One more turn.", "local-chat", False)
+t.send(b"/model local-chat")
+t.expect(b"Model: local-chat")
+events = [json.loads(line) for line in (switch_home / "events").read_text().splitlines()]
+assert [e["hook_event_name"] for e in events] == ["PreModelSwitch", "PreModelSwitch", "PostModelSwitch"]
+assert all((e["old_model"], e["new_model"], e["fx_surface"], e["permission_mode"]) ==
+           ("fixture", "local-chat", "interactive", "") for e in events)
+t.close(terminate=True)
+
+# A compound choice checks effort, speed, then model without a partial commit.
+condition = ('payload=$(cat); echo "$payload" >> "$GX_HOME/compound-events"; '
+             'if test -f "$GX_HOME/block" && echo "$payload" | grep -Fq "$(cat "$GX_HOME/block")"; '
+             'then echo choice-locked >&2; exit 2; fi')
+(switch_home / "hooks.json").write_text(json.dumps({"hooks":{
+    name: [{"hooks":[{"type":"command","command":condition}]}]
+    for name in ("ConfigChange", "PreModelSwitch", "PostModelSwitch")}}))
+subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **switch_env),
+               capture_output=True, check=True)
+t = Terminal(model="gpt-5.6-luna", extra_env=dict(switch_env, GX_PROVIDER="codex"))
+for block, sequence in [('effort', ['effort']), ('fast_mode', ['effort', 'fast_mode']),
+                        ('PreModelSwitch', ['effort', 'fast_mode', 'PreModelSwitch']),
+                        ('', ['effort', 'fast_mode', 'PreModelSwitch', 'PostModelSwitch'])]:
+    (switch_home / "block").write_text(block or "never-block")
+    (switch_home / "compound-events").write_text("")
+    t.send(b"/model fixture high fast")
+    if block:
+        t.expect(b"choice-locked")
+    else:
+        t.expect(b"Model: fixture")
+    for _ in range(200):
+        raw_events = (switch_home / "compound-events").read_text().splitlines()
+        if len(raw_events) == len(sequence):
+            break
+        time.sleep(.01)
+    switch_events = [json.loads(line) for line in raw_events]
+    assert [e.get("key", e["hook_event_name"]) for e in switch_events] == sequence
+    t.send(b"Check compound selection.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests[-1]["model"] == ("gpt-5.6-luna" if block else "fixture")
+    assert (requests[-1].get("service_tier") == "priority") == (not block)
+    assert (requests[-1].get("reasoning", {}).get("effort") == "high") == (not block)
+t.close(terminate=True)
+
 # At idle the same gesture clears the draft. An intervening Meta chord
 # cancels the first press, and neither the clear nor the chord submits text.
 t = Terminal()

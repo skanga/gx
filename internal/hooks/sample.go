@@ -159,7 +159,12 @@ func (r *Outcome) vote(id, decision string, reason *string) {
 		r.Reason = reason
 	}
 }
-func (r *Outcome) addContext(text string) {
+func (r *Outcome) addContext(id, text string) {
+	chars := []rune(text)
+	if len(chars) > 10000 {
+		text = string(chars[:10000])
+		r.Notices = append(r.Notices, Notice{"cut", id, id + ": the added context was cut to 10000 characters"})
+	}
 	if r.Context != nil {
 		text = *r.Context + "\n\n" + text
 	}
@@ -197,7 +202,7 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried 
 			}
 		case r.Event == "PostToolUse" || r.Event == "PostToolUseFailure":
 			if diag != "" {
-				r.addContext(diag)
+				r.addContext(h.ID, diag)
 			}
 		default:
 			if diag != "" {
@@ -226,7 +231,7 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried 
 		switch r.Event {
 		case "UserPromptSubmit", "SessionStart", "PostModelSwitch", "PreCompact":
 			if out != "" {
-				r.addContext(out)
+				r.addContext(h.ID, out)
 			}
 		}
 		return
@@ -282,7 +287,7 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried 
 			}
 		case "PostToolUse", "PostToolUseFailure":
 			if reason != nil {
-				r.addContext(*reason)
+				r.addContext(h.ID, *reason)
 			}
 		case "PostToolBatch":
 			if r.Stop == nil {
@@ -345,7 +350,7 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried 
 				r.Continue = v.AdditionalContext
 			}
 		case "PreToolUse", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "SubagentStart", "SessionStart", "PostModelSwitch", "PreCompact":
-			r.addContext(*v.AdditionalContext)
+			r.addContext(h.ID, *v.AdditionalContext)
 		}
 	}
 	if r.UpdatedInput == nil {

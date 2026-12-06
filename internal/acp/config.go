@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/gateway"
+	"gx/internal/hooks"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -99,9 +100,16 @@ func routeCapabilities(rows []provider.CatalogModel, c *provider.Client, id stri
 
 func (s *server) checkConfigChange(ctx context.Context, v *active, source, key, oldValue, newValue string) *rpcError {
 	refusal, notices := v.a.ConfigChange(ctx, source, key, oldValue, newValue)
+	return s.reportChange(v, refusal, notices)
+}
+
+func (s *server) reportChange(v *active, refusal string, notices []hooks.Notice) *rpcError {
 	if s.notices {
 		for _, n := range notices {
 			severity, text := "warning", "Hook "+n.Text
+			if n.Kind == "cut" {
+				severity = "info"
+			}
 			if n.Kind == "message" {
 				severity, text = "info", "Hook "+n.ID+": "+n.Text
 			}
@@ -237,6 +245,17 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	if !validModel(selected) {
 		return &rpcError{-32602, "Invalid session model"}
 	}
+	oldModel := client.Model
+	switchingModel := key == "model" && oldModel != selected && v.a.Profile != ""
+	if switchingModel {
+		outcome, refusal := v.a.ModelSwitch(ctx, "PreModelSwitch", oldModel, selected)
+		if issue := s.reportChange(v, refusal, outcome.Notices); issue != nil {
+			return issue
+		}
+		if err := ctx.Err(); err != nil {
+			return &rpcError{-32603, err.Error()}
+		}
+	}
 	caps := routeCapabilities(catalog, target, selected)
 	var fast, ultra *bool
 	if v.a.Session.FastMode(nil, false) {
@@ -258,6 +277,13 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	v.catalog = catalog
 	if key == "provider" || target.Protocol == "codex" {
 		v.catalogChecked = time.Now()
+	}
+	if switchingModel {
+		outcome, _ := v.a.ModelSwitch(ctx, "PostModelSwitch", oldModel, selected)
+		if outcome.Context != nil && ctx.Err() == nil {
+			v.a.QueueModelSwitchContext(*outcome.Context)
+		}
+		return s.reportChange(v, "", outcome.Notices)
 	}
 	return nil
 }

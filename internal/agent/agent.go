@@ -49,6 +49,7 @@ type Agent struct {
 	heldHookNotices         map[string][2]string
 	sessionStartMu          sync.Mutex
 	sessionStarts           map[string]startedSession
+	modelSwitchNotes        map[string][]string
 	instructionMu           sync.Mutex
 	instructionDecisions    []instructionDecision
 	HookSurface             string
@@ -436,6 +437,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				defer finish()
 			}
 		}
+	}
+	if note := a.takeModelSwitchContext(); note != "" {
+		if startNote != "" {
+			startNote += "\n"
+		}
+		startNote += note
 	}
 	if basePrompt == "" {
 		basePrompt = defaultSystemPrompt

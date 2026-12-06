@@ -173,7 +173,9 @@ A `SessionStart` hook runs before the first prompt in a saved session. Use the `
 
 In the terminal, Shift+Tab cycles through ask, auto, and full access. Changes to permission mode, reasoning effort, inference speed, status line items, prompt history, session titles, Rex session names, and tool-call grouping wait for matching `ConfigChange` hooks while the composer remains editable. Press Escape twice to cancel a pending check.
 
-ACP checks `ConfigChange` before changing permission mode, reasoning effort, Fast mode, or Ultrafast mode. Hooks receive the setting key and its old and new values. A refusal leaves the setting in place and returns its reason to the editor.
+A model selection checks its requested effort and speed before running `PreModelSwitch`. If a hook refuses any step, the previous model, effort, and speed stay active. After a successful model change, `PostModelSwitch` can supply context for the session’s next turn.
+
+ACP also runs model-switch hooks when an editor selects a model. It checks `ConfigChange` before changing permission mode, reasoning effort, Fast mode, or Ultrafast mode. Hooks receive the setting key and its old and new values. A refusal leaves the setting in place and returns its reason to the editor.
 
 In `gx ask`, a `Notification` hook runs in the background when an approval prompt or an MCP question needs an answer. Use the `permission_prompt` or `question` matcher. The hook receives the prompt type and a short message.
 

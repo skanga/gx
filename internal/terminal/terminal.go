@@ -1827,7 +1827,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			visibleCredits = nil
 		}
 		select {
-		case answer := <-t.settingCheck.answer:
+		case answer := <-t.settingCheck.ready(done != nil):
 			t.hide()
 			t.finishSetting(answer)
 			disarmEscape()

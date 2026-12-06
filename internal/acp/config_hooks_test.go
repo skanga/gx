@@ -110,4 +110,50 @@ func TestEditorConfigHookBeforeMutation(t *testing.T) {
 			}
 		}
 	}
+	// Selecting a model has its own before/after events. A repeated selection
+	// and a refused switch have no after event.
+	modelHooks := `{"hooks":{"PreModelSwitch":[{"hooks":[{"id":"pre","type":"command","command":"cat >> switches; echo >> switches; if test -f deny; then echo pinned >&2; exit 2; fi"}]}],"PostModelSwitch":[{"hooks":[{"id":"post","type":"command","command":"cat >> switches; echo >> switches; echo '{\"systemMessage\":\"applied\"}'"}]}]}}`
+	if err := os.WriteFile(filepath.Join(storage, "hooks.json"), []byte(modelHooks), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profile.ChangeHookTrust(ctx, storage, root, true); err != nil {
+		t.Fatal(err)
+	}
+	c.Protocol = "chat"
+	s.opts.NewProvider = func(string) *provider.Client { return c }
+	if err := os.WriteFile(filepath.Join(root, "deny"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if issue := run("model", "other"); issue == nil || issue.Message != "A hook refused the model change: pinned" || c.Model != "openai/fixture" {
+		t.Fatal(issue, c.Model)
+	}
+	if err := os.Remove(filepath.Join(root, "deny")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if issue := run("model", "other"); issue != nil {
+			t.Fatal(issue)
+		}
+	}
+	if c.Model != "other" || strings.Count(wire.String(), "Hook post: applied") != 1 {
+		t.Fatal(c.Model, wire.String())
+	}
+	raw, err = os.ReadFile(filepath.Join(root, "switches"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatal(lines)
+	}
+	for i, name := range []string{"PreModelSwitch", "PreModelSwitch", "PostModelSwitch"} {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["hook_event_name"] != name || fields["old_model"] != "openai/fixture" || fields["new_model"] != "other" || fields["fx_surface"] != "acp" {
+			t.Fatal(fields)
+		}
+	}
+
 }
