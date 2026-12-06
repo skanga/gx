@@ -59,6 +59,10 @@ func compactTokenCount(n uint64) string {
 }
 
 func turnTotalLine(summary model.TurnSummary, previousMS int64) string {
+	return "Turn · " + transcriptClock(summary.CompletedMS, previousMS) + turnDurationAndTokens(summary)
+}
+
+func turnDurationAndTokens(summary model.TurnSummary) string {
 	seconds := max(0, summary.DurationMS) / 1000
 	var duration string
 	switch {
@@ -69,7 +73,7 @@ func turnTotalLine(summary model.TurnSummary, previousMS int64) string {
 	default:
 		duration = fmt.Sprintf("%dh %02dm", seconds/3600, seconds%3600/60)
 	}
-	line := "Turn · " + transcriptClock(summary.CompletedMS, previousMS) + duration
+	line := duration
 	if summary.Input != 0 || summary.Output != 0 {
 		line += fmt.Sprintf(" (↑%s ↓%s)", compactTokenCount(summary.Input), compactTokenCount(summary.Output))
 	}

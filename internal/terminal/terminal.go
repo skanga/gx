@@ -455,8 +455,15 @@ func (t *Terminal) transcript() {
 			questions[op.Call.ID] = op
 		}
 	}
+	var recap turnRecap
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
+		if t.raw && m.Role == "tool" && known {
+			recap.observe(op)
+		}
+		if m.Role == "user" {
+			recap = turnRecap{}
+		}
 		if t.collapseTools && m.Role == "tool" && known && op.Call.Name != "ask_user_question" {
 			var stats *session.EditSummary
 			if op.Edit != nil {
@@ -494,6 +501,12 @@ func (t *Terminal) transcript() {
 			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
 				t.print("[interrupted]\n")
 			}
+		}
+		if m.TurnSummary != nil {
+			if t.raw && m.Role == "assistant" {
+				t.showTurnRecap(recap, *m.TurnSummary)
+			}
+			recap = turnRecap{}
 		}
 	}
 	t.flushGroup()
@@ -1800,6 +1813,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.refreshContextLabel()
 			}
 			if workingTurn && t.raw {
+				if err == nil {
+					if summary, ops, ok := t.Agent.Session.LatestCompletedTurn(); ok {
+						var recap turnRecap
+						for _, op := range ops {
+							recap.observe(op)
+						}
+						t.showTurnRecap(recap, summary)
+					}
+				}
 				t.refreshWorkspaceLabel()
 				reloadShortcuts()
 			}

@@ -984,6 +984,42 @@ t.close()
 steps = []
 requests.clear()
 
+# The settled view recaps the repair, including the unsuccessful first command.
+recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
+recap_file = repo / "recap-test"
+recap_file.write_text("broken\n")
+check = {"command": "grep -qx fixed recap-test"}
+steps = [("shell", check), ("read_file", {"path": "recap-test"}),
+         ("edit_file", {"path": "./recap-test", "old_string": "broken", "new_string": "fixed"}),
+         ("shell", check)]
+requests.clear()
+t = Terminal(extra_env=recap_env)
+t.send(b"Repair the failing check.")
+t.expect(b"Session continued.")
+repair_row = "  1 file changed +1 -1 · ran 2 commands · ".encode()
+t.expect(repair_row)
+assert recap_file.read_text() == "fixed\n"
+steps = [("read_file", {"path": "recap-test"}), ("read_file", {"path": "recap-test"})]
+requests.clear()
+t.send(b"Read the fixed file twice.")
+t.expect(b"Session continued.")
+read_row = "  Explored 1 file · ".encode()
+t.expect(read_row)
+t.close()
+t = Terminal(True, extra_env=recap_env)
+assert t.output.index(repair_row) < t.output.index(read_row)
+mark = len(t.output)
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 21, 0, 0))
+t.expect(b"gx> ")
+narrow = t.output[mark:]
+assert read_row not in narrow and "(↑".encode() in narrow
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 100, 0, 0))
+t.expect(read_row)
+t.close()
+recap_file.unlink()
+steps = []
+requests.clear()
+
 def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r

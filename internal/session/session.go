@@ -1133,3 +1133,42 @@ func (s *Session) LastInputTokens() (int64, bool) {
 	}
 	return 0, false
 }
+
+// LatestCompletedTurn returns the final assistant summary and the operations
+// whose results belong to that turn. Steering messages stay in the same turn.
+func (s *Session) LatestCompletedTurn() (model.TurnSummary, []Operation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	messages := s.state.Messages
+	if len(messages) == 0 {
+		return model.TurnSummary{}, nil, false
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "assistant" || last.TurnSummary == nil {
+		return model.TurnSummary{}, nil, false
+	}
+	ids := map[string]bool{}
+	for i := len(messages) - 2; i >= 0; i-- {
+		m := messages[i]
+		if m.Role == "user" || m.TurnSummary != nil {
+			break
+		}
+		if m.Role == "tool" {
+			ids[m.ToolCallID] = true
+		}
+	}
+	var ops []Operation
+	for i := len(s.state.Operations) - 1; i >= 0 && len(ids) > 0; i-- {
+		op := s.state.Operations[i]
+		if ids[op.Call.ID] {
+			delete(ids, op.Call.ID)
+			if op.Edit != nil {
+				edit := *op.Edit
+				op.Edit = &edit
+			}
+			ops = append(ops, op)
+		}
+	}
+	slices.Reverse(ops)
+	return *last.TurnSummary, ops, true
+}
