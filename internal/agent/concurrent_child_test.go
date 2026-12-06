@@ -120,7 +120,7 @@ func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
 }
 
 func TestChildAnswersWhileAnotherRequestIsOpen(t *testing.T) {
-	for _, source := range []string{"sibling", "main"} {
+	for _, source := range []string{"sibling", "main", "parent", "delegated parent"} {
 		t.Run(source, func(t *testing.T) {
 			testConcurrentChildPrompt(t, source)
 		})
@@ -129,10 +129,20 @@ func TestChildAnswersWhileAnotherRequestIsOpen(t *testing.T) {
 
 func testConcurrentChildPrompt(t *testing.T, source string) {
 	a, _ := newTestAgent(t, "ask")
+	nested := source == "parent" || source == "delegated parent"
 	for _, name := range []string{"first", "second"} {
 		child, err := a.Session.OpenChild(name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if nested && name == "first" {
+			helper, err := child.OpenChild("second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := helper.Close(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := child.Close(); err != nil {
 			t.Fatal(err)
@@ -162,12 +172,23 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	})
 	a.Provider = provider
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return provider, "fixture" }
+	if source == "delegated parent" {
+		a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+			if msgs[len(msgs)-1].Content == "Delegate." {
+				call := toolCall("lead", "subagent", map[string]string{"action": "message", "agent": "first", "message": "Hold."})
+				return model.Message{Role: "assistant", Calls: []model.Call{call}}, nil
+			}
+			return model.Message{Role: "assistant", Content: "Done."}, nil
+		})
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
-		if source == "main" {
+		if source == "delegated parent" {
+			runErr = a.Run(ctx, "Delegate.")
+		} else if source == "main" {
 			runErr = a.Run(ctx, "Hold.")
 		} else {
 			runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
@@ -179,7 +200,11 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := a.SubmitChildPrompt(ctx, rows[1], "Answer now.", a.Confirm); err != nil {
+	target := rows[1]
+	if nested {
+		target = rows[0].Agents[0]
+	}
+	if err := a.SubmitChildPrompt(ctx, target, "Answer now.", a.Confirm); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -191,6 +216,21 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	<-done
 	if runErr != nil {
 		t.Fatal(runErr)
+	}
+	if nested {
+		lead, err := a.Session.OpenChild("first")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lead.Close()
+		work, err := lead.SavedChildWork("second")
+		if err != nil || work.Outcome != "completed" {
+			t.Fatal(work, err)
+		}
+		other, err := a.Session.SavedChildWork("second")
+		if err != nil || other.Outcome != "" {
+			t.Fatal("same-named sibling received the task", other, err)
+		}
 	}
 	if a.Session.HasPendingForegroundWork() {
 		t.Fatal("unsettled work")

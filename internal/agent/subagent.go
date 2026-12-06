@@ -842,16 +842,21 @@ func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, pr
 	if writer, ok := a.runningChildren.Load(row.ID); ok {
 		return writer.(*session.Session).QueueSteering(prompt, nil, "")
 	}
+	return a.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {})
+}
+
+func (a *Agent) submitDirectPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
 	if h := a.interactiveHost.Load(); h != nil {
+		start := func() error { return a.startInteractiveChild(ctx, row, prompt, confirm, finished) }
 		h.directMu.Lock()
 		if h.acceptDirect {
 			defer h.directMu.Unlock()
-			return a.startInteractiveChild(ctx, row, prompt, confirm, func(error) {})
+			return start()
 		}
 		h.directMu.Unlock()
 		result := make(chan error, 1)
 		select {
-		case h.direct <- func() { result <- a.startInteractiveChild(ctx, row, prompt, confirm, func(error) {}) }:
+		case h.direct <- func() { result <- start() }:
 			return <-result
 		default:
 		}
@@ -882,6 +887,10 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		busy := child.outstanding > 0
 		h.mu.Unlock()
 		if busy {
+			if nested {
+				row.Address = child.agent.Session.ID() + "/" + leaf
+				return child.agent.submitDirectPrompt(childContext, row, prompt, confirm, finished)
+			}
 			return errors.New("this child is already working")
 		}
 	}
@@ -942,7 +951,7 @@ func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confi
 	approval, previousConfirm, questions := c.parentApproval, c.Confirm, c.AskQuestions
 	c.parentApproval = nil
 	c.Confirm = confirm
-	c.AskQuestions = a.AskQuestions
+	c.AskQuestions = root.AskQuestions
 	c.userStartedChildTurn = true
 	defer func() {
 		c.parentApproval, c.Confirm, c.AskQuestions = approval, previousConfirm, questions

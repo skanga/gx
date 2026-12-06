@@ -441,6 +441,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         nested_prompts = ("Launch nested review.", "Lead the nested review.", "Check the nested fixture.")
         if request.get("tools") and any(m.get("content") in nested_prompts for m in request.get("messages", [])):
             requests.append(request)
+            if isinstance(prompt, str) and prompt in suspended_requests:
+                held, release = suspended_requests[prompt]
+                held.set()
+                release.wait(15)
             step = nested_prompts.index(prompt) if prompt in nested_prompts[:2] else len(steps)
             answer = "Nested step finished."
             if prompt == "Continue the helper conversation.":
@@ -1287,6 +1291,40 @@ assert any(m.get("content") == "Check the nested fixture." for m in msgs)
 assert not any(m.get("content") in ("Launch nested review.", "Lead the nested review.") for m in msgs)
 os.write(t.fd, b"\x1b")
 t.expect(b"\x1b[?1049l")
+t.close()
+requests.clear()
+
+# A busy lead keeps its turn while the user speaks directly to its helper.
+t = Terminal(True, extra_env=nested_env, second_http=True)
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 3")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+prompt = "Keep the lead request open."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(prompt.encode())
+    t.expect("Working…".encode())
+    assert held.wait(10)
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 3")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"Continue the helper conversation.")
+    t.expect(b"Sent to helper")
+    deadline = time.monotonic() + 10
+    while len(requests) < 2 and time.monotonic() < deadline:
+        time.sleep(.02)
+    msgs = requests[1]["messages"]
+    assert msgs[-1]["content"] == "Continue the helper conversation."
+    assert any(m.get("content") == "Check the nested fixture." for m in msgs)
+    assert not any(m.get("content") == prompt for m in msgs)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+finally:
+    release.set()
+    del suspended_requests[prompt]
 t.close()
 requests.clear()
 
