@@ -24,7 +24,7 @@ Run `gx permissions` or `gx permissions --json` to inspect the configured mode. 
 
 Use `/permissions remember allow|deny <tool-name> <arguments-json>` to remember one exact action. gx previews the rule and asks for confirmation. For example, `/permissions remember deny edit_file {"path":"version.txt","old_string":"1.0","new_string":"2.0"}` records a decision for that edit. Run `/permissions` to see the rule ID and `/permissions revoke <id>` to remove it.
 
-Rules cover `shell`, `read_file`, `glob_files`, `grep_files`, `write_file`, and `edit_file`. File rules match the submitted argument bytes and the resolved target. Writes and edits also match the original and proposed contents, the file identity, and the parents involved in the change. Replacing a file with an identical copy requires a fresh decision. Saved rules survive a restart with the conversation. A fork inherits the rules in effect at its selected turn.
+Rules cover `shell`, `read_file`, `glob_files`, `grep_files`, `write_file`, `edit_file`, and `vision`. File rules match the submitted argument bytes and the resolved target. Writes and edits also match the original and proposed contents, the file identity, and the parents involved in the change. Replacing a file with an identical copy requires a fresh decision. Saved rules survive a restart with the conversation. A fork inherits the rules in effect at its selected turn.
 
 ## Files
 
@@ -32,6 +32,12 @@ Rules cover `shell`, `read_file`, `glob_files`, `grep_files`, `write_file`, and 
 - Creating a file or changing a file inside the workspace is routine. Overwriting an existing external file requires review. Creation at an absent external path follows the pinned fx rule.
 - Writes to Git hooks and config, SSH config and authorized keys, shell startup profiles, LaunchAgents and LaunchDaemons, XDG autostart, and fish startup config require review, including creation.
 - Edit approval covers the resolved path and its exact previous contents. A changed path or file invalidates the preview. gx sessions serialize the final check and replacement for each target. Independent editors can still change a file between that check and replacement. On Unix, gx syncs the file and parent directory before reporting success. The applicable project instructions come from the workspace root and the target's ancestor directories. External instruction files and siblings are outside that scope.
+
+## Image inspection
+
+In ask and auto modes, gx checks the `vision` rules in `settings.json` for each image in a request. For example, `{"permission":{"vision":{"*":"ask","*/private/*":"deny"}}}` asks for approval and blocks inspection of files under a directory named `private`. Rules match canonical file paths. Requests using attachment IDs match the target `vision`. The last matching rule for each target wins. If any target is denied, gx sends no images from the request to the vision provider.
+
+At an approval prompt, `session` grants access to each listed image path for the open session. A later request may reuse those paths in any order. A saved rule created with `/permissions remember` also matches the exact submitted arguments, including the focus and image order, and survives a restart.
 
 ## MCP tool rules
 

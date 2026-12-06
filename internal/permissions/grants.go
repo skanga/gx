@@ -32,6 +32,22 @@ func within(root, path string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
+// Offers lists the scopes covered by one session approval.
+func Offers(root string, a *workspace.Action) []Grant {
+	if targets := a.VisionPermissionTargets(); len(targets) > 0 {
+		var offers []Grant
+		for _, target := range targets {
+			offers = append(offers, Grant{kind: "vision", target: target.Path})
+		}
+		return offers
+	}
+	return []Grant{Offer(root, a)}
+}
+
+func (g Grant) AllowsVisionTarget(target string) bool {
+	return g.kind == "vision" && g.target == target
+}
+
 func Offer(root string, a *workspace.Action) Grant {
 	switch a.PermissionTool() {
 	case "terminal":

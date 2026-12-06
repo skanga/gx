@@ -6,12 +6,48 @@ import (
 	"slices"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
+	"gx/internal/profile"
 	"gx/internal/workspace"
 )
 
 type visionProvider interface {
 	VisionRoute() (string, bool)
 	InspectImages(context.Context, string, []model.Image, int) (model.VisionResult, error)
+}
+
+// A denial covers the request. A session grant can satisfy a configured ask for
+// its target. With unmatched targets, fx requires a grant for every image.
+func visionRuleDecision(rules profile.PermissionRules, action *workspace.Action, grants []permissions.Grant) string {
+	targets := action.VisionPermissionTargets()
+	if len(targets) == 0 {
+		return ""
+	}
+	allMatched, allGranted := true, true
+	var ask, usedGrant bool
+	for _, target := range targets {
+		granted := slices.ContainsFunc(grants, func(g permissions.Grant) bool { return g.AllowsVisionTarget(target.Path) })
+		allGranted = allGranted && granted
+		switch rules.Decision("vision", target.Path) {
+		case "deny":
+			return "deny"
+		case "ask":
+			ask = ask || !granted
+			usedGrant = usedGrant || granted
+		case "":
+			allMatched = false
+		}
+	}
+	switch {
+	case ask:
+		return "ask"
+	case allMatched && !usedGrant:
+		return "allow"
+	case allMatched || allGranted:
+		return "session"
+	default:
+		return ""
+	}
 }
 
 func (a *Agent) visionNotice(result model.VisionResult) {

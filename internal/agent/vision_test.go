@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
@@ -34,7 +35,7 @@ func chatReply(content string, call *model.Call) *http.Response {
 }
 
 func TestConfiguredVisionFromAgent(t *testing.T) {
-	for _, source := range []string{"attachments", "path", "replaced path", "retargeted alias", "attachment outage", "path outage", "attachment denied"} {
+	for _, source := range []string{"attachments", "path", "replaced path", "retargeted alias", "configured path denial", "attachment outage", "path outage", "attachment denied"} {
 		t.Run(source, func(t *testing.T) {
 			a, _ := newTestAgent(t, "ask")
 			img := model.Image{MediaType: "image/png", Name: "sample.png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\noriginal"))}
@@ -86,6 +87,20 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 						}
 					}
 					return "yes", nil
+				}
+			}
+			if source == "configured path denial" {
+				a.Profile = t.TempDir()
+				if err := os.WriteFile(filepath.Join(a.Workspace.Root, "private.png"), []byte("private"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(a.Profile, "settings.json"), []byte(`{"permission":{"vision":{"*":"allow","*private.png":"deny"}}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = `{"focus":"compare","paths":["sample.png","private.png"]}`
+				a.Confirm = func(context.Context, ApprovalPrompt) (string, error) {
+					t.Fatal("configured denial prompted")
+					return "", nil
 				}
 			}
 			native := false
@@ -155,6 +170,12 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 			}
 			ops := a.Session.Operations()
 			op := ops[len(ops)-1]
+			if source == "configured path denial" {
+				if vision != 0 || op.Status != "denied" || !strings.Contains(op.Result, "policy_denied") {
+					t.Fatal(vision, op)
+				}
+				return
+			}
 			if source == "attachment denied" {
 				if vision != 0 || op.Status != "denied" || !strings.Contains(op.Result, "user_denied") {
 					t.Fatal(vision, op)
@@ -313,4 +334,116 @@ func TestImageSteeringDuringTextOnlyRequest(t *testing.T) {
 	if main != 3 {
 		t.Fatalf("got %d text requests", main)
 	}
+}
+
+func TestVisionRulePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, rules, mode, saved, hook string
+		allow, prompt                  bool
+	}{
+		{"all paths allowed", `{"*first":"allow","*second":"allow"}`, "ask", "", "", true, false},
+		{"one path unmatched", `{"*first":"allow"}`, "ask", "", "", false, true},
+		{"configured ask", `{"*first":"ask"}`, "auto", "", "allow", false, true},
+		{"deny before ask", `{"*first":"deny","*second":"ask"}`, "auto", "", "", false, false},
+		{"last rule wins", `{"*":"deny","*first":"allow","*second":"allow"}`, "ask", "", "", true, false},
+		{"deny overrides saved allow", `{"*second":"deny"}`, "auto", "allow", "", false, false},
+		{"saved deny overrides allow", `"allow"`, "auto", "deny", "", false, false},
+		{"saved allow overrides ask", `"ask"`, "auto", "allow", "", true, false},
+		{"hook asks despite allow", `"allow"`, "auto", "allow", "ask", false, true},
+		{"full access", `"deny"`, "full-access", "", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, storage := newTestAgent(t, tc.mode)
+			a.Profile = storage
+			for _, name := range []string{"first", "second"} {
+				if err := os.WriteFile(filepath.Join(a.Workspace.Root, name), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := model.Call{Name: "vision", Arguments: `{"focus":"compare","paths":["first","second"]}`}
+			action, err := a.Workspace.PrepareVisionPermission(call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"permission":{"vision":`+tc.rules+`}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.saved != "" {
+				key, _ := permissions.ExactActionKey(action)
+				change, err := a.Session.PrepareRule(key, "vision", tc.saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := change.Apply(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prompted := false
+			a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
+				prompted = true
+				want := "vision " + filepath.Join(a.Workspace.Root, "first") + ", " + filepath.Join(a.Workspace.Root, "second")
+				if prompt.Label != want {
+					t.Fatalf("label %q, want %q", prompt.Label, want)
+				}
+				return "no", nil
+			}
+			ok, why, err := a.authorize(context.Background(), tc.mode, "", tc.hook, "", action, new(permissions.Turn), true)
+			if err != nil || ok != tc.allow || prompted != tc.prompt {
+				t.Fatalf("allowed %v, prompted %v, reason %s, error %v", ok, prompted, why, err)
+			}
+		})
+	}
+}
+
+func TestVisionSessionApprovalCoversEachCanonicalPath(t *testing.T) {
+	a, storage := newTestAgent(t, "ask")
+	a.Profile = storage
+	for _, name := range []string{"first", "second", "third"} {
+		if err := os.WriteFile(filepath.Join(a.Workspace.Root, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(paths, answer string, wantAllow, wantPrompt bool) {
+		t.Helper()
+		action, err := a.Workspace.PrepareVisionPermission(model.Call{Name: "vision", Arguments: `{"focus":"inspect","paths":` + paths + `}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompted := false
+		a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+			prompted = true
+			if answer == "session" {
+				for _, target := range action.VisionPermissionTargets() {
+					if !strings.Contains(p.SessionScope, fmt.Sprintf("%q", target.Path)) {
+						t.Fatalf("missing %q in %q", target.Path, p.SessionScope)
+					}
+				}
+			}
+			return answer, nil
+		}
+		allow, why, err := a.authorize(context.Background(), "ask", "", "", "", action, new(permissions.Turn), true)
+		if err != nil || allow != wantAllow || prompted != wantPrompt {
+			t.Fatalf("%s: allowed %v, prompted %v, reason %s, error %v", paths, allow, prompted, why, err)
+		}
+	}
+	check(`["first","second"]`, "session", true, true)
+	if len(a.SessionGrants()) != 2 {
+		t.Fatal(a.SessionGrants())
+	}
+	check(`["second","first"]`, "", true, false)
+	check(`["second"]`, "", true, false)
+	check(`["second","third"]`, "no", false, true)
+	setRules := func(rules string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"permission":{"vision":`+rules+`}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRules(`{"*":"ask","*third":"allow"}`)
+	check(`["second","third"]`, "", true, false)
+	setRules(`{"*second":"deny"}`)
+	check(`["first","second"]`, "", false, false)
+	a.ClearGrants()
+	check(`["first"]`, "yes", true, true)
+	check(`["first"]`, "no", false, true)
 }

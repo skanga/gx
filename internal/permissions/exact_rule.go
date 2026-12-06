@@ -49,8 +49,12 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 		}
 		return encodeKey("file_mutation", fields...), true
 	}
-	if fields := a.VisionPermissionFields(); len(fields) > 0 {
-		return encodeKey("structured_tool", append([]string{"fx-permission-state-v1", "vision", a.Call.Arguments}, fields...)...), true
+	if targets := a.VisionPermissionTargets(); len(targets) > 0 {
+		fields := []string{"fx-permission-state-v1", "vision", a.Call.Arguments}
+		for _, target := range targets {
+			fields = append(fields, target.Role, target.Path)
+		}
+		return encodeKey("structured_tool", fields...), true
 	}
 	if IsFileQuery(a.Call.Name) {
 		return encodeKey("structured_tool", "fx-permission-state-v1", a.Call.Name, a.Call.Arguments, "target", a.Target), true

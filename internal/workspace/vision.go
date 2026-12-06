@@ -191,7 +191,7 @@ func (w *Workspace) PrepareVisionPermission(call model.Call) (*Action, error) {
 			return nil, err
 		}
 		if seen[target] {
-			return nil, errDuplicateVisionPath
+			return nil, errors.New("Vision paths must reference different files; two paths resolve to the same file.")
 		}
 		seen[target] = true
 		if err = w.checkFile(target); err != nil {
@@ -202,7 +202,7 @@ func (w *Workspace) PrepareVisionPermission(call model.Call) (*Action, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, errors.New("expected a regular image file")
+			return nil, errors.New("Vision paths must reference regular files.")
 		}
 		v.targets = append(v.targets, visionTarget{target, info})
 		names = append(names, target)
@@ -212,18 +212,22 @@ func (w *Workspace) PrepareVisionPermission(call model.Call) (*Action, error) {
 	return &Action{Call: call, vision: v, workspace: w, Target: string(encoded), Routine: inside}, nil
 }
 
-func (a *Action) VisionPermissionFields() []string {
+type PermissionTarget struct {
+	Role, Path string
+}
+
+func (a *Action) VisionPermissionTargets() []PermissionTarget {
 	if a.vision == nil {
 		return nil
 	}
 	if len(a.vision.ids) > 0 {
-		return []string{"target", "vision"}
+		return []PermissionTarget{{"target", "vision"}}
 	}
-	var fields []string
+	var targets []PermissionTarget
 	for _, target := range a.vision.targets {
-		fields = append(fields, "image", target.canonical)
+		targets = append(targets, PermissionTarget{"image", target.canonical})
 	}
-	return fields
+	return targets
 }
 
 func (a *Action) inspectVision(ctx context.Context) (string, error) {

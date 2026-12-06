@@ -1,9 +1,13 @@
 package workspace
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/model"
 )
 
 func TestVisionRequestSources(t *testing.T) {
@@ -48,6 +52,25 @@ func TestInvalidVisionRequestDiagnostics(t *testing.T) {
 		_, err := ParseVisionRequest(tc.args)
 		if err == nil || !strings.HasPrefix(err.Error(), "vision arguments are invalid: "+tc.code+". ") {
 			t.Errorf("%s: %v", tc.code, err)
+		}
+	}
+}
+
+func TestVisionCanonicalTargetDiagnostics(t *testing.T) {
+	w, err := Open(t.TempDir(), filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Root, "sample"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ paths, message string }{
+		{`["."]`, "Vision paths must reference regular files."},
+		{`["sample","./sample"]`, "Vision paths must reference different files; two paths resolve to the same file."},
+	} {
+		_, err := w.PrepareVisionPermission(model.Call{Name: "vision", Arguments: `{"focus":"inspect","paths":` + tc.paths + `}`})
+		if err == nil || err.Error() != tc.message {
+			t.Errorf("%s: got %v, want %s", tc.paths, err, tc.message)
 		}
 	}
 }

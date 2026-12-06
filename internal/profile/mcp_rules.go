@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// MCP permission names and targets use fx's byte-oriented * and ? wildcards.
+// Permission names and targets use fx's byte-oriented * and ? wildcards.
 func matchPermission(pattern, value string) bool {
 	p, i, star, retry := 0, 0, -1, 0
 	for i < len(value) {
@@ -27,20 +27,25 @@ func matchPermission(pattern, value string) bool {
 	return strings.Trim(pattern[p:], "*") == ""
 }
 
-type MCPRules []Rule
+type PermissionRules []Rule
 
-// Decision returns the last rule that matches both the prefixed tool and target.
-func (rules MCPRules) Decision(tool, target string) string {
+// Decision returns the last rule that matches both the tool and target.
+func (rules PermissionRules) Decision(tool, target string) string {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		if matchPermission(r.Permission, tool) && matchPermission(r.Pattern, target) {
+		if !matchPermission(r.Permission, tool) {
+			continue
+		}
+		// A literal directory tree pattern also matches the directory itself.
+		dir, tree := strings.CutSuffix(r.Pattern, "/**")
+		if matchPermission(r.Pattern, target) || (tree && dir != "" && target == dir) {
 			return r.Action
 		}
 	}
 	return ""
 }
 
-func (rules MCPRules) DenyAll(tool string) bool {
+func (rules PermissionRules) DenyAll(tool string) bool {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
 		if !matchPermission(r.Permission, tool) || strings.Trim(r.Pattern, "*") != "" {
@@ -59,23 +64,23 @@ func (rules MCPRules) DenyAll(tool string) bool {
 	return false
 }
 
-// EffectiveMCPRules reads the user's ordered permission settings. A workspace
+// EffectivePermissionRules reads the user's ordered permission settings. A workspace
 // entry replaces the profile setting. The gx allowlist remains the fallback.
-func EffectiveMCPRules(storage, repo string) (MCPRules, error) {
+func EffectivePermissionRules(storage, repo string) (PermissionRules, error) {
 	layers, err := readSettingsLayers(storage, repo)
 	if err != nil {
 		return nil, err
 	}
 	for i := len(layers) - 1; i >= 0; i-- {
 		if raw := layers[i].Permission; raw != nil {
-			return parseMCPRules(raw)
+			return parsePermissionRules(raw)
 		}
 	}
 	return Rules(storage, repo, "effective")
 }
 
-func parseMCPRules(raw json.RawMessage) (MCPRules, error) {
-	var rules MCPRules
+func parsePermissionRules(raw json.RawMessage) (PermissionRules, error) {
+	var rules PermissionRules
 	add := func(name, pattern string, raw json.RawMessage) error {
 		var action string
 		if json.Unmarshal(raw, &action) != nil || (action != "deny" && action != "allow" && action != "ask") {

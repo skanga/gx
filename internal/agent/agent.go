@@ -195,10 +195,14 @@ func (a *Agent) ClearGrants() {
 	a.grants = nil
 }
 
-func (a *Agent) rememberGrant(grant permissions.Grant) {
+func (a *Agent) rememberGrant(grants ...permissions.Grant) {
 	a.grantMu.Lock()
 	defer a.grantMu.Unlock()
-	a.grants = append(a.grants, grant)
+	for _, grant := range grants {
+		if !slices.Contains(a.grants, grant) {
+			a.grants = append(a.grants, grant)
+		}
+	}
 }
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
@@ -282,6 +286,13 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		Label:       action.Call.Name + " " + label,
 		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
 	}
+	if targets := action.VisionPermissionTargets(); len(targets) > 0 && targets[0].Role == "image" {
+		var paths []string
+		for _, target := range targets {
+			paths = append(paths, target.Path)
+		}
+		prompt.Label = "vision " + strings.Join(paths, ", ")
+	}
 	if name, ok := ctx.Value(approvalAgentKey{}).(string); ok {
 		prompt.AgentName = name
 		prompt.Call.ID = "subagent:" + name + ":" + action.Call.ID
@@ -289,10 +300,14 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 	if action.Edit != nil {
 		prompt.Text += "\n" + session.FormatEdit(*action.Edit)
 	}
-	var offer permissions.Grant
+	var offers []permissions.Grant
 	if remember {
-		offer = permissions.Offer(a.Workspace.Root, action)
-		prompt.SessionScope = offer.String()
+		offers = permissions.Offers(a.Workspace.Root, action)
+		var scopes []string
+		for _, offer := range offers {
+			scopes = append(scopes, offer.String())
+		}
+		prompt.SessionScope = strings.Join(scopes, ", ")
 		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
 	}
 	resumeClock := a.pauseRosterTurn("needs approval")
@@ -305,7 +320,7 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		return false, err
 	}
 	if remember && strings.EqualFold(answer, "session") {
-		a.rememberGrant(offer)
+		a.rememberGrant(offers...)
 		return true, nil
 	}
 	return strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y"), nil
@@ -959,6 +974,20 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	allowed := false
 	reason := "Approved session grant"
+	visionDecision := ""
+	if action.Call.Name == "vision" && (mode != "full-access" || hookDecision == "ask") {
+		var rules profile.PermissionRules
+		if a.Profile != "" {
+			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
+			if err != nil {
+				return false, "Cannot read configured permission rules: " + err.Error(), nil
+			}
+		}
+		visionDecision = visionRuleDecision(rules, action, a.SessionGrants())
+		if visionDecision == "deny" {
+			return false, permissions.PolicyDenied("vision"), nil
+		}
+	}
 	if ownSession && (action.Edit != nil || mode != "full-access" || hookDecision == "ask") && a.Session.HasSavedRules() {
 		if key, grantable := permissions.ExactActionKey(action); key.Kind != "" {
 			switch a.Session.RuleDecision(key) {
@@ -973,6 +1002,15 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	if hookDecision == "ask" {
 		return decide("ask", nil, false)
+	}
+	if visionDecision == "ask" {
+		return decide("ask", nil, retry == "")
+	}
+	if visionDecision == "session" && retry == "" {
+		return true, "Approved session grant", nil
+	}
+	if visionDecision == "allow" && retry == "" {
+		return true, "Configured vision allow rule", nil
 	}
 	if mcpDecision == "ask" {
 		mode = "ask"
@@ -1012,11 +1050,11 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 
 const modeChangedDuringReview = "The permission mode changed while this tool was being checked. Submit the call again under the current mode."
 
-func (a *Agent) mcpRules(w *workspace.Workspace, mode string) (profile.MCPRules, error) {
+func (a *Agent) mcpRules(w *workspace.Workspace, mode string) (profile.PermissionRules, error) {
 	if a.Profile == "" || mode == "full-access" {
 		return nil, nil
 	}
-	return profile.EffectiveMCPRules(a.Profile, w.Root)
+	return profile.EffectivePermissionRules(a.Profile, w.Root)
 }
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
