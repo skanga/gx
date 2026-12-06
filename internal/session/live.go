@@ -17,8 +17,7 @@ import (
 
 type LiveAgent struct {
 	snapshotPath string
-	LiveModel    string `json:"-"`
-	updated      int64
+	LiveModel    string      `json:"-"`
 	Name         string      `json:"name"`
 	Address      string      `json:"address"`
 	ID           string      `json:"id"`
@@ -277,7 +276,6 @@ func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
 				continue
 			}
 			entry.snapshotPath = filepath.Join(dir, child+".json")
-			entry.updated = info.ModTime().UnixNano()
 			if live, err := readLiveSession(dir, child); err == nil && live != nil {
 				entry.State = live.State
 				if live.Model != nil {
@@ -294,8 +292,7 @@ func liveAgents(root, bucket, id, address string, depth int) []LiveAgent {
 	return agents
 }
 
-// AgentRoster returns children belonging to this open root. Within each branch,
-// working children come first, then the most recently updated conversations.
+// AgentRoster returns the open root’s tree with siblings in launch order.
 func (s *Session) AgentRoster() []LiveAgent {
 	s.mu.Lock()
 	path, id := s.path, s.id
@@ -306,25 +303,13 @@ func (s *Session) AgentRoster() []LiveAgent {
 	}
 	bucket := filepath.Dir(path)
 	root := filepath.Dir(filepath.Dir(bucket))
-	rows := liveAgents(root, bucket, id, id, 1)
-	sortAgentRoster(rows)
-	return rows
-}
-func sortAgentRoster(rows []LiveAgent) {
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].State != rows[j].State {
-			return rows[i].State == "working"
-		}
-		return rows[i].updated > rows[j].updated
-	})
-	for i := range rows {
-		sortAgentRoster(rows[i].Agents)
-	}
+	return liveAgents(root, bucket, id, id, 1)
 }
 
 // AgentDisplayLabels holds the agent-list labels from one saved generation.
 type AgentDisplayLabels struct {
 	Title, Purpose, Model, Effort, Profile, Outcome string
+	LastReplyMS                                     int64
 	info                                            os.FileInfo
 }
 
@@ -347,6 +332,13 @@ func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels
 	}
 	work := state.childWork()
 	labels := AgentDisplayLabels{Title: state.currentTitle(), Purpose: work.Purpose, Outcome: work.Outcome, Effort: state.Effort, info: info}
+	for i := len(state.Messages) - 1; i >= 0; i-- {
+		m := &state.Messages[i]
+		if m.Role == "assistant" && m.Content != "" && len(m.Calls) == 0 && m.OutputCut == nil && m.TurnSummary != nil && m.TurnSummary.CompletedMS > 0 {
+			labels.LastReplyMS = m.TurnSummary.CompletedMS
+			break
+		}
+	}
 	if p := state.AgentProfile; p != nil {
 		labels.Profile, labels.Model = p.Name, p.Model
 		if labels.Effort == "" {

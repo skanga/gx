@@ -80,36 +80,36 @@ func TestAgentRosterReadsActiveWriter(t *testing.T) {
 	requireOK(t, writer.BeginTurn(model.Message{Role: "user", Content: "child prompt"}, "", false))
 	requireOK(t, writer.SetWorking(true))
 	rows := parent.AgentRoster()
-	if len(rows) != 2 || rows[0].ID != writer.ID() || rows[0].State != "working" {
+	if len(rows) != 2 || rows[0].Name != "idle" || rows[1].ID != writer.ID() || rows[1].State != "working" {
 		t.Fatal(rows)
 	}
-	stamp, msgs, _, err := rows[0].Transcript(nil)
+	stamp, msgs, _, err := rows[1].Transcript(nil)
 	requireOK(t, err)
 	if len(msgs) != 1 || msgs[0].Content != "child prompt" {
 		t.Fatal(msgs)
 	}
-	same, msgs, _, err := rows[0].Transcript(stamp)
+	same, msgs, _, err := rows[1].Transcript(stamp)
 	requireOK(t, err)
 	if same != stamp || msgs != nil {
 		t.Fatal("unchanged transcript was reloaded")
 	}
-	requireOK(t, writer.AppendReply(model.Message{Role: "assistant", Content: "finished"}))
-	_, msgs, _, err = rows[0].Transcript(stamp)
+	requireOK(t, writer.AppendReply(model.Message{Role: "assistant", Content: "finished", TurnSummary: &model.TurnSummary{CompletedMS: 123}}))
+	_, msgs, _, err = rows[1].Transcript(stamp)
 	requireOK(t, err)
 	if len(msgs) != 2 || msgs[1].Content != "finished" {
 		t.Fatal(msgs)
 	}
-	labels := rows[0].DisplayLabels(AgentDisplayLabels{})
-	if labels.Purpose != "child prompt" || labels.info == nil {
+	labels := rows[1].DisplayLabels(AgentDisplayLabels{})
+	if labels.LastReplyMS != 123 || labels.Purpose != "child prompt" || labels.info == nil {
 		t.Fatal(labels)
 	}
-	if same := rows[0].DisplayLabels(labels); same.info != labels.info {
+	if same := rows[1].DisplayLabels(labels); same.info != labels.info {
 		t.Fatal("unchanged search labels were reloaded")
 	}
 	_, _, err = writer.Rename("Parser review")
 	requireOK(t, err)
-	labels = rows[0].DisplayLabels(labels)
-	if labels.Title != "Parser review" || labels.Purpose != "child prompt" {
+	labels = rows[1].DisplayLabels(labels)
+	if labels.LastReplyMS != 123 || labels.Title != "Parser review" || labels.Purpose != "child prompt" {
 		t.Fatal(labels)
 	}
 }

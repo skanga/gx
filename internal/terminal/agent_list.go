@@ -46,7 +46,22 @@ func (l *agentList) refresh(t *Terminal) {
 		root.State = "working"
 	}
 	l.rows = []agentListRow{{agent: root}}
-	l.addChildren(s.AgentRoster(), "")
+	children := s.AgentRoster()
+	now := time.Now()
+	if l.browsing {
+		if l.labels == nil {
+			l.labels = make(map[string]session.AgentDisplayLabels)
+		}
+		orderAgentBranches(children, func(child *session.LiveAgent) int64 {
+			if state := t.Agent.RosterActivity(child.ID, now); state != "" {
+				child.State = state
+			}
+			labels := child.DisplayLabels(l.labels[child.ID])
+			l.labels[child.ID] = labels
+			return labels.LastReplyMS
+		})
+	}
+	l.addChildren(children, "")
 	if l.index(l.selected) < 0 {
 		l.selected = root.ID
 	}
@@ -58,19 +73,14 @@ func (l *agentList) refresh(t *Terminal) {
 	if !l.browsing {
 		return
 	}
-	if l.labels == nil {
-		l.labels = make(map[string]session.AgentDisplayLabels)
-	}
 	l.matches = nil
 	mainEffort := s.ReasoningEffort()
-	now := time.Now()
 	for _, row := range l.rows {
 		var labels session.AgentDisplayLabels
 		if row.agent.ID == root.ID {
 			labels.Title, labels.Profile = s.CurrentTitle(), s.AgentProfile().Name
 		} else {
-			labels = row.agent.DisplayLabels(l.labels[row.agent.ID])
-			l.labels[row.agent.ID] = labels
+			labels = l.labels[row.agent.ID]
 		}
 		if query != "" {
 			if !strings.Contains(foldAgentSearch(row.agent.Name), query) && !strings.Contains(foldAgentSearch(labels.Title), query) && !strings.Contains(foldAgentSearch(labels.Purpose), query) {
@@ -86,16 +96,16 @@ func (l *agentList) refresh(t *Terminal) {
 		if labels.Profile == "main" {
 			labels.Profile = ""
 		}
-		state := t.Agent.RosterActivity(row.agent.ID, now)
-		if state == "" {
-			state = row.agent.State
-			if state == "idle" {
-				switch labels.Outcome {
-				case "failed", "lost":
-					state = "failed"
-				case "cancelled", "interrupted":
-					state = "stopped"
-				}
+		state := row.agent.State
+		if row.agent.ID == root.ID {
+			state = cmp.Or(t.Agent.RosterActivity(root.ID, now), state)
+		}
+		if state == "idle" {
+			switch labels.Outcome {
+			case "failed", "lost":
+				state = "failed"
+			case "cancelled", "interrupted":
+				state = "stopped"
 			}
 		}
 		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), state, agentModelLabel(model, effort), labels.Profile}
@@ -181,6 +191,46 @@ func foldAgentSearch(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// Rank each branch by the most urgent agent anywhere below it. The parent's
+// own state stays visible even when a descendant moves its branch forward.
+func orderAgentBranches(children []session.LiveAgent, load func(*session.LiveAgent) int64) int {
+	const (
+		attention = iota
+		working
+		idle
+	)
+	best := idle
+	if len(children) == 0 {
+		return best
+	}
+	type priority struct {
+		urgency int
+		reply   int64
+	}
+	ranks := make(map[string]priority, len(children))
+	for i := range children {
+		child := &children[i]
+		reply := load(child)
+		rank := orderAgentBranches(child.Agents, load)
+		switch {
+		case child.State == "needs approval" || child.State == "has a question":
+			rank = attention
+		case child.State == "working" || strings.HasPrefix(child.State, "working "):
+			rank = min(rank, working)
+		}
+		best = min(best, rank)
+		ranks[child.ID] = priority{rank, reply}
+	}
+	slices.SortStableFunc(children, func(a, b session.LiveAgent) int {
+		left, right := ranks[a.ID], ranks[b.ID]
+		if left.urgency == idle && right.urgency == idle {
+			return cmp.Compare(right.reply, left.reply)
+		}
+		return cmp.Compare(left.urgency, right.urgency)
+	})
+	return best
 }
 
 func (l *agentList) addChildren(children []session.LiveAgent, indent string) {
