@@ -174,7 +174,7 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		case "PermissionHistory":
 			err = d.Decode(&s.PermissionHistory)
 		case "CommandPermissions":
-			err = d.Decode(&s.CommandPermissions)
+			err = d.Decode(&s.SavedPermissions)
 		case "TurnSeals":
 			err = readRecoveryArray(d, &s.TurnSeals)
 		case "Messages":

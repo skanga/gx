@@ -93,7 +93,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		return ErrInvalidSessionFormat
 	}
 
-	var savedRules *commandPermissions
+	var savedRules *savedPermissionState
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -109,7 +109,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		switch e.Name() {
 		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "owner.live", "tool-results", "logs", "images":
 		case "permissions.json":
-			savedRules, err = readCommandPermissions(filepath.Join(dir, e.Name()))
+			savedRules, err = readSavedPermissions(filepath.Join(dir, e.Name()))
 			if err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 	}
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
-		state.CommandPermissions = savedRules
+		state.SavedPermissions = savedRules
 	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
 	title := m.Title

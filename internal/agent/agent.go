@@ -959,13 +959,13 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	allowed := false
 	reason := "Approved session grant"
 	if ownSession && (mode != "full-access" || hookDecision == "ask") {
-		if command, execution, grantable := action.PermissionCommand(); command != "" {
-			switch a.Session.CommandDecision(command, action.Target, execution) {
+		if key, grantable := permissions.ExactActionKey(action); key.Kind != "" {
+			switch a.Session.RuleDecision(key) {
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
 				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
-					return true, "Approved saved-session command rule", nil
+					return true, "Approved saved-session rule", nil
 				}
 			}
 		}

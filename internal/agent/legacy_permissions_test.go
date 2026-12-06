@@ -121,3 +121,84 @@ func TestResumedCommandRulesAtAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestImportedFileQueryRulesAtAdmission(t *testing.T) {
+	a, store := newTestAgent(t, "ask")
+	root := a.Workspace.Root
+	a.Session.Close()
+	if err := os.CopyFS(store, os.DirFS("../../testdata/legacy-session")); err != nil {
+		t.Fatal(err)
+	}
+	const id = "IerT7Kltrcr8"
+	const readArgs = `{"path": "sample"}`
+	const globArgs = `{"pattern":"*.go"}`
+	const grepArgs = `{"pattern":"demo","mode":"count"}`
+	target := filepath.Join(root, "sample")
+	if err := os.WriteFile(target, []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Encode the five fx fields independently of the runtime key builder.
+	rule := func(id uint64, tool, args, target, decision string) map[string]any {
+		var key []byte
+		for _, s := range []string{"fx-permission-state-v1", tool, args, "target", target} {
+			key = binary.BigEndian.AppendUint64(key, uint64(len(s)))
+			key = append(key, s...)
+		}
+		return map[string]any{"id": id, "generation": id, "kind": "structured_tool", "canonical": string(key), "decision": decision, "display_identity": tool}
+	}
+	rules := []map[string]any{rule(1, "read_file", readArgs, target, "allow"), rule(2, "glob_files", globArgs, root, "deny"), rule(3, "grep_files", grepArgs, root, "allow")}
+	file := filepath.Join(store, "sessions", id, "permissions.json")
+	save := func(rows []map[string]any) {
+		raw, err := json.Marshal(map[string]any{"schema_version": 2, "next_generation": 5, "rules": rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(append(rules, rule(4, "unported", readArgs, target, "deny")))
+	if s, err := session.OpenStoredID(store, root, id); err == nil {
+		s.Close()
+		t.Fatal("silently imported unsupported deny")
+	}
+	save(rules)
+	s, err := session.OpenStoredID(store, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	a.Session, err = session.OpenStoredID(store, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(tool, args string, wantAllow, wantPrompt bool) {
+		t.Helper()
+		ctx := context.Background()
+		act, err := a.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := false
+		a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { asked = true; return "no", nil }
+		allow, _, err := a.authorize(ctx, "ask", "", "", "", act, new(permissions.Turn), true)
+		if err != nil || allow != wantAllow || asked != wantPrompt {
+			t.Fatalf("%s %s allow %v asked %v err %v", tool, args, allow, asked, err)
+		}
+	}
+	check("read_file", readArgs, true, false)
+	check("read_file", `{"path":"sample"}`, false, true)
+	check("glob_files", globArgs, false, false)
+	check("grep_files", grepArgs, true, false)
+	check("grep_files", `{"pattern":"changed","mode":"count"}`, false, true)
+	t.Run("retargeted symlink", func(t *testing.T) {
+		other := filepath.Join(root, "new")
+		if err := os.Rename(target, other); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, target); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		check("read_file", readArgs, false, true)
+	})
+}

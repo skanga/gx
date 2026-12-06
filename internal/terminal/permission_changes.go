@@ -2,17 +2,20 @@ package terminal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
 	"gx/internal/gateway"
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
 )
 
-const permissionUsage = "usage: /permissions [ask|auto|full-access|reset]\n       /permissions remember <allow|deny> shell <arguments-json>\n       /permissions revoke <rule-id>"
+const permissionUsage = "usage: /permissions [ask|auto|full-access|reset]\n       /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>"
 
 func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 	s := t.Agent.Session
@@ -35,24 +38,46 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		decision, args := nextWord(rest)
 		decision = strings.ToLower(decision)
 		tool, args := nextWord(args)
-		if (decision != "allow" && decision != "deny") || tool != "shell" || args == "" {
+		if (decision != "allow" && decision != "deny") || (tool != "shell" && !permissions.IsFileQuery(tool)) || args == "" {
 			return errors.New(permissionUsage)
 		}
 		action, e := t.Agent.Workspace.Prepare(ctx, model.Call{Name: tool, Arguments: args})
 		if e != nil {
-			return fmt.Errorf("could not prepare exact shell action: %s", gateway.SafeLine(e.Error()))
+			return fmt.Errorf("could not prepare exact permission action: %s", gateway.SafeLine(e.Error()))
 		}
-		command, execution, grantable := action.PermissionCommand()
-		if command == "" || !grantable {
-			return errors.New("this action does not support saved command rules")
+		key, grantable := permissions.ExactActionKey(action)
+		if key.Kind == "" || !grantable {
+			return errors.New("this action does not support saved permission rules")
 		}
-		display := "shell.run " + action.ShellCommand()
-		change, err = s.PrepareCommandRule(command, action.Target, execution, display, decision)
+		var display string
+		if tool == "shell" {
+			_, execution, _ := action.PermissionCommand()
+			display = "shell.run " + action.ShellCommand()
+			scope = "\nDirectory: " + gateway.SafeLine(action.Target) + "\nExecution: " + execution
+		} else {
+			if _, e := os.Stat(action.Target); e != nil {
+				return fmt.Errorf("could not prepare exact permission action: %s", gateway.SafeLine(e.Error()))
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(args), &fields); err != nil {
+				return err
+			}
+			field := "pattern"
+			if tool == "read_file" {
+				field = "path"
+			}
+			var label string
+			if err := json.Unmarshal(fields[field], &label); err != nil {
+				return err
+			}
+			display = tool + " " + label
+			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
+		}
+		change, err = s.PrepareRule(key, display, decision)
 		title = "Remember " + decision + " for this saved session"
 		if change.RuleID() != 0 {
 			title = fmt.Sprintf("Replace saved-session permission rule %d with %s", change.RuleID(), decision)
 		}
-		scope = "\nDirectory: " + gateway.SafeLine(action.Target) + "\nExecution: " + execution
 	}
 	if err != nil {
 		return err

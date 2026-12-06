@@ -3,14 +3,17 @@ package session
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
-	"runtime"
+	"os"
+
 	"slices"
 	"unicode/utf8"
+
+	"gx/internal/permissions"
 )
 
 // fx writes UTF-8 identities as strings and arbitrary bytes as base64 objects.
@@ -49,7 +52,7 @@ func (v permissionBytes) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"encoding": "base64", "data": base64.StdEncoding.EncodeToString([]byte(v))})
 }
 
-type commandRule struct {
+type savedPermissionRule struct {
 	ID         uint64          `json:"id"`
 	Kind       string          `json:"kind"`
 	Canonical  permissionBytes `json:"canonical"`
@@ -58,31 +61,32 @@ type commandRule struct {
 	Generation uint64          `json:"generation"`
 }
 
-type commandPermissions struct {
-	Version       int           `json:"schema_version"`
-	Next          uint64        `json:"next_generation"`
-	Rules         []commandRule `json:"rules"`
-	AfterMessages int           `json:"after_messages,omitempty"`
+type savedPermissionState struct {
+	Version       int                   `json:"schema_version"`
+	Next          uint64                `json:"next_generation"`
+	Rules         []savedPermissionRule `json:"rules"`
+	AfterMessages int                   `json:"after_messages,omitempty"`
 }
 
-func (p *commandPermissions) valid() bool {
+func (p *savedPermissionState) valid() bool {
 	if p.Version != 2 || p.Next == 0 || p.Rules == nil || len(p.Rules) > 1024 || p.AfterMessages < 0 {
 		return false
 	}
 	ids := make(map[uint64]bool)
-	keys := make(map[permissionBytes]bool)
+	keys := make(map[permissions.ExactKey]bool)
 	for _, r := range p.Rules {
-		if r.Kind != "command" || (r.Decision != "allow" && r.Decision != "deny") ||
-			r.ID == 0 || r.ID > r.Generation || r.Generation >= p.Next || ids[r.ID] || keys[r.Canonical] ||
+		key := r.key()
+		if !key.Supported() || (r.Decision != "allow" && r.Decision != "deny") ||
+			r.ID == 0 || r.ID > r.Generation || r.Generation >= p.Next || ids[r.ID] || keys[key] ||
 			len(r.Canonical) == 0 || len(r.Canonical) > 4096 || len(r.Display) == 0 || len(r.Display) > 4096 {
 			return false
 		}
-		ids[r.ID], keys[r.Canonical] = true, true
+		ids[r.ID], keys[key] = true, true
 	}
 	return true
 }
 
-func readCommandPermissions(path string) (*commandPermissions, error) {
+func readSavedPermissions(path string) (*savedPermissionState, error) {
 	f, err := openSnapshotFile(path)
 	if err != nil {
 		return nil, err
@@ -93,7 +97,7 @@ func readCommandPermissions(path string) (*commandPermissions, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p commandPermissions
+	var p savedPermissionState
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if len(data) > limit || !utf8.Valid(data) || d.Decode(&p) != nil || d.Decode(new(json.RawMessage)) != io.EOF || !p.valid() {
@@ -105,17 +109,18 @@ func readCommandPermissions(path string) (*commandPermissions, error) {
 	return &p, nil
 }
 
-func (s *Session) CommandDecision(command, cwd, execution string) string {
+func (r savedPermissionRule) key() permissions.ExactKey {
+	return permissions.ExactKey{Kind: r.Kind, Canonical: string(r.Canonical)}
+}
+
+func (s *Session) RuleDecision(key permissions.ExactKey) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.state.CommandPermissions
-	if p == nil {
-		return ""
-	}
-	key := commandKey(command, cwd, execution)
-	for _, r := range p.Rules {
-		if r.Canonical == key {
-			return r.Decision
+	if p := s.state.SavedPermissions; p != nil && key.Kind != "" {
+		for _, r := range p.Rules {
+			if r.key() == key {
+				return r.Decision
+			}
 		}
 	}
 	return ""
@@ -131,7 +136,7 @@ type SavedPermissionRule struct {
 func (s *Session) SavedPermissionRules() []SavedPermissionRule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.state.CommandPermissions
+	p := s.state.SavedPermissions
 	if p == nil {
 		return nil
 	}
@@ -142,19 +147,6 @@ func (s *Session) SavedPermissionRules() []SavedPermissionRule {
 	return rules
 }
 
-func commandKey(command, cwd, execution string) permissionBytes {
-	osName := runtime.GOOS
-	if osName == "darwin" {
-		osName = "macos"
-	}
-	var key []byte
-	for _, field := range []string{"fx-permission-state-v2", command, cwd, execution, osName} {
-		key = binary.BigEndian.AppendUint64(key, uint64(len(field)))
-		key = append(key, field...)
-	}
-	return permissionBytes(key)
-}
-
 func (s *snapshot) validPermissionHistory() bool {
 	last := -1
 	for _, p := range s.PermissionHistory {
@@ -163,20 +155,20 @@ func (s *snapshot) validPermissionHistory() bool {
 		}
 		last = p.AfterMessages
 	}
-	if p := s.CommandPermissions; p != nil {
+	if p := s.SavedPermissions; p != nil {
 		return p.valid() && p.AfterMessages > last
 	}
 	return last < 0
 }
 
 func (s *snapshot) trimPermissionHistory(end int) {
-	for s.CommandPermissions != nil && end <= s.CommandPermissions.AfterMessages {
+	for s.SavedPermissions != nil && end <= s.SavedPermissions.AfterMessages {
 		n := len(s.PermissionHistory)
 		if n == 0 {
-			s.CommandPermissions = nil
+			s.SavedPermissions = nil
 			return
 		}
-		s.CommandPermissions = &s.PermissionHistory[n-1]
+		s.SavedPermissions = &s.PermissionHistory[n-1]
 		s.PermissionHistory = s.PermissionHistory[:n-1]
 	}
 }
@@ -184,7 +176,7 @@ func (s *snapshot) trimPermissionHistory(end int) {
 // PermissionChange holds the exact rule and generation presented for confirmation.
 type PermissionChange struct {
 	session *Session
-	rule    commandRule
+	rule    savedPermissionRule
 	revoke  bool
 }
 
@@ -192,17 +184,16 @@ func (c PermissionChange) RuleID() uint64 { return c.rule.ID }
 
 func (c PermissionChange) Identity() string { return string(c.rule.Display) }
 
-func (s *Session) PrepareCommandRule(command, cwd, execution, display, decision string) (PermissionChange, error) {
+func (s *Session) PrepareRule(key permissions.ExactKey, display, decision string) (PermissionChange, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := commandKey(command, cwd, execution)
-	if command == "" || len(key) > 4096 || len(display) == 0 || len(display) > 4096 || (decision != "allow" && decision != "deny") {
-		return PermissionChange{}, errors.New("invalid saved-session command rule")
+	if !key.Supported() || len(display) == 0 || len(display) > 4096 || (decision != "allow" && decision != "deny") {
+		return PermissionChange{}, errors.New("invalid saved-session permission rule")
 	}
-	r := commandRule{Kind: "command", Canonical: key, Display: permissionBytes(display), Decision: decision}
-	if p := s.state.CommandPermissions; p != nil {
+	r := savedPermissionRule{Kind: key.Kind, Canonical: permissionBytes(key.Canonical), Display: permissionBytes(display), Decision: decision}
+	if p := s.state.SavedPermissions; p != nil {
 		for _, old := range p.Rules {
-			if old.Canonical == key {
+			if old.key() == key {
 				r.ID, r.Generation = old.ID, old.Generation
 				break
 			}
@@ -214,7 +205,7 @@ func (s *Session) PrepareCommandRule(command, cwd, execution, display, decision 
 func (s *Session) PrepareRevokeRule(id uint64) (PermissionChange, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p := s.state.CommandPermissions; p != nil {
+	if p := s.state.SavedPermissions; p != nil {
 		for _, r := range p.Rules {
 			if r.ID == id {
 				return PermissionChange{session: s, rule: r, revoke: true}, nil
@@ -234,9 +225,12 @@ func (c PermissionChange) Apply() error {
 	if s.memory {
 		return errors.New("saved-session permission rules require an active saved session")
 	}
+	if s.lock == nil {
+		return os.ErrClosed
+	}
 	next := s.state
-	p := commandPermissions{Version: 2, Next: 1, Rules: []commandRule{}}
-	if old := next.CommandPermissions; old != nil {
+	p := savedPermissionState{Version: 2, Next: 1, Rules: []savedPermissionRule{}}
+	if old := next.SavedPermissions; old != nil {
 		p = *old
 		p.Rules = slices.Clone(old.Rules)
 		if old.AfterMessages < len(next.Messages) {
@@ -247,7 +241,7 @@ func (c PermissionChange) Apply() error {
 		return errors.New("saved-session permission rule generations exhausted")
 	}
 	r := c.rule
-	i := slices.IndexFunc(p.Rules, func(old commandRule) bool { return old.Canonical == r.Canonical })
+	i := slices.IndexFunc(p.Rules, func(old savedPermissionRule) bool { return old.key() == r.key() })
 	if (i < 0 && r.ID != 0) || (i >= 0 && (r.ID != p.Rules[i].ID || r.Generation != p.Rules[i].Generation)) {
 		return errors.New("saved-session permission rule changed before confirmation")
 	}
@@ -266,6 +260,10 @@ func (c PermissionChange) Apply() error {
 	}
 	p.Next++
 	p.AfterMessages = len(next.Messages)
-	next.CommandPermissions = &p
+	next.SavedPermissions = &p
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
 	return s.saveMetadata(next)
 }

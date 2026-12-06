@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
 )
 
 func TestPermissionChangeForkAndRestart(t *testing.T) {
@@ -12,7 +13,7 @@ func TestPermissionChangeForkAndRestart(t *testing.T) {
 	requireOK(t, err)
 	defer s.Close()
 	prepare := func(decision string) PermissionChange {
-		c, err := s.PrepareCommandRule("echo hello", repo, "foreground", "shell.run echo hello", decision)
+		c, err := s.PrepareRule(permissions.CommandKey("echo hello", repo, "foreground"), "shell.run echo hello", decision)
 		requireOK(t, err)
 		return c
 	}
@@ -27,12 +28,15 @@ func TestPermissionChangeForkAndRestart(t *testing.T) {
 		f, err := OpenID(root, repo, result.ForkID)
 		requireOK(t, err)
 		defer f.Close()
-		if got := f.CommandDecision("echo hello", repo, "foreground"); got != want {
+		if got := f.RuleDecision(permissions.CommandKey("echo hello", repo, "foreground")); got != want {
 			t.Fatalf("fork got %q want %q", got, want)
 		}
 	}
 	allow := prepare("allow")
 	requireOK(t, allow.Apply())
+	if got := s.SavedID(); got != "" {
+		t.Fatalf("rule alone published empty session %s", got)
+	}
 	if err := allow.Apply(); err == nil {
 		t.Fatal("accepted stale insert")
 	}

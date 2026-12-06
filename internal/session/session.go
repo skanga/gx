@@ -56,11 +56,11 @@ type snapshot struct {
 	ActiveAt            int64
 	Version             int
 	Repository          string
-	Language            string               `json:",omitempty"`
-	Summary             *displaySummary      `json:",omitempty"`
-	PermissionHistory   []commandPermissions `json:",omitempty"`
-	CommandPermissions  *commandPermissions  `json:",omitempty"`
-	TurnSeals           []turnSeal           `json:",omitempty"`
+	Language            string                 `json:",omitempty"`
+	Summary             *displaySummary        `json:",omitempty"`
+	PermissionHistory   []savedPermissionState `json:",omitempty"`
+	SavedPermissions    *savedPermissionState  `json:"CommandPermissions,omitempty"`
+	TurnSeals           []turnSeal             `json:",omitempty"`
 	Operations          []Operation
 	Messages            []model.Message
 	Ultrafast           *bool           `json:",omitempty"`
