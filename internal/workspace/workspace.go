@@ -46,6 +46,16 @@ type Workspace struct {
 	authPath              string
 }
 
+// ChildWorkspace keeps the launch configuration while giving the child its own
+// background shell jobs. Job handles belong to the agent that started them.
+func (w *Workspace) ChildWorkspace() *Workspace {
+	child := *w
+	child.jobs = new(shellJobs)
+	child.MCP = nil
+	child.ShellSteering = nil
+	return &child
+}
+
 func Open(root, authPath string) (*Workspace, error) {
 	path, err := filepath.Abs(root)
 	if err != nil {

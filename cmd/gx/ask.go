@@ -617,7 +617,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if writeErr != nil {
 		return writeErr
 	}
-	err = a.RunWithImages(ctx, prompt, images)
+	err = a.RunAsk(ctx, prompt, images, client.Model)
 	if writeErr != nil {
 		return writeErr
 	}

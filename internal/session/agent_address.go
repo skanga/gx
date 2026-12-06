@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -66,7 +68,14 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		return nil, errors.New("session goes more than 4 agents deep")
 	}
 	if s.memory {
-		return nil, errors.New("child session requires a saved parent")
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return nil, err
+		}
+		child := NewEphemeral(s.state.workspace())
+		child.id = hex.EncodeToString(id[:])
+		child.childDepth = s.childDepth + 1
+		return child, nil
 	}
 	if s.lock == nil {
 		return nil, os.ErrClosed

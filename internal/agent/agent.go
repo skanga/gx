@@ -45,6 +45,7 @@ type ApprovalPrompt struct {
 }
 
 type Agent struct {
+	children                *askChildren
 	HookActivation          profile.HookActivation
 	modeMu                  sync.RWMutex
 	heldHookNotices         map[string][2]string
@@ -466,6 +467,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		emit(text)
 	}
 	tools, behind := turnWorkspace.ToolCatalog()
+	if a.children != nil && turnWorkspace.AllowsAgentTool("subagent") {
+		tools = append(tools, subagentTool)
+	}
 	textOnlyVision := turnWorkspace.InspectImages != nil
 	contextMessages := a.Session.ContextMessages
 	if textOnlyVision {
@@ -910,6 +914,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if raw, ok := pre.UpdatedInput.(json.RawMessage); ok {
 		call.Arguments = string(raw)
 		effective.Arguments = call.Arguments
+	}
+	if call.Name == "subagent" && a.children != nil {
+		return a.sendChildMessage(ctx, call, lifecycle)
 	}
 	if call.Name == "vision" {
 		req, err := workspace.ParseVisionRequest(call.Arguments)
