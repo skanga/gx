@@ -131,6 +131,38 @@ func TestEditorSession(t *testing.T) {
 	if m := call("session/resume", object{"sessionId": id, "cwd": root, "mcpServers": nil}); m["error"] == nil || len(active.MCP.EditorServers) != 1 {
 		t.Fatal("invalid inventory changed active session")
 	}
+	// fx parses every server before it checks the inventory for duplicate names.
+	command := filepath.Join(root, "editor-server")
+	for _, tc := range []struct {
+		entry object
+		want  string
+	}{
+		{object{}, "Each MCP server requires name"},
+		{object{"name": nil}, "MCP server name must be a non-empty string"},
+		{object{"name": "editor"}, "Each stdio MCP server requires command"},
+		{object{"name": "editor", "command": 1}, "MCP server command must be a non-empty string"},
+		{object{"name": "editor", "command": "relative"}, "MCP server command must be an absolute executable path"},
+		{object{"name": "editor", "command": command}, "Each stdio MCP server requires args"},
+		{object{"name": "editor", "command": command, "args": nil}, "Each stdio MCP server requires env"},
+		{object{"name": "editor", "command": command, "args": nil, "env": []object{}}, "MCP server args must be an array of strings"},
+		{object{"name": "editor", "command": command, "args": []string{}, "env": []object{{"Name": "TOKEN", "value": "value"}}}, "MCP server env must be an array of name/value string entries"},
+		{object{"name": "editor", "type": "http"}, "Each HTTP MCP server requires url"},
+		{object{"name": "editor", "type": "sse", "url": "https://example.org"}, "Each HTTP MCP server requires headers"},
+		{object{"name": "editor", "type": "http", "url": "https://example.org", "headers": []object{{"name": "X-Test", "Value": "value"}}}, "MCP server headers must be valid unique name/value string entries"},
+		{object{"name": "editor", "type": "acp"}, "Each ACP MCP server requires serverId"},
+		{object{"name": "editor", "type": "acp", "serverId": nil}, "MCP server serverId must be a non-empty string of at most 256 bytes"},
+		{server, "MCP server names must be unique: editor appears more than once"},
+	} {
+		params := object{"sessionId": id, "cwd": root, "mcpServers": []object{server, tc.entry}}
+		reply := call("session/load", params)
+		issue, ok := reply["error"].(object)
+		if !ok || issue["code"] != float64(-32602) || issue["message"] != tc.want {
+			t.Fatalf("load with %v: got %v, want %q", tc.entry, reply, tc.want)
+		}
+		if len(active.MCP.EditorServers) != 1 || active.MCP.EditorServers[0].Name != "editor" {
+			t.Fatal("invalid load replaced the active editor inventory")
+		}
+	}
 	prompt := object{"sessionId": id, "prompt": []object{{"type": "text", "text": "inspect"}}}
 	write(object{"id": "prompt", "method": "session/prompt", "params": prompt})
 	var text string

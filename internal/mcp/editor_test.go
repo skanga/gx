@@ -68,3 +68,20 @@ func TestEditorServerValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorServerPreferences(t *testing.T) {
+	for _, tc := range []struct {
+		meta    string
+		enabled bool
+	}{
+		{`{"fx":{"shared":false,"alwaysLoaded":false}}`, false},
+		{`{"FX":{"shared":false,"alwaysLoaded":false}}`, true},
+		{`{"fx":{"Shared":false,"AlwaysLoaded":false}}`, true},
+		{`{"fx":{"shared":"false","alwaysLoaded":null}}`, true},
+	} {
+		servers, err := ParseEditorServers([]byte(`[{"name":"editor","type":"acp","serverId":"one","_meta":` + tc.meta + `}]`))
+		if err != nil || servers[0].shared != tc.enabled || servers[0].alwaysLoaded != tc.enabled {
+			t.Fatalf("preferences for %s: %v, %v", tc.meta, servers, err)
+		}
+	}
+}

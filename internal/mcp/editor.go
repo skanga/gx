@@ -19,33 +19,44 @@ func ParseEditorServers(raw json.RawMessage) ([]Server, error) {
 		return nil, errors.New("mcpServers must be an array")
 	}
 	var servers []Server
-	seen := map[string]bool{}
+
 	for _, entry := range entries {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(entry, &fields) != nil || fields == nil {
 			return nil, errors.New("Each mcpServers entry must be an object")
 		}
 		read := func(key string) string { var value string; _ = json.Unmarshal(fields[key], &value); return value }
+		if fields["name"] == nil {
+			return nil, errors.New("Each MCP server requires name")
+		}
 		name := read("name")
 		if name == "" {
 			return nil, errors.New("MCP server name must be a non-empty string")
 		}
-		if seen[name] {
-			return nil, fmt.Errorf("MCP server names must be unique: %s appears more than once", name)
-		}
-		seen[name] = true
 		s := Server{Name: name, Source: "acp", Status: "not_started", required: true, label: "editor"}
-		var meta struct {
-			FX struct{ Shared, AlwaysLoaded json.RawMessage }
-		}
+		var meta map[string]json.RawMessage
+		var preferences map[string]json.RawMessage
 		_ = json.Unmarshal(fields["_meta"], &meta)
-		s.shared = string(meta.FX.Shared) != "false"
-		s.alwaysLoaded = string(meta.FX.AlwaysLoaded) != "false"
+		_ = json.Unmarshal(meta["fx"], &preferences)
+		s.shared = string(preferences["shared"]) != "false"
+		s.alwaysLoaded = string(preferences["alwaysLoaded"]) != "false"
 		switch kind := read("type"); {
 		case fields["type"] == nil:
+			if fields["command"] == nil {
+				return nil, errors.New("Each stdio MCP server requires command")
+			}
 			cmd := read("command")
+			if cmd == "" {
+				return nil, errors.New("MCP server command must be a non-empty string")
+			}
 			if !filepath.IsAbs(cmd) {
 				return nil, errors.New("MCP server command must be an absolute executable path")
+			}
+			if fields["args"] == nil {
+				return nil, errors.New("Each stdio MCP server requires args")
+			}
+			if fields["env"] == nil {
+				return nil, errors.New("Each stdio MCP server requires env")
 			}
 			var args []*string
 			if json.Unmarshal(fields["args"], &args) != nil || args == nil {
@@ -63,11 +74,17 @@ func ParseEditorServers(raw json.RawMessage) ([]Server, error) {
 				return nil, errors.New("MCP server env must be an array of name/value string entries")
 			}
 		case kind == "http" || kind == "sse":
+			if fields["url"] == nil {
+				return nil, errors.New("Each HTTP MCP server requires url")
+			}
 			s.Transport, s.endpoint = kind, read("url")
 			if validateEndpoint(s.endpoint) != nil {
 				return nil, errors.New("MCP server url must be a valid HTTPS or explicit loopback HTTP endpoint")
 			}
 			var ok bool
+			if fields["headers"] == nil {
+				return nil, errors.New("Each HTTP MCP server requires headers")
+			}
 			if s.headers, ok = editorPairs(fields["headers"], true); !ok {
 				return nil, errors.New("MCP server headers must be valid unique name/value string entries")
 			}
@@ -75,6 +92,9 @@ func ParseEditorServers(raw json.RawMessage) ([]Server, error) {
 				s.Status = "not_supported"
 			}
 		case kind == "acp":
+			if fields["serverId"] == nil {
+				return nil, errors.New("Each ACP MCP server requires serverId")
+			}
 			id := read("serverId")
 			if len(id) == 0 || len(id) > 256 {
 				return nil, errors.New("MCP server serverId must be a non-empty string of at most 256 bytes")
@@ -88,29 +108,37 @@ func ParseEditorServers(raw json.RawMessage) ([]Server, error) {
 		}
 		servers = append(servers, s)
 	}
+	seen := map[string]bool{}
+	for _, server := range servers {
+		if seen[server.Name] {
+			return nil, fmt.Errorf("MCP server names must be unique: %s appears more than once", server.Name)
+		}
+		seen[server.Name] = true
+	}
 	return servers, nil
 }
 
 func editorPairs(raw json.RawMessage, headers bool) (map[string]string, bool) {
-	var pairs []struct{ Name, Value *string }
+	var pairs []map[string]json.RawMessage
 	if json.Unmarshal(raw, &pairs) != nil || pairs == nil {
 		return nil, false
 	}
 	values := map[string]string{}
 	for _, pair := range pairs {
-		if pair.Name == nil || *pair.Name == "" || pair.Value == nil {
+		var name string
+		var value *string
+		if json.Unmarshal(pair["name"], &name) != nil || name == "" || json.Unmarshal(pair["value"], &value) != nil || value == nil {
 			return nil, false
 		}
-		name := *pair.Name
 		if headers {
 			name = strings.ToLower(name)
-			if _, dup := values[name]; dup || !validHTTPHeader(name, *pair.Value) {
+			if _, dup := values[name]; dup || !validHTTPHeader(name, *value) {
 				return nil, false
 			}
-		} else if strings.ContainsAny(name, "=\x00") || strings.ContainsRune(*pair.Value, 0) {
+		} else if strings.ContainsAny(name, "=\x00") || strings.ContainsRune(*value, 0) {
 			return nil, false
 		}
-		values[name] = *pair.Value
+		values[name] = *value
 	}
 	return values, true
 }
