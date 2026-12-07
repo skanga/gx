@@ -26,6 +26,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/slack"
 	"gx/internal/terminal"
 	"gx/internal/workspace"
 )
@@ -369,6 +370,10 @@ func run() error {
 		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
+	if verb == "help" && subcommand == "slack" || verb == "slack" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println("gx slack status [--json]\nShow local workspace bot installation metadata.")
+		return nil
+	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
 		fmt.Println(modUsage)
 		return nil
@@ -397,6 +402,12 @@ func run() error {
 			return err
 		}
 		storage = filepath.Join(config, "gx")
+	}
+	if verb == "slack" {
+		if subcommand != "status" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
+			return &usageError{"usage: gx slack status [--json]"}
+		}
+		return slack.Status(storage, os.Stdout, len(command) == 3)
 	}
 	if verb == "usage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

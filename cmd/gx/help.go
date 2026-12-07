@@ -36,6 +36,7 @@ Commands:
   workspace                  Manage additional workspace directories
   config                     Inspect and change settings
   mcp                        Manage MCP servers and call tools
+  slack status               Show the local Slack bot installation
   hook                       Inspect and manage hooks
   mod                        Install and manage mods
   acp                        Start an ACP server over stdio
