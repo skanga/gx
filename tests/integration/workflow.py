@@ -595,6 +595,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                  {"type":"finish","finishReason":{"unified":"tool-calls"}}]
                     if "Search the large fixture." in json.dumps(request["prompt"]):
                         reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
+                    if "Search and fetch pages." in json.dumps(request["prompt"]):
+                        reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
+                        reply[-1:-1] = [{"type":"tool-call","toolCallId":"bad_page","toolName":"web_fetch",
+                                         "input":{"url":"https://user:fixture-secret@/docs"}},
+                                        {"type":"tool-call","toolCallId":"denied_page","toolName":"web_fetch",
+                                         "input":{"url":"https://example.org/policies/updates"}}]
+                elif len(hosted_search_requests) == 2 and "Search and fetch pages." in json.dumps(request["prompt"]):
+                    handle = re.search(r"result-[0-9a-f]{64}\.txt", json.dumps(request["prompt"]))[0]
+                    reply = [{"type":"tool-call","toolCallId":"saved_search","toolName":"read_tool_result",
+                              "input":{"handle":handle,"query":'"results"'}},
+                             {"type":"finish","finishReason":{"unified":"tool-calls"}}]
                 elif request["prompt"][-1]["role"] == "user" and "Read the saved range." in json.dumps(request["prompt"][-1]):
                     preview = next(part["output"]["value"] for msg in request["prompt"]
                                    if isinstance(msg["content"], list) for part in msg["content"]
@@ -7644,6 +7655,22 @@ t.expect(b"See ")
 t.close()
 assert len(hosted_search_requests) == 4
 assert "final-fixture-entry" in json.dumps(hosted_search_requests[-1]["prompt"][-1])
+hosted_search_requests.clear()
+(search_state / "settings.json").write_text(json.dumps({"session_titles":False,"permission":{"web_fetch":{"domain:example.org":"deny"}}}))
+for resume_search in (False, True):
+    t = Terminal(model="native-model", extra_env=search_env, resume=resume_search,
+                 first_output=b"Searched GitHub" if resume_search else None)
+    if not resume_search:
+        t.send(b"Search and fetch pages.")
+    t.expect(b"See ")
+    t.close()
+    assert b"Searched GitHub, searched " in t.output, t.output[-6000:]
+    assert b"1 denied" in t.output
+    assert b"Denied updates " in t.output
+    assert b"Couldn't fetch https://[redacted]@/docs" in t.output
+    assert 'Searched web results for “"results"”'.encode() in t.output
+    assert b"fixture-secret" not in t.output
+assert len(hosted_search_requests) == 3
 if sys.platform.startswith("linux"):
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),

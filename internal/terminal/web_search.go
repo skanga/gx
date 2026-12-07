@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"gx/internal/model"
@@ -145,16 +146,31 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage) {
 }
 
 // Preserve the row indexes for this transcript entry when later calls join its group.
-func (g toolGroup) webSearchLayout(shown string, other func(int) string) func(int) string {
-	lines := make(map[int]bool)
+func (g toolGroup) webLayout(shown string, other func(int) string) func(int) string {
+	fetchLine := make(map[int]bool)
+	type fetchLayout struct {
+		host  string
+		pages fetchPages
+	}
+	fetches := map[int]fetchLayout{}
+	byRow := map[int]string{}
+	for host, pages := range g.fetches {
+		byRow[pages.index] = host
+	}
 	header := len(g.rows) > 1
+	denied := g.fetchDenied > 0
 	line := 0
 	if header {
 		line++
 	}
 	for i, row := range g.rows {
-		if g.webRows[i] {
-			lines[line] = true
+		if host, ok := byRow[i]; ok {
+			pages := *g.fetches[host]
+			pages.paths = slices.Clone(pages.paths)
+			fetches[line] = fetchLayout{host, pages}
+		}
+		if g.webRows[i] || g.fetchRows[i] {
+			fetchLine[line] = g.fetchRows[i]
 		}
 		line += 1 + strings.Count(row, "\n")
 	}
@@ -167,13 +183,26 @@ func (g toolGroup) webSearchLayout(shown string, other func(int) string) func(in
 			return text
 		}
 		rows := strings.Split(text, "\n")
-		for i := range lines {
+		if header && denied && blockWidth(rows[0]) > width {
+			label, suffix, ok := strings.Cut(rows[0], " · ")
+			if ok {
+				tail := " · " + suffix
+				rows[0] = clipPanelText(label, max(0, width-blockWidth(tail)-1)) + "…" + tail
+			}
+		}
+		for i, f := range fetches {
+			if i < len(rows) {
+				marker, _, _ := strings.Cut(rows[i], " ")
+				rows[i] = marker + " " + f.pages.label(f.host, width)
+			}
+		}
+		for i := range fetchLine {
 			if i >= len(rows) || blockWidth(rows[i]) <= width {
 				continue
 			}
 			full := rows[i]
 			cut := clipPanelText(full, width-1)
-			if pos := strings.LastIndexByte(cut, ' '); pos > 2 && full[len(cut)] != ' ' {
+			if pos := strings.LastIndexByte(cut, ' '); !fetchLine[i] && pos > 2 && full[len(cut)] != ' ' {
 				// Keep a whole word when the query has room for one.
 				lead := strings.Index(full, " for ")
 				if lead < 0 || pos > lead+4 {
@@ -184,4 +213,33 @@ func (g toolGroup) webSearchLayout(shown string, other func(int) string) func(in
 		}
 		return strings.Join(rows, "\n")
 	}
+}
+
+func (t *Terminal) savedWebQuery(c model.Call) (string, string) {
+	if c.Name != "read_tool_result" || t.Agent == nil || t.Agent.Session == nil {
+		return "", ""
+	}
+	type selector struct{ Handle, Query string }
+	var args struct {
+		selector
+		Request *selector
+	}
+	if json.Unmarshal([]byte(c.Arguments), &args) != nil {
+		return "", ""
+	}
+	if args.Request != nil {
+		args.selector = *args.Request
+	}
+	q := strings.TrimSpace(args.Query)
+	h := strings.TrimSpace(args.Handle)
+	if q == "" || !t.Agent.Session.HasGatewayResult(h) {
+		return "", ""
+	}
+	q = statusLine(q, 256)
+	if strings.Contains(q, `"`) {
+		q = "“" + q + "”"
+	} else {
+		q = `"` + q + `"`
+	}
+	return h, q
 }

@@ -30,7 +30,7 @@ func TestWebSearchRows(t *testing.T) {
 	c := model.Call{Name: "web_search", Arguments: `{"query":"GitHub zig allocator for arena pools"}`}
 	g.add(c, "", "completed", "", nil)
 	shown := g.text(false)
-	render := g.webSearchLayout(shown, nil)
+	render := g.webLayout(shown, nil)
 	if got := render(36); got != "● Searched GitHub for zig allocator…\n" {
 		t.Fatal(got)
 	}

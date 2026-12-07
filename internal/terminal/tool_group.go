@@ -23,24 +23,27 @@ type toolCount struct {
 }
 
 type toolGroup struct {
-	palette     syntax.Palette
-	exploration map[string]*explorationRow
-	webRows     map[int]bool
-	linkFiles   bool
-	counts      map[string]*toolCount
-	order       []string
-	failedRows  int
-	ran         bool
-	command     commandAttempts
-	refused     refusedCommands
-	rows        []string
-	published   bool
-	entry       int
-	lastKey     string
-	repeats     int
-	files       map[string]*fileStoryRow
-	programs    map[string]string
-	jobs        map[string]shellStoryRow
+	palette                  syntax.Palette
+	exploration              map[string]*explorationRow
+	webRows                  map[int]bool
+	fetchRows                map[int]bool
+	fetches                  map[string]*fetchPages
+	fetchFailed, fetchDenied int
+	linkFiles                bool
+	counts                   map[string]*toolCount
+	order                    []string
+	failedRows               int
+	ran                      bool
+	command                  commandAttempts
+	refused                  refusedCommands
+	rows                     []string
+	published                bool
+	entry                    int
+	lastKey                  string
+	repeats                  int
+	files                    map[string]*fileStoryRow
+	programs                 map[string]string
+	jobs                     map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
@@ -90,6 +93,18 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	count.n++
 	if failed {
 		g.failedRows++
+	}
+	if c.Name == "web_fetch" {
+		host, page := fetchPage(c.Arguments)
+		if failed {
+			g.fetchFailed++
+		}
+		if status == "denied" {
+			g.fetchDenied++
+		}
+		g.lastKey, g.repeats = "", 0
+		g.addFetch(host, page, status)
+		return
 	}
 	file := "a file"
 	if args.Path != "" {
@@ -192,6 +207,12 @@ func (g toolGroup) header(collapsed bool) string {
 	var kinds []string
 	for _, name := range names {
 		n := g.counts[name].n
+		if name == "web_fetch" {
+			n -= g.fetchFailed
+			if n == 0 && len(names) > 1 {
+				continue
+			}
+		}
 		if r := g.exploration[name]; r != nil {
 			n += len(r.names) - r.calls
 		}
@@ -260,6 +281,8 @@ func (g toolGroup) header(collapsed bool) string {
 			if c.n > 1 && len(names) == 1 {
 				part += fmt.Sprintf(" · %d queries", c.n)
 			}
+		case "web_fetch":
+			part = "read web pages"
 		case "list_files":
 			part = "listed files"
 		default:
@@ -269,7 +292,9 @@ func (g toolGroup) header(collapsed bool) string {
 	}
 	row := strings.Join(parts, ", ")
 	row = strings.ToUpper(row[:1]) + row[1:]
-	if g.failedRows > 0 {
+	if g.fetchDenied > 0 {
+		row += fmt.Sprintf(" · %d denied", g.fetchDenied)
+	} else if g.failedRows > g.fetchFailed || len(g.order) == 1 && g.fetchFailed > 0 {
 		row += " ✗"
 	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
@@ -350,9 +375,12 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 		return false
 	}
 	switch c.Name {
+	case "read_tool_result":
+		_, q := t.savedWebQuery(c)
+		return q != ""
 	case "shell":
 		return true
-	case "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
+	case "web_fetch", "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
 	}
 	return false
@@ -398,15 +426,21 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.flushGroupLocked()
 		return
 	}
+	handle, query := t.savedWebQuery(c)
 	if status == "started" {
 		if live && t.raw && !t.collapseTools {
 			var args struct{ Path string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
-			if c.Name == "shell" {
+			if query != "" {
+				t.progress.phase = "Searching web results for " + query
+			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
 			} else if c.Name == "web_search" {
 				_, t.progress.phase = webSearchLabel(c, status)
+			} else if c.Name == "web_fetch" {
+				host, page := fetchPage(c.Arguments)
+				t.progress.phase = fetchRow(host, page, status)
 			} else {
 				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
 			}
@@ -418,7 +452,15 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	if t.themePalette != nil {
 		t.group.palette = *t.themePalette
 	}
-	t.group.add(c, target, status, result, edit)
+	if query != "" && status == "completed" {
+		t.group.command = commandAttempts{}
+		t.group.refused = refusedCommands{}
+		t.group.lastKey, t.group.repeats = "", 0
+		t.group.count("search").n++
+		t.group.explore(handle, "Searched web results for", query, query, "")
+	} else {
+		t.group.add(c, target, status, result, edit)
+	}
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()
 	}
@@ -429,8 +471,8 @@ func (t *Terminal) publishGroupLocked() {
 	var render func(int) string
 	if !t.collapseTools {
 		render = t.group.explorationLayout(row)
-		if len(t.group.webRows) > 0 {
-			render = t.group.webSearchLayout(row, render)
+		if len(t.group.webRows) > 0 || t.group.counts["web_fetch"] != nil {
+			render = t.group.webLayout(row, render)
 		}
 		if render != nil {
 			row = render(t.display.width)

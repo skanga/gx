@@ -63,13 +63,35 @@ func (s *Session) ToolResult(handle string) (string, error) {
 		if m.Role == "tool" && utf8.ValidString(m.Content) && !strings.ContainsRune(m.Content, 0) && ResultHandle(m.Content) == handle {
 			return m.Content, nil
 		}
-		if m.Gateway != nil {
-			for _, raw := range m.Gateway.Parts {
-				if _, text, ok := model.ParseGatewayResult(raw); ok && ResultHandle(text) == handle {
-					return text, nil
-				}
+	}
+	if text, ok := s.gatewayResult(handle); ok {
+		return text, nil
+	}
+	return "", errors.New(missing)
+}
+
+func (s *Session) HasGatewayResult(handle string) bool {
+	if !strings.HasPrefix(handle, "result-") || len(handle) != len("result-.txt")+sha256.Size*2 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.gatewayResult(handle)
+	return ok
+}
+
+// Called with the session locked. Hosted results belong to the conversation that received them.
+func (s *Session) gatewayResult(handle string) (string, bool) {
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		g := s.state.Messages[i].Gateway
+		if g == nil {
+			continue
+		}
+		for _, raw := range g.Parts {
+			if _, text, ok := model.ParseGatewayResult(raw); ok && ResultHandle(text) == handle {
+				return text, true
 			}
 		}
 	}
-	return "", errors.New(missing)
+	return "", false
 }
