@@ -148,8 +148,10 @@ func (i *terminalInstance) pausedForUpdate() bool {
 	return wait != nil && i.host.restartWaiting.Load() == wait
 }
 
-// pauseForUpdate runs on the agent goroutine after the completed tool batch.
-func (i *terminalInstance) pauseForUpdate(ctx context.Context, save func() error) error {
+func (i *terminalInstance) Pending() bool { return i.host.restartWaiting.Load() != nil }
+
+// Pause holds a checkpoint until relaunch, cancellation, or a child approval.
+func (i *terminalInstance) Pause(ctx context.Context, approval <-chan struct{}, save func() error) error {
 	wait := i.host.restartWaiting.Load()
 	if wait == nil {
 		return nil
@@ -161,6 +163,8 @@ func (i *terminalInstance) pauseForUpdate(ctx context.Context, save func() error
 	defer i.heldForUpdate.Store(nil)
 	select {
 	case <-*wait:
+		return nil
+	case <-approval:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -223,7 +227,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			t.continueUpdate = true
 		}
 		if t.Relaunch != nil {
-			t.Agent.UpdateBoundary = i.pauseForUpdate
+			t.Agent.UpdateRestart = i
 		}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()

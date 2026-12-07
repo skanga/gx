@@ -506,7 +506,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 				statusText = "update ready: ctrl+g to reload · " + t.updateLabel
 				if t.instance != nil && t.instance.host.restartWaiting.Load() != nil {
 					statusText = "update ready · restarts when idle · ctrl+g cancel · /quit skip"
-					if t.Agent.Session.HasPendingTurn() && !t.instance.pausedForUpdate() {
+					if (t.Agent.Session.HasPendingTurn() || t.Agent.Session.HasPendingChildTasks()) && !t.instance.pausedForUpdate() {
 						statusText = "update ready · restarts when the turn stops · ctrl+g cancel · esc esc stop turn · /quit skip"
 					}
 				}
@@ -2176,7 +2176,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if held {
 			// Pending prompts are durable and follow the resumed turn.
-			return !t.Agent.Session.HasPendingChildWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
+			return !t.Agent.Session.HasPendingChildTasks() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 	}

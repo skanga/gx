@@ -51,6 +51,12 @@ type ApprovalPrompt struct {
 	SessionScope string
 }
 
+// UpdateRestart coordinates an interactive reload with a foreground agent.
+type UpdateRestart interface {
+	Pending() bool
+	Pause(context.Context, <-chan struct{}, func() error) error
+}
+
 type Agent struct {
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
@@ -119,8 +125,7 @@ type Agent struct {
 	grants                  []permissions.Grant
 	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
 
-	// UpdateBoundary can hold the root turn between requests after saving its checkpoint.
-	UpdateBoundary func(context.Context, func() error) error
+	UpdateRestart UpdateRestart
 }
 
 func (a *Agent) printToolResult(text string, failed bool) {
@@ -869,12 +874,26 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if step > checkpoint.Step && a.UpdateBoundary != nil && len(a.ActiveSubagents()) == 0 && !a.Workspace.RunningShellJobs() && !a.Session.HasPendingChildWork() {
-			if err := a.UpdateBoundary(ctx, func() error {
-				return a.Session.CheckpointRequest(*progress.summaryAt(time.Now()), session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote})
+		reportStart := step == 0 && !resume && a.children != nil && a.children.delivering
+		if (step > checkpoint.Step || reportStart) && a.UpdateRestart != nil && a.UpdateRestart.Pending() && !a.Workspace.RunningShellJobs() {
+			var approval <-chan struct{}
+			if a.children != nil {
+				approval = a.children.watchApproval()
+			}
+			if err := a.UpdateRestart.Pause(ctx, approval, func() error {
+				saved := session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote}
+				if reportStart && a.children.lastRequestPrefix != nil {
+					// The report extends the last parent request. Preserve the
+					// instructions and roster that preceded its signed messages.
+					saved = *a.children.lastRequestPrefix
+				}
+				return a.Session.CheckpointRequest(*progress.summaryAt(time.Now()), saved)
 			}); err != nil {
 				return err
 			}
+		}
+		if a.UpdateRestart != nil && a.children != nil {
+			a.children.lastRequestPrefix = &session.UpdateTurn{System: system, StartNote: startNote, TeamNote: teamNote}
 		}
 		reply, err := request(false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {

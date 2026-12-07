@@ -638,6 +638,38 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             requests.append(request)
             self.mcp_reply(400, b'{"error":{"message":"replacement declined","type":"invalid_request_error"}}')
             return
+        if request.get("tools") and any(m.get("content") in ("Delegate the update check.", "Check the upgrade fixture.", "Request a checker during reload.", "Pause the parent before the checker finishes.")
+                                        for m in request.get("messages", [])):
+            requests.append(request)
+            step = len(steps)
+            if prompt in ("Delegate the update check.", "Pause the parent before the checker finishes."):
+                step = 0
+                answer = ""
+            elif prompt == "Request a checker during reload.":
+                child_started.set()
+                release_child.wait(20)
+                step = 0
+                answer = ""
+            elif prompt == "Check the upgrade fixture.":
+                step = 1
+                child_started.set()
+                release_child.wait(20)
+                answer = "UPGRADE_CHILD_RESULT"
+            elif any(m.get("content") == "Check the upgrade fixture." for m in request["messages"]):
+                answer = "UPGRADE_CHILD_RESULT"
+            elif any(m.get("content") == "Pause the parent before the checker finishes." for m in request["messages"]) and request["messages"][-1].get("tool_call_id") == "call0":
+                parent_started.set()
+                release_parent.wait(20)
+                step = 2
+                answer = ""
+            elif prompt.startswith("Subagent report") or "child_restarting" in prompt:
+                report_started.set()
+                release_report.wait(20)
+                answer = "UPGRADE_REPORT_READ"
+            else:
+                answer = "UPGRADE_PARENT_DONE"
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         terminal_tasks = ("Delegate terminal input.", "Read two lines in the terminal.")
         if request.get("tools") and any(m.get("content") in terminal_tasks for m in request.get("messages", [])):
             requests.append(request)
@@ -2426,6 +2458,119 @@ for outcome in ("reload", "cancel", "submit"):
         assert b"gx has been updated" not in t.output
         os.write(t.fd, b"\x15")
     t.close()
+steps = []
+# The old process finishes the child. Only the replacement may ask the parent
+# to read its report; hold that response until the new terminal announces itself.
+child_started, release_child = threading.Event(), threading.Event()
+report_started, release_report = threading.Event(), threading.Event()
+shutil.copy2(initial_binary, binary)
+ready_file.unlink()
+group_dir = tmp / "report-at-upgrade"
+group_dir.mkdir()
+subprocess.run(["git", "init", "-q"], cwd=group_dir, check=True)
+(group_dir / "AGENTS.md").write_text("KEEP_REPORT_INSTRUCTIONS")
+steps = [("subagent", {"request": {"action": "message", "agent": "checker", "message": "Check the upgrade fixture."}}),
+         ("subagent", {"request": {"action": "message", "agent": "parent", "message": "Preliminary checker note."}})]
+requests.clear()
+update_env["GX_HOME"] = str(tmp / "report-upgrade-state")
+t = Terminal(extra_env=update_env, workdir=group_dir, second_http=True)
+try:
+    shutil.copy2(ordinary_binary, replacement)
+    os.replace(replacement, binary)
+    t.send(b"Delegate the update check.")
+    t.expect(b"UPGRADE_PARENT_DONE")
+    t.wait_for(child_started.is_set, "checker started")
+    ready_file.touch()
+    t.expect(b"ctrl+g to reload")
+    os.write(t.fd, b"\x07")
+    t.expect(b"restarts when the turn stops")
+    release_child.set()
+    t.expect(b"gx has been updated to")
+    t.wait_for(report_started.is_set, "replacement requested parent report")
+    release_report.set()
+    t.expect(b"UPGRADE_REPORT_READ")
+    parent_requests = [r["messages"] for r in requests if any(m.get("content") == "Delegate the update check." for m in r["messages"])]
+    child_requests = [r["messages"] for r in requests if any(m.get("content") == "Check the upgrade fixture." for m in r["messages"])]
+    assert len(parent_requests) == 3 and len(child_requests) == 2 and len(requests) == 5
+    assert json.loads(child_requests[-1][-1]["content"])["error_code"] == "no_parent"
+    before, after = parent_requests[-2:]
+    assert "KEEP_REPORT_INSTRUCTIONS" in before[0]["content"] and after[:len(before)] == before
+    assert after[-1]["content"].count("UPGRADE_CHILD_RESULT") == 1
+    t.close()
+finally:
+    release_child.set()
+    release_report.set()
+# Ctrl+G can arrive while the provider is preparing a new delegation.
+# Its tool result reaches the resumed parent without opening a child session.
+requests.clear()
+for event in (child_started, release_child, report_started, release_report):
+    event.clear()
+shutil.copy2(initial_binary, binary)
+ready_file.unlink()
+update_env["GX_HOME"] = str(tmp / "upgrade-refused-delegation")
+t = Terminal(extra_env=update_env, workdir=group_dir)
+try:
+    t.send(b"Request a checker during reload.")
+    t.wait_for(child_started.is_set, "parent request started")
+    shutil.copy2(ordinary_binary, replacement)
+    os.replace(replacement, binary)
+    ready_file.touch()
+    t.expect(b"ctrl+g to reload")
+    os.write(t.fd, b"\x07")
+    t.expect(b"restarts when the turn stops")
+    release_child.set()
+    t.expect(b"gx has been updated to")
+    t.wait_for(report_started.is_set, "parent received delegation result")
+    assert len(requests) == 2
+    refusal = json.loads(requests[-1]["messages"][-1]["content"])
+    assert refusal["ok"] is False and refusal["error_code"] == "child_restarting"
+    release_report.set()
+    t.expect(b"UPGRADE_REPORT_READ")
+    t.close()
+    saved = list(Path(update_env["GX_HOME"]).glob("sessions/*/*.json"))
+    assert len(saved) == 1 and not json.loads(saved[0].read_text()).get("Children")
+finally:
+    release_child.set()
+    release_report.set()
+# The parent reaches its next provider step while the child is still running.
+# Let the child finish only after that parent step has been checkpointed.
+for event in (child_started, release_child, report_started, release_report):
+    event.clear()
+parent_started, release_parent = threading.Event(), threading.Event()
+steps.append(("read_file", {"path": "AGENTS.md"}))
+requests.clear()
+shutil.copy2(initial_binary, binary)
+ready_file.unlink()
+update_env["GX_HOME"] = str(tmp / "update-parent-held")
+t = Terminal(extra_env=update_env, workdir=group_dir, second_http=True)
+try:
+    t.send(b"Pause the parent before the checker finishes.")
+    t.wait_for(parent_started.is_set, "parent waiting for tool call")
+    t.wait_for(child_started.is_set, "child working")
+    shutil.copy2(ordinary_binary, replacement)
+    os.replace(replacement, binary)
+    ready_file.touch()
+    t.expect(b"ctrl+g to reload")
+    os.write(t.fd, b"\x07")
+    t.expect(b"restarts when the turn stops")
+    release_parent.set()
+    def parent_paused():
+        return any(json.loads(path.read_text()).get("UpdateTurn")
+                   for path in Path(update_env["GX_HOME"]).glob("sessions/*/*.json"))
+    t.wait_for(parent_paused, "parent paused after reading its file")
+    assert len(requests) == 3
+    release_child.set()
+    t.expect(b"gx has been updated to")
+    t.wait_for(report_started.is_set, "resumed parent received the late report")
+    release_report.set()
+    t.expect(b"UPGRADE_REPORT_READ")
+    assert sum(r["messages"][-1].get("content") == "Check the upgrade fixture." for r in requests) == 1
+    assert sum(str(r["messages"][-1].get("content")).startswith("Subagent report") for r in requests) == 1
+    t.close()
+finally:
+    release_parent.set()
+    release_child.set()
+    release_report.set()
 steps = []
 binary = ordinary_binary
 requests.clear()

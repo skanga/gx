@@ -366,3 +366,37 @@ func TestChildToolUsesCurrentPermissionMode(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateHoldWakesUntilAllChildApprovalsAreAnswered(t *testing.T) {
+	host := &askChildren{approvals: make(chan *childApproval)}
+	wake := host.watchApproval()
+	ask := func() (*childApproval, <-chan struct{}) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			host.requestApproval(context.Background(), "checker", "id", nil, "review")
+		}()
+		return <-host.approvals, done
+	}
+	first, firstDone := ask()
+	second, secondDone := ask()
+	select {
+	case <-wake:
+	default:
+		t.Fatal("child approval did not wake the held turn")
+	}
+	first.answer <- approvalAnswer{allow: true}
+	<-firstDone
+	select {
+	case <-host.watchApproval():
+	default:
+		t.Fatal("parent can still be needed for the second approval")
+	}
+	second.answer <- approvalAnswer{allow: true}
+	<-secondDone
+	select {
+	case <-host.watchApproval():
+		t.Fatal("completed approvals should allow another hold")
+	default:
+	}
+}

@@ -84,6 +84,23 @@ type askChildren struct {
 	ready           chan struct{}
 	pending         int
 	workers         sync.WaitGroup
+
+	lastRequestPrefix *session.UpdateTurn // owned by the foreground turn
+	approvalChange    chan struct{}       // closed while a child needs its parent
+	approvalWaiters   int
+}
+
+// A held parent must be able to make progress if a child needs approval.
+func (h *askChildren) watchApproval() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.approvalChange == nil {
+		h.approvalChange = make(chan struct{})
+		if h.approvalWaiters > 0 {
+			close(h.approvalChange)
+		}
+	}
+	return h.approvalChange
 }
 
 type finishedReport struct {
@@ -483,6 +500,11 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	refuse := func(code, reason string) error {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": code, "result": reason}, "")
 	}
+	const restartReason = "gx asked its agents to stop for an upgrade restart, so the message was not sent. Send it again later."
+	restart := a.rootAgent().UpdateRestart
+	if restart != nil && restart.Pending() {
+		return refuse("child_restarting", restartReason)
+	}
 	p := a.inheritedChildProfile()
 	if created {
 		p.Name = "main"
@@ -507,6 +529,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 			return refuse(code, detail)
 		}
 		query = id
+		if restart != nil && restart.Pending() {
+			return refuse("child_restarting", restartReason)
+		}
 	}
 	if child == nil {
 		if created {
@@ -625,6 +650,9 @@ func (c *askChild) postFeedback(ctx context.Context, workID, callID, message, ru
 func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *toolHooks, message string) error {
 	if a.parentAgent == nil {
 		return a.finishChildAction(ctx, call, lifecycle, "parent", "invalid", map[string]any{"ok": false, "error_code": "no_parent", "result": "This is the main agent. Give your message in the reply to the user."}, "")
+	}
+	if restart := a.rootAgent().UpdateRestart; restart != nil && restart.Pending() {
+		return a.finishChildAction(ctx, call, lifecycle, "parent", "error", map[string]any{"ok": false, "error_code": "no_parent", "result": "gx asked your parent to stop for an upgrade restart, so it cannot take a message now. Put it in your final reply instead."}, "")
 	}
 	direct, typed := a.Session.ChildMessageInput(a.userStartedChildTurn)
 	frame := map[string]any{"agent": a.agentName, "child_id": a.Session.ID(), "message": message}
@@ -1807,6 +1835,20 @@ func (r *childApproval) notice() string {
 
 func (h *askChildren) requestApproval(ctx context.Context, agent, id string, action *workspace.Action, reason string) (bool, string, error) {
 	request := &childApproval{ctx: ctx, agent: agent, id: id, reason: reason, action: action, answer: make(chan approvalAnswer, 1)}
+	h.mu.Lock()
+	if h.approvalWaiters == 0 && h.approvalChange != nil {
+		close(h.approvalChange)
+	}
+	h.approvalWaiters++
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.approvalWaiters--
+		if h.approvalWaiters == 0 {
+			h.approvalChange = nil
+		}
+		h.mu.Unlock()
+	}()
 	select {
 	case h.approvals <- request:
 	case <-ctx.Done():
