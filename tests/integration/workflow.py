@@ -419,6 +419,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/mcp-refresh":
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form == {"grant_type": ["refresh_token"], "refresh_token": ["mcp-refresh-initial"],
+                            "resource": [f"http://127.0.0.1:{port}/mcp/json"], "client_id": ["fixture"]}
+            body = {"token_type": "Bearer", "access_token": "fixture-private",
+                    "refresh_token": "mcp-refresh-rotated", "expires_in": 3600}
+            self.mcp_reply(200, json.dumps(body).encode())
+            return
         if self.path == "/revoke":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             assert form["client_id"] == ["gx-fixture"]
@@ -9132,8 +9140,9 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         store = mcp_file.parent / "mcp-credentials"
         store.mkdir(mode=0o700, exist_ok=True)
         credential_path = store / "credentials-v3.json"
-        encoded = json.dumps({"access": "fixture-private", "method": "none", "client_id": "fixture",
-                              "token_endpoint": f"http://127.0.0.1:{port}/token", "resource": web["url"]})
+        encoded = json.dumps({"access": "expired", "refresh": "mcp-refresh-initial", "expires_at_ms": 1,
+                              "method": "none", "client_id": "fixture",
+                              "token_endpoint": f"http://127.0.0.1:{port}/mcp-refresh", "resource": web["url"]})
         credential_path.write_text(json.dumps({"version": 2, "servers": [
             {"name": "web", "url": web["url"], "credential": encoded}]}))
         credential_path.chmod(0o600)
@@ -9162,6 +9171,9 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
     assert b"fixture-private" not in t.output and "fixture-private" not in json.dumps(requests)
     t.close(terminate=True)
     if wire_mode == "json":
+        grant = json.loads(json.loads(credential_path.read_text())["servers"][0]["credential"])
+        assert grant["refresh"] == "mcp-refresh-rotated" and grant["expires_at_ms"] > time.time() * 1000
+        assert b"mcp-refresh-" not in t.output
         assert "Signed out of web here" in mcp("logout", "web").stdout
         inventory = json.loads(mcp("list", "--json").stdout)["servers"]
         assert next(s for s in inventory if s["name"] == "web")["status"] == "not_started"

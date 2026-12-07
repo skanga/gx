@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -44,42 +45,53 @@ func oauthEndpointAllowed(raw, server string) bool {
 	return true
 }
 
-func savedAccess(ctx context.Context, storage, cwd string, s Server) string {
+type savedGrant struct {
+	Access, Method, Refresh string
+	Secret                  string  `json:"client_secret"`
+	Skew                    *int64  `json:"skew_ms"`
+	ClientID                *string `json:"client_id"`
+	Resource                *string `json:"resource"`
+	Expires                 *int64  `json:"expires_at_ms"`
+	TokenEndpoint           string  `json:"token_endpoint"`
+	Revoke                  *string `json:"revocation_endpoint"`
+}
+
+func readGrant(ctx context.Context, storage, cwd string, s Server) (c savedGrant, encoded string) {
 	if s.Transport != "http" || s.Status != "not_started" || (s.Source != "profile" && s.Source != "mod" && s.Source != "project") {
-		return ""
+		return savedGrant{}, ""
 	}
 	for k := range s.headers {
 		if strings.EqualFold(k, "Authorization") {
-			return ""
+			return savedGrant{}, ""
 		}
 	}
-	encoded, found, err := storedCredential(ctx, storage, cwd, s, false)
+	encoded, found, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil || !found {
-		return ""
+		return savedGrant{}, ""
 	}
-	var c struct {
-		Access, Method string
-		ClientID       *string `json:"client_id"`
-		Resource       *string `json:"resource"`
-		Expires        *int64  `json:"expires_at_ms"`
-		TokenEndpoint  string  `json:"token_endpoint"`
-		Revoke         *string `json:"revocation_endpoint"`
-	}
-	if json.Unmarshal([]byte(encoded), &c) != nil || c.Access == "" || c.Resource == nil || c.ClientID == nil || (c.Expires != nil && *c.Expires <= time.Now().UnixMilli()) {
-		return ""
+	if json.Unmarshal([]byte(encoded), &c) != nil || !validAccessToken(c.Access) || c.Resource == nil || c.ClientID == nil {
+		return savedGrant{}, ""
 	}
 	switch c.Method {
 	case "none", "client_secret_basic", "client_secret_post":
 	default:
-		return ""
+		return savedGrant{}, ""
 	}
 	if !oauthEndpointAllowed(c.TokenEndpoint, s.endpoint) || (c.Revoke != nil && !oauthEndpointAllowed(*c.Revoke, s.endpoint)) {
-		return ""
+		return savedGrant{}, ""
 	}
-	for i := 0; i < len(c.Access); i++ {
-		if c.Access[i] < 0x20 || c.Access[i] > 0x7e {
-			return ""
-		}
+	return c, encoded
+}
+
+func (c savedGrant) expired() bool { return c.Expires != nil && *c.Expires <= time.Now().UnixMilli() }
+func (c savedGrant) refreshDue() bool {
+	if c.Expires == nil || c.Refresh == "" {
+		return false
 	}
-	return c.Access
+	skew := int64(30000)
+	if c.Skew != nil {
+		skew = *c.Skew
+	}
+	now := time.Now().UnixMilli()
+	return skew > math.MaxInt64-now || now+skew >= *c.Expires
 }

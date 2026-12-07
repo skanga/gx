@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
+
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
+
 	"time"
 
 	"gx/internal/filelock"
@@ -33,7 +33,10 @@ type credentialDocument struct {
 	Servers []json.RawMessage `json:"servers"`
 }
 
-func storedCredential(ctx context.Context, storage, cwd string, s Server, remove bool) (string, bool, error) {
+// A nil edit reads the current grant. A nil replacement removes it.
+type credentialEdit struct{ expected, replacement *string }
+
+func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *credentialEdit) (string, bool, error) {
 	root, err := filepath.Abs(storage)
 	if err != nil {
 		return "", false, err
@@ -61,7 +64,7 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, remove
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return "", false, errors.New("MCP credentials directory must be private")
 	}
-	if remove {
+	if edit != nil {
 		lockPath := filepath.Join(dir, "credentials-v3.lock")
 		deadline := time.Now().Add(2 * time.Second)
 		for {
@@ -134,10 +137,27 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, remove
 	if index < 0 {
 		return "", false, nil
 	}
-	if !remove {
+	if edit == nil {
 		return credential, true, nil
 	}
-	doc.Servers = slices.Delete(doc.Servers, index, index+1)
+	if edit.expected != nil && *edit.expected != credential {
+		return "", false, errors.New("MCP login changed during refresh")
+	}
+	if edit.replacement == nil {
+		doc.Servers = slices.Delete(doc.Servers, index, index+1)
+	} else {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(doc.Servers[index], &entry); err != nil {
+			return "", false, err
+		}
+		entry["credential"], err = json.Marshal(*edit.replacement)
+		if err == nil {
+			doc.Servers[index], err = json.Marshal(entry)
+		}
+		if err != nil {
+			return "", false, err
+		}
+	}
 	doc.Version = 2
 	tmp, err := os.CreateTemp(dir, ".credentials-*")
 	if err != nil {
@@ -175,26 +195,10 @@ func revokeCredential(ctx context.Context, encoded, serverURL string) (attempted
 		return false, false
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {hint}}
-	switch c.Method {
-	case "none":
-		form.Set("client_id", c.ClientID)
-	case "client_secret_post":
-		form.Set("client_id", c.ClientID)
-		form.Set("client_secret", c.Secret)
-	case "client_secret_basic":
-	default:
+	if c.Method != "none" && c.Method != "client_secret_basic" && c.Method != "client_secret_post" {
 		return false, false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return false, false
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if c.Method == "client_secret_basic" {
-		req.SetBasicAuth(url.QueryEscape(c.ClientID), url.QueryEscape(c.Secret))
-	}
-	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	resp, err := postOAuthForm(ctx, c.Endpoint, c.Method, c.ClientID, c.Secret, form, 3*time.Second)
 	if err != nil {
 		return true, false
 	}
@@ -206,7 +210,12 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 	if s.Transport == "stdio" {
 		return fmt.Errorf("%s runs a command, so it has no login.", safeText(s.Name))
 	}
-	credential, found, err := storedCredential(ctx, storage, cwd, s, true)
+	lock, err := lockLogin(ctx, storage, cwd, s)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	credential, found, err := storedCredential(ctx, storage, cwd, s, &credentialEdit{})
 	if err != nil {
 		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
 	}

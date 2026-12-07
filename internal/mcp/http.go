@@ -77,7 +77,11 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 		req.Header.Set(k, v)
 	}
 	if w.storage != "" && req.Header.Get("Authorization") == "" {
-		if access := savedAccess(ctx, w.storage, w.cwd, w.server); access != "" {
+		access, err := requestAccess(ctx, w.storage, w.cwd, w.server)
+		if err != nil {
+			return nil, err
+		}
+		if access != "" {
 			req.Header.Set("Authorization", "Bearer "+access)
 		}
 	}
@@ -333,11 +337,6 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 		req, err := w.newRequest(ctx, http.MethodGet, nil)
 		if err != nil {
 			return nil, err
-		}
-		if w.storage != "" && req.Header.Get("Authorization") == "" {
-			if access := savedAccess(ctx, w.storage, w.cwd, w.server); access != "" {
-				req.Header.Set("Authorization", "Bearer "+access)
-			}
 		}
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Last-Event-ID", cursor)
