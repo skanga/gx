@@ -678,18 +678,12 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 	}
 	opCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := time.AfterFunc(timeout, func() { cancel(errOperationTimeout) })
-	defer timer.Stop()
-	// The operation timeout measures time spent waiting for the server.
+	clock := &requestTimeout{idle: timeout, hard: max(10*time.Minute, timeout), cancel: cancel}
+	opCtx = context.WithValue(opCtx, requestTimeoutKey{}, clock)
 	var ask Confirmation
 	if confirm := r.Confirm; confirm != nil {
-		remaining := timeout
-		started := time.Now()
 		ask = func(ctx context.Context, server string, form Form) (FormAnswer, error) {
-			if !timer.Stop() {
-				return FormAnswer{}, errOperationTimeout
-			}
-			remaining -= time.Since(started)
+			defer clock.pause()()
 			if gate != nil && c.independentCalls() {
 				gate.Lock()
 				defer gate.Unlock()
@@ -697,10 +691,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			if err := ctx.Err(); err != nil {
 				return FormAnswer{}, err
 			}
-			answer, err := confirm(ctx, server, form)
-			started = time.Now()
-			timer.Reset(remaining)
-			return answer, err
+			return confirm(ctx, server, form)
 		}
 	}
 	if c.independentCalls() {

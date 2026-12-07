@@ -188,6 +188,14 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode in ("timed-progress", "timed-stale"):
+            token = msg["params"]["_meta"]["progressToken"]
+            for step in range(5):
+                send(dict(method="notifications/progress", params=dict(progressToken=token,
+                          progress=step if mode == "timed-progress" else 0)))
+                time.sleep(.18)
+            send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "TIMED_TOOL_OK"}]}))
+            continue
         if mode in ("progress", "legacy-progress"):
             token = msg["params"]["_meta"]["progressToken"]
             for key, value, fields in [(token + 1000, 1, {"message": "wrong call"}), (token, 0, {"total": 2}),

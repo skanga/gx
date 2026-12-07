@@ -8857,6 +8857,17 @@ if can_share:
         assert sorted(lifecycle.read_text().splitlines()) == sorted(starts + [x.replace("start", "stop") for x in starts])
     del cfg["shared"], cfg["env"]["LIFECYCLE"]
 
+# Only increasing progress keeps a headless tool call alive.
+for mode, expected in [("timed-progress", "TIMED_TOOL_OK"), ("timed-stale", "operation timeout")]:
+    cfg["env"]["MODE"] = mode
+    cfg["operation_timeout_ms"] = 500
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    requests.clear()
+    steps = [("toolbox", {"run": alias, "arguments": typed})]
+    t = Terminal(flags=("ask", "--json", "--no-save", "--yolo", "Call the slow fixture."), first_output=b"Session continued.")
+    t.close(finished=True)
+    assert expected in requests[-1]["messages"][-1]["content"], requests[-1]["messages"][-1]
+
 # A server operation deadline cancels the outstanding wire request. The
 # model receives the timeout and can finish the same conversation.
 cancelled_call = tmp / "cancelled-call"

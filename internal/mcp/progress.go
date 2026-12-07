@@ -43,6 +43,7 @@ type progressWatch struct {
 	mu           sync.Mutex
 	last         float64
 	seen, closed bool
+	clock        *requestTimeout
 	notes        chan progressNote
 	done         chan struct{}
 }
@@ -52,32 +53,51 @@ func (w *progressWatch) seal() {
 	defer w.mu.Unlock()
 	if !w.closed {
 		w.closed = true
-		close(w.notes)
+		if w.clock != nil {
+			w.clock.finish()
+		}
+		if w.notes != nil {
+			close(w.notes)
+		}
 	}
 }
 
 func (c *rpcClient) watchProgress(id int, report func(progressNote)) func() {
-	if report == nil {
+	return c.registerProgress(id, report, nil)
+}
+
+func (c *rpcClient) registerProgress(id int, report func(progressNote), clock *requestTimeout) func() {
+	if report == nil && clock == nil {
 		return func() {}
 	}
-	w := &progressWatch{notes: make(chan progressNote, 1), done: make(chan struct{})}
+	w := &progressWatch{clock: clock}
+	if report != nil {
+		w.notes = make(chan progressNote, 1)
+		w.done = make(chan struct{})
+		go func() {
+			defer close(w.done)
+			for n := range w.notes {
+				report(n)
+			}
+		}()
+	}
+	if clock != nil {
+		clock.start()
+	}
 	c.progress.Store(id, w)
-	go func() {
-		defer close(w.done)
-		for n := range w.notes {
-			report(n)
-		}
-	}()
 	return func() {
 		c.progress.Delete(id)
 		w.seal()
-		<-w.done
+		if w.done != nil {
+			<-w.done
+		}
 	}
 }
 
 func (c *rpcClient) watchTool(ctx context.Context, req map[string]any) func() {
 	report, _ := ctx.Value(progressContextKey{}).(func(progressNote))
-	return c.watchProgress(req["id"].(int), report)
+	clock, _ := ctx.Value(requestTimeoutKey{}).(*requestTimeout)
+	return c.registerProgress(req["id"].(int), report, clock)
 }
 
 func (c *rpcClient) receiveProgress(params json.RawMessage) {
@@ -99,6 +119,13 @@ func (c *rpcClient) receiveProgress(params json.RawMessage) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || w.seen && *value <= w.last {
+		return
+	}
+	w.seen, w.last = true, *value
+	if w.clock != nil {
+		w.clock.progress()
+	}
+	if w.notes == nil {
 		return
 	}
 	n := progressNote{value: *value}
@@ -126,7 +153,6 @@ func (c *rpcClient) receiveProgress(params json.RawMessage) {
 		}, s) + suffix
 		n.message = &s
 	}
-	w.seen, w.last = true, *value
 	select {
 	case <-w.notes:
 	default:
