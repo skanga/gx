@@ -1,0 +1,267 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const LoginUsage = "usage: gx mcp login [--no-browser] NAME\n  --no-browser  print the address instead of opening it"
+
+func loginNonce() (string, error) {
+	var b [32]byte
+	_, err := rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:]), err
+}
+
+func openLoginPage(ctx context.Context, address string) {
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		command = exec.CommandContext(ctx, "open", address)
+	case "windows":
+		command = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", address)
+	default:
+		command = exec.CommandContext(ctx, "xdg-open", address)
+	}
+	if command.Start() == nil {
+		go command.Wait()
+	}
+}
+
+func loginClient(ctx context.Context, s Server, m issuerMetadata, redirect string) (id, secret, method string, err error) {
+	id, secret = s.oauth.ClientID, s.oauthSecret
+	if id == "" && m.ClientMetadata {
+		id = s.oauth.ClientMetadataURL
+	}
+	if id == "" {
+		if m.Register == "" {
+			return "", "", "", errors.New("authorization server requires a configured OAuth client ID")
+		}
+		payload, _ := json.Marshal(map[string]any{"client_name": "gx", "redirect_uris": []string{redirect}, "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}, "token_endpoint_auth_method": "none"})
+		var result struct {
+			ID     string `json:"client_id"`
+			Secret string `json:"client_secret"`
+			Method string `json:"token_endpoint_auth_method"`
+		}
+		if err = loginJSON(ctx, "POST", m.Register, bytes.NewReader(payload), &result); err != nil {
+			return "", "", "", err
+		}
+		if result.ID == "" {
+			return "", "", "", errors.New("authorization server returned no client ID")
+		}
+		id, secret, method = result.ID, result.Secret, result.Method
+	}
+	if method == "" {
+		switch {
+		case secret == "":
+			method = "none"
+		case slices.Contains(m.AuthMethods, "client_secret_post") && !slices.Contains(m.AuthMethods, "client_secret_basic"):
+			method = "client_secret_post"
+		default:
+			method = "client_secret_basic"
+		}
+	}
+	if !slices.Contains([]string{"none", "client_secret_basic", "client_secret_post"}, method) {
+		return "", "", "", errors.New("unsupported OAuth client authentication method")
+	}
+	return id, secret, method, nil
+}
+
+func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool) error {
+	return r.loginWith(ctx, storage, cwd, s, out, browser, net.Listen, openLoginPage)
+}
+
+func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) error {
+	if s.Transport == "stdio" {
+		return fmt.Errorf("%s runs a command, so it has no login.", safeText(s.Name))
+	}
+	if s.Source == "acp" {
+		return errors.New("editor-provided MCP servers do not have a profile login")
+	}
+	if s.Status != "not_started" {
+		if s.Status == "waiting_for_approval" {
+			return fmt.Errorf("%s is waiting for approval: gx mcp approve %s.", safeText(s.Name), safeText(s.Name))
+		}
+		return fmt.Errorf("%s is %s.", safeText(s.Name), s.statusText())
+	}
+	previous, existed, err := storedCredential(ctx, storage, cwd, s, nil)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
+	defer stop()
+	meta, resource, scopes, err := discoverLogin(ctx, s)
+	if err != nil {
+		return err
+	}
+	ln, err := listen("tcp4", "127.0.0.1:"+strconv.Itoa(int(s.oauth.CallbackPort)))
+	if err != nil {
+		return errors.New("couldn't bind the MCP sign-in callback port")
+	}
+	defer ln.Close()
+	redirect := "http://" + ln.Addr().String() + "/callback"
+	id, secret, method, err := loginClient(ctx, s, meta, redirect)
+	if err != nil {
+		return err
+	}
+	state, err := loginNonce()
+	if err != nil {
+		return err
+	}
+	verifier, err := loginNonce()
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256([]byte(verifier))
+	page, _ := url.Parse(meta.Authorize)
+	q := page.Query()
+	for k, v := range map[string]string{"response_type": "code", "client_id": id, "redirect_uri": redirect, "resource": resource, "state": state, "code_challenge_method": "S256", "code_challenge": base64.RawURLEncoding.EncodeToString(digest[:])} {
+		q.Set(k, v)
+	}
+	if len(scopes) > 0 {
+		q.Set("scope", strings.Join(scopes, " "))
+	}
+	page.RawQuery = q.Encode()
+	callback := make(chan string, 1)
+	srv := http.Server{ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		p := req.URL.Query()
+		if req.Method != "GET" || req.Host != ln.Addr().String() || req.URL.Path != "/callback" || len(p["state"]) != 1 || subtle.ConstantTimeCompare([]byte(p.Get("state")), []byte(state)) != 1 || (meta.CheckIssuer || p.Has("iss")) && (len(p["iss"]) != 1 || p.Get("iss") != meta.Issuer) || !p.Has("error") && (len(p["code"]) != 1 || p.Get("code") == "") {
+			http.Error(w, "Invalid callback.", 400)
+			return
+		}
+		code := p.Get("code")
+		if p.Has("error") {
+			code = ""
+		}
+		select {
+		case callback <- code:
+			fmt.Fprintln(w, "Return to gx to see the sign-in result.")
+		default:
+			http.Error(w, "Callback already received.", 409)
+		}
+	})}
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Serve(ln) }()
+	defer srv.Close()
+	if _, err = fmt.Fprintf(out, "Open this address in a browser and approve:\n  %s\n", page.String()); err != nil {
+		return err
+	}
+	if browser {
+		open(ctx, page.String())
+	}
+	var code string
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-stopped:
+		return errors.New("MCP callback server stopped")
+	case code = <-callback:
+	}
+	if code == "" {
+		return errors.New("MCP sign-in was declined")
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "resource": {resource}}
+	resp, err := postOAuthForm(ctx, meta.Token, method, id, secret, form, 30*time.Second)
+	if err != nil {
+		return errors.New("MCP token exchange failed")
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	defer clear(raw)
+	var token struct {
+		Access  string  `json:"access_token"`
+		Refresh *string `json:"refresh_token"`
+		Type    string  `json:"token_type"`
+		Expires *uint64 `json:"expires_in"`
+	}
+	if err != nil || resp.StatusCode != 200 || len(raw) > 1<<20 || json.Unmarshal(raw, &token) != nil || !validAccessToken(token.Access) || token.Type == "" || slices.Contains([]string{"dpop", "pop", "mac", "n_a"}, strings.ToLower(token.Type)) {
+		return errors.New("authorization server did not return a usable MCP token")
+	}
+	grant := map[string]any{"access": token.Access, "refresh": token.Refresh, "client_id": id, "method": method, "resource": resource, "token_endpoint": meta.Token, "revocation_endpoint": meta.Revoke, "scope": scopes, "step_up": []string{}}
+	if secret != "" {
+		grant["client_secret"] = secret
+	}
+	if token.Expires != nil {
+		ms := int64(min(*token.Expires, math.MaxInt32)) * 1000
+		grant["expires_at_ms"] = time.Now().UnixMilli() + ms
+		grant["skew_ms"] = min(int64(30000), ms/2)
+	}
+	data, err := json.Marshal(grant)
+	if err != nil {
+		return err
+	}
+	replacement := string(data)
+	checked := false
+	for attempt := 0; attempt < 2; attempt++ {
+		response, e := probeLogin(ctx, s, token.Access)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil {
+			break
+		}
+		response.Body.Close()
+		if response.StatusCode != 401 && response.StatusCode != 403 {
+			checked = response.StatusCode < 500
+			break
+		}
+		if attempt != 0 || token.Refresh == nil || *token.Refresh == "" || response.StatusCode == 403 {
+			return errors.New("MCP server refused the new login")
+		}
+		c := savedGrant{TokenEndpoint: meta.Token, Resource: &resource, ClientID: &id, Secret: secret, Method: method, Refresh: *token.Refresh}
+		renewed, e := c.refresh(ctx, replacement)
+		if e != nil {
+			return fmt.Errorf("MCP server refused the new login: %w", e)
+		}
+		replacement = *renewed
+		token.Access = c.Access
+	}
+	lock, err := lockLogin(ctx, storage, cwd, s)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err = r.Refresh(ctx, storage, cwd); err != nil {
+		return err
+	}
+	if !sameServer(&s, r.server(s.Name)) {
+		return errors.New("MCP server changed during sign-in")
+	}
+	edit := credentialEdit{replacement: &replacement, expectAbsent: !existed}
+	if existed {
+		edit.expected = &previous
+	}
+	if _, changed, err := storedCredential(ctx, storage, cwd, s, &edit); err != nil {
+		return err
+	} else if !changed {
+		return errors.New("MCP login changed during sign-in")
+	}
+
+	delete(r.failures, s.Name)
+	if !checked {
+		_, err = fmt.Fprintf(out, "Signed in to %s, but gx couldn't check the login with it.\n", safeText(s.Name))
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Signed in to %s.\n", safeText(s.Name))
+	return err
+}

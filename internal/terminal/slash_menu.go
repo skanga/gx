@@ -186,6 +186,7 @@ var mcpVerbs = []slashCommand{
 	{name: "add", description: "Add a server"},
 	{name: "remove", description: "Remove a server"},
 	{name: "approve", description: "Approve a project server"},
+	{name: "login", description: "Sign in to an MCP server"},
 	{name: "logout", description: "Sign out of an MCP server"},
 	{name: "reject", description: "Reject a project server"},
 }
@@ -235,7 +236,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		return
 	}
 	switch verb {
-	case "show", "remove", "approve", "reject", "logout":
+	case "show", "remove", "approve", "reject", "login", "logout":
 	default:
 		return
 	}

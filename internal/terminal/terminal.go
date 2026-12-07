@@ -4210,7 +4210,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				go func(result chan error, line string) { result <- t.runMods(ctx, line) }(done, line)
 				continue
 			}
-			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout") {
+			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout" || fields[1] == "login") {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
@@ -4218,7 +4218,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					var out strings.Builder
 					cwd, err := os.Getwd()
 					if err == nil {
-						err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, &out, &out)
+						var output io.Writer = &out
+						if args[0] == "login" {
+							output = modOutput{t}
+						}
+						err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
 					}
 					t.print(out.String())
 					if errors.Is(err, mcp.ErrReported) {

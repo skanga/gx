@@ -570,7 +570,7 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
+const Usage = "gx mcp list [--json] | show NAME [--json] | login [--no-browser] NAME | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
 
 type UsageError struct{ Message string }
 
@@ -619,6 +619,8 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		usage := Usage
 		if len(args) > 0 {
 			switch args[0] {
+			case "login":
+				usage = LoginUsage
 			case "logout":
 				usage = "usage: gx mcp logout NAME"
 			case "list":
@@ -630,20 +632,23 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
+	browser := true
 	var showName string
 	op := args[0]
 	args = args[1:]
 	switch op {
-	case "list", "show", "logout":
+	case "list", "show", "login", "logout":
 		var names []string
 		for _, arg := range args {
 			switch {
-			case arg == "--json" && op != "logout":
+			case arg == "--no-browser" && op == "login":
+				browser = false
+			case arg == "--json" && (op == "list" || op == "show"):
 			case arg == "--":
 				return UsageError{"gx mcp " + op + " takes no command after --."}
 			case arg != "-" && strings.HasPrefix(arg, "-"):
-				if op == "logout" {
-					return UsageError{"gx mcp logout: unknown flag " + safeText(arg)}
+				if op == "logout" || op == "login" {
+					return UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
 				}
 				return UsageError{"unknown flag " + arg}
 			default:
@@ -653,7 +658,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		if op == "list" && len(names) > 0 {
 			return UsageError{"gx mcp list takes no server name."}
 		}
-		if op == "show" || op == "logout" {
+		if op == "show" || op == "logout" || op == "login" {
 			if len(names) != 1 {
 				return UsageError{"gx mcp " + op + " needs one server NAME."}
 			}
@@ -694,9 +699,12 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		}
 		return List(out, display, slices.Contains(args, "--json"))
 	}
-	if op == "show" || op == "logout" {
+	if op == "show" || op == "logout" || op == "login" {
 		for _, server := range servers {
 			if server.Name == showName {
+				if op == "login" {
+					return r.login(ctx, storage, cwd, server, out, browser)
+				}
 				if op == "logout" {
 					return r.logout(ctx, storage, cwd, server, out)
 				}

@@ -1,0 +1,145 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type callbackListener struct {
+	incoming chan net.Conn
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (l *callbackListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.incoming:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (l *callbackListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 28321}
+}
+func (l *callbackListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
+
+func TestLoginThroughCallbackAndRestore(t *testing.T) {
+	storage, cwd := t.TempDir(), t.TempDir()
+	const resource = "https://mcp.example/docs"
+	const issuer = "https://issuer.example"
+	err := os.WriteFile(filepath.Join(storage, "mcp.json"), []byte(`{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example/docs"}}}`), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var r Runtime
+	defer r.Close()
+	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+		t.Fatal(err)
+	}
+	var challenge string
+	var requests []string
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req.URL.Path)
+		status := 200
+		headers := http.Header{"Content-Type": {"application/json"}}
+		var response any
+		switch req.URL.Path {
+		case "/docs":
+			if req.Header.Get("Authorization") == "Bearer private-fixture" {
+				response = map[string]any{}
+				break
+			}
+			status = 401
+			headers.Set("WWW-Authenticate", `Bearer resource_metadata="/resource-info", scope="read"`)
+		case "/resource-info":
+			response = map[string]any{"resource": resource, "authorization_servers": []string{issuer}}
+		case "/.well-known/oauth-authorization-server":
+			response = map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "registration_endpoint": issuer + "/register", "code_challenge_methods_supported": []string{"S256"}, "authorization_response_iss_parameter_supported": true}
+		case "/register":
+			var registration struct {
+				Redirect []string `json:"redirect_uris"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&registration); err != nil || len(registration.Redirect) != 1 || registration.Redirect[0] != "http://127.0.0.1:28321/callback" {
+				t.Error("bad registration")
+			}
+			response = map[string]string{"client_id": "registered-client"}
+		case "/token":
+			sum := sha256.Sum256([]byte(req.FormValue("code_verifier")))
+			if challenge != base64.RawURLEncoding.EncodeToString(sum[:]) || req.FormValue("code") != "approved" || req.FormValue("client_id") != "registered-client" || req.FormValue("resource") != resource {
+				t.Error("bad token exchange")
+			}
+			response = map[string]any{"access_token": "private-fixture", "refresh_token": "private-refresh", "token_type": "Bearer", "expires_in": 3600}
+		default:
+			t.Errorf("unexpected request %s", req.URL)
+			status = 404
+		}
+		data, _ := json.Marshal(response)
+		return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})
+	listener := &callbackListener{incoming: make(chan net.Conn), closed: make(chan struct{})}
+	browser := func(ctx context.Context, raw string) {
+		page, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := page.Query()
+		challenge = q.Get("code_challenge")
+		if page.Path != "/authorize" || challenge == "" || q.Get("code_challenge_method") != "S256" || q.Get("scope") != "read" {
+			t.Fatal("bad authorize URL")
+		}
+		for _, test := range []struct {
+			state, iss string
+			status     int
+		}{{"wrong", issuer, 400}, {q.Get("state"), "wrong", 400}, {q.Get("state"), issuer, 200}} {
+			up, down := net.Pipe()
+			listener.incoming <- up
+			values := url.Values{"code": {"approved"}, "state": {test.state}, "iss": {test.iss}}
+			fmt.Fprintf(down, "GET /callback?%s HTTP/1.1\r\nHost: 127.0.0.1:28321\r\nConnection: close\r\n\r\n", values.Encode())
+			resp, err := http.ReadResponse(bufio.NewReader(down), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			down.Close()
+			if resp.StatusCode != test.status {
+				t.Fatalf("callback returned %d", resp.StatusCode)
+			}
+		}
+	}
+	var output bytes.Buffer
+	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, true, func(string, string) (net.Listener, error) { return listener, nil }, browser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 6 || !strings.Contains(output.String(), "Signed in to docs.") || strings.Contains(output.String(), "private-") {
+		t.Fatal("unexpected sign-in output or requests")
+	}
+	rows, _, err := Inventory(storage, cwd)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	access, err := requestAccess(ctx, storage, cwd, rows[0])
+	if err != nil || access != "private-fixture" {
+		t.Fatal("new session could not restore grant", err)
+	}
+}

@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-
 	"time"
 
 	"gx/internal/filelock"
@@ -34,12 +32,21 @@ type credentialDocument struct {
 }
 
 // A nil edit reads the current grant. A nil replacement removes it.
-type credentialEdit struct{ expected, replacement *string }
+type credentialEdit struct {
+	expected, replacement *string
+	expectAbsent          bool
+}
 
 func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *credentialEdit) (string, bool, error) {
 	root, err := filepath.Abs(storage)
 	if err != nil {
 		return "", false, err
+	}
+	create := edit != nil && edit.replacement != nil && edit.expected == nil
+	if create {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return "", false, err
+		}
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -49,6 +56,11 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 		return "", false, err
 	}
 	dir := filepath.Join(root, "mcp-credentials")
+	if create {
+		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", false, err
+		}
+	}
 	d, err := safepath.Open(dir, true)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
@@ -84,33 +96,14 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 		}
 	}
 	path := filepath.Join(dir, "credentials-v3.json")
-	f, err := safepath.Open(path, false)
+	doc, err := readCredentialDocument(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
+		if !create {
+			return "", false, nil
+		}
+		doc = credentialDocument{Version: 2, Servers: []json.RawMessage{}}
+	} else if err != nil {
 		return "", false, err
-	}
-	info, err = f.Stat()
-	if err != nil {
-		f.Close()
-		return "", false, err
-	}
-	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		f.Close()
-		return "", false, errors.New("MCP credentials file must be private")
-	}
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	err = errors.Join(err, f.Close())
-	defer clear(data)
-	if err != nil {
-		return "", false, err
-	}
-	var doc credentialDocument
-	badStore := errors.New("saved MCP logins are damaged or use an unsupported version")
-	if len(data) > limit || json.Unmarshal(data, &doc) != nil || doc.Servers == nil || (doc.Version != 1 && doc.Version != 2) {
-		return "", false, badStore
 	}
 	workspace := ""
 	if s.Source == "project" {
@@ -134,11 +127,14 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 			index, credential = i, *e.Credential
 		}
 	}
-	if index < 0 {
+	if index < 0 && !create {
 		return "", false, nil
 	}
 	if edit == nil {
 		return credential, true, nil
+	}
+	if edit.expectAbsent && index >= 0 {
+		return "", false, errors.New("MCP login changed during sign-in")
 	}
 	if edit.expected != nil && *edit.expected != credential {
 		return "", false, errors.New("MCP login changed during refresh")
@@ -146,16 +142,24 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 	if edit.replacement == nil {
 		doc.Servers = slices.Delete(doc.Servers, index, index+1)
 	} else {
-		var entry map[string]json.RawMessage
-		if err := json.Unmarshal(doc.Servers[index], &entry); err != nil {
-			return "", false, err
-		}
-		entry["credential"], err = json.Marshal(*edit.replacement)
-		if err == nil {
-			doc.Servers[index], err = json.Marshal(entry)
-		}
-		if err != nil {
-			return "", false, err
+		if index < 0 {
+			entry, err := json.Marshal(credentialEntry{Name: s.Name, URL: address, Workspace: workspace, Mod: s.Mod, Credential: edit.replacement})
+			if err != nil {
+				return "", false, err
+			}
+			doc.Servers = append(doc.Servers, entry)
+		} else {
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(doc.Servers[index], &entry); err != nil {
+				return "", false, err
+			}
+			entry["credential"], err = json.Marshal(*edit.replacement)
+			if err == nil {
+				doc.Servers[index], err = json.Marshal(entry)
+			}
+			if err != nil {
+				return "", false, err
+			}
 		}
 	}
 	doc.Version = 2
@@ -175,6 +179,39 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 		return "", false, err
 	}
 	return credential, true, filelock.SyncDir(dir)
+}
+
+var badStore = errors.New("saved MCP logins are damaged or use an unsupported version")
+
+func readCredentialDocument(path string) (credentialDocument, error) {
+	var doc credentialDocument
+	f, err := safepath.Open(path, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return doc, os.ErrNotExist
+	}
+	if err != nil {
+		return doc, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return doc, err
+	}
+	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		f.Close()
+		return doc, errors.New("MCP credentials file must be private")
+	}
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	err = errors.Join(err, f.Close())
+	defer clear(data)
+	if err != nil {
+		return doc, err
+	}
+	if len(data) > limit || json.Unmarshal(data, &doc) != nil || doc.Servers == nil || (doc.Version != 1 && doc.Version != 2) {
+		return doc, badStore
+	}
+	return doc, nil
 }
 
 func revokeCredential(ctx context.Context, encoded, serverURL string) (attempted, confirmed bool) {
