@@ -557,3 +557,56 @@ func testActiveGatewayCheckpoint(t *testing.T, batches int) {
 		t.Fatalf("requests = %d", requests)
 	}
 }
+
+func TestSteeringRetriesScheduledGatewayCheckpoint(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	const name = "openai/gpt-6.1-sol"
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	for _, m := range []model.Message{{Role: "user", Content: "older turn"}, {Role: "assistant", Content: "older answer"}} {
+		if err := a.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var checkpoints, answers int
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"data":[{"id":%q,"context_window":400000,"tags":["tool-use"]}]}`, name)
+		if r.URL.Path != "/coding-agent/v1/models" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			frame := `{"type":"text-delta","delta":"done"}`
+			if strings.Contains(string(raw), "compactionTrigger") {
+				checkpoints++
+				if checkpoints == 1 {
+					if err := a.Session.QueueSteering("include my update", nil, ""); err != nil {
+						t.Fatal(err)
+					}
+					return nil, r.Context().Err()
+				}
+				frame = `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"steered-checkpoint"}}}`
+			} else {
+				answers++
+				for _, want := range []string{"steered-checkpoint", "new turn", "include my update"} {
+					if !strings.Contains(string(raw), want) {
+						t.Fatalf("answer request missing %q", want)
+					}
+				}
+			}
+			body = "data: " + frame + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
+	a.Session.SwapRequestedCompaction(name)
+	if err := a.Run(context.Background(), "new turn"); err != nil {
+		t.Fatal(err)
+	}
+	if checkpoints != 2 || answers != 1 || a.Session.SwapRequestedCompaction("") != "" {
+		t.Fatalf("checkpoint attempts=%d answers=%d", checkpoints, answers)
+	}
+}
