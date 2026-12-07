@@ -103,6 +103,9 @@ func (r *Runtime) publishCompletions(connecting string) {
 		if c := r.connections[s.Name]; failure == nil && c != nil && needsHTTPLogin(c.initialListError) {
 			failure = c.initialListError
 		}
+		if failure == nil && r.connections[s.Name] == nil {
+			failure = r.challenges[s.Name].err
+		}
 		switch {
 		case s.Name == connecting || r.starting[s.Name] != nil:
 			d.State = "connecting"

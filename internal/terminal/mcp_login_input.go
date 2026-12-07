@@ -9,9 +9,11 @@ import (
 // The callback carries an authorization code. Keep it outside the conversation
 // composer so history, completions, clipboard attachments and redraws never see it.
 type loginInput struct {
-	lines   chan string
-	draft   []byte
-	tooLong bool
+	lines    chan string
+	commands chan string
+	pasted   bool
+	draft    []byte
+	tooLong  bool
 }
 
 func (p *loginInput) read(ctx context.Context) (string, error) {
@@ -38,7 +40,12 @@ func (p *loginInput) input(ev inputEvent) {
 		p.append(ev.line)
 		if !p.tooLong {
 			line := strings.TrimSpace(string(p.draft))
-			if line != "" {
+			if !ev.pasted && !p.pasted && p.commands != nil && (strings.HasPrefix(line, "/mcp logout ") || strings.HasPrefix(line, "/mcp remove ")) {
+				select {
+				case p.commands <- line:
+				default:
+				}
+			} else if line != "" {
 				select {
 				case p.lines <- line:
 				default:
@@ -48,7 +55,9 @@ func (p *loginInput) input(ev inputEvent) {
 		clear(p.draft)
 		p.draft = p.draft[:0]
 		p.tooLong = false
+		p.pasted = false
 	case ev.pasted:
+		p.pasted = true
 		p.append(ev.line)
 	case ev.key == 8 || ev.key == 127:
 		_, n := utf8.DecodeLastRune(p.draft)

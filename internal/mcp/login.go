@@ -156,8 +156,60 @@ func (r *Runtime) withLoginContext(ctx context.Context, run func(context.Context
 
 var listenLoginCallback = net.Listen
 
+var errSignedOutDuringLogin = errors.New("signed out before the server answered")
+var errConfigChangedDuringLogin = errors.New("the MCP config changed before the browser came back")
+
 func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool) error {
-	return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), listenLoginCallback, openLoginPage)
+	run := func(ctx context.Context) error {
+		return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), listenLoginCallback, openLoginPage)
+	}
+	commands := r.LoginCommands
+	if commands == nil {
+		return run(ctx)
+	}
+	loginCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	finished := make(chan error, 1)
+	go func() { finished <- run(loginCtx) }()
+	for {
+		select {
+		case err := <-finished:
+			return err
+		case line, ok := <-commands:
+			if !ok {
+				commands = nil
+				continue
+			}
+
+			if line == "/mcp logout "+s.Name {
+				// Stop the pending token before removing any saved grant. A
+				// sign-out with no previous grant must also prevent a late save.
+				cancel(errSignedOutDuringLogin)
+				loginErr := <-finished
+				logoutErr := r.Command(ctx, storage, cwd, []string{"logout", s.Name}, out, out)
+				return errors.Join(loginErr, logoutErr)
+			}
+			if line != "/mcp remove "+s.Name {
+				continue
+			}
+			// The browser check owns r. Use a separate command runtime for the
+			// edit, then join the login before updating the session catalog.
+			var message strings.Builder
+			if err := Command(ctx, storage, cwd, []string{"remove", s.Name}, &message, &message); err != nil {
+				fmt.Fprintln(out, err)
+				continue
+			}
+			cancel(errConfigChangedDuringLogin)
+			err := <-finished
+			r.dropServer(s.Name)
+			delete(r.challenges, s.Name)
+			_, refreshErr := r.Refresh(ctx, storage, cwd)
+			if _, printErr := io.WriteString(out, message.String()); printErr != nil {
+				return errors.Join(err, refreshErr, printErr)
+			}
+			return errors.Join(err, refreshErr)
+		}
+	}
 }
 
 func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) (loginErr error) {
@@ -179,13 +231,45 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		}
 		return fmt.Errorf("%s is %s.", safeText(s.Name), s.statusText())
 	}
+	kind, reason := "sign_in_failed", "store_unreadable"
+	defer func(parent context.Context) {
+		if loginErr != nil {
+			cause := context.Cause(parent)
+			switch cause {
+			case errSignedOutDuringLogin, errConfigChangedDuringLogin:
+				if cause == errSignedOutDuringLogin {
+					reason = "signed_out"
+				} else {
+					reason = "config_changed"
+				}
+				kind = "sign_in_failed"
+				loginErr = fmt.Errorf("Couldn't sign in to %s: %w.", s.Name, cause)
+			default:
+				if errors.Is(loginErr, context.Canceled) || errors.Is(parent.Err(), context.Canceled) {
+					reason = "cancelled"
+				}
+			}
+		}
+		signIns.record(s.Name, kind, reason)
+	}(ctx)
 	previous, existed, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil {
 		return err
 	}
 	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()
-	meta, resource, scopes, err := discoverLogin(ctx, s)
+	reason = "discovery"
+	probe, _ := probeLogin(ctx, s, "")
+	if probe != nil {
+		probe.Body.Close()
+		// This explicit probe omits the bearer. It establishes a missing login
+		// only when no credential exists for the server.
+		if !existed && probe.StatusCode == http.StatusUnauthorized {
+			r.observeLogin(&s, httpStatusError(http.StatusUnauthorized))
+			r.publishCompletions("")
+		}
+	}
+	meta, resource, scopes, err := discoverLogin(ctx, s, probe)
 	if err != nil {
 		return err
 	}
@@ -195,10 +279,12 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	defer ln.Close()
 	redirect := "http://" + ln.Addr().String() + "/callback"
+	reason = "registration"
 	id, secret, method, err := loginClient(ctx, s, meta, redirect)
 	if err != nil {
 		return err
 	}
+	reason = "response"
 	state, err := loginNonce()
 	if err != nil {
 		return err
@@ -272,6 +358,9 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	var code string
 	select {
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "browser_timeout"
+		}
 		return ctx.Err()
 	case <-stopped:
 		return errors.New("MCP callback server stopped")
@@ -280,6 +369,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	if code == "" {
 		return errors.New("MCP sign-in was declined")
 	}
+	reason = "redemption"
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "resource": {resource}}
 	resp, err := postOAuthForm(ctx, meta.Token, method, id, secret, form, 30*time.Second)
 	if err != nil {
@@ -312,6 +402,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	replacement := string(data)
 	checked := false
+	reason = "login_refused"
 	var rejected error
 	for attempt := 0; attempt < 2; attempt++ {
 		response, e := probeLogin(ctx, s, token.Access)
@@ -353,6 +444,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		replacement = *renewed
 		token.Access = c.Access
 	}
+	reason = "store_write_failed"
 	lock, err := lockLogin(ctx, storage, cwd, s)
 	if err != nil {
 		return err
@@ -362,6 +454,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		return err
 	}
 	if !sameServer(&s, r.server(s.Name)) {
+		reason = "config_changed"
 		return errors.New("MCP server changed during sign-in")
 	}
 	edit := credentialEdit{replacement: &replacement, expectAbsent: !existed}
@@ -369,13 +462,19 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		edit.expected = &previous
 	}
 	if _, changed, err := storedCredential(ctx, storage, cwd, s, &edit); err != nil {
+		kind = "not_saved"
 		return err
 	} else if !changed {
+		reason = "config_changed"
 		return errors.New("MCP login changed during sign-in")
 	}
 
 	delete(r.failures, s.Name)
+	delete(r.challenges, s.Name)
+	r.publishCompletions("")
+	kind, reason = "signed_in", "none"
 	if !checked {
+		kind = "signed_in_unchecked"
 		_, err = fmt.Fprintf(out, "Signed in to %s, but gx couldn't check the login with it.\n", safeText(s.Name))
 		return err
 	}

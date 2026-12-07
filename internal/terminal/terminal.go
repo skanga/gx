@@ -1973,7 +1973,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		cancel = stop
 		done = make(chan error, 1)
 		if args[0] == "login" {
-			loginPaste = &loginInput{lines: make(chan string, 4)}
+			loginPaste = &loginInput{lines: make(chan string, 4), commands: make(chan string, 1)}
+			t.Agent.MCP.LoginCommands = loginPaste.commands
 			t.Agent.MCP.LoginReadLine = loginPaste.read
 			prefix = "Callback URL> "
 			if t.raw {
@@ -2673,6 +2674,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				clear(loginPaste.draft)
 				loginPaste = nil
 				t.Agent.MCP.LoginReadLine = nil
+				t.Agent.MCP.LoginCommands = nil
 				prefix = "gx> "
 			}
 			if authMenu != nil {
@@ -3509,7 +3511,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if inspecting != nil {
 						cancel()
 					}
-					if browser.back() {
+					if ev.key == 3 || browser.back() {
 						browser = nil
 						statusOffset = -1
 						t.hide()

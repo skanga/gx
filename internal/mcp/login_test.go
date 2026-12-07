@@ -40,7 +40,7 @@ func (l *callbackListener) Addr() net.Addr {
 func (l *callbackListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 
 func TestLoginThroughCallbackAndRestore(t *testing.T) {
-	for _, mode := range []string{"browser", "paste", "browser-with-paste", "loopback-after-eof", "refused", "refused-refresh", "refused-retry"} {
+	for _, mode := range []string{"browser", "paste", "browser-with-paste", "loopback-after-eof", "refused", "refused-refresh", "refused-retry", "registration", "response", "redemption", "unchecked"} {
 		t.Run(mode, func(t *testing.T) { testLoginThroughCallbackAndRestore(t, mode) })
 	}
 }
@@ -70,6 +70,7 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		t.Fatal("failed to seed prior sign-out")
 	}
 	refusal := strings.HasPrefix(mode, "refused")
+	badStage := mode == "registration" || mode == "response" || mode == "redemption"
 	var refreshes int
 	var challenge string
 	var requests []string
@@ -83,6 +84,9 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		switch req.URL.Path {
 		case "/docs":
 			if req.Header.Get("Authorization") == "Bearer private-fixture" {
+				if mode == "unchecked" {
+					status = 503
+				}
 				if refusal {
 					status = 401
 					headers.Set("WWW-Authenticate", `Bearer error=invalid_token, error_description="No authorization provided"`)
@@ -101,6 +105,10 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		case "/.well-known/oauth-authorization-server":
 			response = map[string]any{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "registration_endpoint": issuer + "/register", "code_challenge_methods_supported": []string{"S256"}, "authorization_response_iss_parameter_supported": true}
 		case "/register":
+			if mode == "registration" {
+				status = 403
+				break
+			}
 			var registration struct {
 				Redirect []string `json:"redirect_uris"`
 			}
@@ -114,6 +122,11 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			}
 			status = 204
 		case "/token":
+			if mode == "redemption" {
+				status = 400
+				response = map[string]string{"error": "invalid_grant", "error_description": "hostile-private-value"}
+				break
+			}
 			if req.FormValue("grant_type") == "refresh_token" {
 				refreshes++
 				if mode == "refused-refresh" {
@@ -194,6 +207,10 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 				return "", io.EOF
 			}
 			values := url.Values{"code": {"approved"}, "state": {q.Get("state")}, "iss": {issuer}}
+			if mode == "response" {
+				values.Del("code")
+				values.Set("error", "access_denied")
+			}
 			callback := q.Get("redirect_uri") + "?" + values.Encode()
 			attempt++
 			switch attempt {
@@ -219,6 +236,26 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		}
 		browser(ctx, raw)
 	})
+	events, _ := SignInEvents()
+	last := events[len(events)-1]
+	kind, reason := "signed_in", "none"
+	switch {
+	case refusal:
+		kind, reason = "sign_in_failed", "login_refused"
+	case badStage:
+		kind, reason = "sign_in_failed", mode
+	case mode == "unchecked":
+		kind = "signed_in_unchecked"
+	}
+	if last.Kind != kind || last.Reason != reason || last.Server != "docs" {
+		t.Fatalf("unexpected sign-in event: %+v", last)
+	}
+	if badStage {
+		if err == nil {
+			t.Fatalf("accepted %s failure", mode)
+		}
+		return
+	}
 	if refusal {
 		const want = `Couldn't sign in to docs: docs refused the new login (invalid_token: "No authorization provided").`
 		if err == nil || err.Error() != want || strings.Contains(output.String(), "Signed in") {
@@ -235,7 +272,7 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 7 || requests[6] != "/revoke" || !strings.Contains(output.String(), "Signed in to docs.") || strings.Contains(output.String(), "private-") {
+	if len(requests) != 7 || requests[6] != "/revoke" || !strings.Contains(output.String(), "Signed in to docs") || strings.Contains(output.String(), "private-") {
 		t.Fatal("unexpected sign-in output or requests")
 	}
 	rows, _, err := Inventory(storage, cwd)

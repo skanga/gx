@@ -28,6 +28,13 @@ func (t *Terminal) saveTrace() {
 
 func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) {
 	now := time.Now().UTC()
+	events, dropped := mcp.SignInEvents()
+	latest := make(map[string]string)
+	for _, event := range events {
+		if event.Kind == "needs_login" || event.Kind == "sign_in_failed" {
+			latest[event.Server] = event.Reason
+		}
+	}
 	var problems []map[string]any
 	for _, server := range servers {
 		if server.Issue == "" {
@@ -37,8 +44,8 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 		if server.Error != "" {
 			p["error"] = server.Error
 		}
-		if server.Reason != "" {
-			p["reason"] = server.Reason
+		if reason := latest[server.Name]; server.NeedsLogin && reason != "" {
+			p["reason"] = reason
 		}
 		problems = append(problems, p)
 	}
@@ -55,6 +62,13 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 			Type string `json:"type"`
 			mcp.ServerDiagnostic
 		}{"mcp_server", server})
+	}
+	rows = append(rows, map[string]any{"type": "mcp_sign_ins", "capacity": mcp.SignInHistoryCapacity, "retained": len(events), "dropped": dropped})
+	for _, event := range events {
+		rows = append(rows, struct {
+			Type string `json:"type"`
+			mcp.SignInEvent
+		}{"mcp_sign_in_event", event})
 	}
 	rows = append(rows, map[string]any{"type": "end", "records": len(rows)})
 	f, err := os.CreateTemp("", fmt.Sprintf("gx-trace-%s-*.jsonl", now.Format("2006-01-02-150405")))

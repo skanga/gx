@@ -277,6 +277,8 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
 	}
 	r.dropServer(s.Name)
+	delete(r.challenges, s.Name)
+	delete(r.failures, s.Name)
 	r.publishCompletions("")
 	confirmed := attempted && item.send(ctx)
 	if confirmed && kept {

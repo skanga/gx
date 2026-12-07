@@ -452,7 +452,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/hangup":
             self.rfile.read(int(self.headers["Content-Length"]))
             if self.headers.get("Authorization") == "Bearer callback-access":
-                self.mcp_reply(200, b"{}")
+                if login_check_hold.is_set():
+                    login_check_started.set()
+                    assert login_check_release.wait(10)
+                    # The client closed this check when the user signed out.
+                    try:
+                        self.mcp_reply(200, b"{}")
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                else:
+                    self.mcp_reply(200, b"{}")
                 return
             self.mcp_reply(401, **{"WWW-Authenticate": "Bearer"})
             return
@@ -9287,6 +9296,10 @@ trace_text = trace_file.read_text()
 assert "menu-private-token" not in trace_text
 records = [json.loads(line) for line in trace_text.splitlines()]
 assert records[-1] == {"type": "end", "records": len(records)-1}
+sign_in, = [r for r in records if r["type"] == "mcp_sign_in_event"]
+assert (sign_in["sequence"], sign_in["server"], sign_in["kind"], sign_in["reason"]) == (1, "web", "needs_login", "login_refused")
+summary, = [r for r in records if r["type"] == "mcp_sign_ins"]
+assert summary == {"type":"mcp_sign_ins","capacity":32,"retained":1,"dropped":0}
 problem, = [r for r in records if r["type"] == "problem"]
 assert problem["kind"] == "mcp_server" and problem["issue"] == "needs_login" and problem["reason"] == "login_refused"
 assert problem["error"] == 'web refused the saved login (invalid_token: "No authorization provided").'
@@ -9306,6 +9319,19 @@ t.send(b"")
 t.expect(b"Callback URL (hidden)> ")
 t.expect(b"no usable authorization server in resource metadata")
 t.expect(b"/mcp login web")
+os.write(t.fd,b"\x03")
+t.expect(b"gx> ")
+t.send(b"/trace")
+t.expect(b"Trace saved at ")
+t.expect(b".jsonl")
+failed_trace, = set(trace_dir.glob("gx-trace-*.jsonl")) - {trace_file}
+failed_records = [json.loads(line) for line in failed_trace.read_text().splitlines()]
+outcomes = [r for r in failed_records if r["type"] == "mcp_sign_in_event"]
+assert [(r["kind"], r["reason"]) for r in outcomes] == [
+    ("needs_login","login_refused"), ("needs_login","no_login"), ("sign_in_failed","discovery")], outcomes
+assert all(r["server"] == "web" and r["sequence"] == i+1 for i,r in enumerate(outcomes))
+failure, = [r for r in failed_records if r["type"] == "problem"]
+assert failure["reason"] == "discovery" and "error" not in failure, failure
 t.close(terminate=True)
 assert b"menu-private-token" not in t.output
 
@@ -9372,6 +9398,7 @@ for trigger in ("logout", "startup"):
 # exit code and capture stderr separately. EOF alone on a pipe stays live.
 hangup_origin = f"http://127.0.0.1:{port}"
 hangup_url = hangup_origin + "/hangup"
+login_check_hold, login_check_started, login_check_release = (threading.Event() for _ in range(3))
 def check_login_disconnects():
     global hangup_query
     for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
@@ -9447,6 +9474,62 @@ def check_login_disconnects():
             assert not grant_file.exists()
 
 check_login_disconnects()
+
+# A sign-out while the issued token is being checked, or a removal while the
+# browser is open, ends the one login and leaves its event in the report.
+def check_interrupted_login(command, keep_other):
+    global hangup_query
+    home = tmp / ("login-control-" + command + str(keep_other))
+    home.mkdir()
+    servers = {"web":{"type":"http","url":hangup_url}}
+    if keep_other:
+        servers["other"] = {"type":"http","url":hangup_url,"enabled":False}
+    config = home / "mcp.json"
+    config.write_text(json.dumps({"mcpServers":servers}))
+    term = Terminal(extra_env={"GX_HOME":str(home),"TMPDIR":str(home)})
+    term.send(b"/mcp login --no-browser web")
+    term.expect(b"Then paste the address")
+    try:
+        if command == "logout":
+            login_check_started.clear()
+            login_check_release.clear()
+            login_check_hold.set()
+            auth_url = re.search(rb"http://[^\s]+/approve\?[^\s]+",term.output)[0].decode()
+            hangup_query = parse_qs(urlsplit(auth_url).query)
+            callback = hangup_query["redirect_uri"][0] + "?" + urlencode({
+                "code":"callback-fixture","state":hangup_query["state"][0]})
+            term.send(callback.encode())
+            assert login_check_started.wait(5)
+        # Clipboard text is always a callback candidate, even if it looks like a command.
+        os.write(term.fd,b"\x1b[200~/mcp remove web\x1b[201~")
+        term.expect(b"Callback pasted.")
+        term.send(b"")
+        term.send(("/mcp "+command+" web").encode())
+        notice = b"signed out before the server answered" if command == "logout" else b"the MCP config changed before the browser came back"
+        term.expect(b"Couldn't sign in to web: "+notice)
+    finally:
+        login_check_release.set()
+        login_check_hold.clear()
+    term.expect(b"gx> ")
+    term.send(b"/trace")
+    term.expect(b"Trace saved at ")
+    term.expect(b".jsonl")
+    report, = home.glob("gx-trace-*.jsonl")
+    records = [json.loads(line) for line in report.read_text().splitlines()]
+    failed, = [r for r in records if r["type"] == "mcp_sign_in_event" and r["kind"] == "sign_in_failed"]
+    assert failed["server"] == "web" and failed["reason"] == ("signed_out" if command == "logout" else "config_changed")
+    assert "callback-fixture" not in report.read_text() and "callback-access" not in report.read_text()
+    assert not (home / "mcp-credentials" / "credentials-v3.json").exists()
+    if command == "remove":
+        assert all(r.get("name") != "web" for r in records if r["type"] in ("problem","mcp_server"))
+        assert any(r["type"] == "mcp_server" and r["name"] == "other" for r in records) == keep_other
+    else:
+        assert "web" in json.loads(config.read_text())["mcpServers"]
+    term.close()
+
+check_interrupted_login("remove", False)
+check_interrupted_login("remove", True)
+check_interrupted_login("logout", False)
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

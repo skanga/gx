@@ -23,6 +23,7 @@ import (
 type Runtime struct {
 	WatchLogin      func(context.Context, func(context.Context) error) error
 	LoginReadLine   func(context.Context) (string, error)
+	LoginCommands   <-chan string
 	Completions     *CompletionStatuses
 	EditorInventory *EditorInventory
 	editorState     *editorInventoryState
@@ -37,6 +38,7 @@ type Runtime struct {
 	ctx             context.Context
 	storage, cwd    string
 	servers         []Server
+	challenges      map[string]loginChallenge
 	starting        map[string]*httpStartup
 	connections     map[string]*connection
 	aliases         map[string]Match
@@ -113,6 +115,12 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		servers = slices.Concat(r.EditorServers, slices.DeleteFunc(servers, func(s Server) bool { return editorNames[s.Name] }))
 	}
 	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
+	for name, challenge := range r.challenges {
+		s := r.server(name)
+		if s == nil || challenge.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
+			delete(r.challenges, name)
+		}
+	}
 	for name, job := range r.starting {
 		if !sameServer(&job.definition, r.server(name)) {
 			r.discardStartup(name)
@@ -201,7 +209,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -355,7 +363,7 @@ func (s *Server) environmentProblem() string {
 	return ""
 }
 
-func (r *Runtime) load(s *Server) error {
+func (r *Runtime) load(s *Server) (loadErr error) {
 	var lifetime context.Context
 	if r.EditorInventory != nil {
 		entry, ok := r.EditorInventory.current.Load().entries[s.Name]
@@ -396,6 +404,7 @@ func (r *Runtime) load(s *Server) error {
 	if err := r.failures[s.Name]; err != nil {
 		return err
 	}
+	defer func() { r.observeLogin(s, loadErr) }()
 	copy := *s
 	c := r.connections[s.Name]
 	if c != nil && c.editorLifetime != lifetime {
@@ -835,6 +844,9 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		var rpc *responseError
 		if !errors.As(err, &rpc) {
 			if r.connections[m.Server] == c {
+				if s := r.server(m.Server); s != nil {
+					r.observeLogin(s, err)
+				}
 				r.dropServer(m.Server)
 				if !errors.Is(err, errMessageTooLarge) {
 					r.failures[m.Server] = err

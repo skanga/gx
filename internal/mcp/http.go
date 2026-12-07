@@ -26,6 +26,8 @@ func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returne
 // fetching its response cannot establish whether the tool already ran.
 var errForbiddenChallenge = fmt.Errorf("authentication required: %w", httpStatusError(http.StatusForbidden))
 
+var errMoreScopes = fmt.Errorf("additional scope required: %w", errForbiddenChallenge)
+
 func needsHTTPLogin(err error) bool {
 	return errors.Is(err, httpStatusError(http.StatusUnauthorized)) || errors.Is(err, errForbiddenChallenge) || errors.Is(err, errRefreshRefused)
 }
@@ -251,6 +253,9 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	}
 	if status < 200 || status >= 300 {
 		if status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "" {
+			if bearerParameters(resp.Header)["error"] == "insufficient_scope" {
+				return nil, errMoreScopes
+			}
 			return nil, errForbiddenChallenge
 		}
 		if method == "tools/list" && status != http.StatusUnauthorized {

@@ -85,18 +85,16 @@ func probeLogin(ctx context.Context, s Server, access string) (*http.Response, e
 	return loginHTTPClient().Do(req)
 }
 
-func discoverLogin(ctx context.Context, s Server) (issuerMetadata, string, []string, error) {
+func discoverLogin(ctx context.Context, s Server, probe *http.Response) (issuerMetadata, string, []string, error) {
 	var meta issuerMetadata
 	endpoint, err := url.Parse(s.endpoint)
 	if err != nil {
 		return meta, "", nil, err
 	}
 	var candidates, scopes []string
-	resp, err := probeLogin(ctx, s, "")
-	if err == nil {
-		resp.Body.Close()
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			params := bearerParameters(resp.Header)
+	if probe != nil {
+		if probe.StatusCode == 401 || probe.StatusCode == 403 {
+			params := bearerParameters(probe.Header)
 			scopes = strings.Fields(params["scope"])
 			if v := params["resource_metadata"]; v != "" {
 				u, err := endpoint.Parse(v)
