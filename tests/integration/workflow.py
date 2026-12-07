@@ -4299,7 +4299,8 @@ requests.clear()
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
 pid_file = repo / "terminal-owner.pid"
-steps = [("shell", {"command": "echo $$ > terminal-owner.pid; exec sleep 60", "tty": True, "yield_time_ms": 0})]
+steps = [("shell", {"command": "echo $$ > terminal-owner.pid; exec sleep 60", "tty": True,
+                    "profile": "clean", "yield_time_ms": 0})]
 t = Terminal(extra_env=owner_home, flags=("-mode", "full-access"))
 t.send(b"Start a terminal for the resume check.")
 t.expect(b"Session continued.")
@@ -4307,9 +4308,7 @@ t.expect(b"gx> ")
 running = json.loads(requests[-1]["messages"][-1]["content"])
 owner_id = running["session_id"]
 assert re.fullmatch(r"shell-[A-Za-z0-9_-]{22}", owner_id) and running["persistence"] == "session", running
-deadline = time.monotonic() + 3
-while not pid_file.exists() and time.monotonic() < deadline:
-    time.sleep(.01)
+t.wait_for(lambda: pid_file.exists() and pid_file.stat().st_size > 0, "TTY child wrote its PID")
 pid = int(pid_file.read_text())
 os.kill(pid, 0)
 source_session = t.status(1, True)
