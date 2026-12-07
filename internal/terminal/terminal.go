@@ -4208,7 +4208,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				if client != nil && client.Protocol == "gateway" && model.GatewayCompactionVendor(client.Model) != "" {
+				if client != nil && client.Protocol == "gateway" && model.GatewayCompactionVendor(client.Model) != "" && t.Agent.Session.HasRawContext() {
 					if t.Agent.Session.SwapRequestedCompaction(client.Model) != client.Model {
 						t.print(manualCompactionNotice(client.Model, t.raw) + "\n")
 					}

@@ -7754,6 +7754,12 @@ def check_scheduled_checkpoint():
     (state / "settings.json").write_text(json.dumps({"session_titles": False}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="checkpoint-fixture")
     t = Terminal(model="openai/gpt-6.1-sol", extra_env=env)
+    t.send(b"/compact")
+    t.expect(b"No context to compact.")
+    t.expect(b"gx> ")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    assert not checkpoint_requests
     for n in range(1, 6):
         exchange(t, f"Remember checkpoint turn {n}.")
     def schedule():

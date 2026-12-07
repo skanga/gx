@@ -48,6 +48,17 @@ func validateCheckpoints(state snapshot) error {
 	return nil
 }
 
+// HasRawContext reports whether the newest checkpoint left messages to compact.
+func (s *Session) HasRawContext() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	end := 0
+	if n := len(s.state.Checkpoints); n > 0 {
+		end = s.state.Checkpoints[n-1].End
+	}
+	return len(s.state.Messages) > end
+}
+
 // SwapRequestedCompaction schedules a checkpoint or consumes the pending
 // request when name is empty. Repeating the command can reuse its notice.
 func (s *Session) SwapRequestedCompaction(name string) string {
