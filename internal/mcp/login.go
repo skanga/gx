@@ -147,8 +147,17 @@ func (r *Runtime) signInAfterAdd(ctx context.Context, storage, cwd string, edit 
 	return ctx.Err()
 }
 
+func (r *Runtime) withLoginContext(ctx context.Context, run func(context.Context) error) error {
+	if r.WatchLogin != nil {
+		return r.WatchLogin(ctx, run)
+	}
+	return run(ctx)
+}
+
+var listenLoginCallback = net.Listen
+
 func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool) error {
-	return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), net.Listen, openLoginPage)
+	return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), listenLoginCallback, openLoginPage)
 }
 
 func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) (loginErr error) {

@@ -21,6 +21,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	WatchLogin      func(context.Context, func(context.Context) error) error
 	LoginReadLine   func(context.Context) (string, error)
 	Completions     *CompletionStatuses
 	EditorInventory *EditorInventory
@@ -188,7 +189,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{LoginReadLine: r.LoginReadLine, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }

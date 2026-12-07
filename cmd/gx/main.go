@@ -411,12 +411,18 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if subcommand == "login" {
-			r := mcp.Runtime{LoginReadLine: terminal.NewPromptReader(os.Stdin)}
+		if subcommand == "login" || subcommand == "add" {
+			r := mcp.Runtime{WatchLogin: watchLoginTerminal}
+			if subcommand == "login" {
+				r.LoginReadLine = terminal.NewPromptReader(os.Stdin)
+			}
 			defer r.Close()
 			err = r.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
 		} else {
 			err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		}
+		if errors.Is(err, errLoginHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
+			return errLoginHangup
 		}
 		if (subcommand == "logout" || subcommand == "login") && err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -794,8 +800,14 @@ func run() error {
 		return openInstance(launchOptions{}, name, id, nil)
 	})
 }
+
+var errLoginHangup = errors.New("MCP login terminal disconnected")
+
 func main() {
 	if err := run(); err != nil {
+		if errors.Is(err, errLoginHangup) {
+			os.Exit(129)
+		}
 		var stop terminal.ExitSignal
 		if errors.As(err, &stop) {
 			// run has flushed the terminal and released the session. Restore

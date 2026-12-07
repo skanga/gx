@@ -622,7 +622,9 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			return err
 		}
 		if edit.checkLogin {
-			return r.signInAfterAdd(ctx, storage, cwd, edit, out, notesOut)
+			return r.withLoginContext(ctx, func(ctx context.Context) error {
+				return r.signInAfterAdd(ctx, storage, cwd, edit, out, notesOut)
+			})
 		}
 		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 		return nil
@@ -719,7 +721,9 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		for _, server := range servers {
 			if server.Name == showName {
 				if op == "login" {
-					return r.login(ctx, storage, cwd, server, out, browser)
+					return r.withLoginContext(ctx, func(ctx context.Context) error {
+						return r.login(ctx, storage, cwd, server, out, browser)
+					})
 				}
 				if op == "logout" {
 					return r.logout(ctx, storage, cwd, server, out)

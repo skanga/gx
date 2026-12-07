@@ -26,7 +26,7 @@ import threading
 import time
 import zlib
 from unittest.mock import patch
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 if sys.platform == "darwin":
     # Preserve the Python stack before the Go test deadline kills the harness.
@@ -149,6 +149,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/.well-known/oauth-protected-resource/hangup":
+            self.mcp_reply(200, json.dumps({"resource": hangup_url, "authorization_servers": [hangup_origin + "/hangup-issuer"]}).encode())
+            return
+        if self.path == "/.well-known/oauth-authorization-server/hangup-issuer":
+            self.mcp_reply(200, json.dumps({"issuer": hangup_origin + "/hangup-issuer", "authorization_endpoint": hangup_origin + "/approve",
+                                "registration_endpoint": hangup_origin + "/hangup-register",
+                                "token_endpoint": hangup_origin + "/hangup-token", "code_challenge_methods_supported": ["S256"]}).encode())
+            return
         if self.path in ("/.well-known/oauth-protected-resource/menu-auth",
                          "/.well-known/oauth-protected-resource"):
             self.mcp_reply(404)
@@ -424,6 +432,24 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/hangup-token":
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form["code"] == ["callback-fixture"] and form["redirect_uri"] == hangup_query["redirect_uri"]
+            digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
+            assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == hangup_query["code_challenge"][0]
+            self.mcp_reply(200, b'{"access_token":"callback-access","token_type":"Bearer"}')
+            return
+        if self.path == "/hangup-register":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.mcp_reply(200, b'{"client_id":"fixture"}')
+            return
+        if self.path == "/hangup":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Authorization") == "Bearer callback-access":
+                self.mcp_reply(200, b"{}")
+                return
+            self.mcp_reply(401, **{"WWW-Authenticate": "Bearer"})
+            return
         if self.path == "/mcp-test-revocation":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             assert form == {"token": ["retry-private"], "token_type_hint": ["refresh_token"], "client_id": ["fixture"]}
@@ -789,8 +815,10 @@ try:
 except PermissionError:
     server = None
     overlay = tmp / "overlay.json"
-    overlay.write_text(json.dumps({"Replace": {str(root / "cmd/gx/fixture_dial.go"):
-                                              str(root / "tests/integration/testdata/fixture_dial.go")}}))
+    overlay.write_text(json.dumps({"Replace": {
+        str(root / "cmd/gx/fixture_dial.go"): str(root / "tests/integration/testdata/fixture_dial.go"),
+        str(root / "internal/mcp/fixture_callback.go"): str(root / "tests/integration/testdata/fixture_callback.go"),
+    }}))
     flags = ["-overlay", str(overlay)]
 else:
     flags = []
@@ -9296,6 +9324,86 @@ for trigger in ("logout", "startup"):
         t.close()
     assert len(mcp_revocations) == 2 and not retry_queue.exists()
     assert b"retry-private" not in t.output
+
+# A detached process gets no SIGHUP when the master closes. Check its actual
+# exit code and capture stderr separately. EOF alone on a pipe stays live.
+hangup_origin = f"http://127.0.0.1:{port}"
+hangup_url = hangup_origin + "/hangup"
+def check_login_disconnects():
+    global hangup_query
+    for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
+        if mode == "signal" and signal.getsignal(signal.SIGHUP) == signal.SIG_IGN:
+            continue
+        state = tmp / ("login-disconnect-" + mode)
+        state.mkdir()
+        if mode != "add":
+            (state / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": hangup_url}}}))
+        args = ["add", "web", hangup_url] if mode == "add" else ["login", "--no-browser", "web"]
+        env = dict(os.environ, GX_HOME=str(state), DISPLAY=":fixture", PATH=str(state))
+        for key in ("GX_NO_OPEN_BROWSER", "FX_NO_OPEN_BROWSER", "SSH_CONNECTION"):
+            env.pop(key, None)
+        child_fds = ()
+        if not server:
+            reader, write_request = os.pipe()
+            read_reply, writer = os.pipe()
+            child_fds = (read_reply, write_request)
+            for fd in child_fds:
+                os.set_blocking(fd, False)
+            env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
+            threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
+        master, slave = pty.openpty()
+        if mode == "closed":
+            os.close(master)
+            master = None
+        stdin = {"pipe": subprocess.PIPE, "success": subprocess.PIPE, "devnull": subprocess.DEVNULL}.get(mode, slave)
+        try:
+            with subprocess.Popen([binary, "mcp", *args], stdin=stdin, stdout=slave if master is not None else subprocess.PIPE,
+                                  stderr=subprocess.PIPE, cwd=repo, env=env, start_new_session=True, pass_fds=child_fds) as proc:
+                for fd in child_fds:
+                    os.close(fd)
+                try:
+                    if mode == "pipe":
+                        proc.stdin.close()
+                    if master is not None:
+                        output = b""
+                        deadline = time.monotonic() + 5
+                        needle = b"/approve?" if mode == "add" else b"Then paste the address"
+                        while needle not in output:
+                            assert select.select([master], [], [], max(0, deadline-time.monotonic()))[0], output
+                            output += os.read(master, 65536)
+                        time.sleep(.25)
+                        assert proc.poll() is None, mode
+                        if mode == "success":
+                            authorize = re.search(rb"http://[^\s]+/approve\?[^\s]+", output)[0].decode()
+                            hangup_query = parse_qs(urlsplit(authorize).query)
+                            callback = hangup_query["redirect_uri"][0] + "?" + urlencode({
+                                "code": "callback-fixture", "state": hangup_query["state"][0]})
+                            proc.stdin.write((callback + "\n").encode())
+                            proc.stdin.close()
+                        elif mode == "signal":
+                            proc.send_signal(signal.SIGHUP)
+                        else:
+                            os.close(master)
+                            master = None
+                    assert proc.wait(timeout=3) == (0 if mode == "success" else 129), (mode, proc.returncode)
+                    assert not proc.stderr.read(), mode
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            if master is not None:
+                os.close(master)
+            os.close(slave)
+        if mode == "add":
+            assert json.loads((state / "mcp.json").read_text())["mcpServers"]["web"]["url"] == hangup_url
+        grant_file = state / "mcp-credentials" / "credentials-v3.json"
+        if mode == "success":
+            entry, = json.loads(grant_file.read_text())["servers"]
+            assert json.loads(entry["credential"])["access"] == "callback-access"
+        else:
+            assert not grant_file.exists()
+
+check_login_disconnects()
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {
