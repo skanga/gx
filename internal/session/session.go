@@ -400,13 +400,30 @@ func lockSession(dir, repo, id string) (*Session, error) {
 	return &Session{path: filepath.Join(dir, id+".json"), id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}, nil
 }
 
-func (s *Session) load(repo string, rebind bool) error {
+// Close the reader before recovery can replace the snapshot. On Windows an
+// open reader can prevent the rename that records a move or interrupted turn.
+func (s *Session) readForResume() (snapshot, error) {
 	f, err := openSnapshotFile(s.path)
 	if err != nil {
-		return err
+		return snapshot{}, err
 	}
 	defer f.Close()
 	saved, err := readStoredSnapshot(f, s.id)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if saved.ActiveAt == 0 && len(saved.Messages)+len(saved.Operations) > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return snapshot{}, err
+		}
+		saved.ActiveAt = info.ModTime().UnixNano()
+	}
+	return saved, nil
+}
+
+func (s *Session) load(repo string, rebind bool) error {
+	saved, err := s.readForResume()
 	if err != nil {
 		return err
 	}
@@ -414,13 +431,6 @@ func (s *Session) load(repo string, rebind bool) error {
 		return os.ErrNotExist
 	}
 	moved := repo != saved.workspace()
-	if saved.ActiveAt == 0 && len(saved.Messages)+len(saved.Operations) > 0 {
-		info, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		saved.ActiveAt = info.ModTime().UnixNano()
-	}
 	if saved.InteractiveAt == 0 && moved {
 		// Older gx versions only recorded one interactive ID per workspace.
 		id, worked, _ := legacyContinuation(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), saved.workspace())
