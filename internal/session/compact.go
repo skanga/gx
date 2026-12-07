@@ -37,7 +37,7 @@ func validateCheckpoints(state snapshot) error {
 			}
 		}
 		if c.WithinTurn {
-			if !completedExchange(state.Messages[:c.End]) {
+			if !completedCheckpointExchange(state.Messages[:c.End]) {
 				return errors.New("checkpoint splits a tool exchange")
 			}
 		} else if c.End < len(state.Messages) && state.Messages[c.End].Role != "user" {
@@ -345,7 +345,14 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	if c.Notes != "" {
 		b.WriteString("Work summary: " + c.Notes)
 	}
-	history = append(history, model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway})
+	checkpoint := model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway}
+	if c.Gateway != nil && c.WithinTurn {
+		// The provider block replaces the full request. The active user
+		// prompt follows it when the agent continues that turn.
+		history = slices.Insert(history, 0, checkpoint)
+	} else {
+		history = append(history, checkpoint)
+	}
 
 	return history
 }
@@ -393,7 +400,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 }
 
 // ProviderCompactionWindow projects the previous checkpoints and the raw
-// prefix ending immediately before the retained user turn.
+// prefix ending before the retained user turn or after the active turn's last result.
 func (s *Session) ProviderCompactionWindow(keep int) (int, int, []model.Message) {
 	return s.compactionWindow(keep, false, true)
 }
@@ -418,6 +425,12 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 		end = turns[len(turns)-1]
 	case len(turns) >= 2:
 		end = turns[max(1, len(turns)-max(1, keep))]
+	case providerBlock:
+		// The provider reads the entire active request. A retained batch
+		// would replay work already inside the block.
+		if completedCheckpointExchange(raw[start:]) {
+			end = len(raw)
+		}
 	default:
 		// A cut immediately before the most recent tool batch keeps every
 		// request paired with its results in both provider conversations.
@@ -448,9 +461,6 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 		return start, start, nil
 	}
 	if providerBlock {
-		if end >= len(raw) || raw[end].Role != "user" {
-			return start, start, nil
-		}
 		older = appendContext(checkpointHistory(s.state), raw[start:end])
 		attachSkillContext(older)
 		return start, end, older
@@ -531,13 +541,24 @@ func (s *Session) saveCheckpoint(start, end int, notes string, follow Compaction
 			summary = notes
 		}
 	}
-	checkpoint := Checkpoint{Gateway: block, End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && (!s.memory || block != nil), WithinTurn: !atTurnStart && next.Messages[end-1].Role == "tool"}
+	withinTurn := !atTurnStart && (next.Messages[end-1].Role == "tool" || block != nil && completedCheckpointExchange(next.Messages[:end]))
+	checkpoint := Checkpoint{Gateway: block, End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && (!s.memory || block != nil), WithinTurn: withinTurn}
 	next.RequestRetry = nil
 	next.Checkpoints = append(slices.Clone(next.Checkpoints), checkpoint)
 	if err := validateCheckpoints(next); err != nil {
 		return err
 	}
 	return s.saveMetadata(next)
+}
+
+// Steering and hook context following the last result can belong to the
+// active request a Gateway checkpoint covers.
+func completedCheckpointExchange(messages []model.Message) bool {
+	end := len(messages)
+	for end > 0 && (messages[end-1].Role == "steering" || messages[end-1].Role == model.HookContextRole) {
+		end--
+	}
+	return completedExchange(messages[:end])
 }
 
 // completedExchange checks that a checkpoint ends after all results of one

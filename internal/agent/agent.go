@@ -835,7 +835,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 			}
 		}
-		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
+		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history, a.Provider) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
 			if err != nil {
 				return model.Message{}, err

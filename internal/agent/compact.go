@@ -265,7 +265,7 @@ type compactionEstimator interface {
 }
 
 // Compaction can retain a recent turn or a recent tool exchange.
-func hasCompactableHistory(history []model.Message) bool {
+func hasCompactableHistory(history []model.Message, p Provider) bool {
 	users, batches := 0, 0
 	for _, m := range history {
 		if len(m.Calls) > 0 {
@@ -280,6 +280,10 @@ func hasCompactableHistory(history []model.Message) bool {
 				return true
 			}
 		}
+	}
+	if provider, ok := p.(prefixCompactor); ok && batches == 1 {
+		route, name := provider.CallIdentity()
+		return route == "gateway" && model.GatewayCompactionVendor(name) != ""
 	}
 	return false
 }

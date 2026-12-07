@@ -464,3 +464,96 @@ func TestGatewayPrefixCheckpointAcrossResume(t *testing.T) {
 		})
 	}
 }
+
+func TestGatewayCompactsCompletedStepsOfActiveTurn(t *testing.T) {
+	for _, batches := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d batches", batches), func(t *testing.T) { testActiveGatewayCheckpoint(t, batches) })
+	}
+}
+
+func testActiveGatewayCheckpoint(t *testing.T, batches int) {
+	t.Helper()
+	a, root := newTestAgent(t, "full-access")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	const name = "openai/gpt-6.1-sol"
+	const prompt = "Read both fixtures"
+	if _, _, err := a.Session.Rename("Active checkpoint regression"); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"one", "two"} {
+		if err := os.WriteFile(filepath.Join(a.Workspace.Root, file), []byte("contents-of-"+file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := 0
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"data":[{"id":%q,"tags":["tool-use"],"context_window":200000}]}`, name)
+		if r.URL.Path != "/coding-agent/v1/models" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			wire := string(raw)
+			requests++
+			var event string
+			finish := "stop"
+			switch {
+			case requests <= batches:
+				file := []string{"one", "two"}[requests-1]
+				event = fmt.Sprintf(`{"type":"tool-call","toolCallId":"read-%s","toolName":"read_file","input":{"path":%q}}`, file, file)
+				finish = "tool-calls"
+			case requests == batches+1:
+				wantFields := []string{"compactionTrigger", "contents-of-one", prompt}
+				if batches == 2 {
+					wantFields = append(wantFields, "contents-of-two")
+				}
+				for _, want := range wantFields {
+					if !strings.Contains(wire, want) {
+						t.Fatalf("compaction request missing %q", want)
+					}
+				}
+				event = `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"active-checkpoint","encryptedContent":"sealed-state"}}}`
+			case requests == batches+2 || requests == batches+3:
+				block, user := strings.Index(wire, "sealed-state"), strings.Index(wire, prompt)
+				if block < 0 || user < block || strings.Contains(wire, "contents-of-") || strings.Contains(wire, `"toolCallId":"read-`) {
+					t.Fatalf("wrong context after active checkpoint, block=%d user=%d", block, user)
+				}
+				event = `{"type":"text-delta","delta":"done"}`
+			default:
+				t.Fatalf("unexpected request %d", requests)
+			}
+			usage := ""
+			if requests == batches {
+				usage = `,"usage":{"inputTokens":{"total":199000}}`
+			}
+			body = "data: " + event + "\n\ndata: " + fmt.Sprintf(`{"type":"finish","finishReason":{"unified":%q}%s}`, finish, usage) + "\n\n"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
+	if err := a.Run(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	if calls := a.Session.CompactedTurnCalls(); len(calls) != batches || calls[0].ID != "read-one" || batches == 2 && calls[1].ID != "read-two" {
+		t.Fatalf("archived calls: %v", calls)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Run(context.Background(), "continue"); err != nil {
+		t.Fatal(err)
+	}
+	if requests != batches+3 {
+		t.Fatalf("requests = %d", requests)
+	}
+}
