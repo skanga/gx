@@ -16,6 +16,10 @@ import (
 var errMalformed = errors.New("web_fetch url is malformed")
 var errNonPublic = errors.New("web_fetch only fetches known public HTTP(S) URLs")
 
+var errCredentialed = errors.New("web_fetch refuses credential-bearing URLs")
+var errUnsupportedScheme = errors.New("web_fetch url must start with http:// or https://")
+var errURLTooLong = errors.New(`web_fetch field "url" must be at most 2000 bytes`)
+
 type Target struct {
 	url       *url.URL
 	submitted string
@@ -54,7 +58,7 @@ func normalize(raw string) (*url.URL, error) {
 		return nil, errors.New(`web_fetch field "url" must not be empty`)
 	}
 	if len(raw) > 2000 {
-		return nil, errors.New(`web_fetch field "url" must be at most 2000 bytes`)
+		return nil, errURLTooLong
 	}
 	if strings.IndexFunc(raw, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
 		return nil, errMalformed
@@ -64,7 +68,7 @@ func normalize(raw string) (*url.URL, error) {
 	}
 	scheme, rest, ok := strings.Cut(raw, "://")
 	if !ok || !(strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http")) {
-		return nil, errors.New("web_fetch url must start with http:// or https://")
+		return nil, errUnsupportedScheme
 	}
 	authority := rest
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
@@ -74,7 +78,7 @@ func normalize(raw string) (*url.URL, error) {
 		return nil, errors.New("web_fetch url must include a host")
 	}
 	if strings.Contains(authority, "@") {
-		return nil, errors.New("web_fetch refuses credential-bearing URLs")
+		return nil, errCredentialed
 	}
 	if strings.Contains(authority, "%") || strings.HasSuffix(authority, ":") {
 		return nil, errMalformed

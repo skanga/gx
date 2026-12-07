@@ -27,6 +27,18 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 			t.Error(got)
 		}
 		switch r.URL.Path {
+		case "/empty-mime":
+			w.Header().Set("Content-Type", "")
+			_, _ = w.Write([]byte("text file"))
+		case "/missing-location":
+			w.WriteHeader(http.StatusFound)
+		case "/empty-location":
+			w.Header().Set("Location", "")
+			w.WriteHeader(http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/credentials":
+			http.Redirect(w, r, "https://user:fixture@example.com/docs", http.StatusFound)
 		case "/zstd":
 			w.Header().Set("Content-Encoding", "zstd")
 			_, _ = w.Write([]byte("\x28\xb5\x2f\xfd\x04\x58\x29\x00\x00hello\xa3\x6d\x9f\x88"))
@@ -81,6 +93,21 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 	if err != nil || string(resp.Body) != "hello" {
 		t.Fatal(resp, err)
 	}
+	for _, tc := range []struct{ path, code string }{
+		{"/missing-location", "MissingRedirectLocation"}, {"/empty-location", "MalformedLocation"}, {"/loop", "RedirectLimitExceeded"}, {"/credentials", "CredentialedUrl"},
+	} {
+		u.Path = tc.path
+		_, err := tr.fetch(context.Background(), u)
+		if err == nil || transportErrorName(err) != tc.code {
+			t.Errorf("%s: %v", tc.path, err)
+		}
+	}
+	u.Path = "/empty-mime"
+	resp, err = tr.fetch(context.Background(), u)
+	if err != nil || convert(resp).kind != "binary" {
+		t.Fatalf("explicit empty MIME: %v %v", resp, err)
+	}
+
 }
 
 func TestRejectMixedDNSBeforeDial(t *testing.T) {
@@ -88,7 +115,7 @@ func TestRejectMixedDNSBeforeDial(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("127.0.0.1")}, nil
 	}}
 	u, _ := url.Parse("https://example.com")
-	if _, err := tr.fetch(context.Background(), u); !errors.Is(err, errNonPublic) {
+	if _, err := tr.fetch(context.Background(), u); !errors.Is(err, transportCause("NonPublicDnsAnswer")) {
 		t.Fatal(err)
 	}
 }

@@ -119,8 +119,8 @@ func (c *Cache) run(ctx context.Context, target *Target, artifacts ArtifactStore
 			details["redirected_url"] = displayURL(redirect.URL)
 			return "", failure("web_fetch redirected to a different host", details, "Call web_fetch again with redirected_url only if that destination is intended.")
 		}
-		details["error"] = err.Error()
-		return "", failure("web_fetch transport failed", details, "Check the remote server's DNS, network, TLS, or HTTP response behavior before retrying.")
+		details["error"] = transportErrorName(err)
+		return "", failure("web_fetch transport failed", details, "Retry after checking the remote server's DNS, network, TLS, or HTTP response behavior. Use web_search when direct retrieval remains unavailable.")
 	}
 	if resp.Status/100 != 2 {
 		preview := resp.Body[:min(len(resp.Body), 4096)]

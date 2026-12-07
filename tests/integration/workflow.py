@@ -1014,15 +1014,17 @@ try:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
 except PermissionError:
     server = None
-    overlay = tmp / "overlay.json"
-    overlay.write_text(json.dumps({"Replace": {
+else:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+overlay = tmp / "overlay.json"
+mapping = {str(root / "cmd/gx/fixture_dns.go"): str(root / "tests/integration/testdata/fixture_dns.go")}
+if server is None:
+    mapping.update({
         str(root / "cmd/gx/fixture_dial.go"): str(root / "tests/integration/testdata/fixture_dial.go"),
         str(root / "internal/mcp/fixture_callback.go"): str(root / "tests/integration/testdata/fixture_callback.go"),
-    }}))
-    flags = ["-overlay", str(overlay)]
-else:
-    flags = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    })
+overlay.write_text(json.dumps({"Replace": mapping}))
+flags = ["-overlay", str(overlay)]
 if os.environ.get("GX_FIXTURE_RACE") == "1":
     flags.append("-race")
     # The fixture waits for each CLI process. Skip the detector's default
@@ -1092,9 +1094,11 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None, file_limit=None):
+def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None):
     env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
+    if extra_env:
+        env.update(extra_env)
     child_fds = ()
     if not server:
         reader, write_request = os.pipe()
@@ -2180,7 +2184,7 @@ class Terminal:
         self.expect(b"gx> ")
         return match[1].decode()
 
-    def close(self, kill=False, terminate=False, resume_id=None, finished=False, expected_signal=None):
+    def close(self, kill=False, terminate=False, resume_id=None, finished=False, expected_signal=None, timeout=15):
         if kill:
             os.kill(self.pid, signal.SIGKILL)
         elif terminate:
@@ -2196,7 +2200,7 @@ class Terminal:
             self.send(b"/quit")
             if resume_id is not None:
                 self.expect(b"Resume this session with:\r\ngx --resume " + resume_id.encode() + b"\r\n")
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + timeout
         while True:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
@@ -2566,7 +2570,7 @@ ordinary_binary = binary
 binary = tmp / "gx-before-upgrade"
 ready_file = tmp / "update-installed"
 upgrade_overlay = tmp / "update-overlay.json"
-mapping = json.loads(overlay.read_text())["Replace"] if server is None else {}
+mapping = json.loads(overlay.read_text())["Replace"]
 mapping[str(root / "internal/upgrade/background.go")] = str(root / "tests/integration/testdata/fixture_background.go")
 upgrade_overlay.write_text(json.dumps({"Replace": mapping}))
 subprocess.run(["go", "build", "-buildvcs=false", "-overlay", str(upgrade_overlay),
@@ -4101,6 +4105,46 @@ results = [message["content"] for message in requests[-1]["messages"] if message
 assert len(results) == 2 and 'field "prompt" is not allowed' in results[0], results
 assert b"Fetching https://" not in t.output and b"Converting https://" not in t.output
 requests.clear()
+
+# Cancel only after the real resolver has entered its blocked dial.
+def check_dns_cancellation():
+    global steps
+    dns_state = tmp / "dns-cancellation-state"
+    dns_state.mkdir()
+    (dns_state / "settings.json").write_text(json.dumps({"permission":{"web_fetch":{"domain:stall.gx-fixture.example":"allow"}}}))
+    steps = [("web_fetch", {"url":"https://stall.gx-fixture.example/docs"})]
+    for action in ("interrupt", "cancel", "eof"):
+        requests.clear()
+        ready = dns_state / (action + ".ready")
+        env = {"GX_FIXTURE_DNS_READY":str(ready),"GX_HOME":str(dns_state)}
+        if action == "interrupt":
+            t = Terminal(flags=("ask","--auto","--json","--no-save","Fetch docs."), extra_env=env,
+                         first_output=b"[web_fetch]")
+            t.wait_for(ready.exists, "web_fetch entered DNS lookup")
+            os.kill(t.pid, signal.SIGINT)
+            t.close(finished=True, expected_signal=signal.SIGINT, timeout=1)
+        else:
+            with editor_process(repo,dns_state,server.server_port if server else 80,extra_env=env) as (proc,send,receive):
+                send("session/new",{"cwd":str(repo)},"new")
+                sid = receive("new")[0]["result"]["sessionId"]
+                send("session/set_mode",{"sessionId":sid,"modeId":"auto"},"mode")
+                receive("mode")
+                send("session/prompt",{"sessionId":sid,"prompt":[{"type":"text","text":"Fetch docs."}]},"prompt")
+                deadline=time.monotonic()+5
+                while not ready.exists() and time.monotonic()<deadline:
+                    time.sleep(.005)
+                assert ready.exists(), "editor fetch did not enter DNS lookup"
+                if action=="cancel":
+                    start=time.monotonic()
+                    send("session/cancel",{"sessionId":sid})
+                    reply,_=receive("prompt")
+                    assert reply["result"]["stopReason"]=="cancelled" and time.monotonic()-start<1, reply
+                proc.stdin.close()
+                assert proc.wait(timeout=1)==0
+        assert len(requests)==1
+    requests.clear()
+
+check_dns_cancellation()
 
 # A terminal program reads only the reply approved by the user.
 steps = [("shell", {"command": 'test -t 0 && printf "Name? " && read -r name && printf "Welcome, %s" "$name"', "tty": True, "yield_time_ms": 0})]

@@ -10,9 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/webfetch/zstd"
@@ -58,7 +60,13 @@ func (t transport) fetch(ctx context.Context, u *url.URL) (*Response, error) {
 		if result != nil {
 			return result, nil
 		}
-		if location == "" || strings.IndexFunc(location, func(r rune) bool { return r <= 32 || r == 127 }) >= 0 {
+		if strings.IndexFunc(location, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+			return nil, transportCause("ControlByte")
+		}
+		if strings.Contains(location, " ") {
+			return nil, transportCause("RequestTargetWhitespace")
+		}
+		if location == "" {
 			return nil, errMalformed
 		}
 		ref, err := url.Parse(location)
@@ -70,14 +78,14 @@ func (t transport) fetch(ctx context.Context, u *url.URL) (*Response, error) {
 			return nil, err
 		}
 		if next.Port() != current.Port() {
-			return nil, errors.New("web_fetch redirect changed port")
+			return nil, transportCause("PortChanged")
 		}
 		if strings.TrimPrefix(next.Hostname(), "www.") != strings.TrimPrefix(current.Hostname(), "www.") {
 			return nil, &Redirect{next}
 		}
 		current = next
 	}
-	return nil, errors.New("web_fetch redirect limit exceeded")
+	return nil, transportCause("RedirectLimitExceeded")
 }
 
 func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, error) {
@@ -93,11 +101,11 @@ func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, erro
 		}
 	}
 	if len(addresses) == 0 {
-		return nil, "", errors.New("web_fetch DNS returned no addresses")
+		return nil, "", transportCause("NoAddressReturned")
 	}
 	for _, address := range addresses {
 		if !publicIP(address) {
-			return nil, "", errNonPublic
+			return nil, "", transportCause("NonPublicDnsAnswer")
 		}
 	}
 	port := u.Port()
@@ -129,13 +137,25 @@ func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, erro
 	req.Header.Set("Accept", "text/markdown, text/html, */*")
 	req.Header.Set("Accept-Encoding", "gzip, deflate, zstd")
 	req.Header.Set("User-Agent", "gx (web_fetch; +https://github.com/skanga/gx)")
-	resp, err := tr.RoundTrip(req)
+	// The same unexpected EOF after the handshake indicates an incomplete
+	// HTTP message. Record the handshake outcome before classifying it.
+	var truncatedHandshake atomic.Bool
+	trace := &httptrace.ClientTrace{TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+		truncatedHandshake.Store(errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+	}}
+	resp, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if err != nil {
+		if truncatedHandshake.Load() && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			return nil, "", transportCause("TlsConnectionTruncated")
+		}
 		return nil, "", err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case 301, 302, 303, 307, 308:
+		if resp.Header.Values("Location") == nil {
+			return nil, "", transportCause("MissingRedirectLocation")
+		}
 		return nil, resp.Header.Get("Location"), nil
 	}
 	body, err := readBounded(resp.Body)
@@ -146,7 +166,11 @@ func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	return &Response{u, resp.StatusCode, resp.Header.Get("Content-Type"), body}, "", nil
+	mime := resp.Header.Get("Content-Type")
+	if mime == "" && resp.Header.Values("Content-Type") != nil {
+		mime = "application/octet-stream"
+	}
+	return &Response{u, resp.StatusCode, mime, body}, "", nil
 }
 
 type encodingError struct {
