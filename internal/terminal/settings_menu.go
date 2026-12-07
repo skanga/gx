@@ -312,6 +312,9 @@ func (t *Terminal) refreshContextLabel() {
 }
 func (t *Terminal) statusSegments(width int) string {
 	var parts []string
+	if attention := t.mcpStatuses.Attention(); attention != "" {
+		parts = append(parts, attention)
+	}
 	if t.contextLabel != "" {
 		parts = append(parts, t.contextLabel)
 	}

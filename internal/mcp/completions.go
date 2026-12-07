@@ -1,6 +1,9 @@
 package mcp
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"gx/internal/profile"
@@ -15,12 +18,63 @@ type CompletionStatuses struct {
 type completionSnapshot struct {
 	storage, cwd string
 	rows         map[string]liveCompletion
+	attention    string
 }
 
 type liveCompletion struct {
 	key         inventoryKey
 	description string
+	diagnostic  ServerDiagnostic
 	dead        *atomic.Bool
+}
+
+// ServerDiagnostic contains only fields suitable for a user-requested trace.
+type ServerDiagnostic struct {
+	Name       string `json:"name"`
+	State      string `json:"state"`
+	Transport  string `json:"transport"`
+	Tools      int    `json:"tools"`
+	SignedIn   bool   `json:"signed_in"`
+	NeedsLogin bool   `json:"needs_login"`
+	Error      string `json:"error,omitempty"`
+	Issue      string `json:"-"`
+	Reason     string `json:"-"`
+}
+
+func diagnostic(s Server) ServerDiagnostic {
+	d := ServerDiagnostic{Name: s.Name, State: s.Status, Transport: s.Transport}
+	switch s.Status {
+	case "not_started":
+		d.State = "idle"
+	case "missing_env", "invalid_env":
+		d.Issue = s.Status
+	}
+	return d
+}
+
+func (d ServerDiagnostic) attention() string {
+	switch {
+	case d.Reason == "login_refused":
+		return "refused the saved login"
+	case d.NeedsLogin:
+		return "needs login"
+	case d.State == "waiting_for_approval":
+		return "is waiting for approval"
+	case d.State == "missing_env":
+		return "needs a variable"
+	case d.State == "invalid_env":
+		return "can't use a variable"
+	case d.State == "failed":
+		return "failed"
+	}
+	return ""
+}
+
+func (v *CompletionStatuses) Attention() string {
+	if snapshot := v.current.Load(); snapshot != nil {
+		return snapshot.attention
+	}
+	return ""
 }
 
 type ServerCompletion struct {
@@ -41,23 +95,49 @@ func (r *Runtime) publishCompletions(connecting string) {
 		return
 	}
 	next := &completionSnapshot{storage: r.storage, cwd: r.cwd, rows: make(map[string]liveCompletion)}
+	var count int
 	for _, s := range r.servers {
 		row := liveCompletion{key: inventoryKey{s.identity, s.Source, s.File, s.Status}}
+		d := diagnostic(s)
+		failure := r.failures[s.Name]
+		if c := r.connections[s.Name]; failure == nil && c != nil && needsHTTPLogin(c.initialListError) {
+			failure = c.initialListError
+		}
 		switch {
-		case s.Name == connecting:
+		case s.Name == connecting || r.starting[s.Name] != nil:
+			d.State = "connecting"
 			row.description = "connecting"
-		case s.Transport == "http" && needsHTTPLogin(r.failures[s.Name]):
+		case s.Transport == "http" && needsHTTPLogin(failure):
+			d.NeedsLogin, d.Issue = true, "needs_login"
+			var refused loginRefusal
+			switch {
+			case errors.As(failure, &refused):
+				d.Error = refused.Error() + "."
+				d.Reason = "login_refused"
+			case errors.Is(failure, errRefreshRefused):
+				d.Reason = "refresh_refused"
+			}
 			row.description = "needs login"
-		case r.failures[s.Name] != nil:
+		case failure != nil:
+			d.State, d.Issue = "failed", "failed"
 			row.description = "failed"
 		case r.connections[s.Name] != nil:
 			c := r.connections[s.Name]
+			d.State, d.Tools = "ready", len(c.catalog.Tools)
 			row.dead = &c.dead
 			row.description = r.display(s).statusText()
 		default:
-			continue
+			row.description = s.statusText()
+		}
+		row.diagnostic = d
+		if words := d.attention(); words != "" {
+			count++
+			next.attention = d.Name + " " + words + " · /mcp"
 		}
 		next.rows[s.Name] = row
+	}
+	if count > 1 {
+		next.attention = fmt.Sprintf("%d MCP need attention · /mcp", count)
 	}
 	r.Completions.current.Store(next)
 }
@@ -88,4 +168,35 @@ func (v *CompletionStatuses) Servers(storage, cwd string, allowed profile.NameLi
 		result = append(result, ServerCompletion{Name: s.Name, Source: s.Source, Description: desc, Mod: s.Mod, key: inventoryKey{s.identity, s.Source, s.File, s.Status}})
 	}
 	return result
+}
+
+// Diagnostics reads current definitions and matches them to the immutable live
+// snapshot. Collecting a report never contacts an MCP server.
+func (v *CompletionStatuses) Diagnostics(storage, cwd string, allowed profile.NameList) ([]ServerDiagnostic, error) {
+	servers, _, err := Inventory(storage, cwd)
+	if err != nil {
+		return nil, err
+	}
+	live := v.current.Load()
+	var result []ServerDiagnostic
+	for _, s := range servers {
+		if !allowed.Allows(s.Name) {
+			continue
+		}
+		d := diagnostic(s)
+		if live != nil && live.storage == storage && live.cwd == cwd {
+			if row, ok := live.rows[s.Name]; ok && row.key == (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
+				d = row.diagnostic
+				if row.dead != nil && row.dead.Load() {
+					d.State, d.Issue = "failed", "failed"
+				}
+			}
+		}
+		if d.State == "ready" && s.Transport == "http" {
+			grant, _ := readGrant(context.Background(), storage, cwd, s)
+			d.SignedIn = grant.usableAccess() != ""
+		}
+		result = append(result, d)
+	}
+	return result, nil
 }

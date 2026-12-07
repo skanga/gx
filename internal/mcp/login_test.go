@@ -143,12 +143,16 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	browser := func(ctx context.Context, raw string) {
 		page, err := url.Parse(raw)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			cancel()
+			return
 		}
 		q := page.Query()
 		challenge = q.Get("code_challenge")
 		if page.Path != "/authorize" || challenge == "" || q.Get("code_challenge_method") != "S256" || q.Get("scope") != "read" {
-			t.Fatal("bad authorize URL")
+			t.Error("bad authorize URL")
+			cancel()
+			return
 		}
 		for _, test := range []struct {
 			state, iss string
@@ -160,12 +164,16 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			fmt.Fprintf(down, "GET /callback?%s HTTP/1.1\r\nHost: 127.0.0.1:28321\r\nConnection: close\r\n\r\n", values.Encode())
 			resp, err := http.ReadResponse(bufio.NewReader(down), nil)
 			if err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				cancel()
+				return
 			}
 			resp.Body.Close()
 			down.Close()
 			if resp.StatusCode != test.status {
-				t.Fatalf("callback returned %d", resp.StatusCode)
+				t.Errorf("callback returned %d", resp.StatusCode)
+				cancel()
+				return
 			}
 		}
 	}

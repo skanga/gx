@@ -37,6 +37,7 @@ type Runtime struct {
 	ctx             context.Context
 	storage, cwd    string
 	servers         []Server
+	starting        map[string]*httpStartup
 	connections     map[string]*connection
 	aliases         map[string]Match
 	reserved        map[string]toolIdentity
@@ -112,6 +113,11 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		servers = slices.Concat(r.EditorServers, slices.DeleteFunc(servers, func(s Server) bool { return editorNames[s.Name] }))
 	}
 	r.servers = slices.DeleteFunc(servers, func(s Server) bool { return !r.AgentServers.Allows(s.Name) })
+	for name, job := range r.starting {
+		if !sameServer(&job.definition, r.server(name)) {
+			r.discardStartup(name)
+		}
+	}
 	for name, c := range r.connections {
 		if c.dead.Load() || c.editorLifetime != nil && c.editorLifetime.Err() != nil || r.failures[name] != nil || !sameServer(&c.catalog, r.server(name)) {
 			r.dropServer(name)
@@ -180,6 +186,12 @@ func (r *Runtime) dropServer(name string) {
 
 func (r *Runtime) Close() {
 	if r != nil {
+		for _, job := range r.starting {
+			job.cancel()
+		}
+		for name := range r.starting {
+			r.discardStartup(name)
+		}
 		for _, c := range r.connections {
 			c.close()
 		}
@@ -424,7 +436,18 @@ func (r *Runtime) load(s *Server) error {
 			stop := context.AfterFunc(lifetime, cancel)
 			defer func() { stop(); cancel() }()
 		}
-		c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil)
+		if job := r.starting[s.Name]; job != nil {
+			select {
+			case <-startup.Done():
+				r.discardStartup(s.Name)
+				return startup.Err()
+			case <-job.done:
+				delete(r.starting, s.Name)
+				c, err, copy = job.connection, job.err, job.catalog
+			}
+		} else {
+			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil)
+		}
 		if err != nil {
 			r.failures[s.Name] = err
 			return err

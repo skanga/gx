@@ -9274,7 +9274,24 @@ auth_result = menu_result["authentication_required"]
 assert auth_result["interactive"] and auth_result["server"] == "web"
 assert 'web refused the saved login (invalid_token: &quot;No authorization provided&quot;).' in auth_result["message"]
 assert "gx mcp login web" in auth_result["message"] and "menu-private-token" not in json.dumps(requests)
-t = Terminal(extra_env={"GX_HOME": str(login_home)})
+trace_dir = tmp / "trace-reports"
+trace_dir.mkdir()
+t = Terminal(extra_env={"GX_HOME": str(login_home), "TMPDIR": str(trace_dir)})
+t.expect("web refused the saved login · /mcp".encode())
+t.send(b"/trace")
+t.expect(b"Trace saved at ")
+t.expect(b".jsonl")
+trace_file, = trace_dir.glob("gx-trace-*.jsonl")
+assert trace_file.stat().st_mode & 0o777 == 0o600
+trace_text = trace_file.read_text()
+assert "menu-private-token" not in trace_text
+records = [json.loads(line) for line in trace_text.splitlines()]
+assert records[-1] == {"type": "end", "records": len(records)-1}
+problem, = [r for r in records if r["type"] == "problem"]
+assert problem["kind"] == "mcp_server" and problem["issue"] == "needs_login" and problem["reason"] == "login_refused"
+assert problem["error"] == 'web refused the saved login (invalid_token: "No authorization provided").'
+server_row, = [r for r in records if r["type"] == "mcp_server"]
+assert server_row["name"] == "web" and server_row["needs_login"] and not server_row["signed_in"]
 t.send(b"/mcp")
 t.expect(b"MCP servers")
 t.send(b"")

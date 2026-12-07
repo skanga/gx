@@ -46,6 +46,7 @@ const help = `/help                 Show commands and keys
 /sound [on|off|max]   Toggle sounds and terminal bells
 /theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
+/trace                Save a diagnostic report
 /version              Show the gx build version
 /status               Show current session and connection details
 /usage                Browse account usage by period and model
@@ -153,6 +154,7 @@ type Terminal struct {
 	statusItems         map[string]bool
 	workspaceLabel      string
 	contextLabel        string
+	mcpStatuses         mcp.CompletionStatuses
 	Out                 io.Writer
 	mu                  sync.Mutex
 	questions           chan question
@@ -526,7 +528,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			feedback = append(feedback, palette.Paint("statusline", label))
 			spare--
 		}
-		if spare > 0 && len(t.statusItems) > 0 {
+		if spare > 0 && (len(t.statusItems) > 0 || t.mcpStatuses.Attention() != "") {
 			if line := t.statusSegments(width); line != "" {
 				segments := []string{line}
 				clipPanelLines(segments, width-1)
@@ -1246,8 +1248,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
-	var completionStatuses mcp.CompletionStatuses
-	t.Agent.MCP = &mcp.Runtime{Completions: &completionStatuses, AgentServers: t.Agent.Session.AgentProfile().Servers}
+	t.Agent.MCP = &mcp.Runtime{Completions: &t.mcpStatuses, AgentServers: t.Agent.Session.AgentProfile().Servers}
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
@@ -1466,7 +1467,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if err != nil {
 			return nil
 		}
-		return completionStatuses.Servers(t.Agent.Profile, cwd, t.Agent.Session.AgentProfile().Servers)
+		return t.mcpStatuses.Servers(t.Agent.Profile, cwd, t.Agent.Session.AgentProfile().Servers)
 	}
 	files := newFileCompletions(stopInput, t.raw)
 	defer files.close()
@@ -2119,6 +2120,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		hostList.refresh(t)
 		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected}
 	}
+	httpChanged := make(chan struct{}, 1)
+	var needsHTTPCollection bool
+	var startupTick <-chan time.Time
+	if t.raw {
+		startupTick = time.After(500 * time.Millisecond)
+	}
 	var observed *session.Session
 	var saved <-chan struct{}
 	if t.raw && t.ProgramResume != nil {
@@ -2408,6 +2415,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			redraw()
 		}
+		if needsHTTPCollection && done == nil && !workingTurn {
+			t.Agent.MCP.CollectHTTP()
+			needsHTTPCollection = false
+			redraw()
+		}
 		var serverMenuTick <-chan time.Time
 		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 			serverMenuTick = time.After(time.Until(input.slash.loaded.Add(serverCompletionInterval)))
@@ -2416,6 +2428,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			serverMenuTick = time.After(time.Until(nextBrowserRefresh))
 		}
 		select {
+		case <-startupTick:
+			startupTick = nil
+			if done == nil && picker == nil && !workingTurn && !pendingProfile {
+				if cwd, err := os.Getwd(); err == nil {
+					t.Agent.MCP.StartHTTP(turns, t.Agent.Profile, cwd, httpChanged)
+					redraw()
+				}
+			}
+		case <-httpChanged:
+			needsHTTPCollection = true
 		case <-serverMenuTick:
 			if browser != nil {
 				before := browser.servers
@@ -2886,6 +2908,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.submit || ev.key == 13 {
+				startupTick = nil
+			}
 			if loginPaste != nil && !ev.eof && ev.wire == nil && ev.background == nil && ev.schemeLight == nil && !ev.deviceAttributes {
 				if ev.key == 3 || ev.key == 27 {
 					cancel()
@@ -3920,6 +3945,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(client.Usage(turns, "month", nil).Text())
 					t.draw(prefix, &input)
 				}
+				continue
+			}
+			if waiting == nil && strings.TrimSpace(line) == "/trace" {
+				t.hide()
+				if !shortcutCommand {
+					input.clear()
+				}
+				t.saveTrace()
+				t.draw(prefix, &input)
 				continue
 			}
 			if waiting == nil && strings.TrimSpace(line) == "/status" {
