@@ -27,6 +27,7 @@ import time
 import zlib
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
 
 if sys.platform == "darwin":
     # Preserve the Python stack before the Go test deadline kills the harness.
@@ -9450,6 +9451,43 @@ refuse_new_login = threading.Event()
 recovery_active = threading.Event()
 refuse_working_login = threading.Event()
 login_recovery_wire = []
+def check_repeated_callback_port():
+    global hangup_query
+    home = tmp / "login-fixed-port"
+    home.mkdir()
+    callback_port = 28321  # Address used by the pipe-based callback fixture.
+    if server:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            callback_port = reservation.getsockname()[1]
+    config = {"type": "http", "url": hangup_url, "oauth": {"callback_port": callback_port}}
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": config}}))
+    env = {"GX_HOME": str(home)}
+    recovery_active.set()
+    try:
+        for _ in range(8):
+            term = Terminal(extra_env=env, flags=("mcp", "login", "--no-browser", "web"),
+                            first_output=b"Then paste the address")
+            address = re.search(rb"http://[^\s]+/approve\?[^\s]+", term.output)[0].decode()
+            hangup_query = parse_qs(urlsplit(address).query)
+            redirect, = hangup_query["redirect_uri"]
+            assert redirect == f"http://127.0.0.1:{callback_port}/callback", redirect
+            callback = redirect + "?" + urlencode({"code": "callback-fixture", "state": hangup_query["state"][0]})
+            if server:
+                with urlopen(callback, timeout=5) as reply:
+                    assert reply.status == 200
+            else:
+                term.send(callback.encode())
+            term.expect(b"Signed in to web.")
+            term.close(finished=True)
+            logout = Terminal(extra_env=env, flags=("mcp", "logout", "web"), first_output=b"Signed out of web")
+            logout.close(finished=True)
+    finally:
+        recovery_active.clear()
+        login_recovery_wire.clear()
+
+check_repeated_callback_port()
+
 def check_login_disconnects():
     global hangup_query
     for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):

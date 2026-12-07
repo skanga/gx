@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -276,12 +277,25 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 			challenge.refusedNew = time.Now()
 			r.challenges[s.Name] = challenge
 		}
-		signIns.record(s.Name, kind, reason)
+		if reason != "" {
+			signIns.record(s.Name, kind, reason)
+		}
 	}(ctx)
 	previous, existed, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil {
 		return signInStoreError("sign in to", s.Name, storage, err)
 	}
+	port := int(s.oauth.CallbackPort)
+	ln, err := listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		reason = ""
+		// No sign-in started. Windows returns the native Winsock WSAEADDRINUSE.
+		if port != 0 && (errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048))) {
+			return fmt.Errorf("Couldn't sign in to %s: port %d is in use, maybe by another app signing in. Try again once it's free.", safeText(s.Name), port)
+		}
+		return errors.New("couldn't bind the MCP sign-in callback port")
+	}
+	defer ln.Close()
 	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()
 	reason = "discovery"
@@ -299,11 +313,6 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	if err != nil {
 		return err
 	}
-	ln, err := listen("tcp4", "127.0.0.1:"+strconv.Itoa(int(s.oauth.CallbackPort)))
-	if err != nil {
-		return errors.New("couldn't bind the MCP sign-in callback port")
-	}
-	defer ln.Close()
 	redirect := "http://" + ln.Addr().String() + "/callback"
 	reason = "registration"
 	id, secret, method, err := loginClient(ctx, s, meta, redirect)

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -227,7 +229,21 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			}
 		}
 	}
-	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser" || mode == "browser-with-paste" || refusal, func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
+	server := *r.server("docs")
+	if mode == "browser" {
+		server.oauth.CallbackPort = 28321
+		err := r.loginWith(ctx, storage, cwd, server, &output, true, func(network, address string) (net.Listener, error) {
+			if network != "tcp4" || address != listener.Addr().String() {
+				t.Fatalf("unexpected callback address %s %s", network, address)
+			}
+			return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EADDRINUSE}
+		}, func(context.Context, string) { t.Fatal("opened browser with occupied callback port") })
+		const want = "Couldn't sign in to docs: port 28321 is in use, maybe by another app signing in. Try again once it's free."
+		if err == nil || err.Error() != want || len(requests) != 0 || output.Len() != 0 {
+			t.Fatalf("occupied callback port: err=%v requests=%v output=%q", err, requests, output.String())
+		}
+	}
+	err = r.loginWith(ctx, storage, cwd, server, &output, mode == "browser" || mode == "browser-with-paste" || refusal, func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
 		if mode == "browser-with-paste" {
 			return
 		}
@@ -236,6 +252,11 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		}
 		browser(ctx, raw)
 	})
+	select {
+	case <-listener.closed:
+	default:
+		t.Fatal("login left the callback listener open")
+	}
 	events, _ := SignInEvents()
 	last := events[len(events)-1]
 	kind, reason := "signed_in", "none"
@@ -282,6 +303,26 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	access, err := requestAccess(ctx, storage, cwd, rows[0])
 	if err != nil || access.token != "private-fixture" {
 		t.Fatal("new session could not restore grant", err)
+	}
+}
+
+func TestLoginWithOccupiedTCPPort(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if errors.Is(err, os.ErrPermission) {
+		t.Skip("loopback sockets unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	server := Server{Name: "docs", Transport: "http", Status: "not_started"}
+	server.oauth.CallbackPort = uint16(port)
+	var r Runtime
+	err = r.loginWith(context.Background(), t.TempDir(), t.TempDir(), server, io.Discard, false, net.Listen, nil)
+	want := fmt.Sprintf("Couldn't sign in to docs: port %d is in use, maybe by another app signing in. Try again once it's free.", port)
+	if err == nil || err.Error() != want {
+		t.Fatalf("occupied TCP port: %v", err)
 	}
 }
 
