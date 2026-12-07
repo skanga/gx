@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/session"
 )
 
 type compactionExchange func(*http.Request) (*http.Response, error)
@@ -107,5 +109,97 @@ func TestGatewayEffortUpdateRoutingAndLengthRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestModelSwitchAfterGatewayCheckpoint(t *testing.T) {
+	const claude = "anthropic/claude-fable-5.2"
+	const gpt = "openai/gpt-6.1-sol"
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s != nil {
+			s.Close()
+		}
+	})
+	appendMessage := func(m model.Message) {
+		t.Helper()
+		if err := s.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func(name, signature string) model.Message {
+		return model.Message{Role: "assistant", Content: signature + " visible", Gateway: &model.GatewayReplay{Model: name, Parts: []json.RawMessage{json.RawMessage(`{"type":"reasoning","text":"SIG_` + signature + `"}`)}}}
+	}
+	appendMessage(model.Message{Role: "user", Content: "archive"})
+	appendMessage(reply(claude, "archive"))
+	appendMessage(model.Message{Role: "user", Content: "kept"})
+	step := reply(claude, "tool")
+	step.Calls = []model.Call{{ID: "call_1", Name: "read_file", Arguments: "{}"}}
+	appendMessage(step)
+	appendMessage(model.Message{Role: "tool", ToolCallID: "call_1", Content: "file contents"})
+	appendMessage(reply(claude, "kept"))
+	appendMessage(model.Message{Role: "user", Content: "same model"})
+	appendMessage(reply(gpt, "same"))
+	if err := s.SaveGatewayCheckpoint(0, 2, reply(gpt, "block")); err != nil {
+		t.Fatal(err)
+	}
+	appendMessage(model.Message{Role: "user", Content: "later"})
+	appendMessage(reply(claude, "later"))
+	id := s.ID()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = session.OpenID(root, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := s.ContextMessages()
+	fork, err := session.ForkID(root, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := session.OpenID(root, repo, fork.ForkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer branch.Close()
+	if got := branch.ContextMessages(); !reflect.DeepEqual(got, history) {
+		t.Fatal("fork changed the checkpoint or retained turns")
+	}
+	if s.NeedsReasoningRefold() || s.Messages()[3].Gateway == nil {
+		t.Fatal("projection must preserve archived messages and use the provider checkpoint directly")
+	}
+	for _, name := range []string{claude, gpt} {
+		c := Client{Protocol: "gateway"}
+		body, err := c.buildRequest(name, "", "", history, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt := body["prompt"].([]object)
+		wire, err := json.Marshal(prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, wanted := range []string{"tool visible", "kept visible", "file contents", "read_file", "call_1"} {
+			if !strings.Contains(string(wire), wanted) {
+				t.Fatalf("missing %q in %s", wanted, wire)
+			}
+		}
+		for _, hidden := range []string{"SIG_tool", "SIG_kept", "SIG_archive"} {
+			if strings.Contains(string(wire), hidden) {
+				t.Fatalf("found %q in %s", hidden, wire)
+			}
+		}
+		if name == claude {
+			if prompt[0]["role"] != "user" || !strings.Contains(prompt[0]["content"].([]any)[0].(object)["text"].(string), "<compacted_conversation>") || !strings.Contains(string(wire), "SIG_later") || strings.Contains(string(wire), "SIG_block") {
+				t.Fatal(string(wire))
+			}
+		} else if prompt[0]["role"] != "assistant" || !strings.Contains(string(wire), "SIG_block") || !strings.Contains(string(wire), "SIG_same") || strings.Contains(string(wire), "SIG_later") {
+			t.Fatal(string(wire))
+		}
 	}
 }

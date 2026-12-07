@@ -226,7 +226,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 			}
 		}
 	}
-	history = appendContext(history, state.Messages[start:])
+	history = appendContext(history, state.Messages[start:], state.Checkpoints)
 	// Older saves record tool failures only in the operation ledger.
 	failed := make(map[string]bool)
 	for _, op := range s.state.Operations {
@@ -250,10 +250,29 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 
 // The saved turn keeps its interruption boundary. The provider also needs the
 // assistant text already shown to the user when it receives a follow-up.
-func appendContext(history, messages []model.Message) []model.Message {
+func appendContext(history, messages []model.Message, checkpoints []Checkpoint) []model.Message {
 	var note string
 	left := 0
 	for _, m := range messages {
+		if n := len(checkpoints); n > 0 && checkpoints[n-1].Gateway != nil {
+			writer := checkpoints[n-1].Gateway.Model
+			// A retained reply was sent against the old prefix. The block can
+			// continue its own model's Gateway replay. Other routes use text.
+			if m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n {
+				if m.Gateway != nil && m.Gateway.Checkpoints != n && m.Gateway.Model != writer {
+					m.Gateway = nil
+				}
+				if m.Chat != nil && m.Chat.Checkpoints != n {
+					m.Chat = nil
+				}
+				if m.Codex != nil && m.Codex.Checkpoints != n {
+					m.Codex = nil
+				}
+				if m.Anthropic != nil && m.Anthropic.Checkpoints != n {
+					m.Anthropic = nil
+				}
+			}
+		}
 		if m.Role == "tool" && m.ContextNote != "" {
 			m.Content += "\n\n" + m.ContextNote
 			m.ContextNote = ""
@@ -437,7 +456,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	if c.Notes != "" {
 		b.WriteString("Work summary: " + c.Notes)
 	}
-	checkpoint := model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway}
+	checkpoint := model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway, CompactionHandoff: true}
 	if c.Gateway != nil && c.WithinTurn {
 		// The provider block replaces the full request. The active user
 		// prompt follows it when the agent continues that turn.
@@ -455,7 +474,7 @@ func (s *Session) NeedsReasoningRefold() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(s.state.Checkpoints)
-	if n == 0 {
+	if n == 0 || s.state.Checkpoints[n-1].Gateway != nil {
 		return false
 	}
 	for _, m := range s.state.Messages[s.state.Checkpoints[n-1].End:] {
@@ -473,6 +492,9 @@ func boundReplay(m model.Message) bool {
 }
 
 func boundReplayCheckpoint(m model.Message) (int, bool) {
+	if r := m.Gateway; r != nil {
+		return r.Checkpoints, model.BindsReasoning(r.Model)
+	}
 	if r := m.Chat; r != nil {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}
@@ -553,7 +575,7 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 		return start, start, nil
 	}
 	if providerBlock {
-		older = appendContext(checkpointHistory(s.state), raw[start:end])
+		older = appendContext(checkpointHistory(s.state), raw[start:end], s.state.Checkpoints)
 		attachSkillContext(older)
 		return start, end, older
 	}
@@ -568,7 +590,7 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 	if start > 0 && !s.memory {
 		older = append([]model.Message{{Role: "assistant", Content: fmt.Sprintf("Earlier compaction (saved as L%d). Include its outstanding goals, decisions and status in the new summary.\n%s", len(s.state.Checkpoints), ledgerText(s.state, len(s.state.Checkpoints)-1))}}, older...)
 	}
-	older = appendContext(older, s.state.Messages[start:end])
+	older = appendContext(older, s.state.Messages[start:end], s.state.Checkpoints)
 	attachSkillContext(older)
 	return start, end, older
 }

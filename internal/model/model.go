@@ -77,6 +77,7 @@ func (s SkillSpan) Matches(text string) bool {
 }
 
 type GatewayReplay struct {
+	Checkpoints     int               `json:"checkpoints,omitempty"`
 	ReasoningAnchor string            `json:"reasoning_anchor,omitempty"`
 	Model           string            `json:"model,omitempty"`
 	Parts           []json.RawMessage `json:"parts"`
@@ -89,6 +90,7 @@ type Message struct {
 	EffortUpdate   string `json:",omitempty"`
 	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.
 
+	CompactionHandoff    bool             `json:"-"` // Checkpoint projected into the active conversation.
 	Gateway              *GatewayReplay   `json:",omitempty"`
 	ParentFeedbackID     string           `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.

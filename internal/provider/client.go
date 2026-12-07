@@ -202,6 +202,16 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 }
 
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
+	projected := false
+	for i, m := range history {
+		if m.CompactionHandoff && (m.Gateway == nil || c.Protocol != "gateway" || m.Gateway.Model != name) {
+			if !projected {
+				history = slices.Clone(history)
+				projected = true
+			}
+			history[i] = model.Message{Role: "user", Content: "<compacted_conversation>\n" + m.Content + "\n</compacted_conversation>\n"}
+		}
+	}
 	var body object
 	if c.Protocol == "gateway" {
 		return gatewayBody(name, history, tools, effortLevels), nil

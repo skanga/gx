@@ -243,7 +243,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
-                self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]}]}')
+                self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]},{"id":"anthropic/claude-fable-5.2","tags":["tool-use","reasoning"],"context_window":400000}]}')
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
@@ -591,6 +591,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if request.get("providerOptions", {}).get("openai", {}).get("compactionTrigger"):
                     frame = {"type": "custom", "kind": "openai.compaction", "providerMetadata": {"openai": {"itemId": "scheduled-cmp"}}}
                 frames = [frame, {"type": "finish", "finishReason": {"unified": "stop"}}]
+                if self.headers.get("ai-language-model-id") == "anthropic/claude-fable-5.2":
+                    frames[:0] = [{"type": "reasoning-start", "id": "r"},
+                                  {"type": "reasoning-delta", "id": "r", "delta": "Checking."},
+                                  {"type": "reasoning-end", "id": "r", "providerMetadata": {"anthropic": {"signature": "checkpoint-sig"}}}]
                 self.mcp_reply(200, "".join("data: " + json.dumps(f) + "\n\n" for f in frames).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer search-fixture":
@@ -7796,6 +7800,40 @@ def check_scheduled_checkpoint():
     assert all(req.get("reasoning") == "high" for req in checkpoint_requests)
     assert effort_updates(block) == [("low", "Remember checkpoint turn 2.")]
     assert effort_updates(turn) == effort_updates(resumed) == [("low", "Remember checkpoint turn 7.")]
+    def switch(model):
+        t.send(("/model " + model).encode())
+        t.expect(("Model: " + model).encode())
+        t.expect(b"gx> ")
+    claude = "anthropic/claude-fable-5.2"
+    switch(claude)
+    exchange(t, "Remember checkpoint turn 9.")
+    exchange(t, "Remember checkpoint turn 10.")
+    assert "checkpoint-sig" in json.dumps(checkpoint_requests[-1]["prompt"])
+    switch("openai/gpt-6.1-sol")
+    schedule()
+    exchange(t, "Remember checkpoint turn 11.")
+    assert checkpoint_requests[-2]["providerOptions"]["openai"]["compactionTrigger"]
+    t.close(terminate=True)
+    t = Terminal(resume=True, model=claude, extra_env=env)
+    switch(claude)
+    exchange(t, "Remember checkpoint turn 12.")
+    tail = [m for m in checkpoint_requests[-1]["prompt"] if m["role"] != "system"]
+    assert tail[0]["role"] == "user" and "<compacted_conversation>" in json.dumps(tail[0])
+    assert "checkpoint turn 10." in json.dumps(tail[1:])
+    assert "checkpoint-sig" not in json.dumps(tail) and "scheduled-cmp" not in json.dumps(tail)
+    exchange(t, "Remember checkpoint turn 13.")
+    assert "checkpoint-sig" in json.dumps(checkpoint_requests[-1]["prompt"])
+    schedule()
+    before = len(checkpoint_requests)
+    exchange(t, "Remember checkpoint turn 14.")
+    requests_after_switch = checkpoint_requests[before:]
+    assert any("compaction" in r.get("providerOptions", {}).get("anthropic", {}) for r in requests_after_switch)
+    local_prompt = requests_after_switch[-1]["prompt"]
+    handoff = next(m for m in local_prompt if m["role"] != "system")
+    assert handoff["role"] == "user" and "<compacted_conversation>" in json.dumps(handoff)
+    assert "scheduled-cmp" not in json.dumps(local_prompt) and "checkpoint-sig" not in json.dumps(local_prompt)
+    exchange(t, "Remember checkpoint turn 15.")
+    assert checkpoint_requests[-1]["prompt"][:len(local_prompt)] == local_prompt
     t.close(terminate=True)
 
 check_scheduled_checkpoint()

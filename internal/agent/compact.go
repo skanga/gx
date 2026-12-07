@@ -136,6 +136,9 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, s
 	// The summarizer receives its own instructions and excerpt, so its prefix
 	// differs even when the active conversation has no prior checkpoints.
 	for i, m := range older {
+		if m.Gateway != nil && model.BindsReasoning(m.Gateway.Model) {
+			older[i].Gateway = nil
+		}
 		if m.Chat != nil && model.BindsReasoning(m.Chat.Model) {
 			older[i].Chat = nil
 		}
