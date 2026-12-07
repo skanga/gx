@@ -2362,6 +2362,71 @@ assert t.status(0, False)
 switch_update_root(t, b"\x1b[A", b"gx 1/2")
 assert t.status(0, False)
 t.close()
+# Hold a real shell command across Ctrl+G. The completed command and result
+# belong to the original request, including when a second Ctrl+G cancels.
+for outcome in ("reload", "cancel", "submit"):
+    update_dir = tmp / ("step-boundary-" + outcome)
+    update_dir.mkdir()
+    update_env.update(GX_HOME=str(update_dir / "state"), GX_MODE="full-access")
+    marker, release = update_dir / "runs", update_dir / "release"
+    command = ("echo ran >> " + shlex.quote(str(marker)) + "; while ! test -e " +
+               shlex.quote(str(release)) + "; do sleep .05; done; echo BOUNDARY_RESULT")
+    steps = [("shell", {"command": command, "yield_time_ms": 10000, "timeout_ms": 20000})]
+    requests.clear()
+    shutil.copy2(initial_binary, binary)
+    ready_file.unlink()
+    worktree = update_dir / "repo"
+    worktree.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=worktree, check=True)
+    instructions = worktree / "AGENTS.md"
+    instructions.write_text("BOUNDARY_ORIGINAL_INSTRUCTIONS")
+    t = Terminal(extra_env=update_env, workdir=worktree)
+    replacement = tmp / "updated-executable"
+    shutil.copy2(ordinary_binary, replacement)
+    os.replace(replacement, binary)
+    t.send(b"Run the marker command once.")
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert marker.exists(), t.output[-3000:]
+    ready_file.touch()
+    t.expect(b"ctrl+g to reload")
+    os.write(t.fd, b"\x07")
+    t.expect(b"restarts when the turn stops")
+    os.write(t.fd, b"hold draft")
+    t.expect(b"hold draft")
+    instructions.write_text("BOUNDARY_REVISED_INSTRUCTIONS")
+    release.touch()
+    state_dir = update_dir / "state" / "sessions"
+    def checkpointed():
+        return any(json.loads(path.read_text()).get("PendingProgress")
+                   for path in state_dir.glob("*/*.json"))
+    t.wait_for(checkpointed, "completed tool step saved for upgrade")
+    # The first request has returned. Its tool result is durable and the draft
+    # keeps the original process on screen.
+    time.sleep(2.2)
+    assert len(requests) == 1, requests
+    if outcome == "cancel":
+        os.write(t.fd, b"\x07")
+    else:
+        os.write(t.fd, b"\r" if outcome == "submit" else b"\x15")
+        t.expect(b"continuing the turn after the update")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert marker.read_text().splitlines() == ["ran"]
+    assert len(requests) == 2
+    before, after = [r["messages"] for r in requests]
+    assert "BOUNDARY_ORIGINAL_INSTRUCTIONS" in before[0]["content"]
+    assert after[:len(before)] == before
+    results = [m for m in after if m["role"] == "tool"]
+    assert len(results) == 1 and "BOUNDARY_RESULT" in results[0]["content"]
+    if outcome == "submit":
+        assert sum(m["content"].count("hold draft") for m in after if m["role"] == "user") == 1
+    if outcome == "cancel":
+        assert b"gx has been updated" not in t.output
+        os.write(t.fd, b"\x15")
+    t.close()
+steps = []
 binary = ordinary_binary
 requests.clear()
 # Collapsed tool groups retain each result in the full transcript and on resume.

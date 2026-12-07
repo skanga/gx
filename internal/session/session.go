@@ -45,7 +45,16 @@ type modelPreference struct {
 	ID         string
 }
 
+// UpdateTurn preserves the request prefix and step budget across a planned reload.
+type UpdateTurn struct {
+	Step      uint64
+	System    string
+	StartNote string
+	TeamNote  string
+}
+
 type snapshot struct {
+	UpdateTurn      *UpdateTurn           `json:",omitempty"`
 	ClientPrompt    clientPrompt          `json:",omitempty"`
 	Children        map[string]string     `json:",omitempty"`
 	ChildOrder      []string              `json:",omitempty"`
@@ -576,6 +585,7 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 		created = next.Summary.Created * int64(time.Millisecond)
 	}
 	if next.SuspendedSystem == nil {
+		next.UpdateTurn = nil
 		next.PendingProgress = nil
 	}
 	next.sealFinishedTurns()
@@ -1065,6 +1075,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	}
 	if source == appendProviderReply || m.Role == "assistant" || m.Role == "user" {
 		next.RequestRetry = nil
+		next.UpdateTurn = nil
 	}
 	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
 		next.DeferredFeedback = slices.Clip(next.DeferredFeedback)
@@ -1169,6 +1180,25 @@ func (s *Session) PendingTurnProgress() model.TurnSummary {
 	return *s.state.PendingProgress
 }
 
+func (s *Session) PendingUpdateTurn() (UpdateTurn, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.UpdateTurn == nil {
+		return UpdateTurn{}, false
+	}
+	return *s.state.UpdateTurn, true
+}
+
+// CheckpointRequest keeps a held turn open to new input until the host exits.
+func (s *Session) CheckpointRequest(progress model.TurnSummary, turn UpdateTurn) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.PendingProgress = &progress
+	next.UpdateTurn = &turn
+	return s.save(next)
+}
+
 func (s *Session) SuspendRequest(system string, progress model.TurnSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1186,6 +1216,7 @@ type InterruptedTurn struct {
 	seals                []turnSeal
 	checkpoints          []Checkpoint
 	system               *string
+	update               *UpdateTurn
 	progress             *model.TurnSummary
 	retry                *RequestRetry
 	running, interrupted bool
@@ -1202,7 +1233,7 @@ func (s *Session) InterruptedTurn() *InterruptedTurn {
 	}
 	return &InterruptedTurn{
 		messages: len(state.Messages), seals: state.TurnSeals, checkpoints: state.Checkpoints,
-		system: state.SuspendedSystem, progress: state.PendingProgress, retry: state.RequestRetry,
+		system: state.SuspendedSystem, update: state.UpdateTurn, progress: state.PendingProgress, retry: state.RequestRetry,
 		running: state.TurnRunning, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
 	}
 }
@@ -1229,6 +1260,7 @@ func (s *Session) DiscardUnansweredTurn(previous *InterruptedTurn) (bool, error)
 		next.SuspendedSystem = previous.system
 		next.TurnRunning, next.TurnCrashes = previous.running, previous.crashes
 		next.Interrupted, next.Language = previous.interrupted, previous.language
+		next.UpdateTurn = previous.update
 		next.PendingProgress, next.RequestRetry = previous.progress, previous.retry
 	} else {
 		next.trimSeals(end)

@@ -145,6 +145,7 @@ type Terminal struct {
 	Version             string
 	Updates             <-chan string
 	Relaunch            *RelaunchRequest
+	continueUpdate      bool
 	updateLabel         string
 	sessionTitles       bool
 	sound               profile.Sound
@@ -503,8 +504,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			statusText = "Update ready · restart gx to use " + t.updateLabel
 			if t.Relaunch != nil {
 				statusText = "update ready: ctrl+g to reload · " + t.updateLabel
-				if t.instance != nil && t.instance.host.restartWaiting.Load() {
+				if t.instance != nil && t.instance.host.restartWaiting.Load() != nil {
 					statusText = "update ready · restarts when idle · ctrl+g cancel · /quit skip"
+					if t.Agent.Session.HasPendingTurn() && !t.instance.pausedForUpdate() {
+						statusText = "update ready · restarts when the turn stops · ctrl+g cancel · esc esc stop turn · /quit skip"
+					}
 				}
 			}
 		}
@@ -2158,7 +2162,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	canRestart := func() bool {
-		if done != nil || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
+		held := workingTurn && t.instance.pausedForUpdate()
+		if done != nil && !held || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
 			return false
 		}
 		if input.hasUnsentDraft() || len(t.images) != 0 || len(initialEvent) > 0 || len(clipboardKeys) > 0 || clipboard.result != nil || wireClipboard.timeout != nil || launchPrompt != "" || len(input.slash.items) > 0 || input.files != nil && !input.files.dismissed {
@@ -2168,6 +2173,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if draft != nil && draft.hasUnsentDraft() {
 				return false
 			}
+		}
+		if held {
+			// Pending prompts are durable and follow the resumed turn.
+			return !t.Agent.Session.HasPendingChildWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 	}
@@ -2239,6 +2248,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
 				t.hide()
+				if t.continueUpdate {
+					t.print("continuing the turn after the update\n")
+					t.continueUpdate = false
+				}
 				ctx := startTurnContext()
 				done = make(chan error, 1)
 				workingTurn = true
@@ -2434,7 +2447,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.mu.Lock()
 				hasFrame := t.frame != ""
 				t.mu.Unlock()
-				if done == nil || waiting != nil || len(input.text) > 0 || hasFrame {
+				if done == nil || waiting != nil || len(input.text) > 0 || hasFrame || t.updateLabel != "" {
 					t.draw(prefix, &input)
 				} else if w, h, err := term.GetSize(t.fd); err == nil {
 					t.mu.Lock()

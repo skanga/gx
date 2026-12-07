@@ -118,6 +118,9 @@ type Agent struct {
 	grantMu                 sync.Mutex
 	grants                  []permissions.Grant
 	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
+
+	// UpdateBoundary can hold the root turn between requests after saving its checkpoint.
+	UpdateBoundary func(context.Context, func() error) error
 }
 
 func (a *Agent) printToolResult(text string, failed bool) {
@@ -478,7 +481,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err := a.Session.RecoverPending(); err != nil {
 		return err
 	}
-	startNote := a.sessionStart(ctx)
+	var checkpoint session.UpdateTurn
+	var fromUpdate bool
+	if resume {
+		checkpoint, fromUpdate = a.Session.PendingUpdateTurn()
+	}
+	var startNote string
+	if !fromUpdate {
+		startNote = a.sessionStart(ctx)
+	}
 	var promptContext string
 	if !resume {
 		var err error
@@ -656,6 +667,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	var teamNote string
 	if a.HookSurface != "acp" {
 		teamNote = a.childTeamNote()
+	}
+	if fromUpdate {
+		system, startNote, teamNote = checkpoint.System, checkpoint.StartNote, checkpoint.TeamNote
 	}
 	requestHistory := func() []model.Message {
 		if a.HookSurface == "acp" {
@@ -851,9 +865,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return reply, err
 		})
 	}
-	for step := uint64(0); a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
+	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
+		}
+		if step > checkpoint.Step && a.UpdateBoundary != nil && len(a.ActiveSubagents()) == 0 && !a.Workspace.RunningShellJobs() && !a.Session.HasPendingChildWork() {
+			if err := a.UpdateBoundary(ctx, func() error {
+				return a.Session.CheckpointRequest(*progress.summaryAt(time.Now()), session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote})
+			}); err != nil {
+				return err
+			}
 		}
 		reply, err := request(false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {

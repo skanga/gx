@@ -208,6 +208,13 @@ func (s *Session) ChildReportCallID(mail string) string {
 	return ""
 }
 
+// HasPendingChildWork includes work still running and reports awaiting delivery.
+func (s *Session) HasPendingChildWork() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.state.ChildTasks) != 0 || len(s.state.ChildReports) != 0
+}
+
 func (s *Session) HasPendingForegroundWork() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

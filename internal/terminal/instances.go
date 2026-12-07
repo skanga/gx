@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +28,7 @@ type instanceHost struct {
 	storage        string
 	group          profile.HostGroup
 	changed        chan struct{}
-	restartWaiting atomic.Bool
+	restartWaiting atomic.Pointer[chan struct{}]
 	awaitingPicker bool
 	recordError    string
 	out            io.Writer
@@ -61,6 +62,7 @@ type instanceHost struct {
 }
 
 type terminalInstance struct {
+	heldForUpdate atomic.Pointer[chan struct{}]
 	host          *instanceHost
 	root          atomic.Pointer[session.Session]
 	notice        chan struct{}
@@ -136,8 +138,33 @@ func (i *terminalInstance) command(command, argument string) error {
 
 // RelaunchRequest is returned to the CLI after terminal restoration and session cleanup.
 type RelaunchRequest struct {
-	Members  []profile.HostMember
-	Selected int
+	Members    []profile.HostMember
+	Selected   int
+	Continuing []string
+}
+
+func (i *terminalInstance) pausedForUpdate() bool {
+	wait := i.heldForUpdate.Load()
+	return wait != nil && i.host.restartWaiting.Load() == wait
+}
+
+// pauseForUpdate runs on the agent goroutine after the completed tool batch.
+func (i *terminalInstance) pauseForUpdate(ctx context.Context, save func() error) error {
+	wait := i.host.restartWaiting.Load()
+	if wait == nil {
+		return nil
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	i.heldForUpdate.Store(wait)
+	defer i.heldForUpdate.Store(nil)
+	select {
+	case <-*wait:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // RunInstances shares a terminal between independent sessions. The factory opens
@@ -192,6 +219,12 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 		t.Relaunch = first.Relaunch
 		t.updateLabel = latestUpdate
 		i := &terminalInstance{host: h, idleProbe: make(chan chan bool, 1), update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		if restored != nil && slices.Contains(restored.Continuing, t.Agent.Session.ID()) {
+			t.continueUpdate = true
+		}
+		if t.Relaunch != nil {
+			t.Agent.UpdateBoundary = i.pauseForUpdate
+		}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
@@ -383,6 +416,9 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 				request.Selected = slices.Index(h.rows, h.active)
 				for _, row := range h.rows {
 					root := row.root.Load()
+					if row.pausedForUpdate() {
+						request.Continuing = append(request.Continuing, root.ID())
+					}
 					request.Members = append(request.Members, profile.HostMember{ID: root.SavedID(), Profile: root.AgentProfile().Name})
 				}
 				return nil
@@ -412,8 +448,14 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 		case ev := <-read:
 			if latestUpdate != "" && first.Relaunch != nil && h.raw && (ev.key != 0 || ev.chord != "" || ev.pasted || ev.submit) {
 				if !h.menu && !ev.pasted && (ev.key == 7 || ev.chord == "ctrl+g") {
-					cancelled = h.restartWaiting.Load()
-					h.restartWaiting.Store(!cancelled)
+					wait := h.restartWaiting.Swap(nil)
+					cancelled = wait != nil
+					if cancelled {
+						close(*wait)
+					} else {
+						waitCh := make(chan struct{})
+						h.restartWaiting.Store(&waitCh)
+					}
 					if cancelled {
 						restartTick = nil
 					}
