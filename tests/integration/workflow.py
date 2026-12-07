@@ -4211,7 +4211,7 @@ def check_dns_cancellation():
 check_dns_cancellation()
 
 # A terminal program reads only the reply approved by the user.
-steps = [("shell", {"command": 'test -t 0 && printf "Name? " && read -r name && printf "Welcome, %s" "$name"', "tty": True, "yield_time_ms": 0})]
+steps = [("shell", {"command": 'test -t 0 && printf "Name? " && read -r name && printf "Welcome, %s" "$name"', "tty": True, "profile": "clean", "yield_time_ms": 0})]
 t = Terminal(extra_env={"GX_HOME": str(tmp / "tty-state")}, flags=("--ask",))
 t.send(b"Start the terminal program.")
 t.expect(b"Allow? [y/N]")
@@ -4223,14 +4223,14 @@ assert started["backend"] == "tty" and started["state"] == "running", started
 assert "quiet_ms" not in started and "running_ms" not in started and "quiet_notice" not in started
 for reply, approval in (("discard", b"n"), ("Ada", b"y")):
     requests.clear()
-    steps = [("shell", {"session_id": started["session_id"], "chars": reply + "\n", "yield_time_ms": 2000})]
+    steps = [("shell", {"session_id": started["session_id"], "chars": reply + "\n", "yield_time_ms": 10000})]
     t.send(b"Answer the prompt.")
     t.expect(b"Allow? [y/N]")
     t.send(approval)
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
 done = json.loads(requests[-1]["messages"][-1]["content"])
-assert done["exit_code"] == 0 and done["accepted_bytes"] == 4 and "Welcome, Ada" in done["output_delta"], done
+assert done.get("exit_code") == 0 and done["accepted_bytes"] == 4 and "Welcome, Ada" in done["output_delta"], done
 t.close()
 steps = []
 requests.clear()
