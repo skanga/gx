@@ -20,11 +20,19 @@ type gatewaySegment struct {
 }
 type segmentKey struct{ kind, id string }
 
+type gatewayToolPart struct {
+	wire        object
+	options     object
+	optionsSize int
+	signed      bool
+}
+
 // Preserve first appearance order even when reasoning and text finish in a
 // different order, or the provider reuses a finished ID after a search.
 type gatewayReplay struct {
 	parts                       []any
 	latest                      map[segmentKey]*gatewaySegment
+	tools                       map[string]*gatewayToolPart
 	needed                      bool
 	cost                        int
 	marked, hasText, lastMarked bool
@@ -143,12 +151,59 @@ func (r *gatewayReplay) tool(part object) {
 	r.needed = true
 }
 
+// A signature can arrive before the arguments. Reserve the position on
+// first sight, then bind it to the authoritative call when that arrives.
+func (r *gatewayReplay) observeTool(id string, raw json.RawMessage) (*gatewayToolPart, error) {
+	if r.tools == nil {
+		r.tools = make(map[string]*gatewayToolPart)
+	}
+	p := r.tools[id]
+	if p == nil {
+		p = &gatewayToolPart{}
+		r.tools[id] = p
+		r.parts = append(r.parts, p)
+		r.cost += len(id) + 64
+	}
+	opts, _, signed, err := gatewayOptions(raw)
+	if err != nil {
+		return nil, err
+	}
+	if opts != nil {
+		if p.options == nil {
+			p.options = opts
+		} else {
+			mergeGatewayOptions(p.options, opts)
+		}
+		encoded, _ := json.Marshal(p.options)
+		r.cost += len(encoded) - p.optionsSize
+		p.optionsSize = len(encoded)
+	}
+	p.signed = p.signed || signed
+	r.needed = r.needed || signed
+	if r.cost > 4<<20 {
+		return nil, errors.New("ProviderStateTooLarge")
+	}
+	return p, nil
+}
+
 func (r *gatewayReplay) finish(content string) ([]json.RawMessage, error) {
 	if !r.needed {
 		return nil, nil
 	}
 	parts := make([]json.RawMessage, 0, len(r.parts))
 	for _, entry := range r.parts {
+		if p, ok := entry.(*gatewayToolPart); ok {
+			if p.wire == nil {
+				if p.signed {
+					return nil, errGatewayState
+				}
+				continue
+			}
+			if p.options != nil {
+				p.wire["providerOptions"] = p.options
+			}
+			entry = p.wire
+		}
 		if s, ok := entry.(*gatewaySegment); ok {
 			if !s.ended && s.kind == "reasoning" && s.options != nil {
 				return nil, errGatewayState
@@ -170,18 +225,6 @@ func (r *gatewayReplay) finish(content string) ([]json.RawMessage, error) {
 		parts = append(parts, raw)
 	}
 	return parts, nil
-}
-
-// Local calls keep their ordinal in the saved replay. The session can assign
-// a new ID before execution, and the next request must use the saved call.
-func (r *gatewayReplay) localCall(index int, opts object, signed bool) {
-	delete(r.latest, segmentKey{"text", ""})
-	part := object{"type": "gx-local-call", "index": index}
-	if opts != nil {
-		part["providerOptions"] = opts
-	}
-	r.parts = append(r.parts, part)
-	r.needed = r.needed || signed
 }
 
 func gatewayMessageParts(name string, m model.Message) []any {

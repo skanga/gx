@@ -600,7 +600,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                   "input":{"run":"web_search","arguments":{"query":"tea","allowed_domains":["one"],"blocked_domains":["two"]}}},
                                  {"type":"finish","finishReason":{"unified":"tool-calls"}}]
                     if "Show two provider messages." in json.dumps(request["prompt"]):
-                        reply = [{"type":"text-start","id":"A","providerMetadata":{"openai":{"itemId":"item-A","phase":"commentary"}}},
+                        reply = [{"type":"response-metadata","id":"resp_fixture","modelId":"native-model"},
+                                 {"type":"text-start","id":"A","providerMetadata":{"openai":{"itemId":"item-A","phase":"commentary"},
+                                  "gateway":{"generationId":"gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"}}},
                                  {"type":"text-delta","id":"A","delta":"Checking sources."},{"type":"text-end","id":"A"},
                                  {"type":"reasoning-start","id":"r","providerMetadata":{"anthropic":{"id":"private-replay-id"}}},
                                  {"type":"reasoning-end","id":"r","providerMetadata":{"anthropic":{"signature":"private-replay-signature"}}},
@@ -7760,6 +7762,10 @@ def check_gateway_message_resume():
     result=json.loads(t.output[t.output.index(b"{"):])
     assert result["output"]=="Checking sources.\n\nFound the answer.", result["output"]
     assert b"private-replay" not in t.output
+    saved=json.loads(subprocess.check_output([binary,"session",result["session_id"],"--json"],cwd=repo,
+                                             env={**os.environ, **search_env}))
+    call,=saved["history"][0]["execution"]["model_calls"]
+    assert call["generation_id"]=="gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", call
     t=Terminal(model="native-model",extra_env=search_env,flags=("ask","--auto","--json","--resume",result["session_id"],"Recall the provider messages."),first_output=b"release notes")
     t.close(finished=True)
     assert len(hosted_search_requests)==2 and b"private-replay" not in t.output
@@ -8462,7 +8468,9 @@ try:
     t.expect(b"Compaction cancelled.")
     t.expect(b"gx> ")
     os.write(t.fd, b"\x1b")
-    t.expect(b"gx> ")
+    # A redraw can repeat the prompt while the notice is still visible.
+    # Wait for Escape to produce a frame containing only the prompt.
+    t.expect(b"\r\x1b[Jfixture  gx> ")
 finally:
     write_notes.set()
     release.set()

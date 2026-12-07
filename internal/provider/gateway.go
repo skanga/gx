@@ -83,6 +83,26 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool) objec
 func readGatewayReply(body io.Reader, emit func(string), name string) (model.Message, error) {
 	return readGatewaySearchReply(context.Background(), body, emit, name, "")
 }
+
+func gatewayGenerationID(raw json.RawMessage) string {
+	var metadata map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &metadata) != nil {
+		return ""
+	}
+	var gateway map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(metadata["gateway"], &gateway) != nil || json.Unmarshal(gateway["generationId"], &id) != nil ||
+		len(id) != 30 || !strings.HasPrefix(id, "gen_") {
+		return ""
+	}
+	for _, c := range id[4:] {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c) {
+			return ""
+		}
+	}
+	return id
+}
+
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
@@ -135,19 +155,31 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			return zero, streamReadFailure(err)
 		}
 		var event struct {
-			Type, ID, Delta, ToolName, ModelID, Kind string
-			ToolCallID, Preliminary                  json.RawMessage
-			ProviderMetadata                         json.RawMessage
-			ProviderExecuted                         json.RawMessage
-			Input, Result                            json.RawMessage
-			FinishReason                             struct{ Unified, Raw string }
-			Usage                                    struct {
+			Type, ID, Delta, ToolName, Kind string
+			ModelID                         json.RawMessage
+			ToolCallID, Preliminary         json.RawMessage
+			ProviderMetadata                json.RawMessage
+			ProviderExecuted                json.RawMessage
+			Input, Result                   json.RawMessage
+			FinishReason                    struct{ Unified, Raw string }
+			Usage                           struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
 				OutputTokens struct{ Total, Reasoning *int64 }
 			}
 		}
 		if err := decodeStreamEvent(data, &event); err != nil {
 			return zero, err
+		}
+		if generation == "" {
+			generation = gatewayGenerationID(event.ProviderMetadata)
+		}
+		switch event.Type {
+		case "tool-input-start", "tool-input-delta", "tool-input-end":
+			if len(event.ID) <= maxToolIDBytes && strings.Trim(event.ID, " \t\r\n") != "" {
+				if _, err := replay.observeTool(event.ID, event.ProviderMetadata); err != nil {
+					return zero, err
+				}
+			}
 		}
 		switch event.Type {
 		case "custom":
@@ -159,7 +191,12 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				replay.tool(object{"type": "custom", "kind": event.Kind, "providerOptions": opts})
 			}
 		case "response-metadata":
-			generation, served = event.ID, event.ModelID
+			if served == "" {
+				var id string
+				if json.Unmarshal(event.ModelID, &id) == nil && len(id) <= 1024 {
+					served = id
+				}
+			}
 		case "reasoning-start", "reasoning-delta", "reasoning-end", "text-start", "text-delta", "text-end":
 			separated, err := replay.segment(event.Type, event.ID, event.Delta, text.Len(), event.ProviderMetadata)
 			if err != nil {
@@ -257,20 +294,18 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if seen[id] > 1 {
 				duplicateID = true
 			}
-			opts, _, signed, err := gatewayOptions(event.ProviderMetadata)
+			part, err := replay.observeTool(id, event.ProviderMetadata)
 			if err != nil {
 				return zero, err
 			}
+			delete(replay.latest, segmentKey{"text", ""})
 			if hosted {
 				call := model.Call{ID: id, Name: event.ToolName, Arguments: raw}
 				if !validJSONWithinDepth(raw, 256) {
 					return zero, errors.New("MalformedProviderToolArguments")
 				}
-				part := object{"type": "tool-call", "toolCallId": id, "toolName": call.Name, "input": json.RawMessage(call.Arguments), "providerExecuted": true}
-				if opts != nil {
-					part["providerOptions"] = opts
-				}
-				replay.tool(part)
+				part.wire = object{"type": "tool-call", "toolCallId": id, "toolName": call.Name, "input": json.RawMessage(call.Arguments), "providerExecuted": true}
+				replay.needed = true
 				display := call
 				if expectedSearch {
 					display.Name, display.HostedName = "web_search", call.Name
@@ -282,7 +317,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				hasHosted = true
 				continue
 			}
-			replay.localCall(len(calls), opts, signed)
+			part.wire = object{"type": "gx-local-call", "index": len(calls)}
 			calls = append(calls, functionCall(id, event.ToolName, raw, 256))
 		case "tool-result":
 			var id string

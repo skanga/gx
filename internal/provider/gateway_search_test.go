@@ -147,8 +147,11 @@ func TestGatewayReplaysCompactionAndToolSignatures(t *testing.T) {
 	frames := []string{
 		`{"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"ignored"}}}`,
 		`{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"cmp","encryptedContent":"opaque"}}}`,
-		`{"type":"tool-call","toolCallId":"not:portable","toolName":"read_file","input":{"path":"one"},"providerMetadata":{"vertex":{"thoughtSignature":"signed"}}}`,
+		`{"type":"tool-input-start","id":"not:portable","toolName":"read_file","providerMetadata":{"vertex":{"thoughtSignature":"signed","phase":"old"}}}`,
 		`{"type":"text-delta","delta":"Reading."}`,
+		`{"type":"tool-input-delta","id":"not:portable","delta":"{}","providerMetadata":{"vertex":{"deltaField":"delta-tag"}}}`,
+		`{"type":"tool-input-end","id":"not:portable","providerMetadata":{"vertex":{"endField":"end-tag"}}}`,
+		`{"type":"tool-call","toolCallId":"not:portable","toolName":"read_file","input":{"path":"one"},"providerMetadata":{"vertex":{"phase":"new"}}}`,
 		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
 	}
 	msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
@@ -167,8 +170,21 @@ func TestGatewayReplaysCompactionAndToolSignatures(t *testing.T) {
 			if len(parts) != 3 || !strings.Contains(wire, "opaque") || !strings.Contains(wire, "signed") || strings.Index(wire, "gx_call_1") > strings.Index(wire, "Reading.") {
 				t.Fatal(wire)
 			}
+			for _, field := range []string{"delta-tag", "end-tag", `"phase":"new"`} {
+				if !strings.Contains(wire, field) {
+					t.Fatal(wire)
+				}
+			}
 		} else if len(parts) != 2 || strings.Contains(wire, "opaque") || strings.Contains(wire, "signed") {
 			t.Fatal(wire)
 		}
+	}
+}
+
+func TestGatewayOrphanToolInputSignature(t *testing.T) {
+	wire := events(`{"type":"tool-input-end","id":"missing","providerMetadata":{"vertex":{"thoughtSignature":"private"}}}`,
+		`{"type":"finish","finishReason":{"unified":"stop"}}`)
+	if _, err := readGatewayReply(strings.NewReader(wire), nil, "m"); err != errGatewayState {
+		t.Fatal(err)
 	}
 }

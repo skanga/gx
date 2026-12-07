@@ -15,6 +15,28 @@ import (
 	"gx/internal/model"
 )
 
+func TestGatewayGenerationIdentity(t *testing.T) {
+	const id = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	for _, tc := range []struct{ first, second, want string }{
+		{id, id, id},
+		{id, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAX", id},
+		{"gen_01ARZ3NDEKTSV4RRFFQ69G5FAI", id, id},
+		{"invalid", "", ""},
+	} {
+		frames := []string{
+			`{"type":"response-metadata","id":"resp_1","modelId":false}`,
+			`{"type":"response-metadata","modelId":"provider/resolved"}`,
+			`{"type":"text-start","id":"t1","providerMetadata":{"gateway":{"generationId":"` + tc.first + `"}}}`,
+			`{"type":"response-metadata","modelId":"provider/other"}`,
+			`{"type":"finish","finishReason":{"unified":"stop"},"providerMetadata":{"gateway":{"generationId":"` + tc.second + `"}}}`,
+		}
+		reply, err := readGatewayReply(strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "alias")
+		if err != nil || reply.GenerationID != tc.want || reply.ServedModel != "provider/resolved" {
+			t.Fatalf("first=%q second=%q: generation=%q model=%q err=%v", tc.first, tc.second, reply.GenerationID, reply.ServedModel, err)
+		}
+	}
+}
+
 func TestGatewayStreamToolArguments(t *testing.T) {
 	for _, ended := range []bool{true, false} {
 		frames := []string{`{"type":"tool-input-start","id":"one","toolName":"read_file"}`, `{"type":"tool-input-delta","id":"one","delta":"{\"path\":\"fixture\"}"}`}
