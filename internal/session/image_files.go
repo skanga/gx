@@ -116,6 +116,10 @@ func saveImageBytes(dir string, data []byte) (string, error) {
 }
 
 func saveImageBytesAt(path string, data []byte, hash [sha256.Size]byte) (string, error) {
+	return saveContentFileAt(path, data, hash, 0600)
+}
+
+func saveContentFileAt(path string, data []byte, hash [sha256.Size]byte, mode os.FileMode) (string, error) {
 	dir := filepath.Dir(path)
 	existing, err := openSnapshotFile(path)
 	if err == nil {
@@ -138,6 +142,9 @@ func saveImageBytesAt(path string, data []byte, hash [sha256.Size]byte) (string,
 	}
 	defer os.Remove(tmp.Name())
 	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {

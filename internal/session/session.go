@@ -111,6 +111,8 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	webArtifactBytes   int
+	webArtifactCount   int
 	nestedWorkChecked  bool
 	childDepth         int
 	transcriptRevision uint64

@@ -27,6 +27,7 @@ import (
 	"gx/internal/provider"
 	"gx/internal/session"
 	"gx/internal/terminal"
+	"gx/internal/webfetch"
 	"gx/internal/workspace"
 )
 
@@ -216,8 +217,9 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 }
 
 type askCall struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	WebFetch *webfetch.Completion `json:"web_fetch,omitempty"`
+	Name     string               `json:"name"`
+	Status   string               `json:"status"`
 }
 type askResult struct {
 	ServedModel string             `json:"served_model,omitempty"`
@@ -562,6 +564,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			fmt.Fprintln(os.Stderr, "[notice]", text)
 		}
 	}
+	fetchCompletions := map[string]*webfetch.Completion{}
+	w.WebEvents.Complete = func(id string, c webfetch.Completion) { fetchCompletions[id] = &c }
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
 	encoder := json.NewEncoder(os.Stdout)
 	var writeErr error
@@ -663,7 +667,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if op.Status == "completed" {
 			status = "success"
 		}
-		result.Calls = append(result.Calls, askCall{op.Call.Name, status})
+		result.Calls = append(result.Calls, askCall{Name: op.Call.Name, Status: status, WebFetch: fetchCompletions[op.Call.ID]})
 	}
 	if errors.Is(err, agent.ErrPromptBlocked) {
 		result.Exit = 1

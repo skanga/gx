@@ -27,7 +27,7 @@ func TestCacheUsesSubmittedURL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := cache.run(context.Background(), target, fetch)
+		result, err := cache.run(context.Background(), target, nil, Events{}, "", fetch)
 		if err != nil || !strings.Contains(result, fmt.Sprintf("<cache_hit>%t</cache_hit>", tc.hit)) || !strings.Contains(result, "<content>\nhello\n\n</content>") {
 			t.Fatalf("call %d: %q %v", i, result, err)
 		}

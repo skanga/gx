@@ -105,3 +105,6 @@ func TestCancellationDuringDNS(t *testing.T) {
 		t.Fatal("DNS failed to cancel")
 	}
 }
+
+// RunWithTransport runs the production fetch path against an in-process fixture.
+var RunWithTransport = (*Cache).run

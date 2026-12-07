@@ -21,6 +21,8 @@ import (
 )
 
 type Workspace struct {
+	WebEvents             webfetch.Events
+	WebArtifacts          webfetch.ArtifactStore
 	fetchCache            *webfetch.Cache
 	ContextNotice         func(string)
 	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
@@ -57,6 +59,8 @@ func (w *Workspace) ChildWorkspace() *Workspace {
 	child := *w
 	child.jobs = new(shellJobs)
 	child.fetchCache = new(webfetch.Cache)
+	child.WebArtifacts = nil
+	child.WebEvents = webfetch.Events{}
 	child.MCP = nil
 	child.ShellSteering = nil
 	return &child
@@ -728,7 +732,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if a.fetchURL != nil {
-		return a.workspace.fetchCache.Run(ctx, a.fetchURL)
+		return a.workspace.fetchCache.Run(ctx, a.fetchURL, a.workspace.WebArtifacts, a.workspace.WebEvents, a.Call.ID)
 	}
 	if a.vision != nil {
 		return a.inspectVision(ctx)

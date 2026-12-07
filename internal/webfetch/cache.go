@@ -20,7 +20,9 @@ type entry struct {
 	expires time.Time
 }
 
-func (e entry) metadataBytes() int { return 32 + len(e.key) + len(e.value.url) + len(e.value.mimeType) }
+func (e entry) metadataBytes() int {
+	return 32 + len(e.key) + len(e.value.url) + len(e.value.mimeType) + len(e.value.handle) + len(e.value.path)
+}
 
 func (c *Cache) remove(el *list.Element) {
 	e := el.Value.(entry)
@@ -69,5 +71,14 @@ func (c *Cache) store(key string, value converted, now time.Time) {
 	c.entries[key] = c.recent.PushFront(e)
 	for len(c.entries) > 1024 || c.metadataBytes > maxMetadata || c.contentBytes > maxContent {
 		c.remove(c.recent.Back())
+	}
+}
+
+// A missing session file invalidates only the artifact that was checked.
+func (c *Cache) dropArtifact(key, path string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.entries[key]; el != nil && el.Value.(entry).value.path == path {
+		c.remove(el)
 	}
 }

@@ -4019,6 +4019,26 @@ t.close()
 steps = []
 requests.clear()
 
+# Validate a fetch before prompting, then decline a valid domain in the same terminal.
+steps = [("web_fetch", {"url": "https://example.com/docs", "prompt": "legacy"}),
+         ("web_fetch", {"url": "http://Example.COM.:80/docs"})]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "fetch-state")}, flags=("--ask",))
+t.send(b"Fetch the documentation.")
+t.expect(b"Target: domain:example.com")
+t.expect(b"Allow? [y/N]")
+t.send(b"n")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.close()
+schema = next(tool["function"]["parameters"] for tool in requests[0]["tools"]
+              if tool["function"]["name"] == "web_fetch")
+assert schema["required"] == ["url"] and list(schema["properties"]) == ["url"]
+assert schema["properties"]["url"]["type"] == "string" and schema["additionalProperties"] is False
+results = [message["content"] for message in requests[-1]["messages"] if message["role"] == "tool"]
+assert len(results) == 2 and 'field "prompt" is not allowed' in results[0], results
+assert b"Fetching https://" not in t.output and b"Converting https://" not in t.output
+requests.clear()
+
 # A terminal program reads only the reply approved by the user.
 steps = [("shell", {"command": 'test -t 0 && printf "Name? " && read -r name && printf "Welcome, %s" "$name"', "tty": True, "yield_time_ms": 0})]
 t = Terminal(extra_env={"GX_HOME": str(tmp / "tty-state")}, flags=("--ask",))

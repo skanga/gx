@@ -514,6 +514,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		progress.input = model.TextTokens(prompt)
 	}
 	turnWorkspace := *a.Workspace
+	turnWorkspace.WebEvents.Progress = a.MCPProgress
 	turnWorkspace.ContextNotice = a.ContextNotice
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
 	if len(uris) > 0 {
@@ -551,6 +552,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}()
 	turnWorkspace.ShellOwner = a.Session.ID()
+	if a.Session.TranscriptPath() != "" {
+		turnWorkspace.WebArtifacts = a.Session
+	}
 	turnWorkspace.NewShellReplay = a.Session.NewShellReplay
 	catalog, diagnostics, releaseSkills := turnWorkspace.DiscoverSkillsPinned()
 	defer releaseSkills()
