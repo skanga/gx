@@ -1587,6 +1587,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go func() {
 		defer close(revocationsDone)
 		_, _ = gateway.RetryVercelSignOuts(turns)
+		mcp.RetrySignOuts(turns, t.Storage)
 	}()
 	defer func() {
 		closeTurns(nil)

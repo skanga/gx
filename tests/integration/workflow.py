@@ -424,6 +424,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/mcp-test-revocation":
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert form == {"token": ["retry-private"], "token_type_hint": ["refresh_token"], "client_id": ["fixture"]}
+            mcp_revocations.append(form)
+            self.mcp_reply(mcp_revocation_status)
+            return
         if self.path == "/menu-auth":
             self.rfile.read(int(self.headers["Content-Length"]))
             self.mcp_reply(401, **{"WWW-Authenticate": "Bearer"})
@@ -9255,6 +9261,41 @@ with patch.dict(os.environ, DISPLAY=":fixture"):
     t.expect(b"gx> ")
     t.close()
 assert "retry" in json.loads((add_home / "mcp.json").read_text())["mcpServers"]
+
+# A fresh process can finish an MCP sign-out whose issuer was unavailable.
+retry_home = tmp / "retry-mcp-signout"
+retry_store = retry_home / "mcp-credentials"
+retry_store.mkdir(parents=True, mode=0o700)
+retry_env = {"GX_HOME": str(retry_home)}
+(retry_home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": menu_url}}}))
+retry_grant = {"access": "active-fixture", "refresh": "retry-private", "method": "none", "client_id": "fixture",
+               "revocation_endpoint": f"http://127.0.0.1:{port}/mcp-test-revocation"}
+retry_file = retry_store / "credentials-v3.json"
+retry_queue = retry_home / "mcp-revocations.json"
+for trigger in ("logout", "startup"):
+    retry_file.write_text(json.dumps({"version": 2, "servers": [
+        {"name": "web", "url": menu_url, "credential": json.dumps(retry_grant)}]}))
+    retry_file.chmod(0o600)
+    mcp_revocations = []
+    mcp_revocation_status = 503
+    t = Terminal(extra_env=retry_env, flags=("mcp", "logout", "web"), first_output=b"gx will try again later.")
+    t.close(finished=True)
+    assert len(mcp_revocations) == 1 and not json.loads(retry_file.read_text())["servers"]
+    assert retry_queue.stat().st_mode & 0o777 == 0o600
+    item, = json.loads(retry_queue.read_text())["entries"]
+    assert item["refresh_token"] == "retry-private" and "active-fixture" not in retry_queue.read_text()
+    mcp_revocation_status = 204
+    if trigger == "logout":
+        t = Terminal(extra_env=retry_env, flags=("mcp", "logout", "web"), first_output=b"wasn't signed in")
+        t.close(finished=True)
+    else:
+        t = Terminal(extra_env=retry_env)
+        deadline = time.monotonic() + 5
+        while retry_queue.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        t.close()
+    assert len(mcp_revocations) == 2 and not retry_queue.exists()
+    assert b"retry-private" not in t.output
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

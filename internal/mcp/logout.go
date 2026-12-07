@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -167,22 +166,32 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 		}
 	}
 	doc.Version = 2
-	tmp, err := os.CreateTemp(dir, ".credentials-*")
+	raw, err := json.Marshal(doc)
 	if err != nil {
 		return "", false, err
 	}
+	defer clear(raw)
+	return credential, true, writePrivateBytes(path, raw)
+}
+
+func writePrivateBytes(path string, raw []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".mcp-secret-*")
+	if err != nil {
+		return err
+	}
 	defer os.Remove(tmp.Name())
-	err = json.NewEncoder(tmp).Encode(doc)
+	_, err = tmp.Write(raw)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
-		return "", false, err
+		return err
 	}
 	if err = os.Rename(tmp.Name(), path); err != nil {
-		return "", false, err
+		return err
 	}
-	return credential, true, filelock.SyncDir(dir)
+	return filelock.SyncDir(dir)
 }
 
 var badStore = errors.New("saved MCP logins are damaged or use an unsupported version")
@@ -219,35 +228,6 @@ func readCredentialDocument(path string) (credentialDocument, error) {
 	return doc, nil
 }
 
-func revokeCredential(ctx context.Context, encoded, serverURL string) (attempted, confirmed bool) {
-	var c struct {
-		Access, Refresh, Method string
-		Endpoint                string `json:"revocation_endpoint"`
-		ClientID                string `json:"client_id"`
-		Secret                  string `json:"client_secret"`
-	}
-	if json.Unmarshal([]byte(encoded), &c) != nil || !oauthEndpointAllowed(c.Endpoint, serverURL) {
-		return false, false
-	}
-	token, hint := c.Refresh, "refresh_token"
-	if token == "" {
-		token, hint = c.Access, "access_token"
-	}
-	if token == "" {
-		return false, false
-	}
-	form := url.Values{"token": {token}, "token_type_hint": {hint}}
-	if c.Method != "none" && c.Method != "client_secret_basic" && c.Method != "client_secret_post" {
-		return false, false
-	}
-	resp, err := postOAuthForm(ctx, c.Endpoint, c.Method, c.ClientID, c.Secret, form, 3*time.Second)
-	if err != nil {
-		return true, false
-	}
-	resp.Body.Close()
-	return true, resp.StatusCode/100 == 2
-}
-
 // Serialize with refresh and with sign-in's final configuration check.
 func forgetRemovedLogin(ctx context.Context, storage, cwd string, s Server) (bool, error) {
 	lock, err := lockLogin(ctx, storage, cwd, s)
@@ -268,26 +248,55 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 		return err
 	}
 	defer lock.Close()
-	credential, found, err := storedCredential(ctx, storage, cwd, s, &credentialEdit{})
+	credential, found, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil {
 		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
 	}
 	if !found {
 		_, err = fmt.Fprintf(out, "%s wasn't signed in.\n", safeText(s.Name))
+		if err == nil {
+			RetrySignOuts(ctx, storage)
+		}
 		return err
+	}
+	item := revocationFromGrant(credential, s.endpoint)
+	attempted := s.Status == "not_started" && item.usable()
+	var queue *revocationQueue
+	var kept bool
+	if attempted {
+		queue, _ = openRevocations(ctx, storage)
+		if queue != nil {
+			defer queue.close()
+			kept = queue.keep(item)
+		}
+	}
+	if _, _, err = storedCredential(ctx, storage, cwd, s, &credentialEdit{expected: &credential}); err != nil {
+		if kept {
+			queue.forget(item)
+		}
+		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
 	}
 	r.dropServer(s.Name)
 	r.publishCompletions("")
-	var attempted, confirmed bool
-	if s.Status == "not_started" {
-		attempted, confirmed = revokeCredential(ctx, credential, s.endpoint)
+	confirmed := attempted && item.send(ctx)
+	if confirmed && kept {
+		queue.forget(item)
 	}
 	message := "Signed out of %s.\n"
 	if !attempted {
 		message = "Signed out of %s here, but the login wasn't revoked at its server, so its tokens stay valid until they expire.\n"
+	} else if !confirmed && kept {
+		message = "Signed out of %s here, but its server didn't confirm the revocation, so its tokens may stay valid for now. gx will try again later.\n"
 	} else if !confirmed {
 		message = "Signed out of %s here, but its server didn't confirm the revocation, so its tokens may stay valid until they expire.\n"
 	}
 	_, err = fmt.Fprintf(out, message, safeText(s.Name))
+	if err == nil {
+		if queue != nil {
+			queue.retry(ctx, item.Token)
+		} else if !attempted {
+			RetrySignOuts(ctx, storage)
+		}
+	}
 	return err
 }

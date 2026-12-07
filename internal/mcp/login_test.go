@@ -60,6 +60,15 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
 		t.Fatal(err)
 	}
+	q, err := openRevocations(ctx, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := q.keep(revocation{Saved: time.Now().UnixMilli(), Token: "previous-fixture", Hint: "access_token", Client: "previous-client", Method: "none", Endpoint: issuer + "/revoke", Server: resource})
+	q.close()
+	if !kept {
+		t.Fatal("failed to seed prior sign-out")
+	}
 	var challenge string
 	var requests []string
 	old := http.DefaultTransport
@@ -89,6 +98,11 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 				t.Error("bad registration")
 			}
 			response = map[string]string{"client_id": "registered-client"}
+		case "/revoke":
+			if req.FormValue("token") != "previous-fixture" || req.FormValue("client_id") != "previous-client" {
+				t.Error("unexpected sign-in revocation")
+			}
+			status = 204
 		case "/token":
 			sum := sha256.Sum256([]byte(req.FormValue("code_verifier")))
 			if challenge != base64.RawURLEncoding.EncodeToString(sum[:]) || req.FormValue("code") != "approved" || req.FormValue("client_id") != "registered-client" || req.FormValue("resource") != resource {
@@ -177,7 +191,7 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 6 || !strings.Contains(output.String(), "Signed in to docs.") || strings.Contains(output.String(), "private-") {
+	if len(requests) != 7 || requests[6] != "/revoke" || !strings.Contains(output.String(), "Signed in to docs.") || strings.Contains(output.String(), "private-") {
 		t.Fatal("unexpected sign-in output or requests")
 	}
 	rows, _, err := Inventory(storage, cwd)

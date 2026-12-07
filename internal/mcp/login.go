@@ -151,7 +151,13 @@ func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out 
 	return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), net.Listen, openLoginPage)
 }
 
-func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) error {
+func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) (loginErr error) {
+	// Run after the callback server and the login lock have been released.
+	defer func(parent context.Context) {
+		if loginErr == nil {
+			RetrySignOuts(parent, storage)
+		}
+	}(ctx)
 	if s.Transport == "stdio" {
 		return fmt.Errorf("%s runs a command, so it has no login.", safeText(s.Name))
 	}
