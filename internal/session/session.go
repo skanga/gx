@@ -54,6 +54,7 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
+	ReportPrefix    *UpdateTurn           `json:",omitempty"`
 	UpdateTurn      *UpdateTurn           `json:",omitempty"`
 	ClientPrompt    clientPrompt          `json:",omitempty"`
 	Children        map[string]string     `json:",omitempty"`
@@ -583,6 +584,9 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 	}
 	if next.Summary != nil {
 		created = next.Summary.Created * int64(time.Millisecond)
+	}
+	if !next.hasPendingForegroundWork() {
+		next.ReportPrefix = nil
 	}
 	if next.SuspendedSystem == nil {
 		next.UpdateTurn = nil
@@ -1178,6 +1182,28 @@ func (s *Session) PendingTurnProgress() model.TurnSummary {
 		return model.TurnSummary{}
 	}
 	return *s.state.PendingProgress
+}
+
+// SaveReportPrefix retains the completed parent's instructions while its workers finish.
+func (s *Session) SaveReportPrefix(prefix UpdateTurn) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.ReportPrefix != nil && *s.state.ReportPrefix == prefix {
+		return nil
+	}
+	next := s.state
+	next.ReportPrefix = &prefix
+	return s.saveMetadata(next)
+}
+
+func (s *Session) ReportPrefix() *UpdateTurn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.ReportPrefix == nil {
+		return nil
+	}
+	prefix := *s.state.ReportPrefix
+	return &prefix
 }
 
 func (s *Session) PendingUpdateTurn() (UpdateTurn, bool) {

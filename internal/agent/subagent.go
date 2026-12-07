@@ -85,6 +85,7 @@ type askChildren struct {
 	pending         int
 	workers         sync.WaitGroup
 
+	restoredPrefix    *session.UpdateTurn
 	lastRequestPrefix *session.UpdateTurn // owned by the foreground turn
 	approvalChange    chan struct{}       // closed while a child needs its parent
 	approvalWaiters   int
@@ -168,6 +169,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	}()
 	var err error
 	if fresh {
+		h.restoredPrefix = a.Session.ReportPrefix()
 		resume, err := a.recoverChildTasks()
 		if err != nil {
 			return err
@@ -180,7 +182,7 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 			h.ready <- struct{}{}
 		}
 		for _, task := range resume {
-			a.scheduleChild(h.named[task.Agent], task, task.Followup)
+			a.scheduleChild(h.named[task.Agent], task, cmp.Or(task.Followup, task.WaitingMessage))
 		}
 	}
 	if run != nil {
@@ -212,7 +214,14 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 				return err
 			}
 		}
-		mail, errMail := a.nextMail(ctx, wake)
+		if h.lastRequestPrefix != nil {
+			if err := a.Session.SaveReportPrefix(*h.lastRequestPrefix); err != nil {
+				return err
+			}
+		}
+		a.waitingForReport.Store(true)
+		mail, errMail := a.nextMail(ctx, wake, nil)
+		a.waitingForReport.Store(false)
 		if errMail != nil {
 			return errMail
 		}
@@ -304,6 +313,27 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					starter = turnStarter(task, child.Messages())
 				}
 				evidence := child.ChildTaskEvidence(task.WorkID)
+				if _, held := child.PendingUpdateTurn(); held && evidence.Found && !evidence.Completed && !owned && a.children != nil {
+					worker, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
+					if err != nil {
+						report := task.Report("failed", updateContinuationError(err).Error())
+						if _, saveErr := a.Session.SaveChildReport(task, report); saveErr != nil {
+							return nil, saveErr
+						}
+						continue
+					}
+					a.children.observeChild(task.Agent, worker)
+					a.children.named[task.Agent] = worker
+					task.Followup = ""
+					resume = append(resume, task)
+					for _, queued := range tasks {
+						if queued.ChildID == task.ChildID && queued.WaitingMessage != "" && queued.WorkID != task.WorkID {
+							absorbed[queued.WorkID] = true
+							resume = append(resume, queued)
+						}
+					}
+					continue
+				}
 				waiting := child.FeedbackAfter(task)
 				if (evidence.Completed || len(waiting) > 0) && !owned && a.children != nil {
 					for _, w := range tasks {
@@ -425,9 +455,13 @@ func (h *askChildren) approvalIndex(name string) int {
 	return slices.IndexFunc(h.waiting, func(r *childApproval) bool { return r.agent == name })
 }
 
-func (a *Agent) nextMail(ctx context.Context, steering <-chan struct{}) (string, error) {
+var errUpdateWait = errors.New("An upgrade restart ended this wait early. Call wait again after the restart if you still need a report.")
+
+func (a *Agent) nextMail(ctx context.Context, steering, update <-chan struct{}) (string, error) {
 	h := a.children
 	select {
+	case <-update:
+		return "", errUpdateWait
 	case start := <-h.direct:
 		start()
 		return "", nil
@@ -1263,6 +1297,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	}
 	child := &askChild{agent: &Agent{
 		parentAgent:    a,
+		UpdateRestart:  a.UpdateRestart,
 		agentName:      name,
 		childOrdinal:   a.rootAgent().nextChildOrdinal.Add(1),
 		Session:        s,
@@ -1436,10 +1471,13 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 			if childContext.Err() != nil {
 				cancel(context.Cause(childContext))
 			}
-			turnErr = a.runTypedTurn(local, c, prompt, confirm)
+			turnErr = a.runTypedTurn(c, confirm, func() error { return c.Run(local, prompt) })
 			stop()
 			cancel(nil)
 			finished(turnErr)
+		}
+		if errors.Is(context.Cause(worker), ErrSessionClosing) {
+			return session.ChildReport{}
 		}
 		workPrompt := prompt
 		if nested {
@@ -1455,7 +1493,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 }
 
 // The same writer can return to delegated work after the direct turn.
-func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
+func (a *Agent) runTypedTurn(c *Agent, confirm func(context.Context, ApprovalPrompt) (string, error), run func() error) error {
 	root := a.rootAgent()
 	approval, previousConfirm, questions := c.parentApproval, c.Confirm, c.AskQuestions
 	c.parentApproval = nil
@@ -1466,7 +1504,7 @@ func (a *Agent) runTypedTurn(ctx context.Context, c *Agent, prompt string, confi
 		c.parentApproval, c.Confirm, c.AskQuestions = approval, previousConfirm, questions
 		c.userStartedChildTurn = false
 	}()
-	return a.runAddressedTurn(c, func() error { return c.Run(ctx, prompt) })
+	return a.runAddressedTurn(c, run)
 }
 
 func (a *Agent) beginDirectChild(name, id string, nested bool) (session.ChildTask, error) {
@@ -1521,7 +1559,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 	c.childWorkID = task.WorkID
 	c.reportWhileWaiting = c.pendingTurnReporter(task, func(text string, count int) error { return a.Session.SaveChildTurnReport(task, text, count) })
 	start := len(c.Session.Messages())
-	err = a.runTypedTurn(ctx, c, prompt, confirm)
+	err = a.runTypedTurn(c, confirm, func() error { return c.Run(ctx, prompt) })
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
 		return err
 	}
@@ -1572,6 +1610,25 @@ func (a *Agent) ChildScreenState(id string) (working bool, end ChildTurnEnd) {
 type ActiveSubagent struct {
 	ID, Name, Wait string
 	ordinal        uint64
+}
+
+// ReadyForUpdate checks that every durable task has reached a saved boundary.
+// A parent between turns can wait for its paused children in the new process.
+func (a *Agent) ReadyForUpdate() bool {
+	if a.UpdateRestart == nil || !a.UpdateRestart.Pending() || a.Workspace.RunningShellJobs() {
+		return false
+	}
+	tasks := a.Session.PendingChildTasks()
+	if !a.UpdateRestart.Paused(a.Session.ID()) && !(len(tasks) > 0 && a.waitingForReport.Load() && !a.Session.HasPendingTurn()) {
+		return false
+	}
+	for _, task := range tasks {
+		child, ok := a.rootAgent().runningChildren.Load(task.ChildID)
+		if !ok || !child.(*Agent).ReadyForUpdate() {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Agent) ActiveSubagents() []ActiveSubagent {
@@ -1755,17 +1812,43 @@ func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	return run()
 }
 
+func updateContinuationError(err error) error {
+	return fmt.Errorf("gx could not continue the turn that the upgrade restart stopped: %w. Send the subagent a message to go on.", err)
+}
+
 func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) session.ChildReport {
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
-	err := a.runAddressedTurn(child, func() error {
+	_, checkpointed := child.Session.PendingUpdateTurn()
+	continuing := prompt == "" && checkpointed
+	run := func() error {
+		if continuing {
+			return child.ResumeRequest(ctx)
+		}
 		if prompt == "" {
 			// A recovered delegation drains helper mail without repeating its task.
 			return child.withChildren(ctx, nil)
 		}
 		return child.Run(ctx, prompt)
-	})
+	}
+	var err error
+	if continuing && task.UserStarted {
+		err = a.runTypedTurn(child, a.rootAgent().Confirm, run)
+	} else {
+		err = a.runAddressedTurn(child, run)
+	}
+	if continuing && err != nil && ctx.Err() == nil {
+		err = updateContinuationError(err)
+		if child.Session.HasPendingTurn() {
+			err = errors.Join(err, child.Session.MarkInterrupted(""))
+		}
+	}
+	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
+		if _, held := child.Session.PendingUpdateTurn(); held {
+			return session.ChildReport{}
+		}
+	}
 	report, saveErr := finishChildTurn(child, task, prompt, start, err)
 	if saveErr != nil {
 		return task.Report("failed", saveErr.Error())
@@ -1778,7 +1861,7 @@ func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start 
 	outcome, output := "completed", ""
 	if err != nil {
 		evidence := child.Session.ChildTaskEvidence(task.WorkID)
-		outcome, output = "failed", evidence.EndedOutput("Subagent failed: "+err.Error()+". Earlier tool calls may have completed; their effects are not rolled back.", "Partial result")
+		outcome, output = "failed", evidence.EndedOutput("Subagent failed: "+strings.TrimSuffix(err.Error(), ".")+". Earlier tool calls may have completed; their effects are not rolled back.", "Partial result")
 		if errors.Is(err, context.Canceled) {
 			outcome, output = "cancelled", evidence.EndedOutput("Its turn was cancelled before it finished.", "What it had written")
 		}
@@ -2087,11 +2170,17 @@ func (a *Agent) waitForChild(ctx context.Context, call model.Call, lifecycle *to
 			response["subagents"] = names
 		}
 		var err error
+		var update <-chan struct{}
+		if a.UpdateRestart != nil {
+			update = a.UpdateRestart.Requested()
+		}
 		for h.hasWork() && !queued && mail == "" && err == nil {
-			mail, err = a.nextMail(ctx, wake)
+			mail, err = a.nextMail(ctx, wake, update)
 			queued, wake = a.Session.WatchSteering()
 		}
-		if err != nil {
+		if errors.Is(err, errUpdateWait) {
+			response["result"] = err.Error()
+		} else if err != nil {
 			status = "error"
 			if ctx.Err() != nil {
 				status = "cancelled"

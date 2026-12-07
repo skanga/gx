@@ -670,6 +670,30 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 answer = "UPGRADE_PARENT_DONE"
             self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
             return
+        child_upgrade_prompts = ("Launch resumable checker.", "Wait for resumable checker.", "Run the child marker.")
+        if request.get("tools") and any(m.get("content") in child_upgrade_prompts for m in request.get("messages", [])):
+            requests.append(request)
+            step, answer = len(steps), "WAITING_FOR_CHECKER"
+            if prompt in child_upgrade_prompts[:2]:
+                step = 0
+            elif prompt == child_upgrade_prompts[2]:
+                child_started.set()
+                release_child.wait(20)
+                step = 1
+            elif request["messages"][-1].get("tool_call_id") == "call1":
+                child_continued.set()
+                allow_answer.wait(20)
+                if action == "failure":
+                    self.mcp_reply(400, b'{"error":{"message":"checker continuation unavailable","type":"invalid_request_error"}}')
+                    return
+                answer = "CHILD_USED_MARKER"
+            elif request["messages"][-1].get("tool_call_id") == "call0" and any(m.get("content") == child_upgrade_prompts[1] for m in request["messages"]):
+                step = 2
+                parent_started.set()
+            elif "CHILD_USED_MARKER" in prompt or "could not continue the turn that the upgrade restart stopped" in prompt:
+                answer = "PARENT_RECEIVED_MARKER"
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         terminal_tasks = ("Delegate terminal input.", "Read two lines in the terminal.")
         if request.get("tools") and any(m.get("content") in terminal_tasks for m in request.get("messages", [])):
             requests.append(request)
@@ -2461,6 +2485,13 @@ for outcome in ("reload", "cancel", "submit"):
 steps = []
 # The old process finishes the child. Only the replacement may ask the parent
 # to read its report; hold that response until the new terminal announces itself.
+def wait_for_saved_reply(terminal, home, answer):
+    def saved():
+        return any(m["Role"] == "assistant" and m.get("Content") == answer
+                   for path in Path(home).glob("sessions/*/*.json")
+                   for m in json.loads(path.read_text()).get("Messages", []))
+    terminal.wait_for(saved, answer)
+
 child_started, release_child = threading.Event(), threading.Event()
 report_started, release_report = threading.Event(), threading.Event()
 shutil.copy2(initial_binary, binary)
@@ -2478,7 +2509,7 @@ try:
     shutil.copy2(ordinary_binary, replacement)
     os.replace(replacement, binary)
     t.send(b"Delegate the update check.")
-    t.expect(b"UPGRADE_PARENT_DONE")
+    wait_for_saved_reply(t, update_env["GX_HOME"], "UPGRADE_PARENT_DONE")
     t.wait_for(child_started.is_set, "checker started")
     ready_file.touch()
     t.expect(b"ctrl+g to reload")
@@ -2488,7 +2519,7 @@ try:
     t.expect(b"gx has been updated to")
     t.wait_for(report_started.is_set, "replacement requested parent report")
     release_report.set()
-    t.expect(b"UPGRADE_REPORT_READ")
+    wait_for_saved_reply(t, update_env["GX_HOME"], "UPGRADE_REPORT_READ")
     parent_requests = [r["messages"] for r in requests if any(m.get("content") == "Delegate the update check." for m in r["messages"])]
     child_requests = [r["messages"] for r in requests if any(m.get("content") == "Check the upgrade fixture." for m in r["messages"])]
     assert len(parent_requests) == 3 and len(child_requests) == 2 and len(requests) == 5
@@ -2525,7 +2556,7 @@ try:
     refusal = json.loads(requests[-1]["messages"][-1]["content"])
     assert refusal["ok"] is False and refusal["error_code"] == "child_restarting"
     release_report.set()
-    t.expect(b"UPGRADE_REPORT_READ")
+    wait_for_saved_reply(t, update_env["GX_HOME"], "UPGRADE_REPORT_READ")
     t.close()
     saved = list(Path(update_env["GX_HOME"]).glob("sessions/*/*.json"))
     assert len(saved) == 1 and not json.loads(saved[0].read_text()).get("Children")
@@ -2563,7 +2594,7 @@ try:
     t.expect(b"gx has been updated to")
     t.wait_for(report_started.is_set, "resumed parent received the late report")
     release_report.set()
-    t.expect(b"UPGRADE_REPORT_READ")
+    wait_for_saved_reply(t, update_env["GX_HOME"], "UPGRADE_REPORT_READ")
     assert sum(r["messages"][-1].get("content") == "Check the upgrade fixture." for r in requests) == 1
     assert sum(str(r["messages"][-1].get("content")).startswith("Subagent report") for r in requests) == 1
     t.close()
@@ -2571,6 +2602,70 @@ finally:
     release_parent.set()
     release_child.set()
     release_report.set()
+# Exercise normal relaunch, cancellation, abrupt loss of the old process,
+# and a parent already inside its wait tool when the update arrives.
+for action in ("reload", "cancel", "crash", "wait", "failure"):
+    child_started, release_child = threading.Event(), threading.Event()
+    child_continued, allow_answer = threading.Event(), threading.Event()
+    parent_started = threading.Event()
+    marker = group_dir / ("marker-" + action)
+    steps = [("subagent", {"request": {"action":"message", "agent":"checker", "message":"Run the child marker."}}),
+             ("shell", {"command":"echo ran >> " + shlex.quote(str(marker)) + "; echo CHILD_TOOL_OUTPUT"}),
+             ("subagent", {"request":{"action":"wait"}})]
+    requests.clear()
+    shutil.copy2(initial_binary, binary)
+    ready_file.unlink()
+    state = tmp / ("child-checkpoint-" + action)
+    update_env["GX_HOME"] = str(state)
+    t = Terminal(extra_env=update_env, workdir=group_dir, second_http=True)
+    try:
+        t.send(b"Wait for resumable checker." if action == "wait" else b"Launch resumable checker.")
+        if action == "wait":
+            t.wait_for(parent_started.is_set, "parent requested wait tool")
+        else:
+            wait_for_saved_reply(t, update_env["GX_HOME"], "WAITING_FOR_CHECKER")
+        t.wait_for(child_started.is_set, "child waiting for its first reply")
+        shutil.copy2(ordinary_binary, replacement)
+        os.replace(replacement, binary)
+        ready_file.touch()
+        t.expect(b"ctrl+g to reload")
+        os.write(t.fd, b"\x07")
+        t.expect(b"restarts when the turn stops")
+        os.write(t.fd, b"keep draft")
+        t.expect(b"keep draft")
+        release_child.set()
+        def child_checkpointed():
+            return any(json.loads(path.read_text()).get("UpdateTurn")
+                       for path in state.glob("session-files/*/agents/sessions/*/*.json"))
+        root_id = next(state.glob("sessions/*/*.json")).stem
+        t.wait_for(child_checkpointed, "child saved its tool results before the next request")
+        assert marker.read_text().splitlines() == ["ran"] and not child_continued.is_set()
+        if action == "cancel":
+            os.write(t.fd, b"\x07")
+        elif action == "crash":
+            t.close(kill=True)
+            t = Terminal(extra_env=update_env, flags=("--resume="+root_id,), workdir=group_dir, second_http=True)
+        else:
+            os.write(t.fd, b"\x15")
+            t.expect(b"gx has been updated to")
+        t.wait_for(child_continued.is_set, "child requested its continuation")
+        allow_answer.set()
+        wait_for_saved_reply(t, update_env["GX_HOME"], "PARENT_RECEIVED_MARKER")
+        child_requests = [r["messages"] for r in requests if any(m.get("content") == "Run the child marker." for m in r["messages"])]
+        assert len(child_requests) == 2 and child_requests[1][:len(child_requests[0])] == child_requests[0]
+        assert child_requests[1][-1]["role"] == "tool" and "CHILD_TOOL_OUTPUT" in child_requests[1][-1]["content"]
+        assert sum(str(r["messages"][-1].get("content")).startswith("Subagent report") for r in requests) == 1
+        assert marker.read_text().splitlines() == ["ran"]
+        if action == "failure":
+            report = requests[-1]["messages"][-1]["content"]
+            assert "HTTP 400" in report and "Send the subagent a message to go on." in report
+        if action == "cancel":
+            assert b"gx has been updated" not in t.output
+            os.write(t.fd, b"\x15")
+        t.close()
+    finally:
+        release_child.set()
+        allow_answer.set()
 steps = []
 binary = ordinary_binary
 requests.clear()

@@ -25,44 +25,45 @@ import (
 // Each instance runs its own terminal event loop. Only the foreground instance
 // receives keyboard input and writes to the physical terminal.
 type instanceHost struct {
-	storage        string
-	group          profile.HostGroup
-	changed        chan struct{}
-	restartWaiting atomic.Pointer[chan struct{}]
-	awaitingPicker bool
-	recordError    string
-	out            io.Writer
-	file           *os.File
-	raw            bool
-	cooked         *term.State
-	requests       chan instanceRequest
-	exits          chan instanceExit
-	stopped        chan struct{}
-	workers        sync.WaitGroup
-	rows           []*terminalInstance
-	mu             sync.Mutex // serializes physical writes and changes of foreground
-	active         *terminalInstance
-	menu           bool
-	selected       string
-	selectCurrent  bool
-	previewRoot    *terminalInstance // protected by mu while the picker is open
-	armed          string
-	closeError     string
-	closePrevious  string
-	closing        <-chan instanceCloseResult
-	editKey        key
-	roster         []instanceMenuRow
-	snapshots      chan instanceSnapshot
-	lastFrame      string
-	search         composer
-	previewID      string
-	preview        transcriptPager
-	generation     os.FileInfo
-	number, total  int // foreground position under mu
+	storage          string
+	group            profile.HostGroup
+	changed          chan struct{}
+	restartWaiting   atomic.Pointer[chan struct{}]
+	restartRequested chan struct{} // protected by mu
+	awaitingPicker   bool
+	recordError      string
+	out              io.Writer
+	file             *os.File
+	raw              bool
+	cooked           *term.State
+	requests         chan instanceRequest
+	exits            chan instanceExit
+	stopped          chan struct{}
+	workers          sync.WaitGroup
+	rows             []*terminalInstance
+	mu               sync.Mutex // serializes physical writes and changes of foreground
+	active           *terminalInstance
+	menu             bool
+	selected         string
+	selectCurrent    bool
+	previewRoot      *terminalInstance // protected by mu while the picker is open
+	armed            string
+	closeError       string
+	closePrevious    string
+	closing          <-chan instanceCloseResult
+	editKey          key
+	roster           []instanceMenuRow
+	snapshots        chan instanceSnapshot
+	lastFrame        string
+	search           composer
+	previewID        string
+	preview          transcriptPager
+	generation       os.FileInfo
+	number, total    int // foreground position under mu
 }
 
 type terminalInstance struct {
-	heldForUpdate atomic.Pointer[chan struct{}]
+	heldForUpdate sync.Map // session ID to the restart request which paused it
 	host          *instanceHost
 	root          atomic.Pointer[session.Session]
 	notice        chan struct{}
@@ -143,15 +144,28 @@ type RelaunchRequest struct {
 	Continuing []string
 }
 
-func (i *terminalInstance) pausedForUpdate() bool {
-	wait := i.heldForUpdate.Load()
-	return wait != nil && i.host.restartWaiting.Load() == wait
+func (i *terminalInstance) Paused(id string) bool {
+	wait, ok := i.heldForUpdate.Load(id)
+	return ok && i.host.restartWaiting.Load() == wait
+}
+
+func (i *terminalInstance) Requested() <-chan struct{} {
+	h := i.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.restartRequested == nil {
+		h.restartRequested = make(chan struct{})
+		if i.Pending() {
+			close(h.restartRequested)
+		}
+	}
+	return h.restartRequested
 }
 
 func (i *terminalInstance) Pending() bool { return i.host.restartWaiting.Load() != nil }
 
 // Pause holds a checkpoint until relaunch, cancellation, or a child approval.
-func (i *terminalInstance) Pause(ctx context.Context, approval <-chan struct{}, save func() error) error {
+func (i *terminalInstance) Pause(ctx context.Context, id string, approval <-chan struct{}, save func() error) error {
 	wait := i.host.restartWaiting.Load()
 	if wait == nil {
 		return nil
@@ -159,8 +173,8 @@ func (i *terminalInstance) Pause(ctx context.Context, approval <-chan struct{}, 
 	if err := save(); err != nil {
 		return err
 	}
-	i.heldForUpdate.Store(wait)
-	defer i.heldForUpdate.Store(nil)
+	i.heldForUpdate.Store(id, wait)
+	defer i.heldForUpdate.Delete(id)
 	select {
 	case <-*wait:
 		return nil
@@ -420,7 +434,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 				request.Selected = slices.Index(h.rows, h.active)
 				for _, row := range h.rows {
 					root := row.root.Load()
-					if row.pausedForUpdate() {
+					if row.Paused(root.ID()) {
 						request.Continuing = append(request.Continuing, root.ID())
 					}
 					request.Members = append(request.Members, profile.HostMember{ID: root.SavedID(), Profile: root.AgentProfile().Name})
@@ -452,14 +466,20 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 		case ev := <-read:
 			if latestUpdate != "" && first.Relaunch != nil && h.raw && (ev.key != 0 || ev.chord != "" || ev.pasted || ev.submit) {
 				if !h.menu && !ev.pasted && (ev.key == 7 || ev.chord == "ctrl+g") {
+					h.mu.Lock()
 					wait := h.restartWaiting.Swap(nil)
 					cancelled = wait != nil
 					if cancelled {
 						close(*wait)
+						h.restartRequested = nil
 					} else {
 						waitCh := make(chan struct{})
 						h.restartWaiting.Store(&waitCh)
+						if h.restartRequested != nil {
+							close(h.restartRequested)
+						}
 					}
+					h.mu.Unlock()
 					if cancelled {
 						restartTick = nil
 					}

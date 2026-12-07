@@ -506,7 +506,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 				statusText = "update ready: ctrl+g to reload · " + t.updateLabel
 				if t.instance != nil && t.instance.host.restartWaiting.Load() != nil {
 					statusText = "update ready · restarts when idle · ctrl+g cancel · /quit skip"
-					if (t.Agent.Session.HasPendingTurn() || t.Agent.Session.HasPendingChildTasks()) && !t.instance.pausedForUpdate() {
+					if (t.Agent.Session.HasPendingTurn() || t.Agent.Session.HasPendingChildTasks()) && !t.instance.Paused(t.Agent.Session.ID()) {
 						statusText = "update ready · restarts when the turn stops · ctrl+g cancel · esc esc stop turn · /quit skip"
 					}
 				}
@@ -2162,8 +2162,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	canRestart := func() bool {
-		held := workingTurn && t.instance.pausedForUpdate()
-		if done != nil && !held || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
+		held := workingTurn && t.Agent.ReadyForUpdate()
+		if done != nil && !held || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil && !held || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
 			return false
 		}
 		if input.hasUnsentDraft() || len(t.images) != 0 || len(initialEvent) > 0 || len(clipboardKeys) > 0 || clipboard.result != nil || wireClipboard.timeout != nil || launchPrompt != "" || len(input.slash.items) > 0 || input.files != nil && !input.files.dismissed {
@@ -2176,7 +2176,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if held {
 			// Pending prompts are durable and follow the resumed turn.
-			return !t.Agent.Session.HasPendingChildTasks() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
+			return true
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 	}

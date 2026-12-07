@@ -54,7 +54,9 @@ type ApprovalPrompt struct {
 // UpdateRestart coordinates an interactive reload with a foreground agent.
 type UpdateRestart interface {
 	Pending() bool
-	Pause(context.Context, <-chan struct{}, func() error) error
+	Requested() <-chan struct{}
+	Paused(string) bool
+	Pause(context.Context, string, <-chan struct{}, func() error) error
 }
 
 type Agent struct {
@@ -125,7 +127,8 @@ type Agent struct {
 	grants                  []permissions.Grant
 	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
 
-	UpdateRestart UpdateRestart
+	UpdateRestart    UpdateRestart
+	waitingForReport atomic.Bool
 }
 
 func (a *Agent) printToolResult(text string, failed bool) {
@@ -407,7 +410,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 		if stopped {
-			if a.HookSurface == "acp" {
+			if a.HookSurface == "acp" || a.parentAgent != nil {
 				return ErrTurnCrashLoop
 			}
 			a.Print(ErrTurnCrashLoop.Error() + "\n")
@@ -490,6 +493,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	var fromUpdate bool
 	if resume {
 		checkpoint, fromUpdate = a.Session.PendingUpdateTurn()
+	}
+	if a.children != nil && a.children.restoredPrefix != nil {
+		if !resume && a.children.delivering {
+			checkpoint, fromUpdate = *a.children.restoredPrefix, true
+		}
+		a.children.restoredPrefix = nil
 	}
 	var startNote string
 	if !fromUpdate {
@@ -880,7 +889,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if a.children != nil {
 				approval = a.children.watchApproval()
 			}
-			if err := a.UpdateRestart.Pause(ctx, approval, func() error {
+			if err := a.UpdateRestart.Pause(ctx, a.Session.ID(), approval, func() error {
 				saved := session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote}
 				if reportStart && a.children.lastRequestPrefix != nil {
 					// The report extends the last parent request. Preserve the
