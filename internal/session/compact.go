@@ -71,7 +71,7 @@ func (s *Session) SwapRequestedCompaction(name string) string {
 
 // PrepareGatewayEffort decides once for the active user prompt. A checkpoint
 // can remove the update that established the running effort, so decide again
-// for that prompt against the retained turns after a new checkpoint.
+// for that prompt unless the checkpoint kept a step already sent with it.
 func (s *Session) PrepareGatewayEffort(asked string, listed []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,6 +97,14 @@ func (s *Session) PrepareGatewayEffort(asked string, listed []string) error {
 		cp := next.Checkpoints[n-1]
 		start = cp.End
 		if cp.Gateway != nil {
+			// Keep the original effort decision with any retained assistant step.
+			if current.EffortRevision > 0 {
+				for _, m := range next.Messages[max(i+1, cp.End):] {
+					if m.Role == "assistant" {
+						return nil
+					}
+				}
+			}
 			anchor = cp.Gateway.ReasoningAnchor
 		}
 		if cp.WithinTurn {

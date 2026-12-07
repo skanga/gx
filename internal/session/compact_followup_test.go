@@ -76,3 +76,47 @@ func TestGatewayCheckpointAfterSteeringNeedsCompletedBatch(t *testing.T) {
 		t.Fatalf("unexpected retained messages: %v", history)
 	}
 }
+
+func TestGatewayEffortAfterMidTurnCheckpoint(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		end  int
+		want string
+	}{
+		{"kept tool step", 4, ""},
+		{"compacted tool step", 7, "low"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := NewEphemeral(t.TempDir())
+			s.state.TurnRunning = true
+			s.state.Messages = []model.Message{
+				{Role: "user", TurnEffort: "high"}, {Role: "assistant", Content: "done"},
+				{Role: "user", TurnEffort: "low", EffortUpdate: "low"}, {Role: "assistant", Content: "done"},
+				{Role: "user", TurnEffort: "low", EffortRevision: 1},
+				{Role: "assistant", Calls: []model.Call{{ID: "call"}}}, {Role: "tool", ToolCallID: "call"},
+			}
+			block := &model.GatewayReplay{Model: "openai/gpt-6", ReasoningAnchor: "high", Parts: []json.RawMessage{json.RawMessage(`{"type":"custom","kind":"openai.compaction"}`)}}
+			if err := s.SaveGatewayCheckpoint(0, test.end, model.Message{Gateway: block}); err != nil {
+				t.Fatal(err)
+			}
+			efforts := []string{"low", "high"}
+			if err := s.PrepareGatewayEffort("low", efforts); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.state.Messages[4].EffortUpdate; got != test.want {
+				t.Fatalf("active turn update = %q, want %q", got, test.want)
+			}
+			s.state.Messages = append(s.state.Messages, model.Message{Role: "assistant", Content: "done"}, model.Message{Role: "user", TurnEffort: "low"})
+			if err := s.PrepareGatewayEffort("low", efforts); err != nil {
+				t.Fatal(err)
+			}
+			wantNext := "low"
+			if test.want == "low" {
+				wantNext = ""
+			}
+			if got := s.state.Messages[len(s.state.Messages)-1].EffortUpdate; got != wantNext {
+				t.Fatalf("next turn update = %q, want %q", got, wantNext)
+			}
+		})
+	}
+}
