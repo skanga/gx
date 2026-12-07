@@ -245,6 +245,8 @@ The POSIX terminal tests need Python 3 and Git. The terminal fixture starts with
 
 A JavaScript host can import `createMcpAdapter` from `./sdk/mcp.mjs` and pass it an initialized MCP client. Select resource URIs and prompts explicitly. The adapter returns their text in `instructions` and callable tools in `tools`. Pass the instructions as part of the system prompt to `gx ask`. The host owns tool execution and can call `adapter.close()` to close the client.
 
+JavaScript hosts can also import `createSkillsAdapter` from `./sdk/skills.mjs` to combine skill instructions, text resources, and host tools. In Node.js, `loadSkillFile(path, options)` from `./sdk/skills-node.mjs` reads a Markdown file with optional `name` and `description` frontmatter. Pass the resulting records to `createSkillsAdapter`. Its `instructions` can be supplied to `gx ask --system`, and the host retains the callable tools.
+
 ```js
 const adapter = await createMcpAdapter(client, {
   resources: ["memory://project"],

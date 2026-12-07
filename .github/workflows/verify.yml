@@ -26,6 +26,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test sdk/mcp.test.mjs sdk/skills.test.mjs
       - run: go env GOOS GOARCH
       - run: go vet ./...
       - run: go test -count=1 -v ./...
