@@ -60,7 +60,7 @@ func (w *Workspace) ChildWorkspace() *Workspace {
 	child.jobs = new(shellJobs)
 	child.fetchCache = new(webfetch.Cache)
 	child.WebArtifacts = nil
-	child.WebEvents = webfetch.Events{}
+	child.WebEvents = webfetch.Events{Subagent: true}
 	child.MCP = nil
 	child.ShellSteering = nil
 	return &child

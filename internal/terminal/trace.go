@@ -35,7 +35,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 			latest[event.Server] = event.Reason
 		}
 	}
-	var problems []map[string]any
+	network, problems := fetchTraceRows()
 	for _, server := range servers {
 		if server.Issue == "" {
 			continue
@@ -70,6 +70,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 			mcp.SignInEvent
 		}{"mcp_sign_in_event", event})
 	}
+	rows = append(rows, network...)
 	rows = append(rows, map[string]any{"type": "end", "records": len(rows)})
 	f, err := os.CreateTemp("", fmt.Sprintf("gx-trace-%s-*.jsonl", now.Format("2006-01-02-150405")))
 	if err != nil {

@@ -19,6 +19,9 @@ func init() {
 			if err := os.WriteFile(marker, nil, 0600); err != nil {
 				return nil, err
 			}
+			if os.Getenv("GX_FIXTURE_DNS_TIMEOUT") == "1" {
+				return nil, context.DeadlineExceeded
+			}
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},

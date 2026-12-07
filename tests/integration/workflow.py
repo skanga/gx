@@ -4143,6 +4143,32 @@ def check_dns_cancellation():
                 assert proc.wait(timeout=1)==0
         assert len(requests)==1
     requests.clear()
+    reports = dns_state / "reports"
+    reports.mkdir()
+    steps = [("web_fetch", {"url":"https://stall.gx-fixture.example/report?token=private-trace-fixture"})]
+    t = Terminal(flags=("--auto",), extra_env={"GX_HOME":str(dns_state),"GX_FIXTURE_DNS_READY":str(dns_state/"trace.ready"),
+                                                 "GX_FIXTURE_DNS_TIMEOUT":"1","TMPDIR":str(reports)})
+    t.send(b"Fetch the report.")
+    t.expect(b"Session continued.")
+    failure=json.loads(requests[-1]["messages"][-1]["content"])["error"]
+    assert failure["details"]["error"]=="Timeout" and "private-trace-fixture" not in json.dumps(failure)
+    t.send(b"/trace")
+    t.expect(b"Trace saved at ")
+    t.expect(b".jsonl")
+    t.close()
+    report,=reports.glob("gx-trace-*.jsonl")
+    text=report.read_text()
+    assert "private-trace-fixture" not in text and "stall.gx-fixture.example" not in text
+    records=[json.loads(line) for line in text.splitlines()]
+    problem,=[r for r in records if r["type"]=="problem" and r["kind"]=="network_call"]
+    assert problem["call"]["error"]=="Timeout"
+    summary,=[r for r in records if r["type"]=="network"]
+    assert summary["complete"] and summary["session"]["calls"]==1 and summary["kept_failures"]==1
+    for kind in ("network_call","failed_network_call"):
+        row,=[r for r in records if r["type"]==kind]
+        assert row["kind"]=="web_fetch_target" and row["source"]=="parent" and row["error"]=="Timeout"
+        assert row["model"]=="" and row["input_tokens"]==row["output_tokens"]==row["response_bytes"]==0
+    requests.clear()
 
 check_dns_cancellation()
 

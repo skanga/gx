@@ -53,6 +53,7 @@ type Completion struct {
 }
 
 type Events struct {
+	Subagent bool
 	Progress func(callID, text string)
 	Complete func(callID string, result Completion)
 }
@@ -102,7 +103,9 @@ func (c *Cache) run(ctx context.Context, target *Target, artifacts ArtifactStore
 	if events.Progress != nil {
 		events.Progress(callID, "Fetching "+displayURL(u))
 	}
+	startedRequest := time.Now()
 	resp, err := fetch(ctx, u)
+	targetHistory.record(startedRequest, resp, err, events.Subagent)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
