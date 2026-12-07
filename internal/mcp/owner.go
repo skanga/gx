@@ -192,7 +192,12 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				}
 			})()
 		}
-		return server.conn.exchangeStdio(upstream, next.Method, ctx)
+		response, err := server.conn.exchangeStdio(upstream, next.Method, ctx)
+		if errors.Is(err, malformedRound) {
+			return map[string]json.RawMessage{"gx/malformed": json.RawMessage("true"), "result": json.RawMessage("{}")}, nil
+		}
+		delete(response, "gx/malformed")
+		return response, err
 	}
 	if server.err != nil {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
@@ -360,7 +365,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 
 func ownerReply(id int, response map[string]json.RawMessage) map[string]any {
 	reply := map[string]any{"id": id}
-	for _, key := range []string{"error", "result"} {
+	for _, key := range []string{"error", "result", "gx/malformed"} {
 		if field := response[key]; field != nil {
 			reply[key] = field
 		}

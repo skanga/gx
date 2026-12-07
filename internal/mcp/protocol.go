@@ -51,7 +51,8 @@ type rpcClient struct {
 	writeSlot                chan struct{}
 	writeDeadline            func(time.Time) error
 	pendingMu                sync.Mutex
-	pending                  map[string]chan wireReply
+	pending                  map[string]*pendingStdio
+	refusedGrace             time.Duration
 	readErr                  error
 	notices                  subscription
 	generation               atomic.Uint64

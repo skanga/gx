@@ -105,7 +105,7 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 }
 
 func newStdioClient(input io.WriteCloser) *rpcClient {
-	c := &rpcClient{in: input, writeSlot: make(chan struct{}, 1), pending: make(map[string]chan wireReply)}
+	c := &rpcClient{in: input, writeSlot: make(chan struct{}, 1), pending: make(map[string]*pendingStdio), refusedGrace: 30 * time.Second}
 	if w, ok := input.(interface{ SetWriteDeadline(time.Time) error }); ok && w.SetWriteDeadline(time.Time{}) == nil {
 		c.writeDeadline = w.SetWriteDeadline
 	}
@@ -137,8 +137,9 @@ func (e *lostToolCall) Error() string { return "The tool may have run." }
 func (e *lostToolCall) Unwrap() error { return e.cause }
 
 type wireReply struct {
-	msg map[string]json.RawMessage
-	err error
+	cancel bool
+	msg    map[string]json.RawMessage
+	err    error
 }
 
 func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
@@ -158,7 +159,7 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 		c.pendingMu.Unlock()
 		return nil, err
 	}
-	c.pending[id] = ch
+	c.pending[id] = &pendingStdio{reply: ch, normal: method != "initialize" && method != "subscriptions/listen"}
 	c.pendingMu.Unlock()
 	var err error
 	if ctx.Done() != nil && c.writeDeadline != nil {
@@ -168,7 +169,7 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 	}
 	if err != nil {
 		c.pendingMu.Lock()
-		delete(c.pending, id)
+		c.removePending(id)
 		c.pendingMu.Unlock()
 		return nil, err
 	}
@@ -184,9 +185,16 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 			c.cancelStdio(req["id"].(int))
 		}
 		c.pendingMu.Lock()
-		delete(c.pending, id)
+		c.removePending(id)
 		c.pendingMu.Unlock()
 		return nil, ctx.Err()
+	}
+	if reply.cancel {
+		c.cancelStdio(req["id"].(int))
+		return nil, malformedRound
+	}
+	if c.sharedPeer && string(reply.msg["gx/malformed"]) == "true" {
+		return nil, malformedRound
 	}
 	if reply.err != nil {
 		if method == "tools/call" {
@@ -252,9 +260,9 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		defer c.pendingMu.Unlock()
 		c.dead.Store(true)
 		c.readErr = terminalErr
-		for id, ch := range c.pending {
-			ch <- wireReply{err: terminalErr}
-			delete(c.pending, id)
+		for id, request := range c.pending {
+			request.reply <- wireReply{err: terminalErr}
+			c.removePending(id)
 		}
 	}()
 	for lines.Scan() {
@@ -263,15 +271,13 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 			continue
 		}
 		msg, err := object(line)
-		if err == nil && string(msg["jsonrpc"]) != `"2.0"` {
-			if msg["id"] == nil && msg["method"] != nil {
-				continue
-			}
-			err = errors.New("invalid JSON-RPC version")
+		why := "it isn't valid JSON-RPC"
+		if err == nil {
+			why = stdioEnvelopeProblem(msg)
 		}
-		if err != nil {
-			terminalErr = err
-			return
+		if why != "" {
+			c.refuseStdioLine(line, why)
+			continue
 		}
 		if c.sharedPeer && string(msg["method"]) == `"gx/replyTooLarge"` && msg["id"] == nil {
 			terminalErr = errMessageTooLarge
@@ -300,16 +306,16 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		if c.observe(msg) {
 			continue
 		}
-		id := string(msg["id"])
+		id := stdioResponseID(msg["id"])
 		if token, err := strconv.Atoi(id); err == nil {
 			if w, ok := c.progress.Load(token); ok {
 				w.(*progressWatch).seal()
 			}
 		}
 		c.pendingMu.Lock()
-		if ch := c.pending[id]; ch != nil {
-			delete(c.pending, id)
-			ch <- wireReply{msg: msg}
+		if request := c.pending[id]; request != nil {
+			c.removePending(id)
+			request.reply <- wireReply{msg: msg}
 		}
 		c.pendingMu.Unlock()
 	}

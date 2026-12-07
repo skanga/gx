@@ -153,6 +153,9 @@ func TestPrivateStdioCancelByRequestID(t *testing.T) {
 	if err := <-second; err != nil {
 		t.Fatal(err)
 	}
+	if err := <-run(ctx, "malformed"); err == nil || !strings.Contains(err.Error(), "invalid reply") {
+		t.Fatalf("truncated reply: %v", err)
+	}
 	if err := <-run(ctx, "later"); err != nil {
 		t.Fatal(err)
 	}
@@ -202,6 +205,86 @@ func TestServerMessageBoundary(t *testing.T) {
 			} else if scan.Scan() || !errors.Is(scan.Err(), errMessageTooLarge) {
 				t.Fatalf("accepted overflow ending %q: %v", ending, scan.Err())
 			}
+		}
+	}
+}
+
+func TestStdioRefusedLineIsolatedByRequest(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(5 * time.Second))
+	c := newStdioClient(client)
+	c.refusedGrace = 150 * time.Millisecond
+	go c.readStdio(bufio.NewScanner(client))
+	decoder := json.NewDecoder(server)
+	start := func() (int, <-chan error) {
+		t.Helper()
+		out := make(chan error, 1)
+		go func() {
+			_, err := c.call("tools/call", map[string]any{})
+			out <- err
+		}()
+		var req struct{ ID int }
+		if err := decoder.Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		return req.ID, out
+	}
+	line := func(format string, args ...any) {
+		t.Helper()
+		if _, err := fmt.Fprintf(server, format+"\n", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	progress := func(id int, n int) {
+		line(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%d,"progress":%d}}`, id, n)
+	}
+	silent, stalled := start()
+	active, working := start()
+	progress(silent, 5)
+	line("unreadable")
+	progress(silent, 5)
+	progress(active, 1)
+	later, fresh := start()
+	var cancel struct {
+		Method string
+		Params struct{ RequestID int }
+	}
+	if err := decoder.Decode(&cancel); err != nil || cancel.Method != "notifications/cancelled" || cancel.Params.RequestID != silent {
+		t.Fatalf("cancel = %+v, %v", cancel, err)
+	}
+	if err := <-stalled; !errors.Is(err, malformedRound) {
+		t.Fatal(err)
+	}
+	line(`{"jsonrpc":"2.0","id":%d,"result":{}}`, active)
+	if err := <-working; err != nil {
+		t.Fatal(err)
+	}
+	line(`{"jsonrpc":"2.0","id":"%d","result":{}}`, later)
+	if err := <-fresh; err != nil {
+		t.Fatal(err)
+	}
+
+	broken, failed := start()
+	line(`{"id":%d,"result":`, broken)
+	var protocol *responseError
+	if err := <-failed; !errors.As(err, &protocol) || protocol.Code != -32600 {
+		t.Fatal(err)
+	}
+}
+
+func TestRefusedStdioResponseID(t *testing.T) {
+	for frame, want := range map[string]string{
+		`{"id":7,"result":`:        "7",
+		`{"id":"7","result":42}`:   "7",
+		`{"id":7,"id":`:            "",
+		`{"id":7,"params":`:        "",
+		`{"id":7,"method":"ping"}`: "",
+		`{"result":{"id":7}`:       "",
+	} {
+		if got := refusedResponseID([]byte(frame)); got != want {
+			t.Errorf("%s: got %q, want %q", frame, got, want)
 		}
 	}
 }

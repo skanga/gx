@@ -221,7 +221,9 @@ for line in sys.stdin:
             continue
         if mode == "overlapping-calls":
             tag = msg["params"]["arguments"]["tag"]
-            if tag in ("first", "second"):
+            if tag == "malformed":
+                print('{"jsonrpc":"2.0","id":%d,"result":' % msg["id"], flush=True)
+            elif tag in ("first", "second"):
                 held_calls[tag] = msg["id"]
                 send(dict(method="notifications/progress", params=dict(progressToken=msg["id"], progress=0, message=tag)))
                 Path(os.environ["WIRE"] + "." + tag).touch()
