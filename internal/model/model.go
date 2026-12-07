@@ -77,6 +77,7 @@ func (s SkillSpan) Matches(text string) bool {
 }
 
 type GatewayReplay struct {
+	Model    string            `json:"model,omitempty"`
 	Parts    []json.RawMessage `json:"parts"`
 	Continue bool              `json:"continue,omitempty"`
 }

@@ -599,6 +599,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         reply = [{"type":"tool-call","toolCallId":"filter","toolName":"toolbox",
                                   "input":{"run":"web_search","arguments":{"query":"tea","allowed_domains":["one"],"blocked_domains":["two"]}}},
                                  {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                    if "Show two provider messages." in json.dumps(request["prompt"]):
+                        reply = [{"type":"text-start","id":"A","providerMetadata":{"openai":{"itemId":"item-A","phase":"commentary"}}},
+                                 {"type":"text-delta","id":"A","delta":"Checking sources."},{"type":"text-end","id":"A"},
+                                 {"type":"reasoning-start","id":"r","providerMetadata":{"anthropic":{"id":"private-replay-id"}}},
+                                 {"type":"reasoning-end","id":"r","providerMetadata":{"anthropic":{"signature":"private-replay-signature"}}},
+                                 {"type":"text-start","id":"B","providerMetadata":{"openai":{"itemId":"item-B","phase":"final_answer"}}},
+                                 {"type":"text-delta","id":"B","delta":"Found the answer."},{"type":"text-end","id":"B"},
+                                 {"type":"finish","finishReason":{"unified":"stop"}}]
                     if "Receive preliminary search results." in json.dumps(request["prompt"]):
                         reply.insert(1,{"type":"tool-result","toolCallId":"direct_search","preliminary":True,"result":{"partial":"PRELIMINARY_ONLY"}})
                     if "Receive a duplicate write batch." in json.dumps(request["prompt"]):
@@ -7746,6 +7754,22 @@ def check_search_admission():
     assert len(hosted_search_requests)==1 and not (repo / "duplicate-side-effect.txt").exists()
     hosted_search_requests.clear()
 
+def check_gateway_message_resume():
+    t=Terminal(model="native-model",extra_env=search_env,flags=("ask","--auto","--json","Show two provider messages."),first_output=b"Checking sources.")
+    t.close(finished=True)
+    result=json.loads(t.output[t.output.index(b"{"):])
+    assert result["output"]=="Checking sources.\n\nFound the answer.", result["output"]
+    assert b"private-replay" not in t.output
+    t=Terminal(model="native-model",extra_env=search_env,flags=("ask","--auto","--json","--resume",result["session_id"],"Recall the provider messages."),first_output=b"release notes")
+    t.close(finished=True)
+    assert len(hosted_search_requests)==2 and b"private-replay" not in t.output
+    parts=next(msg["content"] for msg in hosted_search_requests[1]["prompt"] if msg["role"]=="assistant")
+    assert [p["type"] for p in parts]==["text","reasoning","text"], parts
+    assert [p["text"] for p in parts if p["type"]=="text"]==["Checking sources.","Found the answer."]
+    assert parts[1]["providerOptions"]["anthropic"]=={"id":"private-replay-id","signature":"private-replay-signature"}
+    hosted_search_requests.clear()
+
+check_gateway_message_resume()
 check_search_admission()
 t = Terminal(model="native-model", extra_env=search_env, flags=("ask", "--auto", "--json", "Find the release notes."),
              first_output=b"Searching web")

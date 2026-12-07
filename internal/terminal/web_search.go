@@ -120,8 +120,16 @@ func webSearchLabel(call model.Call, status string) (site, row string) {
 }
 
 // Replay the assistant text and hosted calls in their saved stream order.
-func (t *Terminal) replayGatewayParts(parts []json.RawMessage) {
+func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string) {
 	calls := map[string]model.Call{}
+	var text strings.Builder
+	flush := func() {
+		if text.Len() > 0 {
+			t.flushGroup()
+			t.replayAssistant(text.String())
+			text.Reset()
+		}
+	}
 	for _, raw := range parts {
 		var p struct {
 			Type, Text, ToolName, ToolCallID string
@@ -132,17 +140,28 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage) {
 		}
 		switch p.Type {
 		case "text":
-			t.flushGroup()
-			t.replayAssistant(p.Text)
+			if !strings.HasPrefix(remaining, p.Text) && strings.HasPrefix(remaining, "\n\n"+p.Text) {
+				if text.Len() > 0 {
+					text.WriteString("\n\n")
+				}
+				remaining = remaining[2:]
+			}
+			text.WriteString(p.Text)
+			remaining = strings.TrimPrefix(remaining, p.Text)
 		case "tool-call":
+			if p.ToolName != "exa_search" && p.ToolName != "parallel_search" && p.ToolName != "perplexity_search" {
+				continue
+			}
 			calls[p.ToolCallID] = model.Call{ID: p.ToolCallID, Name: "web_search", HostedName: p.ToolName, Arguments: string(p.Input)}
 		case "tool-result":
 			if call, ok := calls[p.ToolCallID]; ok {
+				flush()
 				t.observeTool(call, "", "completed", "", nil, false)
 				delete(calls, p.ToolCallID)
 			}
 		}
 	}
+	flush()
 }
 
 // Preserve the row indexes for this transcript entry when later calls join its group.

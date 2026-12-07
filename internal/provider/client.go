@@ -204,7 +204,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
 	var body object
 	if c.Protocol == "gateway" {
-		return gatewayBody(history, tools), nil
+		return gatewayBody(name, history, tools), nil
 	}
 	if c.anthropic() {
 		var err error

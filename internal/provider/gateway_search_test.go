@@ -32,7 +32,7 @@ func TestGatewaySearchReplay(t *testing.T) {
 	if err = json.Unmarshal(saved, &restored); err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := json.Marshal(gatewayBody([]model.Message{restored}, nil)["prompt"])
+	prompt, err := json.Marshal(gatewayBody("m", []model.Message{restored}, nil)["prompt"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,5 +93,82 @@ func TestGatewayToolAdmission(t *testing.T) {
 				t.Fatalf("replayed %s, error %v", raw, err)
 			}
 		})
+	}
+}
+
+func TestGatewayMessageReplay(t *testing.T) {
+	frames := []string{
+		`{"type":"text-start","id":"A","providerMetadata":{"openai":{"itemId":"A","phase":"commentary"}}}`,
+		`{"type":"text-delta","id":"A","delta":"Looking."}`,
+		`{"type":"text-end","id":"A"}`,
+		`{"type":"reasoning-start","id":"r","providerMetadata":{"anthropic":{"id":"opaque","signature":"partial"}}}`,
+		`{"type":"reasoning-delta","id":"r","delta":"hidden"}`,
+		`{"type":"reasoning-end","id":"r","providerMetadata":{"anthropic":{"signature":"before"}}}`,
+		`{"type":"text-start","id":"E","providerMetadata":{"openai":{"itemId":"E"}}}`,
+		`{"type":"text-end","id":"E"}`,
+		`{"type":"reasoning-start","id":"r"}`,
+		`{"type":"reasoning-end","id":"r","providerMetadata":{"anthropic":{"signature":"after"}}}`,
+		`{"type":"text-start","id":"A","providerMetadata":{"openai":{"itemId":"B","phase":"final_answer"}}}`,
+		`{"type":"text-delta","id":"A","delta":"Found."}`,
+		`{"type":"text-end","id":"A"}`,
+		`{"type":"finish","finishReason":{"unified":"stop"}}`,
+	}
+	var shown strings.Builder
+	msg, err := readGatewayReply(strings.NewReader(events(frames...)), func(s string) { shown.WriteString(s) }, "m")
+	if err != nil || msg.Content != "Looking.\n\nFound." || shown.String() != msg.Content || msg.Gateway == nil || len(msg.Gateway.Parts) != 5 {
+		t.Fatal(msg, err)
+	}
+	for i, want := range []string{`"text":"Looking."`, `"id":"opaque","signature":"before"`, `"itemId":"E"`, `"signature":"after"`, `"text":"Found."`} {
+		if !strings.Contains(string(msg.Gateway.Parts[i]), want) {
+			t.Fatal(string(msg.Gateway.Parts[i]))
+		}
+	}
+	saved, _ := json.Marshal(msg)
+	var restored model.Message
+	if err = json.Unmarshal(saved, &restored); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"m", "different"} {
+		wire, _ := json.Marshal(gatewayBody(name, []model.Message{restored}, nil))
+		if strings.Contains(string(wire), "opaque") != (name == "m") || !strings.Contains(string(wire), "Found.") {
+			t.Fatal(string(wire))
+		}
+	}
+	for _, kind := range []string{"reasoning", "text"} {
+		wire := events(`{"type":"`+kind+`-start","id":"s"}`, `{"type":"`+kind+`-end","id":"s"}`, `{"type":"`+kind+`-delta","id":"s","delta":""}`)
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if err != errGatewayState {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGatewayReplaysCompactionAndToolSignatures(t *testing.T) {
+	frames := []string{
+		`{"type":"custom","kind":"anthropic.message_start","providerMetadata":{"anthropic":{"id":"ignored"}}}`,
+		`{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"cmp","encryptedContent":"opaque"}}}`,
+		`{"type":"tool-call","toolCallId":"not:portable","toolName":"read_file","input":{"path":"one"},"providerMetadata":{"vertex":{"thoughtSignature":"signed"}}}`,
+		`{"type":"text-delta","delta":"Reading."}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
+	}
+	msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+	if err != nil || len(msg.Calls) != 1 || msg.Gateway == nil {
+		t.Fatal(msg, err)
+	}
+	msg.Calls[0].ID = "gx_call_1"
+	for _, name := range []string{"m", "different"} {
+		parts := gatewayMessageParts(name, msg)
+		encoded, err := json.Marshal(parts)
+		wire := string(encoded)
+		if err != nil || strings.Count(wire, "gx_call_1") != 1 || strings.Contains(wire, "not:portable") || strings.Contains(wire, "gx-local-call") || strings.Contains(wire, "ignored") {
+			t.Fatal(wire, err)
+		}
+		if name == "m" {
+			if len(parts) != 3 || !strings.Contains(wire, "opaque") || !strings.Contains(wire, "signed") || strings.Index(wire, "gx_call_1") > strings.Index(wire, "Reading.") {
+				t.Fatal(wire)
+			}
+		} else if len(parts) != 2 || strings.Contains(wire, "opaque") || strings.Contains(wire, "signed") {
+			t.Fatal(wire)
+		}
 	}
 }
