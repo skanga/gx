@@ -3695,8 +3695,8 @@ t.close()
 # A TTY command that exits after input has the same identity on its final row.
 script = repo / "finish-story.sh"
 script.write_text('read -r answer\nprintf "%s" "$answer"\n', encoding="utf-8")
-steps = [("shell", {"command": "sh ./finish-story.sh", "tty": True, "yield_time_ms": 0}),
-         ("shell", story_followup("interact", chars="finished\n", yield_time_ms=2000))]
+steps = [("shell", {"command": "sh ./finish-story.sh", "tty": True, "profile": "clean", "yield_time_ms": 0}),
+         ("shell", story_followup("interact", chars="finished\n", yield_time_ms=10000))]
 requests.clear()
 t = Terminal(extra_env=job_env)
 t.send(b"Send input to the fixture script.")
