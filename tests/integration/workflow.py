@@ -464,7 +464,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/menu-auth":
             self.rfile.read(int(self.headers["Content-Length"]))
-            self.mcp_reply(401, **{"WWW-Authenticate": "Bearer"})
+            self.mcp_reply(401, **{"WWW-Authenticate": 'Basic realm="other", Bearer error="invalid_token", error_description="No authorization provided"'})
             return
         if self.path == "/login-wait":
             self.rfile.read(int(self.headers["Content-Length"]))
@@ -2582,6 +2582,10 @@ for name in ("first", "second"):
     t.send(b"Create the next reviewer.")
     t.expect(b"Session continued.")
     t.expect(b"Session continued.")
+    # Replies can render while the main turn is still finishing.
+    states = re.findall(rb"\x1b\]7501;state=([a-z]+):app=gx", t.output)
+    if states[-1] == b"working":
+        t.expect(b"state=done:app=gx")
 t.close()
 requests.clear()
 steps = [("shell", {"command": "touch sibling-started; while [ ! -f sibling-release ]; do sleep .05; done",
@@ -9259,12 +9263,24 @@ menu_grants.write_text(json.dumps({"version": 2, "servers": [{
         "access": "menu-private-token", "method": "none", "client_id": "fixture",
         "token_endpoint": f"http://127.0.0.1:{port}/token", "resource": menu_url})}]}))
 menu_grants.chmod(0o600)
+requests.clear()
+steps = [("toolbox", {"search": "echo", "server": "web"})]
+t = Terminal(extra_env={"GX_HOME": str(login_home)}, flags=("ask", "--yolo", "--no-save", "--no-color", "Find the web tools."),
+             first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+menu_result = next(json.loads(m["content"]) for m in requests[-1]["messages"] if m["role"] == "tool")
+auth_result = menu_result["authentication_required"]
+assert auth_result["interactive"] and auth_result["server"] == "web"
+assert 'web refused the saved login (invalid_token: &quot;No authorization provided&quot;).' in auth_result["message"]
+assert "gx mcp login web" in auth_result["message"] and "menu-private-token" not in json.dumps(requests)
 t = Terminal(extra_env={"GX_HOME": str(login_home)})
 t.send(b"/mcp")
 t.expect(b"MCP servers")
 t.send(b"")
 t.expect(b"/mcp login web")
 t.expect(b"/mcp logout web")
+assert b'web refused the saved login (invalid_token: "No authorization provided").' in t.output
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Signed out of web here")
 t.expect(b"/mcp login web")

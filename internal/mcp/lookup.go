@@ -71,6 +71,9 @@ func (r *Runtime) Lookup(verb, target string) (string, error) {
 			return "", unavailable
 		}
 		if err = r.load(s); err != nil {
+			if why := r.loginGuidance(s, err); why != "" {
+				return "", errors.New(why)
+			}
 			why := s.environmentProblem()
 			if why == "" {
 				why = s.failureMessage(err)
@@ -105,6 +108,8 @@ func (r *Runtime) Lookup(verb, target string) (string, error) {
 	switch {
 	case result.State == "server_not_found":
 		problem = "No MCP server by that name is available to this agent."
+	case result.Authentication != nil && result.Authentication.Interactive:
+		problem = result.Authentication.Message
 	case result.Authentication != nil:
 		problem = fmt.Sprintf("MCP server '%s' needs %s set before gx starts.", result.Authentication.Server, result.Authentication.Environment)
 	case result.Failure != "":

@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -26,8 +25,6 @@ type issuerMetadata struct {
 	CheckIssuer    bool     `json:"authorization_response_iss_parameter_supported"`
 	ClientMetadata bool     `json:"client_id_metadata_document_supported"`
 }
-
-var challengeParameter = regexp.MustCompile(`(?i)(?:^|[,\s]+)(resource_metadata|scope)\s*=\s*(?:"([^"]*)"|([^,\s]+))`)
 
 func loginHTTPClient() *http.Client {
 	return &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -99,23 +96,12 @@ func discoverLogin(ctx context.Context, s Server) (issuerMetadata, string, []str
 	if err == nil {
 		resp.Body.Close()
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			for _, challenge := range resp.Header.Values("WWW-Authenticate") {
-				if !strings.Contains(strings.ToLower(challenge), "bearer ") {
-					continue
-				}
-				for _, m := range challengeParameter.FindAllStringSubmatch(challenge, -1) {
-					v := m[2]
-					if v == "" {
-						v = m[3]
-					}
-					if strings.EqualFold(m[1], "scope") {
-						scopes = strings.Fields(v)
-						continue
-					}
-					u, err := endpoint.Parse(v)
-					if err == nil && strings.EqualFold(endpointOrigin(u), endpointOrigin(endpoint)) && validateEndpoint(u.String()) == nil {
-						candidates = append(candidates, u.String())
-					}
+			params := bearerParameters(resp.Header)
+			scopes = strings.Fields(params["scope"])
+			if v := params["resource_metadata"]; v != "" {
+				u, err := endpoint.Parse(v)
+				if err == nil && strings.EqualFold(endpointOrigin(u), endpointOrigin(endpoint)) && validateEndpoint(u.String()) == nil {
+					candidates = append(candidates, u.String())
 				}
 			}
 		}

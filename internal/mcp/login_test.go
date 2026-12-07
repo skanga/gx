@@ -40,7 +40,7 @@ func (l *callbackListener) Addr() net.Addr {
 func (l *callbackListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 
 func TestLoginThroughCallbackAndRestore(t *testing.T) {
-	for _, mode := range []string{"browser", "paste", "browser-with-paste", "loopback-after-eof"} {
+	for _, mode := range []string{"browser", "paste", "browser-with-paste", "loopback-after-eof", "refused", "refused-refresh", "refused-retry"} {
 		t.Run(mode, func(t *testing.T) { testLoginThroughCallbackAndRestore(t, mode) })
 	}
 }
@@ -69,6 +69,8 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	if !kept {
 		t.Fatal("failed to seed prior sign-out")
 	}
+	refusal := strings.HasPrefix(mode, "refused")
+	var refreshes int
 	var challenge string
 	var requests []string
 	old := http.DefaultTransport
@@ -81,7 +83,15 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		switch req.URL.Path {
 		case "/docs":
 			if req.Header.Get("Authorization") == "Bearer private-fixture" {
+				if refusal {
+					status = 401
+					headers.Set("WWW-Authenticate", `Bearer error=invalid_token, error_description="No authorization provided"`)
+				}
 				response = map[string]any{}
+				break
+			}
+			if req.Header.Get("Authorization") == "Bearer renewed-fixture" {
+				status = 503
 				break
 			}
 			status = 401
@@ -104,11 +114,24 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			}
 			status = 204
 		case "/token":
+			if req.FormValue("grant_type") == "refresh_token" {
+				refreshes++
+				if mode == "refused-refresh" {
+					status = 429
+				} else {
+					response = map[string]string{"access_token": "renewed-fixture", "token_type": "Bearer"}
+				}
+				break
+			}
 			sum := sha256.Sum256([]byte(req.FormValue("code_verifier")))
 			if challenge != base64.RawURLEncoding.EncodeToString(sum[:]) || req.FormValue("code") != "approved" || req.FormValue("client_id") != "registered-client" || req.FormValue("resource") != resource {
 				t.Error("bad token exchange")
 			}
-			response = map[string]any{"access_token": "private-fixture", "refresh_token": "private-refresh", "token_type": "Bearer", "expires_in": 3600}
+			reply := map[string]any{"access_token": "private-fixture", "token_type": "Bearer", "expires_in": 3600}
+			if mode != "refused" {
+				reply["refresh_token"] = "private-refresh"
+			}
+			response = reply
 		default:
 			t.Errorf("unexpected request %s", req.URL)
 			status = 404
@@ -147,7 +170,7 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		}
 	}
 	var output bytes.Buffer
-	if mode != "browser" {
+	if mode != "browser" && !refusal {
 		// The prompt has finished writing before login starts reading.
 		attempt := 0
 		r.LoginReadLine = func(ctx context.Context) (string, error) {
@@ -179,15 +202,28 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			}
 		}
 	}
-	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser" || mode == "browser-with-paste", func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
+	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser" || mode == "browser-with-paste" || refusal, func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
 		if mode == "browser-with-paste" {
 			return
 		}
-		if mode != "browser" {
+		if mode != "browser" && !refusal {
 			t.Fatal("opened browser during manual login")
 		}
 		browser(ctx, raw)
 	})
+	if refusal {
+		const want = `Couldn't sign in to docs: docs refused the new login (invalid_token: "No authorization provided").`
+		if err == nil || err.Error() != want || strings.Contains(output.String(), "Signed in") {
+			t.Fatalf("unexpected refusal: %v, output %q", err, output.String())
+		}
+		if (refreshes == 1) != (mode != "refused") || refreshes > 1 {
+			t.Fatalf("unexpected refresh count %d", refreshes)
+		}
+		if _, found, err := storedCredential(ctx, storage, cwd, *r.server("docs"), nil); err != nil || found {
+			t.Fatal("refused grant was saved", err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

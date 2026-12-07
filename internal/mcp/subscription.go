@@ -150,7 +150,7 @@ func (w *httpWire) listenOnce(ctx context.Context, message map[string]any, c *rp
 	req.Header.Set("Mcp-Method", "subscriptions/listen")
 	resp, err := w.send(req, true)
 	if err != nil {
-		return ctx.Err() == nil
+		return ctx.Err() == nil && !needsHTTPLogin(err)
 	}
 	defer resp.Body.Close()
 	if !isEventStream(resp) {
@@ -221,7 +221,7 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 	}
 	resp, err := w.send(req, true)
 	if err != nil {
-		return ctx.Err() == nil
+		return ctx.Err() == nil && !needsHTTPLogin(err)
 	}
 	defer resp.Body.Close()
 	if !isEventStream(resp) {

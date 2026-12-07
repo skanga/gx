@@ -27,7 +27,7 @@ func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returne
 var errForbiddenChallenge = fmt.Errorf("authentication required: %w", httpStatusError(http.StatusForbidden))
 
 func needsHTTPLogin(err error) bool {
-	return errors.Is(err, httpStatusError(http.StatusUnauthorized)) || errors.Is(err, errForbiddenChallenge)
+	return errors.Is(err, httpStatusError(http.StatusUnauthorized)) || errors.Is(err, errForbiddenChallenge) || errors.Is(err, errRefreshRefused)
 }
 
 var errSessionRejected = fmt.Errorf("expired MCP session: %w", httpStatusError(http.StatusNotFound))
@@ -131,8 +131,8 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 	resp.Body.Close()
 	resp.Body = http.NoBody
 	access, err := renewAccess(req.Context(), w.storage, w.cwd, w.server, token)
-	if errors.Is(err, errRefreshRefused) || (access == "" && err == nil) {
-		return resp, nil
+	if access == "" && err == nil {
+		return nil, refusedLogin(w.server.Name, "saved", token, resp.Header)
 	}
 	if err != nil {
 		return nil, err
@@ -145,7 +145,12 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 			return nil, err
 		}
 	}
-	return w.client.Do(retry)
+	resp, err = w.client.Do(retry)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return nil, refusedLogin(w.server.Name, "saved", access, resp.Header)
+	}
+	return resp, err
 }
 
 // A legacy session receives an explicit cancellation POST. Modern HTTP
@@ -231,6 +236,9 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if needsHTTPLogin(err) {
+			return nil, err
 		}
 		return nil, errors.New("MCP HTTP request failed")
 	}

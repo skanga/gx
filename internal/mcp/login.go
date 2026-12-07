@@ -312,26 +312,43 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	replacement := string(data)
 	checked := false
+	var rejected error
 	for attempt := 0; attempt < 2; attempt++ {
 		response, e := probeLogin(ctx, s, token.Access)
+		if response != nil {
+			response.Body.Close()
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if e != nil {
+		if e != nil || response.StatusCode >= 500 {
+			if rejected != nil {
+				return rejected
+			}
 			break
 		}
-		response.Body.Close()
-		if response.StatusCode != 401 && response.StatusCode != 403 {
-			checked = response.StatusCode < 500
-			break
-		}
-		if attempt != 0 || token.Refresh == nil || *token.Refresh == "" || response.StatusCode == 403 {
+		if response.StatusCode == 403 {
+			if bearerParameters(response.Header)["error"] == "insufficient_scope" {
+				checked = true
+				break
+			}
 			return errors.New("MCP server refused the new login")
+		}
+		if response.StatusCode != 401 {
+			checked = true
+			break
+		}
+		rejected = fmt.Errorf("Couldn't sign in to %s: %w.", s.Name, refusedLogin(s.Name, "new", token.Access, response.Header))
+		if attempt != 0 || token.Refresh == nil || *token.Refresh == "" {
+			return rejected
 		}
 		c := savedGrant{TokenEndpoint: meta.Token, Resource: &resource, ClientID: &id, Secret: secret, Method: method, Refresh: *token.Refresh}
 		renewed, e := c.refresh(ctx, replacement)
 		if e != nil {
-			return fmt.Errorf("MCP server refused the new login: %w", e)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return rejected
 		}
 		replacement = *renewed
 		token.Access = c.Access

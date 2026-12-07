@@ -473,7 +473,7 @@ func (r *Runtime) find(alias string) (Match, error) {
 		return Match{}, err
 	}
 	if err = r.load(s); err != nil {
-		return Match{}, err
+		return Match{}, r.accessError(s, err)
 	}
 	m, ok := r.aliases[alias]
 	if !ok {
@@ -490,7 +490,7 @@ func (r *Runtime) hidden(alias string) bool { return r.HiddenTool != nil && r.Hi
 func (r *Runtime) Open(name string) (string, error) {
 	if s := r.server(name); s != nil {
 		if err := r.load(s); err != nil {
-			return "", err
+			return "", r.accessError(s, err)
 		}
 		tools := []Match{}
 		for _, m := range r.aliases {
@@ -539,7 +539,7 @@ func (r *Runtime) Open(name string) (string, error) {
 type AuthenticationRequired struct {
 	Server      string `json:"server"`
 	Interactive bool   `json:"interactive"`
-	Environment string `json:"environment"`
+	Environment string `json:"environment,omitempty"`
 	Message     string `json:"message"`
 }
 
@@ -565,6 +565,30 @@ func catalogCursor(query, server string, docs []retrieval.Document) string {
 		enc.Encode(doc)
 	}
 	return fmt.Sprintf("m:%x:", sum.Sum(nil)[:12])
+}
+
+// Model and shell lookups share the same sign-in guidance. A terminal
+// session can accept the slash command without leaving the conversation.
+func (r *Runtime) loginGuidance(s *Server, err error) string {
+	if s == nil || s.Source == "acp" || !needsHTTPLogin(err) {
+		return ""
+	}
+	why := fmt.Sprintf("MCP server '%s' needs a login", s.Name)
+	var refused loginRefusal
+	if errors.As(err, &refused) {
+		why += ": " + refused.Error()
+	}
+	if r.Completions != nil {
+		return why + ". Ask the user to run /mcp login " + s.Name + ", then try again."
+	}
+	return why + ". Ask the user to run gx mcp login " + s.Name + " in a terminal, then try again."
+}
+
+func (r *Runtime) accessError(s *Server, err error) error {
+	if why := r.loginGuidance(s, err); why != "" {
+		return errors.New(why)
+	}
+	return err
 }
 
 func (s *Server) failureMessage(err error) string {
@@ -606,6 +630,14 @@ func (r *Runtime) Search(query, server string) (SearchResult, error) {
 		if err := r.load(s); err != nil {
 			if r.ctx.Err() != nil {
 				return SearchResult{}, r.ctx.Err()
+			}
+			if why := r.loginGuidance(s, err); why != "" {
+				detail := model.ContextScalar(why)
+				if authentication == nil && (server != "" || retrieval.ContainsIdentity(query, s.Name)) {
+					authentication = &AuthenticationRequired{Server: model.ContextScalar(s.Name), Interactive: true, Message: detail}
+				}
+				unavailable = append(unavailable, detail)
+				continue
 			}
 			detail := model.ContextScalar(s.failureMessage(err))
 			if server != "" {
@@ -797,7 +829,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			}
 			return "", failure
 		}
-		return "", err
+		return "", r.accessError(r.server(m.Server), err)
 	}
 	if command {
 		return commandData(m, result, maxMessageBytes)

@@ -79,7 +79,7 @@ func TestShowLoginChallenge(t *testing.T) {
 		var out bytes.Buffer
 		err := Command(ctx, storage, cwd, []string{"show", "web", "--json"}, &out, io.Discard)
 		var details ServerDetails
-		if !errors.Is(err, ErrReported) || json.Unmarshal(out.Bytes(), &details) != nil || details.Status != tc.want {
+		if !errors.Is(err, ErrReported) || json.Unmarshal(out.Bytes(), &details) != nil || details.Status != tc.want || tc.want == "needs_login" && details.Error != nil {
 			t.Fatalf("status %d: %s (%v)", tc.status, out.String(), err)
 		}
 		out.Reset()
