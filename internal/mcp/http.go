@@ -189,11 +189,12 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	}
 	if status < 200 || status >= 300 {
 		if method == "tools/list" && status != http.StatusUnauthorized && !(status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "") {
-			words := fmt.Sprintf("the server answered the list with HTTP %d", status)
+			refusal := catalogRefusal{reason: fmt.Sprintf("the server answered the list with HTTP %d", status)}
 			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
-				words += ", which is temporary"
+				refusal.reason += ", which is temporary"
+				refusal.unavailable = status
 			}
-			return nil, catalogRefusal(words)
+			return nil, refusal
 		}
 		if method != "server/discover" || (status != 400 && status != 404 && status != 405) {
 			return nil, statusErr
@@ -237,7 +238,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		}
 	default:
 		if method == "tools/list" {
-			return nil, catalogRefusal("the list is not valid JSON")
+			return nil, catalogRefusal{reason: "the list is not valid JSON"}
 		}
 		return nil, errors.New("unsupported MCP HTTP response content type")
 	}

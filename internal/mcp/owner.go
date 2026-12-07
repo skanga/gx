@@ -197,6 +197,8 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		switch err {
 		case malformedRound:
 			malformed = json.RawMessage("true")
+		case errListUnanswered:
+			malformed = json.RawMessage(`"unanswered"`)
 		case errDuplicate:
 			malformed = json.RawMessage(`"duplicate"`)
 		case errListUnreadable:

@@ -28,8 +28,7 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 	if s.Status == "not_started" {
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
-			var refused catalogRefusal
-			if errors.As(err, &refused) {
+			if c := r.connections[s.Name]; c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
 				err = nil
 			}
 			if ctx.Err() != nil {
@@ -57,17 +56,14 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 		}
 	} else {
 		var b strings.Builder
-		status := strings.ReplaceAll(result.Status, "_", " ")
-		if result.Status == "ready" {
-			if result.ToolsError != nil {
-				status += ", tool list refused"
-			} else {
-				status += ", " + toolCount(len(result.Tools))
-			}
-		}
-		fmt.Fprintf(&b, "%s\n  status     %s\n", s.Name, status)
+		fmt.Fprintf(&b, "%s\n  status     %s\n", s.Name, result.statusText())
 		if result.ToolsError != nil {
-			fmt.Fprintf(&b, "  tool list  refused: %s\n", safeText(*result.ToolsError))
+			why := safeText(*result.ToolsError)
+			if len(result.Tools) > 0 {
+				fmt.Fprintf(&b, "  tool list  newer list %s: %s. gx still uses the older list of %s.\n", result.listFault(), why, toolCount(len(result.Tools)))
+			} else {
+				fmt.Fprintf(&b, "  tool list  %s: %s\n", result.listFault(), why)
+			}
 		}
 		if n := result.ToolsLeftOut; n != nil {
 			fmt.Fprintf(&b, "  left out   %s: %s\n", toolCount(n.Count), n.Reason)
@@ -111,6 +107,34 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 	}
 	return nil
 }
+func (s Server) listFault() string {
+	if s.toolsUnavailable != 0 {
+		return "unavailable"
+	}
+	return "refused"
+}
+
+func (s Server) statusText() string {
+	if s.missing != "" {
+		return "needs $" + safeText(s.missing)
+	}
+	if s.Status != "ready" {
+		return strings.ReplaceAll(s.Status, "_", " ")
+	}
+	count := toolCount(len(s.Tools))
+	if s.ToolsError == nil {
+		return "ready, " + count
+	}
+	fault := s.listFault()
+	if s.toolsUnavailable != 0 {
+		fault += fmt.Sprintf(" (HTTP %d)", s.toolsUnavailable)
+	}
+	if len(s.Tools) == 0 {
+		return "ready, tool list " + fault
+	}
+	return "ready, " + count + ", newer list " + fault
+}
+
 func toolCount(n int) string {
 	if n == 1 {
 		return "1 tool"

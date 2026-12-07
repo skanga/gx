@@ -42,9 +42,22 @@ type Runtime struct {
 
 var errOperationTimeout = errors.New("MCP operation timeout")
 
-type catalogRefusal string
+type catalogRefusal struct {
+	reason      string
+	unavailable int
+}
 
-func (e catalogRefusal) Error() string { return string(e) }
+func (e catalogRefusal) Error() string { return e.reason }
+
+// A failed transport has no new catalog answer. Keep the last refusal until
+// another answer replaces it or a complete list is published.
+func (s *Server) recordListRefusal(err error) {
+	var refusal catalogRefusal
+	if errors.As(err, &refusal) {
+		s.ToolsError = &refusal.reason
+		s.toolsUnavailable = refusal.unavailable
+	}
+}
 
 type toolIdentity struct{ server, name string }
 
@@ -182,6 +195,7 @@ func (r *Runtime) display(s Server) Server {
 			s.Tools = []Tool{}
 		}
 		s.ToolsError = c.catalog.ToolsError
+		s.toolsUnavailable = c.catalog.toolsUnavailable
 		s.ToolsLeftOut = c.catalog.ToolsLeftOut
 	}
 	return s
@@ -370,7 +384,7 @@ func (r *Runtime) load(s *Server) error {
 	}
 	if c != nil {
 		expired := !c.expires.IsZero() && !time.Now().Before(c.expires)
-		if !c.firstListFailed && !expired && c.listedGeneration == c.generation.Load() {
+		if c.initialListError == nil && !expired && c.listedGeneration == c.generation.Load() {
 			return nil
 		}
 		err := c.withTimeout(r.ctx, startupTimeout(s), func() error { return c.list(&copy) })
@@ -384,10 +398,10 @@ func (r *Runtime) load(s *Server) error {
 			if r.ctx.Err() != nil {
 				return r.ctx.Err()
 			}
-			if c.firstListFailed {
-				msg := err.Error()
-				c.catalog.ToolsError = &msg
-				return catalogRefusal(msg)
+			c.catalog.recordListRefusal(err)
+			if c.initialListError != nil {
+				c.initialListError = err
+				return err
 			}
 			return nil
 		}
@@ -413,8 +427,8 @@ func (r *Runtime) load(s *Server) error {
 		r.connections[s.Name] = c
 	}
 	c.catalog = copy
-	if copy.ToolsError != nil {
-		return catalogRefusal(*copy.ToolsError)
+	if c.initialListError != nil {
+		return c.initialListError
 	}
 	for alias, m := range r.aliases {
 		if m.Server == s.Name {

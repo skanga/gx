@@ -16,6 +16,7 @@ import (
 const modernVersion = "2026-07-28"
 
 var errInvalidCursor = errors.New("the server answered the list with an error")
+var errListUnanswered = errors.New("the server did not answer the tool list")
 var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
@@ -56,7 +57,7 @@ type rpcClient struct {
 	readErr                  error
 	notices                  subscription
 	generation               atomic.Uint64
-	firstListFailed          bool
+	initialListError         error
 	listedGeneration         uint64
 	expires                  time.Time
 	modern                   bool
@@ -321,7 +322,13 @@ func (c *rpcClient) list(s *Server) error {
 	err := c.listPages(s)
 	if err == errInvalidCursor {
 		// Discard the unfinished pages and ask for a new first page.
-		return c.listPages(s)
+		err = c.listPages(s)
+	}
+	if err == malformedRound {
+		err = errListUnreadable
+	}
+	if err == errInvalidCursor || err == errListUnreadable || err == errDuplicate {
+		return catalogRefusal{reason: err.Error()}
 	}
 	return err
 }
@@ -346,18 +353,14 @@ func (c *rpcClient) listPages(s *Server) error {
 				if rpc.Code == -32602 && cursor != nil {
 					return errInvalidCursor
 				}
-				return errors.New("the server answered the list with an error")
+				return catalogRefusal{reason: "the server answered the list with an error"}
 			}
-			var refusal catalogRefusal
-			if errors.As(err, &refusal) || errors.Is(err, errDuplicate) || errors.Is(err, errInvalidCursor) {
-				return err
-			}
-			return errListUnreadable
+			return err
 		}
 		if raw := result["resultType"]; raw != nil {
 			var kind string
 			if json.Unmarshal(raw, &kind) != nil || kind != "complete" {
-				return errors.New("the server's answer was not a finished list")
+				return catalogRefusal{reason: "the server's answer was not a finished list"}
 			}
 		}
 		if c.modern {
@@ -373,7 +376,7 @@ func (c *rpcClient) listPages(s *Server) error {
 		}
 		var rows []json.RawMessage
 		if json.Unmarshal(result["tools"], &rows) != nil || rows == nil {
-			return errors.New(`"tools" is not a list`)
+			return catalogRefusal{reason: `"tools" is not a list`}
 		}
 		for _, raw := range rows {
 			t, reason := parseTool(raw, names)
@@ -410,7 +413,9 @@ func (c *rpcClient) listPages(s *Server) error {
 			return errListUnreadable
 		}
 		if cursor == nil || page == maxPages {
-			c.firstListFailed = false
+			c.initialListError = nil
+			s.ToolsError = nil
+			s.toolsUnavailable = 0
 			c.expires = expires
 			// A change received during discovery makes this snapshot stale
 			// on the next use, even if its TTL has not expired.
@@ -480,9 +485,8 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 		c.version = version
 		if hasTools {
 			if err = c.list(s); err != nil {
-				c.firstListFailed = true
-				msg := err.Error()
-				s.ToolsError = &msg
+				c.initialListError = err
+				s.recordListRefusal(err)
 			}
 		}
 		return nil

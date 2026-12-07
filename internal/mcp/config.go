@@ -37,10 +37,11 @@ type Server struct {
 	Source                 string `json:"source"`
 	Mod                    string `json:"mod,omitempty"`
 	modDir                 string
-	File                   string     `json:"file"`
-	Transport              string     `json:"transport"`
-	Status                 string     `json:"status"`
-	Error                  *string    `json:"error"`
+	File                   string  `json:"file"`
+	Transport              string  `json:"transport"`
+	Status                 string  `json:"status"`
+	Error                  *string `json:"error"`
+	toolsUnavailable       int
 	ToolsError             *string    `json:"tools_error"`
 	ToolsLeftOut           *omissions `json:"tools_left_out"`
 	Tools                  []Tool     `json:"tools"`
@@ -542,11 +543,7 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSOURCE\tTRANSPORT\tSTATUS")
 	for _, s := range servers {
-		status := strings.ReplaceAll(s.Status, "_", " ")
-		if s.missing != "" {
-			status = "needs $" + safeText(s.missing)
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.label, s.Transport, status)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.label, s.Transport, s.statusText())
 	}
 	return w.Flush()
 }

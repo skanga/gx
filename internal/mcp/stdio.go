@@ -190,17 +190,23 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 		c.pendingMu.Unlock()
 		return nil, ctx.Err()
 	}
+	if reply.cancel {
+		c.cancelStdio(req["id"].(int))
+	}
 	if method == "tools/list" && reply.listErr != nil {
 		return nil, reply.listErr
 	}
 	if reply.cancel {
-		c.cancelStdio(req["id"].(int))
 		return nil, malformedRound
 	}
 	if c.sharedPeer {
 		switch string(reply.msg["gx/malformed"]) {
 		case "true":
 			return nil, malformedRound
+		case `"unanswered"`:
+			if method == "tools/list" {
+				return nil, errListUnanswered
+			}
 		case `"duplicate"`:
 			if method == "tools/list" {
 				return nil, errDuplicate

@@ -11,12 +11,13 @@ import (
 )
 
 type pendingRequest struct {
-	reply      chan wireReply
-	cancelHTTP context.CancelCauseFunc
-	normal     bool
-	grace      *time.Timer
-	progress   float64
-	seen       bool
+	reply           chan wireReply
+	cancelHTTP      context.CancelCauseFunc
+	normal          bool
+	ownsRefusedLine bool
+	grace           *time.Timer
+	progress        float64
+	seen            bool
 }
 
 // Called with pendingMu held.
@@ -161,6 +162,21 @@ func (c *rpcClient) refuseStdioLine(line []byte, why error) {
 		}
 		return
 	}
+	// Only a sole normal request can identify an unaddressed stdio line as
+	// its own. A sibling's broken reply says nothing about a pending list.
+	var sole *pendingRequest
+	for _, r := range c.pending {
+		if r.normal {
+			if sole != nil {
+				sole = nil
+				break
+			}
+			sole = r
+		}
+	}
+	if sole != nil {
+		sole.ownsRefusedLine = true
+	}
 	for id, r := range c.pending {
 		c.armRefusal(id, r)
 	}
@@ -183,7 +199,11 @@ func (c *rpcClient) armRefusal(id string, r *pendingRequest) {
 		if r.cancelHTTP != nil {
 			r.cancelHTTP(malformedRound)
 		} else {
-			r.reply <- wireReply{cancel: true}
+			reply := wireReply{cancel: true}
+			if !r.ownsRefusedLine {
+				reply.listErr = errListUnanswered
+			}
+			r.reply <- reply
 		}
 	})
 	r.grace = timer

@@ -218,11 +218,11 @@ func TestStdioRefusedLineIsolatedByRequest(t *testing.T) {
 	c.refusedGrace = 150 * time.Millisecond
 	go c.readStdio(bufio.NewScanner(client))
 	decoder := json.NewDecoder(server)
-	start := func() (int, <-chan error) {
+	start := func(method string) (int, <-chan error) {
 		t.Helper()
 		out := make(chan error, 1)
 		go func() {
-			_, err := c.call("tools/call", map[string]any{})
+			_, err := c.call(method, map[string]any{})
 			out <- err
 		}()
 		var req struct{ ID int }
@@ -240,13 +240,13 @@ func TestStdioRefusedLineIsolatedByRequest(t *testing.T) {
 	progress := func(id int, n int) {
 		line(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%d,"progress":%d}}`, id, n)
 	}
-	silent, stalled := start()
-	active, working := start()
+	silent, stalled := start("tools/call")
+	active, working := start("tools/call")
 	progress(silent, 5)
 	line("unreadable")
 	progress(silent, 5)
 	progress(active, 1)
-	later, fresh := start()
+	later, fresh := start("tools/call")
 	var cancel struct {
 		Method string
 		Params struct{ RequestID int }
@@ -266,12 +266,38 @@ func TestStdioRefusedLineIsolatedByRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	broken, failed := start()
+	broken, failed := start("tools/call")
 	line(`{"id":%d,"result":`, broken)
 	var protocol *responseError
 	if err := <-failed; !errors.As(err, &protocol) || protocol.Code != -32600 {
 		t.Fatal(err)
 	}
+	// A malformed line seen alongside a call cannot be attributed to the list.
+	// Repeat with just the list outstanding to verify both outcomes.
+	for _, overlapping := range []bool{true, false} {
+		listID, listed := start("tools/list")
+		if overlapping {
+			other, answered := start("tools/call")
+			line("unreadable")
+			line(`{"jsonrpc":"2.0","id":%d,"result":{}}`, other)
+			if err := <-answered; err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			line("unreadable")
+		}
+		if err := decoder.Decode(&cancel); err != nil || cancel.Params.RequestID != listID {
+			t.Fatalf("cancel %+v, %v", cancel, err)
+		}
+		want := error(malformedRound)
+		if overlapping {
+			want = errListUnanswered
+		}
+		if err := <-listed; !errors.Is(err, want) {
+			t.Fatalf("overlap %t: %v", overlapping, err)
+		}
+	}
+
 }
 
 func TestRefusedStdioResponseID(t *testing.T) {
