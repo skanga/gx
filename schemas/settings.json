@@ -211,6 +211,7 @@
           "glob_files",
           "search",
           "grep_files",
+          "web_fetch",
           "install_skill",
           "read_file",
           "edit_file",
