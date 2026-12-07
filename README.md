@@ -264,3 +264,9 @@ const adapter = await createMcpAdapter(client, {
   prompts: [{ name: "review", arguments: { language: "go" } }],
 });
 ```
+
+### ChatGPT sign-in from JavaScript
+
+A host application can import the sign-in functions from `./sdk/chatgpt.mjs`. For browser sign-in, call `startSignIn()`, keep the returned state and verifier on the server, and send the user to its `url`. Pass the saved object and the callback address the user pastes to `finishSignIn()`.
+
+For device sign-in, call `startDeviceSignIn()` and show the user its `verificationUrl` and `userCode`. Call `pollDeviceSignIn()` at the returned interval, or let `completeDeviceSignIn()` wait for you. Both flows return credentials to the host application. Use `refreshCredentials()` to refresh them. Network operations accept an optional `fetch` implementation and `AbortSignal`.
