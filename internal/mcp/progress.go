@@ -111,7 +111,7 @@ func (c *rpcClient) receiveProgress(params json.RawMessage) {
 		json.Unmarshal(fields["progress"], &value) != nil || value == nil {
 		return
 	}
-	c.acceptStdioProgress(token, *value)
+	c.acceptRequestProgress(token, *value)
 	v, ok := c.progress.Load(token)
 	if !ok {
 		return

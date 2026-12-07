@@ -2,18 +2,20 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strconv"
 	"time"
 	"unicode/utf8"
 )
 
-type pendingStdio struct {
-	reply    chan wireReply
-	normal   bool
-	grace    *time.Timer
-	progress float64
-	seen     bool
+type pendingRequest struct {
+	reply      chan wireReply
+	cancelHTTP context.CancelCauseFunc
+	normal     bool
+	grace      *time.Timer
+	progress   float64
+	seen       bool
 }
 
 // Called with pendingMu held.
@@ -24,7 +26,7 @@ func (c *rpcClient) removePending(id string) {
 	delete(c.pending, id)
 }
 
-func stdioResponseID(raw json.RawMessage) string {
+func responseID(raw json.RawMessage) string {
 	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
 		raw = raw[1 : len(raw)-1]
 	}
@@ -59,7 +61,7 @@ func refusedResponseID(line []byte) string {
 			break
 		}
 		if key == "id" {
-			id = stdioResponseID(raw)
+			id = responseID(raw)
 			if id == "" {
 				return ""
 			}
@@ -68,7 +70,15 @@ func refusedResponseID(line []byte) string {
 	return id
 }
 
-func stdioEnvelopeProblem(msg map[string]json.RawMessage) string {
+func decodeEnvelope(line []byte) (map[string]json.RawMessage, string) {
+	msg, err := object(line)
+	if err != nil {
+		return nil, "it isn't valid JSON-RPC"
+	}
+	return msg, envelopeProblem(msg)
+}
+
+func envelopeProblem(msg map[string]json.RawMessage) string {
 	if string(msg["jsonrpc"]) != `"2.0"` {
 		return `its jsonrpc isn't "2.0"`
 	}
@@ -139,23 +149,34 @@ func (c *rpcClient) refuseStdioLine(line []byte, why string) {
 		return
 	}
 	for id, r := range c.pending {
-		if !r.normal || r.grace != nil {
-			continue
-		}
-		var timer *time.Timer
-		timer = time.AfterFunc(c.refusedGrace, func() {
-			c.pendingMu.Lock()
-			defer c.pendingMu.Unlock()
-			if c.pending[id] == r && r.grace == timer {
-				c.removePending(id)
-				r.reply <- wireReply{cancel: true}
-			}
-		})
-		r.grace = timer
+		c.armRefusal(id, r)
 	}
 }
 
-func (c *rpcClient) acceptStdioProgress(id int, value float64) {
+// Caller holds pendingMu. An unreadable event keeps its original deadline
+// across later unreadable events and legacy HTTP stream resumes.
+func (c *rpcClient) armRefusal(id string, r *pendingRequest) {
+	if r == nil || !r.normal || r.grace != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(c.refusedGrace, func() {
+		c.pendingMu.Lock()
+		defer c.pendingMu.Unlock()
+		if c.pending[id] != r || r.grace != timer {
+			return
+		}
+		c.removePending(id)
+		if r.cancelHTTP != nil {
+			r.cancelHTTP(malformedRound)
+		} else {
+			r.reply <- wireReply{cancel: true}
+		}
+	})
+	r.grace = timer
+}
+
+func (c *rpcClient) acceptRequestProgress(id int, value float64) {
 	if c.pending == nil {
 		return
 	}

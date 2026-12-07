@@ -238,6 +238,6 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 			c.observe(msg)
 		}
 		return false
-	}, maxMessageBytes, func(event streamEvent) { onEvent(event.id) })
+	}, maxMessageBytes, func(event streamEvent) { onEvent(event.id) }, nil)
 	return errors.Is(err, io.ErrUnexpectedEOF)
 }

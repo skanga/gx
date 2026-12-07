@@ -31,7 +31,7 @@ var errModernWithoutDiscovery = errors.New("modern server does not implement dis
 type httpWire struct {
 	direct           *directSlot
 	sentToolID       *atomic.Int64
-	notice           func(map[string]json.RawMessage) bool
+	peer             *rpcClient
 	listener         sync.WaitGroup
 	stopLegacy       context.CancelFunc
 	ctx              context.Context
@@ -45,9 +45,9 @@ type httpWire struct {
 func openHTTP(parent context.Context, s *Server) *connection {
 	ctx, cancel := context.WithCancel(parent)
 	w := &httpWire{ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	c := &rpcClient{http: w}
+	c := &rpcClient{http: w, pending: make(map[string]*pendingRequest), refusedGrace: 30 * time.Second}
 	w.direct = &c.direct
-	w.notice = c.observe
+	w.peer = c
 	w.sentToolID = &c.sentToolID
 	return &connection{rpcClient: c, interrupt: cancel, close: func() {
 		defer func() { cancel(); w.listener.Wait() }()
@@ -139,11 +139,28 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		}
 	}
 	var cancelStream context.CancelCauseFunc
-	if method == "tools/call" && !modern {
-		var streamCtx context.Context
-		streamCtx, cancelStream = context.WithCancelCause(req.Context())
-		defer cancelStream(nil)
+	if requestID, ok := message["id"].(int); ok && method != "initialize" && method != "subscriptions/listen" {
+		streamCtx, cancel := context.WithCancelCause(req.Context())
 		req = req.WithContext(streamCtx)
+		id := strconv.Itoa(requestID)
+		c := w.peer
+		c.pendingMu.Lock()
+		c.pending[id] = &pendingRequest{normal: true, cancelHTTP: cancel}
+		c.pendingMu.Unlock()
+		defer func() {
+			c.pendingMu.Lock()
+			c.removePending(id)
+			c.pendingMu.Unlock()
+			if !modern && context.Cause(streamCtx) == malformedRound {
+				w.cancelCall(requestID)
+			}
+			cancel(nil)
+		}()
+		if method == "tools/call" && !modern {
+			cancelStream = cancel
+		}
+	}
+	if method == "tools/call" && !modern {
 		id := int64(message["id"].(int))
 		// A transport may report WroteRequest after Do has returned.
 		// Claim this ID before sending and only publish it while still active.
@@ -194,9 +211,10 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		if len(raw) > maxMessageBytes {
 			return nil, errMessageTooLarge
 		}
-		msg, err = object(raw)
-		if err != nil {
-			return nil, err
+		var why string
+		msg, why = decodeEnvelope(raw)
+		if why != "" {
+			return nil, malformedRound
 		}
 	case "text/event-stream":
 		if !modern && (method == "tools/call" || method == "tools/list") {
@@ -213,7 +231,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	default:
 		return nil, errors.New("unsupported MCP HTTP response content type")
 	}
-	if string(msg["jsonrpc"]) != `"2.0"` || string(msg["id"]) != id {
+	if string(msg["jsonrpc"]) != `"2.0"` || responseID(msg["id"]) != id {
 		return nil, errors.New("invalid MCP HTTP response envelope")
 	}
 	if method == "initialize" && msg["result"] != nil {
@@ -281,6 +299,9 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 		if resumes > 0 {
 			resp.Body.Close()
 		}
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			return msg, err
 		}
@@ -337,20 +358,25 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 					return false
 				}
 			}
-			w.notice(msg)
+			w.peer.observe(msg)
 			return false
 		}
-		if string(msg["id"]) != id {
+		if responseID(msg["id"]) != id {
 			return false
 		}
 		result = msg
 		return true
-	}, limit, onEvent)
+	}, limit, onEvent, func() {
+		c := w.peer
+		c.pendingMu.Lock()
+		defer c.pendingMu.Unlock()
+		c.armRefusal(id, c.pending[id])
+	})
 	return result, err
 }
 
 func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
-	return readEventStream(body, visit, maxMessageBytes, nil)
+	return readEventStream(body, visit, maxMessageBytes, nil, nil)
 }
 
 type streamEvent struct {
@@ -360,7 +386,7 @@ type streamEvent struct {
 }
 
 // Commit an event ID only once its complete SSE event has arrived.
-func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, limit int, onEvent func(streamEvent)) error {
+func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, limit int, onEvent func(streamEvent), refused func()) error {
 	reader := bufio.NewReader(body)
 	var line, data bytes.Buffer
 	skipLF := false
@@ -395,11 +421,19 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 				onEvent(meta)
 			}
 			if data.Len() > 1 && (event == "" || event == "message") {
-				msg, err := object(data.Bytes())
-				if err != nil {
-					return err
+				raw := bytes.TrimSuffix(data.Bytes(), []byte{'\n'})
+				msg, why := decodeEnvelope(raw)
+				if why != "" {
+					msg = nil
+					if id := refusedResponseID(raw); id != "" {
+						msg = malformedReply(raw, why).msg
+						msg["id"] = json.RawMessage(id)
+						msg["jsonrpc"] = json.RawMessage(`"2.0"`)
+					} else if refused != nil {
+						refused()
+					}
 				}
-				if visit(msg) {
+				if msg != nil && visit(msg) {
 					return nil
 				}
 			}

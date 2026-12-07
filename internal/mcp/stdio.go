@@ -105,7 +105,7 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 }
 
 func newStdioClient(input io.WriteCloser) *rpcClient {
-	c := &rpcClient{in: input, writeSlot: make(chan struct{}, 1), pending: make(map[string]*pendingStdio), refusedGrace: 30 * time.Second}
+	c := &rpcClient{in: input, writeSlot: make(chan struct{}, 1), pending: make(map[string]*pendingRequest), refusedGrace: 30 * time.Second}
 	if w, ok := input.(interface{ SetWriteDeadline(time.Time) error }); ok && w.SetWriteDeadline(time.Time{}) == nil {
 		c.writeDeadline = w.SetWriteDeadline
 	}
@@ -159,7 +159,7 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 		c.pendingMu.Unlock()
 		return nil, err
 	}
-	c.pending[id] = &pendingStdio{reply: ch, normal: method != "initialize" && method != "subscriptions/listen"}
+	c.pending[id] = &pendingRequest{reply: ch, normal: method != "initialize" && method != "subscriptions/listen"}
 	c.pendingMu.Unlock()
 	var err error
 	if ctx.Done() != nil && c.writeDeadline != nil {
@@ -270,11 +270,7 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		msg, err := object(line)
-		why := "it isn't valid JSON-RPC"
-		if err == nil {
-			why = stdioEnvelopeProblem(msg)
-		}
+		msg, why := decodeEnvelope(line)
 		if why != "" {
 			c.refuseStdioLine(line, why)
 			continue
@@ -306,7 +302,7 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		if c.observe(msg) {
 			continue
 		}
-		id := stdioResponseID(msg["id"])
+		id := responseID(msg["id"])
 		if token, err := strconv.Atoi(id); err == nil {
 			if w, ok := c.progress.Load(token); ok {
 				w.(*progressWatch).seal()
