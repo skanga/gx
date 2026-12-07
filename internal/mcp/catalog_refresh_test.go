@@ -22,7 +22,8 @@ func TestCatalogRefreshStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	var r Runtime
+	var completions CompletionStatuses
+	r := Runtime{Completions: &completions}
 	defer r.Close()
 	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
 		t.Fatal(err)
@@ -65,6 +66,9 @@ func TestCatalogRefreshStatus(t *testing.T) {
 		show := command("show", "web")
 		if !strings.Contains(show, "status     "+statusLine+"\n") || !strings.Contains(show, detail) {
 			t.Fatal(show)
+		}
+		if rows := completions.Servers(storage, cwd, nil); len(rows) != 1 || rows[0].Description != statusLine {
+			t.Fatalf("completion status: %v, want %s", rows, statusLine)
 		}
 		if list := command("list"); !strings.Contains(list, statusLine+"\n") {
 			t.Fatal(list)

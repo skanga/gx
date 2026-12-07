@@ -115,6 +115,9 @@ func (s Server) listFault() string {
 }
 
 func (s Server) statusText() string {
+	if s.Status == "invalid_env" && s.missing != "" {
+		return "can't use $" + safeText(s.missing)
+	}
 	if s.missing != "" {
 		return "needs $" + safeText(s.missing)
 	}

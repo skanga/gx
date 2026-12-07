@@ -3,6 +3,7 @@ package terminal
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/mcp"
 	"gx/internal/syntax"
@@ -55,9 +56,9 @@ func TestSlashFuzzyTab(t *testing.T) {
 
 func TestSlashMCPArguments(t *testing.T) {
 	loads := 0
-	c := composer{loadServers: func() []mcp.Server {
+	c := composer{loadServers: func() []mcp.ServerCompletion {
 		loads++
-		return []mcp.Server{{Name: "catalog-prod", Source: "profile"}, {Name: "catalog", Source: "project"}}
+		return []mcp.ServerCompletion{{Name: "catalog-prod", Source: "profile"}, {Name: "catalog", Source: "project"}}
 	}}
 	c.set("/mcp SH")
 	c.slash.update(&c)
@@ -148,5 +149,21 @@ func TestInlineSlashTrigger(t *testing.T) {
 	}
 	if c.slash.suffix != "lp" {
 		t.Fatal("new token did not suggest help")
+	}
+}
+
+func TestServerCompletionRefreshPreservesSelection(t *testing.T) {
+	rows := []mcp.ServerCompletion{{Name: "a", Description: "not started"}, {Name: "b", Description: "connecting"}}
+	c := composer{loadServers: func() []mcp.ServerCompletion { return rows }}
+	c.set("/mcp show ")
+	c.slash.update(&c)
+	c.slash.selected = 1
+	rows[1].Description = "ready, 2 tools"
+	c.slash.loaded = time.Time{}
+	if !c.refreshServerMenu() || c.slash.selected != 1 || c.slash.items[1].description != "ready, 2 tools" {
+		t.Fatal(c.slash.items, c.slash.selected)
+	}
+	if c.refreshServerMenu() {
+		t.Fatal("unchanged menu requested a repaint")
 	}
 }

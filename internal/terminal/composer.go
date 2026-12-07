@@ -79,7 +79,7 @@ type composer struct {
 	loadSkills        func() []workspace.Skill
 	themeOptions      func() []slashCommand
 	copyReplies       func() []string
-	loadServers       func() []mcp.Server
+	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill
 	inline            *inlineSkills
 	files             *filePicker

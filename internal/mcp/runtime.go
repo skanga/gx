@@ -21,6 +21,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	Completions     *CompletionStatuses
 	EditorInventory *EditorInventory
 	editorState     *editorInventoryState
 	HiddenTool      func(string) bool
@@ -123,6 +124,7 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 	r.storage = storage
 	r.cwd = cwd
 	r.failures = map[string]error{}
+	r.publishCompletions("")
 	return notes, nil
 }
 
@@ -182,7 +184,10 @@ func (r *Runtime) Close() {
 		if r.releaseMods != nil {
 			r.releaseMods()
 		}
-		*r = Runtime{EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		if r.Completions != nil {
+			r.Completions.current.Store(nil)
+		}
+		*r = Runtime{Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -371,6 +376,7 @@ func (r *Runtime) load(s *Server) error {
 	}
 	if !valid {
 		r.dropServer(s.Name)
+		r.publishCompletions("")
 		return fmt.Errorf("MCP server %q changed; start a new turn", s.Name)
 	}
 	if err := r.failures[s.Name]; err != nil {
@@ -387,6 +393,7 @@ func (r *Runtime) load(s *Server) error {
 		if c.initialListError == nil && !expired && c.listedGeneration == c.generation.Load() {
 			return nil
 		}
+		defer r.publishCompletions("")
 		err := c.withTimeout(r.ctx, startupTimeout(s), func() error { return c.list(&copy) })
 		if err != nil {
 			// Keep the complete last good catalog. Retry on the next operation.
@@ -406,6 +413,8 @@ func (r *Runtime) load(s *Server) error {
 			return nil
 		}
 	} else {
+		r.publishCompletions(s.Name)
+		defer r.publishCompletions("")
 		startup := r.ctx
 		if lifetime != nil {
 			var cancel context.CancelFunc
@@ -773,6 +782,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 				if !errors.Is(err, errMessageTooLarge) {
 					r.failures[m.Server] = err
 				}
+				r.publishCompletions("")
 			}
 		} else if rpc.Code == -32601 || rpc.Code == -32602 {
 			// The server may have replaced this tool or its argument schema.

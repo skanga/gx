@@ -49,11 +49,12 @@ type slashMenu struct {
 	moreArguments   bool
 	suffix          string
 	suffixVisible   bool
-	servers         []mcp.Server
+	servers         []mcp.ServerCompletion
 	copySource      []string
 	copyLabels      []string
 	themeRows       []slashCommand
 	loaded          time.Time
+	watchServers    bool
 }
 
 func (m *slashMenu) update(c *composer) {
@@ -66,6 +67,7 @@ func (m *slashMenu) update(c *composer) {
 		m.themeRows = nil
 	}
 	m.command = ""
+	m.watchServers = false
 	m.moreArguments = false
 	m.suffix, m.suffixVisible = "", false
 	if !strings.HasPrefix(query, "/") {
@@ -187,7 +189,7 @@ var mcpVerbs = []slashCommand{
 	{name: "reject", description: "Reject a project server"},
 }
 
-func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
+func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) {
 	if m.command == "/mods" || m.command == "/hook" || m.command == "/shell" {
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
 		if m.command == "/hook" {
@@ -236,7 +238,8 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 	default:
 		return
 	}
-	if time.Since(m.loaded) >= 500*time.Millisecond {
+	m.watchServers = true
+	if time.Since(m.loaded) >= serverCompletionInterval {
 		m.servers = load()
 		m.loaded = time.Now()
 	}
@@ -250,8 +253,25 @@ func (m *slashMenu) arguments(query string, load func() []mcp.Server) {
 		if server.Name == target {
 			m.selected = len(m.items)
 		}
-		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Status})
+		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Description})
 	}
+}
+
+const serverCompletionInterval = 500 * time.Millisecond
+
+func (c *composer) refreshServerMenu() bool {
+	m := &c.slash
+	before, selected, first := m.items, m.selected, m.first
+	m.update(c)
+	if selected >= 0 && selected < len(before) {
+		for i, item := range m.items {
+			if item.name == before[selected].name {
+				m.selected, m.first = i, first
+				break
+			}
+		}
+	}
+	return !slices.Equal(before, m.items)
 }
 
 func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata bool) []string {

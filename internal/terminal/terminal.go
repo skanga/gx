@@ -1246,7 +1246,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
-	t.Agent.MCP = &mcp.Runtime{AgentServers: t.Agent.Session.AgentProfile().Servers}
+	var completionStatuses mcp.CompletionStatuses
+	t.Agent.MCP = &mcp.Runtime{Completions: &completionStatuses, AgentServers: t.Agent.Session.AgentProfile().Servers}
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
 	t.Agent.Print = t.print
@@ -1460,13 +1461,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	input.loadSkills = t.Agent.Workspace.SkillCatalog
 	input.themeOptions = t.themeOptions
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
-	input.loadServers = func() []mcp.Server {
+	input.loadServers = func() []mcp.ServerCompletion {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return nil
 		}
-		servers, _, _ := mcp.Inventory(t.Storage, cwd)
-		return servers
+		return completionStatuses.Servers(t.Agent.Profile, cwd, t.Agent.Session.AgentProfile().Servers)
 	}
 	files := newFileCompletions(stopInput, t.raw)
 	defer files.close()
@@ -2332,7 +2332,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			redraw()
 		}
+		var serverMenuTick <-chan time.Time
+		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+			serverMenuTick = time.After(time.Until(input.slash.loaded.Add(serverCompletionInterval)))
+		}
 		select {
+		case <-serverMenuTick:
+			if input.refreshServerMenu() {
+				redraw()
+			}
 		case <-instanceNotice:
 			redraw()
 			if pager == nil && waiting == nil {

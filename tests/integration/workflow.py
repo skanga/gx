@@ -8807,10 +8807,19 @@ assert lifecycle.read_text().splitlines() == [first_start]
 assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 2
 assert "fixture (ready)" in requests[0]["messages"][0]["content"]
 t.send(b"/mcp show fixture")
-t.expect(b"2 tools")
+t.expect(b"  status     ready, 2 tools")
+t.expect(b"gx> ")
 assert wire.read_text().count("server/discover") == 1
+# Completion follows the active process, then picks up an edited definition
+# while the menu stays open. Reading the new status cannot start the server.
+os.write(t.fd, b"/mcp show fi")
+t.expect("❯ show fixture".encode())
+t.expect(b"ready, 2 tools")
 cfg["env"]["REVISION"] = "updated"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+t.expect(b"not started")
+assert lifecycle.read_text().splitlines() == [first_start]
+os.write(t.fd, b"\x15")
 requests.clear()
 exchange(t, "Call the reconfigured fixture.")
 started, stopped, replacement = lifecycle.read_text().splitlines()
