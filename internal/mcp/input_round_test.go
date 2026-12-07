@@ -19,14 +19,14 @@ func TestConfirmationRoundOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	responses, cancelled, err := answerConfirmations(context.Background(), "fixture", items, false, func(_ context.Context, server string, form Form) (FormAnswer, error) {
+	responses, cancelled, err := answerConfirmations(context.Background(), "fixture", items, 0, func(_ context.Context, server string, form Form) (FormAnswer, error) {
 		message, field := form.Message, form.Fields[0].Name
 		if server != "fixture" || message != "Continue?" || field != "confirmed" {
 			t.Fatalf("prompt: %q %q %q", server, message, field)
 		}
 		calls++
 		if calls == 1 {
-			return FormAnswer{"accept", map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
+			return FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
 		}
 		return FormAnswer{Action: "cancel"}, nil
 	})
@@ -35,7 +35,7 @@ func TestConfirmationRoundOrder(t *testing.T) {
 		t.Fatalf("calls=%d cancelled=%v response=%s err=%v", calls, cancelled, responses, err)
 	}
 	items[2].raw = json.RawMessage(`{"method":"roots/list"}`)
-	_, _, err = answerConfirmations(context.Background(), "fixture", items, false, func(context.Context, string, Form) (FormAnswer, error) {
+	_, _, err = answerConfirmations(context.Background(), "fixture", items, 0, func(context.Context, string, Form) (FormAnswer, error) {
 		t.Fatal("showed a partial round")
 		return FormAnswer{}, nil
 	})
@@ -43,7 +43,7 @@ func TestConfirmationRoundOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	items[2].raw = json.RawMessage(`{"method":"elicitation/create","params":{"mode":"url","message":"Visit","url":"https://example.com/"}}`)
-	_, _, err = answerConfirmations(context.Background(), "fixture", items, true, func(context.Context, string, Form) (FormAnswer, error) {
+	_, _, err = answerConfirmations(context.Background(), "fixture", items, EditorForm, func(context.Context, string, Form) (FormAnswer, error) {
 		t.Fatal("form-only editor saw a partial mixed-mode round")
 		return FormAnswer{}, nil
 	})

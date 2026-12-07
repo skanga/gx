@@ -94,6 +94,7 @@ for line in sys.stdin:
         Path(os.environ["CANCELLED"]).write_text(str(held_id))
         continue
     modes = {"form": {}} if os.getenv("FORM_ONLY") else {"form": {}, "url": {}}
+    if os.getenv("URL_ONLY"): modes = {"url": {}}
     if method == "server/discover":
         if mode.startswith("confirm-"):
             assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": modes}
@@ -344,8 +345,11 @@ for line in sys.stdin:
                 if mode == "confirm-choice":
                     request["params"]["requestedSchema"] = {"type":"object","properties":{"next":{"type":"string",
                         "oneOf":[{"const":"keep","title":"Decline"},{"const":"later","title":"Later"}]}}}
+                prompts = {"confirm": request}
+                if os.getenv("SECOND_URL"):
+                    prompts["more"] = {"method": "elicitation/create", "params": {**request["params"], "url": os.environ["SECOND_URL"]}}
                 reply = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"resultType": "input_required",
-                    "requestState": "opaque", "inputRequests": {"confirm": request}}})
+                    "requestState": "opaque", "inputRequests": prompts}})
                 print(reply.replace('"confirm":', r'"conf\u0069rm":'), flush=True)
                 continue
             action = mode.removeprefix("confirm-")
@@ -358,7 +362,9 @@ for line in sys.stdin:
                 answer = {"action":"accept","content":{"name":"Ana","age":23,"ratio":0.3,"enabled":False,"color":"blue","tags":["b"],"note":"retained"}}
             if action == "choice":
                 answer = {"action":"accept","content":{"next":"keep"}}
-            assert params["inputResponses"] == {"confirm": answer} and params["requestState"] == "opaque"
+            answers = {"confirm": answer}
+            if os.getenv("SECOND_URL"): answers["more"] = answer
+            assert params["inputResponses"] == answers and params["requestState"] == "opaque"
             assert r'"conf\u0069rm":' in line
             with Path(os.environ["WIRE"]).open("a") as wire:
                 print("answered", file=wire)
@@ -375,6 +381,10 @@ for line in sys.stdin:
                 continue
             assert '"requestState":' + state in line and "inputResponses" not in msg["params"]
         result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "_meta": {"fixture": "server-only"}}
+        if os.getenv("FAIL_AFTER_CONSENT") == "rpc":
+            send(dict(id=msg["id"], error={"code": -32603, "message": "continuation failed"}))
+            continue
+        if os.getenv("FAIL_AFTER_CONSENT") == "tool": result["isError"] = True
         if mode != "legacy":
             result["resultType"] = "complete"
         send(dict(id=msg["id"], result=result))

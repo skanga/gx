@@ -1323,7 +1323,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	// The child resolves its own profile filters and owns its connections,
 	// while the editor still controls which servers the session may use.
 	if a.MCP != nil && (a.MCP.EditorInventory != nil || a.MCP.WorkspaceOnly || len(a.MCP.EditorServers) != 0) {
-		child.agent.MCP = &mcp.Runtime{Confirm: a.MCP.Confirm, FormOnly: a.MCP.FormOnly, EditorInventory: a.MCP.EditorInventory, WorkspaceOnly: a.MCP.WorkspaceOnly, EditorServers: slices.Clone(a.MCP.EditorServers)}
+		child.agent.MCP = &mcp.Runtime{Confirm: a.MCP.Confirm, EditorInput: a.MCP.EditorInput, EditorInventory: a.MCP.EditorInventory, WorkspaceOnly: a.MCP.WorkspaceOnly, EditorServers: slices.Clone(a.MCP.EditorServers)}
 	}
 	if a.parentAgent == nil {
 		child.agent.ChildProvider = a.ChildProvider

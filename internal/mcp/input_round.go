@@ -17,6 +17,27 @@ func WithToolCallID(ctx context.Context, id string) context.Context {
 }
 func ToolCallID(ctx context.Context) string { id, _ := ctx.Value(callIDKey{}).(string); return id }
 
+// EditorInputMode limits elicitation to modes negotiated with an ACP client.
+type EditorInputMode uint8
+
+const (
+	EditorForm EditorInputMode = 1 << iota
+	EditorURL
+)
+
+// Zero keeps the terminal's existing form and URL support.
+func (m EditorInputMode) allows(mode EditorInputMode) bool { return m == 0 || m&mode != 0 }
+func (m EditorInputMode) capabilities() map[string]any {
+	modes := map[string]any{}
+	if m.allows(EditorForm) {
+		modes["form"] = struct{}{}
+	}
+	if m.allows(EditorURL) {
+		modes["url"] = struct{}{}
+	}
+	return modes
+}
+
 type Confirmation func(ctx context.Context, server string, form Form) (FormAnswer, error)
 
 var ErrInputCancelled = errors.New("MCP question cancelled")
@@ -68,7 +89,7 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 			if confirm == nil {
 				return nil, unsupportedInput
 			}
-			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, c.formOnly, confirm)
+			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, c.editorInput, confirm)
 			cancelled = interrupted
 			if err != nil {
 				return nil, err
@@ -172,14 +193,14 @@ func jsonString(raw json.RawMessage, dst *string) bool {
 	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, dst) == nil
 }
 
-func answerConfirmations(ctx context.Context, server string, requests []entry, formOnly bool, confirm Confirmation) (json.RawMessage, bool, error) {
+func answerConfirmations(ctx context.Context, server string, requests []entry, modes EditorInputMode, confirm Confirmation) (json.RawMessage, bool, error) {
 	prompts := make([]Form, len(requests))
 	for i, item := range requests {
 		p, err := parseConfirmation(item.raw)
 		if err != nil {
 			return nil, false, err
 		}
-		if formOnly && p.Browser != nil {
+		if p.Browser != nil && !modes.allows(EditorURL) || p.Browser == nil && !modes.allows(EditorForm) {
 			return nil, false, unsupportedInput
 		}
 		prompts[i] = p

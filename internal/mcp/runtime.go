@@ -32,7 +32,7 @@ type Runtime struct {
 	ResolveLimit    func(string, int) (int, string)
 	Notice          func(string)
 	Confirm         Confirmation
-	FormOnly        bool
+	EditorInput     EditorInputMode
 	releaseMods     func()
 	WorkspaceOnly   bool
 	EditorServers   []Server
@@ -223,7 +223,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, FormOnly: r.FormOnly, Notice: r.Notice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, EditorInput: r.EditorInput, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -513,7 +513,7 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 				c, err, copy = job.connection, job.err, job.catalog
 			}
 		} else {
-			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil, r.FormOnly)
+			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil, r.EditorInput)
 		}
 		if err != nil {
 			r.failures[s.Name] = err
@@ -828,6 +828,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 	clock := &requestTimeout{idle: timeout, hard: max(10*time.Minute, timeout), cancel: cancel}
 	opCtx = context.WithValue(opCtx, requestTimeoutKey{}, clock)
 	var ask Confirmation
+	var completions []func()
 	if confirm := r.Confirm; confirm != nil {
 		ask = func(ctx context.Context, server string, form Form) (FormAnswer, error) {
 			defer clock.pause()()
@@ -838,7 +839,11 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			if err := ctx.Err(); err != nil {
 				return FormAnswer{}, err
 			}
-			return confirm(ctx, server, form)
+			answer, err := confirm(ctx, server, form)
+			if err == nil && answer.Action == "accept" && answer.OnComplete != nil {
+				completions = append(completions, answer.OnComplete)
+			}
+			return answer, err
 		}
 	}
 	if c.independentCalls() {
@@ -873,6 +878,11 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 	}
 	if err != nil {
 		if errors.Is(err, ErrInputCancelled) {
+			// An editor cancellation answers this MCP operation. The ACP
+			// prompt continues unless its own context was cancelled.
+			if c.editorInput != 0 && opCtx.Err() == nil {
+				return "", fmt.Errorf("MCP server %q: the editor cancelled the input request", m.Server)
+			}
 			return "", err
 		}
 		var round inputRoundError
@@ -924,11 +934,22 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		}
 		return "", r.accessError(r.server(m.Server), err)
 	}
+	var text string
 	if command {
-		return commandData(m, result, maxMessageBytes)
+		text, err = commandData(m, result, maxMessageBytes)
+	} else {
+		text, err = formatCallResult(m, result)
 	}
-	return formatCallResult(m, result)
+	// A completed tool may report isError. The server still consumed the consent.
+	if opCtx.Err() == nil && (err == nil || errors.Is(err, errToolReported) || errors.Is(err, ErrCommandTool)) {
+		for _, complete := range completions {
+			complete()
+		}
+	}
+	return text, err
 }
+
+var errToolReported = errors.New("MCP tool reported an error")
 
 func formatCallResult(m Match, result map[string]json.RawMessage) (string, error) {
 	if raw := result["resultType"]; raw != nil {
@@ -963,7 +984,7 @@ func formatCallResult(m Match, result map[string]json.RawMessage) (string, error
 		return "", err
 	}
 	if failed {
-		return string(out), errors.New("MCP tool reported an error")
+		return string(out), errToolReported
 	}
 	return string(out), nil
 }

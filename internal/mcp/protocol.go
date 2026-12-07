@@ -36,7 +36,8 @@ type omissions struct {
 type rpcClient struct {
 	progress                 sync.Map // wire request ID -> *progressWatch
 	instructions             *string
-	forms, formOnly          bool
+	forms                    bool
+	editorInput              EditorInputMode
 	version                  string
 	direct                   directSlot
 	completions              urlCompletions
@@ -91,11 +92,7 @@ func (c *rpcClient) request(method string, params map[string]any) map[string]any
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
 		caps := map[string]any{}
 		if c.forms {
-			modes := map[string]any{"form": struct{}{}}
-			if !c.formOnly {
-				modes["url"] = struct{}{}
-			}
-			caps["elicitation"] = modes
+			caps["elicitation"] = c.editorInput.capabilities()
 		}
 		meta["io.modelcontextprotocol/clientCapabilities"] = caps
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()
@@ -295,11 +292,11 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 
 func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessage, error) {
 	caps := map[string]any{}
-	if c.forms && supportsDirect(requested) {
+	if c.forms && c.editorInput.allows(EditorForm) && supportsDirect(requested) {
 		modes := map[string]any{}
 		if requested == "2025-11-25" {
 			modes["form"] = struct{}{}
-			if !c.formOnly {
+			if c.editorInput == 0 {
 				modes["url"] = struct{}{}
 			}
 		}
@@ -455,7 +452,7 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
-func startServer(parent context.Context, storage, cwd string, s *Server, forms, formOnly bool) (*connection, error) {
+func startServer(parent context.Context, storage, cwd string, s *Server, forms bool, modes EditorInputMode) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -476,7 +473,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms, 
 	if err != nil {
 		return nil, err
 	}
-	c.forms, c.formOnly = forms, formOnly
+	c.forms, c.editorInput = forms, modes
 	err = c.withTimeout(parent, startupTimeout(s), func() error {
 		var version string
 		var hasTools bool

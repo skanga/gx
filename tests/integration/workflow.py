@@ -1061,11 +1061,15 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
             msg["id"] = request_id
         proc.stdin.write((json.dumps(msg) + "\n").encode())
 
-    def receive(request_id, permission=None, on_update=None, elicitation=None):
+    def receive(request_id, permission=None, on_update=None, elicitation=None, on_completion=None):
         updates = []
         deadline = time.monotonic() + 10
         while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
             msg = json.loads(proc.stdout.readline())
+            if msg.get("method") == "elicitation/complete":
+                assert on_completion is not None, msg
+                on_completion(msg["params"])
+                continue
             if msg.get("method") == "elicitation/create":
                 assert elicitation is not None, msg
                 result = elicitation(msg["params"])
@@ -1820,6 +1824,47 @@ def editor_mcp_form(legacy):
         assert wire.read_text().splitlines().count("direct answered" if legacy else "answered") == 1
 
 
+def editor_mcp_url(action, failure="", multiple=False):
+    work = tmp / ("editor-url-" + action + failure + ("-pair" if multiple else ""))
+    work.mkdir()
+    wire = work / "wire"
+    destination = "https://consent.example.test/workspace?request=fixture"
+    env = {"WIRE": str(wire), "EXPECTED_DIR": str(work), "MODE": "confirm-url-" + action,
+           "DESTINATION": destination, "URL_ONLY": "1"}
+    destinations = [destination]
+    if multiple:
+        env["SECOND_URL"] = destination + "&second=1"
+        destinations.append(env["SECOND_URL"])
+    if failure:
+        env["FAIL_AFTER_CONSENT"] = failure
+    entry = {"name": "web", "command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+             "env": [{"name": k, "value": v} for k, v in env.items()], "_meta": {"fx": {"shared": False}}}
+    steps[:] = [("toolbox", {"open": "mcp_web_echo"}), ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello", "count": 3, "items": ["x", 2]}})]
+    requests.clear()
+    with editor_process(work, work.parent / (work.name + "-state"), server.server_port if server else 80,
+                        capabilities={"elicitation": {"url": {}}}) as (_, send, receive):
+        send("session/new", {"cwd": str(work), "mcpServers": [entry]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        consents, completions = [], []
+        def answer(params):
+            assert params["sessionId"] == sid and params["toolCallId"] == "call1"
+            assert params["mode"] == "url" and params["url"] == destinations[len(consents)]
+            assert "MCP server web" in params["message"] and "consent.example.test" in params["message"]
+            assert "requestedSchema" not in params
+            consents.append(params["elicitationId"])
+            return {"action": action}
+        def complete(params):
+            assert "answered" in wire.read_text().splitlines(), "completion preceded tool continuation"
+            completions.append(params)
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Ask for URL consent."}]}, 4)
+        result, _ = receive(4, elicitation=answer, on_completion=complete)
+        assert result["result"]["stopReason"] == "end_turn" and len(set(consents)) == len(destinations), (result, consents)
+        assert completions == ([{"elicitationId": value} for value in consents] if action == "accept" and failure != "rpc" else [])
+        assert wire.read_text().splitlines().count("answered") == 1
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -2044,6 +2089,12 @@ editor_mcp_progress("http")
 editor_mcp_progress("stdio")
 editor_mcp_form(False)
 editor_mcp_form(True)
+editor_mcp_url("accept")
+editor_mcp_url("decline")
+editor_mcp_url("cancel")
+editor_mcp_url("accept", "tool")
+editor_mcp_url("accept", "rpc")
+editor_mcp_url("accept", multiple=True)
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()
@@ -2391,7 +2442,10 @@ for manual in (False, True):
     assert first_frame < handoff.index(b"gx has been updated to ")
     assert b"\x1b[?2004l" in handoff[:first_frame]
     assert b"\x1b[2J" not in handoff[:first_frame]
-    assert handoff[first_frame:].count(b"Remember this turn.") == 1
+    # The title update can share a PTY read with the composer and contain
+    # the prompt a second time. Count transcript text visible on the screen.
+    visible = re.sub(rb"\x1b\]0;[^\x07\x1b]*(?:\x07|\x1b\\|$)", b"", handoff[first_frame:])
+    assert visible.count(b"Remember this turn.") == 1, visible
     assert t.status(1, True) == saved_id
     t.close(resume_id=saved_id)
 # Reload a fresh session at the bottom of a full screen.

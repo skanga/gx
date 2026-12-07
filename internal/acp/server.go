@@ -117,7 +117,7 @@ type server struct {
 	opts           Options
 	embeddedClient bool
 	notices        bool
-	editorForms    bool
+	editorInput    mcp.EditorInputMode
 	initialized    bool
 	active         *active
 	out            *json.Encoder
@@ -394,7 +394,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		caps, _ := params["clientCapabilities"].(object)
 		elicitation, _ := caps["elicitation"].(object)
-		s.editorForms = elicitation["form"] != nil
+		if elicitation["form"] != nil {
+			s.editorInput |= mcp.EditorForm
+		}
+		if elicitation["url"] != nil {
+			s.editorInput |= mcp.EditorURL
+		}
 		sessionCaps, _ := caps["session"].(map[string]any)
 		_, s.notices = sessionCaps["notices"].(map[string]any)
 		meta, _ := params["_meta"].(object)
@@ -540,9 +545,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		} else {
 			v.a.MCP.Close()
 		}
-		if s.editorForms {
-			v.a.MCP.FormOnly = true
-			v.a.MCP.Confirm = s.editorForm(id)
+		if s.editorInput != 0 {
+			v.a.MCP.EditorInput = s.editorInput
+			v.a.MCP.Confirm = s.editorElicitation(id)
 		}
 		v.a.MCP.EditorServers = servers
 		v.a.MCP.WorkspaceOnly = workspaceOnly

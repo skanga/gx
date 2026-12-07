@@ -33,8 +33,10 @@ type FormField struct {
 }
 type FormOption struct{ Value, Label string }
 type FormAnswer struct {
-	Action  string
-	Content map[string]json.RawMessage
+	// OnComplete notifies an editor when the modern MCP operation finishes after URL consent.
+	OnComplete func() `json:"-"`
+	Action     string
+	Content    map[string]json.RawMessage
 }
 
 func parseConfirmation(raw json.RawMessage) (Form, error) {
@@ -67,6 +69,7 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 	if version == "2025-06-18" && params["mode"] != nil {
 		return form, unsupportedInput
 	}
+	form.Metadata = params["_meta"]
 	if string(params["mode"]) == `"url"` {
 		var destination string
 		var eid string
@@ -139,7 +142,6 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 		return form, malformedRound
 	}
 	form.RequestedSchema = params["requestedSchema"]
-	form.Metadata = params["_meta"]
 	return form, nil
 }
 

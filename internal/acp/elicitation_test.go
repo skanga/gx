@@ -20,7 +20,7 @@ func TestCancelledEditorFormWithdrawsRequest(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.editorForm("session")(ctx, "fixture", mcp.Form{RequestedSchema: json.RawMessage(`{"type":"object","properties":{}}`)})
+		_, err := s.editorElicitation("session")(ctx, "fixture", mcp.Form{RequestedSchema: json.RawMessage(`{"type":"object","properties":{}}`)})
 		done <- err
 	}()
 	decoder := json.NewDecoder(reader)
@@ -49,13 +49,13 @@ func TestCancelledEditorFormWithdrawsRequest(t *testing.T) {
 
 func TestEditorFormAnswer(t *testing.T) {
 	for _, body := range []string{`{"action":"decline","content":"ignored"}`, `{"action":"cancel","content":{"ignored":true}}`} {
-		answer, err := parseEditorAnswer(json.RawMessage(body))
+		answer, err := parseEditorAnswer(json.RawMessage(body), false)
 		if err != nil || answer.Content != nil {
 			t.Fatalf("answer %v, error %v", answer, err)
 		}
 	}
 	for _, body := range []string{`{"Action":"decline"}`, `{"action":"yes"}`, `{"action":"accept","content":null}`} {
-		if _, err := parseEditorAnswer(json.RawMessage(body)); err == nil {
+		if _, err := parseEditorAnswer(json.RawMessage(body), false); err == nil {
 			t.Errorf("accepted %s", body)
 		}
 	}

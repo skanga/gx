@@ -193,7 +193,7 @@ func TestModernConfirmationThroughSharedOwner(t *testing.T) {
 	defer cancel()
 	err = c.withContext(ctx, func() error {
 		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(context.Context, string, Form) (FormAnswer, error) {
-			return FormAnswer{"accept", map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
+			return FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
 		})
 		if err == nil && !strings.Contains(string(result["content"]), "STDIO_ECHO_OK") {
 			t.Errorf("result: %v", result)
@@ -246,7 +246,7 @@ func TestLegacyConfirmationRoutedToCallingPeer(t *testing.T) {
 						return FormAnswer{}, ctx.Err()
 					}
 				}
-				return FormAnswer{"accept", map[string]json.RawMessage{"choice": json.RawMessage(`"legacy-private"`)}}, nil
+				return FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"choice": json.RawMessage(`"legacy-private"`)}}, nil
 			})
 			return err
 		})
