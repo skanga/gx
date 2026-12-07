@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"gx/internal/jsonwire"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -38,37 +36,6 @@ const childTargetRule = "stop, close, approve, and deny take the name of a subag
 
 func invalidChildJSON() *childRequestProblem {
 	return &childRequestProblem{"invalid_json", "The arguments are not valid JSON. Send one JSON object with \"action\" and the fields that action takes."}
-}
-
-// encoding/json replaces invalid Unicode with U+FFFD. Verify the original text
-// before decoding so a malformed message cannot be delivered with different content.
-func validChildJSONText(data []byte) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
-			continue
-		}
-		i++
-		if data[i] != 'u' {
-			continue
-		}
-		v, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
-		i += 4
-		if !utf16.IsSurrogate(rune(v)) {
-			continue
-		}
-		if v > 0xdbff || len(data) < i+7 || string(data[i+1:i+3]) != `\u` {
-			return false
-		}
-		next, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
-		if err != nil || next < 0xdc00 || next > 0xdfff {
-			return false
-		}
-		i += 6
-	}
-	return true
 }
 
 // The caller has validated JSON syntax. Retain field order for diagnostics and
@@ -101,7 +68,7 @@ func childObject(raw []byte, typeError string) (map[string]json.RawMessage, []st
 func decodeChildRequest(args string) (childRequest, *childRequestProblem) {
 	var r childRequest
 	data := []byte(args)
-	if !json.Valid(data) || !validChildJSONText(data) {
+	if !jsonwire.Valid(data) {
 		return r, invalidChildJSON()
 	}
 	fields, order, problem := childObject(data, "Subagent arguments must be a JSON object.")

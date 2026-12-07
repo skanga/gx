@@ -105,9 +105,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	defer clearPreview()
 	var replay []json.RawMessage
 	addPart := func(p object) {
-		if search == "" {
-			return
-		}
 		raw, _ := json.Marshal(p)
 		replay = append(replay, raw)
 	}
@@ -118,16 +115,19 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			segment.Reset()
 		}
 	}
-	pendingSearch := map[string]model.Call{}
+	pendingHosted := map[string]model.Call{}
 	defer func() {
 		if report != nil {
-			for _, call := range pendingSearch {
-				report(call, "error")
+			for _, call := range pendingHosted {
+				if call.HostedName != "" {
+					report(call, "error")
+				}
 			}
 		}
 	}()
-	seen := map[string]bool{}
-	hasSearch := false
+	seen := map[string]int{}
+	var duplicateID bool
+	hasHosted := false
 	var zero model.Message
 	reader := newEventReader(body)
 	var text strings.Builder
@@ -154,12 +154,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			return zero, streamReadFailure(err)
 		}
 		var event struct {
-			Type, ID, Delta, ToolName, ToolCallID, ModelID string
-			ProviderMetadata                               json.RawMessage
-			ProviderExecuted                               bool
-			Input, Result                                  json.RawMessage
-			FinishReason                                   struct{ Unified, Raw string }
-			Usage                                          struct {
+			Type, ID, Delta, ToolName, ModelID string
+			ToolCallID, Preliminary            json.RawMessage
+			ProviderMetadata                   json.RawMessage
+			ProviderExecuted                   json.RawMessage
+			Input, Result                      json.RawMessage
+			FinishReason                       struct{ Unified, Raw string }
+			Usage                              struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
 				OutputTokens struct{ Total, Reasoning *int64 }
 			}
@@ -175,9 +176,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			reasoning.Reset()
 		case "reasoning-delta":
 			progress.add(&progress.reasoning, event.Delta)
-			if search != "" {
-				reasoning.WriteString(event.Delta)
-			}
+			reasoning.WriteString(event.Delta)
 		case "reasoning-end":
 			part := object{"type": "reasoning", "text": reasoning.String()}
 			if len(event.ProviderMetadata) > 0 {
@@ -188,9 +187,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		case "text-end":
 			flushText()
 		case "text-delta":
-			if search != "" {
-				segment.WriteString(event.Delta)
-			}
+			segment.WriteString(event.Delta)
 			text.WriteString(event.Delta)
 			if emit != nil && event.Delta != "" {
 				emit(event.Delta)
@@ -228,7 +225,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		case "tool-call":
 			progress.started()
-			if event.ToolCallID == activePreview {
+			var id string
+			_ = json.Unmarshal(event.ToolCallID, &id)
+			if id == activePreview {
 				clearPreview()
 			}
 			raw := string(event.Input)
@@ -237,59 +236,81 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 					return zero, errInvalid
 				}
 			}
-			if input := inputs[event.ToolCallID]; input != nil {
+			if input := inputs[id]; input != nil {
 				if event.ToolName == "" {
 					event.ToolName = input.name
 				}
 				if len(event.Input) == 0 && input.ended && !input.invalid && input.name == event.ToolName {
 					raw = input.args.String()
 				}
-				delete(inputs, event.ToolCallID)
+				delete(inputs, id)
 			}
-			if event.ToolName == "" {
-				return zero, errInvalid
+			expectedSearch := search != "" && event.ToolName == search
+			hosted := expectedSearch
+			switch string(event.ProviderExecuted) {
+			case "":
+			case "true":
+				hosted = true
+			case "false":
+				hosted = false
+			default:
+				return zero, errors.New("MalformedProviderResultIdentity")
 			}
-			hosted := search != "" && event.ToolName == search
-			if event.ToolCallID != "" && search != "" {
-				if previousHosted, exists := seen[event.ToolCallID]; exists && (previousHosted || hosted) {
-					return zero, errors.New("ambiguous Gateway tool call identity")
-				}
-				seen[event.ToolCallID] = hosted
-			}
-			if hosted {
-				if event.ToolCallID == "" {
+			if strings.Trim(id, " \t\r\n") == "" {
+				if hosted {
 					return zero, errors.New("MalformedProviderResultIdentity")
 				}
-				call := functionCall(event.ToolCallID, event.ToolName, raw, 256)
+				return zero, errors.New("MalformedAuthoritativeToolIdentity")
+			}
+			if len(id) > maxToolIDBytes || event.ToolName == "" || len(event.ToolName) > maxToolIDBytes {
+				return zero, errors.New("MalformedAuthoritativeToolIdentity")
+			}
+			seen[id]++
+			if seen[id] > 1 {
+				duplicateID = true
+			}
+			if hosted {
+				call := functionCall(id, event.ToolName, raw, 256)
 				if call.ArgumentError != "" {
 					return zero, errors.New("MalformedProviderToolArguments")
 				}
 				flushText()
-				addPart(object{"type": "tool-call", "toolCallId": call.ID, "toolName": search, "input": json.RawMessage(call.Arguments), "providerExecuted": true})
-				display := model.Call{ID: call.ID, Name: "web_search", HostedName: search, Arguments: call.Arguments}
-				pendingSearch[call.ID] = display
-				if report != nil {
-					report(display, "started")
+				addPart(object{"type": "tool-call", "toolCallId": id, "toolName": call.Name, "input": json.RawMessage(call.Arguments), "providerExecuted": true})
+				display := call
+				if expectedSearch {
+					display.Name, display.HostedName = "web_search", call.Name
+					if report != nil {
+						report(display, "started")
+					}
 				}
-				hasSearch = true
+				pendingHosted[id] = display
+				hasHosted = true
 				continue
 			}
-			if !event.ProviderExecuted {
-				calls = append(calls, functionCall(event.ToolCallID, event.ToolName, raw, 256))
-			}
+			calls = append(calls, functionCall(id, event.ToolName, raw, 256))
 		case "tool-result":
-			if call, ok := pendingSearch[event.ToolCallID]; ok {
-				if len(event.Result) == 0 || event.ToolName != "" && event.ToolName != search {
-					return zero, errors.New("MalformedProviderResultIdentity")
-				}
-				flushText()
-				addPart(object{"type": "tool-result", "toolCallId": event.ToolCallID, "toolName": search, "output": object{"type": "json", "value": event.Result}})
-				delete(pendingSearch, event.ToolCallID)
-				if report != nil {
-					report(call, "completed")
-				}
-			} else if hasSearch {
+			var id string
+			_ = json.Unmarshal(event.ToolCallID, &id)
+			call, ok := pendingHosted[id]
+			if !ok || seen[id] != 1 || len(event.Result) == 0 || string(event.Result) == "null" {
 				return zero, errors.New("MalformedProviderResultIdentity")
+			}
+			name := cmp.Or(call.HostedName, call.Name)
+			if event.ToolName != "" && event.ToolName != name {
+				return zero, errors.New("MalformedProviderResultIdentity")
+			}
+			switch string(event.Preliminary) {
+			case "true":
+				continue
+			case "", "false":
+			default:
+				return zero, errors.New("MalformedProviderResultIdentity")
+			}
+			flushText()
+			addPart(object{"type": "tool-result", "toolCallId": id, "toolName": name, "output": object{"type": "json", "value": event.Result}})
+			delete(pendingHosted, id)
+			if report != nil && call.HostedName != "" {
+				report(call, "completed")
 			}
 		case "error":
 			failure.observe(gatewayErrorEvent(data))
@@ -300,11 +321,14 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if err := failure.finish(data, event.FinishReason.Unified); err != nil {
 				return zero, err
 			}
-			if len(pendingSearch) > 0 {
+			if duplicateID {
+				return zero, errors.New("MalformedAuthoritativeToolIdentity")
+			}
+			if len(pendingHosted) > 0 {
 				return zero, errors.New("MalformedProviderResultIdentity")
 			}
 			msg := assistantReply(text.String(), generation, name, served)
-			if hasSearch {
+			if hasHosted {
 				flushText()
 				msg.Gateway = &model.GatewayReplay{Parts: replay, Continue: event.FinishReason.Unified == "tool-calls"}
 			}
@@ -322,7 +346,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if in.Total != nil || out.Total != nil || in.CacheRead != nil || in.CacheWrite != nil || out.Reasoning != nil {
 				msg.Usage = &model.Usage{Input: in.Total, Output: out.Total, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite, Reasoning: out.Reasoning}
 			}
-			assignReplyCallIDs(calls)
 			msg.Calls = calls
 			switch event.FinishReason.Unified {
 			case "stop", "tool-calls":

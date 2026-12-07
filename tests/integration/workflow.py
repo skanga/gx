@@ -595,6 +595,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         reply = [{"type":"tool-call", "toolCallId":"toolbox_search", "toolName":"toolbox",
                                   "input":{"run":"web_search","arguments":{"query":"fixture releases"}}},
                                  {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                    if "Use conflicting domain filters." in json.dumps(request["prompt"]):
+                        reply = [{"type":"tool-call","toolCallId":"filter","toolName":"toolbox",
+                                  "input":{"run":"web_search","arguments":{"query":"tea","allowed_domains":["one"],"blocked_domains":["two"]}}},
+                                 {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                    if "Receive preliminary search results." in json.dumps(request["prompt"]):
+                        reply.insert(1,{"type":"tool-result","toolCallId":"direct_search","preliminary":True,"result":{"partial":"PRELIMINARY_ONLY"}})
+                    if "Receive a duplicate write batch." in json.dumps(request["prompt"]):
+                        call={"type":"tool-call","toolCallId":"duplicate","toolName":"write_file",
+                              "input":{"path":"duplicate-side-effect.txt","content":"duplicate"}}
+                        reply=[call,call,{"type":"finish","finishReason":{"unified":"tool-calls"}}]
                     if "Search the large fixture." in json.dumps(request["prompt"]):
                         reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
                     if "Search and fetch pages." in json.dumps(request["prompt"]):
@@ -7714,6 +7724,29 @@ search_state = tmp / "gateway-search-state"
 search_state.mkdir()
 (search_state / "settings.json").write_text(json.dumps({"session_titles": False}))
 search_env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="search-fixture", GX_HOME=str(search_state))
+def check_search_admission():
+    t = Terminal(model="native-model", extra_env=search_env, flags=("ask","--auto","--json","--no-save","Receive preliminary search results."),first_output=b"Searching web")
+    t.expect(b"https://example.com/release")
+    t.close(finished=True)
+    assert len(hosted_search_requests)==2
+    prompt=json.dumps(hosted_search_requests[-1]["prompt"])
+    assert "https://example.com/release" in prompt and "PRELIMINARY_ONLY" not in prompt
+    hosted_search_requests.clear()
+    t=Terminal(model="native-model",extra_env=search_env,flags=("--tool-placement","web_search=toolbox"))
+    t.send(b"Use conflicting domain filters.")
+    t.expect(b"See ")
+    t.close()
+    assert len(hosted_search_requests)==2
+    assert "web_search accepts only one non-empty domain filter" in json.dumps(hosted_search_requests[-1]["prompt"])
+    hosted_search_requests.clear()
+    t=Terminal(model="native-model",extra_env=search_env,flags=("-mode","full-access"))
+    t.send(b"Receive a duplicate write batch.")
+    t.expect(b"MalformedAuthoritativeToolIdentity")
+    t.close()
+    assert len(hosted_search_requests)==1 and not (repo / "duplicate-side-effect.txt").exists()
+    hosted_search_requests.clear()
+
+check_search_admission()
 t = Terminal(model="native-model", extra_env=search_env, flags=("ask", "--auto", "--json", "Find the release notes."),
              first_output=b"Searching web")
 t.expect(b"https://example.com/release")

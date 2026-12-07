@@ -505,6 +505,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
 	}
 	if call.Name == "web_search" {
+		if err := validateSearchArguments(call.Arguments); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("web_search is unavailable: no local runtime with a configured Gateway transport policy is installed")
 	}
 	if call.Name == "web_fetch" {
