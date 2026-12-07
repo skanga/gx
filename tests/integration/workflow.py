@@ -8519,7 +8519,8 @@ requests.clear()
 steps = [("read_tool_result", {"handle": handle, "query": "complete result"})]
 exchange(t, "Retrieve archived output after compaction.")
 messages = requests[-1]["messages"]
-assert any(m["role"] == "assistant" and "Read large.txt and verified its contents." in m["content"]
+assert any(m["role"] == "user" and m["content"].startswith("<compacted_conversation>")
+           and "Read large.txt and verified its contents." in m["content"]
            and "Read large.txt." in m["content"] and handle in m["content"] for m in messages)
 assert all(m.get("content") != original for m in messages)
 assert any(m["role"] == "user" and m["content"] == "Search again after resuming." for m in messages)
@@ -8639,7 +8640,8 @@ assert len(requests) == 3
 assert any(m["role"] == "tool" for m in requests[1]["messages"])
 retry = requests[2]["messages"]
 assert any(m["role"] == "user" and "Record one completion" in m["content"] for m in retry)
-assert any(m["role"] == "assistant" and "Tool call call0: shell" in m["content"] for m in retry)
+assert retry[1]["role"] == "user" and retry[1]["content"].startswith("<compacted_conversation>")
+assert "Tool call call0: shell" in retry[1]["content"]
 assert not any(m["role"] == "tool" for m in retry)
 assert (repo / "overflow-count").read_text() == "done\n"
 calls, = recorded_calls(t.status(1, True))
