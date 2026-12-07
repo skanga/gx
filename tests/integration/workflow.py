@@ -2438,7 +2438,7 @@ suspended_requests[prompt] = held, release
 try:
     t.send(prompt.encode())
     t.expect("Working…".encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received prompt")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     t.expect(b"working 1s")
@@ -2476,6 +2476,7 @@ t.expect(b"Which output?")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Session continued.")
 assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+t.expect(b"state=done:app=gx")
 # Off-screen input must leave the current transcript and its draft on screen.
 requests.clear()
 prompt = "Ask while I view the reviewer."
@@ -2483,7 +2484,7 @@ held, release = threading.Event(), threading.Event()
 suspended_requests[prompt] = held, release
 try:
     t.send(prompt.encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received prompt")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     os.write(t.fd, b"\x1b[B\r")
@@ -2523,9 +2524,7 @@ t.send(b"Ask for the reviewer choice.")
 t.expect(b"Reviewer choice?")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Main choice?")
-deadline = time.monotonic() + 10
-while len(requests) < 3 and time.monotonic() < deadline:
-    time.sleep(.02)
+t.wait_for(lambda: len(requests) >= 3, "provider received tool result")
 assert len(requests) == 3 and requests[-1]["messages"][-1]["role"] == "tool"
 os.write(t.fd, b"\r")
 t.expect(b"state=done:app=gx")
@@ -2552,9 +2551,7 @@ t.expect(b"has a question")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Which output?")
 os.write(t.fd, b"\r")
-deadline = time.monotonic() + 10
-while len(requests) < 2 and time.monotonic() < deadline:
-    time.sleep(.02)
+t.wait_for(lambda: len(requests) >= 2, "provider received tool result")
 assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
 # The follow-up request arrives before its turn releases the composer.
 t.expect(b"state=done:app=gx")
@@ -2583,7 +2580,7 @@ held, release = threading.Event(), threading.Event()
 suspended_requests[prompt] = held, release
 try:
     t.send(prompt.encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received prompt")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"\x1b[A\r")
@@ -2676,10 +2673,7 @@ t.expect("full-access · PgUp/PgDn scroll".encode())
 t.send(b"Hold the first sibling.")
 release_file = repo / "sibling-release"
 try:
-    deadline = time.monotonic() + 10
-    while not (repo / "sibling-started").exists() and time.monotonic() < deadline:
-        time.sleep(.02)
-    assert (repo / "sibling-started").exists()
+    t.wait_for((repo / "sibling-started").exists, "sibling shell started")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"second\r")
@@ -2742,10 +2736,7 @@ steps = [("shell", {"command": "touch sibling-started; while [ ! -f sibling-rele
 t.send(b"Wait before editing.")
 t.expect("Working…".encode())
 try:
-    deadline = time.monotonic() + 10
-    while not (repo / "sibling-started").exists() and time.monotonic() < deadline:
-        time.sleep(.02)
-    assert (repo / "sibling-started").exists()
+    t.wait_for((repo / "sibling-started").exists, "sibling shell started")
     t.send(b"/permissions ask")
     t.expect(b"Permission mode: ask")
     assert len(requests) == 1
@@ -2827,7 +2818,7 @@ suspended_requests[helper_prompt] = helper_held, helper_release
 try:
     t.send(prompt.encode())
     t.expect("Working…".encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received prompt")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"\x1b[B\r")
@@ -2835,7 +2826,7 @@ try:
     t.expect(b"1 subagent working")
     t.send(helper_prompt.encode())
     t.expect(b"Sent to helper")
-    assert helper_held.wait(10)
+    t.wait_for(helper_held.is_set, "provider received helper prompt")
     msgs = requests[1]["messages"]
     assert msgs[-1]["content"] == "Continue the helper conversation."
     assert any(m.get("content") == "Check the nested fixture." for m in msgs)
@@ -2880,7 +2871,7 @@ suspended_requests[prompt] = held, release
 try:
     t.send(prompt.encode())
     t.expect("Working…".encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received prompt")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"\x1b[3~")

@@ -92,7 +92,7 @@ var completionCommands = map[string]string{
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help",
 	"config": "list get set unset schema",
-	"slack":  "status", "workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
+	"slack":  "status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
@@ -109,7 +109,7 @@ var completionFlags = map[string]string{
 	"mcp login": "--help --no-browser", "mcp logout": "--help", "mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
 	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
-	"slack status": "--help --json", "usage": "--period --json --help", "teams": "--help", "credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
+	"slack refresh": "--help --json", "slack status": "--help --json", "usage": "--period --json --help", "teams": "--help", "credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
 }
 
 var completionValues = map[string]string{

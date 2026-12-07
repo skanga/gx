@@ -17,6 +17,9 @@ const fixture = `{"version":1,"bridge_origin":"https://fx.sh","client_id":"123.4
 
 func TestStatus(t *testing.T) {
 	home := testutil.Workspace(t)
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(home, "slack")
 	path := filepath.Join(dir, "installation.json")
 	var output bytes.Buffer

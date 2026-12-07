@@ -371,7 +371,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" && subcommand == "slack" || verb == "slack" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println("gx slack status [--json]\nShow local workspace bot installation metadata.")
+		fmt.Println("gx slack <status|refresh> [--json]\nShow local workspace bot metadata or renew its credentials.")
 		return nil
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
@@ -404,8 +404,13 @@ func run() error {
 		storage = filepath.Join(config, "gx")
 	}
 	if verb == "slack" {
-		if subcommand != "status" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
-			return &usageError{"usage: gx slack status [--json]"}
+		if subcommand != "status" && subcommand != "refresh" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
+			return &usageError{"usage: gx slack <status|refresh> [--json]"}
+		}
+		if subcommand == "refresh" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return slack.Refresh(ctx, storage, os.Stdout, len(command) == 3)
 		}
 		return slack.Status(storage, os.Stdout, len(command) == 3)
 	}

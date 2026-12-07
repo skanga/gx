@@ -20,7 +20,16 @@ type credentialFile struct {
 
 func (w *Workspace) credential() (privateFile, error) {
 	var c privateFile
-	for _, raw := range []string{w.authPath, filepath.Join(filepath.Dir(w.authPath), gateway.KeyFile), filepath.Join(filepath.Dir(w.authPath), gateway.LoginFile), filepath.Join(filepath.Dir(w.authPath), gateway.RevocationsFile)} {
+	dir := filepath.Dir(w.authPath)
+	paths := []string{w.authPath, filepath.Join(dir, gateway.KeyFile), filepath.Join(dir, gateway.LoginFile), filepath.Join(dir, gateway.RevocationsFile)}
+	// A Slack record can only be loaded from a real directory.
+	slackDir := filepath.Join(dir, "slack")
+	if info, err := os.Lstat(slackDir); err == nil && info.IsDir() {
+		paths = append(paths, filepath.Join(slackDir, "installation.json"))
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, raw := range paths {
 		target, err := w.resolve(raw)
 		if err != nil {
 			return nil, err

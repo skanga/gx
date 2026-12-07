@@ -98,6 +98,20 @@ func load(home string) (*installation, error) {
 		return nil, err
 	}
 	defer f.Close()
+	for _, parent := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
+		dir, err := safepath.Open(parent, true)
+		if err != nil {
+			return nil, err
+		}
+		info, err := dir.Stat()
+		dir.Close()
+		if err != nil {
+			return nil, err
+		}
+		if !privateDirectory(info) {
+			return nil, errors.New("unsafe Slack installation directory")
+		}
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -122,8 +136,13 @@ func Status(home string, out io.Writer, asJSON bool) error {
 	if err != nil {
 		return err
 	}
+	return render("status", r, out, asJSON)
+}
+
+func render(action string, r *installation, out io.Writer, asJSON bool) error {
+	var err error
 	if asJSON {
-		data := map[string]any{"action": "status", "installed": r != nil, "app_id": nil, "team_id": nil, "bot_user_id": nil, "expires_at_ms": nil, "refresh_expires_at_ms": nil}
+		data := map[string]any{"action": action, "installed": r != nil, "app_id": nil, "team_id": nil, "bot_user_id": nil, "expires_at_ms": nil, "refresh_expires_at_ms": nil}
 		if r != nil {
 			data["app_id"], data["team_id"], data["bot_user_id"] = r.AppID, r.TeamID, r.BotUserID
 			data["expires_at_ms"], data["refresh_expires_at_ms"] = r.Expires, r.RefreshExpires
@@ -138,7 +157,7 @@ func Status(home string, out io.Writer, asJSON bool) error {
 		return err
 	}
 	if r.Expires != nil {
-		_, err = fmt.Fprintf(out, "Access expires on %s.\n", time.UnixMilli(*r.Expires).Format("Jan 2, 2006 at 15:04 MST"))
+		_, err = fmt.Fprintf(out, "Access expires on %s.\nRun gx slack refresh to renew locally.\n", time.UnixMilli(*r.Expires).Format("Jan 2, 2006 at 15:04 MST"))
 	}
 	return err
 }
