@@ -185,6 +185,7 @@ func requiredURLForms(raw json.RawMessage) []Form {
 }
 
 func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
+	defer c.watchTool(ctx, req)()
 	var cancelled atomic.Bool
 	finish := c.direct.begin(ctx, func(questionCtx context.Context, raw json.RawMessage) map[string]any {
 		form, err := parseInputParams(raw, c.version)

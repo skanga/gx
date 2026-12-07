@@ -177,6 +177,23 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		msg["jsonrpc"] = "2.0"
 		return encodeMessage(peer, msg)
 	}
+	exchange := func(ctx context.Context, upstream map[string]any, next ownerRequest) (map[string]json.RawMessage, error) {
+		if next.Method == "tools/call" {
+			defer server.conn.watchProgress(upstream["id"].(int), func(n progressNote) {
+				params := map[string]any{"progressToken": next.ID, "progress": n.value}
+				if n.total != nil {
+					params["total"] = *n.total
+				}
+				if n.message != nil {
+					params["message"] = *n.message
+				}
+				if send(map[string]any{"method": "notifications/progress", "params": params}) != nil {
+					peer.Close()
+				}
+			})()
+		}
+		return server.conn.exchangeStdio(upstream, next.Method, ctx)
+	}
 	if server.err != nil {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
 		return
@@ -267,7 +284,7 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					defer func() { <-inFlight }()
 					defer active.Delete(id)
 					defer cancel()
-					response, err := server.conn.exchangeStdio(upstream, "tools/call", ctx)
+					response, err := exchange(ctx, upstream, next)
 					if ctx.Err() != nil {
 						return
 					}
@@ -305,12 +322,12 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					waitRequest = next.ID
 					wait, releaseWait = server.conn.completions.watch(upstream["id"].(int))
 				}
-				response, err = server.conn.exchangeStdio(upstream, next.Method, peerCtx)
+				response, err = exchange(peerCtx, upstream, next)
 				cancel()
 				finish()
 				<-server.legacyCalls
 			} else {
-				response, err = server.conn.exchangeStdio(upstream, next.Method, peerCtx)
+				response, err = exchange(peerCtx, upstream, next)
 			}
 			if err != nil {
 				if errors.Is(err, errMessageTooLarge) {

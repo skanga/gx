@@ -101,7 +101,7 @@ for line in sys.stdin:
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
         if mode == "stall":
             time.sleep(60)
-        if mode == "legacy" or mode.startswith("direct-"):
+        if mode in ("legacy", "legacy-progress") or mode.startswith("direct-"):
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
             send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, **server_context}))
@@ -188,6 +188,22 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode in ("progress", "legacy-progress"):
+            token = msg["params"]["_meta"]["progressToken"]
+            for key, value, fields in [(token + 1000, 1, {"message": "wrong call"}), (token, 0, {"total": 2}),
+                                       (token, 0, {"message": "stale"}), (token, 1, {"message": "Checked\nfiles"})]:
+                send(dict(method="notifications/progress", params=dict(progressToken=key, progress=value, **fields)))
+                if "total" in fields:
+                    deadline = time.monotonic() + 5
+                    while not Path("first-progress").exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert Path("first-progress").exists()
+            deadline = time.monotonic() + 5
+            while not Path("seen").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert Path("seen").exists()
+            send(dict(id=msg["id"], result={"resultType":"complete", "content":[{"type":"text","text":"done"}]}))
+            continue
         if mode == "parallel-shell":
             def answer(call_id, tag):
                 while not Path(os.environ["RELEASE"]).exists():
@@ -199,6 +215,7 @@ for line in sys.stdin:
             tag = msg["params"]["arguments"]["tag"]
             if tag in ("first", "second"):
                 held_calls[tag] = msg["id"]
+                send(dict(method="notifications/progress", params=dict(progressToken=msg["id"], progress=0, message=tag)))
                 Path(os.environ["WIRE"] + "." + tag).touch()
             else:
                 send(dict(id=msg["id"], result={"content":[{"type":"text","text":tag}]}))

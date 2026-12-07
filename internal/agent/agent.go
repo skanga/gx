@@ -95,6 +95,7 @@ type Agent struct {
 	Profile                 string
 	PrintToolResult         func(text string, failed bool)
 	GroupToolOutput         func(model.Call) bool
+	MCPProgress             func(callID, text string)
 	NewShellOutput          func() workspace.ShellOutputObserver
 	ChildReportDelivered    func(callID, text string)
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
@@ -1266,6 +1267,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		var stop context.CancelFunc
 		execCtx, stop = context.WithTimeout(ctx, a.ShellTimeout)
 		defer stop()
+	}
+	if report := a.MCPProgress; report != nil && strings.HasPrefix(call.Name, "mcp_") {
+		execCtx = mcp.WithProgress(execCtx, func(text string) { report(call.ID, text) })
 	}
 	output, runErr := action.Execute(execCtx)
 	// Keep a filesystem diagnostic valid JSON. Deliver any new project instructions

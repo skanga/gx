@@ -83,8 +83,9 @@ func (c *rpcClient) independentCalls() bool {
 }
 
 func (c *rpcClient) toolRound(ctx context.Context, params map[string]any, fields []projection) (map[string]json.RawMessage, error) {
+	req := c.request("tools/call", params)
+	defer c.watchTool(ctx, req)()
 	if c.independentCalls() {
-		req := c.request("tools/call", params)
 		var msg map[string]json.RawMessage
 		var err error
 		if c.http != nil {
@@ -97,7 +98,7 @@ func (c *rpcClient) toolRound(ctx context.Context, params map[string]any, fields
 		}
 		return rpcResult(msg)
 	}
-	return c.call("tools/call", params)
+	return c.callRequest(req, "tools/call")
 }
 
 func inputRequests(result map[string]json.RawMessage) ([]entry, error) {

@@ -33,6 +33,7 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	progress                 sync.Map // wire request ID -> *progressWatch
 	instructions             *string
 	forms                    bool
 	version                  string

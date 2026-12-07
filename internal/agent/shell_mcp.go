@@ -50,6 +50,9 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 	if a.PermissionMode() != mode {
 		return mcpbridge.Reply{Code: 5, Text: modeChangedDuringReview}
 	}
+	if report := a.MCPProgress; report != nil {
+		ctx = mcp.WithProgress(ctx, func(text string) { report(parent, text) })
+	}
 	data, err := action.ExecuteMCPCommand(ctx)
 	var busy workspace.MCPRoomTimeout
 	if errors.As(err, &busy) {

@@ -42,6 +42,12 @@ func (c *rpcClient) observe(msg map[string]json.RawMessage) bool {
 	if string(msg["jsonrpc"]) != `"2.0"` {
 		return false
 	}
+	if string(msg["method"]) == `"notifications/progress"` && msg["id"] == nil {
+		if msg["result"] == nil && msg["error"] == nil {
+			c.receiveProgress(msg["params"])
+		}
+		return false
+	}
 	s := &c.notices
 	s.mu.Lock()
 	defer s.mu.Unlock()

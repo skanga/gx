@@ -109,6 +109,8 @@ summary_requests = []
 summary_replies = []
 
 
+mcp_progress_first = threading.Event()
+mcp_progress_seen = threading.Event()
 mcp_held_call = threading.Event()
 mcp_release_held_call = threading.Event()
 mcp_http_methods = []
@@ -292,7 +294,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if mode == "redirect":
             self.mcp_reply(307, Location="/mcp/redirect-target")
             return
-        assert direct or mode in ("json", "sse", "legacy", "hold", "context"), mode
+        assert direct or mode in ("json", "sse", "legacy", "hold", "context", "progress"), mode
         modern = (not direct and mode != "legacy") or method == "server/discover"
         if modern:
             assert self.headers.get("Mcp-Method") == method
@@ -391,6 +393,26 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert mcp_direct_reply.wait(10), "server never received its answer"
             send_event(body)
             self.wfile.write(b"0\r\n\r\n")
+        elif mode == "progress" and method == "tools/call":
+            token = request["params"]["_meta"]["progressToken"]
+            def note(token, value, **extra):
+                params = dict(progressToken=token, progress=value, **extra)
+                raw = json.dumps(dict(jsonrpc="2.0", method="notifications/progress", params=params)).encode()
+                return b"data: " + raw + b"\n\n"
+            first = note(token + 1000, 1, message="wrong call") + note(token, 0, total=2)
+            second = note(token, 0, message="stale") + note(token, 1, message="Checked\nfiles")
+            end = b"data: " + body + b"\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(first) + len(second) + len(end)))
+            self.end_headers()
+            self.wfile.write(first)
+            self.wfile.flush()
+            assert mcp_progress_first.wait(5)
+            self.wfile.write(second)
+            self.wfile.flush()
+            assert mcp_progress_seen.wait(5), "editor did not display live progress"
+            self.wfile.write(end)
         elif mode == "sse":
             self.mcp_reply(200, b": keepalive\r\nevent: message\rdata: " + body + b"\n\r", "text/event-stream")
         else:
@@ -1521,6 +1543,46 @@ def editor_parallel_approvals():
         assert not (workspace / "right.txt").exists()
 
 
+def editor_mcp_progress(transport):
+    work = tmp / ("progress-" + transport)
+    work.mkdir()
+    port = server.server_port if server else 80
+    if transport == "http":
+        entry = {"name": "web", "type": "http", "url": f"http://127.0.0.1:{port}/mcp/progress",
+                 "headers": [{"name": "Authorization", "value": "Bearer fixture-private"},
+                             {"name": "X-Workspace", "value": "http-workspace"}]}
+    else:
+        entry = {"name": "web", "command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+                 "env": [{"name": k, "value": v} for k, v in
+                         {"WIRE": str(work / "wire"), "EXPECTED_DIR": str(work), "MODE": "progress"}.items()]}
+    steps[:] = [("toolbox", {"open": "mcp_web_echo"}), ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+    requests.clear()
+    mcp_progress_first.clear()
+    mcp_progress_seen.clear()
+    with editor_process(work, tmp / ("state-progress-" + transport), port) as (_, send, receive):
+        send("session/new", {"cwd": str(work), "mcpServers": [entry]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        def observe(u):
+            if u.get("status") != "in_progress":
+                return
+            text = u["content"][0]["content"]["text"]
+            if text == "MCP progress 0.00/2.00":
+                mcp_progress_first.set()
+                (work / "first-progress").touch()
+            if text == "Checked?files":
+                mcp_progress_seen.set()
+                (work / "seen").touch()
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Watch the MCP tool."}]}, 4)
+        reply, updates = receive(4, on_update=observe)
+        assert reply["result"]["stopReason"] == "end_turn" and mcp_progress_seen.is_set(), (reply, updates)
+        cards = [u for u in updates if u.get("toolCallId") == "call1"]
+        assert [u.get("status") for u in cards] == ["pending", "in_progress", "in_progress", "completed"], cards
+        assert [u["content"][0]["content"]["text"] for u in cards[1:3]] == ["MCP progress 0.00/2.00", "Checked?files"]
+        assert "Checked?files" not in str(requests[-1]["messages"])
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -1729,6 +1791,8 @@ original_steps = steps
 steps = [("toolbox", {"open": "mcp_web_echo"}),
          ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
 editor_crash_during_mcp()
+editor_mcp_progress("http")
+editor_mcp_progress("stdio")
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()
@@ -7922,6 +7986,27 @@ for mode in ("modern", "legacy"):
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
     assert "fixture (not_started)" in messages[0]["content"]
     t.close(terminate=True)
+
+# A progress notification must reach the terminal before the tool can finish.
+for surface, mode in (("terminal", "progress"), ("ask-json", "legacy-progress")):
+    for name in ("first-progress", "seen"):
+        (fixture_dir / name).unlink(missing_ok=True)
+    cfg["env"]["MODE"] = mode
+    mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+    steps = [("toolbox", {"open": alias}), ("toolbox", {"run": alias, "arguments": typed})]
+    requests.clear()
+    if surface == "terminal":
+        t = Terminal(flags=("--full-access",))
+        t.send(b"Show the tool progress.")
+        t.expect(b"MCP progress 0.00/2.00")
+    else:
+        t = Terminal(flags=("ask", "--json", "--no-save", "--full-access", "Show the tool progress."),
+                     first_output=b"MCP progress 0.00/2.00")
+    (fixture_dir / "first-progress").touch()
+    t.expect(b"Checked?files")
+    (fixture_dir / "seen").touch()
+    t.expect(b"Session continued.")
+    t.close(finished=surface == "ask-json")
 
 # Search measures the compact input schema. Opening and executing measure the complete
 # selected function, including the UTF-8 description, instructions and JSON envelope.

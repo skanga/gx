@@ -874,6 +874,10 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	if a.MCP != nil {
 		a.MCP.Notice = a.ContextNotice
 	}
+	a.MCPProgress = func(callID, text string) {
+		update(object{"sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "in_progress",
+			"content": []object{{"type": "content", "content": object{"type": "text", "text": plainEditorText(text)}}}})
+	}
 	a.NewShellOutput = func() workspace.ShellOutputObserver {
 		return &shellOutputProgress{update: update, tails: make(map[string][2]string)}
 	}

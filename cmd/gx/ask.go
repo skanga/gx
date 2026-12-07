@@ -573,6 +573,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			a.Notice(notice)
 		}
 	}
+	if !o.quiet {
+		a.MCPProgress = func(_ string, text string) { fmt.Fprintln(os.Stderr, gateway.SafeLine(text)) }
+	}
 	a.ToolEvent = func(call model.Call, _, status, result string, edit *session.EditSummary) {
 		reportShellNotice()
 		var args struct{ Path, Command, Query string }

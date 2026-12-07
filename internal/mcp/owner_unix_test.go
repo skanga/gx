@@ -370,10 +370,12 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 	c.nextID.Add(100)
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
+	progress := make(chan string, 2)
 	run := func(ctx context.Context, tag string) <-chan error {
 		done := make(chan error, 1)
 		go func() {
 			args, _ := json.Marshal(map[string]string{"tag": tag})
+			ctx = WithProgress(ctx, func(note string) { progress <- tag + ": " + note })
 			result, err := c.callTool(ctx, Match{wireName: "echo"}, args, nil)
 			if err == nil {
 				var data string
@@ -401,6 +403,18 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 			case <-time.After(time.Millisecond):
 			}
 		}
+	}
+	seen := make(map[string]bool)
+	for range 2 {
+		select {
+		case note := <-progress:
+			seen[note] = true
+		case <-ctx.Done():
+			t.Fatal("missing progress", seen)
+		}
+	}
+	if !seen["first: first"] || !seen["second: second"] {
+		t.Fatal("misrouted progress", seen)
 	}
 	cancel()
 	if err := <-first; !errors.Is(err, context.Canceled) {

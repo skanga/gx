@@ -1381,6 +1381,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print("[notice] " + notice + "\n")
 		}
 	}
+	t.Agent.MCPProgress = func(_ string, text string) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.raw && !t.collapseTools {
+			t.progress.phase = statusLine(text, 160)
+			t.paintTurnProgressLocked()
+		}
+	}
 	previousToolEvent := t.Agent.ToolEvent
 	t.Agent.ToolEvent = func(c model.Call, target, status, result string, e *session.EditSummary) {
 		reportShellNotice()

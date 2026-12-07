@@ -301,6 +301,11 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 			continue
 		}
 		id := string(msg["id"])
+		if token, err := strconv.Atoi(id); err == nil {
+			if w, ok := c.progress.Load(token); ok {
+				w.(*progressWatch).seal()
+			}
+		}
 		c.pendingMu.Lock()
 		if ch := c.pending[id]; ch != nil {
 			delete(c.pending, id)
