@@ -29,6 +29,7 @@ var errSessionRejected = fmt.Errorf("expired MCP session: %w", httpStatusError(h
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
 
 type httpWire struct {
+	storage, cwd     string
 	direct           *directSlot
 	sentToolID       *atomic.Int64
 	peer             *rpcClient
@@ -36,7 +37,7 @@ type httpWire struct {
 	stopLegacy       context.CancelFunc
 	ctx              context.Context
 	client           *http.Client
-	server           *Server
+	server           Server
 	sessionMu        sync.RWMutex
 	expired          atomic.Bool
 	version, session string
@@ -44,7 +45,7 @@ type httpWire struct {
 
 func openHTTP(parent context.Context, s *Server) *connection {
 	ctx, cancel := context.WithCancel(parent)
-	w := &httpWire{ctx: ctx, server: s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	w := &httpWire{ctx: ctx, server: *s, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	c := &rpcClient{http: w, pending: make(map[string]*pendingRequest), refusedGrace: 30 * time.Second}
 	w.direct = &c.direct
 	w.peer = c
@@ -74,6 +75,11 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 	}
 	for k, v := range w.server.headers {
 		req.Header.Set(k, v)
+	}
+	if w.storage != "" && req.Header.Get("Authorization") == "" {
+		if access := savedAccess(ctx, w.storage, w.cwd, w.server); access != "" {
+			req.Header.Set("Authorization", "Bearer "+access)
+		}
 	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Accept-Encoding", "identity")
@@ -327,6 +333,11 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 		req, err := w.newRequest(ctx, http.MethodGet, nil)
 		if err != nil {
 			return nil, err
+		}
+		if w.storage != "" && req.Header.Get("Authorization") == "" {
+			if access := savedAccess(ctx, w.storage, w.cwd, w.server); access != "" {
+				req.Header.Set("Authorization", "Bearer "+access)
+			}
 		}
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Last-Event-ID", cursor)

@@ -457,6 +457,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 	var err error
 	if s.Transport == "http" {
 		c = openHTTP(context.WithoutCancel(parent), s)
+		c.http.storage, c.http.cwd = storage, cwd
 	} else {
 		if s.shared {
 			c, err = openShared(parent, storage, cwd, s)

@@ -9121,6 +9121,24 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         "type": "http", "url": f"http://127.0.0.1:{port}/mcp/{wire_mode}",
         "header_env": {"X-Workspace": "GX_MCP_HTTP_TEST_WORKSPACE"}, "bearer_token_env": "GX_MCP_HTTP_TEST_BEARER",
     }}}))
+    if wire_mode == "json":
+        # A fresh process has only a saved login. Inventory may advertise it
+        # without connecting, and both discovery and the tool call need it.
+        config = json.loads(mcp_file.read_text())
+        web = config["mcpServers"]["web"]
+        del web["bearer_token_env"], web["header_env"]
+        web["headers"] = {"X-Workspace": "http-workspace"}
+        mcp_file.write_text(json.dumps(config))
+        store = mcp_file.parent / "mcp-credentials"
+        store.mkdir(mode=0o700, exist_ok=True)
+        credential_path = store / "credentials-v3.json"
+        encoded = json.dumps({"access": "fixture-private", "method": "none", "client_id": "fixture",
+                              "token_endpoint": f"http://127.0.0.1:{port}/token", "resource": web["url"]})
+        credential_path.write_text(json.dumps({"version": 2, "servers": [
+            {"name": "web", "url": web["url"], "credential": encoded}]}))
+        credential_path.chmod(0o600)
+        inventory = json.loads(mcp("list", "--json").stdout)["servers"]
+        assert next(s for s in inventory if s["name"] == "web")["status"] == "saved_login"
     requests.clear()
     mcp_http_methods.clear()
     t = Terminal(flags=("--ask",))
@@ -9143,6 +9161,10 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         assert "DELETE" not in mcp_http_methods
     assert b"fixture-private" not in t.output and "fixture-private" not in json.dumps(requests)
     t.close(terminate=True)
+    if wire_mode == "json":
+        assert "Signed out of web here" in mcp("logout", "web").stdout
+        inventory = json.loads(mcp("list", "--json").stdout)["servers"]
+        assert next(s for s in inventory if s["name"] == "web")["status"] == "not_started"
     if wire_mode=="legacy":
         assert mcp_http_methods.count("DELETE")==1, mcp_http_methods
 for wire_mode in ("direct-form", "direct-url"):

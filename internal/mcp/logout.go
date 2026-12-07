@@ -33,7 +33,7 @@ type credentialDocument struct {
 	Servers []json.RawMessage `json:"servers"`
 }
 
-func takeCredential(ctx context.Context, storage, cwd string, s Server) (string, bool, error) {
+func storedCredential(ctx context.Context, storage, cwd string, s Server, remove bool) (string, bool, error) {
 	root, err := filepath.Abs(storage)
 	if err != nil {
 		return "", false, err
@@ -61,21 +61,23 @@ func takeCredential(ctx context.Context, storage, cwd string, s Server) (string,
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return "", false, errors.New("MCP credentials directory must be private")
 	}
-	lockPath := filepath.Join(dir, "credentials-v3.lock")
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		lock, err := filelock.Try(lockPath)
-		if err == nil {
-			defer lock.Close()
-			break
-		}
-		if !errors.Is(err, filelock.ErrBusy) || time.Now().After(deadline) {
-			return "", false, err
-		}
-		select {
-		case <-ctx.Done():
-			return "", false, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+	if remove {
+		lockPath := filepath.Join(dir, "credentials-v3.lock")
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			lock, err := filelock.Try(lockPath)
+			if err == nil {
+				defer lock.Close()
+				break
+			}
+			if !errors.Is(err, filelock.ErrBusy) || time.Now().After(deadline) {
+				return "", false, err
+			}
+			select {
+			case <-ctx.Done():
+				return "", false, ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
 	}
 	path := filepath.Join(dir, "credentials-v3.json")
@@ -132,6 +134,9 @@ func takeCredential(ctx context.Context, storage, cwd string, s Server) (string,
 	if index < 0 {
 		return "", false, nil
 	}
+	if !remove {
+		return credential, true, nil
+	}
 	doc.Servers = slices.Delete(doc.Servers, index, index+1)
 	doc.Version = 2
 	tmp, err := os.CreateTemp(dir, ".credentials-*")
@@ -152,14 +157,14 @@ func takeCredential(ctx context.Context, storage, cwd string, s Server) (string,
 	return credential, true, filelock.SyncDir(dir)
 }
 
-func revokeCredential(ctx context.Context, encoded string) (attempted, confirmed bool) {
+func revokeCredential(ctx context.Context, encoded, serverURL string) (attempted, confirmed bool) {
 	var c struct {
 		Access, Refresh, Method string
 		Endpoint                string `json:"revocation_endpoint"`
 		ClientID                string `json:"client_id"`
 		Secret                  string `json:"client_secret"`
 	}
-	if json.Unmarshal([]byte(encoded), &c) != nil || validateEndpoint(c.Endpoint) != nil {
+	if json.Unmarshal([]byte(encoded), &c) != nil || !oauthEndpointAllowed(c.Endpoint, serverURL) {
 		return false, false
 	}
 	token, hint := c.Refresh, "refresh_token"
@@ -201,7 +206,7 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 	if s.Transport == "stdio" {
 		return fmt.Errorf("%s runs a command, so it has no login.", safeText(s.Name))
 	}
-	credential, found, err := takeCredential(ctx, storage, cwd, s)
+	credential, found, err := storedCredential(ctx, storage, cwd, s, true)
 	if err != nil {
 		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
 	}
@@ -213,7 +218,7 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 	r.publishCompletions("")
 	var attempted, confirmed bool
 	if s.Status == "not_started" {
-		attempted, confirmed = revokeCredential(ctx, credential)
+		attempted, confirmed = revokeCredential(ctx, credential, s.endpoint)
 	}
 	message := "Signed out of %s.\n"
 	if !attempted {

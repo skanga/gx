@@ -663,6 +663,9 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		display := slices.Clone(servers)
 		for i, s := range servers {
 			display[i] = r.display(s)
+			if display[i].Status == "not_started" && savedAccess(ctx, storage, cwd, s) != "" {
+				display[i].Status = "saved_login"
+			}
 		}
 		return List(out, display, slices.Contains(args, "--json"))
 	}
