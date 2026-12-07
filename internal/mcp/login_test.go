@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -272,6 +273,21 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		t.Fatalf("unexpected sign-in event: %+v", last)
 	}
 	if badStage {
+		if mode == "response" {
+			const want = "Couldn't sign in to docs: the sign-in page returned an error (access_denied)."
+			if err == nil || err.Error() != want || slices.Contains(requests, "/token") {
+				t.Fatalf("authorization refusal: %v, requests %v", err, requests)
+			}
+		}
+		if mode == "redemption" {
+			const want = "Couldn't sign in to docs: it didn't accept the sign-in (invalid_grant: hostile-private-value)."
+			if err == nil || err.Error() != want {
+				t.Fatalf("token refusal: %v", err)
+			}
+			if _, found, err := storedCredential(ctx, storage, cwd, server, nil); err != nil || found {
+				t.Fatalf("failed token exchange saved a login: %v", err)
+			}
+		}
 		if err == nil {
 			t.Fatalf("accepted %s failure", mode)
 		}

@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -176,7 +175,7 @@ func (c *savedGrant) refresh(ctx context.Context, encoded string) (*string, erro
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("MCP token refresh returned HTTP %d", status)
 	}
-	if !parsed || result.Type == nil || slices.Contains([]string{"dpop", "pop", "mac", "n_a"}, strings.ToLower(*result.Type)) || !validAccessToken(result.Access) {
+	if !parsed || result.Type == nil || boundTokenType(*result.Type) || !validAccessToken(result.Access) {
 		return nil, errors.New("invalid MCP token refresh response")
 	}
 	var fields map[string]json.RawMessage

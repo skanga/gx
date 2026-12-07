@@ -453,6 +453,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 login_recovery_wire.append(("refresh", None))
                 self.mcp_reply(400, b'{"error":"invalid_grant"}')
                 return
+            if form.get("code") == ["expired-fixture-code"]:
+                self.mcp_reply(400, br'{"error":"invalid_\u0067rant","error_description":"expired\u001b[31m."}')
+                return
             assert form["code"] == ["callback-fixture"] and form["redirect_uri"] == hangup_query["redirect_uri"]
             digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
             assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == hangup_query["code_challenge"][0]
@@ -9490,7 +9493,7 @@ check_repeated_callback_port()
 
 def check_login_disconnects():
     global hangup_query
-    for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
+    for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success", "expired", "denied"):
         if mode == "signal" and signal.getsignal(signal.SIGHUP) == signal.SIG_IGN:
             continue
         state = tmp / ("login-disconnect-" + mode)
@@ -9514,7 +9517,7 @@ def check_login_disconnects():
         if mode == "closed":
             os.close(master)
             master = None
-        stdin = {"pipe": subprocess.PIPE, "success": subprocess.PIPE, "devnull": subprocess.DEVNULL}.get(mode, slave)
+        stdin = {"pipe": subprocess.PIPE, "success": subprocess.PIPE, "expired": subprocess.PIPE, "denied": subprocess.PIPE, "devnull": subprocess.DEVNULL}.get(mode, slave)
         try:
             with subprocess.Popen([binary, "mcp", *args], stdin=stdin, stdout=slave if master is not None else subprocess.PIPE,
                                   stderr=subprocess.PIPE, cwd=repo, env=env, start_new_session=True, pass_fds=child_fds) as proc:
@@ -9532,11 +9535,15 @@ def check_login_disconnects():
                             output += os.read(master, 65536)
                         time.sleep(.25)
                         assert proc.poll() is None, mode
-                        if mode == "success":
+                        if mode in ("success", "expired", "denied"):
                             authorize = re.search(rb"http://[^\s]+/approve\?[^\s]+", output)[0].decode()
                             hangup_query = parse_qs(urlsplit(authorize).query)
-                            callback = hangup_query["redirect_uri"][0] + "?" + urlencode({
-                                "code": "callback-fixture", "state": hangup_query["state"][0]})
+                            answer = {"state": hangup_query["state"][0]}
+                            if mode == "denied":
+                                answer.update(error="access_denied", error_description="User declined.")
+                            else:
+                                answer["code"] = "expired-fixture-code" if mode == "expired" else "callback-fixture"
+                            callback = hangup_query["redirect_uri"][0] + "?" + urlencode(answer)
                             proc.stdin.write((callback + "\n").encode())
                             proc.stdin.close()
                         elif mode == "signal":
@@ -9544,8 +9551,14 @@ def check_login_disconnects():
                         else:
                             os.close(master)
                             master = None
-                    assert proc.wait(timeout=3) == (0 if mode == "success" else 129), (mode, proc.returncode)
-                    assert not proc.stderr.read(), mode
+                    assert proc.wait(timeout=3) == {"success": 0, "expired": 1, "denied": 1}.get(mode, 129), (mode, proc.returncode)
+                    stderr = proc.stderr.read()
+                    if mode == "expired":
+                        assert stderr == b"Couldn't sign in to web: it didn't accept the sign-in (invalid_grant: expired\\x1b[31m).\n", stderr
+                    elif mode == "denied":
+                        assert stderr == b"Couldn't sign in to web: the sign-in page returned an error (User declined).\n", stderr
+                    else:
+                        assert not stderr, (mode, stderr)
                 finally:
                     if proc.poll() is None:
                         proc.kill()

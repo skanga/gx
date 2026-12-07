@@ -23,6 +23,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"gx/internal/model"
 )
 
 const LoginUsage = "usage: gx mcp login [--no-browser] NAME\n  --no-browser  print the address instead of opening it"
@@ -87,18 +89,26 @@ func loginClient(ctx context.Context, s Server, m issuerMetadata, redirect strin
 	return id, secret, method, nil
 }
 
-func loginCallbackCode(query, state string, meta issuerMetadata) (string, bool) {
+type loginCallback struct {
+	code, failure string
+}
+
+func parseLoginCallback(query, state string, meta issuerMetadata) (loginCallback, bool) {
 	p, err := url.ParseQuery(query)
 	if err != nil || len(p["state"]) != 1 || subtle.ConstantTimeCompare([]byte(p.Get("state")), []byte(state)) != 1 {
-		return "", false
+		return loginCallback{}, false
 	}
 	if (meta.CheckIssuer || p.Has("iss")) && (len(p["iss"]) != 1 || p.Get("iss") != meta.Issuer) {
-		return "", false
+		return loginCallback{}, false
 	}
 	if p.Has("error") {
-		return "", len(p["error"]) == 1 && p.Get("error") != "" && !p.Has("code")
+		detail := p.Get("error_description")
+		if strings.Trim(detail, oauthSpace+".") == "" {
+			detail = p.Get("error")
+		}
+		return loginCallback{failure: model.RedactDiagnostic(detail)}, len(p["error"]) == 1 && p.Get("error") != "" && !p.Has("code")
 	}
-	return p.Get("code"), len(p["code"]) == 1 && p.Get("code") != ""
+	return loginCallback{code: p.Get("code")}, len(p["code"]) == 1 && p.Get("code") != ""
 }
 
 func canOpenBrowser() bool {
@@ -338,17 +348,17 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		q.Set("scope", strings.Join(scopes, " "))
 	}
 	page.RawQuery = q.Encode()
-	callback := make(chan string, 1)
+	callback := make(chan loginCallback, 1)
 	srv := http.Server{ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		code, valid := loginCallbackCode(req.URL.RawQuery, state, meta)
+		answer, valid := parseLoginCallback(req.URL.RawQuery, state, meta)
 		if req.Method != "GET" || req.Host != ln.Addr().String() || req.URL.EscapedPath() != "/callback" || !valid {
 			http.Error(w, "Invalid callback.", 400)
 			return
 		}
 		select {
-		case callback <- code:
+		case callback <- answer:
 			fmt.Fprintln(w, "Return to gx to see the sign-in result.")
 		default:
 			http.Error(w, "Callback already received.", 409)
@@ -376,9 +386,9 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 				line, err := r.LoginReadLine(readCtx)
 				address, query, ok := strings.Cut(strings.TrimSpace(line), "?")
 				if ok && len(line) <= 16<<10 && address == redirect && !strings.Contains(query, "#") {
-					if code, valid := loginCallbackCode(query, state, meta); valid {
+					if answer, valid := parseLoginCallback(query, state, meta); valid {
 						select {
-						case callback <- code:
+						case callback <- answer:
 						case <-readCtx.Done():
 						}
 						return
@@ -390,7 +400,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 			}
 		}()
 	}
-	var code string
+	var answer loginCallback
 	select {
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -399,28 +409,31 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		return ctx.Err()
 	case <-stopped:
 		return errors.New("MCP callback server stopped")
-	case code = <-callback:
+	case answer = <-callback:
 	}
+	code := answer.code
 	if code == "" {
-		return errors.New("MCP sign-in was declined")
+		return loginFailure(s.Name, "the sign-in page returned an error", strings.ReplaceAll(answer.failure, state, "[redacted]"))
 	}
 	reason = "redemption"
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "resource": {resource}}
 	resp, err := postOAuthForm(ctx, meta.Token, method, id, secret, form, 30*time.Second)
+	const redemption = "it didn't accept the sign-in"
 	if err != nil {
-		return errors.New("MCP token exchange failed")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return loginFailure(s.Name, redemption, "its token endpoint couldn't be reached")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	defer clear(raw)
-	var token struct {
-		Access  string  `json:"access_token"`
-		Refresh *string `json:"refresh_token"`
-		Type    string  `json:"token_type"`
-		Expires *uint64 `json:"expires_in"`
+	if err != nil || len(raw) > 1<<20 {
+		return loginFailure(s.Name, redemption, "couldn't read its token response")
 	}
-	if err != nil || resp.StatusCode != 200 || len(raw) > 1<<20 || json.Unmarshal(raw, &token) != nil || !validAccessToken(token.Access) || token.Type == "" || slices.Contains([]string{"dpop", "pop", "mac", "n_a"}, strings.ToLower(token.Type)) {
-		return errors.New("authorization server did not return a usable MCP token")
+	token, detail := parseLoginToken(resp.StatusCode, raw, code, verifier, secret)
+	if token.Access == "" {
+		return loginFailure(s.Name, redemption, detail)
 	}
 	grant := map[string]any{"access": token.Access, "refresh": token.Refresh, "client_id": id, "method": method, "resource": resource, "token_endpoint": meta.Token, "revocation_endpoint": meta.Revoke, "scope": scopes, "step_up": []string{}}
 	if secret != "" {
