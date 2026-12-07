@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync/atomic"
 
 	"gx/internal/profile"
@@ -154,6 +155,20 @@ func (r *Runtime) publishCompletions(connecting string) {
 	r.Completions.current.Store(next)
 }
 
+func (v *CompletionStatuses) forWorkspace(storage, cwd string) *completionSnapshot {
+	live := v.current.Load()
+	if live == nil || live.storage != storage {
+		return nil
+	}
+	if live.cwd != cwd {
+		resolved, err := filepath.EvalSymlinks(cwd)
+		if err != nil || live.cwd != resolved {
+			return nil
+		}
+	}
+	return live
+}
+
 // Servers reads current configuration so edits and approval changes take effect
 // even before the next turn. A live status applies only to the same definition.
 func (v *CompletionStatuses) Servers(storage, cwd string, allowed profile.NameList) []ServerCompletion {
@@ -161,14 +176,14 @@ func (v *CompletionStatuses) Servers(storage, cwd string, allowed profile.NameLi
 	if err != nil {
 		return nil
 	}
-	live := v.current.Load()
+	live := v.forWorkspace(storage, cwd)
 	result := make([]ServerCompletion, 0, len(servers))
 	for _, s := range servers {
 		if !allowed.Allows(s.Name) {
 			continue
 		}
 		desc := s.statusText()
-		if live != nil && live.storage == storage && live.cwd == cwd {
+		if live != nil {
 			row, ok := live.rows[s.Name]
 			if ok && row.key == (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
 				desc = row.description
@@ -189,14 +204,14 @@ func (v *CompletionStatuses) Diagnostics(storage, cwd string, allowed profile.Na
 	if err != nil {
 		return nil, err
 	}
-	live := v.current.Load()
+	live := v.forWorkspace(storage, cwd)
 	var result []ServerDiagnostic
 	for _, s := range servers {
 		if !allowed.Allows(s.Name) {
 			continue
 		}
 		d := diagnostic(s)
-		if live != nil && live.storage == storage && live.cwd == cwd {
+		if live != nil {
 			if row, ok := live.rows[s.Name]; ok && row.key == (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
 				d = row.diagnostic
 				if row.dead != nil && row.dead.Load() {

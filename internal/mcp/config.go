@@ -455,6 +455,11 @@ func scopedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnl
 	if err != nil {
 		return nil, nil, err
 	}
+	return resolvedInventory(storage, cwd, mods, workspaceOnly)
+}
+
+// cwd is the resolved workspace used to identify the live server catalog.
+func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
 	layers, err := profile.SettingsLayers(storage, cwd)
 	if err != nil {
 		return nil, nil, err
@@ -692,15 +697,12 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	default:
 		return UsageError{Usage}
 	}
-	cwd, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return err
-	}
 	notes, err := r.Refresh(ctx, storage, cwd)
 	servers := r.servers
 	if err != nil {
 		return err
 	}
+	cwd = r.cwd
 	for _, n := range notes {
 		fmt.Fprintln(notesOut, "note:", safeText(n))
 	}

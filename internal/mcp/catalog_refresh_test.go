@@ -18,6 +18,12 @@ import (
 // snapshot; show requests fresh pages and search continues to use old aliases.
 func TestCatalogRefreshStatus(t *testing.T) {
 	storage, cwd := t.TempDir(), t.TempDir()
+	// A workspace opened through an alias shares its connection and completion
+	// status with commands that use the resolved directory.
+	alias := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(cwd, alias); err == nil {
+		cwd = alias
+	}
 	if err := os.WriteFile(filepath.Join(storage, "mcp.json"), []byte(`{"mcpServers":{"web":{"type":"http","url":"http://localhost/mcp"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}

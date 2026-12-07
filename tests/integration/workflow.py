@@ -3548,7 +3548,8 @@ for flags, expected in [
         assert "Additional workspace directories" not in system, system
 # Git's own trace verifies startup discovery happened before any composer input.
 git_trace = tmp / "file-index-git-trace.jsonl"
-t = Terminal(extra_env={"GIT_TRACE2_EVENT": str(git_trace)})
+file_picker_env = {"NO_COLOR": "1"}
+t = Terminal(extra_env=dict(file_picker_env, GIT_TRACE2_EVENT=str(git_trace)))
 deadline = time.monotonic() + 10
 while not (git_trace.exists() and '"ls-files"' in git_trace.read_text(errors="replace")):
     assert time.monotonic() < deadline, "interactive launch did not start the file index"
@@ -3581,7 +3582,7 @@ t.close()
 mention_dir = repo / "notes folder"
 mention_dir.mkdir()
 (mention_dir / "todo list.txt").write_text("PRIVATE_FIXTURE_CONTENT")
-t = Terminal()
+t = Terminal(extra_env=file_picker_env)
 os.write(t.fd, b'Review @"./nts')
 t.expect("❯ ./\x1b[1mn\x1b[0mo\x1b[1mt\x1b[0me\x1b[1ms\x1b[0m folder/".encode())
 os.write(t.fd, b"\t")
@@ -3599,7 +3600,7 @@ request = requests.pop()
 assert request["messages"][-1]["content"] == 'Review @"./notes folder/todo list.txt" please'
 assert "PRIVATE_FIXTURE_CONTENT" not in json.dumps(request)
 # A bare query searches all active roots. A second mention sees new files.
-t = Terminal()
+t = Terminal(extra_env=file_picker_env)
 os.write(t.fd, b"Review @tdlst")
 t.expect("❯ notes folder/\x1b[1mt\x1b[0mo\x1b[1md\x1b[0mo \x1b[1ml\x1b[0mi\x1b[1mst\x1b[0m.txt".encode())
 os.write(t.fd, b"\r")
@@ -3621,7 +3622,7 @@ assert "SECOND_ROOT_MENTION" not in json.dumps(request)
 old_hit = repo / "refreshhit-old.md"
 new_hit = repo / "refreshhit-new.md"
 old_hit.touch()
-t = Terminal()
+t = Terminal(extra_env=file_picker_env)
 os.write(t.fd, b"@refreshhit")
 t.expect(b"\x1b[1mrefreshhit\x1b[0m-old.md")
 os.write(t.fd, b"\x15")
@@ -3637,7 +3638,7 @@ t.close()
 # replacement, but only an explicit navigation key selects it.
 flip = repo / "kindflip.txt"
 flip.touch()
-t = Terminal()
+t = Terminal(extra_env=file_picker_env)
 os.write(t.fd, b"Review @kindflip")
 t.expect("❯ ".encode() + b"\x1b[1mkindflip\x1b[0m.txt")
 flip.unlink()

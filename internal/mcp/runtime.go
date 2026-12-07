@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -93,8 +94,13 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		r.EditorServers, r.WorkspaceOnly = state.servers, state.workspaceOnly
 		r.editorState = state
 	}
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
 	mods, release := profile.PinMCPMods(storage)
-	servers, notes, err := scopedInventory(storage, cwd, mods, r.WorkspaceOnly)
+	servers, notes, err := resolvedInventory(storage, cwd, mods, r.WorkspaceOnly)
 	if err != nil {
 		release()
 		r.Close()
