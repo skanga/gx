@@ -21,6 +21,7 @@ import (
 // Runtime owns the servers used by one interactive session or one CLI command.
 // Its foreground operations are sequential. Transport listeners may run between turns.
 type Runtime struct {
+	LoginReadLine   func(context.Context) (string, error)
 	Completions     *CompletionStatuses
 	EditorInventory *EditorInventory
 	editorState     *editorInventoryState

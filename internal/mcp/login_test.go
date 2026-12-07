@@ -40,6 +40,12 @@ func (l *callbackListener) Addr() net.Addr {
 func (l *callbackListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 
 func TestLoginThroughCallbackAndRestore(t *testing.T) {
+	for _, mode := range []string{"browser", "paste", "loopback-after-eof"} {
+		t.Run(mode, func(t *testing.T) { testLoginThroughCallbackAndRestore(t, mode) })
+	}
+}
+
+func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 	storage, cwd := t.TempDir(), t.TempDir()
 	const resource = "https://mcp.example/docs"
 	const issuer = "https://issuer.example"
@@ -127,7 +133,44 @@ func TestLoginThroughCallbackAndRestore(t *testing.T) {
 		}
 	}
 	var output bytes.Buffer
-	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, true, func(string, string) (net.Listener, error) { return listener, nil }, browser)
+	if mode != "browser" {
+		// The prompt has finished writing before login starts reading.
+		attempt := 0
+		r.LoginReadLine = func(ctx context.Context) (string, error) {
+			raw := strings.TrimSpace(strings.SplitN(output.String(), "\n", 3)[1])
+			page, err := url.Parse(raw)
+			if err != nil {
+				return "", err
+			}
+			q := page.Query()
+			challenge = q.Get("code_challenge")
+			if mode == "loopback-after-eof" {
+				go browser(ctx, raw)
+				return "", io.EOF
+			}
+			values := url.Values{"code": {"approved"}, "state": {q.Get("state")}, "iss": {issuer}}
+			callback := q.Get("redirect_uri") + "?" + values.Encode()
+			attempt++
+			switch attempt {
+			case 1:
+				return strings.Replace(callback, "28321", "28322", 1), nil
+			case 2:
+				return callback + "#fragment", nil
+			case 3:
+				return callback + "&state=duplicate", nil
+			case 4:
+				return strings.Replace(callback, "/callback?", "/other?", 1), nil
+			default:
+				return callback, io.EOF
+			}
+		}
+	}
+	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser", func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
+		if mode != "browser" {
+			t.Fatal("opened browser during manual login")
+		}
+		browser(ctx, raw)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

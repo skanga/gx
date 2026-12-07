@@ -85,6 +85,20 @@ func loginClient(ctx context.Context, s Server, m issuerMetadata, redirect strin
 	return id, secret, method, nil
 }
 
+func loginCallbackCode(query, state string, meta issuerMetadata) (string, bool) {
+	p, err := url.ParseQuery(query)
+	if err != nil || len(p["state"]) != 1 || subtle.ConstantTimeCompare([]byte(p.Get("state")), []byte(state)) != 1 {
+		return "", false
+	}
+	if (meta.CheckIssuer || p.Has("iss")) && (len(p["iss"]) != 1 || p.Get("iss") != meta.Issuer) {
+		return "", false
+	}
+	if p.Has("error") {
+		return "", len(p["error"]) == 1 && p.Get("error") != "" && !p.Has("code")
+	}
+	return p.Get("code"), len(p["code"]) == 1 && p.Get("code") != ""
+}
+
 func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool) error {
 	return r.loginWith(ctx, storage, cwd, s, out, browser, net.Listen, openLoginPage)
 }
@@ -144,14 +158,10 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	srv := http.Server{ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		p := req.URL.Query()
-		if req.Method != "GET" || req.Host != ln.Addr().String() || req.URL.Path != "/callback" || len(p["state"]) != 1 || subtle.ConstantTimeCompare([]byte(p.Get("state")), []byte(state)) != 1 || (meta.CheckIssuer || p.Has("iss")) && (len(p["iss"]) != 1 || p.Get("iss") != meta.Issuer) || !p.Has("error") && (len(p["code"]) != 1 || p.Get("code") == "") {
+		code, valid := loginCallbackCode(req.URL.RawQuery, state, meta)
+		if req.Method != "GET" || req.Host != ln.Addr().String() || req.URL.EscapedPath() != "/callback" || !valid {
 			http.Error(w, "Invalid callback.", 400)
 			return
-		}
-		code := p.Get("code")
-		if p.Has("error") {
-			code = ""
 		}
 		select {
 		case callback <- code:
@@ -168,6 +178,32 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	if browser {
 		open(ctx, page.String())
+	} else if r.LoginReadLine != nil {
+		if _, err := fmt.Fprintln(out, "Then paste the address the browser ends on here, or wait if it comes back on its own."); err != nil {
+			return err
+		}
+		readCtx, cancelRead := context.WithCancel(ctx)
+		done := make(chan struct{})
+		defer func() { cancelRead(); <-done }()
+		go func() {
+			defer close(done)
+			for readCtx.Err() == nil {
+				line, err := r.LoginReadLine(readCtx)
+				address, query, ok := strings.Cut(strings.TrimSpace(line), "?")
+				if ok && len(line) <= 16<<10 && address == redirect && !strings.Contains(query, "#") {
+					if code, valid := loginCallbackCode(query, state, meta); valid {
+						select {
+						case callback <- code:
+						case <-readCtx.Done():
+						}
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
 	}
 	var code string
 	select {

@@ -411,7 +411,13 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		if subcommand == "login" {
+			r := mcp.Runtime{LoginReadLine: terminal.NewPromptReader(os.Stdin)}
+			defer r.Close()
+			err = r.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		} else {
+			err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		}
 		if (subcommand == "logout" || subcommand == "login") && err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			var problem mcp.UsageError
