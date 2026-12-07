@@ -108,6 +108,12 @@ func (c *Cache) run(ctx context.Context, target *Target, artifacts ArtifactStore
 	}
 	details := map[string]any{"field": "url", "url": displayURL(u)}
 	if err != nil {
+		var encoding *encodingError
+		if errors.As(err, &encoding) {
+			details["status"] = encoding.status
+			details["content_encoding"] = encoding.encoding
+			return "", failure(encoding.Error(), details, "Use a URL that serves identity-encoded text content.")
+		}
 		var redirect *Redirect
 		if errors.As(err, &redirect) {
 			details["redirected_url"] = displayURL(redirect.URL)

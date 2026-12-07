@@ -1,6 +1,6 @@
 gx is a Go port of the fx terminal coding agent. The fx reference for this port is vercel-labs/fx revision f920bc0ea. Its copyright attribution and Apache License are included in fx-LICENSE.
 
-The executable includes the Go runtime and standard library. The anchored diff implementation in internal/session/diff is adapted from Go's internal/diff. Its source retains the original copyright notice. The Go license is in Go-LICENSE.
+The executable includes the Go runtime and standard library. The anchored diff implementation in internal/session/diff is adapted from Go's internal/diff. Its source retains the original copyright notice. The pure-Go decoder in internal/webfetch/zstd is copied from Go 1.26.1's internal/zstd. Both use the license in Go-LICENSE.
 
 Terminal support uses github.com/charmbracelet/x/term and golang.org/x/sys. Their notices are included in this directory.
 Terminal text width measurement uses github.com/rivo/uniseg. Its license is in uniseg-LICENSE.

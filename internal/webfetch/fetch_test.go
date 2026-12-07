@@ -23,7 +23,13 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
 			t.Errorf("host=%q SNI=%q", r.Host, r.TLS.ServerName)
 		}
+		if got := r.Header.Get("Accept-Encoding"); got != "gzip, deflate, zstd" {
+			t.Error(got)
+		}
 		switch r.URL.Path {
+		case "/zstd":
+			w.Header().Set("Content-Encoding", "zstd")
+			_, _ = w.Write([]byte("\x28\xb5\x2f\xfd\x04\x58\x29\x00\x00hello\xa3\x6d\x9f\x88"))
 		case "/":
 			http.Redirect(w, r, "/next", 302)
 		case "/other":
@@ -69,6 +75,11 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 	var redirect *Redirect
 	if !errors.As(err, &redirect) || redirect.URL.String() != "https://other.org/path" || lookups != 3 {
 		t.Fatalf("redirect=%v lookups=%d", err, lookups)
+	}
+	u.Path = "/zstd"
+	resp, err = tr.fetch(context.Background(), u)
+	if err != nil || string(resp.Body) != "hello" {
+		t.Fatal(resp, err)
 	}
 }
 

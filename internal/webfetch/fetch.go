@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"gx/internal/webfetch/zstd"
 )
 
 const maxBodyBytes = 10 << 20
@@ -126,7 +127,7 @@ func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, erro
 		return nil, "", err
 	}
 	req.Header.Set("Accept", "text/markdown, text/html, */*")
-	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	req.Header.Set("Accept-Encoding", "gzip, deflate, zstd")
 	req.Header.Set("User-Agent", "gx (web_fetch; +https://github.com/skanga/gx)")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
@@ -141,40 +142,69 @@ func (t transport) get(ctx context.Context, u *url.URL) (*Response, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	enc := resp.Header.Values("Content-Encoding")
-	if len(enc) > 1 {
-		return nil, "", errors.New("web_fetch received multiple content encodings")
-	}
-	coding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	if coding != "" && coding != "identity" {
-		if resp.StatusCode/100 != 2 {
-			return nil, "", fmt.Errorf("web_fetch received an encoded HTTP %d response", resp.StatusCode)
-		}
-		var reader io.ReadCloser
-		switch coding {
-		case "gzip":
-			reader, err = gzip.NewReader(bytes.NewReader(body))
-		case "deflate":
-			reader, err = zlib.NewReader(bytes.NewReader(body))
-		default:
-			return nil, "", errors.New("web_fetch received an unsupported content encoding")
-		}
-		if err != nil {
-			return nil, "", err
-		}
-		defer reader.Close()
-		body, err = readBounded(reader)
-		if err != nil {
-			return nil, "", err
-		}
+	body, err = decodeBody(resp.StatusCode, resp.Header.Values("Content-Encoding"), body)
+	if err != nil {
+		return nil, "", err
 	}
 	return &Response{u, resp.StatusCode, resp.Header.Get("Content-Type"), body}, "", nil
+}
+
+type encodingError struct {
+	status   int
+	encoding string
+}
+
+func (e *encodingError) Error() string { return "web_fetch received unsupported content encoding" }
+
+var errBodyTooLarge = errors.New("web_fetch response body exceeds 10 MiB")
+
+func decodeBody(status int, encodings []string, body []byte) ([]byte, error) {
+	if len(encodings) == 0 {
+		return body, nil
+	}
+	encoding := strings.TrimSpace(encodings[0])
+	failure := &encodingError{status, encoding}
+	if len(encodings) > 1 {
+		return nil, failure
+	}
+	if strings.EqualFold(encoding, "identity") {
+		return body, nil
+	}
+	if status/100 != 2 {
+		return nil, failure
+	}
+	input := bytes.NewReader(body)
+	var reader io.Reader
+	switch strings.ToLower(encoding) {
+	case "zstd":
+		reader = zstd.NewReader(input)
+	case "gzip", "deflate":
+		var closer io.ReadCloser
+		var err error
+		if strings.EqualFold(encoding, "gzip") {
+			closer, err = gzip.NewReader(input)
+		} else {
+			closer, err = zlib.NewReader(input)
+		}
+		if err != nil {
+			return nil, failure
+		}
+		defer closer.Close()
+		reader = closer
+	default:
+		return nil, failure
+	}
+	decoded, err := readBounded(reader)
+	if err != nil && !errors.Is(err, errBodyTooLarge) {
+		return nil, failure
+	}
+	return decoded, err
 }
 
 func readBounded(r io.Reader) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, maxBodyBytes+1))
 	if len(b) > maxBodyBytes {
-		return nil, errors.New("web_fetch response body exceeds 10 MiB")
+		return nil, errBodyTooLarge
 	}
 	return b, err
 }
