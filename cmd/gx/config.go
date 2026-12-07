@@ -39,7 +39,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -141,7 +141,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -259,7 +259,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		for _, name := range []string{profile.HooksSetting, profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
+		for _, name := range []string{profile.HooksSetting, profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
 			if workspace || key != "" && key != name {
 				continue
 			}
@@ -270,6 +270,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 			if set {
 				entries = append(entries, configEntry{Key: name, Value: value, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
 			}
+		}
+		if op == "list" && !global && !workspace && profile.AutoUpgradeDisabledByEnv() {
+			entries = append(entries, configEntry{Key: profile.AutoUpgrade, Value: false, Origin: "env", Variable: "GX_AUTO_UPGRADE"})
 		}
 		if !workspace {
 			for _, k := range []string{"context", "fast_mode", historyKey} {
@@ -648,7 +651,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		} else if statusKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
-		} else if key == "provider_strict" || key == profile.HooksSetting || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
+		} else if key == "provider_strict" || key == profile.HooksSetting || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {

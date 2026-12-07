@@ -143,6 +143,8 @@ type Terminal struct {
 	Agent               *agent.Agent
 	Storage, Repo       string
 	Version             string
+	Updates             <-chan string
+	updateLabel         string
 	sessionTitles       bool
 	sound               profile.Sound
 	messageBackground   bool
@@ -496,6 +498,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		spare := max(0, height-1-len(rows))
 		var feedback []string
 		statusText := t.compactionFeedback
+		if statusText == "" && t.updateLabel != "" {
+			statusText = "Update ready · restart gx to use " + t.updateLabel
+		}
 		if pending := t.settingCheck.status(); pending != "" {
 			statusText = pending
 		}
@@ -1405,9 +1410,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer close(stopInput)
 	events := make(chan inputEvent)
 	var instanceStop, instanceRedraw, instanceRefresh, instanceNotice <-chan struct{}
+	var instanceUpdate <-chan string
 	var instanceClose <-chan instanceCloseRequest
 	hostList := agentList{browsing: true}
 	if t.instance != nil {
+		instanceUpdate = t.instance.update
 		instanceClose = t.instance.closeRequests
 		instanceNotice = t.instance.notice
 		instanceRefresh = t.instance.refresh
@@ -2480,6 +2487,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				snapshot.current = t.Agent.Session.ID()
 			}
 			req.reply <- instanceCloseResult{snapshot, err}
+		case label := <-instanceUpdate:
+			t.updateLabel = label
+			redraw()
 		case <-instanceRefresh:
 			snapshot := snapshotInstance()
 			select {

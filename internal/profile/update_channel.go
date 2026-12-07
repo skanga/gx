@@ -3,8 +3,16 @@ package profile
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
+
+const AutoUpgrade = "auto_upgrade"
+
+func AutoUpgradeDisabledByEnv() bool {
+	v := os.Getenv("GX_AUTO_UPGRADE")
+	return v == "0" || strings.EqualFold(v, "false")
+}
 
 const UpdateChannel = "update_channel"
 

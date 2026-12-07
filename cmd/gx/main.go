@@ -832,6 +832,26 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if !profile.AutoUpgradeDisabledByEnv() {
+		enabled, _, settingsErr := profile.JSONBoolSetting(storage, profile.AutoUpgrade)
+		if settingsErr != nil {
+			first.Agent.Session.Close()
+			return settingsErr
+		}
+		if enabled {
+			channel, err := profile.SavedUpdateChannel(storage)
+			if err != nil {
+				first.Agent.Session.Close()
+				return err
+			}
+			if channel == "" {
+				channel = buildChannel
+			}
+			updates, stop := upgrade.Background(currentBuild(), channel)
+			defer stop()
+			first.Updates = updates
+		}
+	}
 	return terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name, id string) (*terminal.Terminal, error) {
 		if id == "" && name == "" {
 			name = agentName

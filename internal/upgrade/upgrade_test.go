@@ -96,7 +96,11 @@ func TestInstallVerifiedRelease(t *testing.T) {
 			if err := os.WriteFile(path, []byte("original"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			r, err := run(context.Background(), client, current, channel, path)
+			u, err := newUpdater(path, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := u.run(context.Background(), current, channel)
 			got, readErr := os.ReadFile(path)
 			if readErr != nil {
 				t.Fatal(readErr)

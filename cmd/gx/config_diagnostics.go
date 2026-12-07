@@ -79,7 +79,7 @@ func projectSettingFix(key, file string) string {
 		return "use /model to select a model"
 	case "prompt_history":
 		return "use gx config set prompt_history.enabled true or false"
-	case "fast_mode", "provider", profile.UpdateChannel, profile.CompactSetting:
+	case "fast_mode", "provider", profile.AutoUpgrade, profile.UpdateChannel, profile.CompactSetting:
 		return "set " + key + " with gx config set " + key + " <value>"
 	case "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers":
 		return "use gx mcp approve or gx mcp reject to manage workspace approvals"

@@ -143,13 +143,27 @@ func latest(ctx context.Context, client *http.Client, channel string) (Build, st
 
 // Run checks the published gx release and replaces the executable after checksum verification.
 func Run(ctx context.Context, current Build, channel string) (Result, error) {
-	path, err := os.Executable()
+	u, err := installedUpdater()
 	if err != nil {
 		return Result{}, err
 	}
+	return u.run(ctx, current, channel)
+}
+
+type updater struct {
+	client   *http.Client
+	path     string
+	identity os.FileInfo
+}
+
+func installedUpdater() (*updater, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
 	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || req.URL.Scheme != "https" {
@@ -157,14 +171,19 @@ func Run(ctx context.Context, current Build, channel string) (Result, error) {
 		}
 		return nil
 	}}
-	return run(ctx, client, current, channel, path)
+	return newUpdater(path, client)
 }
 
-func run(ctx context.Context, client *http.Client, current Build, channel, path string) (Result, error) {
-	before, err := os.Stat(path)
+func newUpdater(path string, client *http.Client) (*updater, error) {
+	info, err := os.Stat(path)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
+	return &updater{client: client, path: path, identity: info}, nil
+}
+
+func (u *updater) run(ctx context.Context, current Build, channel string) (Result, error) {
+	path, client := u.path, u.client
 	target, tag, err := latest(ctx, client, channel)
 	if err != nil {
 		return Result{}, err
@@ -179,7 +198,7 @@ func run(ctx context.Context, client *http.Client, current Build, channel, path 
 	}
 	defer lock.Close()
 	now, err := os.Stat(path)
-	if err != nil || !os.SameFile(before, now) {
+	if err != nil || !os.SameFile(u.identity, now) {
 		return result, errors.New("gx executable changed during upgrade")
 	}
 	name := "gx-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
@@ -212,7 +231,11 @@ func run(ctx context.Context, client *http.Client, current Build, channel, path 
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return result, err
 	}
-	if err := replaceExecutable(ctx, path, archive, before.Mode().Perm()); err != nil {
+	if err := replaceExecutable(ctx, path, archive, now.Mode().Perm()); err != nil {
+		return result, err
+	}
+	u.identity, err = os.Stat(path)
+	if err != nil {
 		return result, err
 	}
 	result.Changed = true

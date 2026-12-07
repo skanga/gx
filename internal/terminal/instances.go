@@ -67,6 +67,7 @@ type terminalInstance struct {
 	finished      bool
 	closeRequests chan instanceCloseRequest
 	refresh       chan struct{}
+	update        chan string
 	snapshot      instanceSnapshot
 	events        chan inputEvent
 	stop          chan struct{}
@@ -175,8 +176,11 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			}
 		}
 	}()
+	updates := first.Updates
+	latestUpdate := ""
 	start := func(t *Terminal, resume, focus bool) {
-		i := &terminalInstance{host: h, notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		t.updateLabel = latestUpdate
+		i := &terminalInstance{host: h, update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
@@ -275,6 +279,19 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			read = nil
 		}
 		select {
+		case label, ok := <-updates:
+			if !ok {
+				updates = nil
+				continue
+			}
+			latestUpdate = label
+			for _, row := range h.rows {
+				select {
+				case <-row.update:
+				default:
+				}
+				row.update <- label
+			}
 		case result := <-h.closing:
 			h.closing = nil
 			result.snapshot.owner.snapshot = result.snapshot

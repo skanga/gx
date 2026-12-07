@@ -45,3 +45,45 @@ func TestUpgradeRemembersChannel(t *testing.T) {
 		t.Fatal(count)
 	}
 }
+
+func TestAutoUpgradeEnvironmentAndProfile(t *testing.T) {
+	home := t.TempDir()
+	var out bytes.Buffer
+	t.Setenv("GX_AUTO_UPGRADE", "FALSE")
+	for _, args := range [][]string{{"set", "auto_upgrade", "true"}, {"get", "auto_upgrade"}, {"list"}, {"get", "auto_upgrade", "--workspace"}} {
+		out.Reset()
+		err := configCommand(home, append(args, "--json"), &out)
+		var result struct {
+			Entries []configEntry
+			Code    string
+		}
+		if e := json.Unmarshal(out.Bytes(), &result); e != nil {
+			t.Fatal(e)
+		}
+		switch {
+		case len(args) == 3 && args[2] == "--workspace":
+			if err == nil || result.Code != "ConfigKeyNotSet" {
+				t.Fatal(out.String(), err)
+			}
+		case err != nil:
+			t.Fatal(err)
+		case args[0] == "get":
+			if len(result.Entries) != 1 || result.Entries[0].Origin != "global" || result.Entries[0].Value != true {
+				t.Fatal(result)
+			}
+		case args[0] == "list":
+			found := false
+			for _, entry := range result.Entries {
+				if entry.Key == profile.AutoUpgrade && entry.Variable == "GX_AUTO_UPGRADE" && entry.Value == false {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal(result)
+			}
+		}
+	}
+	if !profile.AutoUpgradeDisabledByEnv() {
+		t.Fatal("environment override ignored")
+	}
+}
