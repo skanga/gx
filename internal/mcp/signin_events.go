@@ -76,7 +76,7 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 	}
 	if err == nil {
 		if challenge, ok := r.challenges[s.Name]; ok && challenge.announceRecovery(time.Now()) {
-			grant, encoded := readGrant(r.ctx, r.storage, r.cwd, *s)
+			grant, encoded, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
 			if challenge.newlySaved(grant, encoded) {
 				signIns.record(s.Name, "signed_in", "none")
 				if r.Notice != nil {
@@ -87,12 +87,14 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 		delete(r.challenges, s.Name)
 		return
 	}
-	if !needsHTTPLogin(err) {
+	if !needsHTTPLogin(err) && !storeUnreadable(err) {
 		return
 	}
 	reason := "no_login"
 	var refused loginRefusal
 	switch {
+	case storeUnreadable(err):
+		reason = "store_unreadable"
 	case errors.As(err, &refused):
 		reason = "login_refused"
 	case errors.Is(err, errRefreshRefused):

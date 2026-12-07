@@ -66,7 +66,7 @@ func TestRefreshSharedLogin(t *testing.T) {
 			t.Fatal("failed to renew shared grant", r.err)
 		}
 	}
-	grant, encoded := readGrant(ctx, storage, "third", s)
+	grant, encoded, _ := readGrant(ctx, storage, "third", s)
 	if calls.Load() != 1 || grant.Refresh != "rotated" || grant.Skew == nil || *grant.Skew != 20000 || grant.Expires == nil || *grant.Expires <= time.Now().UnixMilli() || !strings.Contains(encoded, `"scope":["a"]`) {
 		t.Fatal("rotated grant not persisted correctly")
 	}
@@ -75,14 +75,14 @@ func TestRefreshSharedLogin(t *testing.T) {
 	if _, err := requestAccess(ctx, storage, "first", s); err == nil {
 		t.Fatal("accepted rate limit")
 	}
-	if _, encoded = readGrant(ctx, storage, "first", s); encoded != original {
+	if _, encoded, _ = readGrant(ctx, storage, "first", s); encoded != original {
 		t.Fatal("temporary failure changed grant")
 	}
 	status = 400
 	if _, err := requestAccess(ctx, storage, "first", s); !errors.Is(err, errRefreshRefused) {
 		t.Fatal(err)
 	}
-	if _, encoded = readGrant(ctx, storage, "first", s); encoded != "" {
+	if _, encoded, _ = readGrant(ctx, storage, "first", s); encoded != "" {
 		t.Fatal("refused grant retained")
 	}
 	reset()
@@ -90,7 +90,7 @@ func TestRefreshSharedLogin(t *testing.T) {
 	if _, err := requestAccess(ctx, storage, "first", s); err != nil {
 		t.Fatal(err)
 	}
-	grant, _ = readGrant(ctx, storage, "first", s)
+	grant, _, _ = readGrant(ctx, storage, "first", s)
 	if grant.Refresh != "once" || grant.Expires != nil {
 		t.Fatal("nonrotating refresh lost grant or retained stale expiry")
 	}
@@ -146,7 +146,7 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 				}
 			}
 			save("old")
-			_, sentGrant := readGrant(ctx, storage, "", s)
+			_, sentGrant, _ := readGrant(ctx, storage, "", s)
 			if tc.name == "configured header" {
 				s.headers = map[string]string{"authorization": "Bearer old"}
 			}
@@ -210,7 +210,7 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 				}
 			}
 			s.headers = nil
-			grant, _ := readGrant(ctx, storage, "", s)
+			grant, _, _ := readGrant(ctx, storage, "", s)
 			if grant.Access != tc.wantSaved || tc.wantRefreshes == 1 && grant.Access == "new" && grant.Refresh != "rotated" {
 				t.Fatal("incorrect saved grant")
 			}

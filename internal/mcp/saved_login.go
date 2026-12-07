@@ -3,9 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -56,31 +59,58 @@ type savedGrant struct {
 	Revoke                  *string `json:"revocation_endpoint"`
 }
 
-func readGrant(ctx context.Context, storage, cwd string, s Server) (c savedGrant, encoded string) {
+type unreadableStore struct {
+	storage string
+	cause   error
+}
+
+func (e unreadableStore) Error() string {
+	location := safeText(filepath.Join(e.storage, "mcp-credentials", "credentials-v3.json"))
+	if errors.Is(e.cause, badStore) {
+		return location + " couldn't be read: a newer gx saved it, or it's damaged"
+	}
+	return fmt.Sprintf("%s couldn't be read: %v", location, safeText(e.cause.Error()))
+}
+
+func (e unreadableStore) Unwrap() error { return e.cause }
+
+func storeUnreadable(err error) bool {
+	var unread unreadableStore
+	return errors.As(err, &unread)
+}
+
+func signInStoreError(action, name, storage string, err error) error {
+	return fmt.Errorf("Can't %s %s: %w. Repair or restore the file, then try again.", action, safeText(name), unreadableStore{storage, err})
+}
+
+func readGrant(ctx context.Context, storage, cwd string, s Server) (c savedGrant, encoded string, err error) {
 	if s.Transport != "http" || s.Status != "not_started" || (s.Source != "profile" && s.Source != "mod" && s.Source != "project") {
-		return savedGrant{}, ""
+		return savedGrant{}, "", nil
 	}
 	for k := range s.headers {
 		if strings.EqualFold(k, "Authorization") {
-			return savedGrant{}, ""
+			return savedGrant{}, "", nil
 		}
 	}
 	encoded, found, err := storedCredential(ctx, storage, cwd, s, nil)
-	if err != nil || !found {
-		return savedGrant{}, ""
+	if err != nil {
+		return savedGrant{}, "", unreadableStore{storage, err}
+	}
+	if !found {
+		return savedGrant{}, "", nil
 	}
 	if json.Unmarshal([]byte(encoded), &c) != nil || !validAccessToken(c.Access) || c.Resource == nil || c.ClientID == nil {
-		return savedGrant{}, ""
+		return savedGrant{}, "", nil
 	}
 	switch c.Method {
 	case "none", "client_secret_basic", "client_secret_post":
 	default:
-		return savedGrant{}, ""
+		return savedGrant{}, "", nil
 	}
 	if !oauthEndpointAllowed(c.TokenEndpoint, s.endpoint) || (c.Revoke != nil && !oauthEndpointAllowed(*c.Revoke, s.endpoint)) {
-		return savedGrant{}, ""
+		return savedGrant{}, "", nil
 	}
-	return c, encoded
+	return c, encoded, nil
 }
 
 func (c savedGrant) expired() bool { return c.Expires != nil && *c.Expires <= time.Now().UnixMilli() }

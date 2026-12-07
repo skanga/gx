@@ -9734,6 +9734,54 @@ def check_tool_login_recovery():
 
 check_tool_login_recovery()
 
+# A running shell can learn about a server after its credential store becomes
+# unreadable. The failure identifies the file and clears once the file is fixed.
+def check_unreadable_login_reload():
+    home = tmp / "unreadable-mcp-reload"
+    store = home / "mcp-credentials"
+    store.mkdir(parents=True, mode=0o700)
+    saved = store / "credentials-v3.json"
+    save_fixture_login(saved, "working-fixture")
+    term = Terminal(extra_env={"GX_HOME": str(home), "TMPDIR": str(home)})
+    try:
+        original = saved.read_bytes()
+        newer = json.loads(original)
+        newer["version"] = 3
+        saved.write_text(json.dumps(newer))
+        term.send(("/mcp add --no-login web " + hangup_url).encode())
+        term.expect(b"Added web")
+        term.expect("web failed · /mcp".encode())
+        for args in (("list", "--json"), ("login", "--no-browser", "web"), ("logout", "web")):
+            cli = subprocess.run([binary, "mcp", *args], env=dict(os.environ, GX_HOME=str(home)), cwd=repo,
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            if args[0] == "list":
+                assert cli.returncode == 0 and json.loads(cli.stdout)["servers"][0]["name"] == "web"
+            else:
+                assert cli.returncode == 1 and not cli.stdout, cli
+                assert b"credentials-v3.json" in cli.stderr and b"try again" in cli.stderr, cli.stderr
+            assert json.loads(saved.read_bytes()) == newer
+        term.send(b"/mcp show web")
+        term.expect(b"status     failed")
+        term.expect(b"credentials-v3.json couldn't be read")
+        term.expect(b"gx> ")
+        term.send(b"/trace")
+        term.expect(b"Trace saved at ")
+        term.expect(b".jsonl")
+        report, = home.glob("gx-trace-*.jsonl")
+        records = [json.loads(line) for line in report.read_text().splitlines()]
+        assert any(r["type"] == "mcp_sign_in_event" and r["server"] == "web" and
+                   r["kind"] == "needs_login" and r["reason"] == "store_unreadable" for r in records)
+        assert "working-fixture" not in report.read_text()
+        assert b"web needs login" not in term.output and b"Open this address" not in term.output
+        saved.write_bytes(original)
+        term.send(b"/mcp show web")
+        term.expect(b"status     ready")
+        term.expect(b"working_tool")
+    finally:
+        term.close(terminate=True)
+
+check_unreadable_login_reload()
+
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {
         "type": "http", "url": f"http://127.0.0.1:{port}/mcp/{wire_mode}",

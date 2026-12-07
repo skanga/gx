@@ -89,7 +89,7 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 	}
 	if w.storage != "" && req.Header.Get("Authorization") == "" {
 		access, err := requestAccess(ctx, w.storage, w.cwd, w.server)
-		if err != nil {
+		if err != nil && !storeUnreadable(err) {
 			return nil, err
 		}
 		if access.token != "" {
@@ -121,11 +121,12 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 		req.GetBody = nil
 	}
 	resp, err := w.client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized || w.storage == "" {
+	if err != nil || w.storage == "" {
 		return resp, err
 	}
-	token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" || (req.Body != nil && reopen == nil) {
+	status := resp.StatusCode
+	forbidden := status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "" && bearerParameters(resp.Header)["error"] != "insufficient_scope"
+	if status != http.StatusUnauthorized && !forbidden {
 		return resp, nil
 	}
 	for name := range w.server.headers {
@@ -133,16 +134,35 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 			return resp, nil
 		}
 	}
+	token, _ := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		// A public server can work while the credential store is unreadable.
+		// A challenge needs a fresh lookup in case the file has been repaired.
+		_, encoded, readErr := readGrant(req.Context(), w.storage, w.cwd, w.server)
+		if readErr != nil {
+			resp.Body.Close()
+			return nil, readErr
+		}
+		if encoded == "" {
+			return resp, nil
+		}
+	}
+	if forbidden || (req.Body != nil && reopen == nil) {
+		return resp, nil
+	}
 	// The token endpoint can share a connection pool with the resource.
 	resp.Body.Close()
 	resp.Body = http.NoBody
 	access, err := renewAccess(req.Context(), w.storage, w.cwd, w.server, token)
-	if access.token == "" && err == nil {
-		refusal := refusedLogin(w.server.Name, "saved", token, resp.Header)
-		return nil, grantChallenge{refusal, access.credentialHash}
-	}
 	if err != nil {
 		return nil, err
+	}
+	if access.token == "" {
+		if token == "" {
+			return resp, nil
+		}
+		refusal := refusedLogin(w.server.Name, "saved", token, resp.Header)
+		return nil, grantChallenge{refusal, access.credentialHash}
 	}
 	retry := req.Clone(context.WithValue(req.Context(), grantHashKey{}, access.credentialHash))
 	retry.Header.Set("Authorization", "Bearer "+access.token)
@@ -249,7 +269,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if needsHTTPLogin(err) {
+		if needsHTTPLogin(err) || storeUnreadable(err) {
 			return nil, err
 		}
 		return nil, errors.New("MCP HTTP request failed")

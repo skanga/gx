@@ -721,7 +721,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			}
 			display[i] = r.display(s)
 			if display[i].Status == "not_started" {
-				grant, _ := readGrant(ctx, storage, cwd, s)
+				grant, _, _ := readGrant(ctx, storage, cwd, s)
 				if grant.Access != "" && (!grant.expired() || grant.Refresh != "") {
 					display[i].Status = "saved_login"
 				}

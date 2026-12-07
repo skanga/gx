@@ -250,7 +250,7 @@ func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out
 	defer lock.Close()
 	credential, found, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil {
-		return fmt.Errorf("couldn't sign out of %s: %w", safeText(s.Name), err)
+		return signInStoreError("sign out of", s.Name, storage, err)
 	}
 	if !found {
 		_, err = fmt.Fprintf(out, "%s wasn't signed in.\n", safeText(s.Name))

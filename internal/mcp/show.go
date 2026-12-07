@@ -71,7 +71,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
 			needsLogin := s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
-			if c := r.connections[s.Name]; !needsLogin && c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
+			if c := r.connections[s.Name]; !needsLogin && !storeUnreadable(err) && c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
 				err = nil
 			}
 			if ctx.Err() != nil {

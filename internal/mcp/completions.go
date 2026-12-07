@@ -100,7 +100,7 @@ func (r *Runtime) publishCompletions(connecting string) {
 		row := liveCompletion{key: inventoryKey{s.identity, s.Source, s.File, s.Status}}
 		d := diagnostic(s)
 		failure := r.failures[s.Name]
-		if c := r.connections[s.Name]; failure == nil && c != nil && needsHTTPLogin(c.initialListError) {
+		if c := r.connections[s.Name]; failure == nil && c != nil && (needsHTTPLogin(c.initialListError) || storeUnreadable(c.initialListError)) {
 			failure = c.initialListError
 		}
 		if failure == nil && r.connections[s.Name] == nil {
@@ -121,6 +121,9 @@ func (r *Runtime) publishCompletions(connecting string) {
 				d.Reason = "refresh_refused"
 			}
 			row.description = "needs login"
+		case storeUnreadable(failure):
+			d.State, d.Issue, d.Reason, d.Error = "failed", "failed", "store_unreadable", safeText(failure.Error())
+			row.description = "failed"
 		case failure != nil:
 			d.State, d.Issue = "failed", "failed"
 			row.description = "failed"
@@ -196,7 +199,7 @@ func (v *CompletionStatuses) Diagnostics(storage, cwd string, allowed profile.Na
 			}
 		}
 		if d.State == "ready" && s.Transport == "http" {
-			grant, _ := readGrant(context.Background(), storage, cwd, s)
+			grant, _, _ := readGrant(context.Background(), storage, cwd, s)
 			d.SignedIn = grant.usableAccess() != ""
 		}
 		result = append(result, d)

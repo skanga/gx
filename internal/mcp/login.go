@@ -129,6 +129,10 @@ func (r *Runtime) signInAfterAdd(ctx context.Context, storage, cwd string, edit 
 	if err == nil {
 		return nil
 	}
+	if storeUnreadable(err) {
+		_, err = fmt.Fprintln(notes, err)
+		return err
+	}
 	if !needsHTTPLogin(err) {
 		_, err = fmt.Fprintf(notes, "Couldn't check whether %s needs a login: %s. gx mcp login %s signs in.\n", edit.name, safeText(err.Error()), edit.name)
 		return err
@@ -275,7 +279,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}(ctx)
 	previous, existed, err := storedCredential(ctx, storage, cwd, s, nil)
 	if err != nil {
-		return err
+		return signInStoreError("sign in to", s.Name, storage, err)
 	}
 	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()

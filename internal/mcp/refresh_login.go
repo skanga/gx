@@ -43,7 +43,10 @@ func lockLogin(ctx context.Context, storage, cwd string, s Server) (*os.File, er
 }
 
 func requestAccess(ctx context.Context, storage, cwd string, s Server) (savedAccess, error) {
-	c, encoded := readGrant(ctx, storage, cwd, s)
+	c, encoded, err := readGrant(ctx, storage, cwd, s)
+	if err != nil {
+		return savedAccess{}, err
+	}
 	if !c.refreshDue() {
 		return savedAccess{c.usableAccess(), sha256.Sum256([]byte(encoded))}, nil
 	}
@@ -65,7 +68,10 @@ func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected st
 		return savedAccess{}, err
 	}
 	defer lock.Close()
-	c, encoded := readGrant(ctx, storage, cwd, s)
+	c, encoded, err := readGrant(ctx, storage, cwd, s)
+	if err != nil {
+		return savedAccess{}, err
+	}
 	if rejected != "" && c.Access == rejected && c.Refresh == "" {
 		return savedAccess{credentialHash: sha256.Sum256([]byte(encoded))}, nil
 	}

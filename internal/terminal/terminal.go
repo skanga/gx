@@ -1967,6 +1967,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var pastePicker *sessionPicker
 	var wireClipboard terminalClipboardRead
 	defer wireClipboard.reset()
+	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu
 	startMCPCommand := func(args []string, selected *mcp.ServerCompletion) {
 		ctx, stop := context.WithCancel(turns)
@@ -1995,6 +1996,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					err = t.Agent.MCP.MenuAuth(ctx, t.Agent.Profile, cwd, *selected, args[0], output)
 				} else {
 					err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
+					if err == nil && args[0] == "add" && t.raw && ctx.Err() == nil {
+						t.Agent.MCP.StartHTTP(turns, t.Agent.Profile, cwd, httpChanged)
+					}
 				}
 			}
 			t.print(out.String())
@@ -2121,7 +2125,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		hostList.refresh(t)
 		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected}
 	}
-	httpChanged := make(chan struct{}, 1)
 	var needsHTTPCollection bool
 	var startupTick <-chan time.Time
 	if t.raw {
