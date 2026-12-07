@@ -371,7 +371,7 @@ func run() error {
 		return nil
 	}
 	if verb == "help" && subcommand == "slack" || verb == "slack" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println("gx slack <status|refresh> [--json]\nShow local workspace bot metadata or renew its credentials.")
+		fmt.Println("gx slack <install|status|refresh> [--json]\nAuthorize a workspace bot, inspect its installation, or renew its credentials.")
 		return nil
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
@@ -404,12 +404,17 @@ func run() error {
 		storage = filepath.Join(config, "gx")
 	}
 	if verb == "slack" {
-		if subcommand != "status" && subcommand != "refresh" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
-			return &usageError{"usage: gx slack <status|refresh> [--json]"}
+		if subcommand != "install" && subcommand != "status" && subcommand != "refresh" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
+			return &usageError{"usage: gx slack <install|status|refresh> [--json]"}
 		}
-		if subcommand == "refresh" {
+		if subcommand != "status" {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if subcommand == "install" {
+				return watchLoginTerminal(ctx, func(ctx context.Context) error {
+					return slack.Install(ctx, storage, os.Stdout, os.Stderr, len(command) == 3, mcp.OpenBrowser)
+				})
+			}
 			return slack.Refresh(ctx, storage, os.Stdout, len(command) == 3)
 		}
 		return slack.Status(storage, os.Stdout, len(command) == 3)

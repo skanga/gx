@@ -99,6 +99,9 @@ Start a Vercel AI Gateway session with `gx -provider gateway`. A new session wit
 
 Use `gx credits --json` or `/credits` inside a session to check a Vercel AI Gateway balance, spend, and Token Pass credit. By default gx checks `VERCEL_OIDC_TOKEN`, then `AI_GATEWAY_API_KEY`, then the Vercel session saved by `gx login vercel`, then the key saved by `gx login vercel --api-key`. For device sign-in, open the printed URL and verify the displayed code. If your account has several teams, choose which one gx should use for model requests and credits. Run `gx teams` or use `/login gateway` in a conversation to switch teams. The picker marks teams that refuse access, require another sign-in, or have a busy Gateway. Choose a team marked for SSO inside gx and follow its verification URL. Switching explicitly selects the saved Vercel login, including when an environment key is set. For API-key sign-in, enter the key in a terminal with echo disabled.
 
+On Unix, run `gx slack install` to authorize a workspace Slack bot in your browser. Keep gx running until the browser confirms installation. Use `gx slack status` to inspect the local installation and `gx slack refresh` to renew rotating tokens. All three commands accept `--json` for installation metadata. Bot credentials live in the private `slack/installation.json` file under your gx profile.
+
+
 For a Codex subscription, run `gx -provider codex usage --period 7d` to see plan limits, credits, token activity, and usage shares by model and surface. The report uses the saved gx login. Add `--json` for the underlying windows and daily figures.
 
 Use `gx usage --period 7d` for AI Gateway spend, requests, and tokens by model. The periods are `today`, `7d`, and `month` (default), measured in UTC. Use `--json` for scripts. A team login also shows the member budget when available.

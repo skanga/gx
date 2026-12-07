@@ -35,7 +35,14 @@ func loginNonce() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b[:]), err
 }
 
-func openLoginPage(ctx context.Context, address string) {
+func openLoginPage(ctx context.Context, address string) { startBrowser(ctx, address) }
+
+// OpenBrowser opens an authorization URL if the current environment supports a browser.
+func OpenBrowser(ctx context.Context, address string) bool {
+	return canOpenBrowser() && startBrowser(ctx, address)
+}
+
+func startBrowser(ctx context.Context, address string) bool {
 	var command *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -47,7 +54,9 @@ func openLoginPage(ctx context.Context, address string) {
 	}
 	if command.Start() == nil {
 		go command.Wait()
+		return true
 	}
+	return false
 }
 
 func loginClient(ctx context.Context, s Server, m issuerMetadata, redirect string) (id, secret, method string, err error) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gx/internal/testutil"
 	"io"
 	"net"
 	"net/http"
@@ -67,7 +68,7 @@ func TestSubscriptionLifecycle(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	}))
-	callback := newPipeListener()
+	callback := testutil.NewPipeListener()
 	browser := pipeClient(t, callback)
 	c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "gx", "auth.json"), listen: func(string, string) (net.Listener, error) { return callback, nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -129,7 +130,7 @@ func TestSubscriptionLifecycle(t *testing.T) {
 }
 
 func TestCancelLogin(t *testing.T) {
-	l := newPipeListener()
+	l := testutil.NewPipeListener()
 	c := Client{AuthPath: filepath.Join(t.TempDir(), "auth.json"), issuer: "http://issuer", listen: func(string, string) (net.Listener, error) { return l, nil }}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

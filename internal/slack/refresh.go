@@ -88,6 +88,14 @@ func request(ctx context.Context, client *http.Client, address string, form url.
 
 // Refresh renews a rotating workspace bot token and verifies its identity before saving.
 func Refresh(ctx context.Context, home string, out io.Writer, asJSON bool) error {
+	origin, api, client, err := endpoints()
+	if err != nil {
+		return err
+	}
+	return refresh(ctx, home, out, asJSON, origin, api, client)
+}
+
+func endpoints() (string, string, *http.Client, error) {
 	origin := os.Getenv("GX_TEST_SLACK_ORIGIN")
 	if origin == "" {
 		origin = bridgeOrigin
@@ -96,16 +104,16 @@ func Refresh(ctx context.Context, home string, out io.Writer, asJSON bool) error
 	if origin != bridgeOrigin {
 		match := loopbackOrigin.FindStringSubmatch(origin)
 		if match == nil {
-			return errors.New("invalid Slack test origin")
+			return "", "", nil, errors.New("invalid Slack test origin")
 		}
 		port, err := strconv.ParseUint(match[1], 10, 16)
 		if err != nil || port < 1024 {
-			return errors.New("invalid Slack test origin")
+			return "", "", nil, errors.New("invalid Slack test origin")
 		}
 		api = origin
 	}
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return refresh(ctx, home, out, asJSON, origin, api, client)
+	return origin, api, client, nil
 }
 
 func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origin, api string, client *http.Client) error {
@@ -134,7 +142,7 @@ func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origi
 	if err != nil {
 		return err
 	}
-	if !clientID.MatchString(config.text("client_id")) || config.text("redirect_uri") != bridgeOrigin+"/api/slack/oauth/callback" || config.text("scope") != botScope || config.text("client_id") != r.ClientID || config.text("team_id") != r.TeamID || config.text("app_id") != r.AppID {
+	if !validConfig(config) || config.text("client_id") != r.ClientID || config.text("team_id") != r.TeamID || config.text("app_id") != r.AppID {
 		return identityMismatch
 	}
 	if r.RefreshToken == nil {
@@ -144,19 +152,40 @@ func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origi
 	if *r.RefreshExpires <= now.UnixMilli() {
 		return errors.New("Slack refresh credentials expired")
 	}
-	exchange, err := request(ctx, client, api+"/api/oauth.v2.access", url.Values{"client_id": {r.ClientID}, "grant_type": {"refresh_token"}, "refresh_token": {*r.RefreshToken}}, "")
+	form := url.Values{"client_id": {r.ClientID}, "grant_type": {"refresh_token"}, "refresh_token": {*r.RefreshToken}}
+	if err := exchangeAndSave(ctx, path, api, client, form, r, false); err != nil {
+		return err
+	}
+	return render("refresh", r, out, asJSON)
+}
+
+func validConfig(config object) bool {
+	return clientID.MatchString(config.text("client_id")) && config.text("redirect_uri") == bridgeOrigin+"/api/slack/oauth/callback" && config.text("scope") == botScope && validID(config.text("team_id"), "T") && validID(config.text("app_id"), "A")
+}
+
+func exchangeAndSave(ctx context.Context, path, api string, client *http.Client, form url.Values, r *installation, first bool) error {
+	now := time.Now()
+	exchange, err := request(ctx, client, api+"/api/oauth.v2.access", form, "")
 	if err != nil {
 		return err
 	}
 	if !exchange.botResponse() {
 		return invalidReply
 	}
+	if first {
+		r.BotUserID = exchange.text("bot_user_id")
+		var user object
+		if !validID(r.BotUserID, "UW") || json.Unmarshal(exchange["authed_user"], &user) != nil || !validID(user.text("id"), "UW") {
+			return invalidReply
+		}
+		r.Installer = user.text("id")
+	}
 	for key, want := range map[string]string{"app_id": r.AppID, "scope": r.Scope, "bot_user_id": r.BotUserID, "token_type": "bot"} {
-		if _, ok := exchange[key]; ok && exchange.text(key) != want {
+		if _, ok := exchange[key]; (ok || first) && exchange.text(key) != want {
 			return identityMismatch
 		}
 	}
-	if raw, ok := exchange["team"]; ok {
+	if raw, ok := exchange["team"]; ok || first {
 		var team object
 		if json.Unmarshal(raw, &team) != nil || team.text("id") != r.TeamID {
 			return identityMismatch
@@ -164,24 +193,32 @@ func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origi
 	}
 	access, token := exchange.text("access_token"), exchange.text("refresh_token")
 	var seconds int64
-	if access == "" || token == "" || json.Unmarshal(exchange["expires_in"], &seconds) != nil || seconds < 1 || seconds > 86400 {
+	if access == "" {
 		return invalidReply
+	}
+	_, hasToken := exchange["refresh_token"]
+	_, hasExpiry := exchange["expires_in"]
+	if !first || hasToken || hasExpiry {
+		if token == "" || json.Unmarshal(exchange["expires_in"], &seconds) != nil || seconds < 1 || seconds > 86400 {
+			return invalidReply
+		}
+		expiry, refreshExpiry := now.Add(time.Duration(seconds)*time.Second).UnixMilli(), now.Add(30*24*time.Hour).UnixMilli()
+		r.RefreshToken, r.Expires, r.RefreshExpires = &token, &expiry, &refreshExpiry
 	}
 	identity, err := request(ctx, client, api+"/api/auth.test", url.Values{}, access)
 	if err != nil {
 		return err
 	}
-	if !identity.botResponse() || identity.text("user_id") != r.BotUserID || identity.text("team_id") != r.TeamID || identity.text("bot_id") != r.BotID {
+	if !identity.botResponse() || identity.text("user_id") != r.BotUserID || identity.text("team_id") != r.TeamID || !validID(identity.text("bot_id"), "B") || !first && identity.text("bot_id") != r.BotID {
 		return identityMismatch
 	}
-	expiry, refreshExpiry := now.Add(time.Duration(seconds)*time.Second).UnixMilli(), now.Add(30*24*time.Hour).UnixMilli()
-	r.AccessToken, r.RefreshToken, r.Expires, r.RefreshExpires = access, &token, &expiry, &refreshExpiry
+	r.BotID, r.AccessToken = identity.text("bot_id"), access
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	if err := gateway.WritePrivateFile(path, data); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return render("refresh", r, out, asJSON)
+	return gateway.WritePrivateFile(path, data)
 }

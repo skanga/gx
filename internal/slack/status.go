@@ -150,10 +150,14 @@ func render(action string, r *installation, out io.Writer, asJSON bool) error {
 		return json.NewEncoder(out).Encode(data)
 	}
 	if r == nil {
-		_, err = fmt.Fprintln(out, "No local Slack bot installation.")
+		_, err = fmt.Fprintln(out, "No local Slack bot installation. Run gx slack install.")
 		return err
 	}
-	if _, err = fmt.Fprintln(out, "Your gx Slack bot credentials are saved on this computer."); err != nil {
+	message := "Your gx Slack bot credentials are saved on this computer."
+	if action == "install" {
+		message = "gx is now installed in your Slack workspace."
+	}
+	if _, err = fmt.Fprintln(out, message); err != nil {
 		return err
 	}
 	if r.Expires != nil {

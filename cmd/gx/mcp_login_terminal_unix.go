@@ -16,7 +16,7 @@ import (
 )
 
 func loginTerminalGone() bool {
-	for _, f := range []*os.File{os.Stdin, os.Stdout} {
+	for _, f := range []*os.File{os.Stdin, os.Stdout, os.Stderr} {
 		tty := term.IsTerminal(f.Fd())
 		if runtime.GOOS == "linux" {
 			// Linux stops recognizing the slave as a tty after the master closes.
