@@ -13,6 +13,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/testutil"
 )
 
 type editorTransport func(*http.Request) (*http.Response, error)
@@ -20,7 +21,7 @@ type editorTransport func(*http.Request) (*http.Response, error)
 func (f editorTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
-	storage, repo := t.TempDir(), t.TempDir()
+	storage, repo := t.TempDir(), testutil.Workspace(t)
 	type obj = map[string]any
 	var sent []string
 	factory := func(name string) *provider.Client {
@@ -165,7 +166,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 			if r := request("session/prompt", obj{"sessionId": id, "prompt": []obj{{"type": "text", "text": "hello"}}}); r["result"].(obj)["stopReason"] != "end_turn" {
 				t.Fatal(r)
 			}
-			destination := t.TempDir()
+			destination := testutil.Workspace(t)
 			moved := request("session/load", obj{"sessionId": id, "cwd": destination, "mcpServers": []obj{}})
 			if config(moved, "model") != "unlisted" || !slices.Equal(replay, []string{"hello", "reply"}) {
 				t.Fatal(moved, replay)

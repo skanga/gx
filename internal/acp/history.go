@@ -34,7 +34,7 @@ func (s *server) list(params json.RawMessage) (any, *rpcError) {
 			return nil, &rpcError{-32602, "Invalid params"}
 		}
 	}
-	page, err := session.SavedWorkspacePage(s.opts.Storage, cwd, 100, after, afterID)
+	page, err := s.listing.SavedWorkspacePage(s.opts.Storage, cwd, 100, after, afterID)
 	rows := []object{}
 	if err != nil {
 		return object{"sessions": rows}, nil

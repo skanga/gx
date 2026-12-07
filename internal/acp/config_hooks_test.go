@@ -14,6 +14,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/testutil"
 	"gx/internal/workspace"
 )
 
@@ -23,7 +24,7 @@ func TestEditorConfigHookBeforeMutation(t *testing.T) {
 	}
 	t.Setenv("AI_AGENT", "")
 	ctx := context.Background()
-	root, storage := t.TempDir(), t.TempDir()
+	root, storage := testutil.Workspace(t), t.TempDir()
 	w, err := workspace.Open(root, "")
 	if err != nil {
 		t.Fatal(err)

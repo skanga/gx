@@ -6,10 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/model"
+	"gx/internal/testutil"
 )
 
 func TestLegacyCatalogPagination(t *testing.T) {
-	root, repo := t.TempDir(), t.TempDir()
+	root, repo := t.TempDir(), testutil.Workspace(t)
 	requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
 	const id = "IerT7Kltrcr8"
 	dir := filepath.Join(root, "sessions", id)
@@ -45,8 +48,53 @@ func TestLegacyCatalogPagination(t *testing.T) {
 	}
 }
 
+func TestEditorPagesKeepLegacySessionsAndRereadNativeSessions(t *testing.T) {
+	root, workspace := t.TempDir(), testutil.Workspace(t)
+	requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
+	const legacyID = "IerT7Kltrcr8"
+	legacy := filepath.Join(root, "sessions", legacyID)
+	header := filepath.Join(legacy, "session.json")
+	data, err := os.ReadFile(header)
+	requireOK(t, err)
+	var meta map[string]any
+	requireOK(t, json.Unmarshal(data, &meta))
+	meta["updated_at_ms"] = 1
+	data, err = json.Marshal(meta)
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(header, data, 0600))
+	var paths []string
+	for i := 0; i < 2; i++ {
+		s := newSession(t, root, workspace)
+		requireOK(t, s.Append(model.Message{Role: "user", Content: "native"}))
+		requireOK(t, s.Close())
+		paths = append(paths, s.path)
+	}
+	var listing EditorListing
+	first, err := listing.SavedWorkspacePage(root, "", 1, 0, "")
+	requireOK(t, err)
+	if !first.More || first.Count != 1 || first.Sessions[0].ID == legacyID {
+		t.Fatalf("first page: %+v", first)
+	}
+	after, id, err := ParseEditorCursor(first.Cursor)
+	requireOK(t, err)
+	requireOK(t, os.RemoveAll(legacy))
+	for _, path := range paths {
+		requireOK(t, os.Remove(path))
+	}
+	last, err := listing.SavedWorkspacePage(root, "", 1, after, id)
+	requireOK(t, err)
+	if last.More || last.Count != 1 || last.Sessions[0].ID != legacyID {
+		t.Fatalf("continued page: %+v", last)
+	}
+	again, err := listing.SavedWorkspacePage(root, "", 1, after, id)
+	requireOK(t, err)
+	if again.Count != 0 {
+		t.Fatalf("finished listing retained deleted rows: %+v", again)
+	}
+}
+
 func TestLegacyResumeRefusesUnsupportedRulesBeforePublishing(t *testing.T) {
-	root, repo := t.TempDir(), t.TempDir()
+	root, repo := t.TempDir(), testutil.Workspace(t)
 	requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
 	const id = "IerT7Kltrcr8"
 	dir := filepath.Join(root, "sessions", id)

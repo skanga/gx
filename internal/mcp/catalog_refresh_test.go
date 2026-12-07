@@ -100,7 +100,14 @@ func TestCatalogRefreshStatus(t *testing.T) {
 	}
 	status, name = 200, "latest"
 	check("ready, 1 tool", "latest")
-	if jsonText := command("list", "--json"); !strings.Contains(jsonText, `"tools_error":null`) || strings.Contains(jsonText, "older") {
-		t.Fatal(jsonText)
+	var listed struct {
+		Servers []Server
+	}
+	if err := json.Unmarshal([]byte(command("list", "--json")), &listed); err != nil || len(listed.Servers) != 1 {
+		t.Fatalf("updated inventory: %+v, %v", listed, err)
+	}
+	current := listed.Servers[0]
+	if current.ToolsError != nil || len(current.Tools) != 1 || current.Tools[0].Name != "latest" {
+		t.Fatalf("updated tool catalog: %+v", current)
 	}
 }

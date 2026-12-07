@@ -10,12 +10,13 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/testutil"
 )
 
 func TestSavedSessionsCLI(t *testing.T) {
 	profile := t.TempDir()
-	work := t.TempDir()
-	other := t.TempDir()
+	work := testutil.Workspace(t)
+	other := testutil.Workspace(t)
 	for _, repo := range []string{work, other} {
 		if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 			t.Fatal(err)

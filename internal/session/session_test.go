@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"gx/internal/filelock"
+	"gx/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -310,7 +311,7 @@ func TestRecoverPendingInProcess(t *testing.T) {
 }
 
 func TestResumeFromAnotherWorkspace(t *testing.T) {
-	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
 	s := newSession(t, root, origin)
 	requireOK(t, s.Append(model.Message{Role: "user", Content: "first question"}))
 	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "first answer"}))
@@ -380,7 +381,7 @@ func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
 }
 
 func TestLegacyContinuationFollowsSessionWhenRebound(t *testing.T) {
-	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
 	s := newSession(t, root, origin)
 	requireOK(t, s.Append(model.Message{Role: "user", Content: "legacy work"}))
 	requireOK(t, s.Close())

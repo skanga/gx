@@ -8,10 +8,11 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/testutil"
 )
 
 func TestListSavedPagesAfterWorkspaceRemoval(t *testing.T) {
-	store, repo := t.TempDir(), t.TempDir()
+	store, repo := t.TempDir(), testutil.Workspace(t)
 	for i := 0; i < 101; i++ {
 		saved, err := session.Open(store, repo, false)
 		if err != nil {
@@ -60,7 +61,7 @@ func TestListSavedPagesAfterWorkspaceRemoval(t *testing.T) {
 }
 
 func TestListFilterAndCursor(t *testing.T) {
-	store, repo := t.TempDir(), t.TempDir()
+	store, repo := t.TempDir(), testutil.Workspace(t)
 	saved, err := session.Open(store, repo, false)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gx/internal/filelock"
 	"gx/internal/model"
@@ -466,7 +467,14 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 		return false, err
 	}
 	path := filepath.Join(root, SettingsFile)
+	// fx allows two seconds for another settings writer to finish. Read the
+	// document under the acquired lock so both writers' changes survive.
+	deadline := time.Now().Add(2 * time.Second)
 	lock, err := filelock.Try(path + ".lock")
+	for errors.Is(err, filelock.ErrBusy) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		lock, err = filelock.Try(path + ".lock")
+	}
 	if err != nil {
 		return false, err
 	}

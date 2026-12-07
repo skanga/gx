@@ -218,12 +218,30 @@ func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, err
 			return Page{}, err
 		}
 	}
-	return savedPage(root, canonical, all, limit, after, afterID)
+	return savedPage(root, canonical, all, limit, after, afterID, nil)
+}
+
+// EditorListing retains legacy catalog rows for one ACP connection while its
+// client follows the returned cursor. Native sessions are read on every page.
+type EditorListing struct {
+	legacy      []legacyCatalogRow
+	nextUpdated int64
+	nextID      string
+}
+
+type legacyCatalogRow struct {
+	summary    Summary
+	unreadable bool
 }
 
 // SavedWorkspacePage matches the editor's absolute workspace path against stored
 // metadata. A deleted checkout can still appear in an editor's history.
 func SavedWorkspacePage(root, workspace string, limit int, after int64, afterID string) (Page, error) {
+	var listing EditorListing
+	return listing.SavedWorkspacePage(root, workspace, limit, after, afterID)
+}
+
+func (listing *EditorListing) SavedWorkspacePage(root, workspace string, limit int, after int64, afterID string) (Page, error) {
 	if workspace != "" {
 		workspace = filepath.FromSlash(workspace)
 		rootLen := len(filepath.VolumeName(workspace)) + 1
@@ -231,10 +249,20 @@ func SavedWorkspacePage(root, workspace string, limit int, after int64, afterID 
 			workspace = workspace[:len(workspace)-1]
 		}
 	}
-	return savedPage(root, workspace, workspace == "", limit, after, afterID)
+	if afterID == "" || after != listing.nextUpdated || afterID != listing.nextID {
+		*listing = EditorListing{}
+	}
+	page, err := savedPage(root, workspace, workspace == "", limit, after, afterID, &listing.legacy)
+	if page.More {
+		last := page.Sessions[len(page.Sessions)-1]
+		listing.nextID, listing.nextUpdated = last.ID, last.Updated
+	} else {
+		*listing = EditorListing{}
+	}
+	return page, err
 }
 
-func savedPage(root, repo string, all bool, limit int, after int64, afterID string) (Page, error) {
+func savedPage(root, repo string, all bool, limit int, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	if limit < 1 || limit > 100 {
 		return p, errors.New("--limit takes a whole number from 1 to 100")
@@ -243,7 +271,7 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 	if err != nil {
 		return p, err
 	}
-	p, err = readStoredCatalog(dir, repo, all, after, afterID)
+	p, err = readStoredCatalog(dir, repo, all, after, afterID, legacy)
 	if err != nil {
 		return p, err
 	}
@@ -269,10 +297,10 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
-	return readStoredCatalog(dir, repo, all, after, afterID)
+	return readStoredCatalog(dir, repo, all, after, afterID, nil)
 }
 
-func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) (Page, error) {
+func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
@@ -313,14 +341,52 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 			include(s)
 		}
 	}
-	base := filepath.Dir(dir)
+	var rows []legacyCatalogRow
+	if legacy != nil {
+		rows = *legacy
+	}
+	if rows == nil {
+		skip := native
+		if legacy != nil {
+			skip = nil // A native snapshot can disappear before the client requests the next page.
+		}
+		rows, err = readLegacyCatalog(filepath.Dir(dir), skip)
+		if err != nil {
+			return p, err
+		}
+		if legacy != nil {
+			*legacy = rows
+		}
+	}
+	for _, row := range rows {
+		if native[row.summary.ID] {
+			continue
+		}
+		if row.unreadable && (!all || row.summary.Title == "") {
+			p.Skipped++
+			continue
+		}
+		include(row.summary)
+	}
+	sort.Slice(p.Sessions, func(i, j int) bool {
+		a, b := p.Sessions[i], p.Sessions[j]
+		if a.Updated == b.Updated {
+			return a.ID > b.ID
+		}
+		return a.Updated > b.Updated
+	})
+	return p, nil
+}
+
+func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, error) {
+	rows := []legacyCatalogRow{}
 	entries, err := os.ReadDir(base)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return p, err
+		return nil, err
 	}
 	for _, entry := range entries {
 		id := entry.Name()
-		if !entry.IsDir() || native[id] || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
+		if !entry.IsDir() || skip[id] || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
 			continue
 		}
 		path := filepath.Join(base, id)
@@ -333,23 +399,16 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string) 
 		s, err := legacyCatalogSummary(path, id)
 		if err != nil {
 			info, statErr := entry.Info()
-			if !all || statErr != nil {
-				p.Skipped++
-				continue
+			s = Summary{ID: id}
+			if statErr == nil {
+				s.Updated = info.ModTime().UnixMilli()
+				s.Language = "und"
+				s.displaySummary = displaySummary{Created: s.Updated, Title: "Untitled session"}
 			}
-			stamp := info.ModTime().UnixMilli()
-			s = Summary{ID: id, Updated: stamp, Language: "und", displaySummary: displaySummary{Created: stamp, Title: "Untitled session"}}
 		}
-		include(s)
+		rows = append(rows, legacyCatalogRow{summary: s, unreadable: err != nil})
 	}
-	sort.Slice(p.Sessions, func(i, j int) bool {
-		a, b := p.Sessions[i], p.Sessions[j]
-		if a.Updated == b.Updated {
-			return a.ID > b.ID
-		}
-		return a.Updated > b.Updated
-	})
-	return p, nil
+	return rows, nil
 }
 
 func catalogDirs(dir string) ([]string, error) {

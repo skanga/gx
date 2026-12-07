@@ -13,6 +13,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/testutil"
 	"gx/internal/workspace"
 )
 
@@ -41,7 +42,7 @@ func (p *editorProvider) Turn(ctx context.Context, history []model.Message, _ []
 }
 
 func TestEditorSession(t *testing.T) {
-	root, storage := t.TempDir(), t.TempDir()
+	root, storage := testutil.Workspace(t), t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("editor fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}

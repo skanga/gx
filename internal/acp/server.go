@@ -110,6 +110,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
+	listing        session.EditorListing
 	workspaceRoot  string
 	permissionMode string
 	sessionHooks   agent.SessionHooks
