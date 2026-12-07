@@ -33,8 +33,8 @@ type credentialDocument struct {
 
 // A nil edit reads the current grant. A nil replacement removes it.
 type credentialEdit struct {
-	expected, replacement *string
-	expectAbsent          bool
+	expected, replacement        *string
+	expectAbsent, requirePresent bool
 }
 
 func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *credentialEdit) (string, bool, error) {
@@ -42,7 +42,7 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 	if err != nil {
 		return "", false, err
 	}
-	create := edit != nil && edit.replacement != nil && edit.expected == nil
+	create := edit != nil && edit.replacement != nil && edit.expected == nil && !edit.requirePresent
 	if create {
 		if err := os.MkdirAll(root, 0700); err != nil {
 			return "", false, err

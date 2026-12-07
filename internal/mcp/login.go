@@ -167,6 +167,8 @@ func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out 
 	if commands == nil {
 		return run(ctx)
 	}
+	inventory := Runtime{WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, EditorInventory: r.EditorInventory, AgentServers: r.AgentServers}
+	defer inventory.Close()
 	loginCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	finished := make(chan error, 1)
@@ -181,6 +183,21 @@ func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out 
 				continue
 			}
 
+			if line == "/mcp list" || line == "/mcp list --json" {
+				// List saved credentials without probing them or modifying the
+				// runtime that owns the in-flight token verification.
+				var listing strings.Builder
+				err := inventory.Command(ctx, storage, cwd, strings.Fields(line)[1:], &listing, &listing)
+				if err != nil {
+					fmt.Fprintln(&listing, err)
+				}
+				if _, err := io.WriteString(out, listing.String()); err != nil {
+					cancel(err)
+					<-finished
+					return err
+				}
+				continue
+			}
 			if line == "/mcp logout "+s.Name {
 				// Stop the pending token before removing any saved grant. A
 				// sign-out with no previous grant must also prevent a late save.
@@ -457,18 +474,24 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 		reason = "config_changed"
 		return errors.New("MCP server changed during sign-in")
 	}
-	edit := credentialEdit{replacement: &replacement, expectAbsent: !existed}
-	if existed {
+	// A confirmed interactive login supersedes an independently updated grant.
+	// If the original grant was deleted during the check, respect the sign-out.
+	edit := credentialEdit{replacement: &replacement, expectAbsent: !existed && !checked, requirePresent: existed}
+	if existed && !checked {
 		edit.expected = &previous
 	}
 	if _, changed, err := storedCredential(ctx, storage, cwd, s, &edit); err != nil {
 		kind = "not_saved"
 		return err
 	} else if !changed {
-		reason = "config_changed"
-		return errors.New("MCP login changed during sign-in")
+		reason = "signed_out"
+		return fmt.Errorf("Couldn't sign in to %s: %w.", s.Name, errSignedOutDuringLogin)
 	}
 
+	if r.starting[s.Name] != nil {
+		r.discardStartup(s.Name)
+	}
+	r.dropServer(s.Name)
 	delete(r.failures, s.Name)
 	delete(r.challenges, s.Name)
 	r.publishCompletions("")

@@ -40,7 +40,7 @@ func (p *loginInput) input(ev inputEvent) {
 		p.append(ev.line)
 		if !p.tooLong {
 			line := strings.TrimSpace(string(p.draft))
-			if !ev.pasted && !p.pasted && p.commands != nil && (strings.HasPrefix(line, "/mcp logout ") || strings.HasPrefix(line, "/mcp remove ")) {
+			if !ev.pasted && !p.pasted && p.commands != nil && (line == "/mcp list" || line == "/mcp list --json" || strings.HasPrefix(line, "/mcp logout ") || strings.HasPrefix(line, "/mcp remove ")) {
 				select {
 				case p.commands <- line:
 				default:

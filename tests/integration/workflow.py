@@ -450,6 +450,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"client_id":"fixture"}')
             return
         if self.path == "/hangup":
+            if self.headers.get("Authorization") == "Bearer other-session-access":
+                other_login_requested.set()
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.mcp_reply(200, b"{}")
+                return
             self.rfile.read(int(self.headers["Content-Length"]))
             if self.headers.get("Authorization") == "Bearer callback-access":
                 if login_check_hold.is_set():
@@ -9399,6 +9404,7 @@ for trigger in ("logout", "startup"):
 hangup_origin = f"http://127.0.0.1:{port}"
 hangup_url = hangup_origin + "/hangup"
 login_check_hold, login_check_started, login_check_release = (threading.Event() for _ in range(3))
+other_login_requested = threading.Event()
 def check_login_disconnects():
     global hangup_query
     for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
@@ -9530,6 +9536,58 @@ def check_interrupted_login(command, keep_other):
 check_interrupted_login("remove", False)
 check_interrupted_login("remove", True)
 check_interrupted_login("logout", False)
+
+# Another session saves a usable token while this session's token is being
+# confirmed. Listing servers must complete while verification is still pending.
+def check_concurrent_login(signed_out):
+    global hangup_query
+    home = tmp / ("login-concurrent-signout" if signed_out else "login-concurrent-save")
+    store = home / "mcp-credentials"
+    store.mkdir(parents=True, mode=0o700)
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": hangup_url}}}))
+    saved = store / "credentials-v3.json"
+    def save(access):
+        entry = {"name": "web", "url": hangup_url, "credential": json.dumps({"access": access})}
+        upcoming = store / "upcoming"
+        upcoming.write_text(json.dumps({"version": 2, "servers": [entry]}))
+        upcoming.chmod(0o600)
+        upcoming.replace(saved)
+    save("expired-fixture")
+    term = Terminal(extra_env={"GX_HOME": str(home)})
+    login_check_release.clear()
+    login_check_started.clear()
+    login_check_hold.set()
+    try:
+        term.send(b"/mcp login --no-browser web")
+        term.expect(b"Then paste the address")
+        auth_url = re.search(rb"http://[^\s]+/approve\?[^\s]+", term.output)[0].decode()
+        hangup_query = parse_qs(urlsplit(auth_url).query)
+        callback = hangup_query["redirect_uri"][0] + "?" + urlencode({
+            "code": "callback-fixture", "state": hangup_query["state"][0]})
+        term.send(callback.encode())
+        assert login_check_started.wait(5)
+        if signed_out:
+            saved.unlink()
+        else:
+            save("other-session-access")
+        term.send(b"/mcp list")
+        term.expect(b"TRANSPORT")
+        login_check_release.set()
+        if signed_out:
+            term.expect(b"signed out before the server answered")
+            assert not saved.exists() and b"Signed in to web." not in term.output
+        else:
+            term.expect(b"Signed in to web.")
+            assert not other_login_requested.is_set()
+            entry, = json.loads(saved.read_text())["servers"]
+            assert json.loads(entry["credential"])["access"] == "callback-access"
+    finally:
+        login_check_release.set()
+        login_check_hold.clear()
+        term.close(terminate=True)
+
+check_concurrent_login(False)
+check_concurrent_login(True)
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {
