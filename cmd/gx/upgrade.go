@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"gx/internal/profile"
 	"gx/internal/upgrade"
@@ -114,4 +116,26 @@ func upgradeCommand(ctx context.Context, storage string, args []string, out io.W
 		return errors.Join(errReported, writeErr)
 	}
 	return err
+}
+
+// Returning the request from run releases provider and session leases before exec.
+type upgradeRestart struct {
+	exe     string
+	flags   []string
+	session string
+	token   string
+}
+
+func (*upgradeRestart) Error() string { return "restart gx for update" }
+
+func (r *upgradeRestart) exec() error {
+	args := append([]string{r.exe, "--upgrade-relaunch"}, r.flags...)
+	if r.session != "" {
+		args = append(args, "--resume="+r.session)
+	}
+	env := os.Environ()
+	if r.token != "" {
+		env = append(env, "OSC7577_TOKEN="+r.token)
+	}
+	return syscall.Exec(r.exe, args, env)
 }

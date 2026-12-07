@@ -343,6 +343,16 @@ func (s *shellJobs) retire(j *shellJob) {
 	s.finished = append(s.finished, j)
 }
 
+// RunningShellJobs reports whether ending the host would stop a command.
+func (w *Workspace) RunningShellJobs() bool {
+	if w == nil || w.jobs == nil {
+		return false
+	}
+	w.jobs.mu.Lock()
+	defer w.jobs.mu.Unlock()
+	return len(w.jobs.entries) != 0
+}
+
 func (w *Workspace) HasShellJob(id string) bool {
 	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
 }

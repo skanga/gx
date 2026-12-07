@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -116,7 +117,11 @@ func prepareProfileHome(path string) error {
 }
 
 func run() error {
+	resumeToken := os.Getenv("OSC7577_TOKEN")
 	programResume := terminal.TakeProgramResume()
+	if programResume == nil {
+		resumeToken = ""
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
 		return mcp.ServeOwner(os.Args[2])
 	}
@@ -229,6 +234,10 @@ func run() error {
 	var limits workspace.ContextLimits
 	cli.Func("context-limit", "override skill or project instruction limit name=bytes|off (repeatable)", limits.Set)
 	args := os.Args[1:]
+	relaunched := len(args) > 0 && args[0] == "--upgrade-relaunch"
+	if relaunched {
+		args = args[1:]
+	}
 	askIndex := askCommandIndex(cli, args)
 	isAsk := askIndex >= 0
 	var ask askOptions
@@ -832,6 +841,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var restart terminal.RelaunchRequest
+	var restartExe string
+	if relaunched {
+		fmt.Fprintf(os.Stdout, "gx has been updated to %s\n", buildVersion())
+	}
 	if !profile.AutoUpgradeDisabledByEnv() {
 		enabled, _, settingsErr := profile.JSONBoolSetting(storage, profile.AutoUpgrade)
 		if settingsErr != nil {
@@ -847,23 +861,43 @@ func run() error {
 			if channel == "" {
 				channel = buildChannel
 			}
+			// Linux may report the old image as deleted after an atomic upgrade.
+			path, pathErr := os.Executable()
+			if pathErr == nil {
+				restartExe, _ = filepath.EvalSymlinks(path)
+			}
 			updates, stop := upgrade.Background(currentBuild(), channel)
+			if updates != nil && restartExe != "" && runtime.GOOS != "windows" {
+				first.Relaunch = &restart
+			}
 			defer stop()
 			first.Updates = updates
 		}
 	}
-	return terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name, id string) (*terminal.Terminal, error) {
+	err = terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name, id string) (*terminal.Terminal, error) {
 		if id == "" && name == "" {
 			name = agentName
 		}
 		return openInstance(launchOptions{}, name, id, nil)
 	})
+	if err != nil || !restart.Requested {
+		return err
+	}
+	return &upgradeRestart{exe: restartExe, flags: launch.restartFlags, session: restart.Session, token: resumeToken}
 }
 
 var errLoginHangup = errors.New("MCP login terminal disconnected")
 
 func main() {
 	if err := run(); err != nil {
+		var restart *upgradeRestart
+		if errors.As(err, &restart) {
+			err = restart.exec()
+			if err == nil {
+				return
+			}
+		}
+
 		if errors.Is(err, errLoginHangup) {
 			os.Exit(129)
 		}

@@ -2251,6 +2251,47 @@ def configure(*args):
 assert configure("get", "prompt_history.enabled")["entries"][0]["value"] is True
 steps = []
 requests, reviews = [], []
+# Install a new executable while gx owns a real terminal and saved session.
+ordinary_binary = binary
+binary = tmp / "gx-before-upgrade"
+ready_file = tmp / "update-installed"
+upgrade_overlay = tmp / "update-overlay.json"
+mapping = json.loads(overlay.read_text())["Replace"] if server is None else {}
+mapping[str(root / "internal/upgrade/background.go")] = str(root / "tests/integration/testdata/fixture_background.go")
+upgrade_overlay.write_text(json.dumps({"Replace": mapping}))
+subprocess.run(["go", "build", "-buildvcs=false", "-overlay", str(upgrade_overlay),
+                *(["-race"] if os.environ.get("GX_FIXTURE_RACE") == "1" else []),
+                "-o", binary, "./cmd/gx"], cwd=root, check=True)
+initial_binary = tmp / "gx-update-fixture"
+shutil.copy2(binary, initial_binary)
+for manual in (False, True):
+    shutil.copy2(initial_binary, binary)
+    ready_file.unlink(missing_ok=True)
+    update_env = {"GX_HOME": str(tmp / ("restart-state-" + str(manual))),
+                  "GX_FIXTURE_READY_FILE": str(ready_file), "GX_AUTO_UPGRADE": "1", "NO_COLOR": "1"}
+    t = Terminal(extra_env=update_env, flags=("--model", "fixture", "Remember this turn."),
+                 first_output=b"Session continued.")
+    t.expect(b"gx> ")
+    saved_id = t.status(1, True)
+    if manual:
+        os.write(t.fd, b"still composing")
+        t.expect(b"still composing")
+    replacement = tmp / "gx-replacement"
+    shutil.copy2(ordinary_binary, replacement)
+    os.replace(replacement, binary)
+    ready_file.touch()
+    t.expect(b"ctrl+g to reload")
+    if manual:
+        time.sleep(2.2)
+        os.write(t.fd, b" here")
+        t.expect(b"still composing here")
+        os.write(t.fd, b"\x15\x07")
+    t.expect(b"gx has been updated to ")
+    t.expect(b"gx> ")
+    assert t.status(1, True) == saved_id
+    t.close(resume_id=saved_id)
+binary = ordinary_binary
+requests.clear()
 # Collapsed tool groups retain each result in the full transcript and on resume.
 collapsed_env = dict(env, GX_HOME=str(tmp / "collapsed-tools"), NO_COLOR="1")
 def collapse_config(*args):

@@ -18,12 +18,13 @@ func resumeTarget(raw string) (string, error) {
 }
 
 type launchOptions struct {
-	helpText   string
-	prompt     string
-	resumeID   string
-	resume     bool
-	remembered bool
-	pick       bool
+	restartFlags []string
+	helpText     string
+	prompt       string
+	resumeID     string
+	resume       bool
+	remembered   bool
+	pick         bool
 }
 
 func directoryFlagError(key, value string, assigned bool, rest []string) error {
@@ -105,6 +106,7 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			if cli.Lookup(key) == nil && key != "help" && key != "h" {
 				return launch, nil, unknownFlag(word, append(registeredFlags(cli), "--version", "-v"))
 			}
+			start := len(flags)
 			flags = append(flags, word)
 			if f := cli.Lookup(key); f != nil && !assigned {
 				b, ok := f.Value.(interface{ IsBoolFlag() bool })
@@ -115,6 +117,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 					i++
 					flags = append(flags, args[i])
 				}
+			}
+			if key != "instances" {
+				launch.restartFlags = append(launch.restartFlags, flags[start:]...)
 			}
 			continue
 		}

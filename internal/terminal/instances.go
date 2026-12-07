@@ -132,6 +132,19 @@ func (i *terminalInstance) command(command, argument string) error {
 	}
 }
 
+// RelaunchRequest is returned to the CLI after terminal restoration and session cleanup.
+type RelaunchRequest struct {
+	Requested bool
+	Session   string
+}
+
+func (i *terminalInstance) singleVisible() bool {
+	h := i.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.active == i && len(h.rows) == 1 && !h.menu
+}
+
 // RunInstances shares a terminal between independent sessions. The factory opens
 // each additional session with the requested agent profile.
 func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create func(name, resumeID string) (*Terminal, error)) (runErr error) {
@@ -159,7 +172,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 		}
 		h.workers.Wait()
 		h.syncGroup()
-		if runErr == nil && h.active != nil {
+		if runErr == nil && h.active != nil && (first.Relaunch == nil || !first.Relaunch.Requested) {
 			id := h.active.root.Load().SavedID()
 			for _, row := range h.rows {
 				if id != "" {
