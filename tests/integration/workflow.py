@@ -8691,7 +8691,7 @@ for replies, message in [
     t.expect(b"gx> ")
     assert not summary_replies
     os.write(t.fd, b"\x1b")
-    t.expect(b"gx> ")
+    t.expect(b"\r\x1b[Jazure/gpt-5.4-mini  gx> ")
 held, release = threading.Event(), threading.Event()
 write_notes = threading.Event()
 prior_notices = t.output.count(b"saved thinking")
@@ -8713,7 +8713,7 @@ try:
     os.write(t.fd, b"kept draft")
     t.expect(b"gx> kept draft")
     os.write(t.fd, b"\x1b")
-    t.expect(b"gx> kept draft")
+    t.expect(b"\r\x1b[Jazure/gpt-5.4-mini  gx> kept draft")
     assert b"esc again to clear" not in t.output
 finally:
     write_notes.set()
