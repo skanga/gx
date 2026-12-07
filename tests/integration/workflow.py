@@ -148,6 +148,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path in ("/.well-known/oauth-protected-resource/menu-auth",
+                         "/.well-known/oauth-protected-resource"):
+            self.mcp_reply(404)
+            return
         if self.path.startswith("/mcp/"):
             assert self.headers["Accept"] == "text/event-stream"
             if self.path == "/mcp/direct-expire":
@@ -419,6 +423,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/menu-auth":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.mcp_reply(401, **{"WWW-Authenticate": "Bearer"})
+            return
         if self.path == "/login-wait":
             self.rfile.read(int(self.headers["Content-Length"]))
             login_probe_started.set()
@@ -9156,6 +9164,36 @@ t.expect(b"Status\r\n")
 t.close(terminate=True)
 assert private_code not in t.output
 assert all(private_code not in path.read_bytes() for path in login_home.rglob("*") if path.is_file())
+
+# Enter runs the selected auth action directly. An unauthorized server with a
+# saved credential offers both actions, then only Log in after logging out.
+menu_url = f"http://127.0.0.1:{port}/menu-auth"
+(login_home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {
+    "type": "http", "url": menu_url}}}))
+menu_store = login_home / "mcp-credentials"
+menu_store.mkdir(mode=0o700, exist_ok=True)
+menu_grants = menu_store / "credentials-v3.json"
+menu_grants.write_text(json.dumps({"version": 2, "servers": [{
+    "name": "web", "url": menu_url, "credential": json.dumps({
+        "access": "menu-private-token", "method": "none", "client_id": "fixture",
+        "token_endpoint": f"http://127.0.0.1:{port}/token", "resource": menu_url})}]}))
+menu_grants.chmod(0o600)
+t = Terminal(extra_env={"GX_HOME": str(login_home)})
+t.send(b"/mcp")
+t.expect(b"MCP servers")
+t.send(b"")
+t.expect(b"/mcp login web")
+t.expect(b"/mcp logout web")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Signed out of web here")
+t.expect(b"/mcp login web")
+assert not json.loads(menu_grants.read_text())["servers"]
+t.send(b"")
+t.expect(b"Callback URL (hidden)> ")
+t.expect(b"no usable authorization server in resource metadata")
+t.expect(b"/mcp login web")
+t.close(terminate=True)
+assert b"menu-private-token" not in t.output
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

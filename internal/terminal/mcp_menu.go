@@ -81,6 +81,12 @@ func (m *mcpMenu) entries() []mcpMenuEntry {
 	add := func(label, verb string) {
 		rows = append(rows, mcpMenuEntry{label, "/mcp " + verb + " " + d.Name, verb})
 	}
+	if d.NeedsLogin {
+		add("Log in", "login")
+	}
+	if d.SignedIn {
+		add("Log out", "logout")
+	}
 	if d.Source == "project" {
 		if d.Status == "waiting_for_approval" || d.Status == "rejected" {
 			add("Approve", "approve")
@@ -159,7 +165,7 @@ func (m *mcpMenu) edit(ev inputEvent, load func() []mcp.ServerCompletion) {
 	*index = 0
 }
 
-func (m *mcpMenu) enter(t *Terminal, ctx context.Context, load func() []mcp.ServerCompletion, inspect func(mcp.ServerCompletion)) {
+func (m *mcpMenu) enter(t *Terminal, ctx context.Context, load func() []mcp.ServerCompletion, inspect func(mcp.ServerCompletion), auth func(string, mcp.ServerCompletion)) {
 	if m.open == nil {
 		if len(m.servers) > 0 {
 			inspect(m.servers[m.listIndex])
@@ -169,7 +175,12 @@ func (m *mcpMenu) enter(t *Terminal, ctx context.Context, load func() []mcp.Serv
 	if m.confirm == "" {
 		entries := m.entries()
 		if m.detailIndex < len(entries) {
-			m.confirm = entries[m.detailIndex].verb
+			verb := entries[m.detailIndex].verb
+			if verb == "login" || verb == "logout" {
+				auth(verb, *m.open)
+				return
+			}
+			m.confirm = verb
 			m.answerNo = false
 			m.scroll = 0
 		}
@@ -277,7 +288,9 @@ func (m *mcpMenu) render(width, height int) []string {
 				}
 				add("file      "+d.File, false)
 				status := m.open.Description
-				if d.Status == "failed" {
+				if d.NeedsLogin {
+					status = "needs login"
+				} else if d.Status == "failed" {
 					status = "failed"
 				}
 				add("status    "+status, false)

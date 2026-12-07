@@ -14,21 +14,50 @@ var ErrReported = errors.New("MCP server is not ready")
 
 type ServerDetails struct {
 	Server
-	Version *string `json:"version"`
-	URL     *string `json:"url"`
-	Command *string `json:"command"`
+	NeedsLogin bool    `json:"-"`
+	SignedIn   bool    `json:"-"`
+	Version    *string `json:"version"`
+	URL        *string `json:"url"`
+	Command    *string `json:"command"`
 }
 
 // Inspect reads the selected server through the session's existing catalog connection.
 func (r *Runtime) Inspect(ctx context.Context, storage, cwd string, selected ServerCompletion) (ServerDetails, error) {
-	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+	s, err := r.selectedServer(ctx, storage, cwd, selected)
+	if err != nil {
 		return ServerDetails{}, err
+	}
+	result, err := r.inspect(ctx, *s)
+	if err == nil && s.Transport == "http" && s.Source != "acp" && s.Status != "waiting_for_approval" && s.Status != "rejected" {
+		_, result.SignedIn, _ = storedCredential(ctx, storage, cwd, *s, nil)
+	}
+	return result, err
+}
+
+func (r *Runtime) selectedServer(ctx context.Context, storage, cwd string, selected ServerCompletion) (*Server, error) {
+	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+		return nil, err
 	}
 	s := r.server(selected.Name)
 	if s == nil || !selected.matches(*s) {
-		return ServerDetails{}, fmt.Errorf("MCP server %q changed; reopen it", selected.Name)
+		return nil, fmt.Errorf("MCP server %q changed; reopen it", selected.Name)
 	}
-	return r.inspect(ctx, *s)
+	return s, nil
+}
+
+func (r *Runtime) MenuAuth(ctx context.Context, storage, cwd string, selected ServerCompletion, verb string, out io.Writer) error {
+	s, err := r.selectedServer(ctx, storage, cwd, selected)
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "login":
+		return r.login(ctx, storage, cwd, *s, out, true)
+	case "logout":
+		return r.logout(ctx, storage, cwd, *s, out)
+	default:
+		return fmt.Errorf("unknown MCP sign-in action %q", verb)
+	}
 }
 
 func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) {
@@ -42,6 +71,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 	if s.Status == "not_started" {
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
+			result.NeedsLogin = s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
 			if c := r.connections[s.Name]; c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
 				err = nil
 			}

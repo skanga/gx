@@ -1965,6 +1965,43 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var pastePicker *sessionPicker
 	var wireClipboard terminalClipboardRead
 	defer wireClipboard.reset()
+	var authMenu *mcpMenu
+	startMCPCommand := func(args []string, selected *mcp.ServerCompletion) {
+		ctx, stop := context.WithCancel(turns)
+		cancel = stop
+		done = make(chan error, 1)
+		if args[0] == "login" {
+			loginPaste = &loginInput{lines: make(chan string, 4)}
+			t.Agent.MCP.LoginReadLine = loginPaste.read
+			prefix = "Callback URL> "
+			if t.raw {
+				prefix = "Callback URL (hidden)> "
+			}
+			wireClipboard.abandon()
+			t.draw(prefix, &input)
+		}
+		go func(result chan error, args []string) {
+			var out strings.Builder
+			cwd, err := os.Getwd()
+			if err == nil {
+				var output io.Writer = &out
+				if args[0] == "login" {
+					output = modOutput{t}
+				}
+				if selected != nil {
+					err = t.Agent.MCP.MenuAuth(ctx, t.Agent.Profile, cwd, *selected, args[0], output)
+				} else {
+					err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
+				}
+			}
+			t.print(out.String())
+			if errors.Is(err, mcp.ErrReported) {
+				err = nil
+			}
+			result <- err
+		}(done, args)
+	}
+
 	var clipboard clipboardRead
 	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
 	clipboardKeys := make(chan inputEvent, 64)
@@ -2614,6 +2651,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				loginPaste = nil
 				t.Agent.MCP.LoginReadLine = nil
 				prefix = "gx> "
+			}
+			if authMenu != nil {
+				cancel()
+				cancel, done = nil, nil
+				browser, authMenu = authMenu, nil
+				statusOffset = 0
+				if browser.update(input.loadServers()) {
+					startInspection(*browser.open)
+					if err != nil {
+						browser.notice = err.Error()
+					}
+				}
+				t.drawMCPMenu(browser)
+				continue
 			}
 			if inspecting != nil {
 				if browser != nil && browser.open == inspecting && browser.update(input.loadServers()) {
@@ -3446,7 +3497,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if !browser.update(input.loadServers()) {
 						break
 					}
-					browser.enter(t, turns, input.loadServers, startInspection)
+					browser.enter(t, turns, input.loadServers, startInspection, func(verb string, selected mcp.ServerCompletion) {
+						authMenu, browser = browser, nil
+						statusOffset = -1
+						t.hide()
+						startMCPCommand([]string{verb, selected.Name}, &selected)
+					})
+					if browser == nil {
+						continue
+					}
 				default:
 					browser.edit(ev, input.loadServers)
 				}
@@ -4237,35 +4296,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout" || fields[1] == "login") {
-				ctx, stop := context.WithCancel(turns)
-				cancel = stop
-				done = make(chan error, 1)
-				if fields[1] == "login" {
-					loginPaste = &loginInput{lines: make(chan string, 4)}
-					t.Agent.MCP.LoginReadLine = loginPaste.read
-					prefix = "Callback URL> "
-					if t.raw {
-						prefix = "Callback URL (hidden)> "
-					}
-					wireClipboard.abandon()
-					t.draw(prefix, &input)
-				}
-				go func(result chan error, args []string) {
-					var out strings.Builder
-					cwd, err := os.Getwd()
-					if err == nil {
-						var output io.Writer = &out
-						if args[0] == "login" {
-							output = modOutput{t}
-						}
-						err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
-					}
-					t.print(out.String())
-					if errors.Is(err, mcp.ErrReported) {
-						err = nil
-					}
-					result <- err
-				}(done, fields[1:])
+				startMCPCommand(fields[1:], nil)
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/permissions" && (strings.EqualFold(fields[1], "remember") || strings.EqualFold(fields[1], "revoke")) {

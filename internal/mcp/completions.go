@@ -46,6 +46,8 @@ func (r *Runtime) publishCompletions(connecting string) {
 		switch {
 		case s.Name == connecting:
 			row.description = "connecting"
+		case s.Transport == "http" && needsHTTPLogin(r.failures[s.Name]):
+			row.description = "needs login"
 		case r.failures[s.Name] != nil:
 			row.description = "failed"
 		case r.connections[s.Name] != nil:

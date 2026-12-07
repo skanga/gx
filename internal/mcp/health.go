@@ -134,13 +134,12 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 	r := Runtime{ctx: ctx, storage: storage, cwd: cwd, connections: map[string]*connection{}, failures: map[string]error{}, aliases: map[string]Match{}, reserved: map[string]toolIdentity{}}
 	defer r.Close()
 	err := r.load(&s)
-	var httpStatus httpStatusError
 	var refusal catalogRefusal
 	switch {
 	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
 		row.Connection = "timed_out"
 		result.Detail = s.Name + " did not answer before the deadline"
-	case errors.As(err, &httpStatus) && httpStatus == 401:
+	case needsHTTPLogin(err):
 		row.Connection, row.Authentication = "failed", "needs_login"
 		result.Detail = s.Name + " needs sign-in"
 		result.Fix = "check credentials in " + s.label

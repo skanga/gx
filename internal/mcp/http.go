@@ -24,6 +24,12 @@ func (s httpStatusError) Error() string { return fmt.Sprintf("MCP server returne
 
 // This marker is returned only for a rejected original POST. A 404 while
 // fetching its response cannot establish whether the tool already ran.
+var errForbiddenChallenge = fmt.Errorf("authentication required: %w", httpStatusError(http.StatusForbidden))
+
+func needsHTTPLogin(err error) bool {
+	return errors.Is(err, httpStatusError(http.StatusUnauthorized)) || errors.Is(err, errForbiddenChallenge)
+}
+
 var errSessionRejected = fmt.Errorf("expired MCP session: %w", httpStatusError(http.StatusNotFound))
 
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
@@ -198,7 +204,10 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		return nil, errSessionRejected
 	}
 	if status < 200 || status >= 300 {
-		if method == "tools/list" && status != http.StatusUnauthorized && !(status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "") {
+		if status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "" {
+			return nil, errForbiddenChallenge
+		}
+		if method == "tools/list" && status != http.StatusUnauthorized {
 			refusal := catalogRefusal{reason: fmt.Sprintf("the server answered the list with HTTP %d", status)}
 			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 				refusal.reason += ", which is temporary"
