@@ -27,8 +27,9 @@ type credentialEntry struct {
 }
 
 type credentialDocument struct {
-	Version int               `json:"version"`
-	Servers []json.RawMessage `json:"servers"`
+	readOnly bool
+	Version  int               `json:"version"`
+	Servers  []json.RawMessage `json:"servers"`
 }
 
 // A nil edit reads the current grant. A nil replacement removes it.
@@ -139,6 +140,9 @@ func storedCredential(ctx context.Context, storage, cwd string, s Server, edit *
 	if edit.expected != nil && *edit.expected != credential {
 		return "", false, errors.New("MCP login changed during refresh")
 	}
+	if doc.readOnly {
+		return "", false, errors.New("MCP credentials file is read-only")
+	}
 	if edit.replacement == nil {
 		doc.Servers = slices.Delete(doc.Servers, index, index+1)
 	} else {
@@ -211,6 +215,7 @@ func readCredentialDocument(path string) (credentialDocument, error) {
 	if len(data) > limit || json.Unmarshal(data, &doc) != nil || doc.Servers == nil || (doc.Version != 1 && doc.Version != 2) {
 		return doc, badStore
 	}
+	doc.readOnly = info.Mode().Perm()&0200 == 0
 	return doc, nil
 }
 
@@ -241,6 +246,17 @@ func revokeCredential(ctx context.Context, encoded, serverURL string) (attempted
 	}
 	resp.Body.Close()
 	return true, resp.StatusCode/100 == 2
+}
+
+// Serialize with refresh and with sign-in's final configuration check.
+func forgetRemovedLogin(ctx context.Context, storage, cwd string, s Server) (bool, error) {
+	lock, err := lockLogin(ctx, storage, cwd, s)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	_, deleted, err := storedCredential(ctx, storage, cwd, s, &credentialEdit{})
+	return deleted, err
 }
 
 func (r *Runtime) logout(ctx context.Context, storage, cwd string, s Server, out io.Writer) error {

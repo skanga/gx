@@ -469,11 +469,13 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 		}
 		return errors.New(msg)
 	}
+	var removed struct{ URL string }
 	action, prep := "Added", "to"
 	if op == "add" {
 		target.servers = append(target.servers, entry{name: r.name, raw: r.definition})
 	} else {
 		action, prep = "Removed", "from"
+		_ = json.Unmarshal(target.servers[index].raw, &removed)
 		target.servers = slices.Delete(target.servers, index, index+1)
 	}
 	if why := target.misspelledKey(""); why != "" {
@@ -482,6 +484,20 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 	if err := target.save(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out, "%s %s %s %s.\n", action, r.name, prep, target.label)
+	suffix := ""
+	if removed.URL != "" {
+		s := Server{Name: r.name, Source: "profile", endpoint: expandConfigValue(removed.URL)}
+		if target.path == filepath.Join(cwd, ".mcp.json") {
+			s.Source = "project"
+		}
+		deleted, err := forgetRemovedLogin(ctx, storage, cwd, s)
+		if err != nil {
+			return fmt.Errorf("Removed %s from %s, but couldn't delete its saved login: %w. Once that's fixed, add it back and run gx mcp logout %s to delete it.", r.name, target.label, err, r.name)
+		}
+		if deleted {
+			suffix = ", and deleted its login"
+		}
+	}
+	_, err := fmt.Fprintf(out, "%s %s %s %s%s.\n", action, r.name, prep, target.label, suffix)
 	return err
 }

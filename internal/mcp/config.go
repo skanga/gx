@@ -177,6 +177,20 @@ func validateEndpoint(raw string) error {
 	return nil
 }
 
+func expandConfigValue(text string) string {
+	return variable.ReplaceAllStringFunc(text, func(token string) string {
+		parts := variable.FindStringSubmatch(token)
+		value, ok := os.LookupEnv(parts[1])
+		if (!ok || value == "") && parts[2] != "" {
+			return parts[3]
+		}
+		if !ok {
+			return token
+		}
+		return value
+	})
+}
+
 func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	var cfg struct {
 		Required                  bool  `json:"required"`
@@ -328,26 +342,16 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				}
 			}
 		}
-		expand := func(text string) string {
-			return variable.ReplaceAllStringFunc(text, func(token string) string {
-				parts := variable.FindStringSubmatch(token)
-				value, ok := os.LookupEnv(parts[1])
-				if (!ok || value == "") && parts[2] != "" {
-					return parts[3]
-				}
-				return value
-			})
-		}
 		s.timeout = cfg.Timeout
 		s.operationTimeout = cfg.OperationTimeout
 		if s.Transport == "http" {
-			s.endpoint = expand(cfg.URL)
+			s.endpoint = expandConfigValue(cfg.URL)
 			if err := validateEndpoint(s.endpoint); err != nil {
 				return err
 			}
 			s.headers = map[string]string{}
 			for k, v := range cfg.Headers {
-				s.headers[k] = expand(v)
+				s.headers[k] = expandConfigValue(v)
 			}
 			setEnvHeader := func(header, variable, prefix string) bool {
 				value, ok := os.LookupEnv(variable)
@@ -388,7 +392,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		if s.Transport == "stdio" {
 			s.argv = make([]string, len(args))
 			for i, arg := range args {
-				s.argv[i] = expand(arg)
+				s.argv[i] = expandConfigValue(arg)
 			}
 			s.env = map[string]string{}
 			maps.Copy(s.env, cfg.Environment)
@@ -397,12 +401,12 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				if k == "" || strings.ContainsAny(k, "=\x00") {
 					return errors.New("invalid environment variable name")
 				}
-				s.env[k] = expand(v)
+				s.env[k] = expandConfigValue(v)
 			}
 			if err := check(cfg.Cwd, "cwd"); err != nil {
 				return err
 			}
-			s.cwd = expand(cfg.Cwd)
+			s.cwd = expandConfigValue(cfg.Cwd)
 			if s.Mod != "" {
 				s.cwd = s.modDir
 			}
@@ -609,7 +613,12 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		if err != nil {
 			return err
 		}
-		if err := editConfig(ctx, storage, cwd, args[0], edit, out); err != nil {
+		err = editConfig(ctx, storage, cwd, args[0], edit, out)
+		if args[0] == "remove" {
+			r.refreshAfterEdit(ctx, storage, cwd, notesOut)
+			return err
+		}
+		if err != nil {
 			return err
 		}
 		if edit.checkLogin {

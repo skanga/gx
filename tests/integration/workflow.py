@@ -9135,6 +9135,42 @@ for writer in writers:
 assert set(json.loads(mcp_file.read_text())["mcpServers"]) == {"a", "b", "c"}
 mcp_file.unlink()
 
+# Removing an HTTP definition deletes only its scoped saved credential.
+remove_home = tmp / "remove-login"
+remove_a, remove_b = tmp / "remove-a", tmp / "remove-b"
+remove_store = remove_home / "mcp-credentials"
+remove_store.mkdir(mode=0o700, parents=True)
+remove_a.mkdir()
+remove_b.mkdir()
+remove_url = "https://fixture.example/mcp"
+remove_cfg = json.dumps({"mcpServers": {"web": {"type": "http", "url": "https://${GX_REMOVE_HOST}/mcp"}}})
+for target in [remove_home / "mcp.json", remove_a / ".mcp.json", remove_b / ".mcp.json"]:
+    target.write_text(remove_cfg)
+remove_file = remove_store / "credentials-v3.json"
+entries = [{"name": "web", "url": remove_url, "credential": "fixture-credential", **scope} for scope in
+           ({}, {"workspace": str(remove_a)}, {"workspace": str(remove_b)}, {"mod_name": "pack"})]
+remove_file.write_text(json.dumps({"version": 2, "servers": entries}))
+remove_file.chmod(0o600)
+def remove_web(scope, workspace=remove_a):
+    return subprocess.run([binary, "mcp", "remove", *scope, "web"], cwd=workspace,
+                          env=dict(mcp_env, GX_HOME=str(remove_home), GX_REMOVE_HOST="fixture.example"), text=True, capture_output=True)
+assert remove_web([]).returncode == 2
+assert json.loads(remove_file.read_text())["servers"] == entries
+result = remove_web(["--project"])
+assert result.returncode == 0 and "and deleted its login" in result.stdout, result
+assert json.loads(remove_file.read_text())["servers"] == [entries[0], *entries[2:]]
+remove_file.chmod(0o400)
+try:
+    result = remove_web(["--global"])
+    assert result.returncode == 1 and not result.stdout and "couldn't delete its saved login" in result.stderr, result
+    assert "web" not in json.loads((remove_home / "mcp.json").read_text())["mcpServers"]
+    assert json.loads(remove_file.read_text())["servers"] == [entries[0], *entries[2:]]
+finally:
+    remove_file.chmod(0o600)
+(remove_home / "mcp.json").write_text(remove_cfg)
+assert "and deleted its login" in remove_web(["--global"]).stdout
+assert json.loads(remove_file.read_text())["servers"] == entries[2:]
+
 # Exercise the same HTTP transport through interactive discovery and an approved tool call.
 os.environ["GX_MCP_HTTP_TEST_BEARER"] = "fixture-private"
 os.environ["GX_MCP_HTTP_TEST_WORKSPACE"] = "http-workspace"

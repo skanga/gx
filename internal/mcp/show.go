@@ -14,11 +14,10 @@ var ErrReported = errors.New("MCP server is not ready")
 
 type ServerDetails struct {
 	Server
-	NeedsLogin bool    `json:"-"`
-	SignedIn   bool    `json:"-"`
-	Version    *string `json:"version"`
-	URL        *string `json:"url"`
-	Command    *string `json:"command"`
+	SignedIn bool    `json:"-"`
+	Version  *string `json:"version"`
+	URL      *string `json:"url"`
+	Command  *string `json:"command"`
 }
 
 // Inspect reads the selected server through the session's existing catalog connection.
@@ -71,7 +70,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 	if s.Status == "not_started" {
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
-			result.NeedsLogin = s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
+			needsLogin := s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
 			if c := r.connections[s.Name]; c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
 				err = nil
 			}
@@ -89,6 +88,9 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 				if result.Tools == nil {
 					result.Tools = []Tool{}
 				}
+			}
+			if needsLogin {
+				result.Status = "needs_login"
 			}
 		} else {
 			result.Status = "not_supported"
@@ -132,6 +134,9 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 		fmt.Fprintf(&b, "  source     %s\n", s.label)
 		if result.Error != nil {
 			fmt.Fprintf(&b, "  error      %s\n", *result.Error)
+		}
+		if result.Status == "needs_login" {
+			fmt.Fprintf(&b, "  next       gx mcp login %s\n", s.Name)
 		}
 		if result.Status == "waiting_for_approval" {
 			fmt.Fprintf(&b, "  next       gx mcp approve %s\n", s.Name)

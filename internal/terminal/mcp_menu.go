@@ -81,7 +81,7 @@ func (m *mcpMenu) entries() []mcpMenuEntry {
 	add := func(label, verb string) {
 		rows = append(rows, mcpMenuEntry{label, "/mcp " + verb + " " + d.Name, verb})
 	}
-	if d.NeedsLogin {
+	if d.Status == "needs_login" {
 		add("Log in", "login")
 	}
 	if d.SignedIn {
@@ -277,6 +277,9 @@ func (m *mcpMenu) render(width, height int) []string {
 					}
 				}
 				add("file      "+d.File, false)
+				if m.confirm == "remove" && d.SignedIn {
+					add("Its saved login is deleted too.", false)
+				}
 				if m.answerNo {
 					add("yes    [no]", false)
 				} else {
@@ -288,7 +291,7 @@ func (m *mcpMenu) render(width, height int) []string {
 				}
 				add("file      "+d.File, false)
 				status := m.open.Description
-				if d.NeedsLogin {
+				if d.Status == "needs_login" {
 					status = "needs login"
 				} else if d.Status == "failed" {
 					status = "failed"
