@@ -119,7 +119,7 @@ func TestInteractiveShellInput(t *testing.T) {
 		Backend   string
 		Output    string
 	}
-	a := prepare(map[string]any{"command": "test -t 0 && test -t 1 && test -t 2 && printf 'Name? ' && read -r name && printf 'Hello, %s' \"$name\"", "tty": true, "yield_time_ms": 0})
+	a := prepare(map[string]any{"command": "test -t 0 && test -t 1 && test -t 2 && printf 'Name? ' && read -r name && printf 'Hello, %s' \"$name\"", "tty": true, "profile": "clean", "yield_time_ms": 0})
 	out, err := a.Execute(ctx)
 	if err != nil || json.Unmarshal([]byte(out), &started) != nil || started.SessionID == "" || started.Backend != "tty" {
 		t.Fatal(out, err)
