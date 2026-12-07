@@ -30,6 +30,21 @@ func projectToolOutput(history []model.Message, limit uint64) {
 		for _, call := range m.Calls {
 			names[call.ID] = workspace.CarriedTool(call).Name
 		}
+		if m.Gateway != nil {
+			for j, raw := range m.Gateway.Parts {
+				if uint64(len(raw)) <= min(limit, 16<<10) {
+					continue
+				}
+				result, text, ok := model.ParseGatewayResult(raw)
+				if !ok || toolOutputFits("web_search", text, limit) {
+					continue
+				}
+				preview := toolOutputPreview("web_search", text, limit)
+				result.Output.Type = "text"
+				result.Output.Value, _ = json.Marshal(preview)
+				m.Gateway.Parts[j], _ = json.Marshal(result)
+			}
+		}
 		if m.Role != "tool" {
 			continue
 		}
@@ -47,24 +62,28 @@ func projectToolOutput(history []model.Message, limit uint64) {
 		if toolOutputFits(name, m.Content, limit) {
 			continue
 		}
-		if len(name) > 128 || name == "" {
-			name = "tool"
-		}
-		marker := fmt.Sprintf("\n... [tool result truncated for %s: original %d bytes; cap is %d bytes]\n", name, len(m.Content), limit)
-		prefix := ""
-		capacity := limit
-		if name != "read_tool_result" {
-			handle := session.ResultHandle(m.Content)
-			prefix = fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n", handle, len(m.Content))
-			marker = "\n</tool_result_preview>\n<tool_result_handle>" + handle + "</tool_result_handle>\nUse read_tool_result with this handle to inspect a byte range or literal query."
-			capacity = min(limit, uint64(4096+len(prefix)+len(marker)))
-		}
-		end := int(capacity) - len(prefix) - len(marker)
-		for end > 0 && !utf8.RuneStart(m.Content[end]) {
-			end--
-		}
-		m.Content = prefix + m.Content[:end] + marker
+		m.Content = toolOutputPreview(name, m.Content, limit)
 	}
+}
+
+func toolOutputPreview(name, text string, limit uint64) string {
+	if len(name) > 128 || name == "" {
+		name = "tool"
+	}
+	marker := fmt.Sprintf("\n... [tool result truncated for %s: original %d bytes; cap is %d bytes]\n", name, len(text), limit)
+	prefix := ""
+	capacity := limit
+	if name != "read_tool_result" {
+		handle := session.ResultHandle(text)
+		prefix = fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n", handle, len(text))
+		marker = "\n</tool_result_preview>\n<tool_result_handle>" + handle + "</tool_result_handle>\nUse read_tool_result with this handle to inspect a byte range or literal query."
+		capacity = min(limit, uint64(4096+len(prefix)+len(marker)))
+	}
+	end := max(0, int(capacity)-len(prefix)-len(marker))
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return prefix + text[:end] + marker
 }
 
 // Project only the output field. Keeping the envelope intact preserves the

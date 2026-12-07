@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 // ResultHandle matches fx's content-addressed text handles.
@@ -60,6 +62,13 @@ func (s *Session) ToolResult(handle string) (string, error) {
 		m := s.state.Messages[i]
 		if m.Role == "tool" && utf8.ValidString(m.Content) && !strings.ContainsRune(m.Content, 0) && ResultHandle(m.Content) == handle {
 			return m.Content, nil
+		}
+		if m.Gateway != nil {
+			for _, raw := range m.Gateway.Parts {
+				if _, text, ok := model.ParseGatewayResult(raw); ok && ResultHandle(text) == handle {
+					return text, nil
+				}
+			}
 		}
 	}
 	return "", errors.New(missing)

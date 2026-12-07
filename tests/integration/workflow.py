@@ -593,6 +593,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         reply = [{"type":"tool-call", "toolCallId":"toolbox_search", "toolName":"toolbox",
                                   "input":{"run":"web_search","arguments":{"query":"fixture releases"}}},
                                  {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                    if "Search the large fixture." in json.dumps(request["prompt"]):
+                        reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
+                elif request["prompt"][-1]["role"] == "user" and "Read the saved range." in json.dumps(request["prompt"][-1]):
+                    preview = next(part["output"]["value"] for msg in request["prompt"]
+                                   if isinstance(msg["content"], list) for part in msg["content"]
+                                   if part.get("type") == "tool-result" and part["toolCallId"] == "direct_search")
+                    handle = re.search(r"<tool_result_handle>(result-[0-9a-f]+\.txt)</tool_result_handle>", preview)[1]
+                    size = int(re.search(r'stored_bytes="(\d+)"', preview)[1])
+                    reply = [{"type":"tool-call", "toolCallId":"recall_range", "toolName":"read_tool_result",
+                              "input":{"handle":handle,"start_byte":size-35,"byte_count":36}},
+                             {"type":"finish", "finishReason":{"unified":"tool-calls"}}]
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
@@ -7618,6 +7629,21 @@ assert "no local runtime" in json.dumps(hosted_search_requests[-1]["prompt"])
 t = Terminal(model="native-model", extra_env=search_env, resume=True, first_output=b"Couldn't search fixture releases")
 t.expect(b"See ")
 t.close()
+hosted_search_requests.clear()
+t = Terminal(model="native-model", extra_env=search_env)
+t.send(b"Search the large fixture.")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 2
+assert "tool_result_preview" in json.dumps(hosted_search_requests[1]["prompt"])
+assert "final-fixture-entry" not in json.dumps(hosted_search_requests[1]["prompt"])
+t = Terminal(model="native-model", extra_env=search_env, resume=True)
+t.send(b"Read the saved range.")
+t.expect(b"final-fixture-entry")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 4
+assert "final-fixture-entry" in json.dumps(hosted_search_requests[-1]["prompt"][-1])
 if sys.platform.startswith("linux"):
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),
