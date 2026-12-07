@@ -4163,11 +4163,22 @@ def check_dns_cancellation():
     problem,=[r for r in records if r["type"]=="problem" and r["kind"]=="network_call"]
     assert problem["call"]["error"]=="Timeout"
     summary,=[r for r in records if r["type"]=="network"]
-    assert summary["complete"] and summary["session"]["calls"]==1 and summary["kept_failures"]==1
+    assert summary["complete"] and summary["session"]["calls"]==3 and summary["session"]["errors"]==summary["kept_failures"]==1
     for kind in ("network_call","failed_network_call"):
-        row,=[r for r in records if r["type"]==kind]
+        row,=[r for r in records if r["type"]==kind and r["kind"]=="web_fetch_target"]
         assert row["kind"]=="web_fetch_target" and row["source"]=="parent" and row["error"]=="Timeout"
         assert row["model"]=="" and row["input_tokens"]==row["output_tokens"]==row["response_bytes"]==0
+    calls=[r for r in records if r["type"]=="network_call"]
+    assert [r["kind"] for r in calls]==["gateway","web_fetch_target","gateway"], calls
+    assert calls[0]["stop_reason"]=="tool-calls" and calls[2]["stop_reason"]=="stop"
+    assert calls[2]["response_bytes"]==len("Session continued.")
+    turn,=[r for r in records if r["type"]=="network_turn"]
+    assert summary["turns_retained"]==1 and summary["turns_evicted"]==0
+    assert turn["calls"]==3 and turn["errors"]==1 and turn["subagent_calls"]==0
+    assert {r["turn_id"] for r in calls}=={turn["turn_id"]} and [r["step_id"] for r in calls]==[1,1,2]
+    for row in (calls[0],calls[2]):
+        assert row["provider"]=="chat" and row["model"]==requests[0]["model"]
+        assert row["status"]==200 and row["response_bytes"]>0 and 0<=row["first_output_ms"]<=row["duration_ms"]
     requests.clear()
 
 check_dns_cancellation()

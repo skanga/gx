@@ -1,19 +1,12 @@
 package terminal
 
-import "gx/internal/webfetch"
-
-type traceFetchCall struct {
-	Kind         string `json:"kind"`
-	Model        string `json:"model"`
-	InputTokens  uint64 `json:"input_tokens"`
-	OutputTokens uint64 `json:"output_tokens"`
-	webfetch.NetworkCall
-}
+import "gx/internal/netdiag"
 
 // The session counters span the process. Retain failures separately so later
 // successful fetches cannot displace the evidence for an earlier failure.
-func fetchTraceRows() ([]any, []map[string]any) {
-	totals, recent, failed := webfetch.NetworkDiagnostics()
+func networkTraceRows() ([]any, []map[string]any) {
+	snap := netdiag.Process.Snapshot()
+	totals, recent, failed := snap.Totals, snap.Recent, snap.Failed
 	count := len(recent)
 	errors := 0
 	var totalMS, maxMS, minMS int64
@@ -27,7 +20,7 @@ func fetchTraceRows() ([]any, []map[string]any) {
 			minMS = c.DurationMS
 		}
 	}
-	summary := map[string]any{"type": "network", "scope": "web_fetch_target", "retained": count, "errors": errors, "ok": count - errors, "session": totals, "complete": totals.Calls == uint64(count), "kept_failures": len(failed)}
+	summary := map[string]any{"type": "network", "turns_retained": len(snap.Turns), "turns_evicted": snap.Evicted, "retained": count, "errors": errors, "ok": count - errors, "session": totals, "complete": totals.Calls == uint64(count), "kept_failures": len(failed)}
 	if count > 0 {
 		summary["avg_ms"], summary["min_ms"], summary["max_ms"] = totalMS/int64(count), minMS, maxMS
 		if totals.Calls > uint64(count) {
@@ -36,16 +29,22 @@ func fetchTraceRows() ([]any, []map[string]any) {
 		}
 	}
 	rows := []any{summary}
+	for _, turn := range snap.Turns {
+		rows = append(rows, struct {
+			Type string `json:"type"`
+			netdiag.Turn
+		}{"network_turn", turn})
+	}
 	var problems []map[string]any
 	for i := len(failed) - 1; i >= 0 && len(problems) < 3; i-- {
-		problems = append(problems, map[string]any{"type": "problem", "kind": "network_call", "call": traceFetchCall{Kind: "web_fetch_target", NetworkCall: failed[i]}})
+		problems = append(problems, map[string]any{"type": "problem", "kind": "network_call", "call": failed[i]})
 	}
-	appendCalls := func(kind string, calls []webfetch.NetworkCall) {
+	appendCalls := func(kind string, calls []netdiag.NetworkCall) {
 		for _, c := range calls {
 			rows = append(rows, struct {
 				Type string `json:"type"`
-				traceFetchCall
-			}{kind, traceFetchCall{Kind: "web_fetch_target", NetworkCall: c}})
+				netdiag.NetworkCall
+			}{kind, c})
 		}
 	}
 	appendCalls("network_call", recent)

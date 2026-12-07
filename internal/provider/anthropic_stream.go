@@ -61,7 +61,7 @@ func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Me
 func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{progress: streamProgress{report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
+	state := anthropicReader{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -201,6 +201,7 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 	case "text":
 		return s.appendText(v.Text)
 	case "tool_use":
+		s.progress.started()
 		if s.format != nil {
 			if v.Name != s.format.Name || s.calls != 0 {
 				return errInvalid

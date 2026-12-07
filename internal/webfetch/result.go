@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gx/internal/netdiag"
 	"net/url"
 	"os"
 	"strings"
@@ -105,7 +106,7 @@ func (c *Cache) run(ctx context.Context, target *Target, artifacts ArtifactStore
 	}
 	startedRequest := time.Now()
 	resp, err := fetch(ctx, u)
-	targetHistory.record(startedRequest, resp, err, events.Subagent)
+	recordFetch(ctx, &netdiag.Process, startedRequest, resp, err, events.Subagent)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

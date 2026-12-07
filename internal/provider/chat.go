@@ -253,6 +253,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		}
 		indexes[part.Index] = true
 		c := s.call(part.Index)
+		if part.Function.Name != "" {
+			s.progress.started()
+		}
 		if part.ID != "" && len(part.ID) <= maxToolIDBytes {
 			if c.id != "" && part.ID != c.id {
 				return false, errInvalid

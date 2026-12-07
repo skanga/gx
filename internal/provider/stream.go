@@ -96,7 +96,7 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 }
 
 func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress) (model.Message, error) {
-	s := stream{progress: streamProgress{report: report}, requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
+	s := stream{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
 		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
@@ -260,6 +260,9 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		}
 		s.reasoning[i] = model.ReasoningItem{ID: item.ID, Encrypted: item.Encrypted, Summary: item.Summary}
 	case "function_call":
+		if item.Name != "" {
+			s.progress.started()
+		}
 		if len(item.CallID) > maxToolIDBytes {
 			item.CallID = ""
 		}

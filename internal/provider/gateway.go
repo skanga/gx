@@ -93,7 +93,7 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 }
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
-	progress := streamProgress{report: model.StreamProgressFrom(ctx)}
+	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
 	preview := model.ToolPreviewFrom(ctx)
 	var activePreview string
 	clearPreview := func() {
@@ -158,7 +158,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			ProviderMetadata                               json.RawMessage
 			ProviderExecuted                               bool
 			Input, Result                                  json.RawMessage
-			FinishReason                                   struct{ Unified string }
+			FinishReason                                   struct{ Unified, Raw string }
 			Usage                                          struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
 				OutputTokens struct{ Total, Reasoning *int64 }
@@ -196,6 +196,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				emit(event.Delta)
 			}
 		case "tool-input-start":
+			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
 					inputs[event.ID] = &pending{name: event.ToolName}
@@ -226,6 +227,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				input.ended = true
 			}
 		case "tool-call":
+			progress.started()
 			if event.ToolCallID == activePreview {
 				clearPreview()
 			}
@@ -292,6 +294,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		case "error":
 			failure.observe(gatewayErrorEvent(data))
 		case "finish":
+			if b, ok := body.(*tracedBody); ok {
+				b.trace.call.ProviderStopReason = safeCallText(event.FinishReason.Raw, 48)
+			}
 			if err := failure.finish(data, event.FinishReason.Unified); err != nil {
 				return zero, err
 			}

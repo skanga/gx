@@ -18,9 +18,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gx/internal/gateway"
 	"gx/internal/model"
+	"gx/internal/netdiag"
 	"gx/internal/profile"
 )
 
@@ -335,7 +337,7 @@ func (c *Client) turn(ctx context.Context, history []model.Message, tools []mode
 	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false, false)
 }
 
-func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title, ultra bool) (model.Message, error) {
+func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title, ultra bool) (reply model.Message, resultErr error) {
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -463,6 +465,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	} else if c.Connection == nil && !codex && hasEffort {
 		options["reasoning_effort"] = effort
 	}
+	var sentEffort string
 	build := func(messages []model.Message) ([]byte, error) {
 		request, err := c.buildRequest(name, endpointHash, effort, messages, tools)
 		if err != nil {
@@ -500,6 +503,14 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if format != nil {
 			c.applyResponseFormat(request, *format)
 		}
+		switch v := request["reasoning"].(type) {
+		case object:
+			sentEffort, _ = v["effort"].(string)
+		case string:
+			sentEffort = v
+		default:
+			sentEffort, _ = request["reasoning_effort"].(string)
+		}
 		return json.Marshal(request)
 	}
 	key := imageLimitKey{c.ConnectionID(), name}
@@ -509,6 +520,13 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var view []model.Message
 	var err error
 	var cost model.RequestEstimate
+	trace := modelTrace{template: netdiag.NewCall(ctx, time.Now(), "gateway", false)}
+	trace.template.Model = safeCallText(name, 64)
+	trace.template.Provider = safeCallText(c.Protocol, 64)
+	if trace.template.Provider == "" {
+		trace.template.Provider = "chat"
+	}
+	defer func() { trace.finish(reply, resultErr) }()
 	lastRefused := -1
 	for {
 		body, view, err = fitImageRequest(ctx, history, limit, build)
@@ -531,7 +549,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				return zero, fmt.Errorf("compacted request exceeds the model context window (estimated %d input tokens, %d available)", cost.TextTokens, usable)
 			}
 		}
-		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title)
+		trace.template.Effort = safeCallText(sentEffort, 64)
+		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title, &trace)
 		if err == nil {
 			break
 		}
@@ -539,6 +558,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if errors.As(err, &retry) {
 			retry.Fast = options["service_tier"] == "priority"
 		}
+		trace.finish(zero, err)
 		if !errors.Is(err, errRequestTooLarge) {
 			return zero, err
 		}
@@ -549,6 +569,15 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		limit = c.lowerImageLimit(key, len(body)/4*3)
 	}
 	defer resp.Body.Close()
+	forward := emit
+	emit = func(text string) {
+		if text != "" {
+			trace.output()
+		}
+		if forward != nil {
+			forward(text)
+		}
+	}
 	var msg model.Message
 	if c.Protocol == "gateway" {
 		var hostedSearch string
@@ -656,9 +685,9 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
-	return c.requestModel(ctx, method, suffix, accept, body, c.Model, false)
+	return c.requestModel(ctx, method, suffix, accept, body, c.Model, false, nil)
 }
-func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool) (*http.Response, error) {
+func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
 	subscription := codex && c.APIKey == ""
@@ -738,6 +767,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}
 		}
+		trace.begin()
 		resp, err := c.send(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -745,22 +775,33 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			return nil, connectionFailure(err)
 		}
+		if trace != nil {
+			trace.call.Status = resp.StatusCode
+			resp.Body = &tracedBody{resp.Body, trace}
+		}
 		if resp.StatusCode != http.StatusOK {
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
 			var forbidden string
 			var noPass bool
+			readDetail := func() []byte {
+				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				if trace != nil {
+					trace.call.ResponseBytes = len(detail)
+				}
+				return detail
+			}
 			if c.Protocol == "gateway" && resp.StatusCode == http.StatusForbidden {
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				raw := readDetail()
 				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
-				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				detail := readDetail()
 				quota = quotaExceeded(detail)
 			}
 			if resp.StatusCode == http.StatusBadRequest {
-				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				detail := readDetail()
 				overflow = isContextOverflow(string(detail))
 				msg := strings.ToLower(string(detail))
 				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
@@ -781,6 +822,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if overflow {
 				return nil, model.ErrContextOverflow
+			}
+			if resp.StatusCode == 401 {
+				trace.finish(model.Message{}, httpFailure{status: 401})
 			}
 			if resp.StatusCode == 401 && title && attempt == 0 {
 				switch {

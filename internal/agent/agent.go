@@ -16,6 +16,7 @@ import (
 	"gx/internal/mcp"
 	"gx/internal/mcpbridge"
 	"gx/internal/model"
+	"gx/internal/netdiag"
 	"gx/internal/permissions"
 	"gx/internal/profile"
 	"gx/internal/session"
@@ -399,6 +400,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}
 	turnID := hookTurnNumber.Add(1)
+	ctx = netdiag.WithPosition(ctx, turnID, 0, a.parentAgent != nil)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
 	identity := defaultSystemPrompt
 	if a.EmbeddedClient {
@@ -754,7 +756,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return changed, err
 	}
 	var submitted, visionRequired bool
-	request := func(rebuilt bool) (answer model.Message, requestErr error) {
+	request := func(ctx context.Context, rebuilt bool) (answer model.Message, requestErr error) {
 		submitted = false
 		progress.providerFailure = nil
 		if a.PlaceSteering != nil {
@@ -925,7 +927,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.UpdateRestart != nil && a.children != nil {
 			a.children.lastRequestPrefix = &session.UpdateTurn{System: system, StartNote: startNote, TeamNote: teamNote}
 		}
-		reply, err := request(false)
+		ctx := netdiag.WithPosition(ctx, turnID, uint64(step)+1, a.parentAgent != nil)
+		reply, err := request(ctx, false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {
 			if _, err := compact(ctx, 0); err != nil {
 				return err
@@ -933,7 +936,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			reply, err = request(true)
+			reply, err = request(ctx, true)
 		}
 		if a.AssistantTextDone == nil {
 			a.Print("\n")

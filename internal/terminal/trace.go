@@ -35,7 +35,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 			latest[event.Server] = event.Reason
 		}
 	}
-	network, problems := fetchTraceRows()
+	network, problems := networkTraceRows()
 	for _, server := range servers {
 		if server.Issue == "" {
 			continue

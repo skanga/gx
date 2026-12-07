@@ -41,6 +41,9 @@ type eventReader struct {
 
 func newEventReader(r io.Reader) *eventReader {
 	reader := &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: maxEvent, streamLimit: maxStream}
+	if traced, ok := r.(*tracedBody); ok {
+		r = traced.ReadCloser
+	}
 	if body, ok := r.(*watchedBody); ok {
 		reader.progress = body.eventReceived
 	}

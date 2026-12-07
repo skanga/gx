@@ -1,0 +1,123 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/netdiag"
+)
+
+// One trace row per HTTP submission, including a rejected credential or image
+// envelope that the client replaces within the same model turn.
+type modelTrace struct {
+	template netdiag.NetworkCall
+	call     netdiag.NetworkCall
+	start    time.Time
+}
+
+func (t *modelTrace) begin() {
+	if t == nil {
+		return
+	}
+	t.start = time.Now()
+	t.call = t.template
+	t.call.At = t.start.UTC().Truncate(time.Millisecond)
+	t.call.AtMS = t.start.UnixMilli()
+}
+
+func (t *modelTrace) output() {
+	if t.call.FirstOutputMS == nil {
+		ms := time.Since(t.start).Milliseconds()
+		t.call.FirstOutputMS = &ms
+	}
+}
+
+func (t *modelTrace) finish(msg model.Message, err error) {
+	if t == nil || t.start.IsZero() {
+		return
+	}
+	c := t.call
+	c.DurationMS = time.Since(t.start).Milliseconds()
+	c.GenerationID = safeCallText(msg.GenerationID, 256)
+	c.ServedBy = safeCallText(msg.ServedBy, 256)
+	if u := msg.Usage; u != nil {
+		if u.Input != nil {
+			c.InputTokens = *u.Input
+		}
+		if u.Output != nil {
+			c.OutputTokens = *u.Output
+		}
+		if u.CacheRead != nil {
+			v := *u.CacheRead
+			c.CacheRead = &v
+		}
+		if u.CacheWrite != nil {
+			v := *u.CacheWrite
+			c.CacheWrite = &v
+		}
+	}
+	// fx counts the decoded completion, including saved provider state, rather
+	// than the SSE framing that carried it.
+	if msg.Role == "assistant" {
+		c.ResponseBytes = len(msg.Content)
+		for _, tool := range msg.Calls {
+			c.ResponseBytes += len(tool.ID) + len(tool.Name) + len(tool.Arguments)
+		}
+		switch {
+		case msg.Chat != nil:
+			c.ResponseBytes += len(msg.Chat.Parts)
+		case msg.Codex != nil:
+			raw, _ := json.Marshal(msg.Codex.Items)
+			c.ResponseBytes += len(raw)
+		case msg.Anthropic != nil:
+			raw, _ := json.Marshal(msg.Anthropic.Blocks)
+			c.ResponseBytes += len(raw)
+		case msg.Gateway != nil:
+			raw, _ := json.Marshal(msg.Gateway.Parts)
+			c.ResponseBytes += len(raw)
+		}
+		switch {
+		case msg.OutputCut != nil:
+			c.StopReason = "length"
+		case len(msg.Calls) > 0 || msg.Gateway != nil && msg.Gateway.Continue:
+			c.StopReason = "tool-calls"
+		default:
+			c.StopReason = "stop"
+		}
+	}
+	var retry *model.RetryFailure
+	var httpErr httpFailure
+	switch {
+	case err == nil || errors.Is(err, model.ErrOutputLimit):
+	case errors.Is(err, context.Canceled):
+		c.Error = "Canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		c.Error = "Timeout"
+	case errors.As(err, &httpErr):
+		c.Error = httpErr.FailureKind()
+	case errors.As(err, &retry):
+		c.Error = retry.Cause
+	case errors.Is(err, model.ErrContextOverflow):
+		c.Error = "context_overflow"
+	default:
+		c.Error = "provider_error"
+	}
+	netdiag.Process.Record(c)
+	t.start = time.Time{}
+}
+
+type tracedBody struct {
+	io.ReadCloser
+	trace *modelTrace
+}
+
+func traceOutput(body io.Reader) func() {
+	if b, ok := body.(*tracedBody); ok {
+		return b.trace.output
+	}
+	return nil
+}
