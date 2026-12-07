@@ -238,9 +238,6 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 		if m.Role == "tool" && failed[m.ToolCallID] {
 			history[i].ToolFailed = true
 		}
-		if m.RequestEstimate != nil && m.RequestEstimate.Checkpoints != len(s.state.Checkpoints) {
-			history[i].RequestEstimate = nil
-		}
 	}
 	s.mu.Unlock()
 	s.materializeToolImages(history)
@@ -272,6 +269,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 					m.Anthropic = nil
 				}
 			}
+		}
+		if m.RequestEstimate != nil && m.RequestEstimate.Checkpoints != len(checkpoints) {
+			m.RequestEstimate = nil
 		}
 		if m.Role == "tool" && m.ContextNote != "" {
 			m.Content += "\n\n" + m.ContextNote
@@ -457,9 +457,8 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		b.WriteString("Work summary: " + c.Notes)
 	}
 	checkpoint := model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway, CompactionHandoff: true}
-	if c.Gateway != nil && c.WithinTurn {
-		// The provider block replaces the full request. The active user
-		// prompt follows it when the agent continues that turn.
+	if c.WithinTurn {
+		// The active user prompt follows the handoff on continuation.
 		history = slices.Insert(history, 0, checkpoint)
 	} else {
 		history = append(history, checkpoint)
