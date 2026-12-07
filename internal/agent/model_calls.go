@@ -99,6 +99,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			return model.Message{}, err
 		}
 	}
+	if purpose == "turn" && a.ToolPreview != nil {
+		ctx = model.WithToolPreview(ctx, a.ToolPreview)
+	}
 	if purpose == "turn" && a.ToolEvent != nil {
 		ctx = model.WithHostedToolEvent(ctx, func(call model.Call, status string) { a.ToolEvent(call, "Searching web", status, "", nil) })
 	}

@@ -558,7 +558,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				break
 			}
 		}
-		msg, err = readGatewaySearchReply(resp.Body, emit, name, hostedSearch, model.HostedToolEventFrom(ctx))
+		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch)
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))

@@ -2,11 +2,11 @@ package provider
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"slices"
-
 	"strings"
 
 	"gx/internal/model"
@@ -89,9 +89,20 @@ func gatewayBody(history []model.Message, tools []model.Tool) object {
 }
 
 func readGatewayReply(body io.Reader, emit func(string), name string) (model.Message, error) {
-	return readGatewaySearchReply(body, emit, name, "", nil)
+	return readGatewaySearchReply(context.Background(), body, emit, name, "")
 }
-func readGatewaySearchReply(body io.Reader, emit func(string), name, search string, report model.HostedToolEvent) (model.Message, error) {
+func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
+	report := model.HostedToolEventFrom(ctx)
+	progress := streamProgress{report: model.StreamProgressFrom(ctx)}
+	preview := model.ToolPreviewFrom(ctx)
+	var activePreview string
+	clearPreview := func() {
+		if activePreview != "" {
+			preview("", "")
+			activePreview = ""
+		}
+	}
+	defer clearPreview()
 	var replay []json.RawMessage
 	addPart := func(p object) {
 		if search == "" {
@@ -123,10 +134,11 @@ func readGatewaySearchReply(body io.Reader, emit func(string), name, search stri
 	var generation, served string
 	var calls []model.Call
 	type pending struct {
-		name    string
-		args    strings.Builder
-		ended   bool
-		invalid bool
+		name      string
+		args      strings.Builder
+		ended     bool
+		invalid   bool
+		previewed bool
 	}
 	inputs := map[string]*pending{}
 	var failure gatewayFailure
@@ -162,6 +174,7 @@ func readGatewaySearchReply(body io.Reader, emit func(string), name, search stri
 			flushText()
 			reasoning.Reset()
 		case "reasoning-delta":
+			progress.add(&progress.reasoning, event.Delta)
 			if search != "" {
 				reasoning.WriteString(event.Delta)
 			}
@@ -195,7 +208,17 @@ func readGatewaySearchReply(body io.Reader, emit func(string), name, search stri
 				if input.ended {
 					input.invalid = true
 				} else {
+					before := input.args.Len()
 					input.args.WriteString(event.Delta)
+					progress.add(&progress.arguments, event.Delta)
+					const previewLimit = 16 << 10
+					if preview != nil && !input.previewed && !input.invalid && before < previewLimit && strings.Contains(event.Delta, `"`) {
+						raw := input.args.String()
+						input.previewed = preview(input.name, raw[:min(len(raw), previewLimit)])
+						if input.previewed {
+							activePreview = event.ID
+						}
+					}
 				}
 			}
 		case "tool-input-end":
@@ -203,6 +226,9 @@ func readGatewaySearchReply(body io.Reader, emit func(string), name, search stri
 				input.ended = true
 			}
 		case "tool-call":
+			if event.ToolCallID == activePreview {
+				clearPreview()
+			}
 			raw := string(event.Input)
 			if strings.HasPrefix(raw, "\"") {
 				if json.Unmarshal(event.Input, &raw) != nil {

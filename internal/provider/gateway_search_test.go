@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func TestGatewaySearchReplay(t *testing.T) {
 		`{"type":"text-delta","delta":"After"}`,
 		`{"type":"finish","finishReason":{"unified":"stop"}}`,
 	}
-	msg, err := readGatewaySearchReply(strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "m", "exa_search", nil)
+	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "m", "exa_search")
 	if err != nil || msg.Gateway == nil || msg.Gateway.Continue || msg.Content != "BeforeAfter" {
 		t.Fatal(msg, err)
 	}

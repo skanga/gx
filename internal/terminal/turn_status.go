@@ -38,6 +38,7 @@ type turnStatus struct {
 	stopping      bool
 	openPrompts   int
 	phase         string
+	preview       string
 	input, output uint64
 	painted       string
 }
@@ -147,9 +148,13 @@ func (p turnStatus) label(now time.Time) string {
 	}
 	marker := "•"
 	label := p.phase
+	if p.preview != "" {
+		label = p.preview
+		marker = "●"
+	}
 	if !p.clock.started.IsZero() && !now.Before(p.clock.started) {
 		elapsed := p.clock.elapsed(now)
-		if p.clock.paused.IsZero() && elapsed%(time.Second) >= 500*time.Millisecond {
+		if p.preview == "" && p.clock.paused.IsZero() && elapsed%(time.Second) >= 500*time.Millisecond {
 			marker = " "
 		}
 		label += fmt.Sprintf(" (%s)", elapsed.Truncate(time.Second))

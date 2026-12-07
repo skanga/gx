@@ -247,3 +247,27 @@ func TestGatewayFilterBlockRequiresMatchingCodeMessageAndStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayStreamTokenProgress(t *testing.T) {
+	var updates [][2]uint64
+	ctx := model.WithStreamProgress(context.Background(), func(reasoning, arguments uint64) {
+		updates = append(updates, [2]uint64{reasoning, arguments})
+	})
+	frames := []string{
+		`{"type":"reasoning-delta","id":"r","delta":"private reasoning"}`,
+		`{"type":"tool-input-start","id":"one","toolName":"read_file"}`,
+		`{"type":"tool-input-delta","id":"one","delta":"{\"path\":\""}`,
+		`{"type":"tool-input-delta","id":"one","delta":"README.md\"}"}`,
+		`{"type":"tool-input-end","id":"one"}`,
+		`{"type":"tool-call","toolName":"read_file","toolCallId":"one","input":{"path":"README.md"}}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
+	}
+	var visible strings.Builder
+	m, err := readGatewaySearchReply(ctx, strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), func(text string) { visible.WriteString(text) }, "m", "")
+	var reasoning, arguments model.TokenEstimator
+	reasoning.Add("private reasoning")
+	arguments.Add(`{"path":"README.md"}`)
+	if err != nil || len(m.Calls) != 1 || visible.Len() != 0 || len(updates) != 3 || updates[0][0] != reasoning.Count() || updates[0][1] != 0 || updates[1][1] == 0 || updates[2][1] <= updates[1][1] || updates[2][1] != arguments.Count() {
+		t.Fatalf("updates=%v visible=%q reply=%v err=%v", updates, visible.String(), m, err)
+	}
+}

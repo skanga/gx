@@ -138,6 +138,8 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 hosted_search_requests = []
+preview_target = threading.Event()
+preview_finish = threading.Event()
 usage_queries = []
 usage_week_started = threading.Event()
 usage_week_release = threading.Event()
@@ -615,6 +617,28 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     reply = [{"type":"tool-call", "toolCallId":"recall_range", "toolName":"read_tool_result",
                               "input":{"handle":handle,"start_byte":size-35,"byte_count":36}},
                              {"type":"finish", "finishReason":{"unified":"tool-calls"}}]
+                if len(hosted_search_requests) == 1 and "Show the streaming target." in json.dumps(request["prompt"]):
+                    def wire(frame):
+                        return ("data: "+json.dumps(frame)+"\n\n").encode()
+                    start = wire({"type":"tool-input-start","id":"preview","toolName":"toolbox"})
+                    run = wire({"type":"tool-input-delta","id":"preview","delta":'{"run":"web_fetch","arguments":{'})
+                    target = wire({"type":"tool-input-delta","id":"preview","delta":'"url":"https://user:fixture-secret@docs.example.org/topic"'})
+                    rest = b"".join(map(wire,[{"type":"tool-input-delta","id":"preview","delta":"}}"},
+                                              {"type":"tool-input-end","id":"preview"},
+                                              {"type":"tool-call","toolName":"toolbox","toolCallId":"preview"},
+                                              {"type":"finish","finishReason":{"unified":"tool-calls"}}]))
+                    self.send_response(200)
+                    self.send_header("Content-Type","text/event-stream")
+                    self.send_header("Content-Length",str(len(start+run+target+rest)))
+                    self.end_headers()
+                    self.wfile.write(start+run)
+                    self.wfile.flush()
+                    assert preview_target.wait(15)
+                    self.wfile.write(target)
+                    self.wfile.flush()
+                    assert preview_finish.wait(15)
+                    self.wfile.write(rest)
+                    return
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
@@ -7671,6 +7695,19 @@ for resume_search in (False, True):
     assert 'Searched web results for “"results"”'.encode() in t.output
     assert b"fixture-secret" not in t.output
 assert len(hosted_search_requests) == 3
+hosted_search_requests.clear()
+t = Terminal(model="native-model", extra_env=search_env)
+t.send(b"Show the streaming target.")
+t.wait_for(lambda: len(hosted_search_requests) == 1, "first request reached Gateway")
+assert b"Fetching page" not in t.output
+preview_target.set()
+t.expect("● Fetching topic · docs.example.org".encode())
+assert len(hosted_search_requests) == 1 and b"fixture-secret" not in t.output
+preview_finish.set()
+t.expect(b"Couldn't fetch topic")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 2
 if sys.platform.startswith("linux"):
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),

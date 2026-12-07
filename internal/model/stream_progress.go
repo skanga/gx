@@ -29,3 +29,16 @@ func HostedToolEventFrom(ctx context.Context) HostedToolEvent {
 	report, _ := ctx.Value(hostedToolEventKey{}).(HostedToolEvent)
 	return report
 }
+
+// ToolPreview receives a bounded argument prefix for display only. Return true
+// once the target is visible. An empty name clears the current preview.
+type ToolPreview func(name, prefix string) bool
+type toolPreviewKey struct{}
+
+func WithToolPreview(ctx context.Context, f ToolPreview) context.Context {
+	return context.WithValue(ctx, toolPreviewKey{}, f)
+}
+func ToolPreviewFrom(ctx context.Context) ToolPreview {
+	f, _ := ctx.Value(toolPreviewKey{}).(ToolPreview)
+	return f
+}

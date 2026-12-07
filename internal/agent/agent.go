@@ -106,6 +106,7 @@ type Agent struct {
 	MCPProgress             func(callID, text string)
 	NewShellOutput          func() workspace.ShellOutputObserver
 	ChildReportDelivered    func(callID, text string)
+	ToolPreview             model.ToolPreview
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider                Provider
 	Workspace               *workspace.Workspace

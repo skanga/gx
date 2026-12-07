@@ -1595,9 +1595,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
 	if t.raw {
+		if !t.collapseTools {
+			t.Agent.ToolPreview = t.previewTool
+		}
 		t.Agent.TokenProgress = t.updateTurnProgress
 		t.Agent.CompactionProgress = t.updateCompaction
 		defer func() {
+			t.Agent.ToolPreview = nil
 			t.Agent.TokenProgress = nil
 			t.Agent.CompactionProgress = nil
 			if progressTimer != nil {
