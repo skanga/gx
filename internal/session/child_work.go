@@ -123,23 +123,27 @@ func (s *Session) CurrentChildWork() ChildWork {
 // SavedChildWork inspects the child's transcript without opening a writer or
 // publishing a live lease when a resumed parent asks for status.
 func (s *Session) SavedChildWork(name string) (ChildWork, error) {
+	state, err := s.savedChildState(name)
+	if err != nil {
+		return ChildWork{}, err
+	}
+	return state.childWork(), nil
+}
+
+func (s *Session) savedChildState(name string) (snapshot, error) {
 	s.mu.Lock()
 	id, ok := s.state.Children[name]
 	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
 	repo := s.state.workspace()
 	s.mu.Unlock()
 	if !ok || !validID(id) {
-		return ChildWork{}, os.ErrNotExist
+		return snapshot{}, os.ErrNotExist
 	}
 	root, err := childProfile(root, s.id, false)
 	if err != nil {
-		return ChildWork{}, err
+		return snapshot{}, err
 	}
-	state, err := readSnapshot(root, repo, id)
-	if err != nil {
-		return ChildWork{}, err
-	}
-	return state.childWork(), nil
+	return readSnapshot(root, repo, id)
 }
 
 // ChildTask identifies a message accepted by the parent for one child.
@@ -219,6 +223,50 @@ func (s *Session) HasPendingForegroundWork() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state.hasPendingForegroundWork()
+}
+
+// ChildMessageReceipt returns the first accepted operation for this
+// Gateway call, including one that succeeded after an earlier attempt failed.
+func (s *Session) ChildMessageReceipt(id string) (model.Call, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, op := range s.state.Operations {
+		if op.Status == "completed" && op.Call.Name == "subagent" && (op.Call.ID == id || op.Call.GatewayRepeatOf == id) {
+			return op.Call, op.Result, true
+		}
+	}
+	return model.Call{}, "", false
+}
+
+// FeedbackDelivery reports whether the child has taken a previously sent message.
+func (s *Session) FeedbackDelivery(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.feedbackDelivery(id)
+}
+
+func (s *Session) SavedFeedbackDelivery(name, id string) (string, error) {
+	state, err := s.savedChildState(name)
+	if err != nil {
+		return "", err
+	}
+	return state.feedbackDelivery(id), nil
+}
+
+func (state snapshot) feedbackDelivery(id string) string {
+	for _, m := range state.Messages {
+		if m.ParentFeedbackID == id || m.ChildWorkID == id && m.Role == "user" {
+			return "applied"
+		}
+	}
+	for _, queue := range [][]model.Message{state.PendingSteering, state.DeferredFeedback} {
+		for _, m := range queue {
+			if m.ParentFeedbackID == id {
+				return "queued"
+			}
+		}
+	}
+	return "not_applied"
 }
 
 func (s *Session) PendingChildTasks() []ChildTask {

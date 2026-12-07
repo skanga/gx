@@ -276,3 +276,34 @@ func TestGatewayConflictingFinalName(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayRestoresEarlierIDOncePerReply(t *testing.T) {
+	history := []model.Message{
+		{Role: "assistant", Calls: []model.Call{{ID: "dup", Name: "subagent", Arguments: `{"agent":"a","message":"go"}`}}},
+		{Role: "tool", ToolCallID: "dup", Content: "sent"},
+	}
+	frames := []string{
+		`{"type":"tool-call","toolCallId":"dup","toolName":"subagent","input":{"agent":"a","message":"different"}}`,
+		`{"type":"tool-input-start","id":"dup","toolName":"subagent","providerMetadata":{"vertex":{"thoughtSignature":"one"}}}`,
+		`{"type":"tool-input-delta","id":"dup","delta":"{\"request\":{\"message\":\"go\",\"agent\":\"a\"}}"}`,
+		`{"type":"tool-input-end","id":"dup"}`,
+		`{"type":"tool-call","toolCallId":"dup","toolName":"subagent"}`,
+		`{"type":"tool-call","toolCallId":"dup","toolName":"subagent","input":{"agent":"a","message":"go"},"providerMetadata":{"vertex":{"thoughtSignature":"two"}}}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
+	}
+	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(events(frames...)), nil, "m", "", history...)
+	if err != nil || len(msg.Calls) != 3 {
+		t.Fatal(msg, err)
+	}
+	parts := gatewayMessageParts("m", msg)
+	if len(parts) != 3 {
+		t.Fatal(parts)
+	}
+	for i, want := range []string{"gx_call_1", "dup", "gx_call_3"} {
+		call := msg.Calls[i]
+		part, _ := json.Marshal(parts[i])
+		if !strings.Contains(string(part), `"toolCallId":"`+want+`"`) || (i == 1) != (call.GatewayRepeatOf == "dup") {
+			t.Fatal(call, string(part))
+		}
+	}
+}

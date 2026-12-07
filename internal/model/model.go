@@ -215,6 +215,7 @@ func (m Message) Clone() Message {
 
 type Call struct {
 	ID, Name, Arguments string
+	GatewayRepeatOf     string `json:",omitempty"` // Prior call ID sent back to Gateway; ID identifies this ledger entry.
 	HostedName          string `json:"-"`
 	ArgumentError       string `json:",omitempty"`
 }

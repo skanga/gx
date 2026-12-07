@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -232,7 +233,7 @@ func gatewayMessageParts(name string, m model.Message) []any {
 	emitted := make([]bool, len(m.Calls))
 	local := func(index int, options json.RawMessage) {
 		c := m.Calls[index]
-		p := object{"type": "tool-call", "toolCallId": c.ID, "toolName": c.Name, "input": json.RawMessage(c.Arguments)}
+		p := object{"type": "tool-call", "toolCallId": cmp.Or(c.GatewayRepeatOf, c.ID), "toolName": c.Name, "input": json.RawMessage(c.Arguments)}
 		if len(options) > 0 {
 			p["providerOptions"] = options
 		}

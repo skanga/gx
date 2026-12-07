@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -534,6 +535,11 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	refuse := func(code, reason string) error {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": code, "result": reason}, "")
 	}
+	if call.GatewayRepeatOf != "" {
+		if prior, receipt, ok := a.Session.ChildMessageReceipt(call.GatewayRepeatOf); ok {
+			return a.replayChildMessage(ctx, call, lifecycle, req, child, prior, receipt)
+		}
+	}
 	const restartReason = "gx asked its agents to stop for an upgrade restart, so the message was not sent. Send it again later."
 	restart := a.rootAgent().UpdateRestart
 	if restart != nil && restart.Pending() {
@@ -661,6 +667,41 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		a.printToolResult(text+"\n", false)
 	}
 	return nil
+}
+
+func (a *Agent) replayChildMessage(ctx context.Context, call model.Call, lifecycle *toolHooks, req childRequest, child *askChild, prior model.Call, receipt string) error {
+	name := req.agent
+	original, problem := decodeChildRequest(prior.Arguments)
+	if problem != nil || !reflect.DeepEqual(req, original) {
+		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "operation_conflict", "result": "This call reuses the id of an earlier call that carried different content, so nothing was sent. Send the message again."}, "")
+	}
+	var result map[string]any
+	if json.Unmarshal([]byte(receipt), &result) != nil || result == nil {
+		result = map[string]any{"ok": true, "result": receipt}
+	}
+	if result["delivery"] == "queued" {
+		var delivery string
+		if child != nil {
+			delivery = child.agent.Session.FeedbackDelivery(prior.ID)
+		} else if !a.Session.HasChild(name) {
+			delivery = "not_applied"
+		} else {
+			var err error
+			delivery, err = a.Session.SavedFeedbackDelivery(name, prior.ID)
+			if err != nil {
+				return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "state_unavailable", "result": "The subagent's saved delivery receipt could not be read."}, "")
+			}
+		}
+		if delivery == "not_applied" {
+			return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "delivery": delivery, "error_code": "feedback_not_applied", "result": "The message was not taken in before the subagent stopped."}, "")
+		}
+		if delivery == "applied" {
+			result["delivery"], result["result"] = delivery, "The subagent took the message into its running turn."
+		}
+	} else if result["delivery"] == nil && !slices.ContainsFunc(a.Session.PendingChildTasks(), func(task session.ChildTask) bool { return task.WorkID == prior.ID }) {
+		result = map[string]any{"ok": true, "result": "This message was sent earlier, and the subagent's work on it has ended. Its report went to you then."}
+	}
+	return a.finishChildAction(ctx, call, lifecycle, name, "completed", result, "")
 }
 
 // A newly scheduled worker can still be preparing its first provider request.

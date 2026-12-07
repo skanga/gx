@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -190,5 +191,31 @@ func TestWaitingChildrenCountsDistinctOpenHelpers(t *testing.T) {
 	}
 	if got := s.WaitingChildren(map[string]bool{lead.ChildID: true}); got != 2 {
 		t.Fatalf("counted %d waiting helpers, want 2", got)
+	}
+}
+
+func TestFeedbackDeliverySurvivesResume(t *testing.T) {
+	parent := newSession(t, t.TempDir(), t.TempDir())
+	child, err := parent.OpenChild("worker")
+	requireOK(t, err)
+	requireOK(t, child.BeginTurn(model.Message{Role: "user", Content: "Read the notes", ChildWorkID: "work"}, "system", false))
+	delivery, err := child.PostParentFeedback("work", "message", "Check the last line", "")
+	requireOK(t, err)
+	if delivery != "queued" || child.FeedbackDelivery("message") != "queued" {
+		t.Fatal(delivery)
+	}
+	_, cancel, err := child.StartRequest(context.Background(), "")
+	requireOK(t, err)
+	cancel()
+	if got := child.FeedbackDelivery("message"); got != "applied" {
+		t.Fatal(got)
+	}
+	requireOK(t, child.Close())
+	for id, want := range map[string]string{"message": "applied", "other": "not_applied"} {
+		got, err := parent.SavedFeedbackDelivery("worker", id)
+		requireOK(t, err)
+		if got != want {
+			t.Fatal(id, got)
+		}
 	}
 }

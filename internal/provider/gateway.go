@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gx/internal/model"
@@ -24,7 +22,7 @@ func gatewayFiles(images []model.Image) []object {
 
 func gatewayBody(name string, history []model.Message, tools []model.Tool) object {
 	prompt := make([]object, 0, len(history))
-	names := map[string]string{}
+	calls := map[string]model.Call{}
 	for i := 0; i < len(history); {
 		m := history[i]
 		i++
@@ -36,7 +34,8 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool) objec
 					kind = "error-text"
 				}
 				output := object{"type": kind, "value": m.Content}
-				parts = append(parts, object{"type": "tool-result", "toolCallId": m.ToolCallID, "toolName": names[m.ToolCallID], "output": output})
+				call := calls[m.ToolCallID]
+				parts = append(parts, object{"type": "tool-result", "toolCallId": cmp.Or(call.GatewayRepeatOf, m.ToolCallID), "toolName": call.Name, "output": output})
 				files = append(files, gatewayFiles(m.Images)...)
 				if i == len(history) || history[i].Role != "tool" {
 					break
@@ -62,7 +61,7 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool) objec
 			parts = append(parts, file)
 		}
 		for _, call := range m.Calls {
-			names[call.ID] = call.Name
+			calls[call.ID] = call
 		}
 		prompt = append(prompt, object{"role": m.Role, "content": parts})
 	}
@@ -105,91 +104,7 @@ func gatewayGenerationID(raw json.RawMessage) string {
 	return id
 }
 
-// Gateway input frames identify a stream by its source ID. A later call can
-// reuse that source ID and must receive a separate replay part and result.
-type gatewayCallIDs struct {
-	taken  map[string]bool
-	stream map[string]string
-	open   map[string]bool
-	next   int
-}
-
-func (ids *gatewayCallIDs) assign(source string, hosted bool) string {
-	id := source
-	if !hosted && (ids.taken[id] || strings.Trim(id, " \t\r\n") == "" || len(id) > maxToolIDBytes) {
-		for {
-			ids.next++
-			id = "gx_call_" + strconv.Itoa(ids.next)
-			if !ids.taken[id] {
-				break
-			}
-		}
-	}
-	ids.taken[id] = true
-	return id
-}
-
-func (ids *gatewayCallIDs) start(source string, hosted bool) string {
-	if !ids.open[source] {
-		ids.stream[source] = ids.assign(source, hosted)
-		ids.open[source] = true
-	}
-	return ids.stream[source]
-}
-
-func (ids *gatewayCallIDs) call(source string, hosted bool) string {
-	if ids.open[source] {
-		delete(ids.open, source)
-		if !hosted {
-			return ids.stream[source]
-		}
-	}
-	return ids.assign(source, hosted)
-}
-
-// Gateway can announce a provisional ID, then finish the same call under
-// another ID. Compare decoded values without rounding integer arguments.
-func gatewayArgumentsEqual(left, right string) bool {
-	if !validJSONWithinDepth(left, 256) || !validJSONWithinDepth(right, 256) {
-		return false
-	}
-	if left == right {
-		return true
-	}
-	decode := func(raw string) any {
-		var value any
-		d := json.NewDecoder(strings.NewReader(raw))
-		d.UseNumber()
-		_ = d.Decode(&value)
-		return gatewayTypedNumbers(value)
-	}
-	return reflect.DeepEqual(decode(left), decode(right))
-}
-
-func gatewayTypedNumbers(value any) any {
-	switch v := value.(type) {
-	case json.Number:
-		if i, err := v.Int64(); err == nil {
-			return i
-		}
-		if strings.ContainsAny(v.String(), ".eE") {
-			if f, err := v.Float64(); err == nil {
-				return f
-			}
-		}
-	case []any:
-		for i := range v {
-			v[i] = gatewayTypedNumbers(v[i])
-		}
-	case map[string]any:
-		for key, item := range v {
-			v[key] = gatewayTypedNumbers(item)
-		}
-	}
-	return value
-}
-
-func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
+func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string, history ...model.Message) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
 	preview := model.ToolPreviewFrom(ctx)
@@ -212,7 +127,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		}
 	}()
-	ids := gatewayCallIDs{taken: map[string]bool{}, stream: map[string]string{}, open: map[string]bool{}}
+	ids := newGatewayCallIDs(ctx, history)
 	seen := map[string]int{}
 	var duplicateID bool
 	hasHosted := false
@@ -360,6 +275,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if len(event.ToolCallID) != 0 && (string(event.ToolCallID) == "null" || json.Unmarshal(event.ToolCallID, &id) != nil) {
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")
 			}
+			source := id
 			id = ids.call(id, hostedOnWire)
 			raw := string(event.Input)
 			if strings.HasPrefix(raw, "\"") {
@@ -446,7 +362,11 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				continue
 			}
 			part.wire = object{"type": "gx-local-call", "index": len(calls)}
-			calls = append(calls, functionCall(id, toolName, raw, 256))
+			call := functionCall(id, toolName, raw, 256)
+			if source != id && inputID == id {
+				ids.restoreRepeat(source, &call)
+			}
+			calls = append(calls, call)
 		case "tool-result":
 			var id string
 			_ = json.Unmarshal(event.ToolCallID, &id)

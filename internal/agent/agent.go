@@ -19,6 +19,7 @@ import (
 	"gx/internal/netdiag"
 	"gx/internal/permissions"
 	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -858,6 +859,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if visionRequired {
 			requestCtx = model.RequireVision(requestCtx)
+		}
+		if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
+			requestCtx = provider.WithGatewayCompactedCalls(requestCtx, a.Session.CompactedTurnCalls())
 		}
 		requestCtx = recovery.Context(requestCtx)
 		submitted = true

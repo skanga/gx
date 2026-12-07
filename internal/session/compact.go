@@ -47,6 +47,32 @@ func validateCheckpoints(state snapshot) error {
 	return nil
 }
 
+// CompactedTurnCalls returns tool identities folded out of the current
+// turn's provider request. Previous completed turns stay archived.
+func (s *Session) CompactedTurnCalls() []model.Call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.Checkpoints) == 0 {
+		return nil
+	}
+	checkpoint := s.state.Checkpoints[len(s.state.Checkpoints)-1]
+	if !checkpoint.WithinTurn {
+		return nil
+	}
+	start := len(s.state.Messages) - 1
+	for start >= 0 && s.state.Messages[start].Role != "user" {
+		start--
+	}
+	if start < 0 || start >= checkpoint.End {
+		return nil
+	}
+	var calls []model.Call
+	for _, msg := range s.state.Messages[start+1 : checkpoint.End] {
+		calls = append(calls, msg.Calls...)
+	}
+	return calls
+}
+
 func (s *Session) ContextMessages() []model.Message {
 	return s.contextMessages(false)
 }
