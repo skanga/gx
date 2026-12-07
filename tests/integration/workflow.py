@@ -615,7 +615,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         call={"type":"tool-call","toolCallId":"duplicate","toolName":"write_file",
                               "input":{"path":"duplicate-side-effect.txt","content":"duplicate"}}
                         second=dict(call,input={"path":"second-side-effect.txt","content":"second"})
-                        reply=[call,second,{"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                        reply=[]
+                        for source, item in (("first",call),("second",second)):
+                            reply.extend([{"type":"tool-input-start","id":source,"toolName":"write_file",
+                                           "providerMetadata":{"vertex":{"thoughtSignature":source}}},
+                                          {"type":"tool-input-delta","id":source,"delta":json.dumps(item["input"],sort_keys=True)},
+                                          {"type":"tool-input-end","id":source}])
+                        reply.extend([call,second,{"type":"finish","finishReason":{"unified":"tool-calls"}}])
                     if "Search the large fixture." in json.dumps(request["prompt"]):
                         reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
                     if "Search and fetch pages." in json.dumps(request["prompt"]):
@@ -7760,6 +7766,9 @@ def check_search_admission():
     calls=[p["toolCallId"] for m in messages if m["role"]=="assistant" for p in m["content"] if p["type"]=="tool-call"]
     results=[p["toolCallId"] for m in messages if m["role"]=="tool" for p in m["content"] if p["type"]=="tool-result"]
     assert calls==results==["duplicate","gx_call_1"], (calls,results)
+    signatures=[p["providerOptions"]["vertex"]["thoughtSignature"] for m in messages if m["role"]=="assistant"
+                for p in m["content"] if p["type"]=="tool-call"]
+    assert signatures==["first","second"], signatures
     hosted_search_requests.clear()
 
 def check_gateway_message_resume():

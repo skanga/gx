@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,6 +147,48 @@ func (ids *gatewayCallIDs) call(source string, hosted bool) string {
 	return ids.assign(source, hosted)
 }
 
+// Gateway can announce a provisional ID, then finish the same call under
+// another ID. Compare decoded values without rounding integer arguments.
+func gatewayArgumentsEqual(left, right string) bool {
+	if !validJSONWithinDepth(left, 256) || !validJSONWithinDepth(right, 256) {
+		return false
+	}
+	if left == right {
+		return true
+	}
+	decode := func(raw string) any {
+		var value any
+		d := json.NewDecoder(strings.NewReader(raw))
+		d.UseNumber()
+		_ = d.Decode(&value)
+		return gatewayTypedNumbers(value)
+	}
+	return reflect.DeepEqual(decode(left), decode(right))
+}
+
+func gatewayTypedNumbers(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return i
+		}
+		if strings.ContainsAny(v.String(), ".eE") {
+			if f, err := v.Float64(); err == nil {
+				return f
+			}
+		}
+	case []any:
+		for i := range v {
+			v[i] = gatewayTypedNumbers(v[i])
+		}
+	case map[string]any:
+		for key, item := range v {
+			v[key] = gatewayTypedNumbers(item)
+		}
+	}
+	return value
+}
+
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
@@ -180,12 +223,14 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	var calls []model.Call
 	type pending struct {
 		name      string
+		source    string
 		args      strings.Builder
 		ended     bool
 		invalid   bool
 		previewed bool
 	}
 	inputs := map[string]*pending{}
+	var inputOrder []string
 	var failure gatewayFailure
 	for {
 		data, err := reader.next()
@@ -199,14 +244,15 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			return zero, streamReadFailure(err)
 		}
 		var event struct {
-			Type, ID, Delta, ToolName, Kind string
-			ModelID                         json.RawMessage
-			ToolCallID, Preliminary         json.RawMessage
-			ProviderMetadata                json.RawMessage
-			ProviderExecuted                json.RawMessage
-			Input, Result                   json.RawMessage
-			FinishReason                    struct{ Unified, Raw string }
-			Usage                           struct {
+			Type, ID, Delta, Kind   string
+			ToolName                json.RawMessage
+			ModelID                 json.RawMessage
+			ToolCallID, Preliminary json.RawMessage
+			ProviderMetadata        json.RawMessage
+			ProviderExecuted        json.RawMessage
+			Input, Result           json.RawMessage
+			FinishReason            struct{ Unified, Raw string }
+			Usage                   struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
 				OutputTokens struct{ Total, Reasoning *int64 }
 			}
@@ -217,8 +263,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if generation == "" {
 			generation = gatewayGenerationID(event.ProviderMetadata)
 		}
+		var toolName string
+		if len(event.ToolName) != 0 && json.Unmarshal(event.ToolName, &toolName) != nil {
+			return zero, errInvalid
+		}
+		sourceID := event.ID
 		hostedOnWire := string(event.ProviderExecuted) == "true" ||
-			len(event.ProviderExecuted) == 0 && search != "" && event.ToolName == search
+			len(event.ProviderExecuted) == 0 && search != "" && toolName == search
 		switch event.Type {
 		case "tool-input-start":
 			event.ID = ids.start(event.ID, hostedOnWire)
@@ -275,8 +326,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
-					inputs[event.ID] = &pending{name: event.ToolName}
-				} else if input.name != event.ToolName || input.ended {
+					inputs[event.ID] = &pending{name: toolName, source: sourceID}
+					inputOrder = append(inputOrder, event.ID)
+				} else if input.name != toolName || input.ended {
 					input.invalid = true
 				}
 			}
@@ -309,25 +361,41 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")
 			}
 			id = ids.call(id, hostedOnWire)
-			if id == activePreview {
-				clearPreview()
-			}
 			raw := string(event.Input)
 			if strings.HasPrefix(raw, "\"") {
 				if json.Unmarshal(event.Input, &raw) != nil {
 					return zero, errInvalid
 				}
 			}
-			if input := inputs[id]; input != nil {
-				if event.ToolName == "" {
-					event.ToolName = input.name
+			inputID := id
+			if inputs[id] == nil && len(event.Input) != 0 && toolName != "" && len(inputs) != 0 {
+				for _, candidate := range inputOrder {
+					input := inputs[candidate]
+					if input != nil && input.ended && !input.invalid && input.name == toolName && gatewayArgumentsEqual(input.args.String(), raw) {
+						inputID = candidate
+						break
+					}
 				}
-				if len(event.Input) == 0 && input.ended && !input.invalid && input.name == event.ToolName {
+			}
+			if inputID == activePreview {
+				clearPreview()
+			}
+			if input := inputs[inputID]; input != nil {
+				if len(event.ToolName) == 0 {
+					toolName = input.name
+				} else if toolName != input.name {
+					return zero, errors.New("MalformedProviderResultIdentity")
+				}
+				if len(event.Input) == 0 && input.ended && !input.invalid && input.name == toolName {
 					raw = input.args.String()
 				}
-				delete(inputs, id)
+				delete(inputs, inputID)
+				delete(ids.open, input.source)
+				for len(inputOrder) > 0 && inputs[inputOrder[0]] == nil {
+					inputOrder = inputOrder[1:]
+				}
 			}
-			expectedSearch := search != "" && event.ToolName == search
+			expectedSearch := search != "" && toolName == search
 			hosted := expectedSearch
 			switch string(event.ProviderExecuted) {
 			case "":
@@ -344,20 +412,23 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")
 			}
-			if len(id) > maxToolIDBytes || event.ToolName == "" || len(event.ToolName) > maxToolIDBytes {
+			if len(id) > maxToolIDBytes || toolName == "" || len(toolName) > maxToolIDBytes {
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")
 			}
 			seen[id]++
 			if seen[id] > 1 {
 				duplicateID = true
 			}
-			part, err := replay.observeTool(id, event.ProviderMetadata)
+			part, err := replay.observeTool(inputID, event.ProviderMetadata)
 			if err != nil {
 				return zero, err
 			}
+			if inputID != id {
+				replay.tools[id] = part
+			}
 			delete(replay.latest, segmentKey{"text", ""})
 			if hosted {
-				call := model.Call{ID: id, Name: event.ToolName, Arguments: raw}
+				call := model.Call{ID: id, Name: toolName, Arguments: raw}
 				if !validJSONWithinDepth(raw, 256) {
 					return zero, errors.New("MalformedProviderToolArguments")
 				}
@@ -375,7 +446,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				continue
 			}
 			part.wire = object{"type": "gx-local-call", "index": len(calls)}
-			calls = append(calls, functionCall(id, event.ToolName, raw, 256))
+			calls = append(calls, functionCall(id, toolName, raw, 256))
 		case "tool-result":
 			var id string
 			_ = json.Unmarshal(event.ToolCallID, &id)
@@ -384,7 +455,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return zero, errors.New("MalformedProviderResultIdentity")
 			}
 			name := cmp.Or(call.HostedName, call.Name)
-			if event.ToolName != "" && event.ToolName != name {
+			if toolName != "" && toolName != name {
 				return zero, errors.New("MalformedProviderResultIdentity")
 			}
 			switch string(event.Preliminary) {

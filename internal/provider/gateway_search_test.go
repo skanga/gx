@@ -232,3 +232,47 @@ func TestGatewayAssignsMissingAndUnusableLocalIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayReconcilesProvisionalCallsByArguments(t *testing.T) {
+	frames := []string{
+		`{"type":"tool-input-start","id":"p1","toolName":"read_file","providerMetadata":{"vertex":{"thoughtSignature":"first"}}}`,
+		`{"type":"tool-input-delta","id":"p1","delta":"{\"path\":\"a\",\"line\":2}"}`,
+		`{"type":"tool-input-end","id":"p1"}`,
+		`{"type":"tool-input-start","id":"p2","toolName":"read_file","providerMetadata":{"vertex":{"thoughtSignature":"second"}}}`,
+		`{"type":"tool-input-delta","id":"p2","delta":"{\"line\":4,\"path\":\"b\"}"}`,
+		`{"type":"tool-input-end","id":"p2"}`,
+		`{"type":"tool-call","toolCallId":"final_b","toolName":"read_file","input":{"path":"b","line":4}}`,
+		`{"type":"tool-call","toolCallId":"final_a","toolName":"read_file","input":{"line":2,"path":"a"},"providerMetadata":{"vertex":{"final":true}}}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
+	}
+	msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+	if err != nil || len(msg.Calls) != 2 || msg.Calls[0].ID != "final_b" || msg.Calls[1].ID != "final_a" {
+		t.Fatal(msg, err)
+	}
+	parts := gatewayMessageParts("m", msg)
+	if len(parts) != 2 {
+		t.Fatal(parts)
+	}
+	for i, id := range []string{"final_a", "final_b"} {
+		raw, _ := json.Marshal(parts[i])
+		sig := []string{"first", "second"}[i]
+		if !strings.Contains(string(raw), `"toolCallId":"`+id+`"`) || !strings.Contains(string(raw), `"thoughtSignature":"`+sig+`"`) || i == 0 && !strings.Contains(string(raw), `"final":true`) {
+			t.Fatal(string(raw))
+		}
+	}
+	frames[6] = strings.Replace(frames[6], `"line":4`, `"line":4.0`, 1)
+	if _, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m"); err != errGatewayState {
+		t.Fatal(err)
+	}
+}
+
+func TestGatewayConflictingFinalName(t *testing.T) {
+	for _, name := range []string{`"write_file"`, `""`, `null`} {
+		wire := events(`{"type":"tool-input-start","id":"p","toolName":"read_file"}`,
+			`{"type":"tool-call","toolCallId":"p","toolName":`+name+`,"input":{"path":"a"}}`,
+			`{"type":"finish","finishReason":{"unified":"tool-calls"}}`)
+		if msg, err := readGatewayReply(strings.NewReader(wire), nil, "m"); err == nil || len(msg.Calls) != 0 {
+			t.Fatal(msg, err)
+		}
+	}
+}
