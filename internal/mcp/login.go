@@ -267,6 +267,10 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 				}
 			}
 		}
+		if challenge, ok := r.challenges[s.Name]; ok && kind == "sign_in_failed" && reason == "login_refused" {
+			challenge.refusedNew = time.Now()
+			r.challenges[s.Name] = challenge
+		}
 		signIns.record(s.Name, kind, reason)
 	}(ctx)
 	previous, existed, err := storedCredential(ctx, storage, cwd, s, nil)

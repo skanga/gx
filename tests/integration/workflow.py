@@ -449,6 +449,23 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.rfile.read(int(self.headers["Content-Length"]))
             self.mcp_reply(200, b'{"client_id":"fixture"}')
             return
+        if self.path == "/hangup" and self.headers.get("Authorization") == "Bearer working-fixture":
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if request["method"] == "server/discover":
+                result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
+            elif request["method"] == "tools/list":
+                result = {"tools": [{"name": "working_tool", "inputSchema": {"type": "object"}}], "ttlMs": 60000}
+            else:
+                assert request["method"] == "subscriptions/listen"
+                # A one-shot CLI can close its catalog as soon as tools/list finishes.
+                try:
+                    self.mcp_reply(405)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            result["resultType"] = "complete"
+            self.mcp_reply(200, json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode())
+            return
         if self.path == "/hangup":
             if self.headers.get("Authorization") == "Bearer other-session-access":
                 other_login_requested.set()
@@ -457,6 +474,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 return
             self.rfile.read(int(self.headers["Content-Length"]))
             if self.headers.get("Authorization") == "Bearer callback-access":
+                if refuse_new_login.is_set():
+                    self.mcp_reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token", error_description="Replacement refused"'})
+                    return
                 if login_check_hold.is_set():
                     login_check_started.set()
                     assert login_check_release.wait(10)
@@ -4326,6 +4346,7 @@ t.expect(b"gx> ")
 t.send(b"repaint after fg")
 t.expect(b"\x1b[48;2;20;20;20m \x1b[1mrepaint after fg")
 t.expect(b"Session continued.")
+t.expect(b"state=done:app=gx")
 os.write(t.fd, b"\x1a")
 t.expect(b"gx-job-shell> ")
 t.send(b"fg")
@@ -9405,6 +9426,7 @@ hangup_origin = f"http://127.0.0.1:{port}"
 hangup_url = hangup_origin + "/hangup"
 login_check_hold, login_check_started, login_check_release = (threading.Event() for _ in range(3))
 other_login_requested = threading.Event()
+refuse_new_login = threading.Event()
 def check_login_disconnects():
     global hangup_query
     for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
@@ -9537,6 +9559,15 @@ check_interrupted_login("remove", False)
 check_interrupted_login("remove", True)
 check_interrupted_login("logout", False)
 
+def save_fixture_login(saved, access):
+    credential = {"access": access, "method": "none", "client_id": "fixture", "resource": hangup_url,
+                  "token_endpoint": hangup_origin + "/hangup-token"}
+    entry = {"name": "web", "url": hangup_url, "credential": json.dumps(credential)}
+    upcoming = saved.with_suffix(".tmp")
+    upcoming.write_text(json.dumps({"version": 2, "servers": [entry]}))
+    upcoming.chmod(0o600)
+    upcoming.replace(saved)
+
 # Another session saves a usable token while this session's token is being
 # confirmed. Listing servers must complete while verification is still pending.
 def check_concurrent_login(signed_out):
@@ -9546,13 +9577,7 @@ def check_concurrent_login(signed_out):
     store.mkdir(parents=True, mode=0o700)
     (home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": hangup_url}}}))
     saved = store / "credentials-v3.json"
-    def save(access):
-        entry = {"name": "web", "url": hangup_url, "credential": json.dumps({"access": access})}
-        upcoming = store / "upcoming"
-        upcoming.write_text(json.dumps({"version": 2, "servers": [entry]}))
-        upcoming.chmod(0o600)
-        upcoming.replace(saved)
-    save("expired-fixture")
+    save_fixture_login(saved, "expired-fixture")
     term = Terminal(extra_env={"GX_HOME": str(home)})
     login_check_release.clear()
     login_check_started.clear()
@@ -9569,7 +9594,7 @@ def check_concurrent_login(signed_out):
         if signed_out:
             saved.unlink()
         else:
-            save("other-session-access")
+            save_fixture_login(saved, "other-session-access")
         term.send(b"/mcp list")
         term.expect(b"TRANSPORT")
         login_check_release.set()
@@ -9588,6 +9613,59 @@ def check_concurrent_login(signed_out):
 
 check_concurrent_login(False)
 check_concurrent_login(True)
+
+# A refused replacement leaves a working catalog alone. If sign-in was
+# required, a valid credential saved by another session makes it usable again.
+def check_saved_login_recovery(initial, after_quiet_period=False):
+    global hangup_query
+    home = tmp / ("login-recovery-" + initial + ("-later" if after_quiet_period else ""))
+    store = home / "mcp-credentials"
+    store.mkdir(parents=True, mode=0o700)
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": hangup_url}}}))
+    saved = store / "credentials-v3.json"
+    if initial != "missing":
+        save_fixture_login(saved, initial)
+    term = Terminal(extra_env={"GX_HOME": str(home), "TMPDIR": str(home)})
+    refuse_new_login.set()
+    try:
+        term.send(b"/mcp show web")
+        term.expect(b"working_tool" if initial == "working-fixture" else b"needs login")
+        term.expect(b"gx> ")
+        if initial != "expired-fixture":
+            term.send(b"/mcp login --no-browser web")
+            term.expect(b"Then paste the address")
+            address = re.search(rb"http://[^\s]+/approve\?[^\s]+", term.output)[0].decode()
+            hangup_query = parse_qs(urlsplit(address).query)
+            callback = hangup_query["redirect_uri"][0] + "?" + urlencode({
+                "code": "callback-fixture", "state": hangup_query["state"][0]})
+            term.send(callback.encode())
+            term.expect(b'web refused the new login (invalid_token: "Replacement refused").')
+            term.expect(b"gx> ")
+        if after_quiet_period:
+            time.sleep(31)
+        if initial != "working-fixture":
+            save_fixture_login(saved, "working-fixture")
+        term.send(b"/mcp list")
+        term.expect(b"TRANSPORT")
+        term.expect(b"ready")
+        term.expect(b"gx> ")
+        term.send(b"/mcp show web")
+        term.expect(b"working_tool")
+        term.expect(b"gx> ")
+        assert term.output.count(b"Signed in to web.") == int(initial == "expired-fixture" or after_quiet_period)
+        assert term.output.count(b"web refused the new login") == int(initial != "expired-fixture")
+        assert b"callback-access" not in term.output
+        entry, = json.loads(saved.read_text())["servers"]
+        assert json.loads(entry["credential"])["access"] == "working-fixture"
+    finally:
+        refuse_new_login.clear()
+        term.close(terminate=True)
+    fresh = Terminal(extra_env={"GX_HOME": str(home)}, flags=("mcp", "show", "web"), first_output=b"working_tool")
+    fresh.close(finished=True)
+
+for initial_login in ("working-fixture", "missing", "expired-fixture"):
+    check_saved_login_recovery(initial_login)
+check_saved_login_recovery("missing", after_quiet_period=True)
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

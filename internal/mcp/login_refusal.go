@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -51,7 +52,10 @@ func bearerParameters(headers http.Header) map[string]string {
 	return nil
 }
 
-type loginRefusal struct{ words string }
+type loginRefusal struct {
+	words      string
+	accessHash [sha256.Size]byte
+}
 
 func (r loginRefusal) Error() string { return r.words }
 func (r loginRefusal) Unwrap() error { return httpStatusError(http.StatusUnauthorized) }
@@ -79,5 +83,5 @@ func refusedLogin(name, which, access string, headers http.Header) loginRefusal 
 	if why != "" {
 		why = " (" + why + ")"
 	}
-	return loginRefusal{fmt.Sprintf("%s refused the %s login%s", inline(name, 160), which, why)}
+	return loginRefusal{fmt.Sprintf("%s refused the %s login%s", inline(name, 160), which, why), sha256.Sum256([]byte(access))}
 }

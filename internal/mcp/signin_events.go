@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -51,9 +53,38 @@ func (h *signInHistory) snapshot() ([]SignInEvent, uint64) {
 func SignInEvents() ([]SignInEvent, uint64) { return signIns.snapshot() }
 
 type loginChallenge struct {
-	key    inventoryKey
-	err    error
-	reason string
+	key        inventoryKey
+	err        error
+	reason     string
+	refusedNew time.Time
+	tried      [sha256.Size]byte
+}
+
+func (c loginChallenge) newlySaved(grant savedGrant) bool {
+	return grant.Access != "" && (!grant.expired() || grant.Refresh != "") && c.tried != sha256.Sum256([]byte(grant.Access))
+}
+
+func (c loginChallenge) announceRecovery(now time.Time) bool {
+	return c.refusedNew.IsZero() || now.Sub(c.refusedNew) > 30*time.Second
+}
+
+// An inventory without an outstanding challenge stays passive. A changed
+// credential on a challenged server must be checked against a fresh catalog.
+func (r *Runtime) stillNeedsLogin(s *Server) bool {
+	challenge, ok := r.challenges[s.Name]
+	if !ok {
+		return false
+	}
+	grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
+	if challenge.newlySaved(grant) {
+		r.dropServer(s.Name)
+		if r.starting[s.Name] != nil {
+			r.discardStartup(s.Name)
+		}
+		_ = r.load(s)
+	}
+	_, ok = r.challenges[s.Name]
+	return ok
 }
 
 // A repeatedly inspected server has one outstanding challenge. A successful
@@ -63,6 +94,15 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 		return
 	}
 	if err == nil {
+		if challenge, ok := r.challenges[s.Name]; ok && challenge.announceRecovery(time.Now()) {
+			grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
+			if challenge.newlySaved(grant) {
+				signIns.record(s.Name, "signed_in", "none")
+				if r.Notice != nil {
+					r.Notice(fmt.Sprintf("Signed in to %s.", safeText(s.Name)))
+				}
+			}
+		}
 		delete(r.challenges, s.Name)
 		return
 	}
@@ -84,7 +124,14 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 	if r.challenges == nil {
 		r.challenges = make(map[string]loginChallenge)
 	}
-	r.challenges[s.Name] = loginChallenge{key, err, reason}
+	next := loginChallenge{key: key, err: err, reason: reason, refusedNew: last.refusedNew}
+	if reason == "login_refused" {
+		next.tried = refused.accessHash
+	} else if reason == "more_scopes" {
+		grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
+		next.tried = sha256.Sum256([]byte(grant.Access))
+	}
+	r.challenges[s.Name] = next
 	if last.key != key || last.reason != reason {
 		signIns.record(s.Name, "needs_login", reason)
 	}

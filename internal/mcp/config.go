@@ -707,6 +707,10 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	if op == "list" {
 		display := slices.Clone(servers)
 		for i, s := range servers {
+			if r.stillNeedsLogin(&s) {
+				display[i].Status = "needs_login"
+				continue
+			}
 			display[i] = r.display(s)
 			if display[i].Status == "not_started" {
 				grant, _ := readGrant(ctx, storage, cwd, s)
