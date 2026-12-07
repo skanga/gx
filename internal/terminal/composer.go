@@ -101,6 +101,11 @@ type composer struct {
 	draft             draftSnapshot
 }
 
+// A draft can be stashed while the composer displays a history entry.
+func (c *composer) hasUnsentDraft() bool {
+	return len(c.text) != 0 || c.index < len(c.history) && c.draft.visible != ""
+}
+
 func (c *composer) set(text string) {
 	c.setDraft(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

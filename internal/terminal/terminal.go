@@ -503,6 +503,9 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			statusText = "Update ready · restart gx to use " + t.updateLabel
 			if t.Relaunch != nil {
 				statusText = "update ready: ctrl+g to reload · " + t.updateLabel
+				if t.instance != nil && t.instance.host.restartWaiting.Load() {
+					statusText = "update ready · restarts when idle · ctrl+g cancel · /quit skip"
+				}
 			}
 		}
 		if pending := t.settingCheck.status(); pending != "" {
@@ -1414,10 +1417,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer close(stopInput)
 	events := make(chan inputEvent)
 	var instanceStop, instanceRedraw, instanceRefresh, instanceNotice <-chan struct{}
+	var idleProbe <-chan chan bool
 	var instanceUpdate <-chan string
 	var instanceClose <-chan instanceCloseRequest
 	hostList := agentList{browsing: true}
 	if t.instance != nil {
+		idleProbe = t.instance.idleProbe
 		instanceUpdate = t.instance.update
 		instanceClose = t.instance.closeRequests
 		instanceNotice = t.instance.notice
@@ -2152,41 +2157,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}()
 	}
-	var restartTimer *time.Timer
-	var restartTick <-chan time.Time
-	defer func() {
-		if restartTimer != nil {
-			restartTimer.Stop()
-		}
-	}()
-	resetRestartTimer := func() {
-		if restartTimer == nil {
-			restartTimer = time.NewTimer(2 * time.Second)
-		} else {
-			restartTimer.Reset(2 * time.Second)
-		}
-		restartTick = restartTimer.C
-	}
 	canRestart := func() bool {
-		if t.Relaunch == nil || !t.raw || t.updateLabel == "" || t.instance == nil || !t.instance.singleVisible() {
-			return false
-		}
 		if done != nil || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
 			return false
 		}
-		if len(input.text) != 0 || len(t.images) != 0 || len(initialEvent) > 0 || len(clipboardKeys) > 0 || clipboard.result != nil || wireClipboard.timeout != nil || launchPrompt != "" || len(input.slash.items) > 0 || input.files != nil && !input.files.dismissed {
+		if input.hasUnsentDraft() || len(t.images) != 0 || len(initialEvent) > 0 || len(clipboardKeys) > 0 || clipboard.result != nil || wireClipboard.timeout != nil || launchPrompt != "" || len(input.slash.items) > 0 || input.files != nil && !input.files.dismissed {
 			return false
 		}
 		for _, draft := range childDrafts {
-			if draft != nil && len(draft.text) > 0 {
+			if draft != nil && draft.hasUnsentDraft() {
 				return false
 			}
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
-	}
-	requestRestart := func() {
-		t.Relaunch.Session = t.Agent.Session.SavedID()
-		t.Relaunch.Requested = true
 	}
 	for {
 		if (t.raw || t.instance != nil) && observed != t.Agent.Session {
@@ -2527,18 +2510,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				snapshot.current = t.Agent.Session.ID()
 			}
 			req.reply <- instanceCloseResult{snapshot, err}
-		case <-restartTick:
-			restartTick = nil
-			if canRestart() {
-				requestRestart()
-				return nil
-			}
-			resetRestartTimer()
+		case reply := <-idleProbe:
+			reply <- canRestart()
 		case label := <-instanceUpdate:
 			t.updateLabel = label
-			if t.Relaunch != nil && t.raw {
-				resetRestartTimer()
-			}
 			redraw()
 		case <-instanceRefresh:
 			snapshot := snapshotInstance()
@@ -2982,13 +2957,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
-			if t.Relaunch != nil && t.updateLabel != "" && (ev.key != 0 || ev.chord != "" || ev.pasted || ev.submit) {
-				resetRestartTimer()
-				if !ev.pasted && (ev.key == 7 || ev.chord == "ctrl+g") && canRestart() {
-					requestRestart()
-					return nil
-				}
-			}
 			if ev.submit || ev.key == 13 {
 				startupTick = nil
 			}

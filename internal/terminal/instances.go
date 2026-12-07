@@ -27,6 +27,7 @@ type instanceHost struct {
 	storage        string
 	group          profile.HostGroup
 	changed        chan struct{}
+	restartWaiting atomic.Bool
 	awaitingPicker bool
 	recordError    string
 	out            io.Writer
@@ -67,6 +68,7 @@ type terminalInstance struct {
 	finished      bool
 	closeRequests chan instanceCloseRequest
 	refresh       chan struct{}
+	idleProbe     chan chan bool
 	update        chan string
 	snapshot      instanceSnapshot
 	events        chan inputEvent
@@ -134,20 +136,13 @@ func (i *terminalInstance) command(command, argument string) error {
 
 // RelaunchRequest is returned to the CLI after terminal restoration and session cleanup.
 type RelaunchRequest struct {
-	Requested bool
-	Session   string
-}
-
-func (i *terminalInstance) singleVisible() bool {
-	h := i.host
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.active == i && len(h.rows) == 1 && !h.menu
+	Members  []profile.HostMember
+	Selected int
 }
 
 // RunInstances shares a terminal between independent sessions. The factory opens
 // each additional session with the requested agent profile.
-func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create func(name, resumeID string) (*Terminal, error)) (runErr error) {
+func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restored *RelaunchRequest, create func(name, resumeID string) (*Terminal, error)) (runErr error) {
 	h := &instanceHost{storage: first.Storage, awaitingPicker: first.PickSession, changed: make(chan struct{}, 1), out: first.Out, requests: make(chan instanceRequest), exits: make(chan instanceExit), snapshots: make(chan instanceSnapshot), stopped: make(chan struct{})}
 	h.file, _ = first.Out.(*os.File)
 	tty := h.file != nil && term.IsTerminal(in.Fd()) && term.IsTerminal(h.file.Fd())
@@ -171,8 +166,10 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			close(row.stop)
 		}
 		h.workers.Wait()
-		h.syncGroup()
-		if runErr == nil && h.active != nil && (first.Relaunch == nil || !first.Relaunch.Requested) {
+		if restored == nil || runErr == nil {
+			h.syncGroup()
+		}
+		if runErr == nil && h.active != nil && (first.Relaunch == nil || len(first.Relaunch.Members) == 0) {
 			id := h.active.root.Load().SavedID()
 			for _, row := range h.rows {
 				if id != "" {
@@ -192,8 +189,9 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 	updates := first.Updates
 	latestUpdate := ""
 	start := func(t *Terminal, resume, focus bool) {
+		t.Relaunch = first.Relaunch
 		t.updateLabel = latestUpdate
-		i := &terminalInstance{host: h, update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i := &terminalInstance{host: h, idleProbe: make(chan chan bool, 1), update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
 		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
@@ -217,26 +215,47 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 	}
 	start(first, resumed, true)
 	startup := func(resumeID string) error {
+		var others []profile.HostMember
+		if restored != nil && resumeID == "" {
+			for _, member := range restored.Members {
+				if member.ID != "" {
+					resumeID = member.ID
+					break
+				}
+			}
+		}
 		if resumeID != "" {
-			group, others, err := profile.RestoreHostGroup(h.storage, resumeID)
+			group, siblings, err := profile.RestoreHostGroup(h.storage, resumeID)
+			others = siblings
 			if err != nil {
 				fmt.Fprintf(first.instance, "Could not read session groups: %v\r\n", err)
 			}
 			h.group = group
-			for _, other := range others {
-				t, err := create(other.Profile, other.ID)
-				if err != nil {
-					if errors.Is(err, filelock.ErrBusy) {
-						// Another live host owns this sibling and may still update its record.
-						h.group = profile.HostGroup{}
-					}
-					if !errors.Is(err, os.ErrNotExist) {
-						fmt.Fprintf(first.instance, "Couldn't bring back session %s with this one: %v\r\n", other.ID, err)
-					}
-					continue
-				}
-				start(t, true, false)
+		}
+		if restored != nil {
+			others = restored.Members[1:]
+		}
+		for _, other := range others {
+			name := other.Profile
+			if restored != nil && other.ID != "" {
+				// The saved session carries its live model and profile settings.
+				name = ""
 			}
+			t, err := create(name, other.ID)
+			if err != nil {
+				if restored != nil {
+					return err
+				}
+				if errors.Is(err, filelock.ErrBusy) {
+					// Another live host owns this sibling and may still update its record.
+					h.group = profile.HostGroup{}
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					fmt.Fprintf(first.instance, "Couldn't bring back session %s with this one: %v\r\n", other.ID, err)
+				}
+				continue
+			}
+			start(t, other.ID != "", false)
 		}
 		for len(h.rows) < count {
 			t, err := create("", "")
@@ -246,7 +265,11 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 			start(t, false, false)
 		}
 		if len(h.rows) > 1 {
-			h.focus(h.rows[0])
+			selected := 0
+			if restored != nil {
+				selected = restored.Selected
+			}
+			h.focus(h.rows[selected])
 		}
 		h.syncGroup()
 		return nil
@@ -270,6 +293,37 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 	go readInput(in, h.raw, input, h.stopped)
 	var pending inputEvent
 	havePending := false
+	var restartTimer *time.Timer
+	var restartTick <-chan time.Time
+	var replies chan bool
+	outstanding := 0
+	cancelled := false
+	defer func() {
+		if restartTimer != nil {
+			restartTimer.Stop()
+		}
+	}()
+	schedule := func(delay time.Duration) {
+		replies = nil
+		if !h.raw || first.Relaunch == nil || latestUpdate == "" || cancelled {
+			return
+		}
+		if restartTimer == nil {
+			restartTimer = time.NewTimer(delay)
+		} else {
+			restartTimer.Reset(delay)
+		}
+		restartTick = restartTimer.C
+	}
+	notifyUpdate := func() {
+		for _, row := range h.rows {
+			select {
+			case <-row.update:
+			default:
+			}
+			row.update <- latestUpdate
+		}
+	}
 	for {
 		var tick <-chan time.Time
 		if h.menu {
@@ -298,12 +352,40 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 				continue
 			}
 			latestUpdate = label
+			cancelled = false
+			notifyUpdate()
+			schedule(2 * time.Second)
+		case <-restartTick:
+			restartTick = nil
+			if havePending || h.menu || h.closing != nil || h.awaitingPicker {
+				schedule(2 * time.Second)
+				continue
+			}
+			// Each event loop checks its own mutable state. Buffered replies
+			// let a keyboard event invalidate the probe without blocking a worker.
+			replies = make(chan bool, len(h.rows))
+			outstanding = len(h.rows)
 			for _, row := range h.rows {
 				select {
-				case <-row.update:
+				case <-row.idleProbe:
 				default:
 				}
-				row.update <- label
+				row.idleProbe <- replies
+			}
+		case idle := <-replies:
+			if !idle {
+				schedule(2 * time.Second)
+				continue
+			}
+			outstanding--
+			if outstanding == 0 {
+				request := first.Relaunch
+				request.Selected = slices.Index(h.rows, h.active)
+				for _, row := range h.rows {
+					root := row.root.Load()
+					request.Members = append(request.Members, profile.HostMember{ID: root.SavedID(), Profile: root.AgentProfile().Name})
+				}
+				return nil
 			}
 		case result := <-h.closing:
 			h.closing = nil
@@ -328,6 +410,19 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 				h.drawMenu()
 			}
 		case ev := <-read:
+			if latestUpdate != "" && first.Relaunch != nil && h.raw && (ev.key != 0 || ev.chord != "" || ev.pasted || ev.submit) {
+				if !h.menu && !ev.pasted && (ev.key == 7 || ev.chord == "ctrl+g") {
+					cancelled = h.restartWaiting.Load()
+					h.restartWaiting.Store(!cancelled)
+					if cancelled {
+						restartTick = nil
+					}
+					notifyUpdate()
+					schedule(0)
+					continue
+				}
+				schedule(2 * time.Second)
+			}
 			if h.menu && !ev.eof {
 				if id := h.menuInput(ev); id != "" {
 					pending = inputEvent{agentID: id}
@@ -348,6 +443,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, create 
 				return exit.err
 			}
 		case req := <-h.requests:
+			schedule(2 * time.Second)
 			if req.from != h.active {
 				req.reply <- errors.New("instance is no longer selected")
 				continue

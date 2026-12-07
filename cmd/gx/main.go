@@ -235,8 +235,16 @@ func run() error {
 	cli.Func("context-limit", "override skill or project instruction limit name=bytes|off (repeatable)", limits.Set)
 	args := os.Args[1:]
 	relaunched := len(args) > 0 && args[0] == "--upgrade-relaunch"
+	var restored *terminal.RelaunchRequest
 	if relaunched {
 		args = args[1:]
+		if len(args) > 0 && strings.HasPrefix(args[0], "--upgrade-roots=") {
+			restored = new(terminal.RelaunchRequest)
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(args[0], "--upgrade-roots=")), restored); err != nil || len(restored.Members) == 0 || restored.Selected < 0 || restored.Selected >= len(restored.Members) {
+				return errors.New("invalid upgrade session group")
+			}
+			args = args[1:]
+		}
 	}
 	askIndex := askCommandIndex(cli, args)
 	isAsk := askIndex >= 0
@@ -837,7 +845,14 @@ func run() error {
 		}
 		return &term, nil
 	}
-	first, err := openInstance(launch, agentName, resumeID, programResume)
+	firstProfile := agentName
+	if restored != nil {
+		firstProfile = restored.Members[0].Profile
+		if resumeID != "" {
+			firstProfile = ""
+		}
+	}
+	first, err := openInstance(launch, firstProfile, resumeID, programResume)
 	if err != nil {
 		return err
 	}
@@ -874,16 +889,16 @@ func run() error {
 			first.Updates = updates
 		}
 	}
-	err = terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), func(name, id string) (*terminal.Terminal, error) {
+	err = terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), restored, func(name, id string) (*terminal.Terminal, error) {
 		if id == "" && name == "" {
 			name = agentName
 		}
 		return openInstance(launchOptions{}, name, id, nil)
 	})
-	if err != nil || !restart.Requested {
+	if err != nil || len(restart.Members) == 0 {
 		return err
 	}
-	return &upgradeRestart{exe: restartExe, flags: launch.restartFlags, session: restart.Session, token: resumeToken}
+	return &upgradeRestart{exe: restartExe, flags: launch.restartFlags, roots: restart, token: resumeToken}
 }
 
 var errLoginHangup = errors.New("MCP login terminal disconnected")

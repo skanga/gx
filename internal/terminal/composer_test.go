@@ -40,6 +40,22 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	}
 }
 
+func TestEmptyHistoryEntryPreservesDraftUntilRestoredAndCleared(t *testing.T) {
+	var c composer
+	c.remember("earlier")
+	c.set("unsent")
+	c.edit(up)
+	c.edit(21)
+	if len(c.text) != 0 || !c.hasUnsentDraft() {
+		t.Fatal("empty history entry hid the unsent draft")
+	}
+	c.edit(down)
+	c.edit(21)
+	if c.hasUnsentDraft() {
+		t.Fatal("clearing the restored draft should allow a restart")
+	}
+}
+
 func TestViewportAndControls(t *testing.T) {
 	var c composer
 	c.set("012345世界")
