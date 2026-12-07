@@ -835,7 +835,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 			}
 		}
-		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history, a.Provider) {
+		requested := a.Session.SwapRequestedCompaction("")
+		if !rebuilt && requested != "" {
+			rebuilt, err = compact(requestCtx, 4, &compactionRequest{history, requestTools})
+			if err != nil {
+				if errors.Is(context.Cause(requestCtx), session.ErrSteered) {
+					a.Session.SwapRequestedCompaction(requested)
+				}
+				return model.Message{}, err
+			}
+			history = requestHistory()
+		} else if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history, a.Provider) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
 			if err != nil {
 				return model.Message{}, err

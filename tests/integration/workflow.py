@@ -137,6 +137,7 @@ codex_recovery_endings = {
 revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
+checkpoint_requests = []
 hosted_search_requests = []
 preview_target = threading.Event()
 preview_finish = threading.Event()
@@ -241,6 +242,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000}]}')
+                return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
                 return
@@ -263,7 +267,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -581,6 +585,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(403,b"")
             return
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
+                checkpoint_requests.append(request)
+                frame = {"type": "text-delta", "delta": "Session continued."}
+                if request.get("providerOptions", {}).get("openai", {}).get("compactionTrigger"):
+                    frame = {"type": "custom", "kind": "openai.compaction", "providerMetadata": {"openai": {"itemId": "scheduled-cmp"}}}
+                frames = [frame, {"type": "finish", "finishReason": {"unified": "stop"}}]
+                self.mcp_reply(200, "".join("data: " + json.dumps(f) + "\n\n" for f in frames).encode(), "text/event-stream")
+                return
             if self.headers.get("Authorization") == "Bearer search-fixture":
                 hosted_search_requests.append(request)
                 reply = [{"type":"text-delta", "delta":"See [release notes](https://example.com/release)."},
@@ -7736,6 +7748,36 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+def check_scheduled_checkpoint():
+    state = tmp / "scheduled-checkpoint"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="checkpoint-fixture")
+    t = Terminal(model="openai/gpt-6.1-sol", extra_env=env)
+    for n in range(1, 6):
+        exchange(t, f"Remember checkpoint turn {n}.")
+    def schedule():
+        t.send(b"/compact")
+        t.expect(b"Context will be compacted before your next message.")
+        t.expect(b"gx> ")
+    schedule()
+    schedule()
+    assert len(checkpoint_requests) == 5 and t.output.count(b"Compaction can drop the saved thinking") == 1
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Compaction cancelled. Try /compact again when ready.")
+    t.expect(b"gx> ")
+    exchange(t, "Remember checkpoint turn 6.")
+    assert len(checkpoint_requests) == 6
+    schedule()
+    exchange(t, "Remember checkpoint turn 7.")
+    assert len(checkpoint_requests) == 8
+    block, turn = checkpoint_requests[-2:]
+    assert block["providerOptions"]["openai"]["compactionTrigger"]
+    assert "checkpoint turn 3." in json.dumps(block["prompt"]) and "checkpoint turn 4." not in json.dumps(block["prompt"])
+    assert "scheduled-cmp" in json.dumps(turn["prompt"]) and "checkpoint turn 7." in json.dumps(turn["prompt"])
+    t.close(terminate=True)
+
+check_scheduled_checkpoint()
 search_state = tmp / "gateway-search-state"
 search_state.mkdir()
 (search_state / "settings.json").write_text(json.dumps({"session_titles": False}))

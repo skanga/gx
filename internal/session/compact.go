@@ -48,6 +48,16 @@ func validateCheckpoints(state snapshot) error {
 	return nil
 }
 
+// SwapRequestedCompaction schedules a checkpoint or consumes the pending
+// request when name is empty. Repeating the command can reuse its notice.
+func (s *Session) SwapRequestedCompaction(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.requestedCompaction
+	s.requestedCompaction = name
+	return previous
+}
+
 // CompactedTurnCalls returns tool identities folded out of the current
 // turn's provider request. Previous completed turns stay archived.
 func (s *Session) CompactedTurnCalls() []model.Call {

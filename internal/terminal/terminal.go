@@ -1818,6 +1818,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	defer disarmEscape()
+	cancelScheduledCompaction := func() bool {
+		if done != nil || t.Agent.Session.SwapRequestedCompaction("") == "" {
+			return false
+		}
+		t.hide()
+		t.print("Compaction cancelled. Try /compact again when ready.\n")
+		t.draw(prefix, &input)
+		return true
+	}
 	pressCtrlC := func() bool {
 		disarmEscape()
 		if t.settingCheck.answer != nil {
@@ -1827,6 +1836,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if picker != nil || waiting != nil || shortcutModel {
 			disarmExit()
 			interrupt()
+			return false
+		}
+		if cancelScheduledCompaction() {
 			return false
 		}
 		if workingTurn && (len(input.text) > 0 || len(t.images) > 0) {
@@ -3887,6 +3899,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				case 27:
 					switch {
+					case cancelScheduledCompaction():
+						continue
 					case waiting != nil || manualCompaction:
 						interrupt()
 					case workingTurn || hookRunning:
@@ -4194,6 +4208,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
+				if client != nil && client.Protocol == "gateway" && model.GatewayCompactionVendor(client.Model) != "" {
+					if t.Agent.Session.SwapRequestedCompaction(client.Model) != client.Model {
+						t.print(manualCompactionNotice(client.Model, t.raw) + "\n")
+					}
+					t.print("Context will be compacted before your next message.\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				t.Agent.Session.SwapRequestedCompaction("")
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)

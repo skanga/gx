@@ -130,6 +130,8 @@ type Session struct {
 	lock               *os.File
 	state              snapshot
 	pending            map[string]bool
+
+	requestedCompaction string // Model named by an idle /compact in this open session.
 }
 
 func location(root, repo string) (string, string, error) {
