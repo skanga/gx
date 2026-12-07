@@ -348,7 +348,8 @@ func (c *rpcClient) listPages(s *Server) error {
 				}
 				return errors.New("the server answered the list with an error")
 			}
-			if errors.Is(err, errDuplicate) || errors.Is(err, errInvalidCursor) {
+			var refusal catalogRefusal
+			if errors.As(err, &refusal) || errors.Is(err, errDuplicate) || errors.Is(err, errInvalidCursor) {
 				return err
 			}
 			return errListUnreadable
@@ -366,6 +367,9 @@ func (c *rpcClient) listPages(s *Server) error {
 			if expires.IsZero() || due.Before(expires) {
 				expires = due
 			}
+		}
+		if result["tools"] == nil {
+			return errListUnreadable
 		}
 		var rows []json.RawMessage
 		if json.Unmarshal(result["tools"], &rows) != nil || rows == nil {

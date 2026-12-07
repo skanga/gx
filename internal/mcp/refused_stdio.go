@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -70,12 +71,28 @@ func refusedResponseID(line []byte) string {
 	return id
 }
 
-func decodeEnvelope(line []byte) (map[string]json.RawMessage, string) {
+func decodeEnvelope(line []byte) (map[string]json.RawMessage, error) {
 	msg, err := object(line)
 	if err != nil {
-		return nil, "it isn't valid JSON-RPC"
+		if err == errDuplicate {
+			return nil, err
+		}
+		return nil, errors.New("it isn't valid JSON-RPC")
 	}
-	return msg, envelopeProblem(msg)
+	if why := envelopeProblem(msg); why != "" {
+		return nil, errors.New(why)
+	}
+	if raw := msg["error"]; raw != nil {
+		f, err := object(raw)
+		if err == errDuplicate {
+			return nil, err
+		}
+		var code *int64
+		if err != nil || json.Unmarshal(f["code"], &code) != nil || code == nil || len(f["message"]) == 0 || f["message"][0] != '"' {
+			return nil, errors.New("its error isn't an error object")
+		}
+	}
+	return msg, nil
 }
 
 func envelopeProblem(msg map[string]json.RawMessage) string {
@@ -101,23 +118,19 @@ func envelopeProblem(msg map[string]json.RawMessage) string {
 	if id != nil && !bytes.ContainsRune([]byte(`"-0123456789n`), rune(id[0])) {
 		return "it isn't valid JSON-RPC"
 	}
-	if raw := msg["result"]; raw != nil {
-		if raw[0] != '{' {
-			return "its result isn't an object"
-		}
-		return ""
-	}
-	var failure struct {
-		Code    *int64
-		Message *string
-	}
-	if json.Unmarshal(msg["error"], &failure) != nil || failure.Code == nil || failure.Message == nil {
-		return "its error isn't an error object"
+	if raw := msg["result"]; raw != nil && raw[0] != '{' {
+		return "its result isn't an object"
 	}
 	return ""
 }
 
-func malformedReply(line []byte, why string) wireReply {
+func malformedReply(line []byte, problem error) wireReply {
+	why := problem.Error()
+	listErr := errListUnreadable
+	if problem == errDuplicate {
+		listErr = errDuplicate
+		why = "it isn't valid JSON-RPC"
+	}
 	n := min(80, len(line))
 	for n > 0 && n < len(line) && line[n]&0xc0 == 0x80 {
 		n--
@@ -134,10 +147,10 @@ func malformedReply(line []byte, why string) wireReply {
 		excerpt = append(excerpt, '.', '.', '.')
 	}
 	raw, _ := json.Marshal(map[string]any{"code": -32600, "message": "invalid reply (" + why + "): " + string(excerpt)})
-	return wireReply{msg: map[string]json.RawMessage{"error": raw}}
+	return wireReply{msg: map[string]json.RawMessage{"error": raw}, listErr: listErr}
 }
 
-func (c *rpcClient) refuseStdioLine(line []byte, why string) {
+func (c *rpcClient) refuseStdioLine(line []byte, why error) {
 	id := refusedResponseID(line)
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()

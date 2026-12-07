@@ -193,8 +193,17 @@ func (o *sharedOwner) serve(peer ownerStream) {
 			})()
 		}
 		response, err := server.conn.exchangeStdio(upstream, next.Method, ctx)
-		if errors.Is(err, malformedRound) {
-			return map[string]json.RawMessage{"gx/malformed": json.RawMessage("true"), "result": json.RawMessage("{}")}, nil
+		var malformed json.RawMessage
+		switch err {
+		case malformedRound:
+			malformed = json.RawMessage("true")
+		case errDuplicate:
+			malformed = json.RawMessage(`"duplicate"`)
+		case errListUnreadable:
+			malformed = json.RawMessage(`"unreadable"`)
+		}
+		if malformed != nil {
+			return map[string]json.RawMessage{"gx/malformed": malformed, "result": json.RawMessage("{}")}, nil
 		}
 		delete(response, "gx/malformed")
 		return response, err

@@ -137,9 +137,10 @@ func (e *lostToolCall) Error() string { return "The tool may have run." }
 func (e *lostToolCall) Unwrap() error { return e.cause }
 
 type wireReply struct {
-	cancel bool
-	msg    map[string]json.RawMessage
-	err    error
+	listErr error // Local decoder diagnostic for a tools/list request.
+	cancel  bool
+	msg     map[string]json.RawMessage
+	err     error
 }
 
 func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
@@ -189,12 +190,26 @@ func (c *rpcClient) exchangeStdio(req map[string]any, method string, ctx context
 		c.pendingMu.Unlock()
 		return nil, ctx.Err()
 	}
+	if method == "tools/list" && reply.listErr != nil {
+		return nil, reply.listErr
+	}
 	if reply.cancel {
 		c.cancelStdio(req["id"].(int))
 		return nil, malformedRound
 	}
-	if c.sharedPeer && string(reply.msg["gx/malformed"]) == "true" {
-		return nil, malformedRound
+	if c.sharedPeer {
+		switch string(reply.msg["gx/malformed"]) {
+		case "true":
+			return nil, malformedRound
+		case `"duplicate"`:
+			if method == "tools/list" {
+				return nil, errDuplicate
+			}
+		case `"unreadable"`:
+			if method == "tools/list" {
+				return nil, errListUnreadable
+			}
+		}
 	}
 	if reply.err != nil {
 		if method == "tools/call" {
@@ -271,7 +286,7 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 			continue
 		}
 		msg, why := decodeEnvelope(line)
-		if why != "" {
+		if why != nil {
 			c.refuseStdioLine(line, why)
 			continue
 		}

@@ -188,6 +188,13 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		return nil, errSessionRejected
 	}
 	if status < 200 || status >= 300 {
+		if method == "tools/list" && status != http.StatusUnauthorized && !(status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "") {
+			words := fmt.Sprintf("the server answered the list with HTTP %d", status)
+			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+				words += ", which is temporary"
+			}
+			return nil, catalogRefusal(words)
+		}
 		if method != "server/discover" || (status != 400 && status != 404 && status != 405) {
 			return nil, statusErr
 		}
@@ -211,16 +218,16 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		if len(raw) > maxMessageBytes {
 			return nil, errMessageTooLarge
 		}
-		var why string
+		var why error
 		msg, why = decodeEnvelope(raw)
-		if why != "" {
+		if why != nil {
 			return nil, malformedRound
 		}
 	case "text/event-stream":
 		if !modern && (method == "tools/call" || method == "tools/list") {
 			msg, err = w.legacyEventResponse(resp, id, req.Context(), cancelStream, method)
 		} else {
-			msg, err = w.readEventResponse(resp.Body, id, req.Context(), cancelStream, maxMessageBytes, nil)
+			msg, err = w.readEventResponse(resp.Body, id, method, req.Context(), cancelStream, maxMessageBytes, nil)
 		}
 		if cause := context.Cause(req.Context()); cause != nil {
 			return nil, cause
@@ -229,6 +236,9 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 			return nil, err
 		}
 	default:
+		if method == "tools/list" {
+			return nil, catalogRefusal("the list is not valid JSON")
+		}
 		return nil, errors.New("unsupported MCP HTTP response content type")
 	}
 	if string(msg["jsonrpc"]) != `"2.0"` || responseID(msg["id"]) != id {
@@ -287,7 +297,7 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 	cursor := ""
 	delay := time.Second
 	for resumes := 0; ; resumes++ {
-		msg, err := w.readEventResponse(resp.Body, id, ctx, cancel, maxMessageBytes, func(event streamEvent) {
+		msg, err := w.readEventResponse(resp.Body, id, method, ctx, cancel, maxMessageBytes, func(event streamEvent) {
 			if event.id != "" {
 				cursor = event.id
 			}
@@ -339,9 +349,11 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 
 // SSE accepts CR, LF and CRLF. Return as soon as the matching event finishes,
 // including when the server keeps its response body open.
-func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Context, cancel context.CancelCauseFunc, limit int, onEvent func(streamEvent)) (map[string]json.RawMessage, error) {
+func (w *httpWire) readEventResponse(body io.Reader, id, method string, ctx context.Context, cancel context.CancelCauseFunc, limit int, onEvent func(streamEvent)) (map[string]json.RawMessage, error) {
 	var result map[string]json.RawMessage
-	err := readEventStream(body, func(msg map[string]json.RawMessage) bool {
+	var listErr error
+	err := readEventStream(body, func(reply wireReply) bool {
+		msg := reply.msg
 		if msg["method"] != nil {
 			if cancel != nil && supportsDirect(w.version) && string(msg["jsonrpc"]) == `"2.0"` {
 				err := w.direct.route(ctx, msg, func(replyCtx context.Context, reply map[string]any) error {
@@ -364,6 +376,9 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 		if responseID(msg["id"]) != id {
 			return false
 		}
+		if method == "tools/list" {
+			listErr = reply.listErr
+		}
 		result = msg
 		return true
 	}, limit, onEvent, func() {
@@ -372,11 +387,14 @@ func (w *httpWire) readEventResponse(body io.Reader, id string, ctx context.Cont
 		defer c.pendingMu.Unlock()
 		c.armRefusal(id, c.pending[id])
 	})
+	if listErr != nil {
+		return nil, listErr
+	}
 	return result, err
 }
 
 func readEvents(body io.Reader, visit func(map[string]json.RawMessage) bool) error {
-	return readEventStream(body, visit, maxMessageBytes, nil, nil)
+	return readEventStream(body, func(reply wireReply) bool { return visit(reply.msg) }, maxMessageBytes, nil, nil)
 }
 
 type streamEvent struct {
@@ -386,7 +404,7 @@ type streamEvent struct {
 }
 
 // Commit an event ID only once its complete SSE event has arrived.
-func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool, limit int, onEvent func(streamEvent), refused func()) error {
+func readEventStream(body io.Reader, visit func(wireReply) bool, limit int, onEvent func(streamEvent), refused func()) error {
 	reader := bufio.NewReader(body)
 	var line, data bytes.Buffer
 	skipLF := false
@@ -423,17 +441,17 @@ func readEventStream(body io.Reader, visit func(map[string]json.RawMessage) bool
 			if data.Len() > 1 && (event == "" || event == "message") {
 				raw := bytes.TrimSuffix(data.Bytes(), []byte{'\n'})
 				msg, why := decodeEnvelope(raw)
-				if why != "" {
-					msg = nil
+				reply := wireReply{msg: msg}
+				if why != nil {
 					if id := refusedResponseID(raw); id != "" {
-						msg = malformedReply(raw, why).msg
-						msg["id"] = json.RawMessage(id)
-						msg["jsonrpc"] = json.RawMessage(`"2.0"`)
+						reply = malformedReply(raw, why)
+						reply.msg["id"] = json.RawMessage(id)
+						reply.msg["jsonrpc"] = json.RawMessage(`"2.0"`)
 					} else if refused != nil {
 						refused()
 					}
 				}
-				if msg != nil && visit(msg) {
+				if reply.msg != nil && visit(reply) {
 					return nil
 				}
 			}

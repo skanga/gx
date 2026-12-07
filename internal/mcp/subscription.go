@@ -231,7 +231,8 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 		}
 		return false
 	}
-	err = readEventStream(resp.Body, func(msg map[string]json.RawMessage) bool {
+	err = readEventStream(resp.Body, func(reply wireReply) bool {
+		msg := reply.msg
 		// Only the response on the original exchange can arm a tool's waiter.
 		if msg["id"] == nil && msg["method"] != nil && msg["error"] == nil && msg["result"] == nil {
 			c.completions.observe(msg)

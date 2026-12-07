@@ -1000,3 +1000,36 @@ func TestMalformedHTTPBodyEndsCallAndConnectionRemainsUsable(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPToolListDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		status          int
+		typ, body, want string
+	}{
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","result":{},"resul\u0074":{}}`, errDuplicate.Error()},
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","result":`, errListUnreadable.Error()},
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid reply"}}`, "the server answered the list with an error"},
+		{200, "application/json", `{"id":1,"jsonrpc":"2.0","result":{"tools":null}}`, `"tools" is not a list`},
+		{200, "application/json", "broken", errListUnreadable.Error()},
+		{200, "text/plain", "private", "the list is not valid JSON"},
+		{403, "text/plain", "private", "the server answered the list with HTTP 403"},
+		{429, "text/plain", "private", "the server answered the list with HTTP 429, which is temporary"},
+		{500, "text/plain", "private", "the server answered the list with HTTP 500"},
+		{503, "text/plain", "private", "the server answered the list with HTTP 503, which is temporary"},
+	} {
+		c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+		c.modern = true
+		c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			body := tc.body
+			if tc.typ == "text/event-stream" {
+				body = "data: " + body + "\n\n"
+			}
+			return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		err := c.list(&Server{})
+		c.close()
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%d %s %q: got %v, want %s", tc.status, tc.typ, tc.body, err, tc.want)
+		}
+	}
+}

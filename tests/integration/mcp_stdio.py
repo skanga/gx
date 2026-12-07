@@ -166,6 +166,14 @@ for line in sys.stdin:
                       "inputSchema":{"type":"object", "description":"argument docs " * 12}} for i in range(8)]
             send(dict(id=msg["id"], result={"resultType":"complete", "tools":tools}))
             continue
+        if mode.startswith("bad-list-"):
+            tail = {"version": '"jsonrpc":"1.0","result":{"tools":[]}}',
+                    "duplicate": '"jsonrpc":"2.0","result":{},"resul\\u0074":{}}',
+                    "truncated": '"jsonrpc":"2.0","result":',
+                    "no-tools": '"jsonrpc":"2.0","result":{"nextCursor":null}}',
+                    "error": '"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid reply"}}'}
+            print('{"id":%d,' % msg["id"] + tail[mode[9:]], flush=True)
+            continue
         if mode == "refuse":
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue
