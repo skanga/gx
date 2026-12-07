@@ -7823,6 +7823,23 @@ project_file.write_text(json.dumps({"mcpServers": {
     "project-docs": {"command": "touch", "args": [str(marker)]},
     "missing": {"command": "sensitive-prefix-${GX_FIXTURE_UNSET}"},
 }}))
+# Browsing and cancelling approval must leave the project command dormant.
+t = Terminal()
+t.send(b"/mcp")
+t.expect(b"MCP servers")
+os.write(t.fd, b"project-docs\r")
+t.expect(b"Tools need project approval.")
+os.write(t.fd, b"\r")
+t.expect(b"Approve project-docs?")
+t.expect(b"mcp-process-started")
+os.write(t.fd, b"\x1b")
+t.expect(b"Tools need project approval.")
+os.write(t.fd, b"\x1b")
+t.expect(b"MCP servers")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+t.close()
+assert not marker.exists()
 # Server-name completion reads inventory and respects project scope.
 t = Terminal()
 os.write(t.fd, b"/mcp approve ")
@@ -8809,6 +8826,18 @@ assert "fixture (ready)" in requests[0]["messages"][0]["content"]
 t.send(b"/mcp show fixture")
 t.expect(b"  status     ready, 2 tools")
 t.expect(b"gx> ")
+assert wire.read_text().count("server/discover") == 1
+t.send(b"/mcp")
+t.expect(b"MCP servers")
+os.write(t.fd, b"fixture\r")
+t.expect(b"  Tools")
+os.write(t.fd, b"unmatched-tool")
+t.expect(b"No matching tools.")
+os.write(t.fd, b"\x1b")
+t.expect(b"MCP servers")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+assert lifecycle.read_text().splitlines() == [first_start]
 assert wire.read_text().count("server/discover") == 1
 # Completion follows the active process, then picks up an edited definition
 # while the menu stays open. Reading the new status cannot start the server.

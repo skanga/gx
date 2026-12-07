@@ -24,7 +24,16 @@ type liveCompletion struct {
 }
 
 type ServerCompletion struct {
-	Name, Source, Description string
+	Name, Source, Description, Mod string
+	key                            inventoryKey
+}
+
+func (row ServerCompletion) matches(s Server) bool {
+	return row.Name == s.Name && row.key == (inventoryKey{s.identity, s.Source, s.File, s.Status})
+}
+
+func (row ServerCompletion) SameDefinition(other ServerCompletion) bool {
+	return row.Name == other.Name && row.key == other.key
 }
 
 func (r *Runtime) publishCompletions(connecting string) {
@@ -74,7 +83,7 @@ func (v *CompletionStatuses) Servers(storage, cwd string, allowed profile.NameLi
 				}
 			}
 		}
-		result = append(result, ServerCompletion{s.Name, s.Source, desc})
+		result = append(result, ServerCompletion{Name: s.Name, Source: s.Source, Description: desc, Mod: s.Mod, key: inventoryKey{s.identity, s.Source, s.File, s.Status}})
 	}
 	return result
 }

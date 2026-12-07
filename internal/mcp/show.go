@@ -12,13 +12,27 @@ import (
 
 var ErrReported = errors.New("MCP server is not ready")
 
-func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool) error {
-	result := struct {
-		Server
-		Version *string `json:"version"`
-		URL     *string `json:"url"`
-		Command *string `json:"command"`
-	}{Server: s}
+type ServerDetails struct {
+	Server
+	Version *string `json:"version"`
+	URL     *string `json:"url"`
+	Command *string `json:"command"`
+}
+
+// Inspect reads the selected server through the session's existing catalog connection.
+func (r *Runtime) Inspect(ctx context.Context, storage, cwd string, selected ServerCompletion) (ServerDetails, error) {
+	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+		return ServerDetails{}, err
+	}
+	s := r.server(selected.Name)
+	if s == nil || !selected.matches(*s) {
+		return ServerDetails{}, fmt.Errorf("MCP server %q changed; reopen it", selected.Name)
+	}
+	return r.inspect(ctx, *s)
+}
+
+func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) {
+	result := ServerDetails{Server: s}
 	result.Tools = []Tool{}
 	if s.Transport == "stdio" {
 		result.Command = &s.target
@@ -32,7 +46,7 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 				err = nil
 			}
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return result, ctx.Err()
 			}
 			if err != nil {
 				msg := safeText(err.Error())
@@ -49,6 +63,14 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 		} else {
 			result.Status = "not_supported"
 		}
+	}
+	return result, nil
+}
+
+func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool) error {
+	result, err := r.inspect(ctx, s)
+	if err != nil {
+		return err
 	}
 	if asJSON {
 		if err := json.NewEncoder(out).Encode(result); err != nil {

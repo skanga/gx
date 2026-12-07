@@ -1613,10 +1613,40 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	statusOffset := -1
 	var helpMenu *commandHelp
+	var browser *mcpMenu
+	var inspecting *mcp.ServerCompletion
+	var details *mcp.ServerDetails
+	var nextBrowserRefresh time.Time
+	startInspection := func(selected mcp.ServerCompletion) {
+		browser.open = &selected
+		browser.detail = nil
+		browser.notice = ""
+		browser.detailIndex = 0
+		browser.toolFilter.clear()
+		cwd, err := os.Getwd()
+		if err != nil {
+			browser.notice = err.Error()
+			return
+		}
+		ctx, stop := context.WithCancel(turns)
+		cancel = stop
+		done = make(chan error, 1)
+		inspecting = browser.open
+		details = new(mcp.ServerDetails)
+		go func(out *mcp.ServerDetails, result chan error, r *mcp.Runtime, storage string) {
+			var err error
+			*out, err = r.Inspect(ctx, storage, cwd, selected)
+			result <- err
+		}(details, done, t.Agent.MCP, t.Agent.Profile)
+	}
 	var settingsMenu *settingsPanel
 	usage := usagePanel{index: 2}
 	defer usage.close()
 	drawStatus := func(offset int) int {
+		if browser != nil {
+			t.drawMCPMenu(browser)
+			return 0
+		}
 		if settingsMenu != nil {
 			t.drawSettings(settingsMenu, historyEnabled)
 			return 0
@@ -2260,6 +2290,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			statusOffset = -1
 			settingsMenu = nil
 			helpMenu = nil
+			browser = nil
 			usage.close()
 			savedDraft = input
 			input = composer{}
@@ -2336,8 +2367,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 			serverMenuTick = time.After(time.Until(input.slash.loaded.Add(serverCompletionInterval)))
 		}
+		if browser != nil {
+			serverMenuTick = time.After(time.Until(nextBrowserRefresh))
+		}
 		select {
 		case <-serverMenuTick:
+			if browser != nil {
+				before := browser.servers
+				valid := browser.update(input.loadServers())
+				if !valid && inspecting != nil {
+					cancel()
+				}
+				nextBrowserRefresh = time.Now().Add(serverCompletionInterval)
+				if !valid || !slices.Equal(before, browser.servers) {
+					t.drawMCPMenu(browser)
+				}
+				continue
+			}
 			if input.refreshServerMenu() {
 				redraw()
 			}
@@ -2527,6 +2573,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					statusOffset = -1
 					settingsMenu = nil
 					helpMenu = nil
+					browser = nil
 					usage.close()
 					t.hide()
 					t.draw(prefix, &input)
@@ -2554,6 +2601,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			childFinished = nil
 		case err := <-done:
+			if inspecting != nil {
+				if browser != nil && browser.open == inspecting && browser.update(input.loadServers()) {
+					if err != nil {
+						browser.notice = err.Error()
+					} else {
+						browser.detail = details
+					}
+				}
+				inspecting, details = nil, nil
+				cancel()
+				cancel, done = nil, nil
+				redraw()
+				continue
+			}
 			mainRan := directChildID == "" || t.Agent.Session.TurnCount() != initialMainTurns
 			if directChildID != "" && err == nil && t.Agent.Session.HasPendingForegroundWork() {
 				checkedSession = nil
@@ -2658,6 +2719,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.close()
 				statusOffset = -1
 				helpMenu = nil
+				browser = nil
 			}
 			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
 				teamAction = ""
@@ -2772,6 +2834,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				statusOffset = -1
 				settingsMenu = nil
 				helpMenu = nil
+				browser = nil
 				usage.close()
 				if ev.agentID != t.Agent.Session.ID() {
 					list := &agentList{drafts: childDrafts, selected: ev.agentID}
@@ -3337,6 +3400,33 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.drawSettings(settingsMenu, historyEnabled)
 				continue
 			}
+			if browser != nil {
+				switch ev.key {
+				case 3, 4, 27:
+					if inspecting != nil {
+						cancel()
+					}
+					if browser.back() {
+						browser = nil
+						statusOffset = -1
+						t.hide()
+						t.draw(prefix, &input)
+						continue
+					}
+				case '\r', '\n':
+					if done != nil {
+						continue
+					}
+					if !browser.update(input.loadServers()) {
+						break
+					}
+					browser.enter(t, turns, input.loadServers, startInspection)
+				default:
+					browser.edit(ev, input.loadServers)
+				}
+				t.drawMCPMenu(browser)
+				continue
+			}
 			if helpMenu != nil {
 				switch ev.key {
 				case 3, 27:
@@ -3838,6 +3928,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			selectedSkills := input.selectedSkills()
 			if !shortcutCommand {
 				rememberInput(line)
+			}
+			if t.raw && line == "/mcp" && done == nil {
+				browser = &mcpMenu{}
+				browser.refresh(input.loadServers())
+				nextBrowserRefresh = time.Now().Add(serverCompletionInterval)
+				statusOffset = 0
+				t.drawMCPMenu(browser)
+				continue
 			}
 			if t.raw && line == "/help" {
 				overDraft := len(t.images) > 0 || shortcutCommand && (len(input.text) > 0 || input.draft.visible != "")
