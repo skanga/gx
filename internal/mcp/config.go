@@ -25,6 +25,8 @@ import (
 )
 
 type Server struct {
+	oauth                  oauthConfig
+	oauthSecret            string
 	alwaysLoaded           bool
 	required               bool
 	admission              *string
@@ -161,6 +163,9 @@ func validateEndpoint(raw string) error {
 			return errors.New("invalid HTTP endpoint address")
 		}
 	}
+	if strings.HasSuffix(endpoint.Host, ":") {
+		return errors.New("invalid HTTP endpoint port")
+	}
 	if port := endpoint.Port(); port != "" {
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return errors.New("invalid HTTP endpoint port")
@@ -178,6 +183,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		OperationTimeout          int64 `json:"operation_timeout_ms"`
 		Timeout                   int64 `json:"startup_timeout_ms"`
 		Type, URL, Cwd            string
+		OAuth                     json.RawMessage `json:"oauth"`
 		Command                   json.RawMessage
 		Args                      []string
 		Enabled                   *bool
@@ -266,6 +272,11 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		if cfg.Bearer != "" && seenHeaders["authorization"] {
 			return errors.New("conflicting bearer token and Authorization header")
 		}
+		oauth, err := parseOAuthConfig(cfg.OAuth)
+		if err != nil {
+			return err
+		}
+		s.oauth = oauth
 		s.Transport = cfg.Type
 		if s.Transport == "streamable-http" {
 			s.Transport = "http"
@@ -360,6 +371,14 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			if cfg.Bearer != "" && !setEnvHeader("Authorization", cfg.Bearer, "Bearer ") {
 				return nil
 			}
+			if s.oauth.ClientSecretEnv != "" {
+				secret, ok := os.LookupEnv(s.oauth.ClientSecretEnv)
+				if !ok {
+					s.Status, s.missing = "missing_env", s.oauth.ClientSecretEnv
+					return nil
+				}
+				s.oauthSecret = secret
+			}
 			for k, v := range s.headers {
 				if !validHTTPHeader(k, v) {
 					return errors.New("invalid expanded HTTP header")
@@ -403,6 +422,9 @@ func (s *Server) setIdentity(raw json.RawMessage) error {
 		return err
 	}
 	values := []any{definition, s.argv, s.env, s.cwd, s.endpoint, s.headers}
+	if s.oauth.ClientSecretEnv != "" {
+		values = append(values, s.oauthSecret)
+	}
 	if s.Mod != "" {
 		values = append(values, s.modDir)
 	}
