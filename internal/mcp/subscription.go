@@ -42,6 +42,14 @@ func (c *rpcClient) observe(msg map[string]json.RawMessage) bool {
 	if string(msg["jsonrpc"]) != `"2.0"` {
 		return false
 	}
+	if string(msg["method"]) == `"notifications/elicitation/complete"` && msg["id"] == nil && msg["result"] == nil && msg["error"] == nil {
+		params, _ := object(msg["params"])
+		var id string
+		if jsonString(params["elicitationId"], &id) {
+			c.editorURLs.complete(id)
+		}
+		return false
+	}
 	if string(msg["method"]) == `"notifications/progress"` && msg["id"] == nil {
 		if msg["result"] == nil && msg["error"] == nil {
 			c.receiveProgress(msg["params"])

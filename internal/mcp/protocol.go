@@ -41,8 +41,10 @@ type rpcClient struct {
 	version                  string
 	direct                   directSlot
 	completions              urlCompletions
+	editorURLs               legacyEditorURLs
 	sharedPeer               bool
 	ownerURLCompletions      bool
+	ownerEditorURLs          bool
 	ownerRequestCancellation bool
 	dead                     atomic.Bool
 	changed                  func()
@@ -191,6 +193,7 @@ func (c *rpcClient) legacyExchange(req map[string]any, method string) (map[strin
 		}
 	}
 	w.stopLegacyListener()
+	c.editorURLs.reset()
 	w.sessionMu.Lock()
 	w.session, w.version = "", ""
 	w.sessionMu.Unlock()
@@ -292,13 +295,10 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 
 func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessage, error) {
 	caps := map[string]any{}
-	if c.forms && c.editorInput.allows(EditorForm) && supportsDirect(requested) {
+	if c.forms && supportsDirect(requested) && (requested == "2025-11-25" || c.editorInput.allows(EditorForm)) {
 		modes := map[string]any{}
 		if requested == "2025-11-25" {
-			modes["form"] = struct{}{}
-			if c.editorInput == 0 {
-				modes["url"] = struct{}{}
-			}
+			modes = c.editorInput.capabilities()
 		}
 		caps["elicitation"] = modes
 	}

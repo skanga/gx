@@ -1033,3 +1033,62 @@ func TestHTTPToolListDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyHTTPCompletionAfterEditorTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.version = "2025-11-25"
+	c.http.version = c.version
+	c.editorInput = EditorURL
+	accepted := make(chan struct{})
+	published := 0
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			var events strings.Builder
+			for _, id := range []string{"unknown", "consent", "consent"} {
+				fmt.Fprintf(&events, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/elicitation/complete\",\"params\":{\"elicitationId\":%q}}\n\n", id)
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(events.String()))}, nil
+		}
+		defer r.Body.Close()
+		var msg map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		if msg["method"] == nil {
+			if string(msg["id"]) != "9001" || string(msg["result"]) != `{"action":"accept"}` {
+				return nil, fmt.Errorf("unexpected consent response %v", msg)
+			}
+			close(accepted)
+			return &http.Response{StatusCode: 202, Header: http.Header{}, Body: http.NoBody}, nil
+		}
+		reader, writer := io.Pipe()
+		go func() {
+			defer writer.Close()
+			fmt.Fprint(writer, "data: "+`{"jsonrpc":"2.0","id":9001,"method":"elicitation/create","params":{"mode":"url","message":"Approve","elicitationId":"consent","url":"https://example.test/consent"}}`+"\n\n")
+			select {
+			case <-accepted:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprintf(writer, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n\n", msg["id"])
+		}()
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+	})
+	ask := func(ctx context.Context, server string, form Form) (FormAnswer, error) {
+		if form.Browser == nil || form.Browser.id != "consent" {
+			return FormAnswer{}, errors.New("missing consent request")
+		}
+		return FormAnswer{Action: "accept", OnComplete: func() { published++ }}, nil
+	}
+	_, err := c.legacyTool(ctx, "fixture", map[string]any{"name": "echo"}, ask)
+	if err != nil || published != 0 {
+		t.Fatalf("tool returned %v with %d completions", err, published)
+	}
+	c.http.legacyListenOnce(ctx, c.rpcClient, "", func(string) {})
+	if published != 1 {
+		t.Fatalf("received %d completions", published)
+	}
+}

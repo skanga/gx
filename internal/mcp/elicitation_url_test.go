@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestBrowserDestination(t *testing.T) {
@@ -55,5 +56,45 @@ func TestURLRoundChecksAllQuestionsBeforeConsent(t *testing.T) {
 		if err != tc.err {
 			t.Errorf("%s: %v", tc.url, err)
 		}
+	}
+}
+
+func TestLegacyEditorURLCannotCompleteAReusedID(t *testing.T) {
+	for _, ending := range []string{"expired", "disconnected", "session renewed", "declined"} {
+		t.Run(ending, func(t *testing.T) {
+			var urls legacyEditorURLs
+			peer, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			old := urls.reserve("source", peer)
+			if old == nil || urls.reserve("source", peer) != nil {
+				t.Fatal("source ID must have one claimant")
+			}
+			urls.complete("source")
+			switch ending {
+			case "expired":
+				old.expires = time.Now().Add(-time.Second)
+			case "disconnected":
+				urls.detach(peer)
+			case "session renewed":
+				urls.reset()
+			case "declined":
+				urls.answer(old, nil)
+			}
+			next := urls.reserve("source", nil)
+			if next == nil {
+				t.Fatal("released source ID still reserved")
+			}
+			urls.answer(old, func() { t.Error("superseded consent published") })
+			published := 0
+			urls.answer(next, func() { published++ })
+			if published != 0 {
+				t.Fatal("new consent inherited the old completion")
+			}
+			urls.complete("source")
+			urls.complete("source")
+			if published != 1 {
+				t.Fatalf("received %d completions", published)
+			}
+		})
 	}
 }

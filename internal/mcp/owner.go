@@ -214,8 +214,12 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
 		return
 	}
+	editorURLs := string(req.Params["editorURLs"]) == "true" && string(req.Params["forms"]) == "true"
+	if editorURLs {
+		defer server.conn.editorURLs.detach(peerCtx)
+	}
 	parallel := server.conn.independentCalls() && string(req.Params["requestCancellation"]) == "true"
-	if send(map[string]any{"id": req.ID, "result": map[string]any{"requestCancellation": parallel, "version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true}}) != nil {
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"requestCancellation": parallel, "version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true, "editorURLs": true}}) != nil {
 		return
 	}
 	go func() {
@@ -327,20 +331,13 @@ func (o *sharedOwner) serve(peer ownerStream) {
 					return
 				default:
 				}
-				ctx, cancel := context.WithCancel(context.Background())
-				finish := server.conn.direct.begin(ctx, func(ctx context.Context, raw json.RawMessage) map[string]any {
-					if string(req.Params["forms"]) != "true" {
-						return directError(-32601, "Method not found")
-					}
-					return relay.ask(ctx, raw, send, done)
-				})
+				finish := relay.beginCall(peerCtx, server, req, send, editorURLs)
 				if server.version == "2025-11-25" && string(req.Params["forms"]) == "true" && string(req.Params["urlCompletions"]) == "true" {
 					waitRequest = next.ID
 					wait, releaseWait = server.conn.completions.watch(upstream["id"].(int))
 				}
 				response, err = exchange(peerCtx, upstream, next)
-				cancel()
-				finish()
+				finish(err != nil || response["error"] != nil)
 				<-server.legacyCalls
 			} else {
 				response, err = exchange(peerCtx, upstream, next)
@@ -399,7 +396,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": client.editorInput == 0, "requestCancellation": true})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": client.editorInput == 0, "editorURLs": client.editorInput&EditorURL != 0, "requestCancellation": true})
 		if err != nil {
 			return "", false, err
 		}
@@ -413,6 +410,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		}
 		client.ownerRequestCancellation = string(result["requestCancellation"]) == "true"
 		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
+		client.ownerEditorURLs = string(result["editorURLs"]) == "true"
 		client.keepInstructions(result)
 		client.version = version
 		client.modern = version == modernVersion
@@ -472,5 +470,52 @@ func (r *directRelay) ask(ctx context.Context, params json.RawMessage, send func
 	case <-ctx.Done():
 		_ = send(map[string]any{"method": "notifications/cancelled", "params": map[string]string{"requestId": id}})
 		return directError(-32603, "Elicitation interrupted")
+	}
+}
+
+// Register the upstream URL before forwarding its question. Only the peer that
+// accepts the question can receive a later completion for this source ID.
+func (r *directRelay) beginCall(peerCtx context.Context, server *ownedServer, req ownerRequest, send func(map[string]any) error, editorURLs bool) func(bool) {
+	ctx, cancel := context.WithCancel(peerCtx)
+	var reservations []*legacyEditorURL
+	finish := server.conn.direct.begin(ctx, func(raw json.RawMessage) directQuestion {
+		var p *legacyEditorURL
+		if editorURLs && server.version == "2025-11-25" {
+			form, err := parseInputParams(raw, server.version)
+			if err == nil && form.Browser != nil {
+				p = server.conn.editorURLs.reserve(form.Browser.id, peerCtx)
+				if p == nil {
+					return func(context.Context) map[string]any { return directError(-32602, "Unavailable elicitation ID") }
+				}
+				reservations = append(reservations, p)
+			}
+		}
+		return func(ctx context.Context) map[string]any {
+			if string(req.Params["forms"]) != "true" {
+				return directError(-32601, "Method not found")
+			}
+			reply := r.ask(ctx, raw, send, peerCtx.Done())
+			if p != nil {
+				result, _ := reply["result"].(json.RawMessage)
+				fields, _ := object(result)
+				var forward func()
+				if string(fields["action"]) == `"accept"` && ctx.Err() == nil {
+					forward = func() {
+						_ = send(map[string]any{"method": "notifications/elicitation/complete", "params": map[string]string{"elicitationId": p.id}})
+					}
+				}
+				server.conn.editorURLs.answer(p, forward)
+			}
+			return reply
+		}
+	})
+	return func(failed bool) {
+		cancel()
+		finish()
+		if failed {
+			for _, p := range reservations {
+				server.conn.editorURLs.answer(p, nil)
+			}
+		}
 	}
 }

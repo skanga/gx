@@ -34,6 +34,15 @@ def change_catalog(listen_id):
     send(dict(id="observed-change", method="ping", params={}))
 
 
+def direct_completions():
+    trigger = Path(os.environ["DIRECT_COMPLETE"])
+    while not trigger.exists():
+        time.sleep(.01)
+    for eid in ("unknown", "legacy-private", "legacy-private"):
+        send(dict(method="notifications/elicitation/complete", params={"elicitationId": eid}))
+    send(dict(id="completion-barrier", method="ping", params={}))
+
+
 def complete_urls():
     trigger = Path(os.environ["COMPLETE_URLS"])
     while not trigger.exists():
@@ -58,6 +67,10 @@ for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == "observed-change" and "result" in msg:
         Path(os.environ["CHANGE"] + ".observed").touch()
+        continue
+    if "method" not in msg and msg.get("id") == "completion-barrier":
+        assert msg["result"] == {}
+        Path(os.environ["DIRECT_COMPLETE"] + ".seen").touch()
         continue
     if "method" not in msg and msg.get("id") == "direct-ping":
         assert msg["result"] == {}
@@ -320,6 +333,8 @@ for line in sys.stdin:
                 params = {"mode":"url","message":"Authorize?","url":"https://legacy.example.test/authorize","elicitationId":"legacy-private"}
             if os.getenv("FORM_ONLY"): params["_meta"] = {"fixture": True}
             send(dict(id="legacy-elicitation",method="elicitation/create",params=params))
+            if "DIRECT_COMPLETE" in os.environ:
+                threading.Thread(target=direct_completions, daemon=True).start()
             send(dict(id="direct-ping",method="ping",params={}))
             continue
         if mode.startswith("confirm-"):

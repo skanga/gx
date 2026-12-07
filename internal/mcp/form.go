@@ -33,7 +33,7 @@ type FormField struct {
 }
 type FormOption struct{ Value, Label string }
 type FormAnswer struct {
-	// OnComplete notifies an editor when the modern MCP operation finishes after URL consent.
+	// OnComplete notifies an editor when an accepted URL request completes.
 	OnComplete func() `json:"-"`
 	Action     string
 	Content    map[string]json.RawMessage

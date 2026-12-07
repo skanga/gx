@@ -1824,13 +1824,24 @@ def editor_mcp_form(legacy):
         assert wire.read_text().splitlines().count("direct answered" if legacy else "answered") == 1
 
 
-def editor_mcp_url(action, failure="", multiple=False):
-    work = tmp / ("editor-url-" + action + failure + ("-pair" if multiple else ""))
+def editor_mcp_url(action, failure="", multiple=False, legacy=""):
+    work = tmp / ("editor-url-" + action + failure + legacy + ("-pair" if multiple else ""))
     work.mkdir()
     wire = work / "wire"
     destination = "https://consent.example.test/workspace?request=fixture"
     env = {"WIRE": str(wire), "EXPECTED_DIR": str(work), "MODE": "confirm-url-" + action,
            "DESTINATION": destination, "URL_ONLY": "1"}
+    if legacy:
+        destination = "https://legacy.example.test/authorize"
+        trigger = work / "complete"
+        env.update(MODE="direct-url", DIRECT_ACTION=action, LEGACY_VERSION="2025-11-25",
+                   DIRECT_COMPLETE=str(trigger))
+        def complete_legacy():
+            trigger.touch()
+            deadline = time.monotonic() + 5
+            while not trigger.with_suffix(".seen").exists():
+                assert time.monotonic() < deadline, "MCP completion barrier timed out"
+                time.sleep(.01)
     destinations = [destination]
     if multiple:
         env["SECOND_URL"] = destination + "&second=1"
@@ -1851,18 +1862,28 @@ def editor_mcp_url(action, failure="", multiple=False):
         def answer(params):
             assert params["sessionId"] == sid and params["toolCallId"] == "call1"
             assert params["mode"] == "url" and params["url"] == destinations[len(consents)]
-            assert "MCP server web" in params["message"] and "consent.example.test" in params["message"]
+            assert "MCP server web" in params["message"] and urlsplit(destination).hostname in params["message"]
             assert "requestedSchema" not in params
             consents.append(params["elicitationId"])
+            if legacy == "early":
+                complete_legacy()
             return {"action": action}
         def complete(params):
-            assert "answered" in wire.read_text().splitlines(), "completion preceded tool continuation"
+            if not legacy:
+                assert "answered" in wire.read_text().splitlines(), "completion preceded tool continuation"
             completions.append(params)
         send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Ask for URL consent."}]}, 4)
         result, _ = receive(4, elicitation=answer, on_completion=complete)
         assert result["result"]["stopReason"] == "end_turn" and len(set(consents)) == len(destinations), (result, consents)
+        if legacy == "late":
+            assert not completions
+            complete_legacy()
+        if legacy:
+            send("session/list", {}, 5)
+            assert "result" in receive(5, on_completion=complete)[0]
+            assert consents[0].startswith("gx-")
         assert completions == ([{"elicitationId": value} for value in consents] if action == "accept" and failure != "rpc" else [])
-        assert wire.read_text().splitlines().count("answered") == 1
+        assert wire.read_text().splitlines().count("direct answered" if legacy else "answered") == 1
 
 
 def editor_crash_during_mcp():
@@ -2095,6 +2116,9 @@ editor_mcp_url("cancel")
 editor_mcp_url("accept", "tool")
 editor_mcp_url("accept", "rpc")
 editor_mcp_url("accept", multiple=True)
+editor_mcp_url("accept", legacy="late")
+editor_mcp_url("accept", legacy="early")
+editor_mcp_url("decline", legacy="early")
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()

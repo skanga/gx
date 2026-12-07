@@ -477,3 +477,76 @@ func TestSharedOwnerOversizeRecovery(t *testing.T) {
 		t.Fatalf("unexpected requests %q (%v)", log, err)
 	}
 }
+
+func TestSharedOwnerRoutesLateEditorURLToRequestingPeer(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	trigger := filepath.Join(dir, "complete")
+	env := map[string]string{"EXPECTED_DIR": dir, "WIRE": filepath.Join(dir, "wire"), "MODE": "direct-url", "LEGACY_VERSION": "2025-11-25", "DIRECT_ACTION": "accept", "DIRECT_COMPLETE": trigger}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var clients [2]*connection
+	for i := range clients {
+		upstream, peer := net.Pipe()
+		go owner.serve(upstream)
+		c := sharedConnection(peer, a)
+		defer c.close()
+		c.forms, c.editorInput = true, EditorURL
+		if _, _, err := c.attach(); err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = c
+	}
+	received := make(chan int, 4)
+	idle := clients[0].editorURLs.reserve("legacy-private", nil)
+	clients[0].editorURLs.answer(idle, func() { received <- 0 })
+	c := clients[1]
+	err = c.withContext(ctx, func() error {
+		_, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(_ context.Context, _ string, f Form) (FormAnswer, error) {
+			if f.Browser == nil || f.Browser.id != "legacy-private" {
+				return FormAnswer{}, errors.New("missing URL request")
+			}
+			return FormAnswer{Action: "accept", OnComplete: func() { received <- 1 }}, nil
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case who := <-received:
+		t.Fatalf("early completion for peer %d", who)
+	default:
+	}
+	if err := os.WriteFile(trigger, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case who := <-received:
+		if who != 1 {
+			t.Fatalf("completion for peer %d", who)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A round trip on each peer drains earlier deliveries before checking for duplicates.
+	for _, client := range clients {
+		if _, err := client.call("tools/list", map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case who := <-received:
+		t.Fatalf("extra completion for peer %d", who)
+	default:
+	}
+}

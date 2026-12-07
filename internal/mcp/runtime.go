@@ -840,7 +840,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 				return FormAnswer{}, err
 			}
 			answer, err := confirm(ctx, server, form)
-			if err == nil && answer.Action == "accept" && answer.OnComplete != nil {
+			if c.modern && err == nil && answer.Action == "accept" && answer.OnComplete != nil {
 				completions = append(completions, answer.OnComplete)
 			}
 			return answer, err

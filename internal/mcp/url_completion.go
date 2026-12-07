@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"time"
 )
 
 var errURLsCompleted = errors.New("server confirmed browser completion")
@@ -102,5 +103,100 @@ func (s *urlCompletions) completedByOwner(id json.RawMessage) {
 	defer s.mu.Unlock()
 	if w := s.calls[string(id)]; w != nil && len(w.missing) > 0 {
 		w.cancel(errURLsCompleted)
+	}
+}
+
+// A legacy server can finish before the editor answers or after the tool returns.
+// Reservations belong to one transport session. Take the callback under lock
+// and publish outside it so duplicates cannot race with editor consent.
+type legacyEditorURLs struct {
+	mu      sync.Mutex
+	pending map[string]*legacyEditorURL
+}
+type legacyEditorURL struct {
+	peer    context.Context
+	id      string
+	expires time.Time
+	seen    bool
+	publish func()
+}
+
+func (s *legacyEditorURLs) reserve(id string, peer context.Context) *legacyEditorURL {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, p := range s.pending {
+		if !now.Before(p.expires) {
+			delete(s.pending, k)
+		}
+	}
+	if id == "" || len(s.pending) >= 32 || s.pending[id] != nil {
+		return nil
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]*legacyEditorURL)
+	}
+	p := &legacyEditorURL{id: id, peer: peer, expires: now.Add(10 * time.Minute)}
+	s.pending[id] = p
+	return p
+}
+func (s *legacyEditorURLs) answer(p *legacyEditorURL, publish func()) {
+	if p == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.pending[p.id] != p {
+		s.mu.Unlock()
+		return
+	}
+	if publish == nil || !time.Now().Before(p.expires) {
+		delete(s.pending, p.id)
+		s.mu.Unlock()
+		return
+	}
+	p.publish = publish
+	if !p.seen {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.pending, p.id)
+	s.mu.Unlock()
+	publish()
+}
+func (s *legacyEditorURLs) complete(id string) {
+	s.mu.Lock()
+	p := s.pending[id]
+	if p == nil {
+		s.mu.Unlock()
+		return
+	}
+	if !time.Now().Before(p.expires) {
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return
+	}
+	p.seen = true
+	publish := p.publish
+	if publish != nil {
+		delete(s.pending, id)
+	}
+	s.mu.Unlock()
+	if publish != nil {
+		publish()
+	}
+}
+func (s *legacyEditorURLs) reset() {
+	s.mu.Lock()
+	s.pending = nil
+	s.mu.Unlock()
+}
+
+func (s *legacyEditorURLs) detach(peer context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, p := range s.pending {
+		if p.peer == peer {
+			delete(s.pending, id)
+		}
 	}
 }

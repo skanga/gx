@@ -10,26 +10,26 @@ import (
 
 func supportsDirect(version string) bool { return version == "2025-06-18" || version == "2025-11-25" }
 
-type directHandler func(context.Context, json.RawMessage) map[string]any
+type directQuestion func(context.Context) map[string]any
 
 // A legacy stdio question carries no parent call ID. The transport owner
 // serializes legacy tool calls so only the originating peer can receive one.
 type directSlot struct {
 	mu      sync.Mutex
 	ctx     context.Context
-	handle  directHandler
+	prepare func(json.RawMessage) directQuestion
 	pending map[string]context.CancelFunc
 	wg      sync.WaitGroup
 }
 
-func (s *directSlot) begin(ctx context.Context, handle directHandler) func() {
+func (s *directSlot) begin(ctx context.Context, prepare func(json.RawMessage) directQuestion) func() {
 	ctx, stop := context.WithCancel(ctx)
 	s.mu.Lock()
-	s.ctx, s.handle, s.pending = ctx, handle, make(map[string]context.CancelFunc)
+	s.ctx, s.prepare, s.pending = ctx, prepare, make(map[string]context.CancelFunc)
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		s.handle = nil
+		s.prepare = nil
 		stop()
 		s.mu.Unlock()
 		s.wg.Wait()
@@ -62,7 +62,7 @@ func (s *directSlot) route(ctx context.Context, msg map[string]json.RawMessage, 
 func (s *directSlot) dispatch(id, params json.RawMessage, send func(context.Context, map[string]any) error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.handle == nil {
+	if s.prepare == nil {
 		return false
 	}
 	if len(s.pending) != 0 {
@@ -72,9 +72,10 @@ func (s *directSlot) dispatch(id, params json.RawMessage, send func(context.Cont
 	key := string(id)
 	s.pending[key] = stop
 	s.wg.Add(1)
-	go func(handle directHandler) {
+	handle := s.prepare(params)
+	go func() {
 		defer s.wg.Done()
-		reply := handle(ctx, params)
+		reply := handle(ctx)
 		s.mu.Lock()
 		delete(s.pending, key)
 		active := ctx.Err() == nil
@@ -85,7 +86,7 @@ func (s *directSlot) dispatch(id, params json.RawMessage, send func(context.Cont
 			reply["jsonrpc"] = "2.0"
 			_ = send(ctx, reply)
 		}
-	}(s.handle)
+	}()
 	return true
 }
 func (s *directSlot) cancelRequest(id json.RawMessage) {
@@ -187,29 +188,51 @@ func requiredURLForms(raw json.RawMessage) []Form {
 func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
 	defer c.watchTool(ctx, req)()
 	var cancelled atomic.Bool
-	finish := c.direct.begin(ctx, func(questionCtx context.Context, raw json.RawMessage) map[string]any {
-		form, err := parseInputParams(raw, c.version)
-		if err != nil {
-			return directError(-32602, "Invalid elicitation parameters")
+	var reservations []*legacyEditorURL
+	finish := c.direct.begin(ctx, func(raw json.RawMessage) directQuestion {
+		form, parseErr := parseInputParams(raw, c.version)
+		var reservation *legacyEditorURL
+		if parseErr == nil && form.Browser != nil && c.editorInput != 0 && c.editorInput.allows(EditorURL) && (!c.sharedPeer || c.ownerEditorURLs) {
+			reservation = c.editorURLs.reserve(form.Browser.id, nil)
+			if reservation != nil {
+				reservations = append(reservations, reservation)
+			}
 		}
-		if c.editorInput != 0 && (form.Browser != nil || !c.editorInput.allows(EditorForm)) {
-			return directError(-32602, "Unsupported elicitation mode")
+		return func(questionCtx context.Context) map[string]any {
+			if parseErr != nil {
+				return directError(-32602, "Invalid elicitation parameters")
+			}
+			if c.editorInput != 0 && ((form.Browser != nil && reservation == nil) || (form.Browser == nil && !c.editorInput.allows(EditorForm))) {
+				return directError(-32602, "Unsupported elicitation mode")
+			}
+			answer, err := confirm(questionCtx, server, form)
+			if err != nil || questionCtx.Err() != nil {
+				c.editorURLs.answer(reservation, nil)
+				return directError(-32603, "Elicitation interrupted")
+			}
+			response, err := inputResponse(form, answer)
+			if err != nil {
+				c.editorURLs.answer(reservation, nil)
+				return directError(-32602, "Invalid elicitation response")
+			}
+			if answer.Action == "cancel" {
+				cancelled.Store(true)
+			}
+			var complete func()
+			if answer.Action == "accept" {
+				complete = answer.OnComplete
+			}
+			c.editorURLs.answer(reservation, complete)
+			return map[string]any{"result": response}
 		}
-		answer, err := confirm(questionCtx, server, form)
-		if err != nil {
-			return directError(-32603, "Elicitation interrupted")
-		}
-		response, err := inputResponse(form, answer)
-		if err != nil {
-			return directError(-32602, "Invalid elicitation response")
-		}
-		if answer.Action == "cancel" {
-			cancelled.Store(true)
-		}
-		return map[string]any{"result": response}
 	})
 	result, err := c.callRequest(req, "tools/call")
 	finish()
+	if err != nil || ctx.Err() != nil || cancelled.Load() {
+		for _, item := range reservations {
+			c.editorURLs.answer(item, nil)
+		}
+	}
 	if cancelled.Load() {
 		return nil, ErrInputCancelled
 	}
