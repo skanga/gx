@@ -307,3 +307,25 @@ func TestGatewayRestoresEarlierIDOncePerReply(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayCutPreservesFinishedCalls(t *testing.T) {
+	const done = `{"type":"tool-call","toolCallId":"done","toolName":"read_file","input":{"path":"one"},"providerMetadata":{"vertex":{"thoughtSignature":"sig-done"}}}`
+	const truncated = `{"type":"tool-input-start","id":"cut","toolName":"read_file"}`
+	const delta = `{"type":"tool-input-delta","id":"cut","delta":"{\"path\":\"two"}`
+	const reasoning = `{"type":"reasoning-start","id":"r","providerMetadata":{"vertex":{"thoughtSignature":"sig-open"}}}`
+	for _, open := range []bool{false, true} {
+		frames := []string{done, truncated, delta}
+		if open {
+			frames = append(frames, reasoning)
+		}
+		frames = append(frames, `{"type":"finish","finishReason":{"unified":"length","raw":"MAX_TOKENS"}}`)
+		msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+		if err != model.ErrOutputLimit || msg.OutputCut == nil || msg.OutputCut.Skipped != 1 || len(msg.Calls) != 1 || msg.Calls[0].ID != "done" {
+			t.Fatal(msg, err)
+		}
+		wire, _ := json.Marshal(gatewayMessageParts("m", msg))
+		if open && msg.Gateway != nil || !open && !strings.Contains(string(wire), "sig-done") || strings.Contains(string(wire), "sig-open") {
+			t.Fatal(string(wire))
+		}
+	}
+}

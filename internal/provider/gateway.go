@@ -407,7 +407,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			msg := assistantReply(text.String(), generation, name, served)
 			parts, err := replay.finish(msg.Content)
-			if err != nil {
+			// A length cutoff can interrupt a signed replay part. Resume with
+			// the completed calls even when its private state is incomplete.
+			if err != nil && event.FinishReason.Unified != "length" {
 				return zero, err
 			}
 			if len(parts) > 0 {
