@@ -4066,8 +4066,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				var role string
 				if err == nil {
 					queue := t.Agent.Session.QueueForegroundInput
-					if directChildID != "" {
-						queue = t.Agent.Session.QueueChildHostInput
+					if t.Agent.ChildProvider != nil {
+						queue = t.Agent.Session.QueueTerminalInput
 					}
 					role, err = queue(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
 				}
@@ -4078,6 +4078,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.hide()
 				marker := "┋ "
 				if role == "user" {
+					// The foreground loop may already have checked for another prompt.
+					// On completion, resume any input it did not claim.
+					checkedSession = nil
 					marker = "gx> "
 				}
 				t.printUserMessage(marker, line, spans)

@@ -26,18 +26,18 @@ func (s *Session) QueueForegroundInput(text string, images []model.Image, skills
 	return s.queueInput(text, images, skills, false, spans...)
 }
 
-// QueueChildHostInput accepts main's prompt across the start and finish of
-// a direct child turn, even if its task record is not in the snapshot yet.
-func (s *Session) QueueChildHostInput(text string, images []model.Image, skills string, spans ...model.SkillSpan) (string, error) {
+// QueueTerminalInput accepts input while the foreground invocation is active.
+// A prompt submitted after the session settles belongs to the next turn.
+func (s *Session) QueueTerminalInput(text string, images []model.Image, skills string, spans ...model.SkillSpan) (string, error) {
 	return s.queueInput(text, images, skills, true, spans...)
 }
 
-func (s *Session) queueInput(text string, images []model.Image, skills string, childHost bool, spans ...model.SkillSpan) (string, error) {
+func (s *Session) queueInput(text string, images []model.Image, skills string, allowNextTurn bool, spans ...model.SkillSpan) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	running := next.TurnRunning && next.SuspendedSystem != nil
-	if !running && !childHost && !next.hasPendingForegroundWork() {
+	if !running && !allowNextTurn && !next.hasPendingForegroundWork() {
 		return "", errors.New("no running turn")
 	}
 	m := model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: s.numberAttachments(images), SkillContext: skills, SkillSpans: spans}

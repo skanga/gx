@@ -128,3 +128,33 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 		t.Fatalf("refused message changed report rule to %q", got)
 	}
 }
+
+func TestTerminalInputAfterTurnSettles(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { t.Fatal("unexpected child"); return nil, "" }
+	var prompts []string
+	a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		last := history[len(history)-1]
+		if last.Role != "user" {
+			t.Fatalf("unexpected last message: %+v", last)
+		}
+		prompts = append(prompts, last.Content)
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	ctx := context.Background()
+	if err := a.Run(ctx, "First request."); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Second request.", "Third request."} {
+		role, err := a.Session.QueueTerminalInput(text, nil, "")
+		if err != nil || role != "user" {
+			t.Fatal(role, err)
+		}
+	}
+	if err := a.ResumeRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(prompts, " ") != "First request. Second request. Third request." || a.Session.HasPendingForegroundWork() || a.Session.TurnCount() != 3 {
+		t.Fatal(prompts, a.Session.TurnCount())
+	}
+}
