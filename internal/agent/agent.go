@@ -747,10 +747,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			observe(m)
 		}
 	}
-	compact := func(ctx context.Context, keep int) (bool, error) {
+	compact := func(ctx context.Context, keep int, sent *compactionRequest) (bool, error) {
 		start := time.Now()
 		defer func() { progress.compaction += time.Since(start) }()
-		changed, err := a.compact(ctx, keep, "", "auto")
+		changed, err := a.compact(ctx, keep, "", "auto", sent)
 		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
 			return false, nil
 		}
@@ -779,7 +779,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}()
 		partial.Reset()
 		if refold {
-			rebuilt, err = compact(requestCtx, 0)
+			rebuilt, err = compact(requestCtx, 0, nil)
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -841,7 +841,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, err
 			}
 			if keep > 0 {
-				rebuilt, err = compact(requestCtx, keep)
+				rebuilt, err = compact(requestCtx, keep, &compactionRequest{history, requestTools})
 				if err != nil {
 					return model.Message{}, err
 				}
@@ -934,7 +934,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		ctx := netdiag.WithPosition(ctx, turnID, uint64(step)+1, a.parentAgent != nil)
 		reply, err := request(ctx, false)
 		if submitted && errors.Is(err, model.ErrContextOverflow) {
-			if _, err := compact(ctx, 0); err != nil {
+			if _, err := compact(ctx, 0, nil); err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {

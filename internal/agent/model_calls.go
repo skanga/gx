@@ -14,6 +14,7 @@ type requestAttempt struct {
 	number          int
 	automatic       bool
 	summaryFallback bool
+	prefixProvider  prefixCompactor
 }
 
 type turnProgress struct {
@@ -141,6 +142,8 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	var err error
 	if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
 		reply, err = p.TurnAfterCompaction(ctx, history, tools, show)
+	} else if attempt.prefixProvider != nil {
+		reply, err = attempt.prefixProvider.CompactPrefix(ctx, history, tools)
 	} else if summaryModel != "" {
 		reply, err = summary.SummaryTurn(ctx, summaryModel, history, show)
 	} else {

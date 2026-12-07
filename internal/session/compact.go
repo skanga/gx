@@ -12,11 +12,12 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
-	WorkNotes  map[int]string `json:",omitempty"`
-	ToolNotes  map[int]string `json:",omitempty"`
-	Entries    []ledgerEntry  `json:",omitempty"`
-	Folded     bool           `json:",omitempty"`
-	WithinTurn bool           `json:",omitempty"`
+	Gateway    *model.GatewayReplay `json:",omitempty"`
+	WorkNotes  map[int]string       `json:",omitempty"`
+	ToolNotes  map[int]string       `json:",omitempty"`
+	Entries    []ledgerEntry        `json:",omitempty"`
+	Folded     bool                 `json:",omitempty"`
+	WithinTurn bool                 `json:",omitempty"`
 	End        int
 	Notes      string
 }
@@ -344,7 +345,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	if c.Notes != "" {
 		b.WriteString("Work summary: " + c.Notes)
 	}
-	history = append(history, model.Message{Role: "assistant", Content: b.String()})
+	history = append(history, model.Message{Role: "assistant", Content: b.String(), Gateway: c.Gateway})
 
 	return history
 }
@@ -388,6 +389,16 @@ func boundReplayCheckpoint(m model.Message) (int, bool) {
 // A zero retention forces the cut past the last completed exchange after a
 // provider overflow. Otherwise prefer whole turns, then keep the newest exchange.
 func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, older []model.Message) {
+	return s.compactionWindow(keep, foldAll, false)
+}
+
+// ProviderCompactionWindow projects the previous checkpoints and the raw
+// prefix ending immediately before the retained user turn.
+func (s *Session) ProviderCompactionWindow(keep int) (int, int, []model.Message) {
+	return s.compactionWindow(keep, false, true)
+}
+
+func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start, end int, older []model.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := len(s.state.Checkpoints); n > 0 {
@@ -419,7 +430,7 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 	}
 	// A local summary changes the prefix of every retained reply. Archive
 	// completed turns and tool exchanges together when any kept replay binds.
-	if foldAll || end > start && slices.ContainsFunc(raw[end:], boundReplay) {
+	if !providerBlock && (foldAll || end > start && slices.ContainsFunc(raw[end:], boundReplay)) {
 		end = len(raw)
 		// Steering queued after the last completed exchange belongs to the
 		// open turn. Leave that input available for the next request.
@@ -435,6 +446,14 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 	}
 	if end <= start {
 		return start, start, nil
+	}
+	if providerBlock {
+		if end >= len(raw) || raw[end].Role != "user" {
+			return start, start, nil
+		}
+		older = appendContext(checkpointHistory(s.state), raw[start:end])
+		attachSkillContext(older)
+		return start, end, older
 	}
 	if raw[start].Role != "user" {
 		for i := start - 1; i >= 0; i-- {
@@ -453,6 +472,21 @@ func (s *Session) CompactionWindow(keep int, foldAll bool) (start, end int, olde
 }
 
 func (s *Session) SaveCheckpoint(start, end int, notes string, follow CompactionFollowUp, extra string) error {
+	return s.saveCheckpoint(start, end, notes, follow, extra, nil)
+}
+
+func (s *Session) SaveGatewayCheckpoint(start, end int, reply model.Message) error {
+	if reply.Gateway == nil || reply.Gateway.Model == "" || len(reply.Gateway.Parts) != 1 {
+		return errors.New("missing gateway compaction block")
+	}
+	notes := strings.TrimSpace(reply.Content)
+	if notes == "" {
+		notes = "Conversation compacted by " + reply.Gateway.Model + "."
+	}
+	return s.saveCheckpoint(start, end, notes, CompactionFollowUp{}, "", reply.Gateway)
+}
+
+func (s *Session) saveCheckpoint(start, end int, notes string, follow CompactionFollowUp, extra string, block *model.GatewayReplay) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -497,7 +531,7 @@ func (s *Session) SaveCheckpoint(start, end int, notes string, follow Compaction
 			summary = notes
 		}
 	}
-	checkpoint := Checkpoint{End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && !s.memory, WithinTurn: !atTurnStart && next.Messages[end-1].Role == "tool"}
+	checkpoint := Checkpoint{Gateway: block, End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && (!s.memory || block != nil), WithinTurn: !atTurnStart && next.Messages[end-1].Role == "tool"}
 	next.RequestRetry = nil
 	next.Checkpoints = append(slices.Clone(next.Checkpoints), checkpoint)
 	if err := validateCheckpoints(next); err != nil {

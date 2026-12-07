@@ -39,6 +39,24 @@ func BindsReasoning(name string) bool {
 	return false
 }
 
+// GatewayCompactionVendor identifies catalog models supporting on-demand checkpoints.
+func GatewayCompactionVendor(name string) string {
+	if rest, ok := strings.CutPrefix(name, "openai/gpt-"); ok {
+		major, _, valid := reasoningVersion(rest)
+		if valid && major >= 6 {
+			return "openai"
+		}
+	}
+	if rest, ok := strings.CutPrefix(name, "anthropic/claude-"); ok {
+		_, version, _ := strings.Cut(rest, "-")
+		major, minor, valid := reasoningVersion(version)
+		if valid && (major > 4 || major == 4 && minor >= 6) {
+			return "anthropic"
+		}
+	}
+	return ""
+}
+
 func leadingDigits(s string) string {
 	i := 0
 	for i < len(s) && s[i] >= '0' && s[i] <= '9' {

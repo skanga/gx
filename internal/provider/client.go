@@ -447,6 +447,18 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if len(gatewayOptions) > 0 {
 			options["providerOptions"] = object{"gateway": gatewayOptions}
 		}
+		if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
+			opts, _ := options["providerOptions"].(object)
+			if opts == nil {
+				opts = object{}
+				options["providerOptions"] = opts
+			}
+			if vendor == "openai" {
+				opts[vendor] = object{"compactionTrigger": true}
+			} else {
+				opts[vendor] = object{"compaction": object{"type": "summarize"}}
+			}
+		}
 	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {

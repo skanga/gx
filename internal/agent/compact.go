@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,11 +35,21 @@ type summaryModelProvider interface {
 	SummaryTurn(context.Context, string, []model.Message, func(string)) (model.Message, error)
 }
 
-func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
-	return a.compact(ctx, 4, notice, "manual")
+type prefixCompactor interface {
+	CallIdentity() (string, string)
+	CompactPrefix(context.Context, []model.Message, []model.Tool) (model.Message, error)
 }
 
-func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string) (compacted bool, compactErr error) {
+type compactionRequest struct {
+	history []model.Message
+	tools   []model.Tool
+}
+
+func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
+	return a.compact(ctx, 4, notice, "manual", nil)
+}
+
+func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, sent *compactionRequest) (compacted bool, compactErr error) {
 	defer func() {
 		if errors.Is(compactErr, context.Canceled) {
 			compactErr = ErrCompactionCancelled
@@ -113,6 +124,15 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string) (
 		a.Print(notice + "\n")
 	}
 	a.Print("Compacting conversation…\n")
+	if sent != nil && keep > 0 {
+		changed, err := a.compactPrefix(ctx, keep, sent, trigger)
+		if err != nil || changed {
+			if changed {
+				a.Print(fmt.Sprintf("Context compacted (%s)\n", time.Since(started).Truncate(time.Second)))
+			}
+			return changed, err
+		}
+	}
 	// The summarizer receives its own instructions and excerpt, so its prefix
 	// differs even when the active conversation has no prior checkpoints.
 	for i, m := range older {
@@ -182,6 +202,57 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string) (
 	}
 	_, _ = a.compactHooks(ctx, "PostCompact", trigger, removed, len(notes)+len(extra))
 	a.Print(fmt.Sprintf("Context compacted (%s)\n", time.Since(started).Truncate(time.Second)))
+	return true, nil
+}
+
+// compactPrefix returns false when the normal text summarizer should take over.
+func (a *Agent) compactPrefix(ctx context.Context, keep int, sent *compactionRequest, trigger string) (bool, error) {
+	provider, ok := a.Provider.(prefixCompactor)
+	if !ok {
+		return false, nil
+	}
+	route, name := provider.CallIdentity()
+	if route != "gateway" || model.GatewayCompactionVendor(name) == "" {
+		return false, nil
+	}
+	first, cut, prefix := a.Session.ProviderCompactionWindow(keep)
+	projectToolOutput(prefix, a.Workspace.MaxToolResultBytes)
+	head := 0
+	for head < len(sent.history) && sent.history[head].Role == "system" {
+		head++
+	}
+	size := head + len(prefix)
+	if len(prefix) == 0 || size > len(sent.history) || !reflect.DeepEqual(prefix, sent.history[head:size]) {
+		return false, nil
+	}
+
+	if a.CompactionProgress != nil {
+		a.CompactionProgress(CompactionRequested, 0)
+	}
+	reply, err := a.recordedTurn(ctx, "compaction", requestAttempt{prefixProvider: provider}, false, sent.history[:size], sent.tools, nil, nil)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil {
+		var failed SummaryError
+		if errors.As(err, &failed) && !errors.Is(err, context.Canceled) {
+			return false, nil
+		}
+		return false, err
+	}
+	if a.CompactionProgress != nil {
+		a.CompactionProgress(CompactionSaving, 100)
+	}
+	if err := a.Session.SaveGatewayCheckpoint(first, cut, reply); err != nil {
+		return false, err
+	}
+	count := 0
+	for _, m := range prefix {
+		if m.Role == "user" {
+			count++
+		}
+	}
+	_, _ = a.compactHooks(ctx, "PostCompact", trigger, count, len(reply.Content))
 	return true, nil
 }
 

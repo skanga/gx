@@ -387,3 +387,80 @@ func TestGatewaySummaryOverflowAndCancellation(t *testing.T) {
 		}
 	}
 }
+
+type thresholdGateway struct {
+	*provider.Client
+	compactNext bool
+}
+
+func (c *thresholdGateway) CompactionRetention(context.Context, []model.Message, []model.Tool, uint64) (int, error) {
+	if c.compactNext {
+		c.compactNext = false
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestGatewayPrefixCheckpointAcrossResume(t *testing.T) {
+	for _, tc := range []struct{ name, block, finish, marker string }{
+		{"openai/gpt-6.1-sol", "data: " + `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"cmp_1","encryptedContent":"opaque-checkpoint"}}}`, "stop", "opaque-checkpoint"},
+		{"anthropic/claude-fable-5.2", "data: " + `{"type":"text-start","id":"0","providerMetadata":{"anthropic":{"type":"compaction","signature":"signed-checkpoint"}}}` + "\n\ndata: " + `{"type":"text-delta","id":"0","delta":"Summary."}` + "\n\ndata: " + `{"type":"text-end","id":"0"}`, "other", "signed-checkpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, root := newTestAgent(t, "ask")
+			t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+			t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+			t.Setenv("VERCEL_OIDC_TOKEN", "")
+			for _, m := range []model.Message{{Role: "user", Content: "archived-prompt"}, {Role: "assistant", Content: "archived-answer"}} {
+				if err := a.Session.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := 0
+			prev := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = prev })
+			http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+				body := fmt.Sprintf(`{"data":[{"id":%q,"tags":["tool-use"]}]}`, tc.name)
+				if r.URL.Path != "/coding-agent/v1/models" {
+					wire, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					requests++
+					checkpoint := strings.Contains(string(wire), "compactionTrigger") || strings.Contains(string(wire), `"type":"summarize"`)
+					if requests == 1 {
+						if !checkpoint || strings.Contains(string(wire), "retained-prompt") || !strings.Contains(string(wire), "archived-answer") {
+							t.Fatalf("incorrect checkpoint request: %s", wire)
+						}
+						body = tc.block + "\n\ndata: " + fmt.Sprintf(`{"type":"finish","finishReason":{"unified":%q}}`, tc.finish) + "\n\n"
+					} else {
+						if checkpoint || !strings.Contains(string(wire), tc.marker) || !strings.Contains(string(wire), "retained-prompt") || strings.Contains(string(wire), "archived-answer") {
+							t.Fatalf("incorrect continuation: %s", wire)
+						}
+						body = "data: " + `{"type":"text-delta","delta":"done"}` + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+					}
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			a.Provider = &thresholdGateway{&provider.Client{Protocol: "gateway", Model: tc.name}, true}
+			if err := a.Run(context.Background(), "retained-prompt"); err != nil {
+				t.Fatal(err)
+			}
+			id := a.Session.ID()
+			if err := a.Session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = a.Run(context.Background(), "after-resume"); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 3 {
+				t.Fatal(requests)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"math/bits"
@@ -46,6 +47,41 @@ func (c *Client) SummaryTurn(ctx context.Context, name string, history []model.M
 		effort = caps.Efforts[0]
 	}
 	return c.turn(ctx, history, nil, emit, name, effort, false, false, nil)
+}
+
+type gatewayCompactionKey struct{}
+
+// CompactPrefix submits the conversation prefix and its original tool definitions
+// to the current model. Its returned replay belongs to that model.
+func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
+	vendor := model.GatewayCompactionVendor(c.Model)
+	if c.Protocol != "gateway" || vendor == "" {
+		return model.Message{}, errors.New("provider compaction unavailable for this model")
+	}
+	effort := ""
+	if c.ReasoningEffort != nil {
+		effort = c.ReasoningEffort()
+	}
+	ctx = context.WithValue(ctx, gatewayCompactionKey{}, vendor)
+	return c.turn(ctx, history, tools, nil, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), false, nil)
+}
+
+func gatewayCompactionBlock(parts []json.RawMessage, vendor string) bool {
+	if len(parts) != 1 || len(parts[0])+2 > 4<<20 {
+		return false
+	}
+	var p gatewayObject
+	if json.Unmarshal(parts[0], &p) != nil {
+		return false
+	}
+	meta := p.object("providerOptions").object(vendor)
+	switch vendor {
+	case "openai":
+		return p.str("type") == "custom" && p.str("kind") == "openai.compaction" && meta.str("itemId") != ""
+	case "anthropic":
+		return p.str("type") == "text" && meta.str("type") == "compaction" && meta.str("signature") != ""
+	}
+	return false
 }
 
 func usableInputTokens(caps Capabilities) uint64 {

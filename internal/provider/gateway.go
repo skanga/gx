@@ -430,6 +430,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				msg.Usage = &model.Usage{Input: in.Total, Output: out.Total, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite, Reasoning: out.Reasoning}
 			}
 			msg.Calls = calls
+			if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
+				if (event.FinishReason.Unified != "stop" && event.FinishReason.Unified != "other") ||
+					len(calls) != 0 || len(inputs) != 0 || !gatewayCompactionBlock(parts, vendor) {
+					return zero, errors.New("gateway did not return a complete compaction block")
+				}
+				return msg, nil
+			}
 			switch event.FinishReason.Unified {
 			case "stop", "tool-calls":
 				return msg, nil
