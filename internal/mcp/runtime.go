@@ -401,6 +401,20 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 		r.publishCompletions("")
 		return fmt.Errorf("MCP server %q changed; start a new turn", s.Name)
 	}
+	if challenge, ok := r.challenges[s.Name]; ok {
+		if !challenge.newlySaved(readGrant(r.ctx, r.storage, r.cwd, *s)) {
+			return challenge.err
+		}
+		// A newly saved login needs fresh discovery, even when the previous
+		// connection had a catalog or a background probe still owns it.
+		if needsHTTPLogin(r.failures[s.Name]) {
+			delete(r.failures, s.Name)
+		}
+		r.dropServer(s.Name)
+		if r.starting[s.Name] != nil {
+			r.discardStartup(s.Name)
+		}
+	}
 	if err := r.failures[s.Name]; err != nil {
 		return err
 	}

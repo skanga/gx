@@ -707,9 +707,17 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	if op == "list" {
 		display := slices.Clone(servers)
 		for i, s := range servers {
-			if r.stillNeedsLogin(&s) {
-				display[i].Status = "needs_login"
-				continue
+			if r.challenges[s.Name].err != nil {
+				if err := r.load(&s); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					display[i].Status = "failed"
+					if needsHTTPLogin(err) {
+						display[i].Status = "needs_login"
+					}
+					continue
+				}
 			}
 			display[i] = r.display(s)
 			if display[i].Status == "not_started" {

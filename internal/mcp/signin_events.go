@@ -60,31 +60,12 @@ type loginChallenge struct {
 	tried      [sha256.Size]byte
 }
 
-func (c loginChallenge) newlySaved(grant savedGrant) bool {
-	return grant.Access != "" && (!grant.expired() || grant.Refresh != "") && c.tried != sha256.Sum256([]byte(grant.Access))
+func (c loginChallenge) newlySaved(grant savedGrant, encoded string) bool {
+	return grant.Access != "" && (!grant.expired() || grant.Refresh != "") && c.tried != sha256.Sum256([]byte(encoded))
 }
 
 func (c loginChallenge) announceRecovery(now time.Time) bool {
 	return c.refusedNew.IsZero() || now.Sub(c.refusedNew) > 30*time.Second
-}
-
-// An inventory without an outstanding challenge stays passive. A changed
-// credential on a challenged server must be checked against a fresh catalog.
-func (r *Runtime) stillNeedsLogin(s *Server) bool {
-	challenge, ok := r.challenges[s.Name]
-	if !ok {
-		return false
-	}
-	grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
-	if challenge.newlySaved(grant) {
-		r.dropServer(s.Name)
-		if r.starting[s.Name] != nil {
-			r.discardStartup(s.Name)
-		}
-		_ = r.load(s)
-	}
-	_, ok = r.challenges[s.Name]
-	return ok
 }
 
 // A repeatedly inspected server has one outstanding challenge. A successful
@@ -95,8 +76,8 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 	}
 	if err == nil {
 		if challenge, ok := r.challenges[s.Name]; ok && challenge.announceRecovery(time.Now()) {
-			grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
-			if challenge.newlySaved(grant) {
+			grant, encoded := readGrant(r.ctx, r.storage, r.cwd, *s)
+			if challenge.newlySaved(grant, encoded) {
 				signIns.record(s.Name, "signed_in", "none")
 				if r.Notice != nil {
 					r.Notice(fmt.Sprintf("Signed in to %s.", safeText(s.Name)))
@@ -125,11 +106,9 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 		r.challenges = make(map[string]loginChallenge)
 	}
 	next := loginChallenge{key: key, err: err, reason: reason, refusedNew: last.refusedNew}
-	if reason == "login_refused" {
-		next.tried = refused.accessHash
-	} else if reason == "more_scopes" {
-		grant, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
-		next.tried = sha256.Sum256([]byte(grant.Access))
+	var attempted grantChallenge
+	if errors.As(err, &attempted) {
+		next.tried = attempted.credentialHash
 	}
 	r.challenges[s.Name] = next
 	if last.key != key || last.reason != reason {

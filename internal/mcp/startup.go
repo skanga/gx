@@ -21,7 +21,7 @@ func (r *Runtime) StartHTTP(ctx context.Context, storage, cwd string, changed ch
 		r.starting = make(map[string]*httpStartup)
 	}
 	for _, s := range r.servers {
-		if s.Transport != "http" || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil {
+		if s.Transport != "http" || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil || r.challenges[s.Name].err != nil {
 			continue
 		}
 		start, stop := context.WithCancel(ctx)

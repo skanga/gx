@@ -280,7 +280,7 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	access, err := requestAccess(ctx, storage, cwd, rows[0])
-	if err != nil || access != "private-fixture" {
+	if err != nil || access.token != "private-fixture" {
 		t.Fatal("new session could not restore grant", err)
 	}
 }

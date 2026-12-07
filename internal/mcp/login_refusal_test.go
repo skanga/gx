@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -54,7 +55,13 @@ func TestRefusedSavedLoginOnCommandAndSearch(t *testing.T) {
 	}
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
+	var attempts, refreshes atomic.Int32
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "issuer.example" {
+			refreshes.Add(1)
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))}, nil
+		}
+		attempts.Add(1)
 		if req.Header.Get("Authorization") != "Bearer private-fixture" {
 			t.Fatal("missing fixture login")
 		}
@@ -91,5 +98,23 @@ func TestRefusedSavedLoginOnCommandAndSearch(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), why) || !strings.Contains(err.Error(), "gx mcp login docs") {
 			t.Fatal(err)
 		}
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("sent %d requests with the refused token, want one", got)
+	}
+	// An issuer can supply the same access token with a new refresh token.
+	// The changed grant gets one attempt, even within the current tool turn.
+	updated := strings.Replace(grant, `"method":`, `"refresh":"replacement","method":`, 1)
+	if _, _, err := storedCredential(ctx, storage, cwd, *r.server("docs"), &credentialEdit{replacement: &updated}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		result, err := r.Search("", "docs")
+		if err != nil || result.Authentication == nil {
+			t.Fatalf("expected refresh refusal, got %+v, %v", result, err)
+		}
+	}
+	if attempts.Load() != 2 || refreshes.Load() != 1 {
+		t.Fatalf("after grant change got %d resource requests and %d refreshes", attempts.Load(), refreshes.Load())
 	}
 }

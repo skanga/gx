@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,8 @@ func needsHTTPLogin(err error) bool {
 var errSessionRejected = fmt.Errorf("expired MCP session: %w", httpStatusError(http.StatusNotFound))
 
 var errModernWithoutDiscovery = errors.New("modern server does not implement discovery")
+
+type grantHashKey struct{}
 
 type httpWire struct {
 	storage, cwd     string
@@ -89,8 +92,9 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 		if err != nil {
 			return nil, err
 		}
-		if access != "" {
-			req.Header.Set("Authorization", "Bearer "+access)
+		if access.token != "" {
+			req = req.WithContext(context.WithValue(ctx, grantHashKey{}, access.credentialHash))
+			req.Header.Set("Authorization", "Bearer "+access.token)
 		}
 	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -133,14 +137,15 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 	resp.Body.Close()
 	resp.Body = http.NoBody
 	access, err := renewAccess(req.Context(), w.storage, w.cwd, w.server, token)
-	if access == "" && err == nil {
-		return nil, refusedLogin(w.server.Name, "saved", token, resp.Header)
+	if access.token == "" && err == nil {
+		refusal := refusedLogin(w.server.Name, "saved", token, resp.Header)
+		return nil, grantChallenge{refusal, access.credentialHash}
 	}
 	if err != nil {
 		return nil, err
 	}
-	retry := req.Clone(req.Context())
-	retry.Header.Set("Authorization", "Bearer "+access)
+	retry := req.Clone(context.WithValue(req.Context(), grantHashKey{}, access.credentialHash))
+	retry.Header.Set("Authorization", "Bearer "+access.token)
 	if reopen != nil {
 		retry.Body, err = reopen()
 		if err != nil {
@@ -148,9 +153,14 @@ func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Res
 		}
 	}
 	resp, err = w.client.Do(retry)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+	if err != nil {
+		return nil, err
+	}
+	resp.Request = retry
+	if resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, refusedLogin(w.server.Name, "saved", access, resp.Header)
+		refusal := refusedLogin(w.server.Name, "saved", access.token, resp.Header)
+		return nil, grantChallenge{refusal, access.credentialHash}
 	}
 	return resp, err
 }
@@ -253,10 +263,15 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 	}
 	if status < 200 || status >= 300 {
 		if status == http.StatusForbidden && resp.Header.Get("WWW-Authenticate") != "" {
+			challenge := errForbiddenChallenge
 			if bearerParameters(resp.Header)["error"] == "insufficient_scope" {
-				return nil, errMoreScopes
+				challenge = errMoreScopes
 			}
-			return nil, errForbiddenChallenge
+			if resp.Request != nil {
+				req = resp.Request
+			}
+			digest, _ := req.Context().Value(grantHashKey{}).([sha256.Size]byte)
+			return nil, grantChallenge{challenge, digest}
 		}
 		if method == "tools/list" && status != http.StatusUnauthorized {
 			refusal := catalogRefusal{reason: fmt.Sprintf("the server answered the list with HTTP %d", status)}

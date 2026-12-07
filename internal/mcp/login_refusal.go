@@ -52,10 +52,15 @@ func bearerParameters(headers http.Header) map[string]string {
 	return nil
 }
 
-type loginRefusal struct {
-	words      string
-	accessHash [sha256.Size]byte
+// grantChallenge identifies the saved credential used for the rejected request.
+type grantChallenge struct {
+	error
+	credentialHash [sha256.Size]byte
 }
+
+func (c grantChallenge) Unwrap() error { return c.error }
+
+type loginRefusal struct{ words string }
 
 func (r loginRefusal) Error() string { return r.words }
 func (r loginRefusal) Unwrap() error { return httpStatusError(http.StatusUnauthorized) }
@@ -83,5 +88,5 @@ func refusedLogin(name, which, access string, headers http.Header) loginRefusal 
 	if why != "" {
 		why = " (" + why + ")"
 	}
-	return loginRefusal{fmt.Sprintf("%s refused the %s login%s", inline(name, 160), which, why), sha256.Sum256([]byte(access))}
+	return loginRefusal{words: fmt.Sprintf("%s refused the %s login%s", inline(name, 160), which, why)}
 }

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -54,8 +55,8 @@ func TestRefreshSharedLogin(t *testing.T) {
 	for _, cwd := range []string{"first", "second"} {
 		go func(cwd string) {
 			<-start
-			token, err := requestAccess(ctx, storage, cwd, s)
-			replies <- result{token, err}
+			access, err := requestAccess(ctx, storage, cwd, s)
+			replies <- result{access.token, err}
 		}(cwd)
 	}
 	close(start)
@@ -130,6 +131,7 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 		{"refresh refused", 401, 1, 1, "", true},
 		{"retry refused", 401, 1, 2, "new", true},
 		{"more scope", 403, 0, 1, "old", true},
+		{"scope after concurrent login", 403, 0, 1, "new", true},
 		{"configured header", 401, 0, 1, "old", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +146,7 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 				}
 			}
 			save("old")
+			_, sentGrant := readGrant(ctx, storage, "", s)
 			if tc.name == "configured header" {
 				s.headers = map[string]string{"authorization": "Bearer old"}
 			}
@@ -182,7 +185,7 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 						if status == 403 {
 							h.Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
 						}
-						if tc.name == "another login" {
+						if tc.name == "another login" || tc.name == "scope after concurrent login" {
 							save("new")
 						}
 					} else {
@@ -199,6 +202,12 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 			_, err := w.exchange(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)}}, true)
 			if (err != nil) != tc.wantLogin || needsHTTPLogin(err) != tc.wantLogin || requests != tc.wantRequests || refreshes != tc.wantRefreshes {
 				t.Fatalf("err=%v requests=%d refreshes=%d", err, requests, refreshes)
+			}
+			if tc.firstStatus == 403 {
+				var challenge grantChallenge
+				if !errors.As(err, &challenge) || challenge.credentialHash != sha256.Sum256([]byte(sentGrant)) {
+					t.Fatal("scope challenge did not identify the credential actually sent")
+				}
 			}
 			s.headers = nil
 			grant, _ := readGrant(ctx, storage, "", s)

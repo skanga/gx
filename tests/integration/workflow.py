@@ -440,6 +440,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/hangup-token":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if form.get("grant_type") == ["refresh_token"]:
+                assert form["refresh_token"] == ["refused-refresh"]
+                login_recovery_wire.append(("refresh", None))
+                self.mcp_reply(400, b'{"error":"invalid_grant"}')
+                return
             assert form["code"] == ["callback-fixture"] and form["redirect_uri"] == hangup_query["redirect_uri"]
             digest = hashlib.sha256(form["code_verifier"][0].encode()).digest()
             assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == hangup_query["code_challenge"][0]
@@ -449,9 +454,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.rfile.read(int(self.headers["Content-Length"]))
             self.mcp_reply(200, b'{"client_id":"fixture"}')
             return
-        if self.path == "/hangup" and self.headers.get("Authorization") == "Bearer working-fixture":
+        auth = self.headers.get("Authorization")
+        if self.path == "/hangup" and recovery_active.is_set():
+            login_recovery_wire.append((self.headers.get("Mcp-Method"), auth))
+        if self.path == "/hangup" and (auth == "Bearer working-fixture" or recovery_active.is_set() and auth == "Bearer callback-access"):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if request["method"] == "server/discover":
+            if auth == "Bearer working-fixture" and refuse_working_login.is_set():
+                self.mcp_reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+                return
+            if request["method"] == "tools/call":
+                result = {"content": [{"type": "text", "text": "fixture tool answered"}]}
+            elif request["method"] == "server/discover":
                 result = {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
             elif request["method"] == "tools/list":
                 result = {"tools": [{"name": "working_tool", "inputSchema": {"type": "object"}}], "ttlMs": 60000}
@@ -9427,6 +9440,9 @@ hangup_url = hangup_origin + "/hangup"
 login_check_hold, login_check_started, login_check_release = (threading.Event() for _ in range(3))
 other_login_requested = threading.Event()
 refuse_new_login = threading.Event()
+recovery_active = threading.Event()
+refuse_working_login = threading.Event()
+login_recovery_wire = []
 def check_login_disconnects():
     global hangup_query
     for mode in ("terminal", "pipe", "devnull", "closed", "signal", "add", "success"):
@@ -9559,9 +9575,11 @@ check_interrupted_login("remove", False)
 check_interrupted_login("remove", True)
 check_interrupted_login("logout", False)
 
-def save_fixture_login(saved, access):
+def save_fixture_login(saved, access, refresh=None):
     credential = {"access": access, "method": "none", "client_id": "fixture", "resource": hangup_url,
                   "token_endpoint": hangup_origin + "/hangup-token"}
+    if refresh is not None:
+        credential["refresh"] = refresh
     entry = {"name": "web", "url": hangup_url, "credential": json.dumps(credential)}
     upcoming = saved.with_suffix(".tmp")
     upcoming.write_text(json.dumps({"version": 2, "servers": [entry]}))
@@ -9666,6 +9684,55 @@ def check_saved_login_recovery(initial, after_quiet_period=False):
 for initial_login in ("working-fixture", "missing", "expired-fixture"):
     check_saved_login_recovery(initial_login)
 check_saved_login_recovery("missing", after_quiet_period=True)
+
+# A live tool loses its login mid-session. The shell and model share the same
+# refusal until another gx signs in. The next tool call then uses that login.
+def check_tool_login_recovery():
+    global steps, hangup_query
+    home = tmp / "tool-login-recovery"
+    store = home / "mcp-credentials"
+    store.mkdir(parents=True, mode=0o700)
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {"type": "http", "url": hangup_url}}}))
+    saved = store / "credentials-v3.json"
+    save_fixture_login(saved, "working-fixture", refresh="refused-refresh")
+    env = {"GX_HOME": str(home)}
+    recovery_active.set()
+    tool = Terminal(extra_env=env, flags=("--yolo",))
+    def call(prompt):
+        requests.clear()
+        tool.send(prompt)
+        tool.expect(b"Session continued.")
+        tool.expect(b"state=done:app=gx")
+        return requests[-1]["messages"][-1]["content"]
+    try:
+        steps = [("toolbox", {"run": "mcp_web_working_tool", "arguments": {}})]
+        assert "fixture tool answered" in call(b"Call the working tool.")
+        refuse_working_login.set()
+        assert "fixture tool answered" not in call(b"Call it again.")
+        assert login_recovery_wire.count(("refresh", None)) == 1
+        assert not json.loads(saved.read_text())["servers"]
+        before = list(login_recovery_wire)
+        for _ in range(2):
+            tool.send(b"/mcp show web")
+            tool.expect(b"status     needs login")
+            tool.expect(b"gx> ")
+        assert login_recovery_wire == before, (before, login_recovery_wire)
+        other = Terminal(extra_env=env, flags=("mcp", "login", "--no-browser", "web"), first_output=b"Then paste the address")
+        address = re.search(rb"http://[^\s]+/approve\?[^\s]+", other.output)[0].decode()
+        hangup_query = parse_qs(urlsplit(address).query)
+        other.send((hangup_query["redirect_uri"][0] + "?" + urlencode({
+            "code": "callback-fixture", "state": hangup_query["state"][0]})).encode())
+        other.expect(b"Signed in to web.")
+        other.close(finished=True)
+        assert "fixture tool answered" in call(b"Try with the new login.")
+        calls = [auth for method, auth in login_recovery_wire if method == "tools/call"]
+        assert calls == ["Bearer working-fixture", "Bearer working-fixture", "Bearer callback-access"], calls
+    finally:
+        tool.close(terminate=True)
+        refuse_working_login.clear()
+        recovery_active.clear()
+
+check_tool_login_recovery()
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

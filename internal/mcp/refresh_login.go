@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,47 +42,52 @@ func lockLogin(ctx context.Context, storage, cwd string, s Server) (*os.File, er
 	return filelock.ForPath(ctx, string(key))
 }
 
-func requestAccess(ctx context.Context, storage, cwd string, s Server) (string, error) {
-	c, _ := readGrant(ctx, storage, cwd, s)
+func requestAccess(ctx context.Context, storage, cwd string, s Server) (savedAccess, error) {
+	c, encoded := readGrant(ctx, storage, cwd, s)
 	if !c.refreshDue() {
-		return c.usableAccess(), nil
+		return savedAccess{c.usableAccess(), sha256.Sum256([]byte(encoded))}, nil
 	}
 	return renewAccess(ctx, storage, cwd, s, "")
 }
 
+type savedAccess struct {
+	token          string
+	credentialHash [sha256.Size]byte
+}
+
 // A different saved access token may already have replaced the rejected one
 // while this process was waiting for the shared login lock.
-func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected string) (string, error) {
+func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected string) (savedAccess, error) {
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	lock, err := lockLogin(ctx, storage, cwd, s)
 	if err != nil {
-		return "", err
+		return savedAccess{}, err
 	}
 	defer lock.Close()
 	c, encoded := readGrant(ctx, storage, cwd, s)
 	if rejected != "" && c.Access == rejected && c.Refresh == "" {
-		return "", nil
+		return savedAccess{credentialHash: sha256.Sum256([]byte(encoded))}, nil
 	}
 	if (rejected == "" || c.Access != rejected) && !c.refreshDue() {
-		return c.usableAccess(), nil
+		return savedAccess{c.usableAccess(), sha256.Sum256([]byte(encoded))}, nil
 	}
 	update, err := c.refresh(ctx, encoded)
 	if err != nil && !errors.Is(err, errRefreshRefused) {
-		return "", err
+		return savedAccess{}, err
 	}
 	edit := credentialEdit{expected: &encoded, replacement: update}
 	_, found, storeErr := storedCredential(context.WithoutCancel(ctx), storage, cwd, s, &edit)
 	if storeErr != nil {
-		return "", storeErr
+		return savedAccess{}, storeErr
 	}
 	if !found {
-		return "", errors.New("MCP login was removed during refresh")
+		return savedAccess{}, errors.New("MCP login was removed during refresh")
 	}
 	if err != nil {
-		return "", err
+		return savedAccess{}, err
 	}
-	return c.Access, nil
+	return savedAccess{c.Access, sha256.Sum256([]byte(*update))}, nil
 }
 
 func (c savedGrant) usableAccess() string {
