@@ -60,7 +60,7 @@ func saveRevocations(path string, items []pendingRevocation) error {
 	if len(raw) > 250<<10 {
 		return errors.New("saved Vercel sign-outs exceed the file limit")
 	}
-	return writePrivateFile(path, raw)
+	return WritePrivateFile(path, raw)
 }
 
 type LogoutResult struct {

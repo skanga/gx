@@ -468,7 +468,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	cache.Budget = r.Budget
 	raw, err := json.Marshal(cache)
-	if err != nil || writePrivateFile(path, raw) != nil {
+	if err != nil || WritePrivateFile(path, raw) != nil {
 		return r.problem("failed", "cache")
 	}
 	r.Status = "ready"

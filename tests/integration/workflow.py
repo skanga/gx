@@ -44,7 +44,7 @@ steps = [
 ]
 
 
-def stream(protocol, index, answer="Session continued."):
+def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
     if index < len(steps):
         name, args = steps[index]
         if callable(args):
@@ -60,7 +60,10 @@ def stream(protocol, index, answer="Session continued."):
         item = {"type": "message", "content": [{"type": "output_text", "text": answer}]}
     if protocol == "chat":
         reason = "tool_calls" if index < len(steps) else "stop"
-        data = [json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]}), "[DONE]"]
+        data = [json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})]
+        if prompt_tokens is not None:
+            data.append(json.dumps({"choices": [], "usage": {"prompt_tokens": prompt_tokens}}))
+        data.append("[DONE]")
     else:
         data = [json.dumps({"type": "response.completed", "response": {"status": "completed", "output": [item]}})]
     return "".join("data: " + x + "\n\n" for x in data).encode()
@@ -836,7 +839,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if len(requests) == 3 and any(m.get("content") == "Read the instructions twice and summarize."
                                           for m in request.get("messages", [])):
                 answer = " \t\r\n"
-            body = stream(protocol, len(requests) - 1, answer)
+            # Anchor the compaction scenarios to measured input. The system prompt
+            # and tool catalog vary with the host's installed skills.
+            measured = None
+            if protocol == "chat":
+                if len(requests) == 2 and any(m.get("content") in (
+                    "Read the file before automatic compaction.", "Read a file before cancelling compaction."
+                ) for m in request.get("messages", [])):
+                    measured = 4200
+                elif len(requests) == 1 and prompt == "Read both files in this turn.":
+                    measured = 4000
+            body = stream(protocol, len(requests) - 1, answer, prompt_tokens=measured)
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
             summary_requests.append(request)
             answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
@@ -1847,6 +1860,18 @@ class Terminal:
             self.output += chunk
         _, self.buf = self.buf.split(needle, 1)
 
+    def wait_for(self, predicate, description):
+        deadline = time.monotonic() + 10
+        while not predicate():
+            if time.monotonic() >= deadline:
+                raise AssertionError((description, self.output[-4000:]))
+            if select.select([self.fd], [], [], .02)[0]:
+                chunk = os.read(self.fd, 65536)
+                if not chunk:
+                    raise AssertionError((description, self.output[-4000:]))
+                self.buf = plain_file_links(self.buf + chunk)
+                self.output += chunk
+
     def send(self, line):
         os.write(self.fd, line + b"\n")
 
@@ -2323,10 +2348,7 @@ steps = [("shell", {"action": "run", "command": "touch main-shell-started; while
 t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="full-access"))
 t.send(b"Wait in the main shell.")
 try:
-    deadline = time.monotonic() + 10
-    while not shell_started.exists() and time.monotonic() < deadline:
-        time.sleep(.02)
-    assert shell_started.exists()
+    t.wait_for(shell_started.exists, "main shell started")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     t.expect(b"main  ")
@@ -2342,9 +2364,7 @@ try:
     child_prompt = "Answer while the main shell is working."
     t.send(child_prompt.encode())
     t.expect(b"Sent to reviewer")
-    deadline = time.monotonic() + 10
-    while len(requests) < 2 and time.monotonic() < deadline:
-        time.sleep(.02)
+    t.wait_for(lambda: len(requests) >= 2, "reviewer request")
     assert len(requests) == 2 and requests[1]["messages"][-1]["content"] == child_prompt, requests
     assert any(m.get("content") == "Inspect child fixture." for m in requests[1]["messages"])
     t.expect(b"state=done:app=gx")

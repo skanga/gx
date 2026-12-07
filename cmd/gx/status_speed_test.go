@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/testutil"
 )
 
 func TestStatusUltrafastRequest(t *testing.T) {
-	repo, home := t.TempDir(), t.TempDir()
+	repo, home := testutil.Workspace(t), t.TempDir()
 	for _, dir := range []string{".git", ".gx"} {
 		if err := os.Mkdir(filepath.Join(repo, dir), 0700); err != nil {
 			t.Fatal(err)

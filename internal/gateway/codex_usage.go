@@ -210,7 +210,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 	cache.At, cache.Usage = now, u
 	r.Codex, r.Fetched, r.Status = u, &now, "ready"
 	data, err := json.Marshal(cache)
-	if err != nil || writePrivateFile(path, data) != nil {
+	if err != nil || WritePrivateFile(path, data) != nil {
 		return r.problem("failed", "cache")
 	}
 	return r

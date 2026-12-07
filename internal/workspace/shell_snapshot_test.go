@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/testutil"
 )
 
 func TestBashStartupSnapshot(t *testing.T) {
@@ -23,7 +24,7 @@ func TestBashStartupSnapshot(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := t.TempDir()
+	dir := testutil.Workspace(t)
 	shell := filepath.Join(home, "bash")
 	// Pin the fixture's startup file even where /etc/profile overrides HOME.
 	wrapper := `#!/bin/sh

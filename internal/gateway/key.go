@@ -187,10 +187,11 @@ func StoreKey(prompt func() ([]byte, error)) (string, error) {
 	if err != nil || !validKey(key) {
 		return "", errors.New("API key was not saved")
 	}
-	return "profile file", writePrivateFile(path, key)
+	return "profile file", WritePrivateFile(path, key)
 }
 
-func writePrivateFile(path string, key []byte) error {
+// WritePrivateFile stores a private profile record with the native Gateway encoding.
+func WritePrivateFile(path string, key []byte) error {
 	data, err := encodeKey(key)
 	if err != nil {
 		return err

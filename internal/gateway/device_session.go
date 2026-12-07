@@ -51,7 +51,7 @@ func writeLogin(path string, s deviceSession) error {
 		return err
 	}
 	defer clear(data)
-	return writePrivateFile(path, data)
+	return WritePrivateFile(path, data)
 }
 func (s *deviceSession) newID() error {
 	var id [16]byte

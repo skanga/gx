@@ -5,20 +5,20 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gx/internal/gateway"
+	"gx/internal/testutil"
 )
 
 func TestBuiltinTitleRequests(t *testing.T) {
 	for _, protocol := range []string{"gateway", "codex"} {
 		for _, change := range []string{"none", "rotate", "switch", "twice", "forbidden", "static"} {
 			t.Run(protocol+"/"+change, func(t *testing.T) {
-				home := t.TempDir()
+				home := testutil.Workspace(t)
 				t.Setenv("GX_HOME", home)
 				t.Setenv("VERCEL_OIDC_TOKEN", "")
 				t.Setenv("AI_GATEWAY_API_KEY", "")
@@ -34,7 +34,7 @@ func TestBuiltinTitleRequests(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return os.WriteFile(filepath.Join(home, gateway.LoginFile), b, 0600)
+					return gateway.WritePrivateFile(filepath.Join(home, gateway.LoginFile), b)
 				}
 				if change == "static" {
 					if protocol == "gateway" {
