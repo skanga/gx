@@ -201,10 +201,10 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result, nil
 }
 
-func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
+func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
 	var body object
 	if c.Protocol == "gateway" {
-		return gatewayBody(name, history, tools), nil
+		return gatewayBody(name, history, tools, effortLevels), nil
 	}
 	if c.anthropic() {
 		var err error
@@ -330,14 +330,24 @@ func (c *Client) conversationTurn(ctx context.Context, history []model.Message, 
 		effort = c.ReasoningEffort()
 	}
 	ultra := c.UltrafastMode != nil && c.UltrafastMode()
-	return c.turnRequest(ctx, history, tools, emit, c.Model, effort, !ultra && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil, false, ultra)
+	return c.turnRequest(ctx, history, tools, emit, c.Model, effort, !ultra && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil, conversationRequest, ultra)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
-	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false, false)
+	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, auxiliaryRequest, false)
 }
 
-func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title, ultra bool) (reply model.Message, resultErr error) {
+type requestPurpose int
+
+const (
+	auxiliaryRequest requestPurpose = iota
+	conversationRequest
+	checkpointRequest
+	titleRequest
+)
+
+func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, purpose requestPurpose, ultra bool) (reply model.Message, resultErr error) {
+	title := purpose == titleRequest
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -394,8 +404,21 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 		options["providerOptions"] = object{"gateway": object{"only": []string{"openai"}}, "openai": object{"serviceTier": "ultrafast"}}
 	}
+	updatesSupported := c.Protocol == "gateway" && model.GatewayCompactionVendor(name) == "openai"
+	if purpose == conversationRequest && updatesSupported {
+		// A recovered prompt keeps its saved effort, including across restarts.
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Role == "user" && history[i].TurnEffort != "" {
+				effort = history[i].TurnEffort
+				break
+			}
+		}
+	}
+	requestedEffort := effort
+	var anchor string
+	var effortLevels []string
 	recovery := model.RecoveryFrom(ctx)
-	if recovery.RaiseLimit || recovery.LowerEffort {
+	if purpose != checkpointRequest && (recovery.RaiseLimit || recovery.LowerEffort) {
 		caps, capErr := c.modelCapabilities(ctx, name)
 		if capErr != nil {
 			return zero, capErr
@@ -415,6 +438,31 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 					field = c.Connection.ModelMetadata(name).OutputField
 				}
 				options[field] = limit
+			}
+		}
+	}
+	if updatesSupported {
+		first := model.GatewayEffortAnchor(history)
+		switch {
+		case purpose == checkpointRequest:
+			// The anchor comes from the full conversation, even if the
+			// archived prefix predates the first turn that saved an effort.
+			anchor = effort
+			if anchor == "" {
+				anchor = "auto"
+			}
+		case purpose == conversationRequest && effort == requestedEffort:
+			// Only a resend that actually lowers effort drops the updates.
+			anchor = first
+		}
+		if anchor != "" {
+			effort = anchor
+			if first != "" {
+				levels, err := c.GatewayEffortLevels(ctx)
+				if err != nil {
+					return zero, err
+				}
+				effortLevels = levels
 			}
 		}
 	}
@@ -479,7 +527,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	var sentEffort string
 	build := func(messages []model.Message) ([]byte, error) {
-		request, err := c.buildRequest(name, endpointHash, effort, messages, tools)
+		request, err := c.buildRequest(name, endpointHash, effort, messages, tools, effortLevels)
 		if err != nil {
 			return nil, err
 		}
@@ -515,6 +563,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if format != nil {
 			c.applyResponseFormat(request, *format)
 		}
+		sentEffort = ""
 		switch v := request["reasoning"].(type) {
 		case object:
 			sentEffort, _ = v["effort"].(string)
@@ -571,6 +620,22 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			retry.Fast = options["service_tier"] == "priority"
 		}
 		trace.finish(zero, err)
+		if errors.Is(err, errGatewayUpdatesRefused) && ctx.Err() == nil && slices.ContainsFunc(view, func(m model.Message) bool {
+			return m.Role == "user" && m.EffortUpdate != "" && slices.Contains(effortLevels, m.EffortUpdate)
+		}) {
+			// A fallback can reject updates before any model runs. Retry this
+			// request once. Keep the saved updates for the next request.
+			if purpose == conversationRequest {
+				level := model.EffectiveEffort(effortLevels, requestedEffort)
+				delete(options, "reasoning")
+				if level != "auto" {
+					options["reasoning"] = level
+				}
+			}
+			effortLevels = nil
+			lastRefused = -1
+			continue
+		}
 		if !errors.Is(err, errRequestTooLarge) {
 			return zero, err
 		}
@@ -638,6 +703,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	if strings.EqualFold(msg.ServedBy, "token-pass") && (err == nil || errors.Is(err, model.ErrOutputLimit)) {
 		c.observeGatewayPass(passTeam, true)
+	}
+	if purpose == checkpointRequest && msg.Gateway != nil {
+		msg.Gateway.ReasoningAnchor = anchor
 	}
 	if msg.Chat != nil {
 		msg.Chat.Binding = endpointHash
@@ -795,6 +863,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
+			var updatesRefused bool
 			var forbidden string
 			var noPass bool
 			readDetail := func() []byte {
@@ -814,6 +883,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if resp.StatusCode == http.StatusBadRequest {
 				detail := readDetail()
+				updatesRefused = c.Protocol == "gateway" && refusesGatewayEffortUpdates(detail)
 				overflow = isContextOverflow(string(detail))
 				msg := strings.ToLower(string(detail))
 				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
@@ -822,6 +892,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			resp.Body.Close()
 			if cause != nil {
 				return nil, cause
+			}
+			if updatesRefused {
+				return nil, errGatewayUpdatesRefused
 			}
 			if forbidden != "" {
 				if noPass {

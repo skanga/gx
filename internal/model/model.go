@@ -77,12 +77,18 @@ func (s SkillSpan) Matches(text string) bool {
 }
 
 type GatewayReplay struct {
-	Model    string            `json:"model,omitempty"`
-	Parts    []json.RawMessage `json:"parts"`
-	Continue bool              `json:"continue,omitempty"`
+	ReasoningAnchor string            `json:"reasoning_anchor,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	Parts           []json.RawMessage `json:"parts"`
+	Continue        bool              `json:"continue,omitempty"`
 }
 
 type Message struct {
+	// Gateway GPT turns retain their effort decision across retries and resume.
+	TurnEffort     string `json:",omitempty"`
+	EffortUpdate   string `json:",omitempty"`
+	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.
+
 	Gateway              *GatewayReplay   `json:",omitempty"`
 	ParentFeedbackID     string           `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.

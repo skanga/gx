@@ -20,8 +20,9 @@ func gatewayFiles(images []model.Image) []object {
 	return parts
 }
 
-func gatewayBody(name string, history []model.Message, tools []model.Tool) object {
+func gatewayBody(name string, history []model.Message, tools []model.Tool, effortLevels []string) object {
 	prompt := make([]object, 0, len(history))
+	updates := model.GatewayCompactionVendor(name) == "openai" && len(effortLevels) > 0
 	calls := map[string]model.Call{}
 	for i := 0; i < len(history); {
 		m := history[i]
@@ -55,6 +56,9 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool) objec
 		}
 		if m.Role != "user" && m.Role != "assistant" {
 			continue
+		}
+		if updates && m.Role == "user" && m.EffortUpdate != "" && slices.Contains(effortLevels, m.EffortUpdate) {
+			prompt = append(prompt, object{"role": "system", "content": "", "providerOptions": object{"openai": object{"reasoningEffortUpdate": m.EffortUpdate}}})
 		}
 		parts := gatewayMessageParts(name, m)
 		for _, file := range gatewayFiles(m.Images) {

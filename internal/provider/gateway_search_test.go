@@ -32,7 +32,7 @@ func TestGatewaySearchReplay(t *testing.T) {
 	if err = json.Unmarshal(saved, &restored); err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := json.Marshal(gatewayBody("m", []model.Message{restored}, nil)["prompt"])
+	prompt, err := json.Marshal(gatewayBody("m", []model.Message{restored}, nil, nil)["prompt"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestGatewayMessageReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"m", "different"} {
-		wire, _ := json.Marshal(gatewayBody(name, []model.Message{restored}, nil))
+		wire, _ := json.Marshal(gatewayBody(name, []model.Message{restored}, nil, nil))
 		if strings.Contains(string(wire), "opaque") != (name == "m") || !strings.Contains(string(wire), "Found.") {
 			t.Fatal(string(wire))
 		}

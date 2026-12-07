@@ -153,3 +153,17 @@ func (failure gatewayFailure) finish(data, reason string) error {
 	}
 	return nil
 }
+
+// Keep the original status and error classification when no retry is possible.
+var errGatewayUpdatesRefused = httpFailure{status: 400, updatesRefused: true}
+
+func refusesGatewayEffortUpdates(detail []byte) bool {
+	var body gatewayObject
+	if json.Unmarshal(detail, &body) != nil {
+		return false
+	}
+	failure := body.object("error")
+	return failure.str("type") == "AI_UnsupportedFunctionalityError" &&
+		(failure.str("message") == "Configuration updates are only supported by GPT-6 and later models" ||
+			failure.object("param").str("functionality") == "Message-level reasoningEffortUpdate")
+}

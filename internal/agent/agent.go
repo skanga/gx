@@ -589,6 +589,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			a.Print(message + "\n")
 		}
 	}
+	effortProvider, _ := a.Provider.(interface {
+		GatewayTurnEffort() string
+		GatewayEffortLevels(context.Context) ([]string, error)
+	})
+	var gatewayEffort string
+	if effortProvider != nil {
+		gatewayEffort = effortProvider.GatewayTurnEffort()
+	}
 	if !resume {
 		if ap.Prompt != "" {
 			if ap.Replace {
@@ -605,7 +613,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			displaced = a.Session.InterruptedTurn()
 		}
 		fresh := a.Session.CanGenerateTitle()
-		m := model.Message{Role: "user", ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
+		m := model.Message{Role: "user", TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
 		if a.children != nil && a.children.nextPrompt != nil {
 			accepted := a.children.nextPrompt
 			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS
@@ -693,7 +701,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if fromUpdate {
 		system, startNote, teamNote = checkpoint.System, checkpoint.StartNote, checkpoint.TeamNote
 	}
-	requestHistory := func() []model.Message {
+	requestHistory := func(ctx context.Context) ([]model.Message, error) {
+		if gatewayEffort != "" {
+			listed, err := effortProvider.GatewayEffortLevels(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := a.Session.PrepareGatewayEffort(gatewayEffort, listed); err != nil {
+				return nil, err
+			}
+		}
 		if a.HookSurface == "acp" {
 			teamNote = a.childTeamNote()
 		}
@@ -706,7 +723,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		history = append(history, contextMessages()...)
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
-		return history
+		return history, nil
 	}
 	var permissionTurn permissions.Turn
 	seenInstructions := map[string]bool{instructions: true, "": true}
@@ -785,7 +802,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			refold = false
 		}
-		history := requestHistory()
+		history, err := requestHistory(requestCtx)
+		if err != nil {
+			return model.Message{}, err
+		}
 		requestTools := tools
 		var pending []int
 		if textOnlyVision {
@@ -844,7 +864,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 				return model.Message{}, err
 			}
-			history = requestHistory()
+			history, err = requestHistory(requestCtx)
+			if err != nil {
+				return model.Message{}, err
+			}
 		} else if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history, a.Provider) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
 			if err != nil {
@@ -855,7 +878,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				if err != nil {
 					return model.Message{}, err
 				}
-				history = requestHistory()
+				history, err = requestHistory(requestCtx)
+				if err != nil {
+					return model.Message{}, err
+				}
 			}
 		}
 

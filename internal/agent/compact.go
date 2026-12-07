@@ -37,7 +37,7 @@ type summaryModelProvider interface {
 
 type prefixCompactor interface {
 	CallIdentity() (string, string)
-	CompactPrefix(context.Context, []model.Message, []model.Tool) (model.Message, error)
+	CompactPrefix(context.Context, []model.Message, []model.Tool, string) (model.Message, error)
 }
 
 type compactionRequest struct {
@@ -229,7 +229,7 @@ func (a *Agent) compactPrefix(ctx context.Context, keep int, sent *compactionReq
 	if a.CompactionProgress != nil {
 		a.CompactionProgress(CompactionRequested, 0)
 	}
-	reply, err := a.recordedTurn(ctx, "compaction", requestAttempt{prefixProvider: provider}, false, sent.history[:size], sent.tools, nil, nil)
+	reply, err := a.recordedTurn(ctx, "compaction", requestAttempt{prefixProvider: provider, prefixAnchor: model.GatewayEffortAnchor(sent.history)}, false, sent.history[:size], sent.tools, nil, nil)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

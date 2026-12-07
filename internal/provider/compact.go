@@ -53,17 +53,17 @@ type gatewayCompactionKey struct{}
 
 // CompactPrefix submits the conversation prefix and its original tool definitions
 // to the current model. Its returned replay belongs to that model.
-func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
+func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, tools []model.Tool, anchor string) (model.Message, error) {
 	vendor := model.GatewayCompactionVendor(c.Model)
 	if c.Protocol != "gateway" || vendor == "" {
 		return model.Message{}, errors.New("provider compaction unavailable for this model")
 	}
-	effort := ""
-	if c.ReasoningEffort != nil {
+	effort := anchor
+	if effort == "" && c.ReasoningEffort != nil {
 		effort = c.ReasoningEffort()
 	}
 	ctx = context.WithValue(ctx, gatewayCompactionKey{}, vendor)
-	return c.turn(ctx, history, tools, nil, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), false, nil)
+	return c.turnRequest(ctx, history, tools, nil, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), false, nil, checkpointRequest, false)
 }
 
 func gatewayCompactionBlock(parts []json.RawMessage, vendor string) bool {
@@ -122,7 +122,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		messages = c.projectVisionReferences(c.Model, messages)
 		messages = projectRequestImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {
-			body, err := c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions)
+			body, err := c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions, caps.Efforts)
 			if err != nil {
 				return nil, err
 			}

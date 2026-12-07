@@ -69,6 +69,69 @@ func (s *Session) SwapRequestedCompaction(name string) string {
 	return previous
 }
 
+// PrepareGatewayEffort decides once for the active user prompt. A checkpoint
+// can remove the update that established the running effort, so decide again
+// for that prompt against the retained turns after a new checkpoint.
+func (s *Session) PrepareGatewayEffort(asked string, listed []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	i := len(next.Messages) - 1
+	for i >= 0 && next.Messages[i].Role != "user" {
+		i--
+	}
+	if i < 0 || !next.TurnRunning {
+		return nil
+	}
+	current := next.Messages[i]
+	revision := len(next.Checkpoints) + 1
+	if current.EffortRevision == revision {
+		return nil
+	}
+	if current.TurnEffort == "" {
+		current.TurnEffort = asked
+	}
+	start := 0
+	var anchor, last string
+	if n := len(next.Checkpoints); n > 0 {
+		cp := next.Checkpoints[n-1]
+		start = cp.End
+		if cp.Gateway != nil {
+			anchor = cp.Gateway.ReasoningAnchor
+		}
+		if cp.WithinTurn {
+			// The active user's prompt follows its checkpoint on the wire.
+			// Walk back to it so its saved update counts on subsequent turns.
+			for start > 0 {
+				start--
+				if next.Messages[start].Role == "user" {
+					break
+				}
+			}
+		}
+	}
+	for j := start; j < i; j++ {
+		m := next.Messages[j]
+		if m.Role != "user" {
+			continue
+		}
+		if anchor == "" {
+			anchor = m.TurnEffort
+		}
+		if slices.Contains(listed, m.EffortUpdate) {
+			last = m.EffortUpdate
+		}
+	}
+	if anchor == "" {
+		anchor = current.TurnEffort
+	}
+	current.EffortUpdate = model.GatewayEffortUpdate(listed, anchor, last, current.TurnEffort)
+	current.EffortRevision = revision
+	next.Messages = slices.Clone(next.Messages)
+	next.Messages[i] = current
+	return s.saveMetadata(next)
+}
+
 // CompactedTurnCalls returns tool identities folded out of the current
 // turn's provider request. Previous completed turns stay archived.
 func (s *Session) CompactedTurnCalls() []model.Call {

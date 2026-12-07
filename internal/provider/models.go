@@ -77,6 +77,24 @@ func (c *Client) DisplayEffort(id, selected string) string {
 	return selected
 }
 
+// GatewayTurnEffort is empty on routes without in-conversation effort updates.
+func (c *Client) GatewayTurnEffort() string {
+	if c.Protocol != "gateway" || model.GatewayCompactionVendor(c.Model) != "openai" {
+		return ""
+	}
+	if c.ReasoningEffort != nil {
+		if wish := c.ReasoningEffort(); wish != "" {
+			return wish
+		}
+	}
+	return "auto"
+}
+
+func (c *Client) GatewayEffortLevels(ctx context.Context) ([]string, error) {
+	caps, err := c.modelCapabilities(ctx, c.Model)
+	return caps.Efforts, err
+}
+
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
 	if c.Connection != nil {
 		caps := connectionCapabilities(c.Connection.ModelMetadata(id))

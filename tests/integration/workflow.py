@@ -243,7 +243,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
-                self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000}]}')
+                self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]}]}')
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
@@ -7760,7 +7760,12 @@ def check_scheduled_checkpoint():
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
     assert not checkpoint_requests
-    for n in range(1, 6):
+    t.send(b"/effort high")
+    t.expect(b"Reasoning effort: high")
+    exchange(t, "Remember checkpoint turn 1.")
+    t.send(b"/effort low")
+    t.expect(b"Reasoning effort: low")
+    for n in range(2, 6):
         exchange(t, f"Remember checkpoint turn {n}.")
     def schedule():
         t.send(b"/compact")
@@ -7781,6 +7786,16 @@ def check_scheduled_checkpoint():
     assert block["providerOptions"]["openai"]["compactionTrigger"]
     assert "checkpoint turn 3." in json.dumps(block["prompt"]) and "checkpoint turn 4." not in json.dumps(block["prompt"])
     assert "scheduled-cmp" in json.dumps(turn["prompt"]) and "checkpoint turn 7." in json.dumps(turn["prompt"])
+    t.close(terminate=True)
+    t = Terminal(resume=True, model="openai/gpt-6.1-sol", extra_env=env)
+    exchange(t, "Remember checkpoint turn 8.")
+    resumed = checkpoint_requests[-1]
+    def effort_updates(req):
+        return [(m["providerOptions"]["openai"]["reasoningEffortUpdate"], req["prompt"][i+1]["content"][0]["text"])
+                for i, m in enumerate(req["prompt"]) if "reasoningEffortUpdate" in m.get("providerOptions", {}).get("openai", {})]
+    assert all(req.get("reasoning") == "high" for req in checkpoint_requests)
+    assert effort_updates(block) == [("low", "Remember checkpoint turn 2.")]
+    assert effort_updates(turn) == effort_updates(resumed) == [("low", "Remember checkpoint turn 7.")]
     t.close(terminate=True)
 
 check_scheduled_checkpoint()

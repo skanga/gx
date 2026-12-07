@@ -84,9 +84,10 @@ func rateLimitFailure(err error) *model.RetryFailure {
 }
 
 type httpFailure struct {
-	status int
-	quota  bool
-	detail string
+	updatesRefused bool
+	status         int
+	quota          bool
+	detail         string
 }
 
 func (e httpFailure) HTTPStatus() int { return e.status }
