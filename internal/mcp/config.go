@@ -548,7 +548,7 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
+const Usage = "gx mcp list [--json] | show NAME [--json] | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
 
 type UsageError struct{ Message string }
 
@@ -597,6 +597,8 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		usage := Usage
 		if len(args) > 0 {
 			switch args[0] {
+			case "logout":
+				usage = "usage: gx mcp logout NAME"
 			case "list":
 				usage = "usage: gx mcp list [--json]"
 			case "show":
@@ -610,14 +612,17 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	op := args[0]
 	args = args[1:]
 	switch op {
-	case "list", "show":
+	case "list", "show", "logout":
 		var names []string
 		for _, arg := range args {
 			switch {
-			case arg == "--json":
+			case arg == "--json" && op != "logout":
 			case arg == "--":
 				return UsageError{"gx mcp " + op + " takes no command after --."}
 			case arg != "-" && strings.HasPrefix(arg, "-"):
+				if op == "logout" {
+					return UsageError{"gx mcp logout: unknown flag " + safeText(arg)}
+				}
 				return UsageError{"unknown flag " + arg}
 			default:
 				names = append(names, arg)
@@ -626,9 +631,9 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		if op == "list" && len(names) > 0 {
 			return UsageError{"gx mcp list takes no server name."}
 		}
-		if op == "show" {
+		if op == "show" || op == "logout" {
 			if len(names) != 1 {
-				return UsageError{"gx mcp show needs one server NAME."}
+				return UsageError{"gx mcp " + op + " needs one server NAME."}
 			}
 			showName = names[0]
 		}
@@ -661,9 +666,12 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		}
 		return List(out, display, slices.Contains(args, "--json"))
 	}
-	if op == "show" {
+	if op == "show" || op == "logout" {
 		for _, server := range servers {
 			if server.Name == showName {
+				if op == "logout" {
+					return r.logout(ctx, storage, cwd, server, out)
+				}
 				return r.show(ctx, server, out, slices.Contains(args, "--json"))
 			}
 		}

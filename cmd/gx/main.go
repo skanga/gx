@@ -412,6 +412,15 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		if subcommand == "logout" && err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			var problem mcp.UsageError
+			if errors.As(err, &problem) {
+				fmt.Fprintln(os.Stderr, "usage: gx mcp logout NAME")
+				return errors.Join(errReported, &usageError{problem.Error()})
+			}
+			return errReported
+		}
 		if errors.Is(err, mcp.ErrReported) {
 			return errReported
 		}

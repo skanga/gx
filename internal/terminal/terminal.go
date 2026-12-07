@@ -4210,7 +4210,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				go func(result chan error, line string) { result <- t.runMods(ctx, line) }(done, line)
 				continue
 			}
-			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "show" {
+			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout") {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
