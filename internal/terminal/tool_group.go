@@ -25,6 +25,7 @@ type toolCount struct {
 type toolGroup struct {
 	palette     syntax.Palette
 	exploration map[string]*explorationRow
+	webRows     map[int]bool
 	linkFiles   bool
 	counts      map[string]*toolCount
 	order       []string
@@ -68,6 +69,11 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		count.removed += e.Removed
 	}
 	identity := target
+	var searchRow string
+	if c.Name == "web_search" {
+		label, searchRow = webSearchLabel(c, status)
+		identity = label
+	}
 	if identity == "" && e != nil {
 		identity = e.Path
 	}
@@ -95,7 +101,13 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	row := toolRowLabel(c.Name, file, args.Pattern, args.Query, e)
 	g.lastKey = ""
 	g.repeats = 0
-	if failed {
+	if c.Name == "web_search" {
+		row = searchRow
+		if g.webRows == nil {
+			g.webRows = make(map[int]bool)
+		}
+		g.webRows[len(g.rows)] = true
+	} else if failed {
 		row = "Failed: " + row
 		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
 			result = workspace.FileFailureSummary(c.Name, result, args.Path)
@@ -239,6 +251,15 @@ func (g toolGroup) header(collapsed bool) string {
 			} else if len(names) == 1 && c.first != "" {
 				part = "ran " + c.first
 			}
+		case "web_search":
+			site := c.first
+			if c.different {
+				site = "the web"
+			}
+			part = "searched " + site
+			if c.n > 1 && len(names) == 1 {
+				part += fmt.Sprintf(" · %d queries", c.n)
+			}
 		case "list_files":
 			part = "listed files"
 		default:
@@ -331,7 +352,7 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	switch c.Name {
 	case "shell":
 		return true
-	case "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
+	case "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
 	}
 	return false
@@ -362,6 +383,9 @@ func (g toolGroup) text(collapsed bool) string {
 		if i == len(g.rows)-1 {
 			branch = "└ "
 		}
+		if c := g.counts["web_search"]; c != nil && len(g.order) == 1 && !c.different {
+			row = strings.TrimPrefix(row, "Searched "+c.first+" for ")
+		}
 		out.WriteString(branch + row + "\n")
 	}
 	return out.String()
@@ -381,6 +405,8 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
+			} else if c.Name == "web_search" {
+				_, t.progress.phase = webSearchLabel(c, status)
 			} else {
 				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
 			}
@@ -403,6 +429,9 @@ func (t *Terminal) publishGroupLocked() {
 	var render func(int) string
 	if !t.collapseTools {
 		render = t.group.explorationLayout(row)
+		if len(t.group.webRows) > 0 {
+			render = t.group.webSearchLayout(row, render)
+		}
 		if render != nil {
 			row = render(t.display.width)
 		}

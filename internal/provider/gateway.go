@@ -238,7 +238,7 @@ func readGatewaySearchReply(body io.Reader, emit func(string), name, search stri
 				}
 				flushText()
 				addPart(object{"type": "tool-call", "toolCallId": call.ID, "toolName": search, "input": json.RawMessage(call.Arguments), "providerExecuted": true})
-				display := model.Call{ID: call.ID, Name: "web_search", Arguments: call.Arguments}
+				display := model.Call{ID: call.ID, Name: "web_search", HostedName: search, Arguments: call.Arguments}
 				pendingSearch[call.ID] = display
 				if report != nil {
 					report(display, "started")

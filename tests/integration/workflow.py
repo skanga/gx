@@ -585,10 +585,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                          {"type":"finish", "finishReason":{"unified":"stop"}}]
                 if len(hosted_search_requests) == 1:
                     reply = [{"type":"tool-call", "toolCallId":"direct_search", "toolName":"exa_search",
-                              "input":{"query":"release notes"}},
+                              "input":{"query":"release notes","include_domains":["github.com"]}},
                              {"type":"tool-result", "toolCallId":"direct_search",
                               "result":{"results":[{"title":"Release notes", "url":"https://example.com/release"}]}},
                              {"type":"finish", "finishReason":{"unified":"tool-calls"}}]
+                    if "Search from the toolbox." in json.dumps(request["prompt"]):
+                        reply = [{"type":"tool-call", "toolCallId":"toolbox_search", "toolName":"toolbox",
+                                  "input":{"run":"web_search","arguments":{"query":"fixture releases"}}},
+                                 {"type":"finish","finishReason":{"unified":"tool-calls"}}]
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
@@ -7591,6 +7595,29 @@ for request in hosted_search_requests:
     assert [tool["id"] for tool in request["tools"] if tool["type"] == "provider"] == ["gateway.exa_search"]
 assert "https://example.com/release" in json.dumps(hosted_search_requests[-1]["prompt"])
 assert re.search(rb'"tool_calls"\s*:\s*\[\]', t.output)
+hosted_search_requests.clear()
+t = Terminal(model="native-model", extra_env=search_env)
+t.send(b"Find the release notes.")
+t.expect(b"Searching GitHub for release notes")
+t.expect(b"Searched GitHub for release notes")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 2
+t = Terminal(model="native-model", extra_env=search_env, resume=True, first_output=b"Searched GitHub for release notes")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 2
+hosted_search_requests.clear()
+t = Terminal(model="native-model", extra_env=search_env, flags=("--tool-placement", "web_search=toolbox"))
+t.send(b"Search from the toolbox.")
+t.expect(b"Couldn't search fixture releases")
+t.expect(b"See ")
+t.close()
+assert len(hosted_search_requests) == 2
+assert "no local runtime" in json.dumps(hosted_search_requests[-1]["prompt"])
+t = Terminal(model="native-model", extra_env=search_env, resume=True, first_output=b"Couldn't search fixture releases")
+t.expect(b"See ")
+t.close()
 if sys.platform.startswith("linux"):
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),

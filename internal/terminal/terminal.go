@@ -714,6 +714,8 @@ func (t *Terminal) transcript() {
 				result = op.Result
 			}
 			t.observeTool(op.Call, op.Target, status, result, stats, false)
+		} else if t.raw && m.Role == "assistant" && m.Gateway != nil {
+			t.replayGatewayParts(m.Gateway.Parts)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole && m.Role != model.HookContextRole {
 			t.flushGroup()
 			q, question := questions[m.ToolCallID]

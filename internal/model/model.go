@@ -214,6 +214,7 @@ func (m Message) Clone() Message {
 
 type Call struct {
 	ID, Name, Arguments string
+	HostedName          string `json:"-"`
 	ArgumentError       string `json:",omitempty"`
 }
 type Tool struct {
