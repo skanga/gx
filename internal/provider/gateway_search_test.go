@@ -72,7 +72,6 @@ func TestGatewayToolAdmission(t *testing.T) {
 		{"result before call", []string{final, search}, invalidResult},
 		{"null result", []string{search, `{"type":"tool-result","toolCallId":"s","result":null}`}, invalidResult},
 		{"invalid preliminary", []string{search, `{"type":"tool-result","toolCallId":"s","preliminary":null,"result":{}}`}, invalidResult},
-		{"duplicate local IDs", []string{local, local}, invalidID},
 		{"ambiguous result", []string{search, search, final}, invalidResult},
 		{"null execution flag", []string{strings.Replace(search, `"input"`, `"providerExecuted":null,"input"`, 1)}, invalidResult},
 		{"local result", []string{local, `{"type":"tool-result","toolCallId":"r","result":{}}`}, invalidResult},
@@ -186,5 +185,50 @@ func TestGatewayOrphanToolInputSignature(t *testing.T) {
 		`{"type":"finish","finishReason":{"unified":"stop"}}`)
 	if _, err := readGatewayReply(strings.NewReader(wire), nil, "m"); err != errGatewayState {
 		t.Fatal(err)
+	}
+}
+
+func TestGatewayRepeatedCallReplay(t *testing.T) {
+	var frames []string
+	for _, path := range []string{"a", "b", "c"} {
+		frames = append(frames,
+			`{"type":"tool-input-start","id":"same","toolName":"read_file","providerMetadata":{"vertex":{"thoughtSignature":"sig-`+path+`"}}}`,
+			`{"type":"tool-input-delta","id":"same","delta":"{\"path\":\"`+path+`\"}"}`,
+			`{"type":"tool-input-end","id":"same"}`,
+			`{"type":"tool-call","toolCallId":"same","toolName":"read_file"}`)
+	}
+	frames = append(frames, `{"type":"finish","finishReason":{"unified":"tool-calls"}}`)
+	msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+	if err != nil || len(msg.Calls) != 3 {
+		t.Fatal(msg, err)
+	}
+	parts := gatewayMessageParts("m", msg)
+	if len(parts) != len(msg.Calls) {
+		t.Fatal(parts)
+	}
+	for i, id := range []string{"same", "gx_call_1", "gx_call_2"} {
+		path := []string{"a", "b", "c"}[i]
+		call := msg.Calls[i]
+		part, _ := json.Marshal(parts[i])
+		if call.ID != id || call.Arguments != `{"path":"`+path+`"}` || !strings.Contains(string(part), `"thoughtSignature":"sig-`+path+`"`) || !strings.Contains(string(part), `"toolCallId":"`+id+`"`) {
+			t.Fatalf("call %d: %+v; part %s", i, call, part)
+		}
+	}
+}
+
+func TestGatewayAssignsMissingAndUnusableLocalIDs(t *testing.T) {
+	frames := []string{`{"type":"tool-call","toolName":"read_file","input":{}}`}
+	for _, id := range []string{"", "  ", strings.Repeat("x", maxToolIDBytes+1)} {
+		frames = append(frames, `{"type":"tool-call","toolName":"read_file","input":{},"toolCallId":"`+id+`"}`)
+	}
+	frames = append(frames, `{"type":"tool-input-start","toolName":"read_file"}`, `{"type":"tool-input-delta","delta":"{}"}`, `{"type":"tool-input-end"}`, `{"type":"tool-call"}`, `{"type":"finish","finishReason":{"unified":"tool-calls"}}`)
+	msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+	if err != nil || len(msg.Calls) != 5 {
+		t.Fatal(msg, err)
+	}
+	for i, id := range []string{"gx_call_1", "gx_call_2", "gx_call_3", "gx_call_4", "gx_call_5"} {
+		if call := msg.Calls[i]; call.ID != id || call.ArgumentError != "" {
+			t.Fatal(call)
+		}
 	}
 }

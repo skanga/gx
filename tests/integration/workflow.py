@@ -614,7 +614,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     if "Receive a duplicate write batch." in json.dumps(request["prompt"]):
                         call={"type":"tool-call","toolCallId":"duplicate","toolName":"write_file",
                               "input":{"path":"duplicate-side-effect.txt","content":"duplicate"}}
-                        reply=[call,call,{"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                        second=dict(call,input={"path":"second-side-effect.txt","content":"second"})
+                        reply=[call,second,{"type":"finish","finishReason":{"unified":"tool-calls"}}]
                     if "Search the large fixture." in json.dumps(request["prompt"]):
                         reply[1]["result"] = {"results":["release " * 4000 + "final-fixture-entry"]}
                     if "Search and fetch pages." in json.dumps(request["prompt"]):
@@ -7750,9 +7751,15 @@ def check_search_admission():
     hosted_search_requests.clear()
     t=Terminal(model="native-model",extra_env=search_env,flags=("-mode","full-access"))
     t.send(b"Receive a duplicate write batch.")
-    t.expect(b"MalformedAuthoritativeToolIdentity")
+    t.expect(b"See ")
     t.close()
-    assert len(hosted_search_requests)==1 and not (repo / "duplicate-side-effect.txt").exists()
+    assert len(hosted_search_requests)==2
+    assert (repo / "duplicate-side-effect.txt").read_text()=="duplicate"
+    assert (repo / "second-side-effect.txt").read_text()=="second"
+    messages=hosted_search_requests[-1]["prompt"]
+    calls=[p["toolCallId"] for m in messages if m["role"]=="assistant" for p in m["content"] if p["type"]=="tool-call"]
+    results=[p["toolCallId"] for m in messages if m["role"]=="tool" for p in m["content"] if p["type"]=="tool-result"]
+    assert calls==results==["duplicate","gx_call_1"], (calls,results)
     hosted_search_requests.clear()
 
 def check_gateway_message_resume():

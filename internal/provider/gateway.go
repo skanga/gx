@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gx/internal/model"
@@ -103,6 +104,48 @@ func gatewayGenerationID(raw json.RawMessage) string {
 	return id
 }
 
+// Gateway input frames identify a stream by its source ID. A later call can
+// reuse that source ID and must receive a separate replay part and result.
+type gatewayCallIDs struct {
+	taken  map[string]bool
+	stream map[string]string
+	open   map[string]bool
+	next   int
+}
+
+func (ids *gatewayCallIDs) assign(source string, hosted bool) string {
+	id := source
+	if !hosted && (ids.taken[id] || strings.Trim(id, " \t\r\n") == "" || len(id) > maxToolIDBytes) {
+		for {
+			ids.next++
+			id = "gx_call_" + strconv.Itoa(ids.next)
+			if !ids.taken[id] {
+				break
+			}
+		}
+	}
+	ids.taken[id] = true
+	return id
+}
+
+func (ids *gatewayCallIDs) start(source string, hosted bool) string {
+	if !ids.open[source] {
+		ids.stream[source] = ids.assign(source, hosted)
+		ids.open[source] = true
+	}
+	return ids.stream[source]
+}
+
+func (ids *gatewayCallIDs) call(source string, hosted bool) string {
+	if ids.open[source] {
+		delete(ids.open, source)
+		if !hosted {
+			return ids.stream[source]
+		}
+	}
+	return ids.assign(source, hosted)
+}
+
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
@@ -126,6 +169,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		}
 	}()
+	ids := gatewayCallIDs{taken: map[string]bool{}, stream: map[string]string{}, open: map[string]bool{}}
 	seen := map[string]int{}
 	var duplicateID bool
 	hasHosted := false
@@ -172,6 +216,16 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		}
 		if generation == "" {
 			generation = gatewayGenerationID(event.ProviderMetadata)
+		}
+		hostedOnWire := string(event.ProviderExecuted) == "true" ||
+			len(event.ProviderExecuted) == 0 && search != "" && event.ToolName == search
+		switch event.Type {
+		case "tool-input-start":
+			event.ID = ids.start(event.ID, hostedOnWire)
+		case "tool-input-delta", "tool-input-end":
+			if id, ok := ids.stream[event.ID]; ok {
+				event.ID = id
+			}
 		}
 		switch event.Type {
 		case "tool-input-start", "tool-input-delta", "tool-input-end":
@@ -251,7 +305,10 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		case "tool-call":
 			progress.started()
 			var id string
-			_ = json.Unmarshal(event.ToolCallID, &id)
+			if len(event.ToolCallID) != 0 && (string(event.ToolCallID) == "null" || json.Unmarshal(event.ToolCallID, &id) != nil) {
+				return zero, errors.New("MalformedAuthoritativeToolIdentity")
+			}
+			id = ids.call(id, hostedOnWire)
 			if id == activePreview {
 				clearPreview()
 			}
