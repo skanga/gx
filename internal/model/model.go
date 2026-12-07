@@ -2,6 +2,7 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -75,7 +76,13 @@ func (s SkillSpan) Matches(text string) bool {
 	return s.Start >= 0 && s.Start < len(text) && s.Name != "" && strings.HasPrefix(text[s.Start:], "$"+s.Name)
 }
 
+type GatewayReplay struct {
+	Parts    []json.RawMessage `json:"parts"`
+	Continue bool              `json:"continue,omitempty"`
+}
+
 type Message struct {
+	Gateway              *GatewayReplay   `json:",omitempty"`
 	ParentFeedbackID     string           `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.
 	ChildMail            bool             `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
@@ -147,6 +154,14 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.Gateway != nil {
+		g := *m.Gateway
+		g.Parts = slices.Clone(g.Parts)
+		for i := range g.Parts {
+			g.Parts[i] = slices.Clone(g.Parts[i])
+		}
+		m.Gateway = &g
+	}
 	if m.TurnSummary != nil {
 		summary := *m.TurnSummary
 		m.TurnSummary = &summary
@@ -202,6 +217,7 @@ type Call struct {
 	ArgumentError       string `json:",omitempty"`
 }
 type Tool struct {
+	GatewayID         string `json:",omitempty"`
 	Name, Description string
 	Parameters        map[string]any
 }

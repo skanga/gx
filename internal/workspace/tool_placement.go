@@ -33,7 +33,7 @@ func (p *ToolPlacement) Set(raw string) error {
 }
 
 func movableTool(name string) bool {
-	return name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+	return name == "web_search" || name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
 }
 
 func (p ToolPlacement) behind(name string) bool {
@@ -56,6 +56,9 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	case "skill", "mcp_select_tool", "capability_search":
 		return rules.Allows("toolbox")
 	case "toolbox":
+		if w.Placement.behind("web_search") && rules.Allows("web_search") {
+			return true
+		}
 		if w.InspectImages != nil && w.Placement.behind("vision") && rules.Allows("vision") {
 			return true
 		}
@@ -73,8 +76,26 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	return false
 }
 
+var toolboxWebSearch = model.Tool{
+	Name:        "web_search",
+	Description: "Search the public web for information and sources.",
+	Parameters: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query":           map[string]any{"type": "string", "minLength": 2},
+			"allowed_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"blocked_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		},
+		"required":             []string{"query"},
+		"additionalProperties": false,
+	},
+}
+
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 	definitions := Tools()
+	if w.Placement.behind("web_search") {
+		definitions = append(definitions, toolboxWebSearch)
+	}
 	if w.InspectImages != nil {
 		definitions = append(definitions, VisionTool)
 	}

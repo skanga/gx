@@ -137,6 +137,7 @@ codex_recovery_endings = {
 revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
+hosted_search_requests = []
 usage_queries = []
 usage_week_started = threading.Event()
 usage_week_release = threading.Event()
@@ -252,7 +253,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"deepseek/deepseek-v4.1-flash","tags":["tool-use"]}]}')
                 return
-            assert self.headers.get("Authorization") == "Bearer native-fixture"
+            assert self.headers.get("Authorization") in ("Bearer native-fixture","Bearer search-fixture")
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
         if self.path in ("/coding-agent/v1/credits?teamId=team_two", "/coding-agent/v1/credits?teamId=team_one"):
@@ -260,7 +261,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") == "Bearer ultra-fixture":
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -578,6 +579,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(403,b"")
             return
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer search-fixture":
+                hosted_search_requests.append(request)
+                reply = [{"type":"text-delta", "delta":"See [release notes](https://example.com/release)."},
+                         {"type":"finish", "finishReason":{"unified":"stop"}}]
+                if len(hosted_search_requests) == 1:
+                    reply = [{"type":"tool-call", "toolCallId":"direct_search", "toolName":"exa_search",
+                              "input":{"query":"release notes"}},
+                             {"type":"tool-result", "toolCallId":"direct_search",
+                              "result":{"results":[{"title":"Release notes", "url":"https://example.com/release"}]}},
+                             {"type":"finish", "finishReason":{"unified":"tool-calls"}}]
+                self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(), "text/event-stream")
+                return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 ultrafast_requests.append(request)
                 reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
@@ -7565,6 +7578,19 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+search_state = tmp / "gateway-search-state"
+search_state.mkdir()
+(search_state / "settings.json").write_text(json.dumps({"session_titles": False}))
+search_env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="search-fixture", GX_HOME=str(search_state))
+t = Terminal(model="native-model", extra_env=search_env, flags=("ask", "--auto", "--json", "Find the release notes."),
+             first_output=b"Searching web")
+t.expect(b"https://example.com/release")
+t.close(finished=True)
+assert len(hosted_search_requests) == 2
+for request in hosted_search_requests:
+    assert [tool["id"] for tool in request["tools"] if tool["type"] == "provider"] == ["gateway.exa_search"]
+assert "https://example.com/release" in json.dumps(hosted_search_requests[-1]["prompt"])
+assert re.search(rb'"tool_calls"\s*:\s*\[\]', t.output)
 if sys.platform.startswith("linux"):
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),

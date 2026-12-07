@@ -212,6 +212,7 @@
           "search",
           "grep_files",
           "web_fetch",
+          "web_search",
           "install_skill",
           "read_file",
           "edit_file",

@@ -580,7 +580,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if !o.quiet {
 		a.MCPProgress = func(_ string, text string) { fmt.Fprintln(os.Stderr, gateway.SafeLine(text)) }
 	}
-	a.ToolEvent = func(call model.Call, _, status, result string, edit *session.EditSummary) {
+	a.ToolEvent = func(call model.Call, activity, status, result string, edit *session.EditSummary) {
 		reportShellNotice()
 		var args struct{ Path, Command, Query string }
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
@@ -592,6 +592,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		if display != nil {
 			display.tool(call, target, status, result, edit)
+		} else if status == "started" && call.Name == "web_search" && activity == "Searching web" {
+			fmt.Fprintln(os.Stderr, activity)
 		} else if status == "started" {
 			fmt.Fprintf(os.Stderr, "[%s] %s\n", printableSetting(call.Name), printableSetting(target))
 		}

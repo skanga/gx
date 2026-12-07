@@ -405,6 +405,11 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 	kind, key := "other", call.Name+":"+label
 
 	switch call.Name {
+	case "web_search":
+		label = "Searching web"
+		if status == "completed" {
+			label = "Searched web"
+		}
 	case "shell":
 		sh, _ := workspace.ParseShellRun(call.Arguments)
 		kind = "command"

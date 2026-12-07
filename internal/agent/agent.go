@@ -144,7 +144,7 @@ func (a *Agent) groupsTool(call model.Call) bool {
 }
 
 func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
-	if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil {
+	if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && (reply.Gateway == nil || !reply.Gateway.Continue) {
 		reply.TurnSummary = progress.summaryAt(time.Now())
 	}
 	announce := reply.ServedModel != "" && !a.Session.HasServedModel(reply.RequestedModel, reply.ServedModel)
@@ -815,6 +815,22 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 			}
 		}
+		if host, ok := a.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok && !visionRequired && turnWorkspace.AllowsAgentTool("web_search") && !turnWorkspace.Placement["web_search"] {
+			search, err := host.GatewaySearchTool()
+			if err != nil {
+				return model.Message{}, err
+			}
+			if search.GatewayID != "" {
+				rules, err := a.mcpRules(&turnWorkspace, a.PermissionMode())
+				if err != nil {
+					return model.Message{}, err
+				}
+				decision := rules.Decision("web_search", "web_search")
+				if decision != "deny" && decision != "ask" && !rules.DenyAll("web_search") {
+					requestTools = append(slices.Clone(requestTools), search)
+				}
+			}
+		}
 		if estimator, ok := a.Provider.(compactionEstimator); !rebuilt && ok && hasCompactableHistory(history) {
 			keep, err := estimator.CompactionRetention(requestCtx, history, requestTools, a.Workspace.AutoCompactPercent)
 			if err != nil {
@@ -965,6 +981,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if err != nil {
 			return err
+		}
+		if reply.Gateway != nil && reply.Gateway.Continue && len(reply.Calls) == 0 && reply.OutputCut == nil {
+			if err := a.appendReply(reply, progress); errors.Is(err, session.ErrSteered) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			observe(reply)
+			partial.Reset()
+			step++
+			continue
 		}
 		placeholder := false
 		if len(reply.Calls) == 0 && reply.OutputCut == nil && !continuedText && strings.Trim(reply.Content, " \t\r\n") == "" {

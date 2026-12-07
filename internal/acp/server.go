@@ -903,6 +903,12 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		card := toolUpdate(c, status, result)
+		if c.Name == "web_search" && target == "Searching web" {
+			card["title"] = target
+			if status == "started" {
+				card["_meta"] = object{"fx": object{"toolCall": object{"internal": false}}}
+			}
+		}
 		if c.Name == "shell" && status != "started" {
 			if command := a.Session.CommandResult(c.ID); command != nil {
 				card["command_result"] = command

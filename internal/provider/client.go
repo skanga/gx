@@ -551,7 +551,14 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	defer resp.Body.Close()
 	var msg model.Message
 	if c.Protocol == "gateway" {
-		msg, err = readGatewayReply(resp.Body, emit, name)
+		var hostedSearch string
+		for _, tool := range tools {
+			if tool.GatewayID != "" {
+				hostedSearch = tool.Name
+				break
+			}
+		}
+		msg, err = readGatewaySearchReply(resp.Body, emit, name, hostedSearch, model.HostedToolEventFrom(ctx))
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))

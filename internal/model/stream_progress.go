@@ -17,3 +17,15 @@ func StreamProgressFrom(ctx context.Context) StreamProgress {
 	report, _ := ctx.Value(streamProgressKey{}).(StreamProgress)
 	return report
 }
+
+// HostedToolEvent reports provider-executed work through the current turn's UI.
+type HostedToolEvent func(Call, string)
+type hostedToolEventKey struct{}
+
+func WithHostedToolEvent(ctx context.Context, report HostedToolEvent) context.Context {
+	return context.WithValue(ctx, hostedToolEventKey{}, report)
+}
+func HostedToolEventFrom(ctx context.Context) HostedToolEvent {
+	report, _ := ctx.Value(hostedToolEventKey{}).(HostedToolEvent)
+	return report
+}

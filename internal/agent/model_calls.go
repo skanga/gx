@@ -99,6 +99,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			return model.Message{}, err
 		}
 	}
+	if purpose == "turn" && a.ToolEvent != nil {
+		ctx = model.WithHostedToolEvent(ctx, func(call model.Call, status string) { a.ToolEvent(call, "Searching web", status, "", nil) })
+	}
 	start := time.Now()
 	r := model.CallRecord{Purpose: purpose, Provider: provider, Model: name}
 	var streamed model.TokenEstimator

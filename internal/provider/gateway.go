@@ -3,7 +3,9 @@ package provider
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"io"
+	"slices"
 
 	"strings"
 
@@ -53,11 +55,17 @@ func gatewayBody(history []model.Message, tools []model.Tool) object {
 		if m.Role != "user" && m.Role != "assistant" {
 			continue
 		}
-		parts := make([]object, 0)
-		if m.Content != "" {
+		parts := make([]any, 0)
+		if m.Role == "assistant" && m.Gateway != nil {
+			for _, part := range m.Gateway.Parts {
+				parts = append(parts, part)
+			}
+		} else if m.Content != "" {
 			parts = append(parts, object{"type": "text", "text": m.Content})
 		}
-		parts = append(parts, gatewayFiles(m.Images)...)
+		for _, file := range gatewayFiles(m.Images) {
+			parts = append(parts, file)
+		}
 		for _, call := range m.Calls {
 			names[call.ID] = call.Name
 			parts = append(parts, object{"type": "tool-call", "toolCallId": call.ID, "toolName": call.Name, "input": json.RawMessage(call.Arguments)})
@@ -66,12 +74,49 @@ func gatewayBody(history []model.Message, tools []model.Tool) object {
 	}
 	defs := make([]object, 0, len(tools))
 	for _, t := range tools {
+		if t.GatewayID != "" {
+			defs = append(defs, object{"type": "provider", "id": t.GatewayID, "name": t.Name, "args": t.Parameters})
+			index := 0
+			if len(prompt) > 0 && prompt[0]["role"] == "system" {
+				index = 1
+			}
+			prompt = slices.Insert(prompt, index, object{"role": "system", "content": searchGuidance})
+			continue
+		}
 		defs = append(defs, object{"type": "function", "name": t.Name, "description": t.Description, "inputSchema": t.Parameters})
 	}
 	return object{"prompt": prompt, "tools": defs, "toolChoice": object{"type": "auto"}}
 }
 
 func readGatewayReply(body io.Reader, emit func(string), name string) (model.Message, error) {
+	return readGatewaySearchReply(body, emit, name, "", nil)
+}
+func readGatewaySearchReply(body io.Reader, emit func(string), name, search string, report model.HostedToolEvent) (model.Message, error) {
+	var replay []json.RawMessage
+	addPart := func(p object) {
+		if search == "" {
+			return
+		}
+		raw, _ := json.Marshal(p)
+		replay = append(replay, raw)
+	}
+	var segment, reasoning strings.Builder
+	flushText := func() {
+		if segment.Len() > 0 {
+			addPart(object{"type": "text", "text": segment.String()})
+			segment.Reset()
+		}
+	}
+	pendingSearch := map[string]model.Call{}
+	defer func() {
+		if report != nil {
+			for _, call := range pendingSearch {
+				report(call, "error")
+			}
+		}
+	}()
+	seen := map[string]bool{}
+	hasSearch := false
 	var zero model.Message
 	reader := newEventReader(body)
 	var text strings.Builder
@@ -100,7 +145,7 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			Type, ID, Delta, ToolName, ToolCallID, ModelID string
 			ProviderMetadata                               json.RawMessage
 			ProviderExecuted                               bool
-			Input                                          json.RawMessage
+			Input, Result                                  json.RawMessage
 			FinishReason                                   struct{ Unified string }
 			Usage                                          struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
@@ -113,7 +158,26 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 		switch event.Type {
 		case "response-metadata":
 			generation, served = event.ID, event.ModelID
+		case "reasoning-start":
+			flushText()
+			reasoning.Reset()
+		case "reasoning-delta":
+			if search != "" {
+				reasoning.WriteString(event.Delta)
+			}
+		case "reasoning-end":
+			part := object{"type": "reasoning", "text": reasoning.String()}
+			if len(event.ProviderMetadata) > 0 {
+				part["providerOptions"] = event.ProviderMetadata
+			}
+			addPart(part)
+			reasoning.Reset()
+		case "text-end":
+			flushText()
 		case "text-delta":
+			if search != "" {
+				segment.WriteString(event.Delta)
+			}
 			text.WriteString(event.Delta)
 			if emit != nil && event.Delta != "" {
 				emit(event.Delta)
@@ -139,9 +203,6 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 				input.ended = true
 			}
 		case "tool-call":
-			if event.ProviderExecuted {
-				continue
-			}
 			raw := string(event.Input)
 			if strings.HasPrefix(raw, "\"") {
 				if json.Unmarshal(event.Input, &raw) != nil {
@@ -160,14 +221,62 @@ func readGatewayReply(body io.Reader, emit func(string), name string) (model.Mes
 			if event.ToolName == "" {
 				return zero, errInvalid
 			}
-			calls = append(calls, functionCall(event.ToolCallID, event.ToolName, raw, 256))
+			hosted := search != "" && event.ToolName == search
+			if event.ToolCallID != "" && search != "" {
+				if previousHosted, exists := seen[event.ToolCallID]; exists && (previousHosted || hosted) {
+					return zero, errors.New("ambiguous Gateway tool call identity")
+				}
+				seen[event.ToolCallID] = hosted
+			}
+			if hosted {
+				if event.ToolCallID == "" {
+					return zero, errors.New("MalformedProviderResultIdentity")
+				}
+				call := functionCall(event.ToolCallID, event.ToolName, raw, 256)
+				if call.ArgumentError != "" {
+					return zero, errors.New("MalformedProviderToolArguments")
+				}
+				flushText()
+				addPart(object{"type": "tool-call", "toolCallId": call.ID, "toolName": search, "input": json.RawMessage(call.Arguments), "providerExecuted": true})
+				display := model.Call{ID: call.ID, Name: "web_search", Arguments: call.Arguments}
+				pendingSearch[call.ID] = display
+				if report != nil {
+					report(display, "started")
+				}
+				hasSearch = true
+				continue
+			}
+			if !event.ProviderExecuted {
+				calls = append(calls, functionCall(event.ToolCallID, event.ToolName, raw, 256))
+			}
+		case "tool-result":
+			if call, ok := pendingSearch[event.ToolCallID]; ok {
+				if len(event.Result) == 0 || event.ToolName != "" && event.ToolName != search {
+					return zero, errors.New("MalformedProviderResultIdentity")
+				}
+				flushText()
+				addPart(object{"type": "tool-result", "toolCallId": event.ToolCallID, "toolName": search, "output": object{"type": "json", "value": event.Result}})
+				delete(pendingSearch, event.ToolCallID)
+				if report != nil {
+					report(call, "completed")
+				}
+			} else if hasSearch {
+				return zero, errors.New("MalformedProviderResultIdentity")
+			}
 		case "error":
 			failure.observe(gatewayErrorEvent(data))
 		case "finish":
 			if err := failure.finish(data, event.FinishReason.Unified); err != nil {
 				return zero, err
 			}
+			if len(pendingSearch) > 0 {
+				return zero, errors.New("MalformedProviderResultIdentity")
+			}
 			msg := assistantReply(text.String(), generation, name, served)
+			if hasSearch {
+				flushText()
+				msg.Gateway = &model.GatewayReplay{Parts: replay, Continue: event.FinishReason.Unified == "tool-calls"}
+			}
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
 			var tier struct{ Gateway struct{ ServiceTier string } }
 			if json.Unmarshal(event.ProviderMetadata, &tier) == nil {
