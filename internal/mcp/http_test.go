@@ -293,7 +293,7 @@ func TestCatalogCursorRestartKeepsLastGoodList(t *testing.T) {
 }
 
 func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
-	for _, scenario := range []string{"server-cancel", "user-cancel", "reply-refused", "headless"} {
+	for _, scenario := range []string{"server-cancel", "user-cancel", "reply-refused", "headless", "unsafe-url", "malformed-url"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
@@ -350,7 +350,16 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			event(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean"}}}}}`)
+			switch scenario {
+			case "unsafe-url", "malformed-url":
+				destination := "http://example.test/private"
+				if scenario == "malformed-url" {
+					destination = "https://[]/private"
+				}
+				event(fmt.Sprintf(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Open","mode":"url","elicitationId":"private","url":%q}}`, destination))
+			default:
+				event(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean"}}}}}`)
+			}
 			if scenario == "server-cancel" {
 				select {
 				case <-openQuestion:
@@ -376,6 +385,25 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 				case <-closedQuestion:
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
+				}
+			case "unsafe-url", "malformed-url":
+				select {
+				case <-openQuestion:
+					t.Fatal("opened a refused question")
+				default:
+				}
+				if string(reply["id"]) != `"q"` {
+					t.Fatal("wrong question ID", reply)
+				}
+				if scenario == "unsafe-url" {
+					if string(reply["result"]) != `{"action":"decline"}` || reply["error"] != nil {
+						t.Fatalf("unsafe URL response: %s", reply)
+					}
+				} else {
+					var failure responseError
+					if json.Unmarshal(reply["error"], &failure) != nil || failure.Code != -32602 || reply["result"] != nil {
+						t.Fatalf("malformed URL response: %s", reply)
+					}
 				}
 			case "headless":
 				var failure responseError

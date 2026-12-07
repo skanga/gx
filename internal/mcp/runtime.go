@@ -31,6 +31,7 @@ type Runtime struct {
 	HiddenTool      func(string) bool
 	ResolveLimit    func(string, int) (int, string)
 	Notice          func(string)
+	InputNotice     func(string)
 	Confirm         Confirmation
 	EditorInput     EditorInputMode
 	releaseMods     func()
@@ -223,7 +224,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, EditorInput: r.EditorInput, Notice: r.Notice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, EditorInput: r.EditorInput, Notice: r.Notice, InputNotice: r.InputNotice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -827,6 +828,18 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 	defer cancel(nil)
 	clock := &requestTimeout{idle: timeout, hard: max(10*time.Minute, timeout), cancel: cancel}
 	opCtx = context.WithValue(opCtx, requestTimeoutKey{}, clock)
+	notice := r.InputNotice
+	if notice == nil {
+		notice = r.Notice
+	}
+	if notice != nil {
+		var once sync.Once
+		opCtx = context.WithValue(opCtx, declinedInputKey{}, func(reason string) {
+			once.Do(func() {
+				notice(fmt.Sprintf("MCP server '%s' asked for input, and gx declined it: %s.", safeText(m.Server), reason))
+			})
+		})
+	}
 	var ask Confirmation
 	var completions []func()
 	if confirm := r.Confirm; confirm != nil {
@@ -887,10 +900,8 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		}
 		var round inputRoundError
 		if errors.As(err, &round) {
-			if round == unsafeDestination {
-				if r.Notice != nil {
-					r.Notice(fmt.Sprintf("MCP server '%s' asked for input, and gx declined it: %s.", m.Server, round))
-				}
+			if round == unsafeDestination || round == unshowableForm {
+				reportDeclinedInput(opCtx, string(round))
 				round = unsupportedInput
 			}
 			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)

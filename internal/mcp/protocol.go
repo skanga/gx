@@ -134,10 +134,10 @@ func (e *responseError) supportedVersions() []string {
 	return info.Supported
 }
 
-func (e *responseError) urlForms() []Form {
+func (e *responseError) urlForms() ([]Form, error) {
 	var info struct{ Elicitations json.RawMessage }
 	if json.Unmarshal(e.Data, &info) != nil {
-		return nil
+		return nil, malformedRound
 	}
 	return requiredURLForms(info.Elicitations)
 }

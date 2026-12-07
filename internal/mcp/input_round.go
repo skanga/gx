@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+type declinedInputKey struct{}
+
+func reportDeclinedInput(ctx context.Context, reason string) {
+	if report, _ := ctx.Value(declinedInputKey{}).(func(string)); report != nil {
+		report(reason)
+	}
+}
+
 type callIDKey struct{}
 
 func WithToolCallID(ctx context.Context, id string) context.Context {
@@ -47,6 +55,7 @@ type inputRoundError string
 func (e inputRoundError) Error() string { return string(e) }
 
 const (
+	unshowableForm    inputRoundError = "gx can't show the form: it is invalid, has a field type gx doesn't support, or asks for a secret"
 	unsafeDestination inputRoundError = "the link in it is not a safe web address"
 	malformedRound    inputRoundError = "the server's answer was malformed"
 	unsupportedInput  inputRoundError = "the server asked for input gx can't give"
@@ -57,7 +66,7 @@ const (
 // original arguments and the latest opaque state on the same connection.
 func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage, confirm Confirmation) (map[string]json.RawMessage, error) {
 	params := map[string]any{"name": m.wireName, "arguments": args}
-	if !c.modern && confirm != nil && (c.http != nil || supportsDirect(c.version)) {
+	if !c.modern && confirm != nil {
 		return c.legacyTool(ctx, m.Server, params, confirm)
 	}
 	cancelled := false

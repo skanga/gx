@@ -77,7 +77,7 @@ for line in sys.stdin:
         with Path(os.environ["WIRE"]).open("a") as wire:
             print("ping answered", file=wire)
         continue
-    if "method" not in msg and msg.get("id") == "legacy-elicitation":
+    if "method" not in msg and msg.get("id") in ("legacy-elicitation", "legacy-second"):
         action = os.environ["DIRECT_ACTION"]
         if action == "headless":
             assert msg["error"]["code"] == -32601
@@ -90,6 +90,9 @@ for line in sys.stdin:
             assert msg["result"] == expected, msg
         with Path(os.environ["WIRE"]).open("a") as wire:
             print("direct answered", file=wire)
+        if os.getenv("REPEAT_REFUSAL") and msg["id"] == "legacy-elicitation":
+            send(dict(id="legacy-second", method="elicitation/create", params={**params, "elicitationId": "second-private-id"}))
+            continue
         send(dict(id=held_id, result={"content":[{"type":"text","text":"DIRECT_OK"}]}))
         held_id = None
         continue
@@ -330,7 +333,7 @@ for line in sys.stdin:
             if os.environ["LEGACY_VERSION"]=="2025-11-25" or os.environ["DIRECT_ACTION"]=="invalid":
                 params["mode"]="form"
             if mode=="direct-url":
-                params = {"mode":"url","message":"Authorize?","url":"https://legacy.example.test/authorize","elicitationId":"legacy-private"}
+                params = {"mode":"url","message":"Authorize?","url":os.getenv("DIRECT_URL", "https://legacy.example.test/authorize"),"elicitationId":"legacy-private"}
             if os.getenv("FORM_ONLY"): params["_meta"] = {"fixture": True}
             send(dict(id="legacy-elicitation",method="elicitation/create",params=params))
             if "DIRECT_COMPLETE" in os.environ:
@@ -346,6 +349,10 @@ for line in sys.stdin:
                     "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}
                 if mode.startswith("confirm-url-"):
                     request["params"] = {"mode":"url","message":"Open an external page","url":os.environ["DESTINATION"]}
+                if mode == "confirm-secret":
+                    request["params"] = {"message": "Enter a credential", "requestedSchema": {"type": "object",
+                        "properties": {"accessToken": {"type": "string", "default": os.environ["SECRET_DEFAULT"]}},
+                        "required": ["accessToken"], "additionalProperties": False}}
                 if mode == "confirm-profile":
                     fields = {
                         "name": {"type":"string","minLength":3,"pattern":"^.{3}$"},

@@ -1907,6 +1907,48 @@ def editor_mcp_url(action, failure="", multiple=False, legacy=""):
             assert wire.read_text().splitlines().count("direct answered" if legacy else "answered") == 1
 
 
+def editor_refused_input(mode, destination, reason, *, structured=False, version="2025-11-25", turns=1):
+    work = tmp / ("refused-" + mode + version + str(structured) + ("-notice" if reason else "-silent"))
+    work.mkdir()
+    wire = work / "wire"
+    env = {"WIRE": str(wire), "EXPECTED_DIR": str(work), "MODE": mode, "URL_ONLY": "1",
+           "DIRECT_URL": destination, "DESTINATION": destination, "LEGACY_VERSION": version,
+           "DIRECT_ACTION": "decline" if reason else "invalid"}
+    if turns > 1:
+        env["REPEAT_REFUSAL"] = "1"
+    if mode == "confirm-secret":
+        env.pop("URL_ONLY")
+        env["FORM_ONLY"], env["SECRET_DEFAULT"] = "1", destination
+    entry = {"name": "web", "command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+             "env": [{"name": k, "value": v} for k, v in env.items()], "_meta": {"fx": {"shared": False}}}
+    caps = {"elicitation": {"form" if mode == "confirm-secret" else "url": {}}, "session": {"notices": {} if structured else False}}
+    args = {"text": "hello", "count": 3, "items": ["x", 2]}
+    steps[:] = [("toolbox", {"open": "mcp_web_echo"}), ("toolbox", {"run": "mcp_web_echo", "arguments": args})]
+    with editor_process(work, work / "state", server.server_port if server else 80, capabilities=caps) as (_, send, receive):
+        send("session/new", {"cwd": str(work), "mcpServers": [entry]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        for i in range(turns):
+            requests.clear()
+            send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Call the echo tool."}]}, 4+i)
+            result, updates = receive(4+i)
+            assert result["result"]["stopReason"] == "end_turn"
+            notices = [u["title"] for u in updates if u["sessionUpdate"] == "notice" and "gx declined it" in u["title"]]
+            chunks = [u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk"
+                      and "gx declined it" in u["content"]["text"]]
+            expected = ["MCP server 'web' asked for input, and gx declined it: " + reason + "."] if reason else []
+            assert notices == (expected if structured else []), updates
+            assert [t.strip() for t in chunks] == ([] if structured else expected), updates
+            assert destination not in json.dumps(requests) and destination not in str(updates)
+            if mode == "confirm-secret":
+                assert "accessToken" not in str(updates) and "accessToken" not in json.dumps(requests)
+            methods = wire.read_text().splitlines()
+            assert methods.count("tools/call") == i+1
+            if mode == "direct-url":
+                assert methods.count("direct answered") == (i+1) * (2 if turns > 1 else 1)
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -2143,6 +2185,16 @@ editor_mcp_url("decline", legacy="early")
 editor_mcp_url("accept", legacy="required")
 editor_mcp_url("decline", legacy="required")
 editor_mcp_url("accept", legacy="required-interrupt")
+unsafe_link = "the link in it is not a safe web address"
+for structured in (False, True):
+    editor_refused_input("confirm-secret", "gx-private-fixture-marker", "gx can't show the form: it is invalid, has a field type gx doesn't support, or asks for a secret", structured=structured)
+    editor_refused_input("direct-url", "http://example.test/private", unsafe_link, structured=structured, turns=2)
+editor_refused_input("direct-url", "https://[]/private", None)
+editor_refused_input("confirm-url-decline", "http://127.0.0.2/private", unsafe_link)
+editor_refused_input("direct-required", "ftp://example.test/private", unsafe_link)
+editor_refused_input("direct-required", "https://[]/private", None)
+for version in ("2025-03-26", "2025-06-18"):
+    editor_refused_input("direct-required", "https://example.test/private", "it asks for input that gx can't take here", version=version)
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()

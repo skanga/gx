@@ -127,13 +127,20 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 	}
 	result, err := c.legacyToolOnce(ctx, server, req, confirm)
 	var failure *responseError
-	if !c.editorInput.allows(EditorURL) || !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
+	if !errors.As(err, &failure) || failure.Code != -32042 {
 		return result, err, false
 	}
-	if c.ownerURLCompletions {
+	if c.ownerURLCompletions && c.version == "2025-11-25" && c.editorInput.allows(EditorURL) {
 		defer c.send(map[string]any{"jsonrpc": "2.0", "method": "gx/endURLWait", "params": map[string]any{"requestId": req["id"]}})
 	}
-	forms := failure.urlForms()
+	forms, parseErr := failure.urlForms()
+	if parseErr == unsafeDestination {
+		reportDeclinedInput(ctx, string(unsafeDestination))
+	}
+	if len(forms) > 0 && (c.version != "2025-11-25" || !c.editorInput.allows(EditorURL)) {
+		reportDeclinedInput(ctx, "it asks for input that gx can't take here")
+		return nil, err, false
+	}
 	if len(forms) == 0 {
 		return nil, err, false
 	}
@@ -231,24 +238,30 @@ func (c *rpcClient) waitForEditorURLs(ctx context.Context, server string, forms 
 	return ctx.Err()
 }
 
-func requiredURLForms(raw json.RawMessage) []Form {
+func requiredURLForms(raw json.RawMessage) ([]Form, error) {
 	var requests []json.RawMessage
 	if len(raw) > 128<<10 || json.Unmarshal(raw, &requests) != nil || len(requests) > 16 {
-		return nil
+		return nil, malformedRound
 	}
 	forms := make([]Form, 0, len(requests))
 	for _, params := range requests {
 		form, err := parseInputParams(params, "2025-11-25")
-		if err != nil || form.Browser == nil {
-			return nil
+		if err != nil {
+			return nil, err
+		}
+		if form.Browser == nil {
+			return nil, malformedRound
 		}
 		forms = append(forms, form)
 	}
-	return forms
+	return forms, nil
 }
 
 func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[string]any, confirm Confirmation) (map[string]json.RawMessage, error) {
 	defer c.watchTool(ctx, req)()
+	if !supportsDirect(c.version) {
+		return c.callRequest(req, "tools/call")
+	}
 	var cancelled atomic.Bool
 	var reservations []*legacyEditorURL
 	finish := c.direct.begin(ctx, func(raw json.RawMessage) directQuestion {
@@ -261,6 +274,10 @@ func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[s
 			}
 		}
 		return func(questionCtx context.Context) map[string]any {
+			if parseErr == unsafeDestination {
+				reportDeclinedInput(questionCtx, string(unsafeDestination))
+				return map[string]any{"result": map[string]string{"action": "decline"}}
+			}
 			if parseErr != nil {
 				return directError(-32602, "Invalid elicitation parameters")
 			}

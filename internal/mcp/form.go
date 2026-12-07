@@ -160,7 +160,7 @@ func parseFormField(entry entry) (FormField, error) {
 		return f, malformedRound
 	}
 	if secretFieldText(f.Name) || secretFieldText(f.Title) {
-		return f, unsupportedInput
+		return f, unshowableForm
 	}
 	lower, upper := "", ""
 	switch f.Kind {

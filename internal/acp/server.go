@@ -867,10 +867,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.Print = func(string) {}
 	output := &editorText{update: update, breaks: 2}
 	a.AssistantText = func(text string) { output.chunk(text, false) }
-	a.ContextNotice = func(text string) {
-		if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); seen {
-			return
-		}
+	publishNotice := func(text string) {
 		if s.notices {
 			text = plainEditorText(text)
 			title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
@@ -884,7 +881,13 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			output.chunk(text, true)
 		}
 	}
+	a.ContextNotice = func(text string) {
+		if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); !seen {
+			publishNotice(text)
+		}
+	}
 	if a.MCP != nil {
+		a.MCP.InputNotice = publishNotice
 		a.MCP.Notice = a.ContextNotice
 	}
 	a.MCPProgress = func(callID, text string) {
