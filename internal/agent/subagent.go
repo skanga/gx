@@ -1817,6 +1817,13 @@ func updateContinuationError(err error) error {
 }
 
 func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string) session.ChildReport {
+	if restart := child.UpdateRestart; prompt != "" && restart != nil && restart.Pending() {
+		reason := "The subagent could not start the work your message made: gx is restarting for an upgrade. It never ran. Send the message again if it is still needed."
+		if err := child.Session.SetChildWork(prompt, "failed"); err != nil {
+			reason += " Saving the child status failed: " + err.Error()
+		}
+		return task.Report("failed", reason)
+	}
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())

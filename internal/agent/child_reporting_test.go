@@ -434,3 +434,80 @@ func testChildReportAfterFeedback(t *testing.T, end string) {
 		t.Fatal(r)
 	}
 }
+
+type startupRestart struct {
+	pause   func(func() error) error
+	pending bool
+}
+
+func (r *startupRestart) Pending() bool            { return r.pending }
+func (*startupRestart) Requested() <-chan struct{} { return nil }
+func (*startupRestart) Paused(string) bool         { return false }
+func (r *startupRestart) Pause(_ context.Context, _ string, _ <-chan struct{}, save func() error) error {
+	return r.pause(save)
+}
+
+func TestUpgradeOvertakesChildStartup(t *testing.T) {
+	dir := t.TempDir()
+	a := openRecoveryAgent(t, dir, false)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	restart := &startupRestart{pause: func(save func() error) error {
+		if err := save(); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for len(a.Session.PendingChildTasks()) != 0 {
+			if time.Now().After(deadline) {
+				return errors.New("child startup did not settle")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		cancel(ErrSessionClosing)
+		return ctx.Err()
+	}}
+	a.UpdateRestart = restart
+	var requests int
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		// The message passed the parent-side check before worker setup.
+		restart.pending = true
+		return turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+			requests++
+			return model.Message{Role: "assistant", Content: "ran"}, nil
+		}), "fixture"
+	}
+	var reports []string
+	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		last := msgs[len(msgs)-1]
+		if last.Content == "delegate" {
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "start", Name: "subagent", Arguments: `{"action":"message","agent":"solo","message":"check the file","report":"never"}`}}}, nil
+		}
+		if strings.HasPrefix(last.Content, "Subagent report") {
+			reports = append(reports, last.Content)
+		}
+		return model.Message{Role: "assistant", Content: "done"}, nil
+	})
+	if err := a.Run(ctx, "delegate"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("handoff: %v", err)
+	}
+	if len(reports) != 0 {
+		t.Fatalf("parent received report before relaunch: %v", reports)
+	}
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openRecoveryAgent(t, dir, true)
+	reopened.Provider, reopened.ChildProvider = a.Provider, a.ChildProvider
+	if err := reopened.ResumeRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mail := reopened.Session.PendingChildReports(); len(mail) != 0 {
+		t.Fatalf("already delivered reports still pending: %v", mail)
+	}
+	if work, err := reopened.Session.SavedChildWork("solo"); err != nil || work.Outcome != "failed" {
+		t.Fatalf("saved child status: %+v, %v", work, err)
+	}
+	if requests != 0 || len(reports) != 1 || !strings.Contains(reports[0], "gx is restarting for an upgrade. It never ran.") || !strings.Contains(reports[0], `"outcome":"failed"`) {
+		t.Fatalf("child requests %d, parent reports %v", requests, reports)
+	}
+}
