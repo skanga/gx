@@ -906,6 +906,11 @@ else:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 if os.environ.get("GX_FIXTURE_RACE") == "1":
     flags.append("-race")
+    # The fixture waits for each CLI process. Skip the detector's default
+    # one-second exit delay across the hundreds of short-lived launches.
+    race_options = os.environ.get("GORACE", "").split()
+    if not any(option.startswith("atexit_sleep_ms=") for option in race_options):
+        os.environ["GORACE"] = " ".join([*race_options, "atexit_sleep_ms=0"])
 subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/gx"], check=True, cwd=root)
 
 
