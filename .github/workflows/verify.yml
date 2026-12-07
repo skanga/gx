@@ -68,18 +68,11 @@ jobs:
           cache: false
       - name: Build standalone executable
         shell: bash
-        run: |
-          mkdir -p dist
-          suffix=""
-          if [[ "$GOOS" == windows ]]; then suffix=".exe"; fi
-          go build -trimpath -ldflags='-s -w' -o "dist/gx$suffix" ./cmd/gx
-          # A tar archive preserves the executable bit through artifact download.
-          cp -R README.md notices dist/
-          mkdir -p dist/docs
-          cp docs/permissions.md docs/verification.md dist/docs/
-          tar -C dist -czf "gx-$GOOS-$GOARCH.tar.gz" "gx$suffix" README.md notices docs
+        run: bash scripts/package-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: gx-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+          path: |
+            gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+            gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz.sha256
           if-no-files-found: error

@@ -21,6 +21,12 @@ go build -trimpath -o gx.exe ./cmd/gx
 
 For a packaged build, extract the executable from the archive for your OS and CPU and place it on your PATH. The CI workflow builds Linux, macOS, and Windows archives for amd64 and arm64. See the [verification record](docs/verification.md) for the platforms exercised.
 
+### Updates
+
+Use `gx upgrade` (or `gx update`) to install a published gx release. `--channel stable` and `--channel dev` save your preference in the user profile. `gx status --json` shows both the selected channel and the running build’s channel.
+
+Release maintainers can run `bash scripts/package-release.sh` from the repository root for each supported `GOOS` and `GOARCH`. Set `GX_RELEASE_VERSION` and `GX_RELEASE_REVISION` to embed the release version and commit. Attach the resulting archives and checksum files to the matching stable version tag in GitHub Releases and mark it latest. For a development build, also set `GX_RELEASE_CHANNEL=dev` and `GX_RELEASE_NUMBER` to an increasing build number. Attach its archives and checksums to a prerelease tagged `dev-<revision>`, then attach the generated `latest.json` to the prerelease tagged `dev`.
+
 ## Connect a model
 
 To keep settings and sessions in a separate profile, set `GX_HOME` to an absolute directory such as `"$HOME/.gx-work"`. gx reserves the filesystem root and your home directory. It creates the profile on first use. Use real directories for the profile and its immediate parent when saving or inspecting sessions.

@@ -40,6 +40,7 @@ Commands:
   hook                       Inspect and manage hooks
   mod                        Install and manage mods
   acp                        Start an ACP server over stdio
+  upgrade, update            Upgrade gx on the selected release channel
   completion <shell>         Generate bash, zsh, or fish completions
   help                       Show this guide`
 

@@ -4,6 +4,7 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "update_channel": { "type": "string", "enum": ["stable", "dev"], "description": "Preferred release channel for gx updates." },
     "provider_order": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" } },
     "provider_strict": { "type": "boolean", "default": false },
     "$schema": {

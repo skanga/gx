@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode"
@@ -111,15 +110,17 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	if endpoint := client.EndpointOrigin(); endpoint != "" {
 		field("provider_endpoint", endpoint)
 	}
-	revision := ""
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
-				revision = setting.Value[:min(12, len(setting.Value))]
-			}
-		}
+	build := currentBuild()
+	channel, err := profile.SavedUpdateChannel(storage)
+	if err != nil {
+		return err
 	}
-	field("build_revision", revision)
+	if channel == "" {
+		channel = buildChannel
+	}
+	field("update_channel", channel)
+	field("build_channel", buildChannel)
+	field("build_revision", build.Revision[:min(12, len(build.Revision))])
 	auth := client.LocalAuth()
 	field("auth", auth.Source)
 	var connected []string

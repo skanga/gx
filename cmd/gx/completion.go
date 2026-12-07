@@ -86,7 +86,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack",
+	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
 	"login": "codex vercel", "logout": "codex vercel",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
@@ -109,12 +109,12 @@ var completionFlags = map[string]string{
 	"mcp login": "--help --no-browser", "mcp logout": "--help", "mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
 	"session": "--help --id --json --tail", "session last": "--help --json --tail",
 	"session fork": "--id --json", "session recover": "--id --json", "sessions": "--all --cursor --help --json --limit --live",
-	"slack install": "--help --json", "slack refresh": "--help --json", "slack status": "--help --json", "usage": "--period --json --help", "teams": "--help", "credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
+	"upgrade": "--channel --json --help", "update": "--channel --json --help", "slack install": "--help --json", "slack refresh": "--help --json", "slack status": "--help --json", "usage": "--period --json --help", "teams": "--help", "credits": "--help --json", "balance": "--help --json", "doctor": "--deep --fix --help --json", "status": "--help --json", "models": "--help --json", "completion": "--help", "permissions": "--help --json",
 }
 
 var completionValues = map[string]string{
 	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
-	"period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
+	"channel": "stable dev", "period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 
@@ -122,7 +122,7 @@ const configBoolKeys = "collapse_tool_calls context experimental.hooks fast_mode
 
 func configKeys(writable bool) []string {
 	keys := strings.Fields(configBoolKeys)
-	keys = append(keys, "effort", "theme", profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
+	keys = append(keys, "effort", "theme", profile.UpdateChannel, profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
 	for _, tool := range schemas.PropertyNames(false, "tool_placement") {
 		keys = append(keys, "tool_placement."+tool)
 	}
@@ -150,6 +150,8 @@ func completionArguments(path string) []string {
 			return []string{"direct", "toolbox"}
 		case key == "effort":
 			return strings.Fields("auto none minimal low medium high xhigh max")
+		case key == profile.UpdateChannel:
+			return []string{"stable", "dev"}
 		case key == "theme":
 			return profile.BuiltinThemeNames()
 		}

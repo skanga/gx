@@ -28,6 +28,7 @@ import (
 	"gx/internal/session"
 	"gx/internal/slack"
 	"gx/internal/terminal"
+	"gx/internal/upgrade"
 	"gx/internal/workspace"
 )
 
@@ -51,7 +52,13 @@ func repositoryRoot(start string) string {
 	}
 }
 
+// Release builders can set the channel with -ldflags "-X main.buildChannel=dev".
+var buildChannel = "stable"
+
 func buildVersion() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
 	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
 		return build.Main.Version
 	}
@@ -370,6 +377,10 @@ func run() error {
 		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
 		return nil
 	}
+	if verb == "help" && (subcommand == "upgrade" || subcommand == "update") || (verb == "upgrade" || verb == "update") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(upgradeHelp)
+		return nil
+	}
 	if verb == "help" && subcommand == "slack" || verb == "slack" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println("gx slack <install|status|refresh> [--json]\nAuthorize a workspace bot, inspect its installation, or renew its credentials.")
 		return nil
@@ -402,6 +413,11 @@ func run() error {
 			return err
 		}
 		storage = filepath.Join(config, "gx")
+	}
+	if verb == "upgrade" || verb == "update" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return upgradeCommand(ctx, storage, command[1:], os.Stdout, upgrade.Run)
 	}
 	if verb == "slack" {
 		if subcommand != "install" && subcommand != "status" && subcommand != "refresh" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
