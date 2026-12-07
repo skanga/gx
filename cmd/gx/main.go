@@ -411,7 +411,7 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		if subcommand == "login" && slices.Contains(command[1:], "--no-browser") {
+		if subcommand == "login" {
 			r := mcp.Runtime{LoginReadLine: terminal.NewPromptReader(os.Stdin)}
 			defer r.Close()
 			err = r.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)

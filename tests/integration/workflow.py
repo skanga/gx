@@ -25,6 +25,7 @@ import termios
 import threading
 import time
 import zlib
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 if sys.platform == "darwin":
@@ -9194,6 +9195,30 @@ t.expect(b"no usable authorization server in resource metadata")
 t.expect(b"/mcp login web")
 t.close(terminate=True)
 assert b"menu-private-token" not in t.output
+
+# Profile HTTP additions check the newly saved server. A headless terminal
+# gives the explicit login command and keeps the new entry available.
+add_home = tmp / "post-add-login"
+t = Terminal(extra_env={"GX_HOME": str(add_home), "GX_NO_OPEN_BROWSER": "1"})
+t.send(f"/mcp add guarded {menu_url}".encode())
+t.expect(b"Added guarded")
+t.expect(b"Sign in with: gx mcp login guarded")
+t.expect(b"gx> ")
+assert json.loads((add_home / "mcp.json").read_text())["mcpServers"]["guarded"]["url"] == menu_url
+t.close()
+
+# A graphical session enters login after the challenge. This fixture omits
+# issuer metadata, so the diagnostic should leave the server saved.
+with patch.dict(os.environ, DISPLAY=":fixture"):
+    for key in ("GX_NO_OPEN_BROWSER", "FX_NO_OPEN_BROWSER", "SSH_CONNECTION"):
+        os.environ.pop(key, None)
+    t = Terminal(extra_env={"GX_HOME": str(add_home)})
+    t.send(f"/mcp add retry {menu_url}".encode())
+    t.expect(b"retry needs a login.")
+    t.expect(b"retry is added. Sign in later with: gx mcp login retry")
+    t.expect(b"gx> ")
+    t.close()
+assert "retry" in json.loads((add_home / "mcp.json").read_text())["mcpServers"]
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

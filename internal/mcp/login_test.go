@@ -189,3 +189,14 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 		t.Fatal("new session could not restore grant", err)
 	}
 }
+
+func TestFreshLoginRetainsCallbackInput(t *testing.T) {
+	r := Runtime{LoginReadLine: func(context.Context) (string, error) { return "callback", nil }}
+	defer r.Close()
+	if _, err := r.Refresh(context.Background(), t.TempDir(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if r.LoginReadLine == nil {
+		t.Fatal("first refresh discarded the callback input")
+	}
+}

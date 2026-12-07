@@ -1985,7 +1985,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			cwd, err := os.Getwd()
 			if err == nil {
 				var output io.Writer = &out
-				if args[0] == "login" {
+				if args[0] == "login" || args[0] == "add" {
 					output = modOutput{t}
 				}
 				if selected != nil {
@@ -4293,6 +4293,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel = stop
 				done = make(chan error, 1)
 				go func(result chan error, line string) { result <- t.runMods(ctx, line) }(done, line)
+				continue
+			}
+			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "add" {
+				args, err := commandArgs(line)
+				if err != nil {
+					t.print(err.Error() + "\n")
+				} else {
+					startMCPCommand(args[1:], nil)
+				}
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout" || fields[1] == "login") {

@@ -605,8 +605,15 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			_, err := fmt.Fprintln(out, usage)
 			return err
 		}
-		if err := editConfig(ctx, storage, cwd, args[0], args[1:], out); err != nil {
+		edit, err := parseEdit(args[0], args[1:])
+		if err != nil {
 			return err
+		}
+		if err := editConfig(ctx, storage, cwd, args[0], edit, out); err != nil {
+			return err
+		}
+		if edit.checkLogin {
+			return r.signInAfterAdd(ctx, storage, cwd, edit, out, notesOut)
 		}
 		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 		return nil

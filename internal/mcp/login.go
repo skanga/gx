@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -99,8 +100,55 @@ func loginCallbackCode(query, state string, meta issuerMetadata) (string, bool) 
 	return p.Get("code"), len(p["code"]) == 1 && p.Get("code") != ""
 }
 
+func canOpenBrowser() bool {
+	for _, key := range []string{"GX_NO_OPEN_BROWSER", "FX_NO_OPEN_BROWSER", "SSH_CONNECTION"} {
+		if _, set := os.LookupEnv(key); set {
+			return false
+		}
+	}
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+}
+
+func (r *Runtime) signInAfterAdd(ctx context.Context, storage, cwd string, edit editRequest, out, notes io.Writer) error {
+	_, err := r.Refresh(ctx, storage, cwd)
+	s := r.server(edit.name)
+	if err == nil {
+		if s == nil || s.Source != "profile" || s.Transport != "http" || s.Status != "not_started" {
+			return nil
+		}
+		// Another process may have replaced the definition after the add released its lock.
+		expected := *s
+		if err := expected.setIdentity(edit.definition); err != nil || expected.identity != s.identity {
+			return nil
+		}
+		err = r.load(s)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return nil
+	}
+	if !needsHTTPLogin(err) {
+		_, err = fmt.Fprintf(notes, "Couldn't check whether %s needs a login: %s. gx mcp login %s signs in.\n", edit.name, safeText(err.Error()), edit.name)
+		return err
+	}
+	if !canOpenBrowser() {
+		_, err = fmt.Fprintf(out, "%s needs a login. Sign in with: gx mcp login %s\n", edit.name, edit.name)
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "%s needs a login.\n", edit.name); err != nil {
+		return err
+	}
+	if err := r.login(ctx, storage, cwd, *s, out, true); err != nil && ctx.Err() == nil {
+		_, writeErr := fmt.Fprintf(notes, "%s is added. Sign in later with: gx mcp login %s (%s)\n", edit.name, edit.name, safeText(err.Error()))
+		return writeErr
+	}
+	return ctx.Err()
+}
+
 func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool) error {
-	return r.loginWith(ctx, storage, cwd, s, out, browser, net.Listen, openLoginPage)
+	return r.loginWith(ctx, storage, cwd, s, out, browser && canOpenBrowser(), net.Listen, openLoginPage)
 }
 
 func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, out io.Writer, browser bool, listen func(string, string) (net.Listener, error), open func(context.Context, string)) error {
