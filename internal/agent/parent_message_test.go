@@ -176,3 +176,70 @@ func TestMainHasNoParentMessageTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Arm the restart as the first send passes its sender-side check.
+type messageDeliveryRestart struct {
+	startupRestart
+	arm bool
+}
+
+func (r *messageDeliveryRestart) Pending() bool {
+	pending := r.pending
+	if r.arm {
+		r.pending = true
+		r.arm = false
+	}
+	return pending
+}
+
+func TestParentDropsMessageOvertakenByUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	a := openRecoveryAgent(t, dir, false)
+	c, err := a.Session.OpenChild("solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := &messageDeliveryRestart{}
+	r.pause = func(func() error) error { return nil }
+	a.UpdateRestart = r
+	var notice strings.Builder
+	a.Print = func(text string) { notice.WriteString(text) }
+	const dropped = "private message before cancellation"
+	const delivered = "message after cancellation"
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		step := 0
+		return turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+			step++
+			var message string
+			switch step {
+			case 1:
+				r.arm = true
+				message = dropped
+			case 2:
+				r.pending = false
+				message = delivered
+			default:
+				return model.Message{Role: "assistant", Content: "done"}, nil
+			}
+			call := toolCall(message, "subagent", map[string]string{"action": "message", "agent": "parent", "message": message})
+			return model.Message{Role: "assistant", Calls: []model.Call{call}}, nil
+		}), "fixture"
+	}
+	if err := a.RunChildPrompt(context.Background(), a.Session.AgentRoster()[0], "send both", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	saved := openRecoveryAgent(t, dir, true)
+	mail := saved.Session.PendingChildReports()
+	if len(mail) != 1 || !strings.Contains(mail[0], delivered) || strings.Contains(mail[0], dropped) {
+		t.Fatalf("parent mail after reopen: %v", mail)
+	}
+	if strings.Count(notice.String(), "a message from solo came while gx waits to restart and was not delivered") != 1 || strings.Contains(notice.String(), dropped) {
+		t.Fatalf("terminal notice: %q", notice.String())
+	}
+}

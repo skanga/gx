@@ -2337,15 +2337,42 @@ for manual in (False, True):
     os.replace(replacement, binary)
     ready_file.touch()
     t.expect(b"ctrl+g to reload")
+    before_reload = len(t.output)
     if manual:
         time.sleep(2.2)
         os.write(t.fd, b" here")
         t.expect(b"still composing here")
         os.write(t.fd, b"\x15\x07")
     t.expect(b"gx has been updated to ")
+    t.expect(b"Session continued.")
     t.expect(b"gx> ")
+    handoff = t.output[before_reload:]
+    first_frame = handoff.index(b"\x1b[2J\x1b[3J\x1b[H")
+    assert first_frame < handoff.index(b"gx has been updated to ")
+    assert b"\x1b[?2004l" in handoff[:first_frame]
+    assert b"\x1b[2J" not in handoff[:first_frame]
+    assert handoff[first_frame:].count(b"Remember this turn.") == 1
     assert t.status(1, True) == saved_id
     t.close(resume_id=saved_id)
+# Reload a fresh session at the bottom of a full screen.
+shutil.copy2(initial_binary, binary)
+ready_file.unlink()
+update_env["GX_HOME"] = str(tmp / "update-empty-screen")
+t = Terminal(extra_env=update_env, prior_output=b"earlier shell output\n" * 40)
+shutil.copy2(ordinary_binary, replacement)
+os.replace(replacement, binary)
+ready_file.touch()
+t.expect(b"ctrl+g to reload")
+before_reload = len(t.output)
+os.write(t.fd, b"\x07")
+t.expect(b"gx has been updated to ")
+t.expect(b"gx> ")
+handoff = t.output[before_reload:]
+teardown, redraw = handoff.split(b"\x1b[2J\x1b[3J\x1b[H", 1)
+assert b"\x1b[?2004l" in teardown and b"\x1b[2J" not in teardown
+assert redraw.count(b"/help for commands") == redraw.count(b"gx has been updated to ") == 1
+t.status(0, False)
+t.close()
 # A background draft holds every root, including when Ctrl+G is pressed
 # from an empty composer. Replacing gx restores both order and focus.
 def switch_update_root(terminal, direction, heading):

@@ -702,7 +702,11 @@ func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *t
 	}
 	text := session.ChildMessageHeader + string(raw) + "\n"
 	err = a.parentAgent.receiveChildMessage(ctx, text)
-	if err != nil {
+	if errors.Is(err, errMessageOvertakenByRestart) {
+		// The sender already posted the message. Report its later delivery
+		// outcome to the user without including the message contents.
+		a.rootAgent().Print(fmt.Sprintf("\na message from %s came while gx waits to restart and was not delivered\n", a.agentName))
+	} else if err != nil {
 		code := "host_failure"
 		if errors.Is(err, session.ErrParentQueueFull) {
 			code = "queue_full"
@@ -712,6 +716,8 @@ func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *t
 	return a.finishChildAction(ctx, call, lifecycle, "parent", "completed", map[string]any{"ok": true, "result": "Sent to your parent as a subagent message."}, "")
 }
 
+var errMessageOvertakenByRestart = errors.New("upgrade overtook child message delivery")
+
 func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
 	h := a.children
 	if h != nil {
@@ -720,6 +726,9 @@ func (a *Agent) receiveChildMessage(ctx context.Context, text string) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if restart := a.UpdateRestart; restart != nil && restart.Pending() {
+		return errMessageOvertakenByRestart
 	}
 	queued, err := a.Session.PostChildMessage(text)
 	if err == nil && queued && h != nil {

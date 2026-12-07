@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"gx/internal/agent"
 	"gx/internal/filelock"
 	"gx/internal/gateway"
@@ -859,6 +861,11 @@ func run() error {
 	var restart terminal.RelaunchRequest
 	var restartExe string
 	if relaunched {
+		if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+			// The old process leaves the conversation visible until this
+			// one is ready to redraw it from the restored session.
+			fmt.Fprint(os.Stdout, "\x1b[2J\x1b[3J\x1b[H")
+		}
 		fmt.Fprintf(os.Stdout, "gx has been updated to %s\n", buildVersion())
 	}
 	if !profile.AutoUpgradeDisabledByEnv() {
