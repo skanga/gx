@@ -419,6 +419,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/login-wait":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            login_probe_started.set()
+            login_probe_release.wait(10)
+            self.close_connection = True
+            return
         if self.path == "/mcp-refresh":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             assert form == {"grant_type": ["refresh_token"], "refresh_token": ["mcp-refresh-initial"],
@@ -9124,6 +9130,33 @@ mcp_file.unlink()
 os.environ["GX_MCP_HTTP_TEST_BEARER"] = "fixture-private"
 os.environ["GX_MCP_HTTP_TEST_WORKSPACE"] = "http-workspace"
 port = server.server_port if server else 80
+# A callback pasted during discovery belongs to the login even if the user
+# interrupts before the issuer replies.
+login_probe_started = threading.Event()
+login_probe_release = threading.Event()
+login_home = tmp / "private-callback-profile"
+login_home.mkdir()
+(login_home / "mcp.json").write_text(json.dumps({"mcpServers": {"web": {
+    "type": "http", "url": f"http://127.0.0.1:{port}/login-wait"}}}))
+t = Terminal(extra_env={"GX_HOME": str(login_home)})
+t.send(b"/mcp login --no-browser web")
+t.expect(b"Callback URL (hidden)> ")
+try:
+    assert login_probe_started.wait(5)
+    private_code = b"private-authorization-fixture"
+    os.write(t.fd, b"\x1b[200~http://127.0.0.1/callback?code=" + private_code + b"\x1b[201~")
+    t.expect(b"Callback pasted. Press Enter to submit.")
+    t.send(b"")
+    os.write(t.fd, b"\x03")
+    t.expect(b"gx> ")
+finally:
+    login_probe_release.set()
+t.send(b"/status")
+t.expect(b"Status\r\n")
+t.close(terminate=True)
+assert private_code not in t.output
+assert all(private_code not in path.read_bytes() for path in login_home.rglob("*") if path.is_file())
+
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {
         "type": "http", "url": f"http://127.0.0.1:{port}/mcp/{wire_mode}",

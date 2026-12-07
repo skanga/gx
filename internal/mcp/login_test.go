@@ -40,7 +40,7 @@ func (l *callbackListener) Addr() net.Addr {
 func (l *callbackListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 
 func TestLoginThroughCallbackAndRestore(t *testing.T) {
-	for _, mode := range []string{"browser", "paste", "loopback-after-eof"} {
+	for _, mode := range []string{"browser", "paste", "browser-with-paste", "loopback-after-eof"} {
 		t.Run(mode, func(t *testing.T) { testLoginThroughCallbackAndRestore(t, mode) })
 	}
 }
@@ -165,7 +165,10 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 			}
 		}
 	}
-	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser", func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
+	err = r.loginWith(ctx, storage, cwd, *r.server("docs"), &output, mode == "browser" || mode == "browser-with-paste", func(string, string) (net.Listener, error) { return listener, nil }, func(ctx context.Context, raw string) {
+		if mode == "browser-with-paste" {
+			return
+		}
 		if mode != "browser" {
 			t.Fatal("opened browser during manual login")
 		}

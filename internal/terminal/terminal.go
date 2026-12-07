@@ -1678,6 +1678,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		pager = nil
 		t.closeTranscript()
 	}
+	var loginPaste *loginInput
+	acceptLoginInput := func(ev inputEvent) {
+		loginPaste.input(ev)
+		if ev.pasted && len(loginPaste.draft) > 0 && !loginPaste.tooLong {
+			t.print("Callback pasted. Press Enter to submit.\n")
+		}
+	}
 	var pendingQuestions []question
 	var waiting *question
 	var savedDraft composer
@@ -2601,6 +2608,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			childFinished = nil
 		case err := <-done:
+			if loginPaste != nil {
+				wireClipboard.abandon()
+				clear(loginPaste.draft)
+				loginPaste = nil
+				t.Agent.MCP.LoginReadLine = nil
+				prefix = "gx> "
+			}
 			if inspecting != nil {
 				if browser != nil && browser.open == inspecting && browser.update(input.loadServers()) {
 					if err != nil {
@@ -2820,6 +2834,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if loginPaste != nil && !ev.eof && ev.wire == nil && ev.background == nil && ev.schemeLight == nil && !ev.deviceAttributes {
+				if ev.key == 3 || ev.key == 27 {
+					cancel()
+				} else {
+					acceptLoginInput(ev)
+				}
+				continue
+			}
 			if ev.agentID != "" {
 				if !t.raw || (pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == ev.agentID) {
 					continue
@@ -3099,7 +3121,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print("this prompt doesn't take pasted text\n")
 						continue
 					}
-					mime, request := offer.readRequest(picker == nil)
+					mime, request := offer.readRequest(picker == nil && loginPaste == nil)
 					if mime == "" {
 						if len(strings.Fields(string(offer.mimes))) == 0 {
 							t.print("clipboard is empty\n")
@@ -3127,6 +3149,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				ev = inputEvent{pasted: true, line: result.text}
+				if loginPaste != nil {
+					acceptLoginInput(ev)
+					continue
+				}
 			}
 			if ev.key != 27 && t.escapeHint != "" {
 				disarmEscape()
@@ -4214,6 +4240,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
+				if fields[1] == "login" {
+					loginPaste = &loginInput{lines: make(chan string, 4)}
+					t.Agent.MCP.LoginReadLine = loginPaste.read
+					prefix = "Callback URL> "
+					if t.raw {
+						prefix = "Callback URL (hidden)> "
+					}
+					wireClipboard.abandon()
+					t.draw(prefix, &input)
+				}
 				go func(result chan error, args []string) {
 					var out strings.Builder
 					cwd, err := os.Getwd()

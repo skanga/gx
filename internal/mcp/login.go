@@ -178,7 +178,8 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	if browser {
 		open(ctx, page.String())
-	} else if r.LoginReadLine != nil {
+	}
+	if r.LoginReadLine != nil {
 		if _, err := fmt.Fprintln(out, "Then paste the address the browser ends on here, or wait if it comes back on its own."); err != nil {
 			return err
 		}
