@@ -53,7 +53,7 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 	if report := a.MCPProgress; report != nil {
 		ctx = mcp.WithProgress(ctx, func(text string) { report(parent, text) })
 	}
-	data, err := action.ExecuteMCPCommand(ctx)
+	data, err := action.ExecuteMCPCommand(mcp.WithToolCallID(ctx, parent))
 	var busy workspace.MCPRoomTimeout
 	if errors.As(err, &busy) {
 		return mcpbridge.Reply{Code: 4, Text: busy.Error()}

@@ -36,7 +36,7 @@ type omissions struct {
 type rpcClient struct {
 	progress                 sync.Map // wire request ID -> *progressWatch
 	instructions             *string
-	forms                    bool
+	forms, formOnly          bool
 	version                  string
 	direct                   directSlot
 	completions              urlCompletions
@@ -91,7 +91,11 @@ func (c *rpcClient) request(method string, params map[string]any) map[string]any
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
 		caps := map[string]any{}
 		if c.forms {
-			caps["elicitation"] = map[string]any{"form": struct{}{}, "url": struct{}{}}
+			modes := map[string]any{"form": struct{}{}}
+			if !c.formOnly {
+				modes["url"] = struct{}{}
+			}
+			caps["elicitation"] = modes
 		}
 		meta["io.modelcontextprotocol/clientCapabilities"] = caps
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()
@@ -295,7 +299,9 @@ func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessa
 		modes := map[string]any{}
 		if requested == "2025-11-25" {
 			modes["form"] = struct{}{}
-			modes["url"] = struct{}{}
+			if !c.formOnly {
+				modes["url"] = struct{}{}
+			}
 		}
 		caps["elicitation"] = modes
 	}
@@ -449,7 +455,7 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
-func startServer(parent context.Context, storage, cwd string, s *Server, forms bool) (*connection, error) {
+func startServer(parent context.Context, storage, cwd string, s *Server, forms, formOnly bool) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -470,7 +476,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 	if err != nil {
 		return nil, err
 	}
-	c.forms = forms
+	c.forms, c.formOnly = forms, formOnly
 	err = c.withTimeout(parent, startupTimeout(s), func() error {
 		var version string
 		var hasTools bool

@@ -1320,6 +1320,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if report := a.MCPProgress; report != nil && strings.HasPrefix(call.Name, "mcp_") {
 		execCtx = mcp.WithProgress(execCtx, func(text string) { report(call.ID, text) })
 	}
+	if strings.HasPrefix(call.Name, "mcp_") || call.Name == "toolbox" {
+		execCtx = mcp.WithToolCallID(execCtx, call.ID)
+	}
 	output, runErr := action.Execute(execCtx)
 	// Keep a filesystem diagnostic valid JSON. Deliver any new project instructions
 	// with the next successful read of this scope.

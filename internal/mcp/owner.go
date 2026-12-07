@@ -399,7 +399,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": true, "requestCancellation": true})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": !client.formOnly, "requestCancellation": true})
 		if err != nil {
 			return "", false, err
 		}

@@ -92,10 +92,10 @@ func (r *Runtime) startHTTP(ctx context.Context, storage, cwd string, changed ch
 		start, stop := context.WithCancel(ctx)
 		job := &httpStartup{definition: s, catalog: s, cancel: stop, done: make(chan struct{})}
 		r.starting[s.Name] = job
-		forms := r.Confirm != nil
+		forms, formOnly := r.Confirm != nil, r.FormOnly
 		go func() {
 			defer stop()
-			job.connection, job.err = startServer(start, storage, cwd, &job.catalog, forms)
+			job.connection, job.err = startServer(start, storage, cwd, &job.catalog, forms, formOnly)
 			close(job.done)
 			select {
 			case changed <- struct{}{}:

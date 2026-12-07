@@ -32,6 +32,7 @@ type Runtime struct {
 	ResolveLimit    func(string, int) (int, string)
 	Notice          func(string)
 	Confirm         Confirmation
+	FormOnly        bool
 	releaseMods     func()
 	WorkspaceOnly   bool
 	EditorServers   []Server
@@ -222,7 +223,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, Notice: r.Notice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, FormOnly: r.FormOnly, Notice: r.Notice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -512,7 +513,7 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 				c, err, copy = job.connection, job.err, job.catalog
 			}
 		} else {
-			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil)
+			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil, r.FormOnly)
 		}
 		if err != nil {
 			r.failures[s.Name] = err

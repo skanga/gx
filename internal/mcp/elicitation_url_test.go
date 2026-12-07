@@ -48,7 +48,7 @@ func TestURLRoundChecksAllQuestionsBeforeConsent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = answerConfirmations(context.Background(), "example", requests, func(context.Context, string, Form) (FormAnswer, error) {
+		_, _, err = answerConfirmations(context.Background(), "example", requests, false, func(context.Context, string, Form) (FormAnswer, error) {
 			t.Fatal("asked before validating both requests")
 			return FormAnswer{}, nil
 		})

@@ -15,6 +15,8 @@ import (
 )
 
 type Form struct {
+	RequestedSchema          json.RawMessage
+	Metadata                 json.RawMessage
 	ConfirmBrowserCompletion bool
 	Browser                  *BrowserRequest
 	Message                  string
@@ -136,6 +138,8 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 	if len(required) > 0 {
 		return form, malformedRound
 	}
+	form.RequestedSchema = params["requestedSchema"]
+	form.Metadata = params["_meta"]
 	return form, nil
 }
 

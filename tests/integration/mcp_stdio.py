@@ -93,9 +93,10 @@ for line in sys.stdin:
         assert "id" not in msg and msg["params"]["requestId"] == held_id
         Path(os.environ["CANCELLED"]).write_text(str(held_id))
         continue
+    modes = {"form": {}} if os.getenv("FORM_ONLY") else {"form": {}, "url": {}}
     if method == "server/discover":
         if mode.startswith("confirm-"):
-            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}, "url": {}}}
+            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": modes}
         assert "GX_FIXTURE_PRIVATE" not in os.environ
         assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
@@ -124,7 +125,7 @@ for line in sys.stdin:
             if os.environ["DIRECT_ACTION"]=="headless":
                 assert caps=={}
             else:
-                assert caps=={"elicitation":{"form":{},"url":{}}}, caps
+                assert caps == {"elicitation": modes}, caps
         send(dict(id=msg["id"], result={"protocolVersion": version, "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}, **server_context}))
     elif method == "tools/list":
         if mode in ("catalog-validation", "catalog-large"):
@@ -316,13 +317,14 @@ for line in sys.stdin:
                 params["mode"]="form"
             if mode=="direct-url":
                 params = {"mode":"url","message":"Authorize?","url":"https://legacy.example.test/authorize","elicitationId":"legacy-private"}
+            if os.getenv("FORM_ONLY"): params["_meta"] = {"fixture": True}
             send(dict(id="legacy-elicitation",method="elicitation/create",params=params))
             send(dict(id="direct-ping",method="ping",params={}))
             continue
         if mode.startswith("confirm-"):
             params = msg["params"]
             caps = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
-            assert caps == {"elicitation": {"form": {}, "url": {}}}, caps
+            assert caps == {"elicitation": modes}, caps
             if "inputResponses" not in params:
                 request = {"method": "elicitation/create", "params": {"message": "Continue?", "requestedSchema": {
                     "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}

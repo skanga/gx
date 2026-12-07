@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+type callIDKey struct{}
+
+func WithToolCallID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, callIDKey{}, id)
+}
+func ToolCallID(ctx context.Context) string { id, _ := ctx.Value(callIDKey{}).(string); return id }
+
 type Confirmation func(ctx context.Context, server string, form Form) (FormAnswer, error)
 
 var ErrInputCancelled = errors.New("MCP question cancelled")
@@ -61,7 +68,7 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 			if confirm == nil {
 				return nil, unsupportedInput
 			}
-			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, confirm)
+			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, c.formOnly, confirm)
 			cancelled = interrupted
 			if err != nil {
 				return nil, err
@@ -165,12 +172,15 @@ func jsonString(raw json.RawMessage, dst *string) bool {
 	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, dst) == nil
 }
 
-func answerConfirmations(ctx context.Context, server string, requests []entry, confirm Confirmation) (json.RawMessage, bool, error) {
+func answerConfirmations(ctx context.Context, server string, requests []entry, formOnly bool, confirm Confirmation) (json.RawMessage, bool, error) {
 	prompts := make([]Form, len(requests))
 	for i, item := range requests {
 		p, err := parseConfirmation(item.raw)
 		if err != nil {
 			return nil, false, err
+		}
+		if formOnly && p.Browser != nil {
+			return nil, false, unsupportedInput
 		}
 		prompts[i] = p
 	}

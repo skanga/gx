@@ -1061,11 +1061,16 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
             msg["id"] = request_id
         proc.stdin.write((json.dumps(msg) + "\n").encode())
 
-    def receive(request_id, permission=None, on_update=None):
+    def receive(request_id, permission=None, on_update=None, elicitation=None):
         updates = []
         deadline = time.monotonic() + 10
         while select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
             msg = json.loads(proc.stdout.readline())
+            if msg.get("method") == "elicitation/create":
+                assert elicitation is not None, msg
+                result = elicitation(msg["params"])
+                proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n").encode())
+                continue
             if msg.get("method") == "session/request_permission":
                 assert permission is not None, msg
                 decision = permission(msg["params"], updates)
@@ -1782,6 +1787,39 @@ def editor_mcp_progress(transport):
         assert "Checked?files" not in str(requests[-1]["messages"])
 
 
+def editor_mcp_form(legacy):
+    work = tmp / ("editor-form-" + str(legacy))
+    work.mkdir()
+    wire = work / "wire"
+    entry = {"name": "web", "command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+             "env": [{"name": k, "value": v} for k, v in
+                     {"WIRE": str(wire), "EXPECTED_DIR": str(work), "MODE": "direct-form" if legacy else "confirm-yes", "FORM_ONLY": "1",
+                      "LEGACY_VERSION": "2025-11-25", "DIRECT_ACTION": "accept"}.items()],
+             "_meta": {"fx": {"shared": False}}}
+    steps[:] = [("toolbox", {"open": "mcp_web_echo"}), ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello", "count": 3, "items": ["x", 2]}})]
+    requests.clear()
+    with editor_process(work, work.parent / (work.name + "-state"), server.server_port if server else 80,
+                        capabilities={"elicitation": {"form": {}}}) as (_, send, receive):
+        send("session/new", {"cwd": str(work), "mcpServers": [entry]}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
+        assert "result" in receive(3)[0]
+        forms = []
+        def answer(params):
+            forms.append(params)
+            return {"action": "accept", "content": {"choice": "legacy-private"} if legacy else {"confirmed": True}}
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Use the form."}]}, 4)
+        result, _ = receive(4, elicitation=answer)
+        assert result["result"]["stopReason"] == "end_turn", result
+        assert len(forms) == 1 and forms[0]["sessionId"] == sid and forms[0]["toolCallId"] == "call1", forms
+        assert forms[0]["mode"] == "form" and "MCP server web" in forms[0]["message"]
+        assert forms[0]["requestedSchema"]["required"] == (["choice"] if legacy else ["confirmed"])
+        if legacy:
+            assert forms[0]["_meta"] == {"fixture": True}
+            assert "enumNames" not in forms[0]["requestedSchema"]["properties"]["choice"]
+        assert wire.read_text().splitlines().count("direct answered" if legacy else "answered") == 1
+
+
 def editor_crash_during_mcp():
     workspace = tmp / "held-mcp-workspace"
     workspace.mkdir()
@@ -2004,6 +2042,8 @@ steps = [("toolbox", {"open": "mcp_web_echo"}),
 editor_crash_during_mcp()
 editor_mcp_progress("http")
 editor_mcp_progress("stdio")
+editor_mcp_form(False)
+editor_mcp_form(True)
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()

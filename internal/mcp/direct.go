@@ -121,7 +121,7 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 	}
 	result, err := c.legacyToolOnce(ctx, server, req, confirm)
 	var failure *responseError
-	if !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
+	if c.formOnly || !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
 		return result, err, false
 	}
 	if c.ownerURLCompletions {
@@ -191,6 +191,9 @@ func (c *rpcClient) legacyToolOnce(ctx context.Context, server string, req map[s
 		form, err := parseInputParams(raw, c.version)
 		if err != nil {
 			return directError(-32602, "Invalid elicitation parameters")
+		}
+		if c.formOnly && form.Browser != nil {
+			return directError(-32602, "Unsupported elicitation mode")
 		}
 		answer, err := confirm(questionCtx, server, form)
 		if err != nil {
