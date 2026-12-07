@@ -66,7 +66,7 @@ func openHTTP(parent context.Context, s *Server) *connection {
 		defer stop()
 		req, err := w.newRequest(end, "DELETE", nil)
 		if err == nil {
-			resp, err := w.client.Do(req)
+			resp, err := w.send(req, true)
 			if err == nil {
 				resp.Body.Close()
 			}
@@ -107,6 +107,47 @@ func (w *httpWire) newRequest(ctx context.Context, method string, body io.Reader
 	return req, nil
 }
 
+// A 401 rejects this particular request before it runs. Only that response
+// permits replaying a tool call or direct reply with a replacement credential.
+func (w *httpWire) send(req *http.Request, allowTransportReplay bool) (*http.Response, error) {
+	reopen := req.GetBody
+	if !allowTransportReplay {
+		req.GetBody = nil
+	}
+	resp, err := w.client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || w.storage == "" {
+		return resp, err
+	}
+	token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" || (req.Body != nil && reopen == nil) {
+		return resp, nil
+	}
+	for name := range w.server.headers {
+		if strings.EqualFold(name, "Authorization") {
+			return resp, nil
+		}
+	}
+	// The token endpoint can share a connection pool with the resource.
+	resp.Body.Close()
+	resp.Body = http.NoBody
+	access, err := renewAccess(req.Context(), w.storage, w.cwd, w.server, token)
+	if errors.Is(err, errRefreshRefused) || (access == "" && err == nil) {
+		return resp, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	retry := req.Clone(req.Context())
+	retry.Header.Set("Authorization", "Bearer "+access)
+	if reopen != nil {
+		retry.Body, err = reopen()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return w.client.Do(retry)
+}
+
 // A legacy session receives an explicit cancellation POST. Modern HTTP
 // signals cancellation by closing the exchange.
 func (w *httpWire) cancelCall(id int) {
@@ -120,7 +161,7 @@ func (w *httpWire) cancelCall(id int) {
 	if err != nil {
 		return
 	}
-	if resp, err := w.client.Do(req); err == nil {
+	if resp, err := w.send(req, true); err == nil {
 		resp.Body.Close()
 	}
 }
@@ -139,9 +180,6 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		return nil, err
 	}
 	method, _ := message["method"].(string)
-	if method == "tools/call" {
-		req.GetBody = nil
-	} // A tool with an unknown outcome cannot be replayed.
 	if modern {
 		req.Header.Set("Mcp-Protocol-Version", modernVersion)
 		req.Header.Set("Mcp-Method", method)
@@ -189,7 +227,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 		defer w.sentToolID.Store(0)
 	}
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, method != "tools/call")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -349,7 +387,7 @@ func (w *httpWire) legacyEventResponse(resp *http.Response, id string, ctx conte
 		}
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set("Last-Event-ID", cursor)
-		resp, err = w.client.Do(req)
+		resp, err = w.send(req, true)
 		if err != nil {
 			break
 		}
@@ -514,8 +552,7 @@ func (w *httpWire) postReply(ctx context.Context, reply map[string]any) error {
 	if err != nil {
 		return err
 	}
-	req.GetBody = nil
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, false)
 	if err != nil {
 		return errors.New("could not send MCP response")
 	}

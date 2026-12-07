@@ -115,3 +115,96 @@ func TestRefreshDueClockBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		firstStatus   int
+		wantRefreshes int
+		wantRequests  int
+		wantSaved     string
+		wantLogin     bool
+	}{
+		{"rotated", 401, 1, 2, "new", false},
+		{"another login", 401, 0, 2, "new", false},
+		{"refresh refused", 401, 1, 1, "", true},
+		{"retry refused", 401, 1, 2, "new", true},
+		{"more scope", 403, 0, 1, "old", true},
+		{"configured header", 401, 0, 1, "old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := t.TempDir()
+			s := Server{Name: "docs", Source: "profile", Status: "not_started", Transport: "http", endpoint: "https://resource.example/mcp"}
+			save := func(access string) {
+				t.Helper()
+				encoded := `{"access":"` + access + `","refresh":"once","method":"none","client_id":"fixture","resource":"https://resource.example/mcp","token_endpoint":"https://issuer.example/token"}`
+				if _, _, err := storedCredential(ctx, storage, "", s, &credentialEdit{replacement: &encoded}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save("old")
+			if tc.name == "configured header" {
+				s.headers = map[string]string{"authorization": "Bearer old"}
+			}
+			conn := openHTTP(ctx, &s)
+			defer conn.close()
+			w := conn.http
+			w.storage = storage
+			var requests, refreshes int
+			var original string
+			previous := http.DefaultTransport
+			defer func() { http.DefaultTransport = previous }()
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				h := http.Header{"Content-Type": {"application/json"}}
+				status, body := 200, `{"jsonrpc":"2.0","id":1,"result":{}}`
+				if req.URL.Host == "issuer.example" {
+					refreshes++
+					if req.FormValue("refresh_token") != "once" {
+						t.Fatal("unexpected refresh token")
+					}
+					body = `{"access_token":"new","refresh_token":"rotated","token_type":"Bearer"}`
+					if tc.name == "refresh refused" {
+						status, body = 400, `{"error":"invalid_grant"}`
+					}
+				} else {
+					requests++
+					data, err := io.ReadAll(req.Body)
+					if err != nil || req.GetBody != nil || req.Header.Get("Mcp-Name") != "echo" {
+						t.Fatal("tool call lost its request semantics")
+					}
+					if requests == 1 {
+						original = string(data)
+						if req.Header.Get("Authorization") != "Bearer old" {
+							t.Fatal("wrong initial credential")
+						}
+						status = tc.firstStatus
+						if status == 403 {
+							h.Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+						}
+						if tc.name == "another login" {
+							save("new")
+						}
+					} else {
+						if req.Header.Get("Authorization") != "Bearer new" || string(data) != original {
+							t.Fatal("unexpected replay")
+						}
+						if tc.name == "retry refused" {
+							status = 401
+						}
+					}
+				}
+				return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			_, err := w.exchange(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)}}, true)
+			if (err != nil) != tc.wantLogin || needsHTTPLogin(err) != tc.wantLogin || requests != tc.wantRequests || refreshes != tc.wantRefreshes {
+				t.Fatalf("err=%v requests=%d refreshes=%d", err, requests, refreshes)
+			}
+			s.headers = nil
+			grant, _ := readGrant(ctx, storage, "", s)
+			if grant.Access != tc.wantSaved || tc.wantRefreshes == 1 && grant.Access == "new" && grant.Refresh != "rotated" {
+				t.Fatal("incorrect saved grant")
+			}
+		})
+	}
+}

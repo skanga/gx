@@ -46,6 +46,12 @@ func requestAccess(ctx context.Context, storage, cwd string, s Server) (string, 
 	if !c.refreshDue() {
 		return c.usableAccess(), nil
 	}
+	return renewAccess(ctx, storage, cwd, s, "")
+}
+
+// A different saved access token may already have replaced the rejected one
+// while this process was waiting for the shared login lock.
+func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected string) (string, error) {
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
 	lock, err := lockLogin(ctx, storage, cwd, s)
@@ -54,7 +60,10 @@ func requestAccess(ctx context.Context, storage, cwd string, s Server) (string, 
 	}
 	defer lock.Close()
 	c, encoded := readGrant(ctx, storage, cwd, s)
-	if !c.refreshDue() {
+	if rejected != "" && c.Access == rejected && c.Refresh == "" {
+		return "", nil
+	}
+	if (rejected == "" || c.Access != rejected) && !c.refreshDue() {
 		return c.usableAccess(), nil
 	}
 	update, err := c.refresh(ctx, encoded)

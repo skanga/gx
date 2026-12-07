@@ -142,6 +142,8 @@ credits_queries = []
 credits_release = threading.Event()
 
 
+mcp_reject_saved_access = False
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -301,7 +303,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             version = mode.removeprefix("direct-resume-")
         method = request.get("method")
         mcp_http_methods.append(method)
-        assert self.headers.get("Authorization") == "Bearer fixture-private"
+        auth = self.headers.get("Authorization")
+        if mode == "json" and method == "tools/call" and auth == "Bearer fixture-private" and mcp_reject_saved_access:
+            self.mcp_reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+            return
+        assert auth == ("Bearer renewed-private" if mode == "json" and method == "tools/call" and mcp_reject_saved_access else "Bearer fixture-private")
         assert self.headers.get("X-Workspace") == "http-workspace"
         assert self.headers.get("Accept") == "application/json, text/event-stream"
         if mode == "redirect":
@@ -468,6 +474,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/mcp-refresh":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if form.get("refresh_token") == ["mcp-refresh-rotated"]:
+                assert mcp_reject_saved_access
+                self.mcp_reply(200, b'{"token_type":"Bearer","access_token":"renewed-private","refresh_token":"mcp-refresh-final","expires_in":3600}')
+                return
             assert form == {"grant_type": ["refresh_token"], "refresh_token": ["mcp-refresh-initial"],
                             "resource": [f"http://127.0.0.1:{port}/mcp/json"], "client_id": ["fixture"]}
             body = {"token_type": "Bearer", "access_token": "fixture-private",
@@ -9442,18 +9452,21 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         t.send(b"Call the web echo tool.")
         t.expect(b"Allow? [y/N]")
         assert "tools/call" not in mcp_http_methods
+        mcp_reject_saved_access = wire_mode == "json"
         t.send(b"y")
         t.expect(b"Session continued.")
         assert "HTTP_ECHO_OK" in requests[-1]["messages"][-1]["content"]
-        assert mcp_http_methods.count("tools/call") == 1
+        assert mcp_http_methods.count("tools/call") == (2 if mcp_reject_saved_access else 1)
         assert mcp_http_methods.count("tools/list") == 2
         assert mcp_http_methods.count("server/discover") == 1
         assert "DELETE" not in mcp_http_methods
     assert b"fixture-private" not in t.output and "fixture-private" not in json.dumps(requests)
+    assert b"renewed-private" not in t.output and "renewed-private" not in json.dumps(requests)
     t.close(terminate=True)
+    mcp_reject_saved_access = False
     if wire_mode == "json":
         grant = json.loads(json.loads(credential_path.read_text())["servers"][0]["credential"])
-        assert grant["refresh"] == "mcp-refresh-rotated" and grant["expires_at_ms"] > time.time() * 1000
+        assert grant["access"] == "renewed-private" and grant["refresh"] == "mcp-refresh-final" and grant["expires_at_ms"] > time.time() * 1000
         assert b"mcp-refresh-" not in t.output
         assert "Signed out of web here" in mcp("logout", "web").stdout
         inventory = json.loads(mcp("list", "--json").stdout)["servers"]

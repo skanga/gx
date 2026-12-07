@@ -148,7 +148,7 @@ func (w *httpWire) listenOnce(ctx context.Context, message map[string]any, c *rp
 	}
 	req.Header.Set("Mcp-Protocol-Version", modernVersion)
 	req.Header.Set("Mcp-Method", "subscriptions/listen")
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, true)
 	if err != nil {
 		return ctx.Err() == nil
 	}
@@ -219,7 +219,7 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, true)
 	if err != nil {
 		return ctx.Err() == nil
 	}
