@@ -17,9 +17,11 @@ import (
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/webfetch"
 )
 
 type Workspace struct {
+	fetchCache            *webfetch.Cache
 	ContextNotice         func(string)
 	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
 	AttachmentCatalog     func() []model.Image
@@ -54,6 +56,7 @@ type Workspace struct {
 func (w *Workspace) ChildWorkspace() *Workspace {
 	child := *w
 	child.jobs = new(shellJobs)
+	child.fetchCache = new(webfetch.Cache)
 	child.MCP = nil
 	child.ShellSteering = nil
 	return &child
@@ -79,7 +82,7 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{fetchCache: new(webfetch.Cache), jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
@@ -369,6 +372,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	fetchURL        *webfetch.Target
 	CommandFailed   bool
 	CommandResult   *model.CommandResult
 	mutationEntries []mutationEntry
@@ -495,6 +499,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		call.Arguments = args
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
+	}
+	if call.Name == "web_fetch" {
+		u, err := webfetch.ParseArguments(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, workspace: w, Target: u.Domain(), fetchURL: u}, nil
 	}
 	if call.Name == "vision" {
 		return w.prepareVision(call)
@@ -715,6 +726,9 @@ func (a *Action) checkTarget() error {
 func (a *Action) Execute(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if a.fetchURL != nil {
+		return a.workspace.fetchCache.Run(ctx, a.fetchURL)
 	}
 	if a.vision != nil {
 		return a.inspectVision(ctx)

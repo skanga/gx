@@ -45,6 +45,31 @@ func (rules PermissionRules) Decision(tool, target string) string {
 	return ""
 }
 
+// WebFetchDecision restricts reusable allows to one canonical domain.
+func (rules PermissionRules) WebFetchDecision(target string) string {
+	for i := len(rules) - 1; i >= 0; i-- {
+		r := rules[i]
+		if r.Action == "allow" {
+			if r.Permission == "web_fetch" && len(target) <= 260 && r.Pattern == target {
+				return "allow"
+			}
+			continue
+		}
+		if !matchPermission(r.Permission, "web_fetch") {
+			continue
+		}
+		if r.Pattern == "*" {
+			return r.Action
+		}
+		host, ok := strings.CutPrefix(r.Pattern, "domain:")
+		pattern := "domain:" + strings.ToLower(strings.TrimSuffix(host, "."))
+		if ok && len(pattern) <= 260 && matchPermission(pattern, target) {
+			return r.Action
+		}
+	}
+	return ""
+}
+
 func (rules PermissionRules) DenyAll(tool string) bool {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]

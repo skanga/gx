@@ -1072,6 +1072,31 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if result := permissionTurn.Preserved(mode, action); result != "" {
 		return false, result, nil
 	}
+	if action.Call.Name == "web_fetch" && (mode != "full-access" || hookDecision == "ask") {
+		var rules profile.PermissionRules
+		if a.Profile != "" {
+			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
+			if err != nil {
+				return false, "Cannot read configured permission rules: " + err.Error(), nil
+			}
+		}
+		decision := rules.WebFetchDecision(action.Target)
+		if decision == "deny" {
+			return false, permissions.PolicyDenied("web_fetch"), nil
+		}
+		if hookDecision == "ask" || decision == "ask" || retry != "" {
+			return decide("ask", nil, retry == "" && hookDecision != "ask")
+		}
+		if decision == "allow" {
+			return true, "Configured web_fetch domain allow rule", nil
+		}
+		for _, grant := range a.SessionGrants() {
+			if grant.Allows(action) {
+				return true, "Approved session grant", nil
+			}
+		}
+		return decide("ask", nil, true)
+	}
 	allowed := false
 	reason := "Approved session grant"
 	visionDecision := ""

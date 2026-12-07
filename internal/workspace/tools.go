@@ -14,6 +14,7 @@ type toolSpec struct {
 }
 
 var specs = []toolSpec{
+	{"web_fetch", "Fetch a known public HTTP(S) URL and return its content.", []string{"url"}, nil},
 	{"glob_files", "Find files whose paths match a glob pattern. mode=count returns only the number of matches.", []string{"pattern"}, []string{"path", "mode"}},
 	{"grep_files", "Search file contents for literal text.", []string{"pattern"}, []string{"path", "include", "mode"}},
 	{"list_files", "List files recursively under path (default: workspace).", nil, []string{"path"}},

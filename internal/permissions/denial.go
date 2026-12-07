@@ -39,7 +39,7 @@ func denied(tool, reason, message, suggestion string) string {
 
 func PolicyDenied(tool string) string {
 	message := "Tool access was denied by configured policy"
-	if tool == "web_search" {
+	if tool == "web_search" || tool == "web_fetch" {
 		message = "Network or browser access was denied by configured policy"
 	}
 	return denied(tool, "policy_denied", message, "The tool did not run. Do not retry unchanged; explain the configured policy blocker or use an allowed alternative.")
@@ -50,7 +50,7 @@ func ApprovalRequired(tool string) string {
 	switch tool {
 	case "shell", "run_command", "terminal":
 		message = "Shell command approval is required before this tool can run"
-	case "web_search":
+	case "web_search", "web_fetch":
 		message = "Network or browser approval is required before this tool can run"
 	}
 	return denied(tool, "permission_required", message, "The tool did not run. Noninteractive mode cannot show an approval prompt. Rerun interactively to approve, or configure a narrow permission rule before retrying.")
