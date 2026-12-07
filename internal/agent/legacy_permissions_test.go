@@ -12,6 +12,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/testutil"
 	"gx/internal/workspace"
 )
 
@@ -21,10 +22,7 @@ func TestResumedCommandRulesAtAdmission(t *testing.T) {
 	}
 	a, store := newTestAgent(t, "ask")
 	a.Session.Close()
-	if err := os.CopyFS(store, os.DirFS("../../testdata/legacy-session")); err != nil {
-		t.Fatal(err)
-	}
-	const id = "IerT7Kltrcr8"
+	id := testutil.CopyLegacySession(t, store, a.Workspace.Root)
 	dir := filepath.Join(store, "sessions", id)
 	fixture, err := os.ReadFile("../../testdata/legacy-command-rules/permissions.json")
 	if err != nil {
@@ -127,10 +125,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	a, store := newTestAgent(t, "ask")
 	root := a.Workspace.Root
 	a.Session.Close()
-	if err := os.CopyFS(store, os.DirFS("../../testdata/legacy-session")); err != nil {
-		t.Fatal(err)
-	}
-	const id = "IerT7Kltrcr8"
+	id := testutil.CopyLegacySession(t, store, a.Workspace.Root)
 	const readArgs = `{"path": "sample"}`
 	const globArgs = `{"pattern":"*.go"}`
 	const grepArgs = `{"pattern":"demo","mode":"count"}`

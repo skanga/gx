@@ -19,3 +19,5 @@ func mutationIdentity(_ string, info os.FileInfo) (mutationID, error) {
 	}
 	return mutationID{device, uint64(stat.Ino)}, nil
 }
+
+func visionFileInfo(path string) (os.FileInfo, error) { return os.Stat(path) }

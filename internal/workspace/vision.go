@@ -198,7 +198,7 @@ func (w *Workspace) PrepareVisionPermission(call model.Call) (*Action, error) {
 		if err = w.checkFile(target); err != nil {
 			return nil, err
 		}
-		info, err := os.Stat(target)
+		info, err := visionFileInfo(target)
 		if err != nil {
 			return nil, err
 		}

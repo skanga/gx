@@ -93,7 +93,9 @@ func prepareProfileHome(path string) error {
 	}
 	for dir := path; ; dir = filepath.Dir(dir) {
 		info, err := os.Stat(dir)
-		if err == nil && !info.IsDir() || errors.Is(err, syscall.ENOTDIR) {
+		// Windows also uses ENOTDIR for a missing parent. Inspect its
+		// ancestors until the first existing entry identifies which case it is.
+		if err == nil && !info.IsDir() || errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, os.ErrNotExist) {
 			return errors.New("GX_HOME must name a folder, but it or a folder above it is a file")
 		}
 		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {

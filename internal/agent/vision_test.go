@@ -76,7 +76,8 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if !strings.Contains(p.Text, file) {
+					quotedPath, err := json.Marshal(file)
+					if err != nil || !strings.Contains(p.Text, string(quotedPath)) {
 						t.Fatal(p.Text)
 					}
 					if source == "replaced path" {

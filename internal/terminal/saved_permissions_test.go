@@ -9,14 +9,12 @@ import (
 
 	"gx/internal/agent"
 	"gx/internal/session"
+	"gx/internal/testutil"
 )
 
 func TestPermissionsDisplaysResumedRules(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
-	if err := os.CopyFS(root, os.DirFS("../../testdata/legacy-session")); err != nil {
-		t.Fatal(err)
-	}
-	const id = "IerT7Kltrcr8"
+	id := testutil.CopyLegacySession(t, root, repo)
 	data, err := os.ReadFile("../../testdata/legacy-command-rules/permissions.json")
 	if err != nil {
 		t.Fatal(err)

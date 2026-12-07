@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -119,6 +120,9 @@ func TestVisionPathSnapshotAfterApproval(t *testing.T) {
 				case "replacement":
 					err = os.WriteFile(path, data, 0600)
 				case "FIFO":
+					if runtime.GOOS == "windows" {
+						t.Skip("Windows has no filesystem FIFO")
+					}
 					mkfifo, lookupErr := exec.LookPath("mkfifo")
 					if lookupErr != nil {
 						t.Skip("mkfifo unavailable")
