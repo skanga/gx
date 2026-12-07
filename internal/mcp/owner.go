@@ -218,8 +218,9 @@ func (o *sharedOwner) serve(peer ownerStream) {
 	if editorURLs {
 		defer server.conn.editorURLs.detach(peerCtx)
 	}
+	requiredURLs := editorURLs && string(req.Params["requiredURLs"]) == "true"
 	parallel := server.conn.independentCalls() && string(req.Params["requestCancellation"]) == "true"
-	if send(map[string]any{"id": req.ID, "result": map[string]any{"requestCancellation": parallel, "version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true, "editorURLs": true}}) != nil {
+	if send(map[string]any{"id": req.ID, "result": map[string]any{"requestCancellation": parallel, "version": server.version, "tools": server.tools, "instructions": server.conn.instructions, "urlCompletions": true, "editorURLs": true, "requiredURLs": true}}) != nil {
 		return
 	}
 	go func() {
@@ -334,7 +335,11 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				finish := relay.beginCall(peerCtx, server, req, send, editorURLs)
 				if server.version == "2025-11-25" && string(req.Params["forms"]) == "true" && string(req.Params["urlCompletions"]) == "true" {
 					waitRequest = next.ID
-					wait, releaseWait = server.conn.completions.watch(upstream["id"].(int))
+					var editor *legacyEditorURLs
+					if requiredURLs {
+						editor = &server.conn.editorURLs
+					}
+					wait, releaseWait = server.conn.completions.watchFor(upstream["id"].(int), editor)
 				}
 				response, err = exchange(peerCtx, upstream, next)
 				finish(err != nil || response["error"] != nil)
@@ -348,9 +353,23 @@ func (o *sharedOwner) serve(peer ownerStream) {
 				}
 				return
 			}
-			if send(ownerReply(next.ID, response)) != nil {
+			reply := ownerReply(next.ID, response)
+			if wait != nil && wait.editor != nil && context.Cause(wait.ctx) == errURLsUnavailable {
+				reply["gx/urlWaitUnavailable"] = true
+			}
+			if send(reply) != nil {
 				peer.Close()
 				return
+			}
+			if wait != nil && wait.editor != nil && len(wait.reservations) > 0 && response["error"] != nil {
+				requestID := next.ID
+				for id, p := range wait.reservations {
+					wait.editor.answer(p, func() {
+						if send(map[string]any{"method": "gx/urlCompleted", "params": map[string]any{"requestId": requestID, "elicitationId": id}}) != nil {
+							peer.Close()
+						}
+					})
+				}
 			}
 			if wait != nil && response["error"] != nil {
 				go func(w *urlWait, id int) {
@@ -359,10 +378,16 @@ func (o *sharedOwner) serve(peer ownerStream) {
 						return
 					case <-w.ctx.Done():
 					}
-					if context.Cause(w.ctx) != errURLsCompleted {
+					method := "gx/urlsCompleted"
+					if w.editor != nil {
+						if context.Cause(w.ctx) != errURLsUnavailable {
+							return
+						}
+						method = "gx/urlWaitUnavailable"
+					} else if context.Cause(w.ctx) != errURLsCompleted {
 						return
 					}
-					if send(map[string]any{"method": "gx/urlsCompleted", "params": map[string]int{"requestId": id}}) != nil {
+					if send(map[string]any{"method": method, "params": map[string]int{"requestId": id}}) != nil {
 						peer.Close()
 					}
 				}(wait, next.ID)
@@ -396,7 +421,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		peer.Close()
 	}
 	return &connection{rpcClient: client, interrupt: detach, close: func() { detach(); <-done }, attach: func() (string, bool, error) {
-		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": client.editorInput == 0, "editorURLs": client.editorInput&EditorURL != 0, "requestCancellation": true})
+		result, err := client.call("gx/attach", map[string]any{"server": a, "forms": client.forms, "urlCompletions": client.editorInput.allows(EditorURL), "requiredURLs": client.editorInput&EditorURL != 0, "editorURLs": client.editorInput&EditorURL != 0, "requestCancellation": true})
 		if err != nil {
 			return "", false, err
 		}
@@ -410,6 +435,7 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		}
 		client.ownerRequestCancellation = string(result["requestCancellation"]) == "true"
 		client.ownerURLCompletions = string(result["urlCompletions"]) == "true"
+		client.ownerRequiredURLs = string(result["requiredURLs"]) == "true"
 		client.ownerEditorURLs = string(result["editorURLs"]) == "true"
 		client.keepInstructions(result)
 		client.version = version

@@ -415,6 +415,12 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 		decisions              []string
 		retry                  bool
 	}{
+		{"editor server completion", "2025-11-25", strings.Replace(target, "elicitationId", `elicitation\u0049d`, 1), []string{"accept"}, true},
+		{"editor session expired", "2025-11-25", target, []string{"accept"}, false},
+		{"editor interrupt", "2025-11-25", target, []string{"accept"}, false},
+		{"editor decline", "2025-11-25", target, []string{"decline"}, false},
+		{"editor repeated ID", "2025-11-25", target + "," + target, nil, false},
+		{"editor form only", "2025-11-25", target, nil, false},
 		{"confirmed", "2025-11-25", target, []string{"accept", "accept"}, true},
 		{"cancel after opening", "2025-11-25", target, []string{"accept", "cancel"}, false},
 		{"headless", "2025-11-25", target, nil, false},
@@ -422,14 +428,34 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 		{"invalid second URL", "2025-11-25", target + `,{"mode":"url","message":"Authorize","url":"file:///tmp/private","elicitationId":"id2"}`, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
 			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
 			defer c.close()
+			if strings.HasPrefix(tc.name, "editor") {
+				c.editorInput = EditorURL
+			}
+			if tc.name == "editor form only" {
+				c.editorInput = EditorForm
+			}
 			c.version = tc.version
 			c.http.version = tc.version
+			if tc.name == "editor session expired" {
+				c.http.session = "test-session"
+			}
 			calls, questions := 0, 0
 			firstID := ""
 			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodDelete {
+					return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+				}
+				if r.Method == http.MethodGet {
+					if tc.name == "editor session expired" {
+						return &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody}, nil
+					}
+					body := "data: " + `{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"id1"}}` + "\n\n"
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}
 				defer r.Body.Close()
 				var request struct {
 					ID     json.RawMessage
@@ -455,6 +481,7 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 				body := `{"jsonrpc":"2.0","id":` + string(request.ID) + "," + payload + "}"
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
+			published := 0
 			var ask Confirmation
 			if tc.name != "headless" {
 				ask = func(ctx context.Context, server string, f Form) (FormAnswer, error) {
@@ -463,12 +490,25 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 					}
 					answer := tc.decisions[questions]
 					questions++
-					return FormAnswer{Action: answer}, nil
+					if tc.name == "editor server completion" || tc.name == "editor session expired" {
+						c.http.legacyListenOnce(ctx, c.rpcClient, "", func(string) {})
+						if published != 0 {
+							t.Fatal("completion preceded consent")
+						}
+					}
+					if tc.name == "editor interrupt" {
+						cancel()
+					}
+					return FormAnswer{Action: answer, OnComplete: func() { published++ }}, nil
 				}
 			}
 			_, err := c.callTool(ctx, Match{Server: "s", wireName: "tool"}, json.RawMessage(`{"x":1}`), ask)
 			var rpc *responseError
 			switch {
+			case tc.name == "editor interrupt":
+				if !errors.Is(err, context.Canceled) || calls != 1 {
+					t.Fatalf("interrupt: %v, %d calls", err, calls)
+				}
 			case tc.retry:
 				if err != nil || calls != 2 {
 					t.Fatalf("retry: %v, %d calls", err, calls)
@@ -477,6 +517,9 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 				if !errors.As(err, &rpc) || rpc.Code != -32042 {
 					t.Fatalf("expected original failure, got %v", err)
 				}
+			}
+			if (tc.name == "editor server completion" && published != 1) || (tc.name != "editor server completion" && published != 0) {
+				t.Fatalf("published %d notices", published)
 			}
 			if questions != len(tc.decisions) {
 				t.Fatalf("got %d prompts", questions)

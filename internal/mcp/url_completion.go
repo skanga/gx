@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+var errURLsUnavailable = errors.New("server cannot confirm browser completion")
 var errURLsCompleted = errors.New("server confirmed browser completion")
 
 // One stdio server can have several gx peers waiting for different URLs. Only
@@ -19,23 +20,38 @@ type urlCompletions struct {
 }
 
 type urlWait struct {
-	ctx       context.Context
-	cancel    context.CancelCauseFunc
-	remaining int
-	missing   map[string]bool
+	editor       *legacyEditorURLs
+	reservations map[string]*legacyEditorURL
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	answered     bool
+	remaining    int
+	missing      map[string]bool
 }
 
 func (s *urlCompletions) watch(id int) (*urlWait, func()) {
+	return s.watchFor(id, nil)
+}
+
+func (s *urlCompletions) watchFor(id int, editor *legacyEditorURLs) (*urlWait, func()) {
 	key := strconv.Itoa(id)
 	ctx, cancel := context.WithCancelCause(context.Background())
-	w := &urlWait{ctx: ctx, cancel: cancel}
+	w := &urlWait{ctx: ctx, cancel: cancel, editor: editor}
 	s.mu.Lock()
 	if s.calls == nil {
 		s.calls = make(map[string]*urlWait)
 	}
 	s.calls[key] = w
 	s.mu.Unlock()
-	return w, func() { s.mu.Lock(); delete(s.calls, key); cancel(nil); s.mu.Unlock() }
+	return w, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.calls, key)
+		cancel(nil)
+		for _, p := range w.reservations {
+			editor.answer(p, nil)
+		}
+	}
 }
 
 func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
@@ -46,7 +62,11 @@ func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
 	}
 	if msg["method"] == nil {
 		w := s.calls[string(msg["id"])]
-		if w == nil || msg["error"] == nil || msg["result"] != nil || w.missing != nil {
+		if w == nil || w.answered {
+			return
+		}
+		w.answered = true
+		if msg["error"] == nil || msg["result"] != nil || w.ctx.Err() != nil {
 			return
 		}
 		var failure responseError
@@ -58,21 +78,35 @@ func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
 			return
 		}
 		w.missing = make(map[string]bool, len(forms))
+		if w.editor != nil {
+			w.reservations = make(map[string]*legacyEditorURL, len(forms))
+		}
 		for _, f := range forms {
 			id := f.Browser.id
 			if id == "" || w.missing[id] {
-				w.cancel(nil)
+				w.abandon()
 				return
 			}
-			w.missing[id] = true
-			w.remaining++
 			for _, other := range s.calls {
 				if _, claimed := other.missing[id]; other != w && claimed {
 					// Ambiguous IDs still permit explicit manual confirmation.
-					other.cancel(nil)
-					w.cancel(nil)
+					other.abandon()
+					w.abandon()
+					if w.editor != nil {
+						return
+					}
 				}
 			}
+			if w.editor != nil {
+				p := w.editor.reserve(id, nil)
+				if p == nil {
+					w.abandon()
+					return
+				}
+				w.reservations[id] = p
+			}
+			w.missing[id] = true
+			w.remaining++
 		}
 		return
 	}
@@ -90,10 +124,19 @@ func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
 		}
 		w.missing[id] = false
 		w.remaining--
-		if w.remaining == 0 {
+		if w.remaining == 0 && w.editor == nil {
 			w.cancel(errURLsCompleted)
 		}
 	}
+}
+
+// Called with the completion registry locked. Remove editor callbacks before
+// reusing an ambiguous or disconnected server's source IDs.
+func (w *urlWait) abandon() {
+	for _, p := range w.reservations {
+		w.editor.answer(p, nil)
+	}
+	w.cancel(errURLsUnavailable)
 }
 
 // Owner relays are tagged with the peer request ID so a delayed delivery can
@@ -101,8 +144,41 @@ func (s *urlCompletions) observe(msg map[string]json.RawMessage) {
 func (s *urlCompletions) completedByOwner(id json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w := s.calls[string(id)]; w != nil && len(w.missing) > 0 {
+	if w := s.calls[string(id)]; w != nil && w.editor == nil && len(w.missing) > 0 {
 		w.cancel(errURLsCompleted)
+	}
+}
+
+// A shared owner can outlive the peer request. Match both IDs before
+// consuming a relayed completion, even when a later call reuses the URL ID.
+func (s *urlCompletions) editorCompletedByOwner(request json.RawMessage, id string) {
+	s.mu.Lock()
+	w := s.calls[string(request)]
+	var p *legacyEditorURL
+	if w != nil {
+		p = w.reservations[id]
+	}
+	s.mu.Unlock()
+	if p != nil {
+		w.editor.completeReservation(p)
+	}
+}
+
+func (s *urlCompletions) unavailable(id json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w := s.calls[string(id)]; w != nil && w.editor != nil {
+		w.abandon()
+	}
+}
+
+func (s *urlCompletions) endEditorWaits() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.calls {
+		if w.editor != nil && w.answered {
+			w.abandon()
+		}
 	}
 }
 
@@ -166,7 +242,17 @@ func (s *legacyEditorURLs) answer(p *legacyEditorURL, publish func()) {
 func (s *legacyEditorURLs) complete(id string) {
 	s.mu.Lock()
 	p := s.pending[id]
+	s.mu.Unlock()
+	s.completeReservation(p)
+}
+
+func (s *legacyEditorURLs) completeReservation(p *legacyEditorURL) {
 	if p == nil {
+		return
+	}
+	id := p.id
+	s.mu.Lock()
+	if s.pending[id] != p {
 		s.mu.Unlock()
 		return
 	}

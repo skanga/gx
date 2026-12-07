@@ -275,6 +275,7 @@ func (c *rpcClient) cancelStdio(id int) {
 
 // Read notifications even while the user is considering an approval.
 func (c *rpcClient) readStdio(lines *bufio.Scanner) {
+	defer c.completions.endEditorWaits()
 	var terminalErr error
 	defer func() {
 		c.pendingMu.Lock()
@@ -299,6 +300,22 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		if c.sharedPeer && string(msg["method"]) == `"gx/replyTooLarge"` && msg["id"] == nil {
 			terminalErr = errMessageTooLarge
 			return
+		}
+		if c.sharedPeer && msg["method"] == nil && string(msg["gx/urlWaitUnavailable"]) == "true" {
+			c.completions.unavailable(msg["id"])
+		}
+		if c.sharedPeer && string(msg["method"]) == `"gx/urlWaitUnavailable"` && msg["id"] == nil {
+			p, _ := object(msg["params"])
+			c.completions.unavailable(p["requestId"])
+			continue
+		}
+		if c.sharedPeer && string(msg["method"]) == `"gx/urlCompleted"` && msg["id"] == nil {
+			p, _ := object(msg["params"])
+			var id string
+			if jsonString(p["elicitationId"], &id) {
+				c.completions.editorCompletedByOwner(p["requestId"], id)
+			}
+			continue
 		}
 		if c.sharedPeer && string(msg["method"]) == `"gx/urlsCompleted"` && msg["id"] == nil {
 			p, _ := object(msg["params"])

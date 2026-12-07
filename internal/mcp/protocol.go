@@ -45,6 +45,7 @@ type rpcClient struct {
 	sharedPeer               bool
 	ownerURLCompletions      bool
 	ownerEditorURLs          bool
+	ownerRequiredURLs        bool
 	ownerRequestCancellation bool
 	dead                     atomic.Bool
 	changed                  func()

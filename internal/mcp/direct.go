@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 func supportsDirect(version string) bool { return version == "2025-06-18" || version == "2025-11-25" }
@@ -117,12 +118,16 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 	var wait *urlWait
 	if c.http != nil || c.version == "2025-11-25" {
 		var release func()
-		wait, release = c.completions.watch(req["id"].(int))
+		var editor *legacyEditorURLs
+		if c.editorInput&EditorURL != 0 && (!c.sharedPeer || c.ownerRequiredURLs) {
+			editor = &c.editorURLs
+		}
+		wait, release = c.completions.watchFor(req["id"].(int), editor)
 		defer release()
 	}
 	result, err := c.legacyToolOnce(ctx, server, req, confirm)
 	var failure *responseError
-	if c.editorInput != 0 || !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
+	if !c.editorInput.allows(EditorURL) || !errors.As(err, &failure) || failure.Code != -32042 || c.version != "2025-11-25" {
 		return result, err, false
 	}
 	if c.ownerURLCompletions {
@@ -131,6 +136,13 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 	forms := failure.urlForms()
 	if len(forms) == 0 {
 		return nil, err, false
+	}
+	if c.editorInput != 0 {
+		if wait.editor == nil || len(wait.reservations) != len(forms) || wait.ctx.Err() != nil || (c.http != nil && c.http.expired.Load()) {
+			return nil, failure, false
+		}
+		err := c.waitForEditorURLs(ctx, server, forms, wait, confirm, failure)
+		return nil, err, err == nil
 	}
 	for _, form := range forms {
 		answer, askErr := confirm(ctx, server, form)
@@ -167,6 +179,56 @@ func (c *rpcClient) legacyToolAttempt(ctx context.Context, server string, params
 		return nil, ctx.Err(), false
 	}
 	return nil, nil, true
+}
+
+// A -32042 reply holds the tool until the user accepts every URL and the
+// server confirms each one. The editor receives one completion per consent.
+func (c *rpcClient) waitForEditorURLs(ctx context.Context, server string, forms []Form, wait *urlWait, confirm Confirmation, failure error) error {
+	// The wire request has already ended. Give its consent wait a separate
+	// deadline and withdraw any unanswered editor prompt if the server goes away.
+	consentCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	stop := context.AfterFunc(wait.ctx, cancel)
+	defer stop()
+	delivered := make(chan struct{}, len(forms))
+	for _, f := range forms {
+		answer, err := confirm(consentCtx, server, f)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if consentCtx.Err() != nil {
+				return failure
+			}
+			return err
+		}
+		if consentCtx.Err() != nil || answer.Action != "accept" {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return failure
+		}
+		c.editorURLs.answer(wait.reservations[f.Browser.id], func() {
+			if answer.OnComplete != nil {
+				answer.OnComplete()
+			}
+			delivered <- struct{}{}
+		})
+	}
+	for range forms {
+		select {
+		case <-consentCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return failure
+		case <-delivered:
+		}
+	}
+	if wait.ctx.Err() != nil {
+		return failure
+	}
+	return ctx.Err()
 }
 
 func requiredURLForms(raw json.RawMessage) []Form {

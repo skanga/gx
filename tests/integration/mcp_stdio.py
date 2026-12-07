@@ -310,7 +310,7 @@ for line in sys.stdin:
             assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
         if mode == "direct-required":
             assert "inputResponses" not in msg["params"] and "requestState" not in msg["params"]
-            if required_call is None:
+            if required_call is None or os.getenv("REPEAT_REQUIRED"):
                 required_call = msg["id"]
                 urls = [{"mode": "url", "message": "Authorize", "url": os.environ["DESTINATION"] + suffix,
                          "elicitationId": "private-id" + suffix} for suffix in ("", "#second")]

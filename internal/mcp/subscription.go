@@ -235,6 +235,8 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 	if !isEventStream(resp) {
 		if resp.StatusCode == http.StatusNotFound && req.Header.Get("Mcp-Session-Id") != "" {
 			w.expired.Store(true)
+			c.completions.endEditorWaits()
+			c.editorURLs.reset()
 			c.generation.Add(1)
 		}
 		return false
