@@ -441,6 +441,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/hangup-token":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             if form.get("grant_type") == ["refresh_token"]:
+                if form.get("refresh_token") == ["retry-refresh"]:
+                    refresh_attempt_times.append(time.monotonic())
+                    if len(refresh_attempt_times) == 1:
+                        self.mcp_reply(503, b'{"error":"temporarily_unavailable"}')
+                    else:
+                        self.mcp_reply(200, b'{"access_token":"working-fixture","refresh_token":"rotated-fixture","token_type":"Bearer"}')
+                    return
                 assert form["refresh_token"] == ["refused-refresh"]
                 login_recovery_wire.append(("refresh", None))
                 self.mcp_reply(400, b'{"error":"invalid_grant"}')
@@ -9781,6 +9788,35 @@ def check_unreadable_login_reload():
         term.close(terminate=True)
 
 check_unreadable_login_reload()
+
+# The same shell recovers an MCP catalog after a temporary refresh failure.
+# Keep the terminal idle between attempts so only its retry timer can renew it.
+refresh_attempt_times = []
+retry_home = tmp / "refresh-unavailable"
+retry_store = retry_home / "mcp-credentials"
+retry_store.mkdir(parents=True, mode=0o700)
+(retry_home / "mcp.json").write_text(json.dumps({"mcpServers":{"web":{"type":"http","url":hangup_url}}}))
+retry_file = retry_store / "credentials-v3.json"
+save_fixture_login(retry_file, "expired-fixture", refresh="retry-refresh")
+retry_doc = json.loads(retry_file.read_text())
+entry, = retry_doc["servers"]
+entry["credential"] = json.dumps(dict(json.loads(entry["credential"]), expires_at_ms=0))
+retry_file.write_text(json.dumps(retry_doc))
+t = Terminal(extra_env={"GX_HOME": str(retry_home)})
+try:
+    t.expect("web is retrying · /mcp".encode())
+    assert json.loads(retry_file.read_text()) == retry_doc
+    deadline = time.monotonic() + 10
+    while "rotated-fixture" not in retry_file.read_text() and time.monotonic() < deadline:
+        time.sleep(.03)
+    assert len(refresh_attempt_times) == 2 and refresh_attempt_times[1] - refresh_attempt_times[0] >= .95
+    assert "rotated-fixture" in retry_file.read_text()
+    t.send(b"/mcp show web")
+    t.expect(b"status     ready")
+    t.expect(b"working_tool")
+    assert b"needs login" not in t.output and b"retry-refresh" not in t.output
+finally:
+    t.close(terminate=True)
 
 for wire_mode in ("json", "sse", "legacy", "redirect"):
     mcp_file.write_text(json.dumps({"mcpServers": {"web": {

@@ -74,6 +74,13 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 	if s.Transport != "http" || s.Source == "acp" {
 		return
 	}
+	var attempted grantChallenge
+	if errors.As(err, &attempted) && errors.Is(err, errRefreshUnavailable) {
+		r.recordRefreshRetry(s, attempted.credentialHash)
+		delete(r.challenges, s.Name)
+		return
+	}
+	delete(r.refreshRetries, s.Name)
 	if err == nil {
 		if challenge, ok := r.challenges[s.Name]; ok && challenge.announceRecovery(time.Now()) {
 			grant, encoded, _ := readGrant(r.ctx, r.storage, r.cwd, *s)
@@ -108,7 +115,6 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 		r.challenges = make(map[string]loginChallenge)
 	}
 	next := loginChallenge{key: key, err: err, reason: reason, refusedNew: last.refusedNew}
-	var attempted grantChallenge
 	if errors.As(err, &attempted) {
 		next.tried = attempted.credentialHash
 	}

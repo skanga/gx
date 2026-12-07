@@ -223,6 +223,7 @@ func (r *Runtime) login(ctx context.Context, storage, cwd string, s Server, out 
 			cancel(errConfigChangedDuringLogin)
 			err := <-finished
 			r.dropServer(s.Name)
+			delete(r.refreshRetries, s.Name)
 			delete(r.challenges, s.Name)
 			_, refreshErr := r.Refresh(ctx, storage, cwd)
 			if _, printErr := io.WriteString(out, message.String()); printErr != nil {
@@ -501,6 +502,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	r.dropServer(s.Name)
 	delete(r.failures, s.Name)
+	delete(r.refreshRetries, s.Name)
 	delete(r.challenges, s.Name)
 	r.publishCompletions("")
 	kind, reason = "signed_in", "none"

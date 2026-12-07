@@ -2424,6 +2424,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			needsHTTPCollection = false
 			redraw()
 		}
+		var retryTick <-chan time.Time
+		if t.raw && done == nil && !workingTurn && !pendingProfile {
+			if next := t.Agent.MCP.NextHTTPRetry(); !next.IsZero() {
+				retryTick = time.After(time.Until(next))
+			}
+		}
 		var serverMenuTick <-chan time.Time
 		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 			serverMenuTick = time.After(time.Until(input.slash.loaded.Add(serverCompletionInterval)))
@@ -2432,6 +2438,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			serverMenuTick = time.After(time.Until(nextBrowserRefresh))
 		}
 		select {
+		case <-retryTick:
+			t.Agent.MCP.RetryHTTP(turns, httpChanged)
+			redraw()
 		case <-startupTick:
 			startupTick = nil
 			if done == nil && picker == nil && !workingTurn && !pendingProfile {

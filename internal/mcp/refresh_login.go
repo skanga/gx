@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -60,8 +61,8 @@ type savedAccess struct {
 
 // A different saved access token may already have replaced the rejected one
 // while this process was waiting for the shared login lock.
-func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected string) (savedAccess, error) {
-	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
+func renewAccess(parent context.Context, storage, cwd string, s Server, rejected string) (savedAccess, error) {
+	ctx, stop := context.WithTimeout(parent, 30*time.Second)
 	defer stop()
 	lock, err := lockLogin(ctx, storage, cwd, s)
 	if err != nil {
@@ -80,7 +81,10 @@ func renewAccess(ctx context.Context, storage, cwd string, s Server, rejected st
 	}
 	update, err := c.refresh(ctx, encoded)
 	if err != nil && !errors.Is(err, errRefreshRefused) {
-		return savedAccess{}, err
+		if parent.Err() != nil {
+			return savedAccess{}, parent.Err()
+		}
+		return savedAccess{}, grantChallenge{errRefreshUnavailable, sha256.Sum256([]byte(encoded))}
 	}
 	edit := credentialEdit{expected: &encoded, replacement: update}
 	_, found, storeErr := storedCredential(context.WithoutCancel(ctx), storage, cwd, s, &edit)
@@ -103,7 +107,41 @@ func (c savedGrant) usableAccess() string {
 	return c.Access
 }
 
+var errRefreshUnavailable = errors.New("the saved login couldn't be renewed; try again shortly")
+
 var errRefreshRefused = errors.New("MCP authorization server refused the refresh token; sign in again")
+
+// A permanent refusal deletes a saved grant. Only an unambiguous, exact
+// OAuth error field at an eligible status can authorize that change.
+func refreshRefusal(status int, body []byte) string {
+	if status != 200 && (status < 400 || status >= 500 || status == 429) || !json.Valid(body) {
+		return ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, _ := dec.Token(); t != json.Delim('{') {
+		return ""
+	}
+	var code string
+	seen := false
+	for dec.More() {
+		key, _ := dec.Token()
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return ""
+		}
+		if key == "error" {
+			if seen || json.Unmarshal(value, &code) != nil {
+				return ""
+			}
+			seen = true
+		}
+	}
+	switch code {
+	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_refresh_token":
+		return code
+	}
+	return ""
+}
 
 func (c *savedGrant) refresh(ctx context.Context, encoded string) (*string, error) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {c.Refresh}, "resource": {*c.Resource}}
@@ -130,8 +168,10 @@ func (c *savedGrant) refresh(ctx context.Context, encoded string) (*string, erro
 	}
 	parsed := json.Unmarshal(body, &result) == nil
 	status := resp.StatusCode
-	if parsed && (status == 200 || status >= 400 && status < 500 && status != 429) && slices.Contains([]string{"invalid_grant", "invalid_client", "unauthorized_client", "invalid_refresh_token"}, result.Error) {
-		return nil, fmt.Errorf("%w (%s)", errRefreshRefused, result.Error)
+	if !parsed || result.Error != "" || status != http.StatusOK {
+		if code := refreshRefusal(status, body); code != "" {
+			return nil, fmt.Errorf("%w (%s)", errRefreshRefused, code)
+		}
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("MCP token refresh returned HTTP %d", status)

@@ -79,3 +79,30 @@ func TestHTTPStartupOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshRetrySchedule(t *testing.T) {
+	var r Runtime
+	s := Server{Name: "web"}
+	var hash [32]byte
+	for i, seconds := range []int{1, 2, 4, 8, 16, 30, 30, 0} {
+		before := time.Now()
+		r.recordRefreshRetry(&s, hash)
+		after := time.Now()
+		next := r.NextHTTPRetry()
+		if seconds == 0 {
+			if !next.IsZero() || r.refreshRetries[s.Name].status() != "failed" {
+				t.Fatal("expected eighth failure to end retries")
+			}
+		} else {
+			delay := time.Duration(seconds) * time.Second
+			if next.Before(before.Add(delay)) || next.After(after.Add(delay)) {
+				t.Fatalf("wrong delay after attempt %d", i+1)
+			}
+		}
+	}
+	hash[0]++
+	r.recordRefreshRetry(&s, hash)
+	if r.refreshRetries[s.Name].attempts != 1 || r.NextHTTPRetry().IsZero() {
+		t.Fatal("new grant inherited the previous retry limit")
+	}
+}

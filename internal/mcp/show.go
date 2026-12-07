@@ -71,7 +71,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
 			needsLogin := s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
-			if c := r.connections[s.Name]; !needsLogin && !storeUnreadable(err) && c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
+			if c := r.connections[s.Name]; !needsLogin && !storeUnreadable(err) && !errors.Is(err, errRefreshUnavailable) && c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
 				err = nil
 			}
 			if ctx.Err() != nil {
@@ -80,6 +80,9 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 			if err != nil {
 				msg := safeText(err.Error())
 				result.Status = "failed"
+				if retry, ok := r.refreshRetries[s.Name]; ok {
+					result.Status = retry.status()
+				}
 				result.Error = &msg
 			} else {
 				result.Server = r.display(s)

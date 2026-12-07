@@ -39,6 +39,7 @@ type Runtime struct {
 	storage, cwd    string
 	servers         []Server
 	challenges      map[string]loginChallenge
+	refreshRetries  map[string]refreshRetry
 	starting        map[string]*httpStartup
 	connections     map[string]*connection
 	aliases         map[string]Match
@@ -119,6 +120,12 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		s := r.server(name)
 		if s == nil || challenge.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
 			delete(r.challenges, name)
+		}
+	}
+	for name, retry := range r.refreshRetries {
+		s := r.server(name)
+		if s == nil || retry.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
+			delete(r.refreshRetries, name)
 		}
 	}
 	for name, job := range r.starting {
@@ -215,6 +222,12 @@ func (r *Runtime) Close() {
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
 
 func (r *Runtime) display(s Server) Server {
+	if retry, ok := r.refreshRetries[s.Name]; ok {
+		s.Status = retry.status()
+		msg := errRefreshUnavailable.Error()
+		s.Error = &msg
+		return s
+	}
 	if c := r.connections[s.Name]; c != nil && !c.dead.Load() && r.failures[s.Name] == nil {
 		s.Status = "ready"
 		s.Tools = c.catalog.Tools
@@ -401,6 +414,18 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 		r.publishCompletions("")
 		return fmt.Errorf("MCP server %q changed; start a new turn", s.Name)
 	}
+	retry, wasRetrying := r.refreshRetries[s.Name]
+	if wasRetrying {
+		if !retry.due() {
+			_, encoded, err := readGrant(r.ctx, r.storage, r.cwd, *s)
+			if err == nil && sha256.Sum256([]byte(encoded)) == retry.grantHash {
+				return errRefreshUnavailable
+			}
+			delete(r.refreshRetries, s.Name)
+		}
+		delete(r.failures, s.Name)
+		r.dropServer(s.Name)
+	}
 	if challenge, ok := r.challenges[s.Name]; ok {
 		grant, encoded, err := readGrant(r.ctx, r.storage, r.cwd, *s)
 		if err != nil && !errors.Is(challenge.err, errMoreScopes) {
@@ -425,7 +450,12 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 	if err := r.failures[s.Name]; err != nil {
 		return err
 	}
-	defer func() { r.observeLogin(s, loadErr) }()
+	defer func() {
+		r.observeLogin(s, loadErr)
+		if wasRetrying || errors.Is(loadErr, errRefreshUnavailable) {
+			r.publishCompletions("")
+		}
+	}()
 	copy := *s
 	c := r.connections[s.Name]
 	if c != nil && c.editorLifetime != lifetime {
@@ -450,7 +480,7 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 				return r.ctx.Err()
 			}
 			c.catalog.recordListRefusal(err)
-			if c.initialListError != nil {
+			if c.initialListError != nil || errors.Is(err, errRefreshUnavailable) {
 				c.initialListError = err
 				return err
 			}

@@ -217,3 +217,62 @@ func TestHTTPToolCallRecoversRejectedAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestShowAfterRefreshFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"http unavailable", 503, `{"error":"temporarily_unavailable"}`, "retrying"},
+		{"slack temporary", 200, `{"ok":false,"error":"internal_error"}`, "retrying"},
+		{"slack dead grant", 200, `{"ok":false,"error":"invalid_refresh_token"}`, "needs_login"},
+		{"rate limited", 429, `{"error":"invalid_grant"}`, "retrying"},
+		{"duplicate code", 400, `{"error":"unknown","error":"invalid_grant"}`, "retrying"},
+		{"wrong case", 400, `{"Error":"invalid_grant"}`, "retrying"},
+		{"escaped refusal", 401, `{"err\u006fr":"invalid_\u0063lient","access_token":[]}`, "needs_login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			storage, cwd := t.TempDir(), t.TempDir()
+			const url = "https://resource.example/mcp"
+			if err := Command(ctx, storage, cwd, []string{"add", "--no-login", "web", url}, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			r := Runtime{Completions: new(CompletionStatuses)}
+			defer r.Close()
+			if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+				t.Fatal(err)
+			}
+			grant := `{"access":"old","refresh":"fixture","method":"none","client_id":"test","resource":"https://resource.example/mcp","token_endpoint":"https://issuer.example/token","expires_at_ms":0}`
+			if _, _, err := storedCredential(ctx, storage, cwd, *r.server("web"), &credentialEdit{replacement: &grant}); err != nil {
+				t.Fatal(err)
+			}
+			old := http.DefaultTransport
+			defer func() { http.DefaultTransport = old }()
+			calls := 0
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == "issuer.example" {
+					calls++
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				}
+				return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
+			})
+			for range 2 {
+				var out strings.Builder
+				err := r.Command(ctx, storage, cwd, []string{"show", "web", "--json"}, &out, io.Discard)
+				var details ServerDetails
+				if !errors.Is(err, ErrReported) || json.Unmarshal([]byte(out.String()), &details) != nil || details.Status != tc.want {
+					t.Fatal(out.String(), err)
+				}
+				if tc.want == "retrying" && (details.Error == nil || !strings.Contains(*details.Error, "couldn't be renewed")) {
+					t.Fatal(details.Error)
+				}
+			}
+			_, encoded, _ := readGrant(ctx, storage, cwd, *r.server("web"))
+			if calls != 1 || tc.want == "retrying" && encoded != grant || tc.want == "needs_login" && encoded != "" {
+				t.Fatal("unexpected token retry or store change", calls)
+			}
+		})
+	}
+}

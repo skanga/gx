@@ -269,7 +269,7 @@ func (w *httpWire) exchangeContext(ctx context.Context, message map[string]any, 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if needsHTTPLogin(err) || storeUnreadable(err) {
+		if needsHTTPLogin(err) || storeUnreadable(err) || errors.Is(err, errRefreshUnavailable) {
 			return nil, err
 		}
 		return nil, errors.New("MCP HTTP request failed")
