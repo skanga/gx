@@ -847,6 +847,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             args = {"decision": "clear", "rationale": "Fixture-approved test command."}
             if "review-unavailable-fixture.txt" in json.dumps(request):
                 args = {}
+            if "hold-review-trace.txt" in json.dumps(request):
+                args = {"decision": "caution", "category": "system_harm", "evidence": "planted review marker",
+                        "rationale": "Preserve the existing file. TOKEN=should-never-appear"}
             name = "permission_decision"
             if self.path == "/v4/ai/language-model":
                 frames = [{"type": "tool-call", "toolCallId": "review", "toolName": name, "input": args},
@@ -5951,7 +5954,10 @@ trace_reports = tmp / "permission-review-reports"
 trace_reports.mkdir()
 trace_file = tmp / "retry-review-trace.txt"
 trace_file.write_text("before")
-steps = [("write_file", {"path": str(trace_file), "content": "after"})]
+hold_path = tmp / "hold-review-trace.txt"
+hold_path.write_text("original")
+held_write = ("write_file", {"path": str(hold_path), "content": "planted review marker"})
+steps = [("write_file", {"path": str(trace_file), "content": "after"}), held_write, held_write]
 t = Terminal(flags=("--auto",), extra_env={**question_home, "TMPDIR": str(trace_reports)})
 t.send(b"Update the external fixture.")
 t.expect(b"Session continued.")
@@ -5961,7 +5967,14 @@ t.expect(b".jsonl")
 t.close()
 report, = trace_reports.glob("gx-trace-*.jsonl")
 records = [json.loads(line) for line in report.read_text().splitlines()]
-review, = [row for row in records if row["type"] == "auto_review"]
+review, caution, reused = [row for row in records if row["type"] == "auto_review"]
+assert review["action_kind"] == "file_mutation" and review["action"] == str(trace_file) and review["risk"] == "low", review
+assert hold_path.read_text() == "original" and caution["risk"] == "high" and caution["action"] == str(hold_path), caution
+assert caution["rationale"] == "Preserve the existing file. TOKEN=[redacted]" and caution["rationale_bytes"] > 0
+assert "should-never-appear" not in report.read_text()
+assert (reused["rationale"], reused["rationale_bytes"]) == (caution["rationale"], caution["rationale_bytes"])
+assert reused["reused"] and json.loads(reused["action"]) == held_write[1] and "attempts" not in reused, reused
+assert [row["call_id"] for row in records if row["type"] == "held_auto_review"] == [caution["call_id"], reused["call_id"]]
 assert trace_file.read_text() == "after" and review["tool"] == "write_file" and review["outcome"] == "clear", review
 assert [a["result"] for a in review["attempts"]] == ["transient_failure", "answered"], review
 assert review["attempts"][0]["http_status"] == 503 and all(a["elapsed_ms"] >= 0 for a in review["attempts"])

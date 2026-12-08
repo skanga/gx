@@ -104,7 +104,7 @@ func TestUnavailableReviewBudgetAndRecovery(t *testing.T) {
 		if i == maxUnavailableReviews {
 			cause = "turn_review_budget_exhausted"
 		}
-		if envelope.Error.ReviewCause != cause || turn.Preserved("auto", action) != "" {
+		if envelope.Error.ReviewCause != cause || turn.Preserved("auto", action).Result != "" {
 			t.Fatal(i, result)
 		}
 	}
@@ -120,24 +120,24 @@ func TestUnavailableReviewBudgetAndRecovery(t *testing.T) {
 func TestReviewHoldCacheBoundAndIdentity(t *testing.T) {
 	var turn Turn
 	action := &workspace.Action{Call: model.Call{Name: "shell", Arguments: "{}"}}
-	first := turn.hold(action, "first")
+	first := turn.hold(action, "first", "")
 	action.Call.ID = "retry"
-	if turn.Preserved("auto", action) != first || turn.Preserved("ask", action) != "" {
+	if turn.Preserved("auto", action).Result != first || turn.Preserved("ask", action).Result != "" {
 		t.Fatal("incorrect scope")
 	}
 	action.Call.Arguments = "{ }"
-	if turn.Preserved("auto", action) != "" {
+	if turn.Preserved("auto", action).Result != "" {
 		t.Fatal("different argument bytes matched")
 	}
 	for i := 1; i <= maxReviewHolds; i++ {
 		action.Call.Arguments = strconv.Itoa(i)
-		turn.hold(action, "next")
+		turn.hold(action, "next", "")
 	}
-	if len(turn.holds) != maxReviewHolds || turn.Preserved("auto", action) != "" {
+	if len(turn.holds) != maxReviewHolds || turn.Preserved("auto", action).Result != "" {
 		t.Fatal("cache exceeded capacity")
 	}
 	action.Call.Arguments = "{}"
-	if turn.Preserved("auto", action) != first {
+	if turn.Preserved("auto", action).Result != first {
 		t.Fatal("first decision was evicted")
 	}
 }

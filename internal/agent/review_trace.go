@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"gx/internal/model"
 	"gx/internal/permissions"
 )
 
@@ -19,16 +20,34 @@ type ReviewAttempt struct {
 }
 
 type ReviewTrace struct {
-	At              time.Time       `json:"at"`
-	AtMS            int64           `json:"at_ms"`
-	Reused          bool            `json:"reused"`
-	Outcome         string          `json:"outcome"`
-	Tool            string          `json:"tool"`
-	CallID          string          `json:"call_id"`
-	Origin          string          `json:"origin"`
-	ElapsedMS       *int64          `json:"elapsed_ms,omitempty"`
-	Attempts        []ReviewAttempt `json:"attempts,omitempty"`
-	AttemptsOmitted int             `json:"attempts_omitted,omitempty"`
+	At               time.Time       `json:"at"`
+	AtMS             int64           `json:"at_ms"`
+	Reused           bool            `json:"reused"`
+	Risk             string          `json:"risk,omitempty"`
+	Reason           string          `json:"reason,omitempty"`
+	ActionKind       string          `json:"action_kind,omitempty"`
+	Action           string          `json:"action,omitempty"`
+	ActionBytes      int             `json:"action_bytes,omitempty"`
+	ActionOmitted    int             `json:"action_omitted_bytes,omitempty"`
+	Rationale        string          `json:"rationale,omitempty"`
+	RationaleBytes   int             `json:"rationale_bytes,omitempty"`
+	RationaleOmitted int             `json:"rationale_omitted_bytes,omitempty"`
+	Outcome          string          `json:"outcome"`
+	Tool             string          `json:"tool"`
+	CallID           string          `json:"call_id"`
+	Origin           string          `json:"origin"`
+	ElapsedMS        *int64          `json:"elapsed_ms,omitempty"`
+	Attempts         []ReviewAttempt `json:"attempts,omitempty"`
+	AttemptsOmitted  int             `json:"attempts_omitted,omitempty"`
+}
+
+func (r *ReviewTrace) setAction(kind, value string) {
+	r.ActionKind = kind
+	r.Action, r.ActionBytes, r.ActionOmitted = model.ReviewTracePayload(value, 240)
+}
+
+func (r *ReviewTrace) setRationale(value string) {
+	r.Rationale, r.RationaleBytes, r.RationaleOmitted = model.ReviewTracePayload(value, 1024)
 }
 
 func (r *ReviewTrace) sent(start time.Time, err error) *ReviewAttempt {
@@ -89,15 +108,32 @@ func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) {
 	r.ElapsedMS = &elapsed
 	switch {
 	case errors.Is(err, permissions.ErrIncompleteReview):
-		r.Outcome = "held"
+		r.Outcome, r.Reason = "held", "review_evidence_incomplete"
 	case errors.Is(err, context.Canceled):
-		r.Outcome = "error"
+		r.Outcome, r.Reason = "error", "Cancelled"
 	case err != nil:
 		r.Outcome = "unavailable"
+		switch {
+		case errors.Is(err, permissions.ErrInvalidReview):
+			r.Reason = "arguments_decision"
+		case errors.Is(err, permissions.ErrStoredAnswersUnread):
+			r.Reason = "stored_answers_unread"
+		case errors.Is(err, context.DeadlineExceeded):
+			r.Reason = "transport_timed_out"
+		case reviewTransportFailure(err) != nil:
+			r.Reason = "transport_transient"
+		default:
+			var status interface{ HTTPStatus() int }
+			if errors.As(err, &status) {
+				r.Reason = "transport_permanent"
+			} else {
+				r.Reason = "transport_call_failed"
+			}
+		}
 	case allow:
-		r.Outcome = "clear"
+		r.Outcome, r.Risk = "clear", "low"
 	default:
-		r.Outcome = "caution"
+		r.Outcome, r.Risk = "caution", "high"
 	}
 	h.add(r)
 }
@@ -108,9 +144,11 @@ type ReviewCounts struct {
 	Outcomes map[string]int `json:"outcomes"`
 }
 
-func (a *Agent) recordReusedReview(callID, tool, result string) {
-	var hold struct{ Error struct{ Reason string } }
-	if json.Unmarshal([]byte(result), &hold) != nil {
+func (a *Agent) recordReusedReview(call model.Call, held permissions.HeldReview) {
+	var hold struct {
+		Error struct{ Reason string }
+	}
+	if json.Unmarshal([]byte(held.Result), &hold) != nil {
 		return
 	}
 	outcome := "caution"
@@ -125,7 +163,15 @@ func (a *Agent) recordReusedReview(callID, tool, result string) {
 	if a.parentAgent != nil {
 		origin = "subagent"
 	}
-	a.reviewHistoryStore().add(ReviewTrace{At: time.Now(), CallID: callID, Tool: tool, Origin: origin, Reused: true, Outcome: outcome})
+	r := ReviewTrace{At: time.Now(), CallID: call.ID, Tool: call.Name, Origin: origin, Reused: true, Outcome: outcome}
+	r.setAction("", call.Arguments)
+	if outcome == "held" {
+		r.Reason = hold.Error.Reason
+	} else {
+		r.Risk = "high"
+		r.Rationale, r.RationaleBytes, r.RationaleOmitted = held.Rationale, held.RationaleBytes, held.RationaleOmitted
+	}
+	a.reviewHistoryStore().add(r)
 }
 
 func (h *reviewTraceHistory) add(r ReviewTrace) {

@@ -301,12 +301,30 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 	if delegated || a.parentAgent != nil {
 		trace.Origin = "subagent"
 	}
-	defer func() { a.reviewHistoryStore().finish(trace, allowed, reviewErr) }()
+	defer func() {
+		trace.setRationale(rationale)
+		a.reviewHistoryStore().finish(trace, allowed, reviewErr)
+	}()
 	request, prior, older := source.PermissionReviewContext(callID)
 	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
 	packet, err := reviewProposal(request, action, evidence)
 	if err != nil {
+		if action.Edit != nil {
+			trace.setAction("file_mutation", action.Target)
+		} else {
+			trace.setAction("", action.Call.Arguments)
+		}
 		return false, "", err
+	}
+	switch {
+	case action.Edit != nil:
+		trace.setAction("file_mutation", action.Target)
+	case packet.Shell != nil:
+		trace.setAction("command", packet.Shell.Command)
+	case packet.Receiver != nil:
+		trace.setAction("shell_input", action.Call.Arguments)
+	default:
+		trace.setAction("tool", action.Call.Arguments)
 	}
 	client, native := a.Provider.(*provider.Client)
 	jev := native && client.UsesJevReviewer(a.Workspace.ReviewModel)
@@ -1351,9 +1369,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		}
 		return allowed, why, err
 	}
-	if result := permissionTurn.Preserved(mode, action); result != "" {
-		a.recordReusedReview(action.Call.ID, action.Call.Name, result)
-		return false, result, nil
+	if held := permissionTurn.Preserved(mode, action); held.Result != "" {
+		a.recordReusedReview(action.Call, held)
+		return false, held.Result, nil
 	}
 	shellAsk := false
 	if action.PermissionTool() == "shell" && mode != "full-access" && a.Profile != "" {

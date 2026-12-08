@@ -37,11 +37,11 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 				return false, "", ctx.Err()
 			}
 			if errors.Is(err, ErrIncompleteReview) {
-				return false, t.hold(a, incompleteEvidence(a.Call.Name)), nil
+				return false, t.hold(a, incompleteEvidence(a.Call.Name), ""), nil
 			}
 			if err == nil {
 				if !clear {
-					return false, t.hold(a, reviewHeld(a.Call.Name, why)), nil
+					return false, t.hold(a, reviewHeld(a.Call.Name, why), why), nil
 				}
 				if why == "" {
 					why = "Reviewer cleared this action"
