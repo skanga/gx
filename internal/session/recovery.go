@@ -86,7 +86,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		last := state.TurnSeals[len(state.TurnSeals)-1]
 		end := last.End
 		state.Messages = state.Messages[:end]
-		for len(state.Checkpoints) > 0 && state.Checkpoints[len(state.Checkpoints)-1].End > end {
+		for len(state.Checkpoints) > 0 && !state.Checkpoints[len(state.Checkpoints)-1].existsAt(state, end) {
 			state.Checkpoints = state.Checkpoints[:len(state.Checkpoints)-1]
 		}
 		if validateCheckpoints(state) == nil && recoveryLedger(&state) {

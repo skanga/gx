@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"sort"
 )
 
 // fx can copy a stopped turn in full, extend it with new steps, or abandon a
@@ -47,6 +48,21 @@ func readFXConversation(dir, id string, writable bool, visit func(fxRecord, *fxL
 			last = r.Turn
 			current = &fxLogTurn{number: r.Turn}
 			turns = append(turns, current)
+		case "compacted":
+			if writable {
+				var ref struct {
+					From *uint64 `json:"keep_from_turn"`
+				}
+				if json.Unmarshal(r.Data, &ref) != nil {
+					return ErrInvalidSessionFormat
+				}
+				if ref.From != nil {
+					n := sort.Search(len(turns), func(i int) bool { return turns[i].number >= *ref.From })
+					if n == len(turns) || turns[n].number != *ref.From {
+						return ErrInvalidSessionFormat
+					}
+				}
+			}
 		case "item":
 			if current == nil || r.Turn != current.number {
 				return ErrInvalidSessionFormat

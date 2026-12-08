@@ -85,11 +85,22 @@ func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, erro
 
 func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: summary.Language}
+	var recordMap string
+	var cuts []fxCut
+	var starts []fxTurnStart
 	pendingInputs := make(map[uint64]bool)
 	observe := func(r fxRecord) error {
 		switch r.Kind {
+		case "compacted":
+			return nil
 		case "set":
 			switch r.Key {
+			case "compaction_records":
+				var ref struct{ Map string }
+				if json.Unmarshal(r.Value, &ref) != nil || ref.Map == "" {
+					return ErrInvalidSessionFormat
+				}
+				recordMap = ref.Map
 			case "prefs", "permissions":
 				value, err := fxPiece(dir, r.Value)
 				if err != nil {
@@ -159,12 +170,35 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			return nil
 		}
 		projected, _, err := projectFXTurns(dir, summary.ID, visit, func(r fxRecord, kind string, data json.RawMessage) error {
+			switch kind {
+			case "user", "fx_extend_user":
+				index := len(state.Messages)
+				if kind == "fx_extend_user" {
+					index = 0
+					if n := len(state.TurnSeals); n > 0 {
+						index = state.TurnSeals[n-1].End
+					}
+				}
+				starts = append(starts, fxTurnStart{r.Turn, r.Seq, index})
+			case "fx_compacted":
+				var cut fxCut
+				if json.Unmarshal(data, &cut) != nil {
+					return ErrInvalidSessionFormat
+				}
+				cut.seq = r.Seq
+				cut.recordMap = recordMap
+				cuts = append(cuts, cut)
+				return nil
+			}
 			return emit(*r.TS, kind, data)
 		})
 		summary.Turns = projected.Turns
 		return err
 	})
 	if err != nil {
+		return err
+	}
+	if err := restoreFXCheckpoints(&state, dir, summary.ID, cuts, starts); err != nil {
 		return err
 	}
 	turns := len(state.TurnSeals)

@@ -1346,7 +1346,7 @@ func (s *Session) discardUnansweredTurn(previous *InterruptedTurn, workID string
 		next.PendingProgress, next.RequestRetry = previous.progress, previous.retry
 	} else {
 		next.trimSeals(end)
-		for len(next.Checkpoints) > 0 && next.Checkpoints[len(next.Checkpoints)-1].End > end {
+		for len(next.Checkpoints) > 0 && !next.Checkpoints[len(next.Checkpoints)-1].existsAt(next, end) {
 			next.Checkpoints = next.Checkpoints[:len(next.Checkpoints)-1]
 		}
 		next.Interrupted = len(next.TurnSeals) > 0 && next.TurnSeals[len(next.TurnSeals)-1].Interrupted

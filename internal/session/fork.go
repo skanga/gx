@@ -261,7 +261,7 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	state.RequestRetry = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {
-		if checkpoint.End > end {
+		if !checkpoint.existsAt(*state, end) {
 			state.Checkpoints = state.Checkpoints[:i]
 			break
 		}

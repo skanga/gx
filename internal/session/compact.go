@@ -12,6 +12,7 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
+	FX            *fxCheckpoint        `json:",omitempty"`
 	RuntimeBase   string               `json:",omitempty"`
 	RuntimeUpdate string               `json:",omitempty"`
 	Gateway       *model.GatewayReplay `json:",omitempty"`
@@ -26,7 +27,14 @@ type Checkpoint struct {
 
 func validateCheckpoints(state snapshot) error {
 	prior := 0
-	for _, c := range state.Checkpoints {
+	for i, c := range state.Checkpoints {
+		if c.FX != nil {
+			if !c.validFX(state, i) {
+				return errors.New("invalid fx checkpoint")
+			}
+			prior = c.End
+			continue
+		}
 		if c.End <= prior || c.End > len(state.Messages) || (strings.TrimSpace(c.Notes) == "" && len(c.Entries) == 0 && len(c.WorkNotes) == 0 && len(c.ToolNotes) == 0) {
 			return errors.New("invalid compaction checkpoint")
 		}
@@ -250,6 +258,9 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 // The saved turn keeps its interruption boundary. The provider also needs the
 // assistant text already shown to the user when it receives a follow-up.
 func appendContext(history, messages []model.Message, checkpoints []Checkpoint) []model.Message {
+	if n := len(checkpoints); n > 0 && checkpoints[n-1].FX != nil {
+		messages = checkpoints[n-1].FX.retained(messages)
+	}
 	var note string
 	left := 0
 	for _, m := range messages {
@@ -380,6 +391,9 @@ func checkpointHistory(state snapshot) []model.Message {
 func renderCheckpoint(state snapshot, index int) []model.Message {
 	var history []model.Message
 	c := state.Checkpoints[index]
+	if c.FX != nil {
+		return []model.Message{fxSummaryMessage(c.Notes)}
+	}
 	start := 0
 	if index > 0 {
 		start = state.Checkpoints[index-1].End

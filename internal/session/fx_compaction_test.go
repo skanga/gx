@@ -1,0 +1,87 @@
+package session
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestFXCompactedResume(t *testing.T) {
+	repo, root := t.TempDir(), t.TempDir()
+	const id = "journal12345"
+	dir := filepath.Join(root, "sessions", "v2", id)
+	requireOK(t, os.MkdirAll(filepath.Join(dir, "blobs"), 0700))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "lock"), nil, 0600))
+	var lines strings.Builder
+	seq := 0
+	record := func(body string) {
+		seq++
+		line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, seq, seq, body)
+		fmt.Fprintf(&lines, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
+	}
+	blob := func(content string) string {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+		requireOK(t, os.WriteFile(filepath.Join(dir, "blobs", digest), []byte(content), 0600))
+		return digest
+	}
+	record(fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%q,"id":%q`, repo, id))
+	for i := 1; i <= 3; i++ {
+		record(fmt.Sprintf(`"kind":"turn_started","turn":%d`, i))
+		item := func(kind, data string) {
+			record(fmt.Sprintf(`"kind":"item","turn":%d,"type":%q,"data":%s`, i, kind, data))
+		}
+		item("user", fmt.Sprintf(`{"text":"prompt%d","images":[]}`, i))
+		if i == 2 {
+			for j := 1; j <= 2; j++ {
+				value := fmt.Sprintf("tool result %d", j)
+				digest := blob(value)
+				item("tool_call", fmt.Sprintf(`{"call_id":"c%d","tool_name":"read_file","arguments_json":"{}"}`, j))
+				item("tool_result", fmt.Sprintf(`{"call_id":"c%d","tool_name":"read_file","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, j, digest, len(value)))
+				if j == 1 {
+					item("steering", `{"text":"covered steering"}`)
+				}
+			}
+			item("steering", `{"text":"kept steering"}`)
+		}
+		item("assistant", fmt.Sprintf(`{"text":"reply%d"}`, i))
+		item("turn_end", `{"files":[]}`)
+		record(fmt.Sprintf(`"kind":"turn_committed","turn":%d`, i))
+		if i == 1 {
+			record(`"kind":"compacted","data":{"summary":"obsolete","removed_turn_count":1,"compaction_count":1}`)
+		}
+		if i == 2 {
+			recordMap := blob(fmt.Sprintf(`{"compacted-T1.txt":"%s"}`, blob("T1 saved title\nrecord fingerprint")))
+			record(fmt.Sprintf(`"kind":"set","key":"compaction_records","value":{"map":"%s"}`, recordMap))
+			record(`"kind":"compacted","data":{"summary":"latest","removed_turn_count":1,"compaction_count":2,"keep_from_turn":2,"keep_tool_steps":1,"keep_steering":1}`)
+		}
+	}
+	requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(lines.String()), 0600))
+	for range 2 {
+		s, err := OpenID(root, repo, id)
+		requireOK(t, err)
+		messages := s.ContextMessages()
+		body, err := s.ToolResult("T1")
+		requireOK(t, err)
+		if body != "T1 saved title\nrecord fingerprint" {
+			t.Fatal(body)
+		}
+		matches, err := s.SearchArchive([]string{"fingerprint"})
+		requireOK(t, err)
+		if !strings.Contains(matches, "T1") || !strings.Contains(matches, "fingerprint") {
+			t.Fatal(matches)
+		}
+		requireOK(t, s.Close())
+		if len(messages) != 8 || messages[0].Role != "user" || !strings.Contains(messages[0].Content, "latest") || messages[1].Content != "prompt2" || len(messages[2].Calls) != 1 || messages[2].Calls[0].ID != "c2" || messages[3].Content != "tool result 2" || !strings.Contains(messages[4].Content, "kept steering") || messages[5].Content != "reply2" || messages[6].Content != "prompt3" || messages[7].Content != "reply3" {
+			t.Fatalf("restored context: %+v", messages)
+		}
+		d, err := Inspect(root, repo, id, 0)
+		requireOK(t, err)
+		if len(d.History) != 5 || d.History[1].Summary != "obsolete" || d.History[3].Summary != "latest" || len(d.History[2].Execution.Steering) != 2 {
+			t.Fatalf("archive: %+v", d)
+		}
+	}
+}

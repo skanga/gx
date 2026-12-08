@@ -23,7 +23,17 @@ func archiveRecord(state snapshot, handle string) (string, bool) {
 	if err != nil || n < 1 || strconv.Itoa(n) != id[1:] || len(state.Checkpoints) == 0 {
 		return "", false
 	}
+	for i := len(state.Checkpoints) - 1; i >= 0; i-- {
+		if c := state.Checkpoints[i]; c.FX != nil {
+			if text, ok := c.FX.Records[id]; ok {
+				return text, true
+			}
+		}
+	}
 	last := state.Checkpoints[len(state.Checkpoints)-1]
+	if last.FX != nil {
+		return "", false
+	}
 	switch id[0] {
 	case 'L':
 		if n >= len(state.Checkpoints) || !last.Folded {

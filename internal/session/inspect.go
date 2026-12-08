@@ -401,6 +401,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		turn.interrupt(operations)
 		result.History = append(result.History, *turn)
 	}
+	s.includeFXSummaries(&result)
 	result.trimHistory(tail)
 	return result, nil
 }
