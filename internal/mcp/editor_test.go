@@ -85,3 +85,75 @@ func TestEditorServerPreferences(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegatedInventoryAcrossReloads(t *testing.T) {
+	storage, cwd := t.TempDir(), t.TempDir()
+	var inventory EditorInventory
+	r := &Runtime{EditorInventory: &inventory}
+	defer r.Close()
+	replace := func(names ...string) {
+		t.Helper()
+		var raw []map[string]string
+		for _, name := range names {
+			raw = append(raw, map[string]string{"name": name, "type": "acp", "serverId": name})
+		}
+		data, _ := json.Marshal(raw)
+		if len(names) == 0 {
+			data = []byte("[]")
+		}
+		servers, err := ParseEditorServers(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := SnapshotInventory(storage, cwd, servers, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inventory.Replace(servers, true, keys)
+	}
+	begin := func() func() {
+		t.Helper()
+		end := r.BeginEditorWork()
+		if _, err := r.Refresh(context.Background(), storage, cwd); err != nil {
+			t.Fatal(err)
+		}
+		return end
+	}
+	replace()
+	end := begin()
+	replace("first")
+	if err := r.RefreshEditor(); err != nil || r.HasServer("first") {
+		t.Fatal("first server became visible during delegated turn", err)
+	}
+	end()
+	end = begin()
+	replace("first", "added")
+	if err := r.RefreshEditor(); err != nil || !r.HasServer("first") || r.HasServer("added") {
+		t.Fatal("running work lost its original server list", err)
+	}
+	if _, err := r.Target("mcp_first_echo"); err != nil {
+		t.Fatal(err)
+	}
+	replace("added")
+	replace("first", "added")
+	check := func(subject string, err error) {
+		t.Helper()
+		if err == nil || err.Error() != subject+" is not available to this work: the session's MCP servers changed after it began. Work that starts later sees the current servers." {
+			t.Fatalf("refusal for %s: %v", subject, err)
+		}
+	}
+	_, err := r.Open("first")
+	check("MCP server first", err)
+	_, err = r.Open("mcp_first_echo")
+	check("mcp_first_echo", err)
+	found, err := r.Search("echo", "")
+	if err != nil || found.State != "servers_changed" || found.Failure != "MCP search is not available to this work: the session's MCP servers changed after it began. Work that starts later sees the current servers." {
+		t.Fatal(found, err)
+	}
+	end()
+	end = begin()
+	defer end()
+	if _, err := r.Target("mcp_added_echo"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -628,6 +628,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			runtime = new(mcp.Runtime)
 			defer runtime.Close()
 		}
+		if a.parentAgent != nil && runtime.EditorInventory != nil {
+			endWork := runtime.BeginEditorWork()
+			defer endWork()
+		}
 		runtime.AgentServers = ap.Servers
 		notes, err := runtime.Refresh(ctx, a.Profile, turnWorkspace.LaunchDirectory)
 		if err != nil {

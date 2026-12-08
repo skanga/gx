@@ -29,6 +29,7 @@ type Runtime struct {
 	Completions     *CompletionStatuses
 	EditorInventory *EditorInventory
 	editorState     *editorInventoryState
+	editorWork      *editorInventoryState
 	HiddenTool      func(string) bool
 	ResolveLimit    func(string, int) (int, string)
 	Notice          func(string)
@@ -89,11 +90,28 @@ func sameServer(s, v *Server) bool {
 	return v != nil && v.Name == s.Name && v.Status == s.Status && v.Source == s.Source && v.File == s.File && v.identity == s.identity
 }
 
+// BeginEditorWork captures the servers available to this delegated turn.
+func (r *Runtime) BeginEditorWork() func() {
+	r.editorWork = r.EditorInventory.current.Load()
+	return func() { r.editorWork = nil }
+}
+
+func (r *Runtime) staleEditorWork() bool {
+	return r != nil && r.editorWork != nil && r.editorWork.generation != r.EditorInventory.current.Load().generation
+}
+
+func changedServers(subject string) error {
+	return fmt.Errorf("%s is not available to this work: the session's MCP servers changed after it began. Work that starts later sees the current servers.", subject)
+}
+
 // Refresh reconciles the inventory without starting a server. The context
 // governs this operation and later tool calls until the next refresh.
 func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, error) {
 	if r.EditorInventory != nil {
-		state := r.EditorInventory.current.Load()
+		state := r.editorWork
+		if state == nil {
+			state = r.EditorInventory.current.Load()
+		}
 		r.EditorServers, r.WorkspaceOnly = state.servers, state.workspaceOnly
 		r.editorState = state
 	}
@@ -184,7 +202,7 @@ func SnapshotInventory(storage, cwd string, editor []Server, workspaceOnly bool)
 
 // RefreshEditor takes the latest session inventory between provider requests.
 func (r *Runtime) RefreshEditor() error {
-	if r.EditorInventory == nil || r.EditorInventory.current.Load() == r.editorState {
+	if r.editorWork != nil || r.EditorInventory == nil || r.EditorInventory.current.Load() == r.editorState {
 		return nil
 	}
 	_, err := r.Refresh(r.ctx, r.storage, r.cwd)
@@ -225,7 +243,7 @@ func (r *Runtime) Close() {
 		if r.Completions != nil {
 			r.Completions.current.Store(nil)
 		}
-		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, EditorInput: r.EditorInput, Notice: r.Notice, InputNotice: r.InputNotice}
+		*r = Runtime{WatchLogin: r.WatchLogin, LoginReadLine: r.LoginReadLine, LoginCommands: r.LoginCommands, Completions: r.Completions, EditorInventory: r.EditorInventory, editorState: r.editorState, editorWork: r.editorWork, WorkspaceOnly: r.WorkspaceOnly, EditorServers: r.EditorServers, ResolveLimit: r.ResolveLimit, AgentServers: r.AgentServers, Confirm: r.Confirm, EditorInput: r.EditorInput, Notice: r.Notice, InputNotice: r.InputNotice}
 	}
 }
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
@@ -277,6 +295,9 @@ func prefix(s string) string {
 	return p[:min(len(p), 64)]
 }
 func (r *Runtime) owner(alias string) (*Server, error) {
+	if r.staleEditorWork() {
+		return nil, changedServers(model.ContextScalar(alias))
+	}
 	if r != nil {
 		if id, ok := r.reserved[alias]; ok {
 			return r.server(id.server), nil
@@ -327,6 +348,9 @@ func (r *Runtime) ReviewSchema(alias string) string {
 // AdvertisedTools returns editor tools in catalog order within the shared
 // schema budget. Other tools remain accessible through toolbox discovery.
 func (r *Runtime) AdvertisedTools(visible func(string) bool) ([]model.Tool, string) {
+	if r.staleEditorWork() {
+		return nil, ""
+	}
 	var tools []model.Tool
 	remaining, _ := r.limit("mcp_selected_schema_bytes", 64<<10)
 	omitted := 0
@@ -388,7 +412,11 @@ func (s *Server) environmentProblem() string {
 func (r *Runtime) load(s *Server) (loadErr error) {
 	var lifetime context.Context
 	if r.EditorInventory != nil {
-		entry, ok := r.EditorInventory.current.Load().entries[s.Name]
+		state := r.EditorInventory.current.Load()
+		if r.editorWork != nil && r.editorWork.generation != state.generation {
+			return changedServers("MCP server " + model.ContextScalar(s.Name))
+		}
+		entry, ok := state.entries[s.Name]
 		if !ok || entry.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
 			return fmt.Errorf("MCP server %q changed during editor reload", s.Name)
 		}
@@ -581,6 +609,9 @@ func (r *Runtime) hidden(alias string) bool { return r.HiddenTool != nil && r.Hi
 
 func (r *Runtime) Open(name string) (string, error) {
 	if s := r.server(name); s != nil {
+		if r.staleEditorWork() {
+			return "", changedServers("MCP server " + model.ContextScalar(name))
+		}
 		if err := r.load(s); err != nil {
 			return "", r.accessError(s, err)
 		}
@@ -694,6 +725,9 @@ func (s *Server) failureMessage(err error) string {
 }
 
 func (r *Runtime) Search(query, server string) (SearchResult, error) {
+	if r.staleEditorWork() {
+		return SearchResult{State: "servers_changed", Failure: changedServers("MCP search").Error()}, nil
+	}
 	if server != "" && !r.HasServer(server) {
 		return SearchResult{State: "server_not_found"}, nil
 	}

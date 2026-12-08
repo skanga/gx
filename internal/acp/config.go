@@ -19,7 +19,11 @@ import (
 )
 
 func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider.Client) {
-	if time.Since(v.catalogChecked) >= time.Minute && !v.a.EditorChildrenWorking() {
+	if v.a.EditorChildrenWorking() {
+		s.trace.line("acp", "event=model_catalog_refresh_skipped session=%s reason=subagents_working", v.a.Session.ID())
+		return
+	}
+	if time.Since(v.catalogChecked) >= time.Minute {
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rows, err := client.Models(bounded)
 		cancel()

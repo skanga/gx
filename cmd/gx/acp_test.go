@@ -315,6 +315,9 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("child tool result"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	trace := filepath.Join(storage, "trace.log")
+	t.Setenv("GX_TRACE_LOG", trace)
+	t.Setenv("GX_TRACE_SCOPES", "acp")
 	t.Setenv("GX_TEST_REMOTE_CREDENTIAL", "remote-test-token")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -433,6 +436,12 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 	request("cancel", "session/cancel", obj{"sessionId": id})
 	reply()
 	reply()
+	request("reload", "session/load", obj{"sessionId": id, "cwd": root})
+	reply()
+	data, err := os.ReadFile(trace)
+	if err != nil || !strings.Contains(string(data), fmt.Sprintf("event=model_catalog_refresh_skipped session=%s reason=subagents_working", id)) {
+		t.Fatal("reload did not record deferred catalog refresh", err)
+	}
 	for _, cfg := range [][2]string{{"provider", "remote"}, {"model", "remodeled"}} {
 		request("set", "session/set_config_option", obj{"sessionId": id, "configId": cfg[0], "value": cfg[1]})
 		reply()

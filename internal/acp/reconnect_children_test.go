@@ -68,7 +68,14 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 					for _, tool := range tools {
 						names = append(names, tool.Name)
 					}
-					results[last.ToolCallID] <- observed{last.Content, names}
+					if name, retry := strings.CutPrefix(last.ToolCallID, "retry-"); retry {
+						results[name] <- observed{last.Content, names}
+					} else {
+						results[last.ToolCallID] <- observed{last.Content, names}
+						next := call("mcp_added_echo", `{"tag":"later-call"}`)
+						next.Calls[0].ID = "retry-" + last.ToolCallID
+						return next
+					}
 					return model.Message{Role: "assistant", Content: "checked"}
 				}
 				name := last.Content
@@ -180,15 +187,21 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				}
 			}
 			got := wait(stopped)
-			if !strings.Contains(got.content, "cancelled") || !slices.Contains(got.tools, "mcp_added_echo") || slices.Contains(got.tools, "mcp_"+stopped+"_echo") != keep {
+			if !strings.Contains(got.content, "cancelled") || slices.Contains(got.tools, "mcp_added_echo") || slices.Contains(got.tools, "mcp_"+stopped+"_echo") {
 				t.Fatalf("wrong result or catalog after cancellation: %v", got)
 			}
 			if err := os.WriteFile(release, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
 			got = wait(kept)
-			if !strings.Contains(got.content, "kept-call") || !slices.Contains(got.tools, "mcp_added_echo") {
+			if !strings.Contains(got.content, "kept-call") || slices.Contains(got.tools, "mcp_added_echo") {
 				t.Fatal(got)
+			}
+			for _, name := range []string{stopped, kept} {
+				got := wait(name)
+				if !strings.Contains(got.content, "mcp_added_echo is not available to this work: the session's MCP servers changed after it began.") {
+					t.Fatalf("%s accessed changed inventory: %s", name, got.content)
+				}
 			}
 			prompt("collect the reports")
 			select {

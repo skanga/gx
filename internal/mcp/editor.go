@@ -151,6 +151,7 @@ type EditorInventory struct {
 	current atomic.Pointer[editorInventoryState]
 }
 type editorInventoryState struct {
+	generation    uint64
 	servers       []Server
 	workspaceOnly bool
 	entries       map[string]editorServerLifetime
@@ -164,15 +165,23 @@ type editorServerLifetime struct {
 func (i *EditorInventory) Replace(servers []Server, workspaceOnly bool, keys InventorySnapshot) {
 	previous := i.current.Load()
 	next := &editorInventoryState{servers: servers, workspaceOnly: workspaceOnly, entries: make(map[string]editorServerLifetime, len(keys))}
+	retained := 0
 	for name, key := range keys {
 		if previous != nil {
 			if old, ok := previous.entries[name]; ok && old.key == key {
 				next.entries[name] = old
+				retained++
 				continue
 			}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		next.entries[name] = editorServerLifetime{key, ctx, cancel}
+	}
+	if previous != nil {
+		next.generation = previous.generation
+		if retained != len(previous.entries) {
+			next.generation++
+		}
 	}
 	i.current.Store(next)
 	if previous != nil {
