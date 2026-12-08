@@ -9,8 +9,21 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/mcp"
 	"gx/internal/model"
 )
+
+// Shared editor servers start the current executable with an inherited
+// listener. Dispatch that invocation the same way as the gx CLI.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
+		if err := mcp.ServeOwner(os.Args[2]); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func TestEditorObservesMCPInput(t *testing.T) {
 	python, err := exec.LookPath("python3")
