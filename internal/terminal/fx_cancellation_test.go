@@ -56,7 +56,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 			item(tc.kind, `{"$blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 		}
 		item("interruption", `{"reason":"cancelled","files":[]}`)
-		write(fmt.Sprintf(`"kind":"turn_interrupted","turn":%d,"reason":"cancelled"`, n))
+		write(fmt.Sprintf(`"kind":"turn_interrupted","turn":%d,"reason":"cancel"`, n))
 	}
 	// fx saves the same receipt for a start and an ordinary message. Only
 	// the later subagent_started item identifies which result started a child.
@@ -144,7 +144,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 			fmt.Fprintln(&full, entry.text)
 		}
 		for _, text := range []string{short.String(), full.String()} {
-			for _, row := range []string{"Cancelled command: sleep 30", "Cancelled command: wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n", "Reopened earlier read of client.rs", displayFailure} {
+			for _, row := range []string{"Cancelled sleep 30", "Cancelled wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n", "Reopened earlier read of client.rs", displayFailure} {
 				if strings.Count(text, row) != 1 {
 					t.Fatalf("expected one %q in transcript:\n%s", row, text)
 				}
@@ -221,6 +221,44 @@ func TestSubagentMessageActivity(t *testing.T) {
 	} {
 		if got := subagentMessageRow("worker", tc.result, false); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestUncertainBatchReplayWarnsInsideOriginalTurn(t *testing.T) {
+	s := session.NewEphemeral(t.TempDir())
+	calls := []model.Call{
+		{ID: "a", Name: "shell", Arguments: `{"command":"command-a"}`},
+		{ID: "b", Name: "shell", Arguments: `{"command":"command-b"}`},
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s.Append(model.Message{Role: "user", Content: "First request"}))
+	check(s.Append(model.Message{Role: "assistant", Calls: calls}))
+	for _, call := range calls {
+		check(s.Start(call, "approved"))
+	}
+	check(s.RecoverPending())
+	check(s.Append(model.Message{Role: "user", Content: "Next request"}))
+	edit := model.Call{ID: "edit", Name: "edit_file"}
+	check(s.Append(model.Message{Role: "assistant", Calls: []model.Call{edit}}))
+	check(s.Start(edit, "approved"))
+	check(s.Finish(edit.ID, "uncertain", "edit durability could not be confirmed", nil))
+	var out strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out}
+	term.transcript()
+	before, after, found := strings.Cut(out.String(), "gx stopped before this turn finished")
+	if !found || !strings.Contains(before, "First request") || !strings.Contains(after, "Next request") || !strings.Contains(after, "edit durability") || strings.Contains(after, "gx stopped") || strings.Contains(out.String(), "command-") {
+		t.Fatal(out.String())
+	}
+	full := fmt.Sprint(transcriptEntries(s.Messages(), s.Operations()))
+	for _, call := range calls {
+		if !strings.Contains(full, call.Arguments) {
+			t.Fatalf("full transcript omitted %v", call)
 		}
 	}
 }

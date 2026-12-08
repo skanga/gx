@@ -166,3 +166,21 @@ func TestToolResultColorsOnPrintAndRepaint(t *testing.T) {
 		t.Fatalf("repaint = %q", got)
 	}
 }
+
+func TestFullTranscriptCancelledShell(t *testing.T) {
+	call := model.Call{ID: "run", Name: "shell", Arguments: `{"command":"./z.sh"}`}
+	messages := []model.Message{
+		{Role: "assistant", Calls: []model.Call{call}},
+		{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: "context canceled"},
+	}
+	op := session.Operation{Call: call, Result: messages[1].Content, Status: "cancelled"}
+	entries := transcriptEntries(messages, []session.Operation{op})
+	if len(entries) != 1 || entries[0].text != "Cancelled ./z.sh" {
+		t.Fatal(entries)
+	}
+	op.Status = "uncertain"
+	entries = transcriptEntries(messages, []session.Operation{op})
+	if len(entries) != 2 || !strings.Contains(entries[0].text, call.Arguments) || !strings.Contains(entries[1].text, "uncertain") {
+		t.Fatal(entries)
+	}
+}

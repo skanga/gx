@@ -390,7 +390,8 @@ func fxClosedCleanly(data []byte) bool {
 		binary.LittleEndian.Uint32(record[28:]) == crc32.ChecksumIEEE(record[:28])
 }
 
+const fxUnfinishedToolResult = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
+
 func fxUnfinishedResult(call InspectCall) InspectResult {
-	const notice = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
-	return InspectResult{ResultMetadata: &ResultMetadata{Feedback: []string{}}, ID: call.ID, Name: call.Name, Status: "failure", Output: notice, OutputBytes: len(notice), StoredBytes: len(notice)}
+	return InspectResult{ResultMetadata: &ResultMetadata{Feedback: []string{}}, ID: call.ID, Name: call.Name, Status: "failure", Output: fxUnfinishedToolResult, OutputBytes: len(fxUnfinishedToolResult), StoredBytes: len(fxUnfinishedToolResult)}
 }

@@ -2490,8 +2490,12 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     t = Terminal(True)
     first_call = t.output.index(b"Exited 1")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
-    assert (b"Unknown outcome" in t.output) == crash
+    assert t.output.count(b"gx stopped before this turn finished") == int(crash)
+    assert b"Couldn't run echo" not in t.output
+    if not crash:
+        assert b"Cancelled echo" in t.output and b"What can gx do differently?" in t.output
     if crash:
+        t.expect(b"Resuming the interrupted request")
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
     t.send(b"/diff")
@@ -2531,6 +2535,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     results = [m.get("content", m.get("output")) for m in history
                if m.get("role") == "tool" or m.get("type") == "function_call_output"]
     assert len(results) == 5, results
+    if crash:
+        assert "may have partly run" in results[-1] and "Check its effects" in results[-1], results
     assert "want 5" in results[0] and "ok" in results[3], results
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
     assert edited.stat().st_mtime_ns == edit_time, "resume rewrote the edited file"

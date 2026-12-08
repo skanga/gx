@@ -38,6 +38,21 @@ type Operation struct {
 	Edit                     *model.Edit
 }
 
+const unfinishedToolResult = "The outcome is uncertain because gx stopped before recording the result. The tool may have partly run. Check its effects before running it again."
+
+// InterruptedBeforeResult identifies synthetic recovery receipts, including
+// those written by older gx versions and imported from an unfinished fx turn.
+func (op Operation) InterruptedBeforeResult() bool {
+	if op.Status != "uncertain" {
+		return false
+	}
+	switch op.Result {
+	case unfinishedToolResult, fxUnfinishedToolResult, "Outcome uncertain after interruption. Requires a fresh decision before repeating.":
+		return true
+	}
+	return false
+}
+
 // HasShellResult includes failed processes as well as shell results saved by older versions.
 func (op Operation) HasShellResult() bool {
 	return op.Call.Name == "shell" && (op.Status == "completed" || op.CommandResult != nil)
@@ -540,7 +555,7 @@ func (s *Session) recover(moved bool) error {
 		if i, ok := pending[call.ID]; ok {
 			op = next.Operations[i]
 			op.Status = "uncertain"
-			op.Result = "Outcome uncertain after interruption. Requires a fresh decision before repeating."
+			op.Result = unfinishedToolResult
 			next.Operations[i] = op
 		} else {
 			next.Operations = append(next.Operations, op)

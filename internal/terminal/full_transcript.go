@@ -233,7 +233,7 @@ func cancelledFXRow(op session.Operation) string {
 	if op.Legacy.CancelledCommand {
 		row := "Cancelled command"
 		if cmd := shellRunForDisplay(args).Command; cmd != "" {
-			row += ": " + cmd
+			row = "Cancelled " + cmd
 		}
 		if op.Legacy.ReplayFile != "" {
 			row += "\nCaptured output: " + op.Legacy.Replay
@@ -248,6 +248,21 @@ func cancelledFXRow(op session.Operation) string {
 			return "Cancelled wait for " + op.Legacy.WaitedFor
 		}
 		return "Cancelled wait"
+	}
+	return ""
+}
+
+func interruptedToolDetail(op session.Operation, interrupted bool) string {
+	if interrupted {
+		if row := cancelledFXRow(op); row != "" {
+			return row
+		}
+	}
+	if op.Call.Name == "shell" && op.Status == "cancelled" && op.Legacy == nil && op.CommandResult == nil {
+		run := shellRunForDisplay(op.Call.Arguments)
+		if cancelledShellRun(run, op.Status, op.Result) {
+			return "Cancelled " + run.Command
+		}
 	}
 	return ""
 }
@@ -304,7 +319,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
-				if !m.InterruptedTool || cancelledFXRow(ops[call.ID]) == "" {
+				if interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
 					add("[" + call.Name + "] " + call.Arguments)
 				}
 			}
@@ -313,7 +328,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			}
 		case "tool":
 			op := ops[m.ToolCallID]
-			if row := cancelledFXRow(op); m.InterruptedTool && row != "" {
+			if row := interruptedToolDetail(op, m.InterruptedTool); row != "" {
 				add(row)
 				break
 			}

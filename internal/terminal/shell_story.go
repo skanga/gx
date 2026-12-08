@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -91,6 +92,12 @@ func (g toolGroup) hasStoppedJob() bool {
 	return false
 }
 
+const cancelledCommandNotice = "▪ Cancelled · What can gx do differently?"
+
+func cancelledShellRun(run workspace.ShellRun, status, result string) bool {
+	return status == "cancelled" && result == context.Canceled.Error() && run.Action == "run" && run.Command != ""
+}
+
 func (g *toolGroup) addShell(call model.Call, status, result string) {
 	run := shellRunForDisplay(call.Arguments)
 	name := g.shellName(run)
@@ -146,6 +153,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	failed := status != "completed" || outcome.Error != "" || !stopped && (outcome.Signal != 0 || outcome.ExitCode != nil && *outcome.ExitCode != 0)
 	var row, detail string
 	switch {
+	case cancelledShellRun(run, status, result):
+		row = "Cancelled " + name + "\n" + cancelledCommandNotice
 	case failed:
 		row = "Couldn't run " + name
 		if outcome.ExitCode != nil {

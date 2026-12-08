@@ -686,6 +686,7 @@ func (t *Terminal) transcript() {
 		}
 	}
 	var recap turnRecap
+	warnedUncertain := false
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
 		if m.Role == "tool" && known && op.DisplayError != "" {
@@ -696,8 +697,18 @@ func (t *Terminal) transcript() {
 		}
 		if m.Role == "user" {
 			recap = turnRecap{}
+			warnedUncertain = false
 		}
-		if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
+		if m.Role == "tool" && op.InterruptedBeforeResult() {
+			if !warnedUncertain {
+				t.flushGroup()
+				t.print("⚠ gx stopped before this turn finished\n")
+				warnedUncertain = true
+			}
+		} else if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
+			if op.Legacy.CancelledCommand {
+				row += "\n" + cancelledCommandNotice
+			}
 			t.flushGroup()
 			t.print(row + "\n")
 		} else if row := reopenedRow(reopenedID(op.Call), op.Status, op.OpenedRecord); m.Role == "tool" && row != "" {
@@ -745,7 +756,7 @@ func (t *Terminal) transcript() {
 			}
 		}
 		for _, call := range m.Calls {
-			if m.InterruptedTool && cancelledFXRow(byID[call.ID]) != "" {
+			if byID[call.ID].InterruptedBeforeResult() || m.InterruptedTool && cancelledFXRow(byID[call.ID]) != "" {
 				continue
 			}
 			if _, ok := byID[call.ID]; !ok {
@@ -770,11 +781,6 @@ func (t *Terminal) transcript() {
 		}
 	}
 	t.flushGroup()
-	for _, op := range ops {
-		if op.Status == "uncertain" {
-			t.print("Unknown outcome: " + op.Call.Name + " " + op.Call.Arguments + "\n")
-		}
-	}
 	for _, id := range t.Agent.EndedTerminals() {
 		t.print("[terminal " + id + " ended with its gx session]\n")
 	}
@@ -2414,11 +2420,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return err
 				}
 			}
-			if t.Agent.Session.HasPendingTurn() || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
+			pendingTurn := t.Agent.Session.HasPendingTurn()
+			if pendingTurn || t.Agent.ChildProvider != nil && t.Agent.Session.HasPendingForegroundWork() {
 				t.hide()
 				if t.continueUpdate {
 					t.print("continuing the turn after the update\n")
 					t.continueUpdate = false
+				} else if pendingTurn {
+					t.print("Resuming the interrupted request\n")
 				}
 				ctx := startTurnContext()
 				done = make(chan error, 1)
