@@ -41,6 +41,7 @@ func (s *InspectStep) addLegacyResult(data json.RawMessage) bool {
 		Bytes        *int   `json:"output_bytes"`
 		Completeness string
 		Preview      *string
+		InlineOutput *string         `json:"inline_output"`
 		Native       bool            `json:"provider_native"`
 		Created      int64           `json:"created_at_ms"`
 		Feedback     []string        `json:"permission_feedback"`
@@ -69,6 +70,9 @@ func (s *InspectStep) addLegacyResult(data json.RawMessage) bool {
 	r := InspectResult{ResultMetadata: m, ID: saved.ID, Name: saved.Name, Status: saved.Status, StoredBytes: *saved.Stored, OutputBytes: *saved.Bytes}
 	if saved.Preview != nil {
 		r.Output = *saved.Preview
+	}
+	if saved.InlineOutput != nil {
+		r.Output = *saved.InlineOutput
 	}
 	s.Results = append(s.Results, r)
 	return true

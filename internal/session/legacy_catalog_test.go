@@ -3,9 +3,11 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -220,4 +222,112 @@ func TestInlineInterruptionDetails(t *testing.T) {
 	requireOK(t, s.Close())
 	requireOK(t, os.RemoveAll(dir))
 	check()
+}
+
+func TestInlineExecutionAcrossResume(t *testing.T) {
+	for _, version := range []int{1, 2, 3} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "inline-execution"
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			type obj = map[string]any
+			args := "{}"
+			if version == 1 {
+				args = `{"depth":1,"depth":2}`
+			}
+			call := obj{"id": "call_read", "name": "read_file", "arguments_json": args}
+			result := obj{"tool_call_id": "call_read", "tool_name": "read_file", "status": "success", "output": "wrote", "output_bytes": 5, "stored_output_bytes": 5, "truncated": false, "provider_native": false, "created_at_ms": 1}
+			if version >= 2 {
+				result["permission_feedback"] = []string{"read it"}
+			}
+			steering := []any{"legacy steer"}
+			if version == 3 {
+				steering = []any{obj{"text": "legacy steer", "assistant_prefix": "before tools", "after_tool_step_count": 0}}
+			}
+			calls, results := []obj{call}, []obj{result}
+			if version == 3 {
+				second := maps.Clone(result)
+				second["tool_call_id"], second["tool_name"], second["provider_native"] = "native", "lookup", true
+				calls = append(calls, obj{"id": "native", "name": "lookup", "arguments_json": "[1]"})
+				results = []obj{second, result}
+			}
+			execution := obj{"schema_version": version, "tool_steps": []any{obj{"assistant": "checking", "tool_calls": calls, "tool_results": results}}, "files": []obj{{"path": "main.go", "tool_call_id": "call_read", "tool_name": "read_file", "action": "read", "status": "success"}}, "steering": steering}
+			turn := obj{"kind": "assistant", "user": obj{"text": "inspect", "images": []any{}}, "assistant": "done", "execution": execution}
+			if version == 3 {
+				turn["kind"] = "interrupted"
+				turn["tool_call"] = nil
+				turn["completed_tool_names"] = []string{"read_file"}
+			}
+			data, err := json.Marshal(obj{"schema_version": 1, "id": id, "workspace_root": repo, "history_len": 1, "history": []obj{turn}})
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+			check := func() {
+				t.Helper()
+				d, err := Inspect(root, repo, id, 0)
+				requireOK(t, err)
+				x := d.History[0].Execution
+				if d.History[0].Assistant == nil || *d.History[0].Assistant != "done" || len(x.Steps) != 1 || len(x.Files) != 1 || x.Files[0].Path != "main.go" || len(x.Steering) != 1 || x.Steering[0].Text != "legacy steer" {
+					t.Fatalf("turn %+v, execution %+v", d.History[0], x)
+				}
+				s := x.Steps[0]
+				if s.Assistant == nil || *s.Assistant != "checking" || len(s.Calls) != len(calls) || s.Calls[0].Arguments != "{}" || len(s.Results) != len(results) {
+					t.Fatal(s)
+				}
+				r := s.Results[len(results)-1]
+				if version == 3 && (s.Calls[1].Arguments != "[1]" || s.Results[0].ID != "native" || !s.Results[0].ProviderNative) {
+					t.Fatal(s)
+				}
+				if version == 1 {
+					if r.Status != "failure" || !strings.Contains(r.Output, "Tool arguments were not valid JSON.") {
+						t.Fatal(r)
+					}
+				} else if r.Status != "success" || r.Output != "wrote" || !slices.Equal(r.Feedback, []string{"read it"}) {
+					t.Fatal(r)
+				}
+				if version == 3 {
+					if x.Steering[0].After != 0 || x.Steering[0].Prefix == nil || *x.Steering[0].Prefix != "before tools" {
+						t.Fatal(x.Steering)
+					}
+				} else if x.Steering[0].After != 1 {
+					t.Fatal(x.Steering)
+				}
+			}
+			check()
+			s, err := OpenStoredID(root, repo, id)
+			requireOK(t, err)
+			if len(s.state.Operations) != len(results) || !s.state.Operations[0].Legacy.HasBody {
+				t.Fatal(s.state.Operations)
+			}
+			requireOK(t, s.Close())
+			requireOK(t, os.RemoveAll(dir))
+			check()
+		})
+	}
+}
+
+func TestInlineBackgroundCommandRecord(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "legacy-background"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	workspace, err := json.Marshal(repo)
+	requireOK(t, err)
+	header := `{"workspace_root":` + string(workspace) + `,"schema_version":2,"id":"legacy-background","history_len":2,"history":[{"kind":"background_command","user":{"text":"run"},"log_path":"/tmp/log","expect_url":false,"background_record_id":"00112233445566778899aabbccddeeff"},{"kind":"background_command","user":{"text":"run again"},"assistant":"Started.\n","log_path":"","expect_url":true,"url":"http://localhost/"}]}`
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(header), 0600))
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(dir))
+	d, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	want := []string{"[Historical command record: fx no longer owns or controls this process; former log=/tmp/log]", "Started.\n[Historical command record: fx no longer owns or controls this process; recorded url=http://localhost/]"}
+	if len(d.History) != len(want) {
+		t.Fatal(d.History)
+	}
+	for i, turn := range d.History {
+		if turn.Kind != "assistant" || turn.Assistant == nil || *turn.Assistant != want[i] {
+			t.Fatal(turn)
+		}
+	}
 }

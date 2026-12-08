@@ -247,7 +247,7 @@ func recoveryResult(raw json.RawMessage, version int) (string, map[string]any, e
 	if *r.Truncated {
 		complete = "partial"
 	}
-	v := map[string]any{"call_id": id, "tool_name": name, "status": r.Status, "completeness": complete, "provider_native": r.Native, "output_bytes": r.Bytes, "stored_bytes": r.Stored, "preview": preview, "created_at_ms": r.Created, "permission_feedback": r.Feedback, "committed_file_presentation": r.Presentation, "tool_image_handle": r.ImageHandle}
+	v := map[string]any{"call_id": id, "tool_name": name, "status": r.Status, "completeness": complete, "provider_native": *r.Native, "output_bytes": r.Bytes, "stored_bytes": r.Stored, "preview": preview, "created_at_ms": r.Created, "permission_feedback": r.Feedback, "committed_file_presentation": r.Presentation, "tool_image_handle": r.ImageHandle}
 	if r.Replay != nil && string(r.Replay) != "null" {
 		var replay struct {
 			Kind   string

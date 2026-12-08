@@ -104,8 +104,13 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 }
 
 type legacyInlineTurn struct {
-	Kind string
-	User struct {
+	LogPath            *string `json:"log_path"`
+	ExpectURL          *bool   `json:"expect_url"`
+	URL                *string
+	BackgroundRecordID *string `json:"background_record_id"`
+	Execution          *inlineExecution
+	Kind               string
+	User               struct {
 		Text   *string
 		Images []legacyPromptImage
 	}
@@ -116,8 +121,44 @@ type legacyInlineTurn struct {
 	Origin    *string         `json:"cancellation_origin"`
 }
 
-// readInlineTurns feeds summary-only history through the same replay path as
-// journal events. Refuse richer records until their fields can be preserved.
+// fx converts a saved background command into an assistant message on load.
+func (t *legacyInlineTurn) restoreBackgroundRecord() error {
+	if t.LogPath == nil || t.ExpectURL == nil {
+		return ErrInvalidSessionFormat
+	}
+	if id := t.BackgroundRecordID; id != nil {
+		if len(*id) != 32 || strings.ToLower(*id) != *id {
+			return ErrInvalidSessionFormat
+		}
+		if _, err := hex.DecodeString(*id); err != nil {
+			return ErrInvalidSessionFormat
+		}
+	}
+	var prefix *string
+	if t.Assistant != nil && json.Unmarshal(t.Assistant, &prefix) != nil {
+		return ErrInvalidSessionFormat
+	}
+	var b strings.Builder
+	if prefix != nil && *prefix != "" {
+		b.WriteString(*prefix)
+		if !strings.HasSuffix(*prefix, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteString("[Historical command record: fx no longer owns or controls this process")
+	if *t.LogPath != "" {
+		b.WriteString("; former log=" + *t.LogPath)
+	}
+	if t.URL != nil {
+		b.WriteString("; recorded url=" + *t.URL)
+	}
+	b.WriteByte(']')
+	t.Kind = "assistant"
+	t.Assistant, _ = json.Marshal(b.String())
+	return nil
+}
+
+// readInlineTurns translates saved turns into the events used for journal replay.
 func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 	turns := make([]legacyInlineTurn, len(m.History))
 	for i, raw := range m.History {
@@ -126,6 +167,13 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(turn); err != nil {
 			return ErrUnsupportedVersion
+		}
+		if turn.Kind == "background_command" {
+			if err := turn.restoreBackgroundRecord(); err != nil {
+				return err
+			}
+		} else if turn.LogPath != nil || turn.URL != nil || turn.ExpectURL != nil || turn.BackgroundRecordID != nil {
+			return ErrInvalidSessionFormat
 		}
 		if turn.User.Text == nil || turn.Assistant == nil {
 			return ErrInvalidSessionFormat
@@ -152,6 +200,15 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		if err := emit(0, "user", user); err != nil {
 			return err
 		}
+		files := []FileEvidence{}
+		if turn.Execution != nil {
+			if err := turn.Execution.replay(emit); err != nil {
+				return err
+			}
+			if turn.Execution.Files != nil {
+				files = turn.Execution.Files
+			}
+		}
 		switch turn.Kind {
 		case "assistant":
 			if partial == nil || turn.Call != nil || turn.Completed != nil || turn.Reason != nil || turn.Origin != nil {
@@ -161,7 +218,8 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			if err := emit(0, "assistant", answer); err != nil {
 				return err
 			}
-			if err := emit(0, "turn_completed", json.RawMessage(`{"files":[]}`)); err != nil {
+			done, _ := json.Marshal(map[string]any{"files": files})
+			if err := emit(0, "turn_completed", done); err != nil {
 				return err
 			}
 		case "interrupted":
@@ -191,7 +249,7 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			if reason != "cancelled" && reason != "failed" {
 				return ErrInvalidSessionFormat
 			}
-			end := map[string]any{"terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
+			end := map[string]any{"files": files, "terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
 			if turn.Origin != nil {
 				if *turn.Origin != "compaction" && *turn.Origin != "turn" {
 					return ErrInvalidSessionFormat
@@ -378,7 +436,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if !step.addLegacyCall(data) {
 				return badFrame()
 			}
-		case "tool_result":
+		case "tool_result", "legacy_recovery_result":
 			if !step.addLegacyResult(data) {
 				return badFrame()
 			}
