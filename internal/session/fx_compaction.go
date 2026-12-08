@@ -12,6 +12,8 @@ import (
 // ArchiveAfter is the number of visible turns preceding the summary.
 // End on the enclosing checkpoint can point further back, to a retained turn.
 type fxCheckpoint struct {
+	blockText    string
+	keptTurns    uint64
 	ArchiveAfter int
 	Records      map[string]string `json:",omitempty"`
 	Steps        uint64            `json:",omitempty"`
@@ -72,7 +74,11 @@ func restoreFXCheckpoints(state *snapshot, dir, id string, cuts []fxCut, starts 
 			}
 			priorMap = cut.recordMap
 		}
-		state.Checkpoints = append(state.Checkpoints, Checkpoint{End: end, Notes: cut.Summary, Folded: true, FX: saved})
+		c := Checkpoint{End: end, Notes: cut.Summary, Folded: true, FX: saved}
+		if err := c.restoreFXReplay(); err != nil {
+			return err
+		}
+		state.Checkpoints = append(state.Checkpoints, c)
 		i++
 	}
 	if i != len(cuts) {

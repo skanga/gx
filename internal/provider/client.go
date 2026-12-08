@@ -217,7 +217,11 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 				history = slices.Clone(history)
 				projected = true
 			}
-			history[i] = model.Message{Role: "user", Content: "<compacted_conversation>\n" + m.Content + "\n</compacted_conversation>\n"}
+			text := m.ReplayFallback
+			if text == "" {
+				text = "<compacted_conversation>\n" + m.Content + "\n</compacted_conversation>\n"
+			}
+			history[i] = model.Message{Role: "user", Content: text}
 		}
 	}
 	history = carryContextNotes(history)

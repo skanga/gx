@@ -108,6 +108,7 @@ type Message struct {
 	EffortUpdate   string `json:",omitempty"`
 	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.
 
+	ReplayFallback       string            `json:"-"` // Rendered fx checkpoint for a different provider or model.
 	CompactionHandoff    bool              `json:"-"` // Checkpoint projected into the active conversation.
 	Gemini               *GeminiReplay     `json:",omitempty"`
 	Gateway              *GatewayReplay    `json:",omitempty"`

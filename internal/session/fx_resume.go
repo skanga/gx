@@ -188,7 +188,6 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 				cut.seq = r.Seq
 				cut.recordMap = recordMap
 				cuts = append(cuts, cut)
-				return nil
 			}
 			return emit(*r.TS, kind, data)
 		})

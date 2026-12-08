@@ -149,6 +149,9 @@ func ledgerText(state snapshot, index int) string {
 	state.Checkpoints = state.Checkpoints[:index+1]
 	var b strings.Builder
 	for _, m := range checkpointHistory(state) {
+		if m.ReplayFallback != "" {
+			m.Role, m.Content = "user", m.ReplayFallback
+		}
 		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 	}
 	return b.String()

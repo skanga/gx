@@ -192,6 +192,8 @@ type legacyEventSink func(int64, string, json.RawMessage) error
 
 func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
 	var prompt, reply *model.Message
+	var pendingReplay *fxReplay
+	var checkpoints, replyRevision int
 	var step, running InspectStep
 	var messages []model.Message
 	seenCalls := make(map[string]bool)
@@ -199,7 +201,21 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	turnOps := 0
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
 		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
+		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		switch kind {
+		case "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
+			if pendingReplay != nil {
+				replay, err := pendingReplay.gateway(reply.Content, step.Calls, replyRevision)
+				if err != nil {
+					return err
+				}
+				reply.Gateway = replay
+				pendingReplay = nil
+			}
+		}
+		switch kind {
+		case "fx_compacted":
+			checkpoints++
 		case "fx_resume_turn", "fx_resume_closed":
 			if prompt == nil {
 				return ErrInvalidSessionFormat
@@ -305,15 +321,16 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			running.Assistant = nil
 			var answer struct {
 				Text       *string
-				Replay     json.RawMessage `json:"provider_replay"`
-				Standalone bool            `json:"standalone_response"`
+				Replay     *fxReplay `json:"provider_replay"`
+				Standalone bool      `json:"standalone_response"`
 			}
 			if prompt == nil || reply != nil || len(step.Calls) > 0 || json.Unmarshal(data, &answer) != nil || answer.Text == nil {
 				return ErrInvalidSessionFormat
 			}
-			if answer.Standalone || len(answer.Replay) > 0 && string(answer.Replay) != "null" {
+			if answer.Standalone {
 				return errors.New("gx cannot import this legacy assistant step yet")
 			}
+			pendingReplay, replyRevision = answer.Replay, checkpoints
 			reply = &model.Message{Role: "assistant", Content: *answer.Text}
 		case "tool_running":
 			if prompt == nil || !running.addLegacyCall(data) {

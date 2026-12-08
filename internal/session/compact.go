@@ -263,6 +263,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	}
 	var note string
 	left := 0
+	var turn uint64
 	for _, m := range messages {
 		runtimeUpdate := m.RuntimeUpdate
 		m.RuntimeBase, m.RuntimeUpdate = "", ""
@@ -270,7 +271,14 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 			writer := checkpoints[n-1].Gateway.Model
 			// A retained reply was sent against the old prefix. The block can
 			// continue its own model's Gateway replay. Other routes use text.
-			if m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n {
+			if fx := checkpoints[n-1].FX; fx != nil {
+				if m.Role == "user" {
+					turn++
+				}
+				if turn <= fx.keptTurns && m.Gateway != nil && m.Gateway.Model != writer {
+					m.Gateway = nil
+				}
+			} else if m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n {
 				if m.Gateway != nil && m.Gateway.Checkpoints != n && m.Gateway.Model != writer {
 					m.Gateway = nil
 				}
@@ -392,7 +400,15 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	var history []model.Message
 	c := state.Checkpoints[index]
 	if c.FX != nil {
-		return []model.Message{fxSummaryMessage(c.Notes)}
+		m := fxSummaryMessage(c.Notes)
+		if c.Gateway != nil {
+			m = model.Message{Role: "assistant", Content: c.FX.blockText, Gateway: c.Gateway, CompactionHandoff: true, ReplayFallback: m.Content}
+		}
+		history = append(history, m)
+		if c.RuntimeUpdate != "" {
+			history = append(history, runtimeUpdateMessage(c.RuntimeUpdate))
+		}
+		return history
 	}
 	start := 0
 	if index > 0 {
