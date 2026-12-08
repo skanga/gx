@@ -101,15 +101,15 @@ func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, o
 // protocols and ledger recovery need the same failure text on later requests.
 func (s *Session) importInterruptedTool(artifacts fxArtifacts, call model.Call, replay *string) (Operation, model.Message, error) {
 	r := &legacyToolResult{}
-	output := "aborted by user"
 	if replay != nil {
 		r.Replay = *replay
 		if err := s.importLegacyReplay(artifacts, r); err != nil {
 			return Operation{}, model.Message{}, err
 		}
-		if r.ReplayFile != "" {
-			output += "\n<command_output_handle>" + r.Replay + "</command_output_handle>\nFull captured command output is available through read_tool_result with this handle."
-		}
+	}
+	output := "aborted by user"
+	if r.ReplayFile != "" {
+		output = cancelledCommandReceipt(r.Replay)
 	}
 	r.InspectResult = InspectResult{ResultMetadata: &ResultMetadata{}, ID: call.ID, Name: call.Name, Status: "failure", Output: output, StoredBytes: len(output), OutputBytes: len(output)}
 	op := Operation{Call: call, Status: "cancelled", Result: output, Legacy: r}
@@ -119,7 +119,7 @@ func (s *Session) importInterruptedTool(artifacts fxArtifacts, call model.Call, 
 func (op Operation) modelOutput() string {
 	r := op.Legacy
 	if r == nil {
-		return op.Result
+		return ToolResultRecord{Text: op.Result, CommandResult: op.CommandResult}.ModelOutput(op.Status)
 	}
 	if r.Truncated {
 		preview := r.Output

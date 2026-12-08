@@ -1524,6 +1524,16 @@ type ToolResultRecord struct {
 	Usage                                        *model.Usage
 }
 
+// ModelOutput carries the replay handle into the conversation after Ctrl-C.
+func (r ToolResultRecord) ModelOutput(status string) string {
+	if status == "cancelled" && r.CommandResult != nil && r.CommandResult.OutputFile != nil {
+		if handle := *r.CommandResult.OutputFile; IsShellReplay(handle) && shellResultReplay(r.Text) == handle {
+			return cancelledCommandReceipt(handle)
+		}
+	}
+	return r.Text
+}
+
 func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 	result, handle, image, edit := r.Text, r.ImageHandle, r.Image, r.Edit
 	s.mu.Lock()
@@ -1566,7 +1576,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		}
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
-		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: result, ToolFailed: status != "completed", ToolImageHandle: handle}
+		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: op.modelOutput(), ToolFailed: status != "completed", ToolImageHandle: handle}
 		if image != nil {
 			msg.Images = []model.Image{*image}
 		}

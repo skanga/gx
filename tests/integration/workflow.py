@@ -8742,6 +8742,58 @@ exchange(unrelated, "Read the original binary bytes.")
 binary_range=requests[-1]["messages"][-1]["content"]
 assert 'encoding="base64"' in binary_range and "\nAP8=\n" in binary_range, binary_range
 unrelated.close()
+
+# Ctrl-C seals bytes already written by a foreground command, including a
+# short delta that never needed to spill and a long delta already on disk.
+def check_cancelled_shell_replay(size, writable=True):
+    global steps
+    requests.clear()
+    home = tmp / f"cancelled-output-{size}"
+    env = {"GX_HOME": str(home)}
+    if not writable:
+        home.mkdir()
+        (home / "shell-replays").touch()
+    ready = repo / f"cancel-ready-{size}"
+    body = b"\x00\xff" + b"z" * size + b"END"
+    script = (f"import os, time; os.write(2, bytes([0,255]) + b'z' * {size} + b'END'); "
+              f"open('{ready.name}', 'w').close(); time.sleep(60)")
+    steps = [("shell", {"command": "exec python3 -c " + shlex.quote(script), "yield_time_ms": 30000})]
+    t = Terminal(extra_env=env, flags=("-mode", "full-access"))
+    t.send(b"Start the command.")
+    t.wait_for(ready.exists, "command wrote its bytes")
+    os.write(t.fd, b"\x03")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    t.close()
+    snapshot, = (home / "sessions").glob("*/*.json")
+    op, = json.loads(snapshot.read_text())["Operations"]
+    result = json.loads(op["Result"])
+    assert op["Status"] == "cancelled" and result["state"] == "stopped", op
+    assert op["CommandResult"]["stderr_bytes"] == len(body)
+    if not writable:
+        assert "full_output_handle" not in result and result["output_delta"].endswith("END")
+        assert "Exact output could not be saved" in result["replay_error"]
+        t = Terminal(extra_env=env, flags=("--resume", snapshot.stem))
+        assert b"Exact output could not be saved" in t.output
+        t.close()
+        return
+    handle = result["full_output_handle"]
+    assert op["CommandResult"]["output_file"] == handle
+    assert (home / "shell-replays" / handle).read_bytes() == body
+    requests.clear()
+    steps = [("read_tool_result", {"handle": handle, "start_byte": 1, "byte_count": 2})]
+    t = Terminal(extra_env=env, flags=("--resume", snapshot.stem, "-mode", "full-access"))
+    assert handle.encode() in t.output and b"Couldn't run" not in t.output
+    exchange(t, "Read the first two saved bytes.")
+    receipt, = [m["content"] for m in requests[0]["messages"] if m["role"] == "tool"]
+    assert receipt.startswith(f"aborted by user\n<command_output_handle>{handle}</command_output_handle>")
+    assert "\nAP8=\n" in requests[-1]["messages"][-1]["content"]
+    t.close()
+
+
+check_cancelled_shell_replay(7)
+check_cancelled_shell_replay(100000)
+check_cancelled_shell_replay(8, writable=False)
 (repo / ".gx.json").write_text('{"max_tool_result_bytes":2048}')
 requests.clear()
 

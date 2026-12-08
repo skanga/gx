@@ -309,20 +309,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		}
 		j.mu.Unlock()
 	}()
-	result, err := s.collect(ctx, a, j, nil, true)
-	if ctx.Err() != nil {
-		cancel()
-		<-j.done
-		j.discardReplay()
-		s.remove(j.id)
-		return "", ctx.Err()
-	}
-	return result, err
-}
-func (s *shellJobs) remove(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.entries, id)
+	return s.collect(ctx, a, j, nil, true)
 }
 
 // Remember terminal outcomes for subsequent polls without consuming live job slots.
@@ -501,11 +488,26 @@ waiting:
 		<-finished
 		pending--
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	cancelErr := ctx.Err()
+	if cancelErr != nil {
+		if !started {
+			return "", cancelErr
+		}
+		j.cancel()
+		<-j.done
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if cancelErr != nil {
+		if j.output.total == 0 {
+			s.retire(j)
+			j.finishReplay(false)
+			return "", cancelErr
+		}
+		if j.replay == nil && j.newReplay != nil && j.replayErr == nil {
+			j.beginReplay(j.output.text())
+		}
+	}
 	result := struct {
 		State           string  `json:"state"`
 		ID              *string `json:"session_id"`
@@ -564,6 +566,8 @@ waiting:
 				(meta.OutputIncomplete || meta.TimedOut || j.stopped || j.signal != 0 || j.code > 0)
 		}
 		switch {
+		case cancelErr != nil:
+			result.State, result.Error = "stopped", cancelErr.Error()
 		case j.stopped || errors.Is(j.err, context.Canceled):
 			result.State = "stopped"
 		case j.tty && errors.Is(j.err, context.DeadlineExceeded):
@@ -610,7 +614,10 @@ waiting:
 	raw, err := json.Marshal(result)
 	j.delivered = j.delivered || j.output.total > 0
 	j.output = shellOutput{}
-	return string(raw), err
+	if err != nil {
+		return "", err
+	}
+	return string(raw), cancelErr
 }
 
 // RebindShellReplays keeps live commands writing into the open session's replay store.

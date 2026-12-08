@@ -1568,7 +1568,10 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if runErr != nil {
 		status = "error"
 		edit = nil
-		output = strings.TrimSpace(output + "\n" + runErr.Error())
+		// A cancelled command with captured output already contains its error in the shell result.
+		if action.CommandResult == nil || !errors.Is(runErr, ctx.Err()) {
+			output = strings.TrimSpace(output + "\n" + runErr.Error())
+		}
 		if errors.As(runErr, &protocol) {
 			modelOutput = strings.TrimSpace(modelOutput + "\n" + protocol.Diagnostic())
 		}

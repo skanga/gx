@@ -94,8 +94,22 @@ func (g toolGroup) hasStoppedJob() bool {
 
 const cancelledCommandNotice = "▪ Cancelled · What can gx do differently?"
 
-func cancelledShellRun(run workspace.ShellRun, status, result string) bool {
-	return status == "cancelled" && result == context.Canceled.Error() && run.Action == "run" && run.Command != ""
+func cancelledOutputDetail(output, handle, replayErr string) string {
+	var detail string
+	if output != "" {
+		detail = "\n" + output
+	}
+	if handle != "" {
+		detail += "\nCaptured output: " + statusLine(handle, 150)
+	}
+	if replayErr != "" {
+		detail += "\n" + statusLine(replayErr, 300)
+	}
+	return detail
+}
+
+func cancelledShellRun(run workspace.ShellRun, status, result, state string) bool {
+	return status == "cancelled" && (result == context.Canceled.Error() || state == "stopped") && run.Action == "run" && run.Command != ""
 }
 
 func (g *toolGroup) addShell(call model.Call, status, result string) {
@@ -103,6 +117,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	name := g.shellName(run)
 	var outcome struct {
 		State, Error, Output string
+		FullOutput           string `json:"full_output_handle"`
+		ReplayError          string `json:"replay_error"`
 		SessionID            string `json:"session_id"`
 		QuietNotice          string `json:"quiet_notice"`
 		ExitCode             *int   `json:"exit_code"`
@@ -153,8 +169,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	failed := status != "completed" || outcome.Error != "" || !stopped && (outcome.Signal != 0 || outcome.ExitCode != nil && *outcome.ExitCode != 0)
 	var row, detail string
 	switch {
-	case cancelledShellRun(run, status, result):
-		row = "Cancelled " + name + "\n" + cancelledCommandNotice
+	case cancelledShellRun(run, status, result, outcome.State):
+		row = "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError) + "\n" + cancelledCommandNotice
 	case failed:
 		row = "Couldn't run " + name
 		if outcome.ExitCode != nil {

@@ -258,10 +258,16 @@ func interruptedToolDetail(op session.Operation, interrupted bool) string {
 			return row
 		}
 	}
-	if op.Call.Name == "shell" && op.Status == "cancelled" && op.Legacy == nil && op.CommandResult == nil {
+	if op.Call.Name == "shell" && op.Status == "cancelled" && op.Legacy == nil {
 		run := shellRunForDisplay(op.Call.Arguments)
-		if cancelledShellRun(run, op.Status, op.Result) {
-			return "Cancelled " + run.Command
+		var result struct {
+			State, Output string
+			FullOutput    string `json:"full_output_handle"`
+			ReplayError   string `json:"replay_error"`
+		}
+		_ = json.Unmarshal([]byte(op.Result), &result)
+		if cancelledShellRun(run, op.Status, op.Result, result.State) {
+			return "Cancelled " + run.Command + cancelledOutputDetail(result.Output, result.FullOutput, result.ReplayError)
 		}
 	}
 	return ""

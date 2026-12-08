@@ -12,6 +12,20 @@ import (
 
 const replayPrefix = "gx-replay-"
 
+func shellResultReplay(text string) string {
+	var result struct {
+		Handle string `json:"full_output_handle"`
+	}
+	if json.NewDecoder(strings.NewReader(text)).Decode(&result) != nil {
+		return ""
+	}
+	return result.Handle
+}
+
+func cancelledCommandReceipt(handle string) string {
+	return "aborted by user\n<command_output_handle>" + handle + "</command_output_handle>\nFull captured command output is available through read_tool_result with this handle."
+}
+
 func IsShellReplay(handle string) bool {
 	if legacyReplayName.MatchString(handle) || fxBlobReplay.MatchString(handle) {
 		return true
@@ -73,16 +87,13 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 			if op.Legacy == nil && op.Call.Name != "shell" {
 				continue
 			}
-			var result struct {
-				Handle string `json:"full_output_handle"`
-			}
 			filename := handle
 			if op.Legacy != nil {
 				if op.Legacy.Replay != handle || !strings.HasPrefix(op.Legacy.ReplayFile, replayPrefix) || !IsShellReplay(op.Legacy.ReplayFile) {
 					continue
 				}
 				filename = op.Legacy.ReplayFile
-			} else if !op.HasShellResult() || !strings.HasPrefix(handle, replayPrefix) || json.NewDecoder(strings.NewReader(op.Result)).Decode(&result) != nil || result.Handle != handle {
+			} else if !op.HasShellResult() || !strings.HasPrefix(handle, replayPrefix) || shellResultReplay(op.Result) != handle {
 				continue
 			}
 
