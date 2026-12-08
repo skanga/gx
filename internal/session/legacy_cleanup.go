@@ -18,6 +18,7 @@ import (
 	"gx/internal/attachment"
 	"gx/internal/filelock"
 	"gx/internal/jsonwire"
+	"gx/internal/safepath"
 )
 
 // Flat roots use fx's metadata fingerprint. Native snapshots additionally
@@ -275,8 +276,15 @@ func cleanLegacyRoot(dir, profile, parent, fingerprint string, state *snapshot) 
 		return
 	}
 	path := filepath.Join(dir, "session.lock")
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() {
+	// Capture the file ID from an open handle. Windows Lstat defers that
+	// lookup until SameFile, when an exclusive lease can prevent reopening.
+	original, err := safepath.Open(path, false)
+	if err != nil {
+		return
+	}
+	before, err := original.Stat()
+	original.Close()
+	if err != nil {
 		return
 	}
 	lock, err := filelock.Try(path)
