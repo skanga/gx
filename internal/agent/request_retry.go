@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
 )
@@ -100,11 +101,7 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 	if !ok || a.PickChildModel == nil {
 		return false, errors.New("model selection unavailable")
 	}
-	catalog, err := c.Models(ctx)
-	if err != nil && (query == "" || ctx.Err() != nil) {
-		return false, err
-	}
-	selected, err := a.PickChildModel(ctx, a, a.agentName, query, c.TurnSelection(ctx), catalog)
+	selected, err := a.chooseChildModel(ctx, c, query)
 	if err != nil {
 		if r != nil && ctx.Err() == nil {
 			a.rootAgent().Print(err.Error() + "\n")
@@ -119,6 +116,23 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 		return false, err
 	}
 	oldModel := c.Model
+	if err := a.applyChildModel(c, selected, r); err != nil {
+		return false, err
+	}
+	a.announceChildModel(ctx, c, oldModel, a.Session.AgentProfile())
+	return true, nil
+}
+
+func (a *Agent) chooseChildModel(ctx context.Context, c *provider.Client, query string) (model.TurnSelection, error) {
+	catalog, err := c.Models(ctx)
+	if err != nil && (query == "" || ctx.Err() != nil) {
+		return model.TurnSelection{}, err
+	}
+	return a.PickChildModel(ctx, a, c, a.agentName, query, c.TurnSelection(ctx), catalog)
+}
+
+func (a *Agent) applyChildModel(c *provider.Client, selected model.TurnSelection, r *session.RequestRetry) error {
+	var err error
 	p := a.Session.AgentProfile()
 	p.Model, p.Speed = selected.Model, selected.Speed()
 	if selected.Effort != "" {
@@ -130,15 +144,19 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 		err = a.Session.SetAgentProfile(p)
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := a.Session.TrackLive(p.Model); err != nil {
-		return false, err
+		return err
 	}
 	c.Model = p.Model
 	c.ReasoningEffort = func() string { return p.Effort }
 	c.FastMode = func() bool { return selected.Fast }
 	c.UltrafastMode = func() bool { return selected.Ultrafast }
+	return nil
+}
+
+func (a *Agent) announceChildModel(ctx context.Context, c *provider.Client, oldModel string, p profile.AgentProfile) {
 	effort := c.DisplayEffort(p.Model, p.Effort)
 	if effort == "" {
 		effort = "default"
@@ -147,31 +165,104 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 	if oldModel != p.Model && a.ObserveChildSwitch != nil {
 		a.ObserveChildSwitch(ctx, a, oldModel, p.Model)
 	}
-	return true, nil
 }
 
-// Change an idle descendant's profile without creating a prompt or a delegation report.
-func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgent, query string) error {
+// WithIdleChild runs a short read or update on the child's writer. When a
+// parent owns the writer, its scheduler arbitrates with new delegations.
+func (a *Agent) WithIdleChild(row session.LiveAgent, foreground bool, visit func(*Agent) error) error {
 	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
 	if !ok || row.ID == "" {
 		return errors.New("this child belongs to another session")
 	}
-	owner := a
-	for _, name := range strings.Split(path, "/") {
-		if name == "" || owner.ChildProvider == nil || owner.Session.ChildID(name) == "" {
+	return a.withIdleChildPath(path, row.ID, foreground, visit)
+}
+
+func (a *Agent) withIdleChildPath(path, id string, foreground bool, visit func(*Agent) error) error {
+	run := func() error {
+		name, rest, nested := strings.Cut(path, "/")
+		childID := a.Session.ChildID(name)
+		if name == "" || childID == "" || !nested && childID != id {
 			return errors.New("this child is no longer available")
 		}
-		child, err := owner.openProfiledChild(name, "")
-		if err != nil {
+		var child *askChild
+		var busy bool
+		if foreground {
+			h := a.children
+			child = h.named[name]
+			if child != nil {
+				h.mu.Lock()
+				busy = child.outstanding > 0
+				h.mu.Unlock()
+			}
+		}
+		if child == nil {
+			if a.ChildProvider == nil {
+				return errors.New("model selection unavailable")
+			}
+			var err error
+			child, err = a.openProfiledChild(name, "")
+			if err != nil {
+				return err
+			}
+			defer child.close()
+		}
+		if nested {
+			return child.agent.withIdleChildPath(rest, id, busy, visit)
+		}
+		if busy {
+			return errors.New("This child is working. Change its model when the turn finishes.")
+		}
+		return visit(child.agent)
+	}
+	if foreground {
+		return a.onInteractiveHost(run)
+	}
+	return run()
+}
+
+func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgent, query string, access func(func(*Agent) error) error) error {
+	var target *Agent
+	var client *provider.Client
+	var original model.TurnSelection
+	err := access(func(child *Agent) error {
+		p := child.Session.AgentProfile()
+		c, _ := a.ChildProvider(p)
+		var ok bool
+		client, ok = c.(*provider.Client)
+		if !ok || child.PickChildModel == nil {
+			return errors.New("model selection unavailable")
+		}
+		target = child
+		original = client.TurnSelection(ctx)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, questionSessionKey{}, row.ID)
+	selected, err := target.chooseChildModel(ctx, client, query)
+	if err != nil || selected.Model == "" {
+		return err
+	}
+	var applied profile.AgentProfile
+	err = access(func(child *Agent) error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		defer child.close()
-		owner = child.agent
+		c, ok := child.Provider.(*provider.Client)
+		if !ok || c.TurnSelection(ctx) != original {
+			return errors.New("The child's model settings changed. Select the model again.")
+		}
+		if err := child.applyChildModel(c, selected, nil); err != nil {
+			return err
+		}
+		target = child
+		applied = child.Session.AgentProfile()
+		return nil
+	})
+	if err == nil {
+		target.announceChildModel(ctx, client, original.Model, applied)
 	}
-	if owner.Session.ID() != row.ID {
-		return errors.New("this child is no longer available")
-	}
-	_, err := owner.selectChildModel(context.WithValue(ctx, questionSessionKey{}, row.ID), query, nil)
 	return err
 }
 

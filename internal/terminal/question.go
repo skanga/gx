@@ -2,10 +2,12 @@ package terminal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
@@ -14,6 +16,7 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/provider"
+	"gx/internal/session"
 	"gx/internal/syntax"
 )
 
@@ -123,7 +126,33 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 	}
 }
 
-func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
+// The input loop knows whether the root scheduler currently owns its children.
+// Use it only to snapshot and commit the choice. Catalog I/O and hooks run
+// outside those visits so the parent keeps accepting work.
+func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveAgent, query string, modelAccess chan<- func(bool)) error {
+	access := func(visit func(*agent.Agent) error) error {
+		reply := make(chan error, 1)
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case modelAccess <- func(foreground bool) { reply <- t.Agent.WithIdleChild(row, foreground, visit) }:
+			}
+			err := <-reply
+			if !errors.Is(err, agent.ErrParentBusy) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+	return t.Agent.SelectListedChildModel(ctx, row, query, access)
+}
+
+func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, client *provider.Client, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
 	p := modelChoices(models, current.Model)
 	if len(p.items) == 0 && query == "" {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
@@ -142,7 +171,7 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name,
 		t.checkChildModel(ctx, child, current, picked, reply)
 	}
 	if query != "" {
-		id, effort, fast, ultra, err := typedModelChoice(child.Provider.(*provider.Client), models, strings.Fields(query))
+		id, effort, fast, ultra, err := typedModelChoice(client, models, strings.Fields(query))
 		if err != nil {
 			return model.TurnSelection{}, err
 		}

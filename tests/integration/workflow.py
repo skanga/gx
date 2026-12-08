@@ -200,6 +200,10 @@ reply_to_rejection = threading.Event()
 rejection_login = threading.Event()
 release_rejection = threading.Event()
 release_rejected_retry = threading.Event()
+parent_model_hold = threading.Event()
+release_parent_model = threading.Event()
+reviewer_started_during_pick = threading.Event()
+release_reviewer_model = threading.Event()
 child_credit_turns = []
 child_credit_options = []
 parent_credit_options = []
@@ -811,6 +815,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     assert release_rejection.wait(12)
                     if len(rejected_child_calls) == 3:
                         assert release_rejected_retry.wait(12)
+                    if "Work through the open picker" in json.dumps(prompt[-1]):
+                        reviewer_started_during_pick.set()
+                        assert release_reviewer_model.wait(20)
                     if not signed_in_reviewer and model == "native-model" and "revise the request" not in json.dumps(prompt[-1]):
                         self.mcp_reply(400, b'{"error":{"type":"invalid_request_error","message":"Gateway-executed tool(s) are not available for this team: gateway.exa_search."}}')
                         return
@@ -818,9 +825,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 else:
                     rejected_parent_calls.append((model, prompt))
                     last = json.dumps(prompt[-1])
+                    if prompt[-1]["role"] == "user" and "Hold parent during model selection" in last:
+                        parent_model_hold.set()
+                        assert release_parent_model.wait(20)
                     followup = "waits for a follow-up" in last and reply_to_rejection.is_set()
                     if prompt[-1]["role"] == "user" and ("Start reviewer" in last or followup):
                         msg = "revise the request" if followup else "Review this."
+                        if "during model selection" in last:
+                            msg = "Work through the open picker"
                         frames = [{"type":"tool-call","toolCallId":"review-"+str(len(rejected_parent_calls)),
                                    "toolName":"subagent","input":{"request":{"action":"message","agent":"reviewer","message":msg}}}]
                     else:
@@ -8561,15 +8573,23 @@ def check_rejected_child():
         "type":"command","command":'cat >> "$GX_HOME/child-model-events"; if test -f "$GX_HOME/block-switch"; then echo child-model-denied >&2; exit 2; fi'}]}]}}))
     subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
     t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    t.send(b"Hold parent during model selection")
+    t.wait_for(parent_model_hold.is_set,"parent request is in flight")
     os.write(t.fd,b"\x18")
     t.expect(b"Agents 2")
     os.write(t.fd,b"\x1b[B\r")
     t.expect(b"Ctrl+X agents")
-    t.send(b"/model")
+    child_draft = b"Unsent reviewer draft"
+    os.write(t.fd,child_draft)
+    t.expect(child_draft)
+    os.write(t.fd,b"\x10")
     t.expect(b"Choose a model for reviewer")
     t.expect(b"Model [")
     os.write(t.fd,b"\x1b")
     t.expect(b"Ctrl+X agents")
+    t.expect(child_draft)
+    assert all(child_draft.decode() not in json.dumps(prompt) for _,prompt in rejected_child_calls)
+    os.write(t.fd,b"\x15")
     t.send(b"/model native-model invalid-effort")
     t.expect(b"usage: /model")
     assert len(rejected_child_calls)==5
@@ -8586,6 +8606,15 @@ def check_rejected_child():
     t.wait_for(lambda:json.loads(child_state.read_text())["AgentProfile"]["Model"]=="native-model",
                "save the idle child's model")
     assert len(rejected_child_calls)==5
+    assert not release_parent_model.is_set()
+    t.expect(b"Model: native-model")
+    os.write(t.fd,b"\x10")
+    t.expect(b"Model [")
+    release_parent_model.set()
+    t.expect(b"Parent ready.")
+    t.expect(b"Model [")
+    t.send(b"native-model")
+    t.expect(b"Ctrl+X agents")
     os.write(t.fd,b"\x0f")
     t.expect(b"gx> ")
     t.close()
@@ -8607,6 +8636,33 @@ def check_rejected_child():
     t.expect(b"gx> ")
     t.close()
 
+    # Keep the picker open while the parent delegates new work to its target.
+    # Confirming the stale choice must leave the live request and profile alone.
+    release_parent_model.clear()
+    parent_model_hold.clear()
+    t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    t.send(b"Start reviewer: Hold parent during model selection")
+    t.wait_for(parent_model_hold.is_set, "parent has not delegated yet")
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/model")
+    t.expect(b"Model [")
+    try:
+        release_parent_model.set()
+        t.wait_for(reviewer_started_during_pick.is_set, "parent starts its child with the picker open")
+        t.send(b"native-model")
+        t.expect(b"This child is working")
+        assert json.loads(child_state.read_text())["AgentProfile"]["Model"]=="alternate"
+        assert rejected_child_calls[-1][0]=="alternate"
+    finally:
+        release_parent_model.set()
+        release_reviewer_model.set()
+    os.write(t.fd,b"\x0f")
+    t.expect(b"gx> ")
+    t.close()
+
     env["GX_HOME"] = str(tmp / "rejected-close")
     Path(env["GX_HOME"]).mkdir()
     (Path(env["GX_HOME"]) / "settings.json").write_text('{"session_titles":false}')
@@ -8619,10 +8675,10 @@ def check_rejected_child():
     t.expect(b"Agents 1")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
-    assert len(rejected_child_calls)==9
+    assert len(rejected_child_calls)==10
     reply_to_rejection.set()
     t.send(b"Start reviewer with feedback")
-    t.wait_for(lambda:len(rejected_child_calls)==11,"parent feedback continues the waiting child")
+    t.wait_for(lambda:len(rejected_child_calls)==12,"parent feedback continues the waiting child")
     assert "revise the request" in json.dumps(rejected_child_calls[-1][1][-1])
     t.close()
 
@@ -8646,7 +8702,7 @@ def check_rejected_child():
         t.expect(b"verify code ABCD-EFGH")
         t.expect(b"Choose a Vercel team")
         os.write(t.fd,b"2")
-        t.wait_for(lambda:len(rejected_child_calls)==13,"fresh login continues the waiting child")
+        t.wait_for(lambda:len(rejected_child_calls)==14,"fresh login continues the waiting child")
         assert json.loads(login.read_text())["team_id"] == "team_two"
         t.close()
     finally:

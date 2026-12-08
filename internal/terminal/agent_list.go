@@ -286,6 +286,8 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	}
 	c := l.draft()
 	switch {
+	case !ev.pasted && ev.key == 16:
+		return "/model", true
 	case ev.pasted:
 		c.insertPaste(ev.line, false)
 	case ev.key == '\r' || ev.key == '\n':

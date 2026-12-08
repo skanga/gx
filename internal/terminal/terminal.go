@@ -97,6 +97,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 type question struct {
 	showOnParent bool
 	modelPicker  *sessionPicker
+	returnChild  string
 	advanceModel func(*sessionPicker) *sessionPicker
 	submitModel  func(chan string)
 	replyDraft   *composer
@@ -1796,6 +1797,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var directChildID string
 	var modelCommandChild *session.LiveAgent
 	var modelCommandNotice string
+	var modelCommandDone chan error
+	var cancelModelCommand context.CancelFunc
+	modelAccess := make(chan func(bool))
+	stopModelCommand := func() {
+		if modelCommandDone != nil {
+			cancelModelCommand()
+			<-modelCommandDone
+			modelCommandDone, modelCommandChild, cancelModelCommand = nil, nil, nil
+			modelCommandNotice = ""
+		}
+	}
+	defer stopModelCommand()
 	var initialMainTurns int
 	var childFinished <-chan error
 	var directErr error
@@ -2314,6 +2327,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var tabDeadline time.Time
 	settledStatus := programIdle
 	t.joinForSessionSwitch = func() (int, error) {
+		stopModelCommand()
 		if done == nil {
 			return 0, nil
 		}
@@ -2378,7 +2392,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var closeTick <-chan time.Time
 	closeOrQueue := func(row session.LiveAgent, finish func(error)) (bool, error) {
 		if modelCommandChild != nil && (row.ID == modelCommandChild.ID || strings.HasPrefix(modelCommandChild.Address, row.Address+"/")) {
-			cancel()
+			cancelModelCommand()
 		}
 		err := t.Agent.CloseListedChild(row, done != nil)
 		if !errors.Is(err, agent.ErrParentBusy) {
@@ -2659,6 +2673,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				pager.agents.approvalOffset = 0
 				pager.render(t, 0)
 				continue
+			}
+			if q.modelPicker != nil && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+				q.returnChild = q.childID
 			}
 			closePager()
 			disarmEscape()
@@ -3060,6 +3077,25 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				pager.render(t, 0)
 			}
 			childFinished = nil
+		case visit := <-modelAccess:
+			visit(done != nil)
+		case err := <-modelCommandDone:
+			cancelModelCommand()
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.print(clean(err.Error()) + "\n")
+			}
+			if pager != nil && pager.agents != nil && pager.agents.selected == modelCommandChild.ID {
+				pager.agents.notice = modelCommandNotice
+				if modelCommandNotice == "" {
+					pager.agents.notice = "Model: " + clean(modelCommandChild.DisplayLabels(session.AgentDisplayLabels{}).Model)
+				}
+				if err != nil {
+					pager.agents.notice = clean(err.Error())
+				}
+			}
+			modelCommandDone, modelCommandChild, cancelModelCommand = nil, nil, nil
+			modelCommandNotice = ""
+			redraw()
 		case err := <-done:
 			if restoreEcho != nil {
 				restoreEcho()
@@ -3103,26 +3139,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				inspecting, details = nil, nil
 				cancel()
 				cancel, done = nil, nil
-				redraw()
-				continue
-			}
-			if modelCommandChild != nil {
-				cancel()
-				cancel, done, cancelTurn = nil, nil, nil
-				if err != nil && !errors.Is(err, context.Canceled) {
-					t.print(clean(err.Error()) + "\n")
-				}
-				if pager != nil && pager.agents != nil && pager.agents.selected == modelCommandChild.ID {
-					pager.agents.notice = modelCommandNotice
-					if modelCommandNotice == "" {
-						pager.agents.notice = "Model: " + clean(modelCommandChild.DisplayLabels(session.AgentDisplayLabels{}).Model)
-					}
-					if err != nil {
-						pager.agents.notice = clean(err.Error())
-					}
-				}
-				modelCommandChild = nil
-				modelCommandNotice = ""
 				redraw()
 				continue
 			}
@@ -3217,7 +3233,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			cancel = nil
 			cancelTurn = nil
 			done = nil
-			if waiting != nil {
+			childPickerOpen := modelCommandChild != nil && waiting != nil && waiting.modelPicker != nil && waiting.childID == modelCommandChild.ID && waiting.ctx.Err() == nil
+			if waiting != nil && !childPickerOpen {
 				if pager != nil && pager.agents != nil && pager.agents.approval == waiting {
 					pager.agents.approval = nil
 				} else {
@@ -3348,7 +3365,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
-			if statusOffset >= 0 {
+			if childPickerOpen {
+				redraw()
+			} else if statusOffset >= 0 {
 				statusOffset = drawStatus(statusOffset)
 			} else if picker != nil {
 				prefix = picker.prefix()
@@ -3558,20 +3577,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							case len(fields) > 4:
 								list.notice = "Usage: /model [id [effort [normal|fast|ultrafast]]]"
 							case waiting.rejectedChild() && waiting.childID == row.ID:
-								list.draft().remember(prompt)
+								if ev.key != 16 {
+									list.draft().remember(prompt)
+								}
 								waiting.response <- prompt
 								dismissQuestion()
 								list.notice = ""
-							case done != nil:
-								list.notice = "A turn is active. Change the model after it finishes."
+							case modelCommandDone != nil:
+								list.notice = "A model selection is already open."
 							default:
 								query := strings.TrimSpace(strings.TrimPrefix(prompt, "/model"))
-								list.draft().remember(prompt)
-								ctx := startTurnContext()
-								modelCommandChild = &row
-								done = make(chan error, 1)
+								if ev.key != 16 {
+									list.draft().remember(prompt)
+								}
+								ctx, stop := context.WithCancel(turns)
+								modelCommandChild, cancelModelCommand = &row, stop
+								modelCommandDone = make(chan error, 1)
 								list.notice = "Loading models…"
-								go func(result chan error) { result <- t.Agent.SelectListedChildModel(ctx, row, query) }(done)
+								go func(result chan error) { result <- t.selectListedChildModel(ctx, row, query, modelAccess) }(modelCommandDone)
 							}
 							pager.render(t, 0)
 							continue
@@ -3892,8 +3915,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					waiting.response <- ""
 				}
-				if modelCommandChild != nil && waiting.childID == modelCommandChild.ID {
-					initialEvent <- inputEvent{agentID: modelCommandChild.ID}
+				if waiting.returnChild != "" {
+					initialEvent <- inputEvent{agentID: waiting.returnChild}
 				}
 				dismissQuestion()
 				t.draw(prefix, &input)
