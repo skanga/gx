@@ -60,18 +60,25 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
 	}
 	actions := []recoveryAction{retryRequest, changeRequestModel, cancelRequest}
-	if child == "" && cause == "invalid_request" {
-		entry = agent.Question{Text: model.ErrRequestRejected.Error() + " · press Esc", Options: []agent.QuestionOption{{Label: "Retry", Description: "Press Enter to send the request again."}}}
+	if cause == "too_long" || cause == "invalid_request" {
+		reason, hint := model.ErrRequestRejected.Error(), "press Esc"
+		if cause == "too_long" {
+			reason, hint = "Still too long after compacting", "press Esc and shorten your message"
+		}
+		entry = agent.Question{Text: reason + " · " + hint, Options: []agent.QuestionOption{{Label: "Retry", Description: "Press Enter to send the request again."}}}
 		actions = []recoveryAction{retryRequest}
-	} else if cause == "invalid_request" {
-		actions = []recoveryAction{retryRequest, signInForRequest, changeRequestModel, openWaitingChild, stopWaitingChild}
-		entry.Text = child + ": " + model.ErrRequestRejected.Error()
-		entry.Options = []agent.QuestionOption{
-			{Label: "Retry"},
-			{Label: "Sign in"},
-			{Label: "Change model"},
-			{Label: "Open " + child + "'s screen"},
-			{Label: "Stop " + child},
+		if child != "" {
+			entry.Text = child + ": " + reason
+			entry.Options[0].Description = ""
+			if cause == "invalid_request" {
+				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Sign in"})
+				actions = append(actions, signInForRequest)
+			}
+			entry.Options = append(entry.Options,
+				agent.QuestionOption{Label: "Change model"},
+				agent.QuestionOption{Label: "Open " + child + "'s screen"},
+				agent.QuestionOption{Label: "Stop " + child})
+			actions = append(actions, changeRequestModel, openWaitingChild, stopWaitingChild)
 		}
 	}
 	for {

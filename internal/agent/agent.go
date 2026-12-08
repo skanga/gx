@@ -847,7 +847,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return changed, err
 	}
 	var submitted, visionRequired bool
-	request := func(ctx context.Context, rebuilt bool) (answer model.Message, requestErr error) {
+	request := func(ctx context.Context, afterOverflow bool) (answer model.Message, requestErr error) {
+		rebuilt := afterOverflow
 		submitted = false
 		progress.providerFailure = nil
 		if a.PlaceSteering != nil {
@@ -985,7 +986,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
 		}
-		return a.requestWithRetry(requestCtx, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
+		return a.requestWithRetry(requestCtx, afterOverflow, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
 			restart := func() {
 				if obsolete == 0 {

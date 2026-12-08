@@ -194,6 +194,8 @@ revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
 rejected_root_calls = []
+oversized_child_requests = []
+oversized_root_requests = []
 rejected_child_calls = []
 rejected_parent_calls = []
 reply_to_rejection = threading.Event()
@@ -800,6 +802,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer rejected-fixture" or signed_in_reviewer:
                 prompt = request["prompt"]
                 model = self.headers["ai-language-model-id"]
+                if not request.get("tools"):
+                    self.mcp_reply(200, b'data: {"type":"text-delta","delta":"The reviewer completed the earlier request."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
+                    return
+                if "Check the oversized root request" in json.dumps(prompt[-1]):
+                    oversized_root_requests.append(prompt)
+                    self.mcp_reply(400, b'{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}')
+                    return
                 if "Reject my root request" in json.dumps(prompt[-1]) and "You are the subagent" not in json.dumps(prompt[0]):
                     rejected_root_calls.append(prompt)
                     if len(rejected_root_calls) == 3:
@@ -811,6 +820,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     self.mcp_reply(200,b'data: {"type":"text-delta","delta":"Root recovered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',"text/event-stream")
                     return
                 if "You are the subagent" in json.dumps(prompt[0]):
+                    if "Check the oversized request" in json.dumps(prompt[-1]):
+                        oversized_child_requests.append(prompt)
+                        if len(oversized_child_requests) <= 2:
+                            self.mcp_reply(400, b'{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}')
+                            return
                     rejected_child_calls.append((model, prompt))
                     assert release_rejection.wait(12)
                     if len(rejected_child_calls) == 3:
@@ -821,7 +835,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     if not signed_in_reviewer and model == "native-model" and "revise the request" not in json.dumps(prompt[-1]):
                         self.mcp_reply(400, b'{"error":{"type":"invalid_request_error","message":"Gateway-executed tool(s) are not available for this team: gateway.exa_search."}}')
                         return
-                    frames = [{"type":"text-delta","delta":"Reviewer recovered."}]
+                    answer = "Oversized request recovered." if "Check the oversized request" in json.dumps(prompt[-1]) else "Reviewer recovered."
+                    frames = [{"type":"text-delta","delta":answer}]
                 else:
                     rejected_parent_calls.append((model, prompt))
                     last = json.dumps(prompt[-1])
@@ -831,6 +846,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     followup = "waits for a follow-up" in last and reply_to_rejection.is_set()
                     if prompt[-1]["role"] == "user" and ("Start reviewer" in last or followup):
                         msg = "revise the request" if followup else "Review this."
+                        if "with oversized input" in last:
+                            msg = "Check the oversized request"
                         if "during model selection" in last:
                             msg = "Work through the open picker"
                         frames = [{"type":"tool-call","toolCallId":"review-"+str(len(rejected_parent_calls)),
@@ -8704,6 +8721,28 @@ def check_rejected_child():
         os.write(t.fd,b"2")
         t.wait_for(lambda:len(rejected_child_calls)==14,"fresh login continues the waiting child")
         assert json.loads(login.read_text())["team_id"] == "team_two"
+        t.expect(b"Parent ready.")
+        t.send(b"Start reviewer with oversized input")
+        t.expect(b"reviewer: Still too long after compacting")
+        t.expect(b"Open reviewer's screen")
+        assert len(oversized_child_requests) == 2
+        assert "compacted_conversation" in json.dumps(oversized_child_requests[1])
+        t.close(terminate=True)
+        t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+        t.expect(b"reviewer: Still too long after compacting")
+        assert len(oversized_child_requests) == 2
+        os.write(t.fd, b"3")
+        t.expect(b"Enter to retry")
+        os.write(t.fd, b"\r")
+        t.wait_for(lambda: len(oversized_child_requests) == 3, "user retries the compacted child request")
+        t.expect(b"Oversized request recovered.")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
+        t.send(b"Check the oversized root request")
+        t.expect(b"Still too long after compacting")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"Interrupted.")
+        assert len(oversized_root_requests) == 2
         t.close()
     finally:
         rejection_login.clear()

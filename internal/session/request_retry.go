@@ -9,15 +9,16 @@ import (
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
 type RequestRetry struct {
-	ServerStreak      int
-	FilterResends     int
-	AwaitFilterChoice bool
-	RejectedNotice    string `json:",omitempty"`
-	CreditsNotice     string `json:",omitempty"`
-	NoFast            bool
-	Attempt           int
-	Backoff, Offline  int
-	Cause             string
+	ServerStreak        int
+	FilterResends       int
+	AwaitFilterChoice   bool
+	RejectedNotice      string `json:",omitempty"`
+	AwaitShorterRequest bool   `json:",omitempty"`
+	CreditsNotice       string `json:",omitempty"`
+	NoFast              bool
+	Attempt             int
+	Backoff, Offline    int
+	Cause               string
 }
 
 func (s *Session) RequestRetry() RequestRetry {
@@ -66,6 +67,7 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 	next := s.state
 	next.AgentProfile = &p
 	retry.CreditsNotice, retry.RejectedNotice = "", ""
+	retry.AwaitShorterRequest = false
 	next.RequestRetry = &retry
 	for i := len(next.Messages) - 1; i >= 0; i-- {
 		m := next.Messages[i]

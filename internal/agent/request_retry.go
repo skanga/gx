@@ -47,12 +47,18 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 	notice := r.CreditsNotice
 	state := "has a question"
 	parentNote := "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them."
-	if r.RejectedNotice != "" {
+	if r.AwaitShorterRequest {
+		notice = "Still too long after compacting · press Esc and shorten your message"
+		parentNote = "gx: my last request failed and waits for the user (Still too long after compacting). Only the user can continue it from their view, so tell them."
+	} else if r.RejectedNotice != "" {
 		notice = r.RejectedNotice
 		state = "waiting"
 		parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
 	}
 	if a.ContinueAfterFailure == nil {
+		if r.AwaitShorterRequest {
+			return model.ErrContextOverflow
+		}
 		if r.RejectedNotice != "" {
 			return model.ErrRequestRejected
 		}
@@ -92,6 +98,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		return errChildModelChanged
 	}
 	r.CreditsNotice, r.RejectedNotice = "", ""
+	r.AwaitShorterRequest = false
 	return nil
 }
 
@@ -266,7 +273,7 @@ func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgen
 	return err
 }
 
-func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
+func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
 	r := a.Session.RequestRetry()
 	show := func(state, message string) {
 		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt, Cause: r.Cause}
@@ -288,7 +295,8 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		r.AwaitFilterChoice = false
 		return nil
 	}
-	if r.CreditsNotice != "" || r.RejectedNotice != "" {
+	afterOverflow = afterOverflow || r.AwaitShorterRequest
+	if r.CreditsNotice != "" || r.RejectedNotice != "" || r.AwaitShorterRequest {
 		if err := a.awaitRequestChoice(ctx, &r); err != nil {
 			return model.Message{}, err
 		}
@@ -324,8 +332,11 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 			return model.Message{}, ctx.Err()
 		}
 		rejected := errors.Is(err, model.ErrRequestRejected)
-		if a.ContinueAfterFailure != nil && (rejected || errors.Is(err, model.ErrOutOfCredits)) {
-			if rejected {
+		tooLong := afterOverflow && errors.Is(err, model.ErrContextOverflow)
+		if a.ContinueAfterFailure != nil && (tooLong || rejected || errors.Is(err, model.ErrOutOfCredits)) {
+			if tooLong {
+				r.Cause, r.AwaitShorterRequest = "too_long", true
+			} else if rejected {
 				r.Cause, r.RejectedNotice = "invalid_request", err.Error()
 				var diagnostic interface{ RecoveryNotice() string }
 				if errors.As(err, &diagnostic) {
