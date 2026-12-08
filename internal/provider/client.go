@@ -913,7 +913,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
-			var dailyLimit error
+			var googleFailure error
 			var updatesRefused bool
 			var forbidden string
 			var noPass bool
@@ -928,14 +928,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				raw := readDetail()
 				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
 			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				detail := readDetail()
-				quota = quotaExceeded(detail)
-				if c.google() {
-					dailyLimit = googleDailyLimit(detail, name, resp.Header.Get("Retry-After"))
-				}
-			}
-			if resp.StatusCode == http.StatusBadRequest {
+			if c.google() {
+				googleFailure = googleResponseFailure(resp, readDetail(), name, cred.AccessToken)
+			} else if resp.StatusCode == http.StatusTooManyRequests {
+				quota = quotaExceeded(readDetail())
+			} else if resp.StatusCode == http.StatusBadRequest {
 				detail := readDetail()
 				updatesRefused = c.Protocol == "gateway" && refusesGatewayEffortUpdates(detail)
 				overflow = isContextOverflow(string(detail))
@@ -947,8 +944,8 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if cause != nil {
 				return nil, cause
 			}
-			if dailyLimit != nil {
-				return nil, dailyLimit
+			if googleFailure != nil {
+				return nil, googleFailure
 			}
 			if updatesRefused {
 				return nil, errGatewayUpdatesRefused
@@ -998,9 +995,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				c.rejectHelper(lease)
 			}
 			if resp.StatusCode == 401 {
-				if c.google() {
-					return nil, httpFailure{status: 401, detail: "Google rejected the Gemini API key"}
-				}
+
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}

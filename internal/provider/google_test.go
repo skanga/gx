@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/gateway"
 	"gx/internal/model"
@@ -153,4 +155,45 @@ func TestGoogleStreamRecovery(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGeminiRateLimitBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		body, header string
+		label, delay uint64
+	}{
+		{`{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2.01s"}]}}`, "9", 3, 9},
+		{`{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2.01s"}]}}`, "", 3, 3},
+		{"unreadable", "", 15, 15},
+		{"unreadable", "4", 4, 4},
+	} {
+		err := googleResponseFailure(&http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {tc.header}}}, []byte(tc.body), "fixture", "")
+		var retry *model.RetryFailure
+		if !errors.As(err, &retry) || retry.After != time.Duration(tc.delay)*time.Second || retry.Error() != fmt.Sprintf("Rate limited by Gemini; retry in %d s.", tc.label) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGoogleHTTPRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		status             int
+		body, kind, notice string
+	}{
+		{400, `{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}`, "forbidden", "gx login google --api-key"},
+		{400, `{"error":{"message":"User location is not supported."}}`, "invalid_request", "current location"},
+		{400, `{"error":{"message":"Stored interactions are unavailable."}}`, "invalid_request", "stateless mode"},
+		{403, `{"error":{"message":"test \u0066ixture-key refused"}}`, "forbidden", "test [redacted] refused"},
+		{403, `{"error":{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}`, "forbidden", "disabled for this Google project"},
+		{404, `{}`, "provider_error", "not allowlisted"},
+	} {
+		c := Client{Protocol: "google", Model: GoogleDefaultModel, APIKey: "fixture-key", HTTP: &http.Client{Transport: googleTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}}
+		_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)
+		var failure interface{ FailureKind() string }
+		if !errors.As(err, &failure) || failure.FailureKind() != tc.kind || !strings.Contains(err.Error(), tc.notice) || strings.Contains(err.Error(), "fixture-key") {
+			t.Fatalf("HTTP %d: %v", tc.status, err)
+		}
+	}
 }

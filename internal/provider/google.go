@@ -3,10 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gx/internal/model"
@@ -93,74 +90,3 @@ func googleBody(name, effort string, history []model.Message, tools []model.Tool
 func googleArguments(raw string) bool {
 	return strings.HasPrefix(strings.TrimSpace(raw), "{") && validJSONWithinDepth(raw, 64)
 }
-
-var googlePlanLimit = regexp.MustCompile("(?i)reached today's .*? limit")
-var googleDailyRate = regexp.MustCompile(`(?i)rate limit exceeded(?: for model \S+)? \(limit: ([0-9]+) (?:tokens|requests) per day\)`)
-
-// Format a daily quota notice using the requested model, so text and credentials
-// echoed by the server never enter the session.
-func googleDailyLimit(raw []byte, name, after string) error {
-	var envelope struct {
-		Error struct {
-			Message string
-			Details []struct {
-				Type       string `json:"@type"`
-				RetryDelay string
-				Violations []struct {
-					QuotaID    string
-					QuotaValue json.RawMessage
-				}
-			}
-		}
-	}
-	if json.Unmarshal(raw, &envelope) != nil {
-		return nil
-	}
-	rate := googleDailyRate.FindStringSubmatch(envelope.Error.Message)
-	daily := googlePlanLimit.MatchString(envelope.Error.Message) || rate != nil
-	unavailable := rate != nil && strings.Trim(rate[1], "0") == ""
-	for _, d := range envelope.Error.Details {
-		switch d.Type {
-		case "type.googleapis.com/google.rpc.QuotaFailure":
-			for _, v := range d.Violations {
-				if strings.Contains(v.QuotaID, "PerDay") {
-					daily = true
-					value := strings.Trim(string(v.QuotaValue), `"`)
-					unavailable = unavailable || value == "null" || strings.Trim(value, "0") == ""
-				}
-			}
-		case "type.googleapis.com/google.rpc.RetryInfo":
-			if seconds, ok := strings.CutSuffix(d.RetryDelay, "s"); ok {
-				if _, err := strconv.ParseUint(seconds, 10, 32); err == nil {
-					after = seconds
-				}
-			}
-		}
-	}
-	if unavailable {
-		return googleUnavailable{httpFailure{status: 429, detail: "Gemini model " + name + " is unavailable on this route. Switch to a supported Gemini model."}}
-	}
-	if !daily {
-		return nil
-	}
-	detail := "Daily limit reached for " + name
-	if seconds, err := strconv.ParseUint(strings.TrimSpace(after), 10, 64); err == nil {
-		hours, minutes := seconds/3600, seconds%3600/60
-		var parts []string
-		if hours > 0 {
-			parts = append(parts, fmt.Sprintf("%d h", hours))
-		}
-		if minutes > 0 {
-			parts = append(parts, fmt.Sprintf("%d min", minutes))
-		}
-		if len(parts) == 0 {
-			parts = append(parts, "under a minute")
-		}
-		detail += "; resets in " + strings.Join(parts, " ")
-	}
-	return httpFailure{status: 429, quota: true, detail: detail + ". Switch models or try again after reset."}
-}
-
-type googleUnavailable struct{ httpFailure }
-
-func (googleUnavailable) FailureKind() string { return "invalid_request" }
