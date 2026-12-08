@@ -1,8 +1,10 @@
 package googleauth
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -13,7 +15,7 @@ func TestBrowserRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := url.Parse(flow.authorizationURL())
+	link, err := url.Parse(flow.authorizationURL(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,5 +39,34 @@ func TestBrowserRequest(t *testing.T) {
 	}
 	if code, err := flow.callbackCode(" \t" + valid + "\n"); err != nil || code != "4/hello+there" {
 		t.Fatal("valid callback failed", err)
+	}
+}
+
+func TestGoogleConsentRetry(t *testing.T) {
+	for _, answer := range []bool{false, true} {
+		confirmations, calls := 0, 0
+		ui := LoginUI{ConfirmConsent: func(context.Context) (bool, error) { confirmations++; return answer, nil }}
+		err := loginWithConsent(context.Background(), ui, func(force bool) error {
+			calls++
+			f, err := prepareBrowser("client", "secret", 5432)
+			if err != nil {
+				return err
+			}
+			u, err := url.Parse(f.authorizationURL(force))
+			if err != nil {
+				return err
+			}
+			if (u.Query().Get("prompt") == "consent") != (calls == 2) {
+				t.Fatal("wrong consent prompt")
+			}
+			return errScopeMissing
+		})
+		expected := 1
+		if answer {
+			expected++
+		}
+		if !errors.Is(err, errScopeMissing) || calls != expected || confirmations != 1 {
+			t.Fatal("unexpected consent retries", calls, confirmations, err)
+		}
 	}
 }

@@ -1897,6 +1897,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				},
 				Notice: func(s string) { t.print(s + "\n") }, ReadLine: loginPaste.read,
 			}
+			ui.ConfirmConsent = func(ctx context.Context) (bool, error) {
+				t.print("Google did not grant permission to run Gemini models on your plan. Retry sign-in and ask for permission again? [y/N]\n")
+				answer, err := ui.ReadLine(ctx)
+				answer = strings.TrimSpace(answer)
+				return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
+			}
+
 		}
 		go func(result chan error) {
 			if ui.Present != nil {

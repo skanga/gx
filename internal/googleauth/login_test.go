@@ -75,7 +75,7 @@ func testLoginSavesValidatedAccount(t *testing.T, manual bool) {
 		}
 	}}
 	go func() {
-		done <- serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, ui)
+		done <- serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, ui, false)
 	}()
 	var raw string
 	select {

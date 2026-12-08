@@ -16,9 +16,10 @@ import (
 var desktopClientID, desktopClientSecret string
 
 type LoginUI struct {
-	Present  func(string)
-	Notice   func(string)
-	ReadLine func(context.Context) (string, error)
+	ConfirmConsent func(context.Context) (bool, error)
+	Present        func(string)
+	Notice         func(string)
+	ReadLine       func(context.Context) (string, error)
 }
 
 func Login(ctx context.Context, ui LoginUI) error {
@@ -29,16 +30,33 @@ func Login(ctx context.Context, ui LoginUI) error {
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, ui)
+	return loginWithConsent(ctx, ui, func(force bool) error {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, ui, force)
+	})
 }
 
-func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, ui LoginUI) error {
+func loginWithConsent(ctx context.Context, ui LoginUI, attempt func(bool) error) error {
+	err := attempt(false)
+	if !errors.Is(err, errScopeMissing) || ui.ConfirmConsent == nil {
+		return err
+	}
+	retry, confirmErr := ui.ConfirmConsent(ctx)
+	if confirmErr != nil {
+		return confirmErr
+	}
+	if !retry {
+		return err
+	}
+	return attempt(true)
+}
+
+func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, ui LoginUI, forceConsent bool) error {
 	defer listener.Close()
 	addr := listener.Addr().(*net.TCPAddr)
 	flow, err := prepareBrowser(id, secret, addr.Port)
@@ -79,7 +97,7 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Serve(listener) }()
 	defer srv.Close()
-	ui.Present(flow.authorizationURL())
+	ui.Present(flow.authorizationURL(forceConsent))
 	type inputLine struct {
 		text string
 		err  error

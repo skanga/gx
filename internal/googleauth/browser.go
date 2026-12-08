@@ -45,7 +45,7 @@ func prepareBrowser(clientID, secret string, port int) (*browserFlow, error) {
 	}, nil
 }
 
-func (f *browserFlow) authorizationURL() string {
+func (f *browserFlow) authorizationURL(forceConsent bool) string {
 	challenge := sha256.Sum256([]byte(f.grant.Verifier))
 	q := url.Values{
 		"client_id":             {f.grant.ClientID},
@@ -56,6 +56,9 @@ func (f *browserFlow) authorizationURL() string {
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"state":                 {f.state},
 		"nonce":                 {f.grant.Nonce},
+	}
+	if forceConsent {
+		q.Set("prompt", "consent")
 	}
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode()
 }

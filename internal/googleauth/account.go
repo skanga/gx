@@ -26,6 +26,7 @@ type account struct {
 }
 
 var errInvalidResponse = errors.New("invalid Google token response")
+var errScopeMissing = errors.New("Google did not grant permission to run Gemini models on your Google AI Ultra plan")
 var errInvalidIdentity = errors.New("invalid Google ID token")
 
 func textField(fields map[string]json.RawMessage, name string) string {
@@ -65,7 +66,7 @@ func parseAccount(body []byte, clientID, nonce string, now int64) (*account, err
 		}
 	}
 	if !permitted {
-		return nil, errors.New("Google did not grant permission to run Gemini models on your Google AI Ultra plan")
+		return nil, errScopeMissing
 	}
 	parts := strings.Split(textField(token, "id_token"), ".")
 	if len(parts) != 3 {
