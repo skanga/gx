@@ -736,6 +736,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		partial.WriteString(text)
 		emit(text)
 	}
+	turnWorkspace.ShellToolRules, err = a.mcpRules(&turnWorkspace, a.PermissionMode())
+	if err != nil {
+		return err
+	}
 	tools, behind := turnWorkspace.ToolCatalog()
 	if a.children != nil && turnWorkspace.AllowsAgentTool("subagent") {
 		tools = append(tools, subagentTool)
@@ -1425,6 +1429,15 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if call.ArgumentError != "" {
 		return a.recordSkipped(call, "error", call.ArgumentError)
+	}
+	if call.Name == "shell" || call.Name == "monitor" || outerName == "toolbox" {
+		rules, err := a.mcpRules(w, a.PermissionMode())
+		if err != nil {
+			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
+		}
+		current := *w
+		current.ShellToolRules = rules
+		w = &current
 	}
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))

@@ -34,6 +34,7 @@ type Workspace struct {
 	AttachmentCatalog     func() []model.Image
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
+	ShellToolRules        profile.PermissionRules
 	ShellSteering         *ShellSteering
 	ShellOwner            string
 	NewShellReplay        func() (*os.File, error)

@@ -5018,6 +5018,23 @@ for prompt, choice in [(b"Watch the job.", b"n"), (b"Try the job again.", b"y")]
         assert "(job) started" in result and "newest 20 messages" in result, result
         assert monitor_pid.exists()
 pid = int(monitor_pid.read_text())
+monitor_id = re.search(r"Stop it with action=stop and id=(\S+)\.", result)[1]
+os.kill(pid, 0)
+requests.clear()
+steps = [("shell", {"action": "interact", "session_id": monitor_id, "yield_time_ms": 100}),
+         ("shell", {"action": "stop", "session_id": monitor_id})]
+t.send(b"Read the monitor and stop it with the shell.")
+for _, args in steps:
+    t.expect(f'shell {{"action": "{args["action"]}"'.encode())
+    t.expect(b"Allow? [y/N] ")
+    t.send(b"y")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
+assert len(results) == 2
+for refusal in results:
+    assert f"{monitor_id} is a monitor" in refusal and "output_file" in refusal, refusal
+    assert f"action=stop and id={monitor_id}" in refusal, refusal
 os.kill(pid, 0)
 t.close()
 try:

@@ -46,6 +46,12 @@ func (p ToolPlacement) behind(name string) bool {
 func (w *Workspace) AllowsAgentTool(name string) bool {
 	rules := w.AgentTools
 	name = profile.CanonicalToolName(name)
+	if name == "monitor" && (w.Monitors == nil || !w.AllowsAgentTool("shell") || w.ShellToolRules.DenyAll("monitor")) {
+		return false
+	}
+	if name == "shell" && w.ShellToolRules.DenyAll("shell") {
+		return false
+	}
 	if rules.Allows(name) {
 		return true
 	}
@@ -56,7 +62,7 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	case "skill", "mcp_select_tool", "capability_search":
 		return rules.Allows("toolbox")
 	case "toolbox":
-		if w.Monitors != nil && w.Placement.behind("monitor") && rules.Allows("monitor") {
+		if w.Placement.behind("monitor") && w.AllowsAgentTool("monitor") {
 			return true
 		}
 		if w.Placement.behind("web_search") && rules.Allows("web_search") {

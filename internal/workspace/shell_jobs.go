@@ -442,7 +442,7 @@ func (s *shellJobs) control(ctx context.Context, a *Action) (string, error) {
 		return "", errors.New("shell session no longer exists")
 	}
 	if j.monitoring {
-		return "", fmt.Errorf("%s is a monitor. Its output arrives as messages. Use the monitor tool with action=stop and id=%s to end it.", j.id, j.id)
+		return "", fmt.Errorf("%s is a monitor. Its output arrives as messages. Read the output_file named in a message for the log. Use the monitor tool with action=stop and id=%s to end it.", j.id, j.id)
 	}
 	if req.Action == "stop" {
 		if err := j.stop(ctx, req.Force); err != nil {
