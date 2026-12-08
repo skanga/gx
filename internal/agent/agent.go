@@ -1264,6 +1264,19 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if result := permissionTurn.Preserved(mode, action); result != "" {
 		return false, result, nil
 	}
+	shellAsk := false
+	if action.PermissionTool() == "shell" && mode != "full-access" && a.Profile != "" {
+		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
+		if err != nil {
+			return false, "Cannot read configured permission rules: " + err.Error(), nil
+		}
+		switch rules.Decision("bash", action.ShellCommand()) {
+		case "deny":
+			return false, permissions.PolicyDenied("shell"), nil
+		case "ask":
+			shellAsk = true
+		}
+	}
 	if action.Call.Name == "web_fetch" && (mode != "full-access" || hookDecision == "ask") {
 		var rules profile.PermissionRules
 		if a.Profile != "" {
@@ -1325,7 +1338,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1334,7 +1347,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			}
 		}
 	}
-	if hookDecision == "ask" {
+	if shellAsk || hookDecision == "ask" {
 		return decide("ask", nil, false)
 	}
 	if visionDecision == "ask" {
