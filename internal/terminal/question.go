@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/syntax"
 )
@@ -54,13 +55,26 @@ func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
 	return context.Canceled
 }
 
-func (t *Terminal) pickChildModel(ctx context.Context, name, current string, models []provider.CatalogModel) (string, error) {
-	p := modelChoices(models, current)
+func (t *Terminal) pickChildModel(ctx context.Context, name string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
+	p := modelChoices(models, current.Model)
 	if len(p.items) == 0 {
-		return "", fmt.Errorf("provider returned no models for %s", name)
+		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
 	}
 	label := "Choose a model for " + name + "."
-	return t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
+	var picked model.TurnSelection
+	advance := func(stage *sessionPicker) *sessionPicker {
+		var next *sessionPicker
+		next, picked = t.nextModelStage(stage, models, current)
+		if next != nil && next.label == "Reasoning" {
+			next.childSpeed = current.Speed()
+		}
+		return next
+	}
+	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, advanceModel: advance, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
+	if err != nil || answer == "" {
+		return model.TurnSelection{}, err
+	}
+	return picked, nil
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {

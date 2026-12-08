@@ -74,27 +74,33 @@ func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error
 		if err != nil {
 			return err
 		}
-		selected, err := a.PickChildModel(ctx, a.agentName, c.Model, catalog)
+		selected, err := a.PickChildModel(ctx, a.agentName, c.TurnSelection(ctx), catalog)
 		if err != nil {
 			return err
 		}
-		if selected == "" {
+		if selected.Model == "" {
 			continue
 		}
 		p := a.Session.AgentProfile()
-		p.Model = selected
-		if err := a.Session.SetAgentProfile(p); err != nil {
+		p.Model, p.Speed = selected.Model, selected.Speed()
+		if selected.Effort != "" {
+			p.Effort = selected.Effort
+		}
+		if err := a.Session.ContinueChildOnModel(p, *r); err != nil {
 			return err
 		}
-		if err := a.Session.TrackLive(selected); err != nil {
+		if err := a.Session.TrackLive(p.Model); err != nil {
 			return err
 		}
-		c.Model = selected
-		a.rootAgent().Print(fmt.Sprintf("%s continues with %s\n", a.agentName, selected))
-		r.CreditsNotice = ""
-		if err := a.Session.SaveRequestRetry(*r, false); err != nil {
-			return err
+		c.Model = p.Model
+		c.ReasoningEffort = func() string { return p.Effort }
+		c.FastMode = func() bool { return selected.Fast }
+		c.UltrafastMode = func() bool { return selected.Ultrafast }
+		effort := c.DisplayEffort(p.Model, p.Effort)
+		if effort == "" {
+			effort = "default"
 		}
+		a.rootAgent().Print(fmt.Sprintf("%s continues with %s (effort: %s, speed: %s)\n", a.agentName, p.Model, effort, p.Speed))
 		return errChildModelChanged
 	}
 	r.CreditsNotice = ""

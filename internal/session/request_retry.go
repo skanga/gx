@@ -1,6 +1,10 @@
 package session
 
-import "slices"
+import (
+	"slices"
+
+	"gx/internal/profile"
+)
 
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
@@ -43,5 +47,32 @@ func (s *Session) SaveRequestRetry(r RequestRetry, automaticResend bool) error {
 		}
 	}
 	next.RequestRetry = &r
+	return s.saveMetadata(next)
+}
+
+// ContinueChildOnModel saves the picker choice with the pending resend.
+// A GPT turn that already recorded its effort must decide its update again
+// before the next request can use the newly selected level.
+func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.AgentProfile = &p
+	retry.CreditsNotice = ""
+	next.RequestRetry = &retry
+	for i := len(next.Messages) - 1; i >= 0; i-- {
+		m := next.Messages[i]
+		if m.Role != "user" {
+			continue
+		}
+		if m.TurnEffort != "" && m.TurnEffort != p.Effort {
+			m.TurnEffort = p.Effort
+			m.EffortRevision = 0
+			m.EffortUpdate = ""
+			next.Messages = slices.Clone(next.Messages)
+			next.Messages[i] = m
+		}
+		break
+	}
 	return s.saveMetadata(next)
 }

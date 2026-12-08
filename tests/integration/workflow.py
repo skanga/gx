@@ -194,6 +194,10 @@ revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
 child_credit_turns = []
+child_credit_options = []
+parent_credit_options = []
+child_initial_model = "openai/gpt-6.1-astra"
+child_speed_model = "openai/gpt-6.1-sol"
 sibling_credit_attempts = {"asker1": 0, "asker2": 0}
 sibling_credit_started = threading.Event()
 sibling_credit_delegate = threading.Event()
@@ -308,7 +312,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
-            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer child-credit-fixture","Bearer sibling-credit-fixture"):
+            if self.headers.get("Authorization") == "Bearer child-credit-fixture":
+                rows = [{"id":child_initial_model,"tags":["tool-use"]},
+                        {"id":child_speed_model, "owned_by":"openai", "tags":["tool-use","reasoning"],
+                         "reasoning_options":[{"type":"effort", "values":["low","high"]}],
+                         "pricing":{"fast":{}, "service_tiers":{"ultrafast":{"input":"1","output":"2"}}}}]
+                self.mcp_reply(200,json.dumps({"data":rows}).encode())
+                return
+            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer sibling-credit-fixture"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
                 return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
@@ -778,17 +789,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 model = self.headers["ai-language-model-id"]
                 if "You are the subagent" in json.dumps(request["prompt"][0]):
                     child_credit_turns.append(model)
-                    if model == "native-model":
+                    child_credit_options.append((request.get("reasoning"), request.get("providerOptions", {}), request["prompt"]))
+                    if model == child_initial_model or len(child_credit_turns) == 3:
                         assert release_child_credit.wait(10)
                         self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
                         return
                     frames = [{"type":"text-delta", "delta":"Child recovered."}]
                 else:
                     parent_credit_models.append(model)
+                    parent_credit_options.append((request.get("reasoning"), request.get("providerOptions", {})))
                     if "Unsent parent draft" in json.dumps(request["prompt"][-1]):
                         parent_draft_received.set()
-                    if len(parent_credit_models) == 1:
-                        frames = [{"type":"tool-call", "toolCallId":"delegate", "toolName":"subagent",
+                    if len(parent_credit_models) == 1 or request["prompt"][-1]["role"] == "user" and "Reopen the saved payer" in json.dumps(request["prompt"][-1]):
+                        frames = [{"type":"tool-call", "toolCallId":"delegate-"+str(len(parent_credit_models)), "toolName":"subagent",
                                    "input":{"request":{"action":"message", "agent":"payer", "message":"Run child credit task."}}}]
                     else:
                         frames = [{"type":"text-delta", "delta":"Parent finished."}]
@@ -8187,7 +8200,7 @@ def check_child_credit_recovery():
     state.mkdir()
     (state / "settings.json").write_text(json.dumps({"session_titles": False}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="child-credit-fixture")
-    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    t = Terminal(model=child_initial_model, extra_env=env, second_http=True)
     t.send(b"Delegate the credit fixture.")
     t.expect(b"Parent finished.")
     draft = b"Unsent parent draft"
@@ -8202,17 +8215,50 @@ def check_child_credit_recovery():
     t.expect(b"Model [")
     os.write(t.fd, b"\x1b")
     t.expect(card)
-    assert child_credit_turns == ["native-model"]
+    assert child_credit_turns == [child_initial_model]
     os.write(t.fd, b"2")
     t.expect(b"Model [")
-    t.send(b"alternate")
-    t.expect(b"payer continues with alternate")
+    t.send(child_speed_model.encode())
+    t.expect(b"Reasoning [")
+    t.send(b"high")
+    t.expect(b"Speed [")
+    os.write(t.fd, b"\x1b[D")
+    t.expect(b"Reasoning [")
+    os.write(t.fd, b"\r")
+    t.expect(b"Speed [")
+    assert child_credit_turns == [child_initial_model]
+    t.send(b"fast")
+    t.expect(f"payer continues with {child_speed_model} (effort: high, speed: fast)".encode())
     t.expect(draft)
     t.send(b"")
     t.expect(b"Parent finished.")
-    assert child_credit_turns == ["native-model", "alternate"]
+    assert child_credit_turns == [child_initial_model, child_speed_model]
     assert parent_draft_received.wait(5)
-    assert set(parent_credit_models) == {"native-model"}
+    assert set(parent_credit_models) == {child_initial_model}
+    t.close()
+    t = Terminal(True, model=child_initial_model, extra_env=env, second_http=True)
+    t.send(b"Reopen the saved payer")
+    t.wait_for(lambda: len(child_credit_turns) == 3, "the resumed child uses its saved model options")
+    assert child_credit_turns[-1] == child_speed_model
+    for effort, options, _ in child_credit_options[1:]:
+        assert effort == "high" and options["gateway"]["speed"] == "fast", (effort, options)
+    t.expect(card)
+    os.write(t.fd, b"2")
+    t.expect(b"Model [")
+    os.write(t.fd, b"\r")
+    t.expect(b"Reasoning [")
+    t.expect("⚡︎ fast".encode())
+    t.send(b"low")
+    t.expect(b"Speed [")
+    t.send(b"ultrafast")
+    t.expect(f"payer continues with {child_speed_model} (effort: low, speed: ultrafast)".encode())
+    t.wait_for(lambda: len(child_credit_options) == 4, "the child retries at ultrafast speed")
+    effort, options, prompt = child_credit_options[-1]
+    assert options["openai"]["serviceTier"] == "ultrafast" and options["gateway"]["only"] == ["openai"]
+    assert effort == "high" and any(part.get("providerOptions", {}).get("openai", {}).get("reasoningEffortUpdate") == "low"
+                                    for part in prompt), (effort, prompt)
+    assert all(not effort and not opts.get("gateway", {}).get("speed") and not opts.get("openai", {}).get("serviceTier")
+               for effort,opts in parent_credit_options)
     t.close()
 
 

@@ -127,7 +127,7 @@ type Agent struct {
 	RetryStatus             func(model.RetryStatus)
 	ContinueFiltered        func(context.Context) error
 	ContinueAfterCredits    func(context.Context, string) error
-	PickChildModel          func(context.Context, string, string, []provider.CatalogModel) (string, error)
+	PickChildModel          func(context.Context, string, model.TurnSelection, []provider.CatalogModel) (model.TurnSelection, error)
 	RetryBudget             time.Duration
 	ShowQuestionResult      func(status, result string) bool
 	AskQuestions            func(context.Context, []Question) ([]string, error)
@@ -1065,7 +1065,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, session.ErrSteered) || errors.Is(err, errChildModelChanged) {
+		if errors.Is(err, errChildModelChanged) {
+			if gatewayEffort != "" {
+				gatewayEffort = effortProvider.GatewayTurnEffort()
+			}
+			continue
+		}
+		if errors.Is(err, session.ErrSteered) {
 			continue
 		}
 		if errors.Is(err, model.ErrOutputLimit) && reply.OutputCut != nil {

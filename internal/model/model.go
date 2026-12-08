@@ -101,6 +101,16 @@ type TurnSelection struct {
 	Fast, Ultrafast         bool
 }
 
+func (s TurnSelection) Speed() string {
+	if s.Ultrafast {
+		return "ultrafast"
+	}
+	if s.Fast {
+		return "fast"
+	}
+	return "normal"
+}
+
 type Message struct {
 	RuntimeBase   string `json:",omitempty"` // Frozen instructions captured at this boundary.
 	RuntimeUpdate string `json:",omitempty"` // Later instructions applied after this boundary.

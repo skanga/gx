@@ -981,8 +981,8 @@ func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func
 			child.Model = p.Model
 		}
 		child.Routing = client.Routing
-		child.FastMode = client.FastMode
-		child.UltrafastMode = client.UltrafastMode
+		child.FastMode = func() bool { return p.Speed == "fast" }
+		child.UltrafastMode = func() bool { return p.Speed == "ultrafast" }
 		child.ReasoningEffort = client.ReasoningEffort
 		if p.Effort != "" {
 			child.ReasoningEffort = func() string { return p.Effort }

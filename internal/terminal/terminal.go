@@ -97,6 +97,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 type question struct {
 	showOnParent bool
 	modelPicker  *sessionPicker
+	advanceModel func(*sessionPicker) *sessionPicker
 	replyDraft   *composer
 	agentName    string
 	childID      string
@@ -3679,6 +3680,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if waiting != nil && waiting.modelPicker != nil {
 				p := waiting.modelPicker
 				choice := ""
+				if ev.key == left && p.previous != nil {
+					waiting.modelPicker = p.previous
+					t.hide()
+					p.previous.showRows(t)
+					t.drawPicker(p.previous, p.previous.prefix())
+					continue
+				}
+				if ev.key == right {
+					ev.key = '\r'
+				}
 				if ev.key != 27 && ev.key != 3 && ev.key != 4 {
 					done, err := p.input(ev)
 					if err != nil {
@@ -3688,7 +3699,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.drawPicker(p, p.prefix())
 						continue
 					}
-					choice = p.items[p.selected].id
+					if next := waiting.advanceModel(p); next != nil {
+						waiting.modelPicker = next
+						t.drawPicker(next, next.prefix())
+						continue
+					}
+					choice = "selected"
 				}
 				waiting.response <- choice
 				dismissQuestion()

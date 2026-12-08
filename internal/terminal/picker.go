@@ -37,6 +37,7 @@ type sessionPicker struct {
 	previous              *sessionPicker
 	candidate             provider.CatalogModel
 	effort                string
+	childSpeed            string
 }
 
 func (t *Terminal) openResumePicker() *sessionPicker {
@@ -143,6 +144,12 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		}
 		if p.query != "" {
 			text = p.query + " → " + text
+		}
+		if p.childSpeed != "" {
+			text += " · " + p.candidate.ID
+			if p.childSpeed != "normal" {
+				text += " · ⚡︎ " + p.childSpeed
+			}
 		}
 		selected.set(text)
 		selected.cursor = 0
@@ -309,6 +316,19 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 
 // advanceModelPicker keeps the draft local until the last applicable stage.
 func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.CatalogModel, client *provider.Client) *sessionPicker {
+	current := model.TurnSelection{Effort: t.Agent.Session.ReasoningEffort(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault), Ultrafast: t.ultrafastMode()}
+	next, picked := t.nextModelStage(p, catalog, current)
+	if next == nil {
+		var fast *bool
+		if p.label == "Speed" {
+			fast = &picked.Fast
+		}
+		t.applyModelSpeed(client, picked.Model, picked.Effort, fast, picked.Ultrafast)
+	}
+	return next
+}
+
+func (t *Terminal) nextModelStage(p *sessionPicker, catalog []provider.CatalogModel, current model.TurnSelection) (*sessionPicker, model.TurnSelection) {
 	choice := p.items[p.selected].id
 	candidate, effort := p.candidate, p.effort
 	if p.label == "Model" {
@@ -325,35 +345,25 @@ func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.Catal
 					levels = append(levels, level)
 				}
 			}
-			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort()), "")
+			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, current.Effort), ""), model.TurnSelection{}
 		}
 	} else if p.label == "Reasoning" {
 		effort = choice
 	}
-	var fast *bool
 	if candidate.Capabilities != nil && (candidate.Fast && !candidate.TokenPass || candidate.Ultrafast) {
 		if p.label != "Speed" {
-			current := "normal"
-			if t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) {
-				current = "fast"
-			}
+			speed := current.Speed()
 			choices := []string{"normal"}
 			if candidate.Fast && !candidate.TokenPass {
 				choices = append(choices, "fast")
 			}
 			if candidate.Ultrafast {
 				choices = append(choices, "ultrafast")
-				if t.ultrafastMode() {
-					current = "ultrafast"
-				}
 			}
-			return t.modelStage(p, candidate, "Speed", choices, current, effort)
+			return t.modelStage(p, candidate, "Speed", choices, speed, effort), model.TurnSelection{}
 		}
-		enabled := choice == "fast"
-		fast = &enabled
 	}
-	t.applyModelSpeed(client, candidate.ID, effort, fast, choice == "ultrafast")
-	return nil
+	return nil, model.TurnSelection{Model: candidate.ID, Effort: effort, Fast: p.label == "Speed" && choice == "fast", Ultrafast: p.label == "Speed" && choice == "ultrafast"}
 }
 
 func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *bool) {

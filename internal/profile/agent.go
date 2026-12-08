@@ -28,6 +28,7 @@ type AgentProfile struct {
 	FX             *FXProfileBinding `json:",omitempty"`
 	FXModeOverride string            `json:",omitempty"`
 
+	Speed                             string `json:",omitempty"` // The speed selected for this child.
 	Provider                          string `json:",omitempty"` // The provider selected when a child was created.
 	Name, Model, Mode, Effort, Prompt string
 	Replace                           bool

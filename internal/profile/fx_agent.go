@@ -134,7 +134,7 @@ func (p AgentProfile) ResolveFX(storage, repo string) (AgentProfile, error) {
 	if p.FXModeOverride != "" {
 		base.FXModeOverride, base.Mode = p.FXModeOverride, p.FXModeOverride
 	}
-	base.Provider, base.Model, base.Effort = p.Provider, p.Model, p.Effort
+	base.Provider, base.Model, base.Effort, base.Speed = p.Provider, p.Model, p.Effort, p.Speed
 	return base, nil
 }
 

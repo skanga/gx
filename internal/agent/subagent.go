@@ -1376,6 +1376,9 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	p.Tools = intersectNames(p.Tools, parent.Tools)
 	p.Servers = intersectNames(p.Servers, parent.Servers)
 	if client, ok := a.Provider.(*provider.Client); ok {
+		if p.Speed == "" {
+			p.Speed = client.TurnSelection(context.Background()).Speed()
+		}
 		p.Provider = cmp.Or(p.Provider, client.Protocol)
 		p.Model = cmp.Or(p.Model, client.Model)
 		if p.Effort == "" && client.ReasoningEffort != nil {
