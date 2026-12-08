@@ -78,7 +78,7 @@ func installedModNames(root string) ([]string, bool, error) {
 	return names, false, nil
 }
 
-func loadModAgent(storage, name string) (AgentProfile, bool, error) {
+func loadModAgent(storage, name string, fx bool) (AgentProfile, bool, error) {
 	var empty AgentProfile
 	if !ModsEnabled(storage) {
 		return empty, false, nil
@@ -128,7 +128,7 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 	if len(names) > 1 {
 		return empty, false, fmt.Errorf("profile '%s' is defined by multiple mods (%s); remove or disable one", name, strings.Join(names, ", "))
 	}
-	p, err := readAgent(name, filepath.Join(version, "agents", name), version)
+	p, err := readAgent(name, filepath.Join(version, "agents", name), version, fx)
 	return p, true, err
 }
 

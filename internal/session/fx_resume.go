@@ -270,7 +270,11 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 			}
 		}
 		state.ChildWork = &work
-		state.AgentProfile = &profile.AgentProfile{Name: "main", Provider: state.Model.Connection, Model: state.Model.ID, Effort: state.Effort}
+		state.AgentProfile, err = profile.ImportFXAgent(child.spawn)
+		if err != nil {
+			return err
+		}
+		state.AgentProfile.Provider, state.AgentProfile.Model, state.AgentProfile.Effort = state.Model.Connection, state.Model.ID, state.Effort
 	}
 	if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
 		return err

@@ -212,6 +212,9 @@ func (a *Agent) PermissionMode() string {
 func (a *Agent) SetPermissionMode(mode string) error {
 	if p := a.Session.AgentProfile(); p.Mode != "" || a.parentAgent != nil {
 		p.Mode = mode
+		if p.FX != nil {
+			p.FXModeOverride = mode
+		}
 		if err := a.Session.SetAgentProfile(p); err != nil {
 			return err
 		}

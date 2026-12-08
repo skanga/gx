@@ -593,6 +593,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 			return refuse("host_failure", err.Error())
 		}
 		child, err = a.configureChild(name, "", p, s)
+		if errors.Is(err, profile.ErrFXProfileUnavailable) {
+			return refuse("profile_unavailable", err.Error())
+		}
 		if err != nil {
 			return refuse("host_failure", err.Error())
 		}
@@ -1306,12 +1309,14 @@ func (h *askChildren) observeChild(name string, child *askChild) {
 func (a *Agent) inheritedChildProfile() profile.AgentProfile {
 	p := a.Session.AgentProfile()
 	p.Mode = ""
+	p.FX = nil
+	p.FXModeOverride = ""
 	return p
 }
 
 func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 	p := a.inheritedChildProfile()
-	if profileName != "" && profileName != "main" {
+	if profileName != "" && profileName != "main" && !a.Session.HasChild(name) {
 		var err error
 		p, err = profile.LoadAgent(a.Profile, a.Workspace.Root, profileName)
 		if err != nil {
@@ -1327,12 +1332,20 @@ func (a *Agent) openProfiledChild(name, profileName string) (*askChild, error) {
 
 func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile, s *session.Session) (*askChild, error) {
 	saved := s.AgentProfile()
-	if saved.Name != "main" || saved.Model != "" || saved.Provider != "" || saved.Effort != "" || saved.Mode != "" {
+	if saved.FX != nil || saved.Name != "main" || saved.Model != "" || saved.Provider != "" || saved.Effort != "" || saved.Mode != "" {
 		if profileName != "" && saved.Name != profileName {
 			s.Close()
 			return nil, errors.New("This child already has a different profile.")
 		}
 		p = saved
+		if p.FX != nil {
+			var err error
+			p, err = p.ResolveFX(a.Profile, a.Workspace.Root)
+			if err != nil {
+				s.Close()
+				return nil, err
+			}
+		}
 	}
 	parent := a.Session.AgentProfile()
 	p.Tools = intersectNames(p.Tools, parent.Tools)

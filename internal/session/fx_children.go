@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"gx/internal/jsonwire"
+	"gx/internal/profile"
 )
 
 type fxChild struct {
@@ -201,15 +202,11 @@ func inspectFXAddress(root string, parts []string, tail int) (Detail, error) {
 
 func (c fxChild) savedWork(instructions string) (ChildWork, error) {
 	var saved struct {
-		Purpose         json.RawMessage
-		Report, Profile string
-		StartedWith     *struct{ From string } `json:"started_with"`
+		Purpose json.RawMessage
+		Report  string
 	}
 	if err := json.Unmarshal(c.spawn, &saved); err != nil {
 		return ChildWork{}, err
-	}
-	if saved.Profile != "" && (saved.Profile != "main" || saved.StartedWith != nil && saved.StartedWith.From != "builtin") {
-		return ChildWork{}, fmt.Errorf("gx cannot yet restore fx subagent profile %q", saved.Profile)
 	}
 	purpose, err := fxSnapshotBytes(saved.Purpose)
 	if err != nil {
@@ -295,6 +292,11 @@ func openLostFXChild(root, repo string, child fxChild) (*Session, error) {
 	}
 	state := s.state
 	state.ChildWork = &work
+	state.AgentProfile, err = profile.ImportFXAgent(child.spawn)
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
 	state.FXMissingChildLog = true
 	if err := s.saveMetadata(state); err != nil {
 		s.Close()

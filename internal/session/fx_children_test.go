@@ -202,7 +202,7 @@ func TestResumeFXUnfinishedChildren(t *testing.T) {
 	const parent, reviewer, lost = "FamilyRoot01", "ReviewKid001", "NotRunKid001"
 	write(parent, "root", "",
 		`"kind":"child_spawned","child":"ReviewKid001","work_id":"w1","data":{"agent":"reviewer","report":"never"}`,
-		`"kind":"child_spawned","child":"NotRunKid001","work_id":"w2","data":{"agent":"helper","report":"final"}`,
+		`"kind":"child_spawned","child":"NotRunKid001","work_id":"w2","data":{"agent":"helper","report":"final","profile":"scout","started_with":{"v":1,"from":"project","tools":["read_file"]}}`,
 		`"kind":"child_spawned","child":"QuietWork001","work_id":"legacy","data":{}`)
 	write(reviewer, "child", `,"parent":"FamilyRoot01"`, `"kind":"turn_started","turn":1`,
 		`"kind":"item","turn":1,"type":"user","data":{"text":"check","images":[],"work_id":"w1"}`,
@@ -227,6 +227,9 @@ func TestResumeFXUnfinishedChildren(t *testing.T) {
 			t.Fatal("child task resumed", name)
 		}
 		if name == "helper" {
+			if p := c.AgentProfile(); p.Name != "scout" || p.Tools.Allows("shell") || !p.Tools.Allows("read_file") {
+				t.Fatal(p)
+			}
 			if c.ID() != lost || c.CurrentChildWork().Outcome != "lost" || len(c.Messages()) != 0 {
 				t.Fatalf("lost child: %+v", c.state)
 			}
