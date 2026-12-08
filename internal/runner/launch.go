@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gx/internal/safepath"
 )
@@ -21,6 +22,9 @@ type Launch struct {
 
 func (c Config) Launch(storage, root, cwd, target, command string) (*Launch, error) {
 	if len(c.Provider) == 0 {
+		if err := checkVercelLogin(time.Now()); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the command requires the %s runner, which is unavailable", target)
 	}
 	program, err := exec.LookPath(c.Provider[0])

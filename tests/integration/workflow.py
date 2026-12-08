@@ -4535,15 +4535,25 @@ requests.clear()
 # A command with nonlocal placement must never fall back to the host shell.
 (sandbox_dir / "config.json").write_text(json.dumps({"rules": [{"command": "touch *", "runner": "remote"}]}))
 steps = [("shell", {"command": "touch misplaced-sandbox-command"})]
-t = Terminal(extra_env=sandbox_env, flags=("-mode", "full-access"))
-t.send(b"Run the remote test.")
-t.expect(b"Session continued.")
-t.expect(b"gx> ")
-assert len(requests) == 2
-assert "requires the remote runner" in requests[-1]["messages"][-1]["content"]
-assert not (repo / "misplaced-sandbox-command").exists()
-t.close()
-requests.clear()
+login_home = sandbox_home / "vercel-cli"
+cli_auth = login_home / "com.vercel.cli" / "auth.json"
+cli_auth.parent.mkdir(parents=True)
+for source, expected in [("missing", "no Vercel login"), ("expired", "login has expired"),
+                         ("environment", "requires the remote runner")]:
+    if source == "expired":
+        cli_auth.write_text(json.dumps({"token": "test-file-secret", "expiresAt": 1}))
+    token = "test-env-secret" if source == "environment" else ""
+    t = Terminal(extra_env={**sandbox_env, "HOME": str(login_home), "XDG_DATA_HOME": str(login_home),
+                            "VERCEL_TOKEN": token}, flags=("-mode", "full-access"))
+    t.send(b"Run the remote test.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert len(requests) == 2
+    result = requests[-1]["messages"][-1]["content"]
+    assert expected in result and "test-file-secret" not in result and "test-env-secret" not in result
+    assert not (repo / "misplaced-sandbox-command").exists()
+    t.close()
+    requests.clear()
 
 # A configured provider receives the command as a single argv element.
 provider_log = sandbox_dir / "provider calls.jsonl"
