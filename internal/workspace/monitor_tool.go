@@ -18,27 +18,30 @@ func (w *Workspace) prepareMonitor(ctx context.Context, call model.Call) (*Actio
 	if w.Monitors == nil {
 		return nil, errors.New("monitor is not available here: only the terminal UI's main agent runs monitors.")
 	}
-	var fields map[string]*string
-	if err := json.Unmarshal([]byte(call.Arguments), &fields); err != nil {
-		return nil, err
-	}
-	for key, v := range fields {
-		switch key {
-		case "action", "command", "label", "id":
-		default:
-			return nil, fmt.Errorf("unknown monitor field %q", key)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(call.Arguments), &fields); err != nil || fields == nil {
+		if !json.Valid([]byte(call.Arguments)) {
+			return nil, errors.New("monitor arguments must be valid JSON")
 		}
-		if v == nil {
-			return nil, fmt.Errorf("monitor field %q must be a string", key)
+		return nil, errors.New("monitor arguments must be an object")
+	}
+	input := &monitorInput{}
+	var command string
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{{"action", &input.action}, {"command", &command}, {"label", &input.label}, {"id", &input.id}} {
+		raw, ok := fields[field.name]
+		if !ok {
+			if field.name == "action" {
+				return nil, errors.New(`monitor requires string field "action"`)
+			}
+			continue
+		}
+		if (field.name == "action" && string(raw) == "null") || json.Unmarshal(raw, field.dest) != nil {
+			return nil, fmt.Errorf("monitor field %q must be a string", field.name)
 		}
 	}
-	get := func(key string) string {
-		if v := fields[key]; v != nil {
-			return *v
-		}
-		return ""
-	}
-	input := &monitorInput{action: get("action"), label: get("label"), id: get("id")}
 	a := &Action{workspace: w, Call: call, Target: w.Root, monitor: input}
 	switch input.action {
 	case "list":
@@ -48,7 +51,6 @@ func (w *Workspace) prepareMonitor(ctx context.Context, call model.Call) (*Actio
 			return nil, errors.New("monitor stop requires the id that start returned")
 		}
 	case "start":
-		command := get("command")
 		if err := validateMonitorCommand(command); err != nil {
 			return nil, err
 		}
@@ -65,6 +67,10 @@ func (w *Workspace) prepareMonitor(ctx context.Context, call model.Call) (*Actio
 		if err != nil {
 			return nil, err
 		}
+		if input.label == "" {
+			input.label = command
+		}
+		input.label = monitor.CommandLabel(input.label)
 		shell.monitor = input
 		return shell, nil
 	default:
@@ -96,10 +102,6 @@ func (a *Action) executeMonitor(ctx context.Context) (string, error) {
 		return text, err
 	default:
 		label := a.monitor.label
-		if label == "" {
-			label = a.ShellCommand()
-		}
-		label = monitor.CommandLabel(label)
 		id, err := m.Start(ctx, a, label)
 		if err != nil {
 			return "", err
@@ -112,7 +114,7 @@ func (a *Action) executeMonitor(ctx context.Context) (string, error) {
 
 var monitorTool = model.Tool{
 	Name:        "monitor",
-	Description: "Start, list, or stop a command that reports output to the conversation.",
+	Description: "Watch CI checks, logs, deployments, or health checks. Start the monitor before checking the job yourself. It sends new output as messages at most once every 10 seconds and reports when the command ends. Use shell for a one-time result. Monitors end when gx exits and can be started again after restart.",
 	Parameters: map[string]any{"type": "object", "properties": map[string]any{
 		"action":  map[string]any{"type": "string", "enum": []string{"start", "list", "stop"}},
 		"command": map[string]string{"type": "string", "description": "Shell command to run for start."},

@@ -99,3 +99,29 @@ func TestMonitorToolLifecycle(t *testing.T) {
 		t.Fatal("child inherited parent monitors")
 	}
 }
+
+func TestMonitorDecodesFXArguments(t *testing.T) {
+	w := testWorkspace(t)
+	w.Monitors = NewMonitors(t.TempDir(), "test")
+	for _, tc := range []struct{ args, problem string }{
+		{`[]`, "must be an object"},
+		{`null`, "must be an object"},
+		{`{`, "must be valid JSON"},
+		{`{}`, `requires string field "action"`},
+		{`{"action":null}`, `field "action" must be a string`},
+		{`{"action":"list","command":false}`, `field "command" must be a string`},
+		{`{"action":"list","pad":[1,2],"label":null,"command":null,"id":null}`, ""},
+		{`{"action":"start","command":"x","label":"` + strings.Repeat("a", 64<<10) + `","pad":[1,2]}`, ""},
+	} {
+		action, err := w.Prepare(context.Background(), model.Call{Name: "monitor", Arguments: tc.args})
+		if tc.problem != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.problem) {
+				t.Errorf("expected %q, got %v", tc.problem, err)
+			}
+		} else if err != nil {
+			t.Error(err)
+		} else if action.monitor.action == "start" && (len(action.monitor.label) > 48 || !strings.HasSuffix(action.monitor.label, "...")) {
+			t.Error("prepared monitor retained an unbounded label")
+		}
+	}
+}

@@ -5129,6 +5129,34 @@ assert log.stat().st_mode & 0o077 == 0
 t.close()
 requests.clear()
 
+# The log receives every byte even when a monitor emits more than a shell
+# result can display and several bursts fit inside one delivery window.
+stream_script = repo / "monitor-stream.py"
+stream_script.write_text("import time\nfor i in range(1, 15):\n"
+                         "    print(f'burst-{i:02} ' + 'x' * 100000, flush=True)\n"
+                         "    time.sleep(1)\n")
+steps = [("monitor", {"action": "start", "label": "stream",
+                      "command": shlex.join([sys.executable, stream_script.name])})]
+t = Terminal(flags=("--full-access",), extra_env={"GX_HOME": str(monitor_home)})
+t.send(b"Watch the output stream.")
+events = []
+while not events or "monitor ended:" not in events[-1]["message"]:
+    t.expect(b"from stream")
+    t.expect(b"Session continued.")
+    content = requests[-1]["messages"][-1]["content"]
+    assert content.startswith(prefix), content
+    event, _ = json.JSONDecoder().raw_decode(content[len(prefix):])
+    assert event["source"] == "monitor" and event["agent"] == "stream", event
+    events.append(event)
+assert len(events) >= 3 and "exited with code 0" in events[-1]["message"]
+stream_log = Path(events[-1]["output_file"])
+assert all(event["output_file"] == str(stream_log) for event in events)
+expected = b"".join(f"burst-{i:02} ".encode() + b"x" * 100000 + b"\n" for i in range(1, 15))
+assert stream_log.read_bytes() == expected
+assert not Path(str(stream_log) + ".1").exists()
+t.close()
+requests.clear()
+
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
 pid_file = repo / "terminal-owner.pid"
