@@ -273,6 +273,12 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 	if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err != nil || keyHits != 2 {
 		t.Fatal("key selection failed", keyHits, err)
 	}
+	c.APIKey = ""
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err == nil || keyHits != 2 {
+		t.Fatal("used the plan after the selected key disappeared", err)
+	}
+	c.APIKey = "also-configured"
 	c.GoogleCredentialSource = profile.GoogleSubscription
 	if status := c.LocalAuth(); status.Source != "Google AI Ultra plan" {
 		t.Fatal(status)

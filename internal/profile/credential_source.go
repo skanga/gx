@@ -15,10 +15,21 @@ func SavedCredentialSource(storage string) (string, error) {
 		return "", err
 	}
 	var settings struct {
-		Source string `json:"credential_source"`
+		Source json.RawMessage `json:"credential_source"`
 	}
-	err = json.Unmarshal(data, &settings)
-	return settings.Source, err
+	if err := json.Unmarshal(data, &settings); err != nil || settings.Source == nil {
+		return "", err
+	}
+	var source string
+	if err := json.Unmarshal(settings.Source, &source); err != nil {
+		return "", errors.New("credential_source must name a saved credential")
+	}
+	switch source {
+	case GoogleSubscription, GeminiAPIKey, "vercel_oidc_token", "ai_gateway_api_key", "fx_login", "stored_key", "chatgpt_subscription", "grok_subscription":
+		return source, nil
+	default:
+		return "", errors.New("unrecognized credential_source")
+	}
 }
 
 func SetGoogleCredentialSource(storage, source string) (bool, error) {
