@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gx/internal/filelock"
+	"gx/internal/safepath"
 )
 
 func consentDir(parent *os.File, name string) (*os.File, error) {
@@ -116,4 +117,23 @@ func removeStateFile(dir *os.File, name string) error {
 		return nil
 	}
 	return err
+}
+
+func syncLink(path string) (string, error) {
+	parent, err := safepath.Open(filepath.Dir(path), true)
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	for size := 256; size <= 65536; size *= 2 {
+		buf := make([]byte, size)
+		n, err := unix.Readlinkat(int(parent.Fd()), filepath.Base(path), buf)
+		if err != nil {
+			return "", err
+		}
+		if n < size {
+			return string(buf[:n]), nil
+		}
+	}
+	return "", errors.New("symlink target too long")
 }

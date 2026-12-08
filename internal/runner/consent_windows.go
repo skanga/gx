@@ -56,3 +56,12 @@ func removeStateFile(dir *os.File, name string) error {
 	}
 	return err
 }
+
+func syncLink(path string) (string, error) {
+	parent, err := safepath.Open(filepath.Dir(path), true)
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	return os.Readlink(path)
+}

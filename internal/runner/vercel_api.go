@@ -28,6 +28,14 @@ func (l vercelLogin) send(ctx context.Context, method, path string, body io.Read
 }
 
 func (l vercelLogin) sendWithTimeout(ctx context.Context, method, path string, body io.Reader, timeout time.Duration) (*http.Response, error) {
+	headers := http.Header{}
+	if body != nil {
+		headers.Set("Content-Type", "application/json")
+	}
+	return l.sendRequest(ctx, method, path, body, headers, -1, timeout)
+}
+
+func (l vercelLogin) sendRequest(ctx context.Context, method, path string, body io.Reader, headers http.Header, length int64, timeout time.Duration) (*http.Response, error) {
 	origin, token := "https://api.vercel.com", l.token
 	override := os.Getenv("GX_TEST_VERCEL_API_URL")
 	if match := loopback.FindStringSubmatch(override); match != nil {
@@ -39,8 +47,9 @@ func (l vercelLogin) sendWithTimeout(ctx context.Context, method, path string, b
 	if err != nil {
 		return nil, errors.New("the request failed")
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	req.Header = headers.Clone()
+	if length >= 0 {
+		req.ContentLength = length
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
