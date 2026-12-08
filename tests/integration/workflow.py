@@ -4528,6 +4528,9 @@ assert request["messages"][-1]["content"] == 'Review @"./notes folder/todo list.
 assert "PRIVATE_FIXTURE_CONTENT" not in json.dumps(request)
 # A bare query searches all active roots. A second mention sees new files.
 t = Terminal(extra_env=file_picker_env)
+# The row below checks the entire absolute path, including the match highlight.
+columns = max(100, len(os.fsencode(extra / "new-reference.md")) + 4)
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
 os.write(t.fd, b"Review @tdlst")
 t.expect("❯ notes folder/\x1b[1mt\x1b[0mo\x1b[1md\x1b[0mo \x1b[1ml\x1b[0mi\x1b[1mst\x1b[0m.txt".encode())
 os.write(t.fd, b"\r")
