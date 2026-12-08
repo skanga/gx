@@ -218,7 +218,8 @@ func reviewEdit(edit model.Edit) (string, bool) {
 }
 
 type reviewPacket struct {
-	Request, Target  string
+	Request          string `json:",omitempty"`
+	Target           string
 	PriorToolResults string
 	Preimage         string `json:",omitempty"`
 	TargetOS         string `json:",omitempty"`

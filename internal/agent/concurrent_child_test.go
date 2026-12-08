@@ -394,13 +394,14 @@ func TestChildToolUsesCurrentPermissionMode(t *testing.T) {
 }
 
 func TestUpdateHoldWakesUntilAllChildApprovalsAreAnswered(t *testing.T) {
+	child, _ := newTestAgent(t, "ask")
 	host := &askChildren{approvals: make(chan *childApproval)}
 	wake := host.watchApproval()
 	ask := func() (*childApproval, <-chan struct{}) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			host.requestApproval(context.Background(), "checker", "id", nil, "review")
+			host.requestApproval(context.Background(), "checker", child.Session, nil, "review")
 		}()
 		return <-host.approvals, done
 	}

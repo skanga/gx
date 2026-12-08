@@ -618,6 +618,23 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 		}
 		if purpose == reviewRequest && len(tools) > 0 {
+			if c.Connection != nil || c.Protocol == "chat" || c.Protocol == "" || c.grok() {
+				field := "max_tokens"
+				limit := uint32(2048)
+				if c.Connection != nil {
+					meta := c.Connection.ModelMetadata(name)
+					if meta.MaxOutputTokens > 0 {
+						limit = min(limit, meta.MaxOutputTokens)
+					}
+					if meta.OutputField != "" {
+						field = meta.OutputField
+					}
+				}
+				if c.responses() {
+					field = "max_output_tokens"
+				}
+				request[field] = limit
+			}
 			switch {
 			case c.Protocol == "gateway":
 				request["toolChoice"] = object{"type": "required"}
@@ -625,7 +642,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			case c.google():
 				config := request["generation_config"].(object)
 				config["tool_choice"] = "any"
-			case c.Connection == nil && codex:
+			case c.Connection == nil && (codex || c.Protocol == "chat" || c.Protocol == ""):
 				request["tool_choice"] = "required"
 			case c.Connection != nil && c.Connection.ToolChoice == "send":
 				if c.anthropic() {
@@ -1211,6 +1228,12 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 
 func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
 	return c.ReviewWithModel(ctx, history, tools, "")
+}
+
+// ReplaysPendingReviewCall reports whether the reviewer accepts an unsigned
+// pending tool call in its conversation. Chat Completions uses textual evidence.
+func (c *Client) ReplaysPendingReviewCall() bool {
+	return c.Protocol == "gateway" || c.responses() || c.google() || c.anthropic()
 }
 
 // ReviewWithModel applies the workspace reviewer override to Gateway reviews.

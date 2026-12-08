@@ -78,3 +78,35 @@ func (s *Session) PermissionReviewContext(callID string) (request string, result
 	slices.Reverse(results)
 	return request, results, olderOmitted
 }
+
+// ReviewRootRequests returns retained human prompts from the root session.
+// A checkpoint's summary belongs to the model and cannot supply user intent.
+func (s *Session) ReviewRootRequests() (requests []string, omitted int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cut := 0
+	if n := len(s.state.Checkpoints); n > 0 {
+		c := s.state.Checkpoints[n-1]
+		cut = min(c.End, len(s.state.Messages))
+		if c.WithinTurn {
+			for i := cut - 1; i >= 0; i-- {
+				if s.state.Messages[i].Role == "user" {
+					cut = i
+					break
+				}
+			}
+		}
+		for _, turn := range s.state.TurnSeals {
+			if turn.End <= cut {
+				omitted++
+			}
+		}
+		omitted = max(1, omitted)
+	}
+	for _, m := range s.state.Messages[cut:] {
+		if m.IsForkPrompt() && m.ChildWorkID == "" && m.ParentFeedbackID == "" && !m.RuntimeNote && !m.CompactionHandoff && m.Content != "" {
+			requests = append(requests, m.Content)
+		}
+	}
+	return requests, omitted
+}
