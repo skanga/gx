@@ -198,7 +198,8 @@ func (s persistentSandbox) isolatedOutput(ctx context.Context, session sandboxSe
 	defer dir.Close()
 	a := backArchive{root: dir.Name(), brought: map[string]syncRecord{}}
 	report, notes, err := s.fetchBack(ctx, session, run.flags["--root"], id, nil, nil, nil, a)
-	report.Skipped += notes.Linked + notes.Dropped + len(notes.Skipped) + len(notes.Deferred)
+	report.Big += len(backNames(notes.Skipped))
+	report.OverLimit = len(report.Overflow) + len(notes.Deferred)
 	return dir.Name(), report, err
 }
 
@@ -252,9 +253,7 @@ func (s persistentSandbox) runIsolated(ctx context.Context, run builtinRun, stdo
 	if err != nil {
 		fmt.Fprintln(stderr, "gx: did not bring back the files:", gateway.SafeLine(err.Error()))
 	} else {
-		if report.Skipped != 0 {
-			fmt.Fprintf(stderr, "gx: skipped %d %s during file recovery\n", report.Skipped, fileNoun(report.Skipped))
-		}
+		report.writeNotes(stderr, true)
 		fmt.Fprintf(stderr, "gx: ran isolated on vercel:%s/%s; %d %s saved in %s\n", gateway.SafeLine(run.flags["--team-slug"]), gateway.SafeLine(run.flags["--project-name"]), report.Written, fileNoun(report.Written), gateway.SafeLine(dir))
 	}
 	return result.Code

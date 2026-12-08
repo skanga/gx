@@ -40,9 +40,53 @@ func backBaseline(ctx context.Context, root string, roots []string) (map[string]
 }
 
 type backReport struct {
-	Written, Kept, Skipped int
-	Bytes                  int64
-	Overflow               []string
+	Written, Kept int
+	backSkips
+	OverLimit, Untracked int
+	Bytes                int64
+	Overflow             []string
+}
+
+func (r backReport) writeNotes(w io.Writer, isolated bool) {
+	limit := "past this run's limit of 2,000 files or 64 MiB; the next run brings them back"
+	if isolated {
+		limit = "past this run's limit of 2,000 files or 64 MiB; the isolated sandbox is discarded"
+	}
+	for _, reason := range []struct {
+		n    int
+		text string
+	}{
+		{r.Kind, "not regular files"}, {r.Path, "outside the repository"}, {r.Git, "inside .git"},
+		{r.Case, "the name differs in case from a file on this machine"},
+		{r.Folder, "a folder on this machine is a link or a file"}, {r.Big, "over 64 MiB"},
+		{r.OverLimit, limit}, {r.Untracked, "too many files left in the sandbox to track; copy them another way"},
+	} {
+		if reason.n > 0 {
+			fmt.Fprintf(w, "gx: %d %s not brought back: %s\n", reason.n, fileNoun(reason.n), reason.text)
+		}
+	}
+	if r.Kept > 0 {
+		fmt.Fprintf(w, "gx: kept your version of %d %s changed on this machine during the run\n", r.Kept, fileNoun(r.Kept))
+	}
+}
+
+type backSkips struct {
+	Kind, Path, Git, Case, Folder, Big int
+}
+
+// Classify a rejected name without emitting untrusted archive text.
+func (s *backSkips) rejects(rel string) bool {
+	if validBackName(rel) {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if gitPathComponent(part) {
+			s.Git++
+			return true
+		}
+	}
+	s.Path++
+	return true
 }
 
 type backArchive struct {
@@ -91,10 +135,6 @@ func (a backArchive) apply(ctx context.Context, compressed io.Reader) (backRepor
 			return report, err
 		}
 		rel := strings.TrimPrefix(h.Name, "./")
-		if !validBackName(rel) {
-			report.Skipped++
-			continue
-		}
 		if seen[rel] {
 			continue
 		}
@@ -102,8 +142,15 @@ func (a backArchive) apply(ctx context.Context, compressed io.Reader) (backRepor
 			return report, errors.New("too many returned archive entries")
 		}
 		seen[rel] = true
-		if h.Typeflag != tar.TypeReg || h.Size > backMaxBytes {
-			report.Skipped++
+		if h.Typeflag != tar.TypeReg {
+			report.Kind++
+			continue
+		}
+		if report.rejects(rel) {
+			continue
+		}
+		if h.Size > backMaxBytes {
+			report.Big++
 			continue
 		}
 		if err := a.applyFile(ctx, rel, h, tr, &report); err != nil {
@@ -112,7 +159,8 @@ func (a backArchive) apply(ctx context.Context, compressed io.Reader) (backRepor
 	}
 }
 
-var errBackPath = errors.New("returned file has an unsafe local path")
+var errBackFolder = errors.New("a parent is a link or file")
+var errBackCase = errors.New("local name has a different spelling")
 
 func exactBackName(parent *os.File, name string) (bool, error) {
 	dir, err := safepath.Open(parent.Name(), true)
@@ -153,14 +201,21 @@ func backParent(root, rel string) (*os.File, func(), error) {
 	for _, part := range parts[:len(parts)-1] {
 		child, err := consentDir(parent, part)
 		if err != nil {
+			info, lerr := os.Lstat(filepath.Join(parent.Name(), part))
 			closeAll()
-			return nil, nil, fmt.Errorf("%w: %w", errBackPath, err)
+			if lerr == nil && !info.IsDir() {
+				return nil, nil, errBackFolder
+			}
+			return nil, nil, err
 		}
 		dirs = append(dirs, child)
 		ok, err := exactBackName(parent, part)
 		if err != nil || !ok {
 			closeAll()
-			return nil, nil, errBackPath
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, errBackCase
 		}
 		parent = child
 	}
@@ -169,8 +224,12 @@ func backParent(root, rel string) (*os.File, func(), error) {
 
 func (a backArchive) applyFile(ctx context.Context, rel string, h *tar.Header, r io.Reader, rep *backReport) error {
 	parent, closeAll, err := backParent(a.root, rel)
-	if errors.Is(err, errBackPath) {
-		rep.Skipped++
+	if errors.Is(err, errBackCase) {
+		rep.Case++
+		return nil
+	}
+	if errors.Is(err, errBackFolder) {
+		rep.Folder++
 		return nil
 	}
 	if err != nil {
@@ -215,7 +274,11 @@ func (a backArchive) applyFile(ctx context.Context, rel string, h *tar.Header, r
 		if err != nil {
 			return err
 		}
-		if !ok || !target.Mode().IsRegular() {
+		if !ok {
+			rep.Case++
+			return nil
+		}
+		if !target.Mode().IsRegular() {
 			rep.Kept++
 			return nil
 		}

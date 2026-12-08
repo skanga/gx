@@ -187,7 +187,7 @@ func TestBackArchivePathsAndDuplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := (backArchive{root: root, brought: map[string]syncRecord{}}).apply(context.Background(), &b)
-	if err != nil || rep.Written != 1 || rep.Skipped < 4 {
+	if err != nil || rep.Written != 1 || rep.Kind != 1 || rep.Git != 2 || rep.Path != 1 || runtime.GOOS != "windows" && rep.Folder != 1 {
 		t.Fatal(rep, err)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "tool"))
@@ -209,8 +209,8 @@ func TestBackNotesAndStampInputs(t *testing.T) {
 	if _, err := backArgs(id, nil, []string{"../../file"}); err == nil {
 		t.Fatal("accepted invalid spent stamp")
 	}
-	notes := parseBackNotes("gone ../bad\ndeferred dir/a\\nb\\\\c\ncovered bad\ndropped 3\nlinked -1")
-	if len(notes.Gone) != 0 || strings.Join(notes.Deferred, "") != "dir/a\nb\\c" || len(notes.Covered) != 0 || notes.Dropped != 3 || notes.Linked != 0 {
+	notes := parseBackNotes("gone ../bad\ndeferred dir/a\\nb\ncovered bad\ndropped 3\nlinked -1")
+	if len(notes.Gone) != 0 || strings.Join(notes.Deferred, "") != "dir/a\nb" || len(notes.Covered) != 0 || notes.Dropped != 3 || notes.Linked != 0 {
 		t.Fatal(notes)
 	}
 }
@@ -245,5 +245,32 @@ func TestBackJournalRecovery(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(state.Name(), backJournalName+".damaged")); err != nil || string(b) != "bad\n" {
 		t.Fatal(err)
+	}
+}
+
+func TestBackReportDeferredFiles(t *testing.T) {
+	notes := parseBackNotes("deferred ./late\ndeferred ../escape\ndeferred .git/info\ndeferred broken\\q")
+	if notes.invalid.Path != 2 || notes.invalid.Git != 1 || strings.Join(notes.Deferred, ",") != "late" {
+		t.Fatalf("unexpected deferred files: %+v", notes)
+	}
+	report := backReport{Overflow: []string{"late"}, Kept: 1}
+	names := []string{"late"}
+	for i := 0; i < 10002; i++ {
+		names = append(names, fmt.Sprintf("output-%d", i))
+	}
+	pending := report.pendingNames(names)
+	if len(pending) != 10000 || pending[0] != "late" || pending[9999] != "output-9998" || report.Untracked != 3 {
+		t.Fatalf("unexpected pending count %d or untracked count %d", len(pending), report.Untracked)
+	}
+	for _, isolated := range []bool{false, true} {
+		var out bytes.Buffer
+		report.writeNotes(&out, isolated)
+		if !strings.Contains(out.String(), "10000 files not brought back") ||
+			!strings.Contains(out.String(), "3 files not brought back: too many") ||
+			!strings.Contains(out.String(), "kept your version of 1 file") ||
+			strings.Contains(out.String(), "the next run brings them back") == isolated ||
+			strings.Contains(out.String(), "the isolated sandbox is discarded") != isolated {
+			t.Fatal(out.String())
+		}
 	}
 }

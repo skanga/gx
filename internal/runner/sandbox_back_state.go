@@ -182,7 +182,7 @@ func (s persistentSandbox) pendingBackRuns() ([]pendingBackRun, error) {
 	return result, nil
 }
 
-func backNames(limit int, groups ...[]string) []string {
+func backNames(groups ...[]string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, group := range groups {
@@ -190,13 +190,17 @@ func backNames(limit int, groups ...[]string) []string {
 			if !seen[name] {
 				seen[name] = true
 				out = append(out, name)
-				if len(out) == limit {
-					return out
-				}
 			}
 		}
 	}
 	return out
+}
+
+func (r *backReport) pendingNames(deferred []string) []string {
+	names := backNames(r.Overflow, deferred)
+	r.OverLimit = min(len(names), 10000)
+	r.Untracked = len(names) - r.OverLimit
+	return names[:r.OverLimit]
 }
 
 func (s persistentSandbox) returnWorkspace(ctx context.Context, session sandboxSession, root, runID string, roots []string, baseline map[string]backFile) (backReport, error) {
@@ -262,10 +266,14 @@ func (s persistentSandbox) returnWorkspace(ctx context.Context, session sandboxS
 	for _, p := range notes.Gone {
 		delete(m.files, p)
 	}
+	pending := report.pendingNames(notes.Deferred)
+	skipped := backNames(m.skipped, notes.Skipped)
+	report.Big += len(skipped) - len(backNames(m.skipped))
+	spent := backNames([]string{own}, notes.Covered)
 	for key, values := range map[string][]string{
-		"pending_back": backNames(10000, report.Overflow, notes.Deferred),
-		"spent_stamps": backNames(10000, []string{own}, notes.Covered),
-		"skipped":      backNames(100000, m.skipped, notes.Skipped),
+		"pending_back": pending,
+		"spent_stamps": spent[:min(len(spent), 10000)],
+		"skipped":      skipped[:min(len(skipped), 100000)],
 	} {
 		m.fields[key], err = json.Marshal(values)
 		if err != nil {

@@ -73,6 +73,7 @@ func (s *backSink) Write(p []byte) (int, error) {
 }
 
 type backNotes struct {
+	invalid                                   backSkips
 	Root                                      string
 	Missing, Covered, Skipped, Deferred, Gone []string
 	Dropped, Linked                           int
@@ -103,8 +104,7 @@ func decodeBackName(s string) (string, bool) {
 		}
 		s = s[1:]
 	}
-	name := out.String()
-	return name, validBackName(name)
+	return strings.TrimPrefix(out.String(), "./"), true
 }
 
 func parseBackNotes(raw string) backNotes {
@@ -131,11 +131,16 @@ func parseBackNotes(raw string) backNotes {
 		case "deferred", "gone":
 			name, ok := decodeBackName(value)
 			if !ok {
+				if key == "deferred" {
+					n.invalid.Path++
+				}
 				continue
 			}
 			if key == "gone" {
-				n.Gone = append(n.Gone, name)
-			} else {
+				if validBackName(name) {
+					n.Gone = append(n.Gone, name)
+				}
+			} else if !n.invalid.rejects(name) {
 				n.Deferred = append(n.Deferred, name)
 			}
 		case "skipped":
@@ -201,5 +206,8 @@ func (s persistentSandbox) fetchBack(ctx context.Context, session sandboxSession
 		return report, notes, err
 	}
 	report, err = a.apply(ctx, base64.NewDecoder(base64.StdEncoding, tmp))
+	report.Kind += notes.Linked
+	report.Path += notes.invalid.Path
+	report.Git += notes.invalid.Git
 	return report, notes, err
 }

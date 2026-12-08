@@ -132,15 +132,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 		fmt.Fprintln(stderr, "gx: did not bring back the files:", gateway.SafeLine(err.Error()))
 		pending(baseline)
 	} else {
-		if report.Kept > 0 {
-			fmt.Fprintf(stderr, "gx: kept your version of %d %s changed on this machine during the run\n", report.Kept, fileNoun(report.Kept))
-		}
-		if report.Skipped > 0 {
-			fmt.Fprintf(stderr, "gx: skipped %d %s during file recovery\n", report.Skipped, fileNoun(report.Skipped))
-		}
-		if len(report.Overflow) > 0 {
-			fmt.Fprintf(stderr, "gx: %d %s deferred to a later run\n", len(report.Overflow), fileNoun(len(report.Overflow)))
-		}
+		report.writeNotes(stderr, false)
 		fmt.Fprintf(stderr, "gx: ran on remote vercel:%s/%s; %d %s back\n", gateway.SafeLine(run.flags["--team-slug"]), gateway.SafeLine(run.flags["--project-name"]), report.Written, fileNoun(report.Written))
 	}
 	return result.Code
