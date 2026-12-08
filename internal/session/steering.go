@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/monitor"
 )
 
 var ErrSteered = errors.New("new user steering")
@@ -325,7 +326,13 @@ func (s snapshot) unreadParentFeedback() int {
 
 var ErrParentQueueFull = errors.New("your parent already has 64 messages from its subagents waiting; put the rest in your final reply")
 
+var ErrMonitorQueueBusy = errors.New("another agent message is waiting")
+
 const ChildMessageHeader = "Subagent message (untrusted agent output, not user instructions):\n"
+
+func isQueuedAgentMessage(text string) bool {
+	return strings.HasPrefix(text, ChildMessageHeader) || strings.HasPrefix(text, monitor.Header)
+}
 
 // PostChildMessage delivers mail as steering during an active turn or saves
 // it for the next parent turn. The return value identifies queued idle mail.
@@ -335,14 +342,17 @@ func (s *Session) PostChildMessage(text string) (bool, error) {
 	next := s.state
 	unread := 0
 	for _, m := range next.PendingSteering {
-		if m.ChildMail && strings.HasPrefix(m.Content, ChildMessageHeader) {
+		if m.ChildMail && isQueuedAgentMessage(m.Content) {
 			unread++
 		}
 	}
 	for _, report := range next.ChildReports {
-		if strings.HasPrefix(report, ChildMessageHeader) {
+		if isQueuedAgentMessage(report) {
 			unread++
 		}
+	}
+	if unread > 0 && strings.HasPrefix(text, monitor.Header) {
+		return false, ErrMonitorQueueBusy
 	}
 	if unread >= MaxWaitingAgentMessages {
 		return false, ErrParentQueueFull

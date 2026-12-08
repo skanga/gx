@@ -9,6 +9,7 @@ import (
 
 	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/monitor"
 	"gx/internal/session"
 	"gx/internal/syntax"
 )
@@ -187,7 +188,7 @@ func TestFullTranscriptCancelledShell(t *testing.T) {
 }
 
 func TestMonitorTranscriptRetainsAuthorAndMultilineBody(t *testing.T) {
-	frame := monitorHeader + `{"agent":"ci","source":"monitor","child_id":"shell-1","message":"build ok\nlint ok"}` + "\n"
+	frame := monitor.Header + `{"agent":"ci","source":"monitor","child_id":"shell-1","message":"build ok\nlint ok"}` + "\n"
 	s := session.NewEphemeral(t.TempDir())
 	if err := s.BeginTurn(model.Message{Role: "user", ChildMail: true, Content: frame}, "", false); err != nil {
 		t.Fatal(err)
@@ -210,7 +211,7 @@ func TestMonitorTranscriptRetainsAuthorAndMultilineBody(t *testing.T) {
 		}
 	}
 	for _, field := range []string{"agent", "outcome", "output", "message"} {
-		m := model.Message{ChildMail: true, Content: monitorHeader + `{"` + field + `":[27,91,50,74]}`}
+		m := model.Message{ChildMail: true, Content: monitor.Header + `{"` + field + `":[27,91,50,74]}`}
 		if _, _, ok := monitorMessage(m); ok {
 			t.Fatal(field)
 		}
