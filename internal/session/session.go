@@ -411,6 +411,20 @@ func open(root, repo, id string, rebind bool) (*Session, error) {
 }
 
 func lockSession(dir, repo, id string) (*Session, error) {
+	// Pin the spelling of the profile's ancestor when opening the session.
+	// macOS temporary paths commonly begin with /var, a link to /private/var.
+	// Leave the profile, sessions directory and bucket under no-follow checks.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	catalog := filepath.Dir(abs)
+	profile := filepath.Dir(catalog)
+	parent, err := filepath.EvalSymlinks(filepath.Dir(profile))
+	if err != nil {
+		return nil, err
+	}
+	dir = filepath.Join(parent, filepath.Base(profile), filepath.Base(catalog), filepath.Base(abs))
 	lock, err := filelock.Try(filepath.Join(dir, id+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock session %s: %w", id, err)

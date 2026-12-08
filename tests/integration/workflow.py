@@ -2810,10 +2810,7 @@ for outcome in ("reload", "cancel", "submit"):
     shutil.copy2(ordinary_binary, replacement)
     os.replace(replacement, binary)
     t.send(b"Run the marker command once.")
-    deadline = time.monotonic() + 10
-    while not marker.exists() and time.monotonic() < deadline:
-        time.sleep(.02)
-    assert marker.exists(), t.output[-3000:]
+    t.wait_for(marker.exists, "shell command started before update")
     ready_file.touch()
     t.expect(b"ctrl+g to reload")
     os.write(t.fd, b"\x07")
@@ -6944,7 +6941,7 @@ for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
     t.close()
     del suspended_requests[prompt]
 
-# A capture can still be listing the worktree when the provider receives
+# A capture can still be waiting for the store when the provider receives
 # the prompt. Kill the actual CLI there and reopen the durable session.
 def crash_during_workspace_capture(fresh_prompt):
     case = tmp / ("capture-new-prompt" if fresh_prompt else "capture-replay")
@@ -6956,13 +6953,13 @@ def crash_during_workspace_capture(fresh_prompt):
     subprocess.run(["git", "init", "-q", workspace], check=True)
     draft = workspace / "draft"
     draft.write_text("before the kill")
-    started = case / "inventory-started"
+    started = case / "capture-started"
     shim = case / "bin"
     shim.mkdir()
     real_git = shlex.quote(shutil.which("git"))
     git = shim / "git"
-    # Observe capture's Git inventory without adding a hook to gx.
-    git.write_text("#!/bin/sh\ncase \" $* \" in *' ls-files -t --stage -z '*) : > "
+    # Git reports the object format before capture takes the store lock.
+    git.write_text("#!/bin/sh\ncase \" $* \" in *' rev-parse --show-object-format '*) : > "
                    + shlex.quote(str(started)) + ";; esac\nexec " + real_git + " \"$@\"\n")
     git.chmod(0o755)
     opts = {"workdir": workspace, "extra_env": {"GX_HOME": str(profile),

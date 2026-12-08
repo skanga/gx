@@ -108,10 +108,19 @@ func TestWorkspaceCaptureTurn(t *testing.T) {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			t.Fatal(err)
 		}
-		if r.Root != []string{root, other, root, other}[i] || r.Phase != []string{"start", "start", "end", "end"}[i] || r.Trigger != []string{"", "write_file", "", ""}[i] {
+		// Git may expand the temporary directory's Windows 8.3 name.
+		wantDir, err := os.Stat([]string{root, other, root, other}[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotDir, err := os.Stat(r.Root)
+		if err != nil {
+			t.Fatalf("capture %s: %v", raw, err)
+		}
+		if !os.SameFile(wantDir, gotDir) || r.Phase != []string{"start", "start", "end", "end"}[i] || r.Trigger != []string{"", "write_file", "", ""}[i] {
 			t.Fatalf("%s", raw)
 		}
-		if r.Root == other {
+		if i == 1 || i == 3 {
 			all, _ := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
 			for _, store := range all {
 				if store == stores[0] {

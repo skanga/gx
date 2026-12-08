@@ -20,6 +20,13 @@ import (
 
 func TestBinaryFetchAcrossResume(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
+	if runtime.GOOS != "windows" {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(root, alias); err != nil {
+			t.Fatal(err)
+		}
+		root = filepath.Join(alias, "profiles", "gx")
+	}
 	s, err := session.Open(root, repo, false)
 	if err != nil {
 		t.Fatal(err)

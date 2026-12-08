@@ -60,10 +60,44 @@ func TestReuseMeasuredStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pack, "new.pack"), []byte("a"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Model a filesystem that has yet to update the parent timestamp.
+	if err := os.Chtimes(pack, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := measureProfile(context.Background(), root); err != nil {
 		t.Fatal(err)
 	}
 	if got := readUsage(path, time.Now())[key]; got.bytes != 4096 || got.fingerprint != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestCaptureUsageAfterLFSWrite(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, captureKey("lfs"))
+	objects := filepath.Join(base, "store.git", "objects")
+	if err := os.MkdirAll(objects, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(objects, old, old); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, _, err := measureProfile(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	lfs := filepath.Join(base, "store.git", "lfs", "objects")
+	if err := os.MkdirAll(lfs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lfs, "content"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := measureProfile(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUsage(filepath.Join(root, "usage"), time.Now())[captureKey("lfs")]; got.bytes != 4096 {
 		t.Fatal(got)
 	}
 }

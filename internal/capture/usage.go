@@ -26,6 +26,11 @@ type storeUsage struct {
 
 func fingerprint(base string, now time.Time) uint64 {
 	// Temporary staging bytes must be remeasured after a capture removes them.
+	// LFS clean filters store content outside the Git object database. A
+	// change there is invisible to Git object directory timestamps.
+	if _, err := os.Lstat(filepath.Join(base, "store.git", "lfs")); !os.IsNotExist(err) {
+		return 0
+	}
 	if _, err := os.Lstat(filepath.Join(base, conversionScratch)); !os.IsNotExist(err) {
 		return 0
 	}
@@ -67,6 +72,21 @@ func fingerprint(base string, now time.Time) uint64 {
 		if err != nil || !add(e.Name(), info.ModTime()) {
 			return 0
 		}
+	}
+	// Windows can return an old directory timestamp just after a pack
+	// appears. Include the pack files themselves in the cache key.
+	packs, err := os.ReadDir(filepath.Join(objects, "pack"))
+	if err != nil && !os.IsNotExist(err) {
+		return 0
+	}
+	for _, p := range packs {
+		info, err := p.Info()
+		if err != nil || !info.Mode().IsRegular() || !add("pack/"+p.Name(), info.ModTime()) {
+			return 0
+		}
+		var size [8]byte
+		binary.LittleEndian.PutUint64(size[:], uint64(info.Size()))
+		h.Write(size[:])
 	}
 	return h.Sum64()
 }
