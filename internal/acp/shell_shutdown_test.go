@@ -34,7 +34,9 @@ func TestEditorShellShutdown(t *testing.T) {
 			defer ss.Close()
 			s := server{active: &active{a: &agent.Agent{Session: ss, Workspace: w}}}
 			ctx := context.Background()
-			run, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"trap 'touch stopped; exit 0' TERM; touch ready; sleep 30","yield_time_ms":0}`})
+			// Keep the shell itself waiting for TERM once ready is visible.
+			// An external sleep can start after the group has already received TERM.
+			run, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"trap ': > stopped; exit 0' TERM; : > ready; while :; do :; done","yield_time_ms":0}`})
 			if err != nil {
 				t.Fatal(err)
 			}
