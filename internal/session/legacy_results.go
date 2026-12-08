@@ -41,11 +41,20 @@ var legacyResultName = regexp.MustCompile(`^result-[a-zA-Z0-9_-]{1,48}-[0-9a-f]{
 var fxBlobResult = regexp.MustCompile(`^result-([0-9a-f]{64})\.txt$`)
 var fxBlobReplay = regexp.MustCompile(`^fx-command-replay-([0-9a-f]{64})\.bin$`)
 
-func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, replay string) (Operation, model.Message, error) {
+func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
 	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
 	if msg.ToolFailed {
 		op.Status = "error"
+	}
+	if body != nil {
+		if len(*body) != r.StoredBytes || ResultHandle(*body) != r.Handle {
+			return op, msg, ErrInvalidSessionFormat
+		}
+		op.Result, op.Legacy.HasBody = *body, true
+		op.Legacy.Output = *body
+		msg.Content = op.modelOutput()
+		return op, msg, nil
 	}
 	match := legacyResultName.FindStringSubmatch(r.Handle)
 	folder, name := "tool-results", r.Handle
@@ -110,7 +119,11 @@ func (op Operation) modelOutput() string {
 		return op.Result
 	}
 	if r.Truncated {
-		return fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n%s\n</tool_result_preview>\n<tool_result_handle>%s</tool_result_handle>\nFull result is stored outside session JSON. Use read_tool_result with this handle to inspect a byte range or literal query.", r.Handle, r.StoredBytes, r.Output, r.Handle)
+		preview := r.Output
+		if r.Preview != nil {
+			preview = *r.Preview
+		}
+		return fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n%s\n</tool_result_preview>\n<tool_result_handle>%s</tool_result_handle>\nFull result is stored outside session JSON. Use read_tool_result with this handle to inspect a byte range or literal query.", r.Handle, r.StoredBytes, preview, r.Handle)
 	}
 	if len(r.Output) == r.StoredBytes {
 		return r.Output

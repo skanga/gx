@@ -34,11 +34,15 @@ func toolImagePayload(image model.Image) ([]byte, error) {
 }
 
 func (s *Session) storeToolImage(image model.Image) (string, error) {
-	dir, err := s.imageDirFor(s.id)
+	data, err := toolImagePayload(image)
 	if err != nil {
 		return "", err
 	}
-	data, err := toolImagePayload(image)
+	return s.storeToolImagePack(data)
+}
+
+func (s *Session) storeToolImagePack(data []byte) (string, error) {
+	dir, err := s.imageDirFor(s.id)
 	if err != nil {
 		return "", err
 	}
@@ -98,6 +102,10 @@ func (s *Session) loadToolImages(handle string) ([]model.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeToolImages(handle, data)
+}
+
+func decodeToolImages(handle string, data []byte) ([]model.Image, error) {
 	var stored []storedToolImage
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, err

@@ -75,7 +75,22 @@ func (s *server) replay(saved *session.Session) error {
 		}
 	}
 	tool := func(c model.Call) error {
-		if err := s.update(id, toolUpdate(c, "started", "")); err != nil {
+		update := func(status, result string) error {
+			card := toolUpdate(c, status, result)
+			if identity, ok := saved.MCPToolIdentity(c.Name); ok {
+				if status == "started" {
+					card["title"] = identity.Tool
+					if identity.Title != "" {
+						card["title"] = identity.Title
+					}
+					card["_meta"] = object{"fx": object{"toolCall": object{"internal": false, "mcp": object{"server": identity.Server, "tool": identity.Tool}}}}
+				} else {
+					delete(card, "title")
+				}
+			}
+			return s.update(id, card)
+		}
+		if err := update("started", ""); err != nil {
 			return err
 		}
 		m, ok := results[c.ID]
@@ -93,7 +108,7 @@ func (s *server) replay(saved *session.Session) error {
 				result = op.DisplayError
 			}
 		}
-		return s.update(id, toolUpdate(c, status, result))
+		return update(status, result)
 	}
 	for i, m := range messages {
 		messageID := fmt.Sprintf("%s-%d", id, i)

@@ -1,0 +1,99 @@
+package session
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+const maxToolIdentityBytes = 256 << 10
+
+// MCPToolIdentity describes a past call for display after the server disconnects.
+type MCPToolIdentity struct {
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+	Title  string `json:"title,omitempty"`
+}
+
+func (s *Session) MCPToolIdentity(name string) (MCPToolIdentity, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	identity, ok := s.state.ToolIdentities[name]
+	return identity, ok
+}
+
+func restoreToolIdentities(raw []byte) map[string]MCPToolIdentity {
+	if len(raw) == 0 || len(raw) > maxToolIdentityBytes || !utf8.Valid(raw) || !json.Valid(raw) {
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if start, _ := d.Token(); start != json.Delim('{') {
+		return nil
+	}
+	identities := make(map[string]MCPToolIdentity)
+	for d.More() && len(identities) < 1024 {
+		key, err := d.Token()
+		var identity MCPToolIdentity
+		if err != nil || d.Decode(&identity) != nil || identity.Server == "" || identity.Tool == "" {
+			return nil
+		}
+		title := strings.Trim(identity.Title, " \t\r\n\v\f")
+		if strings.IndexFunc(title, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+			title = ""
+		}
+		if len(title) > 200 {
+			end := 200
+			for !utf8.RuneStart(title[end]) {
+				end--
+			}
+			title = title[:end]
+		}
+		identity.Title = title
+		identities[key.(string)] = identity
+	}
+	return identities
+}
+
+func restoreLegacyClient(dir string, state *snapshot) error {
+	if err := checkStoreDirectory(dir); err != nil {
+		return err
+	}
+	read := func(name string, limit int64) ([]byte, error) {
+		file, err := openSnapshotFile(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if int64(len(data)) > limit {
+			return nil, err
+		}
+		return data, err
+	}
+	prompt, err := read("system-prompt.txt", MaxClientPromptBytes)
+	if err != nil {
+		return err
+	}
+	if prompt != nil && utf8.Valid(prompt) {
+		raw, err := json.Marshal(string(prompt))
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &state.ClientPrompt); err != nil {
+			return err
+		}
+	}
+	raw, err := read("mcp-tool-identities.json", maxToolIdentityBytes)
+	if err == nil {
+		state.ToolIdentities = restoreToolIdentities(raw)
+	}
+	return err
+}

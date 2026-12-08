@@ -144,6 +144,8 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 				instructions = prefs.Instructions
 				state.Model = &modelPreference{Connection: connection, ID: prefs.Model}
 				state.Effort, state.Fast, state.Ultrafast = prefs.Effort, prefs.Fast, prefs.Ultrafast
+			case "tool_identities":
+				state.ToolIdentities = restoreToolIdentities(r.Value)
 			case "client_prompt":
 				return json.Unmarshal(r.Value, &state.ClientPrompt)
 			case "usage":

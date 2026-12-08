@@ -105,6 +105,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		return ErrInvalidSessionFormat
 	}
 
+	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
 	var savedRules *savedPermissionState
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -119,7 +120,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 			return ErrUnsafeRecoveryPath
 		}
 		switch e.Name() {
-		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "owner.live", "tool-results", "logs", "images":
+		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images":
+		case "client":
+			if err := restoreLegacyClient(filepath.Join(dir, e.Name()), &state); err != nil {
+				return err
+			}
 		case "permissions.json":
 			savedRules, err = readSavedPermissions(filepath.Join(dir, e.Name()))
 			if err != nil {
@@ -134,7 +139,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		return err
 	}
 	defer f.Close()
-	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
 	if m.Model != "" {
 		connection := string(m.Provider)
 		if connection == "" {
@@ -162,12 +166,36 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 		reader := bufio.NewReader(f)
 		var open bool
 		var lastStamp int64
+		var firstCut int
+		var workID string
 		var coverage legacyFrameCoverage
 		for seq := 1; ; seq++ {
 			line, err := reader.ReadBytes('\n')
 			if err == io.EOF {
 				// v1 only commits newline-terminated frames. Its converter
 				// closes the last complete open turn with a failed interruption.
+				recovery, err := readLegacyRecovery(dir, uint64(seq-1))
+				if err != nil {
+					return err
+				}
+				if recovery != nil && !open {
+					// A finished journal wins, but fx still decodes a matching
+					// checkpoint before accepting the conversion.
+					return recovery.replay(lastStamp, "", func(int64, string, json.RawMessage) error { return nil })
+				}
+				if recovery != nil {
+					// The checkpoint describes the whole open turn. Only the
+					// operations and compactions from prior turns survive as-is.
+					for _, cut := range state.Checkpoints[firstCut:] {
+						if cut.End == len(state.Messages) {
+							cut.FX.Steps, cut.FX.Steering = 0, 0
+						}
+					}
+					if err := emit(lastStamp, "legacy_replace_open", nil); err != nil {
+						return err
+					}
+					return recovery.replay(lastStamp, workID, emit)
+				}
 				if open {
 					return emit(lastStamp, "interrupted", json.RawMessage(`{"reason":"failed"}`))
 				}
@@ -190,6 +218,14 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 				switch kind {
 				case "user":
 					open = true
+					firstCut = len(state.Checkpoints)
+					var user struct {
+						Work string `json:"work_id"`
+					}
+					if err := json.Unmarshal(data, &user); err != nil {
+						return err
+					}
+					workID = user.Work
 				case "turn_completed", "interrupted":
 					open = false
 				case "context_checkpoint":
@@ -221,7 +257,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	var runtimeText string
 	var cancelledCommand string
 	var cancelledWait fxCallNote
-	turnOps := 0
+	turnOps := len(state.Operations)
 	finishStandalone := func() {
 		reply.StandaloneResponse = true
 		messages = append(messages, *reply)
@@ -232,7 +268,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {
-		case "assistant", "tool_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
+		case "assistant", "tool_result", "legacy_recovery_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
 			if pendingReplay != nil {
 				if kind != "interrupted" || len(step.Calls) == 0 {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
@@ -253,6 +289,19 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		}
 
 		switch kind {
+		case "legacy_replace_open":
+			if prompt == nil {
+				return ErrInvalidSessionFormat
+			}
+			for _, op := range state.Operations[turnOps:] {
+				delete(seenCalls, op.Call.ID)
+			}
+			for _, c := range step.Calls {
+				delete(seenCalls, c.ID)
+			}
+			state.Operations = state.Operations[:turnOps]
+			prompt, reply, messages, pendingReplay = nil, nil, nil, nil
+			step = InspectStep{}
 		case "author":
 			if prompt == nil {
 				return ErrInvalidSessionFormat
@@ -453,7 +502,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				return ErrInvalidSessionFormat
 			}
 			seenCalls[id] = true
-		case "tool_result":
+		case "tool_result", "legacy_recovery_result":
 			if !step.addLegacyResult(data) {
 				return ErrInvalidSessionFormat
 			}
@@ -472,11 +521,31 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 					break
 				}
 			}
-			op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay)
+			var body *string
+			var images json.RawMessage
+			if kind == "legacy_recovery_result" {
+				var saved struct {
+					Body   *string
+					Images json.RawMessage
+				}
+				if err := json.Unmarshal(data, &saved); err != nil {
+					return err
+				}
+				body, images = saved.Body, saved.Images
+			}
+			op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay, body)
 			if err != nil {
 				return err
 			}
-			if extra.Image != nil {
+			if images != nil {
+				if _, err := decodeToolImages("", images); err != nil {
+					return err
+				}
+				msg.ToolImageHandle, err = s.storeToolImagePack(images)
+				if err != nil {
+					return err
+				}
+			} else if extra.Image != nil {
 				msg.ToolImageHandle = *extra.Image
 				if err := s.importLegacyToolImages(dir, *extra.Image); err != nil {
 					return err
