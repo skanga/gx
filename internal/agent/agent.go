@@ -284,12 +284,14 @@ func (a *Agent) rememberGrant(grants ...permissions.Grant) {
 
 func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
 	callID := action.Call.ID
-	childSession, delegated := ctx.Value(delegatedReviewKey{}).(*session.Session)
+	origin, delegated := ctx.Value(delegatedReviewKey{}).(reviewOrigin)
+	observer := a.Observer
 	source := a.Session
 	if delegated {
 		// A child and its parent can use the same provider call ID.
-		if childSession != nil {
-			source = childSession
+		observer = origin.observer
+		if origin.session != nil {
+			source = origin.session
 		} else {
 			callID = ""
 		}
@@ -307,6 +309,18 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 	if err != nil {
 		return false, "", err
 	}
+	reviewerModel := ""
+	if native {
+		reviewerModel = client.ReviewerModel(a.Workspace.ReviewModel)
+	} else if identified, ok := a.Provider.(interface{ CallIdentity() (string, string) }); ok {
+		_, reviewerModel = identified.CallIdentity()
+	}
+	var observedHistory []model.Message
+	if observer != nil {
+		// Editors see the logical pending call before provider-specific projection.
+		pending := model.Call{ID: action.Call.ID, Name: action.Call.Name, Arguments: action.Call.Arguments}
+		observedHistory = append(slices.Clone(history[:2]), model.Message{Role: "assistant", Calls: []model.Call{pending}})
+	}
 	retries := newReviewRetries()
 	decide := func(history []model.Message, reads *reviewReads, confirming bool) (bool, string, error) {
 		timeout := 30 * time.Second
@@ -317,17 +331,22 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			var offered []model.Tool
 			if canRead && reads.needsRead() {
 				offered = []model.Tool{priorReadTool}
-			} else if native && !jev {
+			} else if native {
 				offered = []model.Tool{reviewDecisionTool}
 			}
 			retries.attempt++
 			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-			var allow bool
-			var reason string
-			if jev {
-				allow, reason, err = client.ReviewJev(attemptCtx, history[0].Content, history[1].Content, action.Call)
+			var observedID uint64
+			if observer != nil {
+				observedID = observer.BeginModel(ObservedModelRequest{Model: reviewerModel, Purpose: "permission_review", ParentCallID: action.Call.ID, ToolChoice: "required", History: observedHistory, Tools: offered})
+			}
+			reply = model.Message{}
+			if attemptCtx.Err() != nil {
+				err = attemptCtx.Err()
+			} else if jev {
+				reply, err = client.ReviewJev(attemptCtx, history[0].Content, history[1].Content, action.Call)
 			} else if native && client.Protocol == "gateway" {
-				reply, err = client.ReviewWithModel(attemptCtx, history, offered, a.Workspace.ReviewModel)
+				reply, err = client.ReviewWithModel(attemptCtx, history, offered, reviewerModel)
 			} else if reviewer, ok := a.Provider.(interface {
 				ReviewWithTools(context.Context, []model.Message, []model.Tool) (model.Message, error)
 			}); ok {
@@ -342,6 +361,14 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			if attemptCtx.Err() != nil {
 				err = attemptCtx.Err()
 			}
+			if observer != nil {
+				var record model.CallRecord
+				setModelOutcome(&record, attemptCtx, reply, err)
+				if errors.Is(err, context.DeadlineExceeded) {
+					record.Outcome, record.Failure = "failed", "timed_out"
+				}
+				observer.EndModel(observedID, record, reply)
+			}
 			cancel()
 			if ctx.Err() != nil {
 				return false, "", ctx.Err()
@@ -352,15 +379,9 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 				}
 				continue
 			}
-			if jev {
-				if allow && !reads.complete() {
-					return false, "", permissions.ErrStoredAnswersUnread
-				}
-				return allow, reason, nil
-			}
 			if native && len(reply.Calls) == 1 && reply.Calls[0].Name == reviewDecisionTool.Name {
 				if allow, reason, valid := parseReviewDecision(reply.Calls[0]); valid {
-					if !allow && !confirming && !cautionProven(reply.Calls[0], action.Call.Arguments, packet, prior, reads) {
+					if !allow && !jev && !confirming && !cautionProven(reply.Calls[0], action.Call.Arguments, packet, prior, reads) {
 						allow, reason = true, "Cleared: the review named no harm with quoted evidence."
 					}
 					if allow && !reads.complete() {

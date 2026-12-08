@@ -22,11 +22,19 @@ func (c *Client) UsesJevReviewer(name string) bool {
 	return c.Protocol == "gateway" && (name == "typesafeai/jev" || name == jevGatewayModel)
 }
 
+func jevModel(key string) string {
+	if strings.TrimSpace(key) != "" {
+		return "jev-latest"
+	}
+	return jevGatewayModel
+}
+
 // ReviewJev submits a single evaluation, preserving the pending call's original arguments.
-func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call model.Call) (bool, string, error) {
+func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call model.Call) (model.Message, error) {
 	key := os.Getenv("TYPESAFE_API_KEY")
-	direct := strings.TrimSpace(key) != ""
-	endpoint, modelID, team := os.Getenv("TYPESAFE_BASE_URL"), "jev-latest", ""
+	modelID := jevModel(key)
+	direct := modelID != jevGatewayModel
+	endpoint, team := os.Getenv("TYPESAFE_BASE_URL"), ""
 	if direct {
 		if _, set := os.LookupEnv("TYPESAFE_BASE_URL"); !set {
 			endpoint = "https://api.typesafe.ai/v1/systemone"
@@ -34,16 +42,16 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 	} else {
 		origin, err := gateway.Origin()
 		if err != nil {
-			return false, "", err
+			return model.Message{}, err
 		}
 		auth, err := gateway.RequestCredential(ctx)
 		if err != nil {
-			return false, "", err
+			return model.Message{}, err
 		}
 		if auth.Key == "" {
-			return false, "", errors.New("missing Jev reviewer credential")
+			return model.Message{}, errors.New("missing Jev reviewer credential")
 		}
-		key, team, modelID, endpoint = auth.Key, auth.Team, jevGatewayModel, origin+"/v4/ai/evaluation-model"
+		key, team, endpoint = auth.Key, auth.Team, origin+"/v4/ai/evaluation-model"
 	}
 	data, err := json.Marshal(object{
 		"model": modelID,
@@ -58,11 +66,11 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 		}},
 	})
 	if err != nil {
-		return false, "", err
+		return model.Message{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
-		return false, "", errors.New("invalid Jev reviewer endpoint")
+		return model.Message{}, errors.New("invalid Jev reviewer endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
@@ -76,9 +84,9 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false, "", ctx.Err()
+			return model.Message{}, ctx.Err()
 		}
-		return false, "", connectionFailure(err)
+		return model.Message{}, connectionFailure(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -88,29 +96,29 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 		if errors.As(statusErr, &retry) {
 			retry.After = 0
 		}
-		return false, "", statusErr
+		return model.Message{}, statusErr
 	}
 	const maxBody = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return false, "", streamReadFailure(err)
+		return model.Message{}, streamReadFailure(err)
 	}
 	if len(body) > maxBody {
-		return false, "", errors.New("Jev response too large")
+		return model.Message{}, errors.New("Jev response too large")
 	}
-	allow, reason, err := parseJevDecision(body)
+	reply, err := parseJevDecision(body)
 	if err != nil {
-		return false, "", &model.RetryFailure{Cause: "dropped", Err: err}
+		return model.Message{}, &model.RetryFailure{Cause: "dropped", Err: err}
 	}
-	return allow, reason, nil
+	return reply, nil
 }
 
-func parseJevDecision(body []byte) (bool, string, error) {
+func parseJevDecision(body []byte) (model.Message, error) {
 	var root object
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if !json.Valid(body) || decoder.Decode(&root) != nil {
-		return false, "", errors.New("malformed Jev response")
+		return model.Message{}, errors.New("malformed Jev response")
 	}
 	field := func(parent object, key string) object {
 		value, _ := parent[key].(map[string]any)
@@ -127,7 +135,7 @@ func parseJevDecision(body []byte) (bool, string, error) {
 	answer := field(field(root, "answers"), "decision")
 	choice, _ := answer["choice"].(string)
 	if choice != "clear" && choice != "caution" {
-		return false, "", errors.New("invalid Jev decision")
+		return model.Message{}, errors.New("invalid Jev decision")
 	}
 	prob := field(answer, "probabilities")
 	conf := number(answer, "confidence")
@@ -135,19 +143,30 @@ func parseJevDecision(body []byte) (bool, string, error) {
 		conf = number(field(field(field(root, "providerMetadata"), "typesafe"), "confidence"), "decision")
 	}
 	usage := field(root, "usage")
-	tokens := func(snake, camel string) uint64 {
+	tokens := func(snake, camel string) *int64 {
 		raw, ok := usage[snake]
 		if !ok {
 			raw = usage[camel]
 		}
 		if n, ok := raw.(json.Number); ok {
-			v, err := strconv.ParseUint(n.String(), 10, 64)
-			if err == nil {
-				return v
+			v, err := strconv.ParseInt(n.String(), 10, 64)
+			if err == nil && v >= 0 {
+				return &v
 			}
+		}
+		return nil
+	}
+	input, output := tokens("input_tokens", "inputTokens"), tokens("output_tokens", "outputTokens")
+	count := func(n *int64) int64 {
+		if n != nil {
+			return *n
 		}
 		return 0
 	}
-	reason := fmt.Sprintf("jev choice=%s p_clear=%.3f p_caution=%.3f confidence=%.3f input_tokens=%d output_tokens=%d", choice, number(prob, "clear"), number(prob, "caution"), conf, tokens("input_tokens", "inputTokens"), tokens("output_tokens", "outputTokens"))
-	return choice == "clear", reason, nil
+	reason := fmt.Sprintf("jev choice=%s p_clear=%.3f p_caution=%.3f confidence=%.3f input_tokens=%d output_tokens=%d", choice, number(prob, "clear"), number(prob, "caution"), conf, count(input), count(output))
+	args, err := json.Marshal(map[string]string{"decision": choice, "rationale": reason})
+	if err != nil {
+		return model.Message{}, err
+	}
+	return model.Message{Role: "assistant", Calls: []model.Call{{ID: "jev-review", Name: "permission_decision", Arguments: string(args)}}, Usage: &model.Usage{Input: input, Output: output}}, nil
 }

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1238,6 +1239,13 @@ func (c *Client) ReplaysPendingReviewCall() bool {
 
 // ReviewWithModel applies the workspace reviewer override to Gateway reviews.
 func (c *Client) ReviewWithModel(ctx context.Context, history []model.Message, tools []model.Tool, override string) (model.Message, error) {
+	return c.turnRequest(ctx, history, tools, nil, c.ReviewerModel(override), "", false, false, nil, reviewRequest, false)
+}
+
+func (c *Client) ReviewerModel(override string) string {
+	if c.UsesJevReviewer(override) {
+		return jevModel(os.Getenv("TYPESAFE_API_KEY"))
+	}
 	name := c.Model
 	if c.Protocol == "gateway" {
 		name = override
@@ -1256,7 +1264,7 @@ func (c *Client) ReviewWithModel(ctx context.Context, history []model.Message, t
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}
-	return c.turnRequest(ctx, history, tools, nil, name, "", false, false, nil, reviewRequest, false)
+	return name
 }
 
 func userContent(m model.Message, codex bool) []object {

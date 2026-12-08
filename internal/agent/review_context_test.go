@@ -188,7 +188,7 @@ func TestDelegatedReviewTakesEvidenceFromChildAndRequestsFromRoot(t *testing.T) 
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"answers":{"decision":{"choice":"clear"}}}`))}, nil
 	})}}
-	ctx := context.WithValue(context.Background(), delegatedReviewKey{}, child.Session)
+	ctx := context.WithValue(context.Background(), delegatedReviewKey{}, reviewOrigin{session: child.Session})
 	allow, _, err := root.review(ctx, action)
 	if !allow || err != nil {
 		t.Fatal(allow, err)

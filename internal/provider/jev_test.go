@@ -49,10 +49,11 @@ func TestJevReviewRoutes(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"answers":{"decision":{"choice":%q,"probabilities":{"clear":0.4}}},"providerMetadata":{"typesafe":{"confidence":{"decision":0.25}}},"usage":{"input_tokens":3,"outputTokens":4}}`, tc.choice)
 			}))
-			allow, reason, err := client.ReviewJev(context.Background(), "policy", "context", call)
+			reply, err := client.ReviewJev(context.Background(), "policy", "context", call)
 			want := "jev choice=" + tc.choice + " p_clear=0.400 p_caution=-1.000 confidence=0.250 input_tokens=3 output_tokens=4"
-			if err != nil || allow != (tc.choice == "clear") || reason != want {
-				t.Fatal(allow, reason, err)
+			var decision struct{ Decision, Rationale string }
+			if err != nil || len(reply.Calls) != 1 || json.Unmarshal([]byte(reply.Calls[0].Arguments), &decision) != nil || decision.Decision != tc.choice || decision.Rationale != want || reply.Usage == nil || *reply.Usage.Input != 3 || *reply.Usage.Output != 4 {
+				t.Fatal(reply, err)
 			}
 		})
 	}
@@ -60,7 +61,7 @@ func TestJevReviewRoutes(t *testing.T) {
 
 func TestJevRejectsMalformedDecision(t *testing.T) {
 	for _, body := range []string{`{}`, `{"answers":{"decision":{"choice":"allow"}}}`, `{"answers":{"decision":{"choice":"clear"}}}{}`} {
-		if allow, _, err := parseJevDecision([]byte(body)); allow || err == nil {
+		if _, err := parseJevDecision([]byte(body)); err == nil {
 			t.Fatal(body)
 		}
 	}

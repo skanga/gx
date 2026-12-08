@@ -401,7 +401,7 @@ func TestUpdateHoldWakesUntilAllChildApprovalsAreAnswered(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			host.requestApproval(context.Background(), "checker", child.Session, nil, "review")
+			host.requestApproval(context.Background(), "checker", child, nil, "review")
 		}()
 		return <-host.approvals, done
 	}

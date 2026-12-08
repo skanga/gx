@@ -1,0 +1,211 @@
+package acp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gx/internal/agent"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+	"gx/internal/workspace"
+)
+
+func TestEditorObservesPermissionReviewAttempts(t *testing.T) {
+	for _, capture := range []bool{false, true} {
+		t.Run(fmt.Sprintf("capture=%t", capture), func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(t.TempDir(), "reviewed.txt")
+			if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ss, err := session.Open(t.TempDir(), root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ss.Close()
+			ws, err := workspace.Open(root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &provider.Client{Model: "coder", Connection: &profile.ModProvider{Name: "fixture", Protocol: "openai-chat-completions", BaseURL: "http://fixture/v1", ToolChoice: "send", Reviewer: "reviewer"}}
+			reviews, turns := 0, 0
+			client.HTTP = &http.Client{Transport: compactTransport(func(r *http.Request) (*http.Response, error) {
+				var body struct{ Model string }
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				var name, id string
+				var args object
+				delta := object{}
+				finish := "stop"
+				switch body.Model {
+				case "reviewer":
+					reviews++
+					switch reviews {
+					case 1:
+						return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+					case 2:
+						delta["content"] = "malformed"
+					case 3:
+						name, id, args = "permission_decision", "caution", object{"decision": "caution", "category": "system_harm", "evidence": "reviewed.txt"}
+					case 4:
+						name, id, args = "permission_decision", "confirmed", object{"decision": "clear"}
+					default:
+						t.Fatal("unexpected review", reviews)
+					}
+				case "coder":
+					turns++
+					if turns == 1 {
+						name, id, args = "write_file", "write-pending", object{"path": target, "content": "approved"}
+					} else {
+						delta["content"] = "done"
+					}
+				default:
+					t.Fatalf("unexpected model %q", body.Model)
+				}
+				if name != "" {
+					raw, _ := json.Marshal(args)
+					delta["tool_calls"] = []object{{"index": 0, "id": id, "function": object{"name": name, "arguments": string(raw)}}}
+					finish = "tool_calls"
+				}
+				event, _ := json.Marshal(object{"choices": []object{{"delta": delta, "finish_reason": finish}}, "usage": object{"prompt_tokens": 7, "completion_tokens": 3}})
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + string(event) + "\n\ndata: [DONE]\n\n"))}, nil
+			})}
+			var wire bytes.Buffer
+			s := server{initialized: true, out: json.NewEncoder(&wire), active: &active{a: &agent.Agent{Session: ss, Workspace: ws, Provider: client, Mode: "auto"}}}
+			s.active.hooks.Store(&observerHooks{capture: capture})
+			result, issue := editorTestPrompt(t, &s, &wire, "write the file")
+			data, err := os.ReadFile(target)
+			if issue != nil || result.StopReason != "end_turn" || reviews != 4 || turns != 2 || err != nil || string(data) != "approved" {
+				t.Fatal(result, issue, reviews, turns, string(data), err)
+			}
+			starts, ends := 0, 0
+			for _, line := range bytes.Split(bytes.TrimSpace(wire.Bytes()), []byte("\n")) {
+				var frame struct {
+					Method string
+					Params struct {
+						Type      string
+						StepIndex int
+						Data      struct {
+							ModelCallID                                                   int
+							Purpose, Model, ToolChoice, ParentCallID, FinishReason, Error string
+							MessageCount                                                  int
+							Messages                                                      []struct {
+								Role      string
+								ToolCalls []struct{ CallID, ArgumentsJSON string }
+							}
+							Tools  []struct{ Name, InputSchemaJSON string }
+							Output *string
+							Usage  struct{ InputTokens int }
+						}
+					}
+				}
+				if err := json.Unmarshal(line, &frame); err != nil {
+					t.Fatal(err)
+				}
+				e := frame.Params
+				d := e.Data
+				if frame.Method != "libfx/hook" || d.ModelCallID < 2 || d.ModelCallID > 5 {
+					continue
+				}
+				switch e.Type {
+				case "model.start":
+					if starts != ends || d.ModelCallID != 2+starts || e.StepIndex != 1 || d.Model != "reviewer" || d.ParentCallID != "write-pending" || d.Purpose != "permission_review" || d.ToolChoice != "required" || d.MessageCount != 2 || len(d.Tools) != 1 || d.Tools[0].Name != "permission_decision" {
+						t.Fatal(string(line))
+					}
+					if capture {
+						if len(d.Messages) != 2 || d.Messages[1].Role != "assistant" || len(d.Messages[1].ToolCalls) != 1 || d.Messages[1].ToolCalls[0].CallID != "write-pending" || !strings.Contains(d.Messages[1].ToolCalls[0].ArgumentsJSON, "reviewed.txt") || d.Tools[0].InputSchemaJSON == "" {
+							t.Fatal(string(line))
+						}
+					} else if len(d.Messages) != 0 || d.Tools[0].InputSchemaJSON != "" || bytes.Contains(line, []byte(target)) {
+						t.Fatal("unexpected capture", string(line))
+					}
+					starts++
+				case "model.end":
+					if starts != ends+1 || d.ModelCallID != 2+ends || (d.Error != "") != (ends == 0) || ends > 0 && d.Usage.InputTokens != 7 || ends >= 2 && d.FinishReason != "tool-calls" || !capture && d.Output != nil {
+						t.Fatal(string(line))
+					}
+					ends++
+				default:
+					t.Fatal(string(line))
+				}
+			}
+			if starts != 4 || ends != 4 {
+				t.Fatal(starts, ends)
+			}
+		})
+	}
+}
+
+func TestEditorCancelsPendingPermissionReview(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "pending.txt")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := &provider.Client{Model: "coder", Connection: &profile.ModProvider{Name: "fixture", Protocol: "openai-chat-completions", BaseURL: "http://fixture/v1", Reviewer: "reviewer"}}
+	client.HTTP = &http.Client{Transport: compactTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: http.Header{}}, nil
+		}
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		if body.Model == "reviewer" {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		args, _ := json.Marshal(object{"path": target, "content": "changed"})
+		call := object{"index": 0, "id": "pending", "function": object{"name": "write_file", "arguments": string(args)}}
+		event, _ := json.Marshal(object{"choices": []object{{"delta": object{"tool_calls": []object{call}}, "finish_reason": "tool_calls"}}})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: " + string(event) + "\n\ndata: [DONE]\n\n"))}, nil
+	})}
+	write, read, _ := observerTestEditor(t, root, t.TempDir(), "auto", client)
+	write(object{"id": "init", "method": "initialize", "params": object{"protocolVersion": 1}})
+	read()
+	write(object{"id": "new", "method": "session/new", "params": object{"hooks": object{}, "cwd": root}})
+	id := read()["result"].(object)["sessionId"]
+	read()
+	write(object{"id": "prompt", "method": "session/prompt", "params": object{"sessionId": id, "prompt": []object{{"type": "text", "text": "edit the file"}}}})
+	var callID any
+	ended := false
+	for {
+		frame := read()
+		if frame["id"] == "prompt" {
+			if frame["result"].(object)["stopReason"] != "cancelled" || !ended {
+				t.Fatal(frame, ended)
+			}
+			break
+		}
+		if frame["method"] != "libfx/hook" {
+			continue
+		}
+		e := frame["params"].(object)
+		d := e["data"].(object)
+		if e["type"] == "model.start" && d["purpose"] == "permission_review" {
+			if callID != nil || d["parentCallId"] != "pending" {
+				t.Fatal(e)
+			}
+			callID = d["modelCallId"]
+			write(object{"method": "session/cancel", "params": object{"sessionId": id}})
+		}
+		if e["type"] == "model.end" && callID != nil && d["modelCallId"] == callID {
+			if ended || d["cancelled"] != true {
+				t.Fatal(e)
+			}
+			ended = true
+		}
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "original" {
+		t.Fatal(string(data), err)
+	}
+}

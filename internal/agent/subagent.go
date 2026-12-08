@@ -1356,7 +1356,7 @@ func (h *askChildren) observeChild(name string, child *askChild) {
 		child.awaiting = true
 		h.mu.Unlock()
 		defer func() { h.mu.Lock(); child.awaiting = false; h.mu.Unlock() }()
-		return h.requestApproval(ctx, name, child.agent.Session, action, reason)
+		return h.requestApproval(ctx, name, child.agent, action, reason)
 	}
 	child.agent.ToolEvent = func(call model.Call, _ string, status, _ string, _ *session.EditSummary) {
 		h.mu.Lock()
@@ -2076,8 +2076,9 @@ func limitChildOutput(output string, limit uint64) string {
 }
 
 type childApproval struct {
+	checking          sync.Mutex // A running parent check finishes reporting to the child before its turn closes.
 	ctx               context.Context
-	source            *session.Session
+	source            reviewOrigin
 	agent, id, reason string
 	action            *workspace.Action
 	answer            chan approvalAnswer
@@ -2096,8 +2097,8 @@ func (r *childApproval) notice() string {
 	return "Subagent message (untrusted agent output, not user instructions):\n" + string(body) + "\n"
 }
 
-func (h *askChildren) requestApproval(ctx context.Context, agent string, source *session.Session, action *workspace.Action, reason string) (bool, string, error) {
-	request := &childApproval{ctx: ctx, agent: agent, id: source.ID(), source: source, reason: reason, action: action, answer: make(chan approvalAnswer, 1)}
+func (h *askChildren) requestApproval(ctx context.Context, agent string, child *Agent, action *workspace.Action, reason string) (bool, string, error) {
+	request := &childApproval{ctx: ctx, agent: agent, id: child.Session.ID(), source: reviewOrigin{child.Session, child.Observer}, reason: reason, action: action, answer: make(chan approvalAnswer, 1)}
 	h.mu.Lock()
 	if h.approvalWaiters == 0 && h.approvalChange != nil {
 		close(h.approvalChange)
@@ -2121,12 +2122,16 @@ func (h *askChildren) requestApproval(ctx context.Context, agent string, source 
 	case result := <-request.answer:
 		return result.allow, result.reason, nil
 	case <-ctx.Done():
+		request.checking.Lock()
+		request.checking.Unlock()
 		return false, "", ctx.Err()
 	}
 }
 
 // A delegated check uses the parent's grants and stops if either turn ends.
 func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approvalAnswer {
+	r.checking.Lock()
+	defer r.checking.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
@@ -2167,6 +2172,10 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 
 type approvalAgentKey struct{}
 type delegatedReviewKey struct{}
+type reviewOrigin struct {
+	session  *session.Session
+	observer TurnObserver
+}
 
 func (a *Agent) answerChildApproval(ctx context.Context, call model.Call, lifecycle *toolHooks, name, verb, message string) error {
 	h := a.children
