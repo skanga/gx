@@ -109,7 +109,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if err != nil {
 		return err
 	}
-	if m.Child != (child != nil) || (!rebind && repo != m.Workspace) {
+	if m.Child != (child != nil) || (!rebind && !sameWorkspace(repo, m.Workspace)) {
 		return os.ErrNotExist
 	}
 	if filepath.Base(filepath.Dir(s.path)) != repositoryKey(m.Origin) {

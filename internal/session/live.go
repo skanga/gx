@@ -166,7 +166,7 @@ func LiveSessions(root, repo string, all bool) ([]LiveSession, error) {
 			if err != nil {
 				return nil, err
 			}
-			if record != nil && (all || record.Workspace == repo) {
+			if record != nil && (all || sameWorkspace(record.Workspace, repo)) {
 				record.Agents = liveAgents(root, bucket, id, id, 1)
 				rows = append(rows, *record)
 			}

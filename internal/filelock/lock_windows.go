@@ -3,49 +3,55 @@ package filelock
 import (
 	"errors"
 	"os"
-	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
-// Try acquires a nonblocking exclusive lock. Close the file to release it.
+// Keep the lock file open for identity checks and directory renames. The
+// byte-range lock excludes other writers and permits shared readers to probe.
 func Try(path string) (*os.File, error) {
-	name, err := syscall.UTF16PtrFromString(path)
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return nil, ErrBusy
+	}
 	if err != nil {
-		const sharingViolation = syscall.Errno(32)
-		if err == sharingViolation {
-			return nil, ErrBusy
-		}
 		return nil, err
 	}
-	return os.NewFile(uintptr(h), path), nil
+	f := os.NewFile(uintptr(h), path)
+	if err := tryLock(f, windows.LOCKFILE_EXCLUSIVE_LOCK); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // Windows does not expose the POSIX directory fsync operation.
 func SyncDir(path string) error { return nil }
 
 func Held(path string) (bool, error) {
-	name, err := syscall.UTF16PtrFromString(path)
+	f, err := os.Open(path)
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return true, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE, nil, syscall.OPEN_EXISTING, syscall.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		if errors.Is(err, syscall.Errno(32)) {
-			return true, nil
-		}
-		return false, err
+	defer f.Close()
+	err = TryShared(f)
+	if errors.Is(err, ErrBusy) {
+		return true, nil
 	}
-	return false, syscall.CloseHandle(handle)
+	return false, err
 }
 
-// TryShared pins an already opened file until the caller closes it.
-func TryShared(f *os.File) error {
-	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+func TryShared(f *os.File) error { return tryLock(f, 0) }
+
+func tryLock(f *os.File, flags uint32) error {
+	err := windows.LockFileEx(windows.Handle(f.Fd()), flags|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 		return ErrBusy
 	}

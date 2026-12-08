@@ -316,7 +316,7 @@ func readStoredCatalog(dir, repo, cwd string, all bool, after int64, afterID str
 	}
 	native := make(map[string]bool)
 	include := func(s Summary, workspace string) {
-		if s.Title == "" || (!all && s.Workspace != workspace) {
+		if s.Title == "" || (!all && !sameWorkspace(s.Workspace, workspace)) {
 			return
 		}
 		if afterID != "" && (s.Updated > after || (s.Updated == after && s.ID >= afterID)) {

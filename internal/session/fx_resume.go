@@ -66,7 +66,7 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 	if err != nil {
 		return nil, err
 	}
-	if isRoot != (parent == nil) || parent != nil && family.parent != parent.id || !rebind && summary.Workspace != repo {
+	if isRoot != (parent == nil) || parent != nil && family.parent != parent.id || !rebind && !sameWorkspace(summary.Workspace, repo) {
 		return nil, os.ErrNotExist
 	}
 	if !filepath.IsAbs(summary.Workspace) {

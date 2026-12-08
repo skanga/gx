@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -180,6 +181,26 @@ func location(root, repo string) (string, string, error) {
 	}
 	dir, err := sessionDir(root, repo)
 	return dir, repo, err
+}
+
+// Older Windows journals can contain a DOS short name for the same checkout
+// that location now spells with its long name. Compare the directory identity
+// only for alternative spellings on the same Windows volume.
+func sameWorkspace(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if runtime.GOOS != "windows" || !filepath.IsAbs(a) || !filepath.IsAbs(b) ||
+		!strings.EqualFold(filepath.VolumeName(a), filepath.VolumeName(b)) ||
+		(!strings.ContainsAny(a+b, "~") && !strings.EqualFold(a, b)) {
+		return false
+	}
+	left, err := os.Stat(a)
+	if err != nil || !left.IsDir() {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
 }
 
 func sessionDir(root, repo string) (string, error) {
@@ -490,10 +511,10 @@ func (s *Session) load(repo string, rebind bool) error {
 	if err != nil {
 		return err
 	}
-	if !rebind && repo != saved.workspace() {
+	moved := !sameWorkspace(repo, saved.workspace())
+	if !rebind && moved {
 		return os.ErrNotExist
 	}
-	moved := repo != saved.workspace()
 	if saved.InteractiveAt == 0 && moved {
 		// Older gx versions only recorded one interactive ID per workspace.
 		id, worked, _ := legacyContinuation(filepath.Dir(filepath.Dir(filepath.Dir(s.path))), saved.workspace())
