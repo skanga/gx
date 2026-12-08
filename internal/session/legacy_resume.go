@@ -253,10 +253,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			state.LegacyCleanupFingerprint = ""
 		}
 	}
-	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
-	if m.Version < 4 && activity == 0 {
-		activity = 1
-	}
+	// Converted journals start at creation and advance on recorded events.
+	// One nanosecond represents epoch zero without marking the session unsaved.
+	activity := max(time.UnixMilli(m.Created).UnixNano(), state.ActiveAt, 1)
 	title := m.Title
 	if m.Version == 3 {
 		title = summarize(state, m.Created).Title
@@ -393,7 +392,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		if stopped || fxPieceEnd {
 			kind = "interrupted"
 		}
-		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
+		state.ActiveAt = max(state.ActiveAt, time.UnixMilli(stamp).UnixNano())
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -163,5 +164,47 @@ func TestConversionPreservesSourceWithInvalidTimestamps(t *testing.T) {
 		if !bytes.Equal(after, header) {
 			t.Fatalf("conversion changed the source header for timestamps %v", times)
 		}
+	}
+}
+
+func TestLegacyTimestamp(t *testing.T) {
+	for raw, want := range map[string]int64{
+		`1792257546039`: 1792257546039, `"+01"`: 1, `"1__000"`: 1000,
+		`"9223372036854775807.0"`: 9223372036854775807, `1.792257546039e12`: 1792257546039,
+		`"0x1.0p4"`: 16, `"1e-99999999999999999999"`: 0,
+	} {
+		got, err := legacyTimestamp(json.RawMessage(raw))
+		if err != nil || got != want {
+			t.Errorf("%s: got %d, %v; want %d", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"", "null", "false", "1.5", `"1.0p1"`, `"0b1.0"`, `"9223372036854775808"`, `"1e99999999999999999999"`} {
+		if _, err := legacyTimestamp(json.RawMessage(raw)); err != errInvalidLegacyMetadata {
+			t.Errorf("%q: expected invalid metadata, got %v", raw, err)
+		}
+	}
+}
+
+func TestConvertedJournalActivity(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "LegacyClock2"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header := `{"schema_version":4,"id":"LegacyClock2","created_at_ms":"1e2","updated_at_ms":"9_000","origin_workspace_root":` + strconv.Quote(repo) + `,"workspace_root":` + strconv.Quote(repo) + `}`
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(header), 0600))
+	events := `{"schema_version":3,"seq":1,"timestamp_ms":301,"event":{"user":{"text":"read","images":[]}}}
+{"schema_version":3,"seq":2,"timestamp_ms":300,"event":{"assistant":{"text":"done"}}}
+{"schema_version":3,"seq":3,"timestamp_ms":300,"event":{"turn_completed":{"files":[]}}}
+`
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(events), 0600))
+	report, err := ConvertLegacySessions(root)
+	requireOK(t, err)
+	if report.Converted != 1 {
+		t.Fatal(report)
+	}
+	detail, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	if detail.Created != 100 || detail.Updated != 301 {
+		t.Fatalf("converted timestamps = %d, %d", detail.Created, detail.Updated)
 	}
 }

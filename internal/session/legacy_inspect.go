@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -81,6 +83,68 @@ func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
 
 var errInvalidLegacyMetadata = fmt.Errorf("InvalidSessionMetadata: %w", ErrInvalidSessionFormat)
 
+var legacyExponent = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
+
+// The v4 reader in fx accepts quoted numbers and coerces whole-valued
+// floats using binary128 precision. Keep plain integer dates exact.
+func legacyTimestamp(raw json.RawMessage) (int64, error) {
+	text := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return 0, errInvalidLegacyMetadata
+		}
+	}
+	if !strings.ContainsAny(text, ".eE") {
+		digits := strings.TrimLeft(text, "+-")
+		if strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") {
+			return 0, errInvalidLegacyMetadata
+		}
+		n, err := strconv.ParseInt(strings.ReplaceAll(text, "_", ""), 10, 64)
+		if err != nil {
+			return 0, errInvalidLegacyMetadata
+		}
+		return n, nil
+	}
+	unsigned := strings.TrimLeft(text, "+-")
+	marker := "eE"
+	switch {
+	case strings.HasPrefix(unsigned, "0x") || strings.HasPrefix(unsigned, "0X"):
+		if strings.HasPrefix(unsigned[2:], "_") {
+			return 0, errInvalidLegacyMetadata
+		}
+		marker = "pP"
+	case strings.HasPrefix(unsigned, "0b"), strings.HasPrefix(unsigned, "0B"),
+		strings.HasPrefix(unsigned, "0o"), strings.HasPrefix(unsigned, "0O"), strings.ContainsAny(text, "pP"):
+		return 0, errInvalidLegacyMetadata
+	}
+	if at := strings.IndexAny(text, marker); at >= 0 {
+		exponent := text[at+1:]
+		if !legacyExponent.MatchString(exponent) {
+			return 0, errInvalidLegacyMetadata
+		}
+		// Anything beyond this bound overflows or underflows binary128
+		// even when every digit in the mantissa offsets the exponent.
+		exp, _ := strconv.ParseInt(strings.ReplaceAll(exponent, "_", ""), 10, 64)
+		bound := int64(len(text))*4 + 20000
+		if exp > bound || exp < -bound {
+			text = text[:at+1] + strconv.FormatInt(max(-bound, min(exp, bound)), 10)
+		}
+	}
+	f, _, err := big.ParseFloat(text, 0, 113, big.ToNearestEven)
+	if err != nil {
+		return 0, errInvalidLegacyMetadata
+	}
+	// Half of the smallest binary128 subnormal rounds to zero.
+	if f.MantExp(nil) < -16494 || f.MantExp(nil) == -16494 && f.MinPrec() == 1 {
+		return 0, nil
+	}
+	n, accuracy := f.Int64()
+	if accuracy != big.Exact {
+		return 0, errInvalidLegacyMetadata
+	}
+	return n, nil
+}
+
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	var meta legacyHeader
 	if _, err := os.Lstat(filepath.Join(dir, "authority.pending.json")); err == nil {
@@ -100,13 +164,22 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	defer header.Close()
 
 	decoder := json.NewDecoder(header)
-	if decoder.Decode(&meta) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
+	wire := struct {
+		*legacyHeader
+		Created json.RawMessage `json:"created_at_ms"`
+		Updated json.RawMessage `json:"updated_at_ms"`
+	}{legacyHeader: &meta}
+	if decoder.Decode(&wire) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
 		return meta, ErrInvalidSessionFormat
 	}
 	if meta.Provider != "" && !model.ValidModelID(meta.Model) {
 		return meta, ErrInvalidSessionFormat
 	}
 	if meta.Version == 1 || meta.Version == 2 {
+		if wire.Created != nil && json.Unmarshal(wire.Created, &meta.Created) != nil ||
+			wire.Updated != nil && json.Unmarshal(wire.Updated, &meta.Updated) != nil {
+			return meta, ErrInvalidSessionFormat
+		}
 		if meta.History == nil || meta.HistoryLen == nil || *meta.HistoryLen != len(meta.History) {
 			return meta, ErrInvalidSessionFormat
 		}
@@ -115,8 +188,15 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 		}
 	} else if meta.Version != 4 {
 		return meta, ErrUnsupportedVersion
-	} else if meta.Created < 0 || meta.Updated < meta.Created {
-		return meta, errInvalidLegacyMetadata
+	} else {
+		meta.Created, err = legacyTimestamp(wire.Created)
+		if err != nil {
+			return meta, err
+		}
+		meta.Updated, err = legacyTimestamp(wire.Updated)
+		if err != nil || meta.Created < 0 || meta.Updated < meta.Created {
+			return meta, errInvalidLegacyMetadata
+		}
 	}
 	return meta, nil
 }

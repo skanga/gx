@@ -37,7 +37,7 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 				requireOK(t, err)
 				requireOK(t, os.WriteFile(filepath.Join(dir, file), raw, 0600))
 			}
-			save("session.json", map[string]any{"id": id, "schema_version": 4, "origin_workspace_root": repo, "workspace_root": repo, "model": "fixture", "conversation_language": "und-Latn"})
+			save("session.json", map[string]any{"id": id, "schema_version": 4, "created_at_ms": 1, "updated_at_ms": 10, "origin_workspace_root": repo, "workspace_root": repo, "model": "fixture", "conversation_language": "und-Latn"})
 			var log bytes.Buffer
 			events := []string{
 				`{"user":{"text":"previous","images":[]}}`, `{"assistant":{"text":"first answer"}}`, `{"turn_completed":{"files":[]}}`,

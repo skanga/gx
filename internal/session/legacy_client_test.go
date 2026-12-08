@@ -13,7 +13,7 @@ func TestLegacyClientSideFilesSurviveResume(t *testing.T) {
 	dir := filepath.Join(home, "sessions", id)
 	client := filepath.Join(dir, "client")
 	requireOK(t, os.MkdirAll(client, 0700))
-	header, err := json.Marshal(map[string]any{"schema_version": 4, "id": id, "origin_workspace_root": repo, "workspace_root": repo, "model": "fixture", "conversation_language": "und-Latn"})
+	header, err := json.Marshal(map[string]any{"schema_version": 4, "created_at_ms": 1, "updated_at_ms": 2, "id": id, "origin_workspace_root": repo, "workspace_root": repo, "model": "fixture", "conversation_language": "und-Latn"})
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
 	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
