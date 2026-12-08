@@ -1875,8 +1875,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var switching *provider.Client
 	var switchCtx context.Context
-	startSwitch := func(protocol string, login bool) {
+	startSwitch := func(protocol string, login bool, source string) {
 		target := t.NewProvider(protocol)
+		target.GoogleCredentialSource = source
 		ctx, stop := context.WithCancel(turns)
 		cancel, switchCtx, switching = stop, ctx, target
 		done = make(chan error, 1)
@@ -2898,6 +2899,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					err = t.activateProvider(switching)
 					if err == nil {
 						client = switching
+						if source := client.GoogleCredentialSource; source != "" {
+							if source == profile.GoogleSubscription {
+								source = ""
+							}
+							if _, saveErr := profile.SetGoogleCredentialSource(t.Storage, source); saveErr != nil {
+								t.print("Could not save the Google credential preference: " + saveErr.Error() + "\n")
+							}
+						}
 						catalog = nil
 					}
 				}
@@ -2933,7 +2942,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
 				teamAction = ""
 				prefix = "gx> "
-				startSwitch("gateway", false)
+				startSwitch("gateway", false, "")
 				continue
 			}
 			message := ""
@@ -3811,15 +3820,33 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					startTeams(id)
 					continue
 				}
+				if picker.label == "Google credential" {
+					source := picker.items[picker.selected].id
+					picker = nil
+					prefix = "gx> "
+					startSwitch("google", false, source)
+					continue
+				}
 				if picker.label == "Provider" {
 					login := picker.login
 					target := picker.items[picker.selected].id
 					picker = nil
 					prefix = "gx> "
+					if !login && target == "google" {
+						client := t.NewProvider(target)
+						if client.Connection == nil {
+							picker = t.googleCredentialPicker(client)
+							if picker != nil {
+								prefix = picker.prefix()
+								t.drawPicker(picker, prefix)
+								continue
+							}
+						}
+					}
 					if login && target == "gateway" {
 						startTeams("")
 					} else {
-						startSwitch(target, login)
+						startSwitch(target, login, "")
 					}
 					continue
 				}
@@ -4357,7 +4384,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
 					startTeams("")
 				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
-					startSwitch(fields[1], fields[0] == "/login")
+					startSwitch(fields[1], fields[0] == "/login", "")
 				default:
 					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
 					t.draw(prefix, &input)

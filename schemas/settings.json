@@ -4,6 +4,7 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "credential_source": {"type":"string","enum":["gemini_api_key","google_subscription"],"description":"Select the credential for the built-in Google provider."},
     "auto_upgrade": {"type":"boolean","default":true,"description":"Check for and install updates during interactive sessions."},
     "update_channel": { "type": "string", "enum": ["stable", "dev"], "description": "Preferred release channel for gx updates." },
     "provider_order": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" } },

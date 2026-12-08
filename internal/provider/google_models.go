@@ -52,7 +52,7 @@ func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
 }
 
 func (c *Client) googleModels(ctx context.Context) ([]CatalogModel, error) {
-	plan, err := googleauth.HasSession()
+	plan, err := googleauth.UsePlan(c.GoogleCredentialSource)
 	if err != nil {
 		return nil, err
 	}

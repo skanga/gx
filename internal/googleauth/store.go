@@ -8,6 +8,7 @@ import (
 	"errors"
 	"gx/internal/filelock"
 	"gx/internal/gateway"
+	"gx/internal/profile"
 	"maps"
 	"os"
 	"path/filepath"
@@ -166,6 +167,28 @@ func activeAccount() (*account, error) {
 
 // HasSession reports whether the profile has an active Google plan login.
 func HasSession() (bool, error) { a, err := activeAccount(); return a != nil, err }
+
+// UsePlan resolves the profile's Google credential preference without refreshing it.
+func UsePlan(source string) (bool, error) {
+	if source == "" {
+		path, err := gateway.ProfileKeyPath(SessionFile)
+		if err != nil {
+			return false, err
+		}
+		source, err = profile.SavedCredentialSource(filepath.Dir(path))
+		if err != nil {
+			return false, err
+		}
+	}
+	if source == profile.GeminiAPIKey {
+		return false, nil
+	}
+	has, err := HasSession()
+	if err == nil && !has && source == profile.GoogleSubscription {
+		return false, errors.New("selected Google AI Ultra plan is unavailable; run gx login google")
+	}
+	return has, err
+}
 
 func Logout(ctx context.Context) (string, error) {
 	path, err := gateway.ProfileKeyPath(SessionFile)

@@ -28,6 +28,7 @@ import (
 )
 
 type Client struct {
+	GoogleCredentialSource                     string // Explicit choice for this conversation; empty uses the profile.
 	Routing                                    profile.GatewayRouting
 	configuredTransportOnce                    sync.Once
 	configuredTransport                        *http.Transport
@@ -812,16 +813,23 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	var planAccess googleauth.Access
 	googlePlan := false
 	if c.google() {
-		var err error
-		planAccess, err = googleauth.PlanAccess(ctx, googleauth.Access{})
-		key := planAccess.Token
-		if err == nil && key != "" {
+		usePlan, err := googleauth.UsePlan(c.GoogleCredentialSource)
+		if err != nil {
+			return nil, err
+		}
+		var key string
+		if usePlan {
+			planAccess, err = googleauth.PlanAccess(ctx, googleauth.Access{})
+			key = planAccess.Token
+			if key == "" && err == nil {
+				return nil, errors.New("Google plan sign-in changed; run gx login google")
+			}
 			googlePlan = true
 			if suffix != "/interactions" {
 				return nil, errors.New("unsupported Google plan endpoint")
 			}
 			suffix += ":createPerUserQuota"
-		} else if err == nil {
+		} else {
 			key, _, err = gateway.GeminiCredential(ctx, c.APIKey)
 		}
 		if err != nil {

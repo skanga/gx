@@ -1,8 +1,10 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"gx/internal/googleauth"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -526,6 +528,32 @@ func (t *Terminal) providerPicker(current string) *sessionPicker {
 	}
 	p.items = p.all
 	t.print("Choose a provider for this conversation.\n")
+	p.showRows(t)
+	return p
+}
+
+func (t *Terminal) googleCredentialPicker(target *provider.Client) *sessionPicker {
+	plan, _ := googleauth.HasSession()
+	key := target.APIKey != ""
+	if !key {
+		status, err := gateway.GeminiKeyStatus(context.Background())
+		key = err == nil && status != "missing"
+	}
+	p := &sessionPicker{label: "Google credential"}
+	if plan {
+		p.all = append(p.all, pickerItem{id: profile.GoogleSubscription, text: "Google AI Ultra plan", search: "google ai ultra plan"})
+	}
+	if key {
+		p.all = append(p.all, pickerItem{id: profile.GeminiAPIKey, text: "Gemini API key", search: "gemini api key"})
+	}
+	if len(p.all) == 0 {
+		return nil
+	}
+	selected := target.LocalAuth().Source
+	if key && selected != "Google AI Ultra plan" {
+		p.selected = len(p.all) - 1
+	}
+	p.items = p.all
 	p.showRows(t)
 	return p
 }

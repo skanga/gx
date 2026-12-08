@@ -39,7 +39,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: credential_source, auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
 			return err
 		default:
 			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
@@ -141,7 +141,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -198,6 +198,15 @@ func configCommand(root string, args []string, out io.Writer) error {
 				if op == "get" && key == "provider_order" && (len(entries) == 0 || len(entries[len(entries)-1].Value.([]string)) == 0) {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
+			}
+		}
+		if !workspace && (key == "" || key == profile.CredentialSource) {
+			saved, err := profile.SavedCredentialSource(root)
+			if err != nil {
+				return err
+			}
+			if saved != "" {
+				entries = append(entries, configEntry{Key: profile.CredentialSource, Value: saved, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
 			}
 		}
 		if !workspace && (key == "" || key == profile.UpdateChannel) {
@@ -421,7 +430,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -565,6 +574,8 @@ func configCommand(root string, args []string, out io.Writer) error {
 			value = saved
 		}
 		file = filepath.Join(root, profile.SettingsFile)
+	} else if key == profile.CredentialSource {
+		return fail("RefusedConfigSetting", "use /provider to select a Google credential or gx login google to connect a plan")
 	} else if key == profile.UpdateChannel {
 		raw := ""
 		if op == "set" {

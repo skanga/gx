@@ -17,6 +17,7 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 func TestGoogleToolRoundTrip(t *testing.T) {
@@ -243,6 +244,46 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 	if err != nil || msg.Content == "" || hits != 2 {
 		t.Fatal("saved plan turn failed", err)
 	}
+	if _, err := profile.SetGoogleCredentialSource(dir, profile.GeminiAPIKey); err != nil {
+		t.Fatal(err)
+	}
+	keyHits := 0
+	c.HTTP = &http.Client{Transport: googleTransport(func(r *http.Request) (*http.Response, error) {
+		keyHits++
+		if r.Header.Get("x-goog-api-key") != c.APIKey || r.Header.Get("Authorization") != "" {
+			t.Fatal("key preference used a plan credential")
+		}
+		switch r.URL.Path {
+		case "/v1beta/models":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]}]}`))}, nil
+		case "/v1beta/interactions":
+			f, err := os.Open("testdata/google-text.sse")
+			return &http.Response{StatusCode: 200, Body: f}, err
+		default:
+			t.Fatal("incorrect API key route", r.URL.Path)
+			return nil, io.EOF
+		}
+	})}
+	if status := c.LocalAuth(); status.Source != "API key" {
+		t.Fatal(status)
+	}
+	if _, err := c.Models(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err != nil || keyHits != 2 {
+		t.Fatal("key selection failed", keyHits, err)
+	}
+	c.GoogleCredentialSource = profile.GoogleSubscription
+	if status := c.LocalAuth(); status.Source != "Google AI Ultra plan" {
+		t.Fatal(status)
+	}
+	if err := os.Remove(filepath.Join(dir, googleauth.SessionFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err == nil || keyHits != 2 {
+		t.Fatal("used another credential after the plan disappeared", err)
+	}
+
 }
 
 func TestGooglePlanHTTPNotices(t *testing.T) {
