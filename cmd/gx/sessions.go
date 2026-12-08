@@ -54,7 +54,7 @@ func listSessions(storage string, args []string, out io.Writer) error {
 		}
 		return writeLiveSessions(out, rows, all, asJSON)
 	}
-	page, err := session.SavedPage(storage, repositoryRoot(dir), all, options.limit, cursor)
+	page, err := session.SavedPageFrom(storage, repositoryRoot(dir), dir, all, options.limit, cursor)
 	if err != nil {
 		return sessionLookupError(out, asJSON, "sessions", err)
 	}

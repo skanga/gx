@@ -182,13 +182,13 @@ func fxCatalogSummary(base string, e fxCatalogEntry) (Summary, bool) {
 }
 
 type fxRecord struct {
-	V, Seq                                       uint64
-	TS                                           *int64
-	Kind, Role, Host, ID, Workspace, Key, Reason string
-	Turn                                         uint64
-	Type                                         string
-	Data, Value                                  json.RawMessage
-	State                                        *struct {
+	V, Seq                                   uint64
+	TS                                       *int64
+	Kind, Role, Host, Workspace, Key, Reason string
+	Turn                                     uint64
+	Type                                     string
+	ID, Data, Value                          json.RawMessage
+	State                                    *struct {
 		Title, Language, Workspace string
 		Committed, Interrupted     *int
 	}
@@ -214,7 +214,8 @@ func readFXJournal(path, id string, visit func(fxRecord) error) (Summary, bool, 
 		}
 		seq++
 		if seq == 1 {
-			if rec.Kind != "session_created" || rec.ID != id || !validFXHost(rec.Host) || (rec.Role != "root" && rec.Role != "child") {
+			var headerID string
+			if rec.Kind != "session_created" || json.Unmarshal(rec.ID, &headerID) != nil || headerID != id || !validFXHost(rec.Host) || (rec.Role != "root" && rec.Role != "child") {
 				return ErrInvalidSessionFormat
 			}
 			s.ID = id

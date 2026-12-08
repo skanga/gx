@@ -24,16 +24,29 @@ func folderID(root, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	parent, err := os.Lstat(filepath.Join(profile, "session-files"))
-	if err != nil || !parent.IsDir() {
-		return "", &InvalidSessionFolder{path}
-	}
 	folder, err := filepath.EvalSymlinks(path)
 	if err != nil || !validID(filepath.Base(folder)) {
 		return "", &InvalidSessionFolder{path}
 	}
 	owner, err := os.Stat(filepath.Dir(folder))
-	if err != nil || !os.SameFile(parent, owner) {
+	if err != nil {
+		return "", &InvalidSessionFolder{path}
+	}
+	parents := []string{filepath.Join(profile, "session-files")}
+	base, err := sessionCatalogDir(root)
+	if err != nil {
+		return "", err
+	}
+	parents = append(parents, filepath.Join(base, "v2"))
+	found := false
+	for _, candidate := range parents {
+		parent, err := os.Lstat(candidate)
+		if err == nil && parent.IsDir() && os.SameFile(parent, owner) {
+			found = true
+			break
+		}
+	}
+	if !found {
 		return "", &InvalidSessionFolder{path}
 	}
 	entry, err := os.Stat(folder)

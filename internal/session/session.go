@@ -54,6 +54,7 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
+	ImportedUsage   *model.Usage          `json:",omitempty"` // Cumulative provider counts recorded by fx before import.
 	ReportPrefix    *UpdateTurn           `json:",omitempty"`
 	UpdateTurn      *UpdateTurn           `json:",omitempty"`
 	ClientPrompt    clientPrompt          `json:",omitempty"`

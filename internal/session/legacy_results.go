@@ -22,6 +22,7 @@ import (
 // The preview and result order belong to the transcript. The authenticated
 // sidecar body in Operation.Result is available through the original handle.
 type legacyToolResult struct {
+	Files []FileEvidence `json:",omitempty"`
 	InspectResult
 	ProviderResult json.RawMessage
 	Order          int
@@ -33,6 +34,9 @@ type legacyToolResult struct {
 var legacyReplayName = regexp.MustCompile(`^fx-command-replay-[0-9a-f]{32}-([0-9a-f]{16})\.bin$`)
 var legacyResultName = regexp.MustCompile(`^result-[a-zA-Z0-9_-]{1,48}-[0-9a-f]{16}-([0-9a-f]{16})\.txt$`)
 
+var fxBlobResult = regexp.MustCompile(`^result-([0-9a-f]{64})\.txt$`)
+var fxBlobReplay = regexp.MustCompile(`^fx-command-replay-([0-9a-f]{64})\.bin$`)
+
 func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, replay string) (Operation, model.Message, error) {
 	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
@@ -40,14 +44,18 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 		op.Status = "error"
 	}
 	match := legacyResultName.FindStringSubmatch(r.Handle)
+	folder, name := "tool-results", r.Handle
+	if blob := fxBlobResult.FindStringSubmatch(r.Handle); blob != nil {
+		match, folder, name = blob, "blobs", blob[1]
+	}
 	if match == nil || r.StoredBytes > 8<<20 {
 		return op, msg, ErrInvalidSessionFormat
 	}
-	path := filepath.Join(dir, "tool-results")
+	path := filepath.Join(dir, folder)
 	if err := checkStoreDirectory(path); err != nil {
 		return op, msg, err
 	}
-	f, err := openSnapshotFile(filepath.Join(path, r.Handle))
+	f, err := openSnapshotFile(filepath.Join(path, name))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return op, msg, err
 	}
@@ -58,10 +66,13 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 			return op, msg, err
 		}
 		sum := sha256.Sum256(data)
-		if len(data) == r.StoredBytes && hex.EncodeToString(sum[:8]) == match[1] && utf8.Valid(data) {
+		if len(data) == r.StoredBytes && strings.HasPrefix(hex.EncodeToString(sum[:]), match[1]) && utf8.Valid(data) {
 			op.Result = string(data)
 			op.Legacy.HasBody = true
 		}
+	}
+	if folder == "blobs" && !op.Legacy.HasBody {
+		return op, msg, fmt.Errorf("cannot restore fx tool result %s: %w", r.Handle, ErrInvalidSessionFormat)
 	}
 	msg.Content = op.modelOutput()
 	return op, msg, nil
@@ -88,16 +99,20 @@ func (op Operation) modelOutput() string {
 // original output stream. The destination is shared by forks and retries.
 func (s *Session) importLegacyReplay(dir string, r *legacyToolResult) error {
 	match := legacyReplayName.FindStringSubmatch(r.Replay)
+	parts, name := []string{"logs", "commands"}, r.Replay
+	if blob := fxBlobReplay.FindStringSubmatch(r.Replay); blob != nil {
+		match, parts, name = blob, []string{"blobs"}, blob[1]
+	}
 	if match == nil {
 		return nil
 	}
-	for _, part := range []string{"logs", "commands"} {
+	for _, part := range parts {
 		dir = filepath.Join(dir, part)
 		if err := checkStoreDirectory(dir); err != nil {
 			return err
 		}
 	}
-	f, err := openSnapshotFile(filepath.Join(dir, r.Replay))
+	f, err := openSnapshotFile(filepath.Join(dir, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

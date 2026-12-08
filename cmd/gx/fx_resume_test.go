@@ -1,0 +1,146 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The offline provider only offers the edit after seeing the failed test
+// and its original tool-call ID in the resumed request.
+type resumeRepairFixture struct{ requests int }
+
+func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body struct {
+		Messages []struct {
+			Role, Content string
+			CallID        string                `json:"tool_call_id"`
+			Calls         []struct{ ID string } `json:"tool_calls"`
+		}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	var delta any
+	finish := "tool_calls"
+	tool := func(name, args string) any {
+		return map[string]any{"tool_calls": []any{map[string]any{"id": fmt.Sprintf("repair%d", f.requests), "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}}
+	}
+	switch f.requests {
+	case 0:
+		var original, call, result bool
+		for _, m := range body.Messages {
+			switch m.Role {
+			case "user":
+				if m.Content == "Fix the failing test" {
+					original = true
+				}
+			case "assistant":
+				if len(m.Calls) == 1 && m.Calls[0].ID == "fx-shell" {
+					call = original
+				}
+			case "tool":
+				if m.CallID == "fx-shell" && strings.Contains(m.Content, "want 5") {
+					result = call
+				}
+			}
+		}
+		if !result {
+			return nil, fmt.Errorf("resumed provider request lost the fx test failure")
+		}
+		delta = tool("read_file", `{"path":"add.go"}`)
+	case 1:
+		delta = tool("edit_file", `{"path":"add.go","old_string":"return a - b","new_string":"return a + b"}`)
+	case 2:
+		finish = "stop"
+		delta = map[string]string{"content": "Fixed Add."}
+	default:
+		return nil, fmt.Errorf("unexpected provider request")
+	}
+	f.requests++
+	data, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": finish}}})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: [DONE]\n\n"))}, nil
+}
+
+func TestResumeFXJournalRepairsFailingTest(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(repo, os.DirFS("../../testdata/failing-test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runTest := func() ([]byte, error) {
+		cmd := exec.Command("go", "test", "./...")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-buildvcs=false")
+		return cmd.CombinedOutput()
+	}
+	failure, err := runTest()
+	if err == nil || !bytes.Contains(failure, []byte("want 5")) {
+		t.Fatalf("fixture: %s (%v)", failure, err)
+	}
+	const id = "repairFx1234"
+	dir := filepath.Join(profile, "sessions", "v2", id)
+	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(failure))
+	write(filepath.Join("blobs", digest), failure)
+	write("lock", nil)
+	var journal bytes.Buffer
+	seq := 0
+	line := func(fields string, args ...any) {
+		seq++
+		s := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,`, seq, seq) + fmt.Sprintf(fields, args...)
+		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", s, crc32.Checksum([]byte(s), crc32.MakeTable(crc32.Castagnoli)))
+	}
+	ws, _ := json.Marshal(repo)
+	line(`"kind":"session_created","id":%q,"role":"root","host":"app","workspace":%s`, id, ws)
+	line(`"kind":"set","key":"prefs","value":{"model":"fixture","provider":"chat"}`)
+	line(`"kind":"input_accepted","id":1,"text":"Fix the failing test"`)
+	line(`"kind":"turn_started","turn":1`)
+	line(`"kind":"item","turn":1,"type":"user","data":{"text":"Fix the failing test","images":[]}`)
+	line(`"kind":"input_delivered","id":1`)
+	line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"fx-shell","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
+	line(`"kind":"item","turn":1,"type":"tool_result","data":{"call_id":"fx-shell","tool_name":"shell","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, digest, len(failure))
+	line(`"kind":"item","turn":1,"type":"interruption","data":{"reason":"cancelled","files":[]}`)
+	line(`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`)
+	write("log.jsonl", journal.Bytes())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--json", "Continue the repair")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_FX_REPAIR=1", "GX_HOME="+profile, "GX_BASE_URL=http://fixture", "GX_MODE=auto")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("Fixed Add.")) {
+		t.Fatalf("continuation: %s (%v)", out, err)
+	}
+	if out, err := runTest(); err != nil {
+		t.Fatalf("after resume: %s (%v)", out, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "log.jsonl"))
+	if err != nil || !bytes.Equal(raw, journal.Bytes()) {
+		t.Fatal("fx source journal changed")
+	}
+}

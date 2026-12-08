@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 
 	"gx/internal/filelock"
@@ -21,6 +22,16 @@ var legacyGeneratedID = regexp.MustCompile(`^[A-Za-z0-9_-]{12}$`)
 func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error) {
 	base, err := sessionCatalogDir(root)
 	if err != nil {
+		return nil, err
+	}
+	v2 := filepath.Join(base, "v2")
+	if err := checkStoreDirectory(v2); err != nil {
+		return nil, err
+	}
+	journal := filepath.Join(v2, id)
+	if _, err := os.Lstat(journal); err == nil {
+		return openFXConversation(root, repo, id, journal, rebind)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	source := filepath.Join(base, id)
@@ -146,174 +157,239 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 }
 
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
-	reader := bufio.NewReader(f)
+	return s.replayLegacyTurns(state, dir, restoreLegacyImages, func(emit legacyEventSink) error {
+		reader := bufio.NewReader(f)
+		for seq := 1; ; seq++ {
+			line, err := reader.ReadBytes('\n')
+			if err == io.EOF {
+				if len(line) != 0 {
+					return ErrInvalidSessionFormat
+				}
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var frame struct {
+				Version int `json:"schema_version"`
+				Seq     int
+				Stamp   int64 `json:"timestamp_ms"`
+				Event   map[string]json.RawMessage
+			}
+			if json.Unmarshal(line, &frame) != nil || frame.Version != 3 || frame.Seq != seq || len(frame.Event) != 1 {
+				return ErrInvalidSessionFormat
+			}
+			for kind, data := range frame.Event {
+				if err := emit(frame.Stamp, kind, data); err != nil {
+					return err
+				}
+			}
+		}
+	})
+}
+
+type legacyEventSink func(int64, string, json.RawMessage) error
+
+func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
 	var prompt, reply *model.Message
 	var step InspectStep
 	var messages []model.Message
 	seenCalls := make(map[string]bool)
-	for seq := 1; ; seq++ {
-		line, err := reader.ReadBytes('\n')
-		if err == io.EOF {
-			if len(line) != 0 || reply != nil || len(step.Calls) > 0 {
-				return errors.New("gx cannot import an unfinished legacy turn yet")
+	var runtimeText string
+	turnOps := 0
+	err := read(func(stamp int64, kind string, data json.RawMessage) error {
+		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
+		switch kind {
+		case "user":
+			var user struct {
+				Text   *string
+				Images []legacyPromptImage
+				Work   *string `json:"work_id"`
 			}
-			if prompt != nil {
-				state.Messages = append(state.Messages, *prompt)
-				state.Messages = append(state.Messages, messages...)
-				state.Interrupted = true
-				state.sealFinishedTurns()
+			if prompt != nil || json.Unmarshal(data, &user) != nil || user.Text == nil {
+				return ErrInvalidSessionFormat
 			}
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var frame struct {
-			Version int `json:"schema_version"`
-			Seq     int
-			Stamp   int64 `json:"timestamp_ms"`
-			Event   map[string]json.RawMessage
-		}
-		if json.Unmarshal(line, &frame) != nil || frame.Version != 3 || frame.Seq != seq || len(frame.Event) != 1 {
-			return ErrInvalidSessionFormat
-		}
-		state.ActiveAt = time.UnixMilli(frame.Stamp).UnixNano()
-		for kind, data := range frame.Event {
-			switch kind {
-			case "user":
-				var user struct {
-					Text   *string
-					Images []legacyPromptImage
-					Work   *string `json:"work_id"`
+			if user.Work != nil {
+				return errors.New("gx cannot import this legacy child task yet")
+			}
+			images, err := restoreImages(dir, user.Images)
+			if err != nil {
+				return err
+			}
+			prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: stamp, Images: images}
+		case "runtime_context":
+			var v struct{ Messages []string }
+			if prompt == nil || json.Unmarshal(data, &v) != nil || v.Messages == nil {
+				return ErrInvalidSessionFormat
+			}
+			current := strings.Join(v.Messages, "\n\n")
+			if runtimeText == "" {
+				prompt.RuntimeBase = current
+			} else if runtimeText != current {
+				prompt.RuntimeUpdate = current
+			}
+			runtimeText = current
+		case "turn_effort":
+			var v struct{ Effort, Update string }
+			if prompt == nil || json.Unmarshal(data, &v) != nil {
+				return ErrInvalidSessionFormat
+			}
+			prompt.TurnEffort, prompt.EffortUpdate = v.Effort, v.Update
+		case "model_call":
+			var record model.CallRecord
+			if prompt == nil || json.Unmarshal(data, &record) != nil || record.Purpose == "" {
+				return ErrInvalidSessionFormat
+			}
+			prompt.ModelCalls = append(prompt.ModelCalls, record)
+		case "steering":
+			var v struct{ Text *string }
+			if prompt == nil || len(step.Calls) != 0 || json.Unmarshal(data, &v) != nil || v.Text == nil {
+				return ErrInvalidSessionFormat
+			}
+			steering := model.Message{Role: "steering", Content: *v.Text, SentAtMS: stamp}
+			if reply != nil {
+				previous := prompt
+				if len(messages) > 0 {
+					previous = &messages[len(messages)-1]
 				}
-				if prompt != nil || json.Unmarshal(data, &user) != nil || user.Text == nil {
-					return ErrInvalidSessionFormat
+				previous.InterruptedReply = reply.Content
+				reply = nil
+			}
+			messages = append(messages, steering)
+		case "assistant":
+			var answer struct {
+				Text       *string
+				Replay     json.RawMessage `json:"provider_replay"`
+				Standalone bool            `json:"standalone_response"`
+			}
+			if prompt == nil || reply != nil || len(step.Calls) > 0 || json.Unmarshal(data, &answer) != nil || answer.Text == nil {
+				return ErrInvalidSessionFormat
+			}
+			if answer.Standalone || len(answer.Replay) > 0 && string(answer.Replay) != "null" {
+				return errors.New("gx cannot import this legacy assistant step yet")
+			}
+			reply = &model.Message{Role: "assistant", Content: *answer.Text}
+		case "tool_call":
+			if prompt == nil || !step.addLegacyCall(data) {
+				return ErrInvalidSessionFormat
+			}
+			id := step.Calls[len(step.Calls)-1].ID
+			if seenCalls[id] {
+				return ErrInvalidSessionFormat
+			}
+			seenCalls[id] = true
+		case "tool_result":
+			if !step.addLegacyResult(data) {
+				return ErrInvalidSessionFormat
+			}
+			result := step.Results[len(step.Results)-1]
+			var extra struct {
+				Image  *string `json:"tool_image_handle"`
+				Replay string  `json:"command_replay_ref"`
+			}
+			if err := json.Unmarshal(data, &extra); err != nil {
+				return err
+			}
+			call := step.Calls[0]
+			for _, c := range step.Calls {
+				if c.ID == result.ID {
+					call = c
+					break
 				}
-				if user.Work != nil {
-					return errors.New("gx cannot import this legacy child task yet")
-				}
-				images, err := restoreLegacyImages(dir, user.Images)
-				if err != nil {
+			}
+			op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay)
+			if err != nil {
+				return err
+			}
+			if extra.Image != nil {
+				msg.ToolImageHandle = *extra.Image
+				if err := s.importLegacyToolImages(dir, *extra.Image); err != nil {
 					return err
 				}
-				prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: frame.Stamp, Images: images}
-			case "assistant":
-				var answer struct {
-					Text       *string
-					Replay     json.RawMessage `json:"provider_replay"`
-					Standalone bool            `json:"standalone_response"`
-				}
-				if prompt == nil || reply != nil || len(step.Calls) > 0 || json.Unmarshal(data, &answer) != nil || answer.Text == nil {
-					return ErrInvalidSessionFormat
-				}
-				if answer.Standalone || len(answer.Replay) > 0 && string(answer.Replay) != "null" {
-					return errors.New("gx cannot import this legacy assistant step yet")
-				}
-				reply = &model.Message{Role: "assistant", Content: *answer.Text}
-			case "tool_call":
-				if prompt == nil || !step.addLegacyCall(data) {
-					return ErrInvalidSessionFormat
-				}
-				id := step.Calls[len(step.Calls)-1].ID
-				if seenCalls[id] {
-					return ErrInvalidSessionFormat
-				}
-				seenCalls[id] = true
-			case "tool_result":
-				if !step.addLegacyResult(data) {
-					return ErrInvalidSessionFormat
-				}
-				result := step.Results[len(step.Results)-1]
-				var extra struct {
-					Image  *string `json:"tool_image_handle"`
-					Replay string  `json:"command_replay_ref"`
-				}
-				if err := json.Unmarshal(data, &extra); err != nil {
+			}
+			if op.Legacy.Replay != "" {
+				if err := s.importLegacyReplay(dir, op.Legacy); err != nil {
 					return err
 				}
-				call := step.Calls[0]
+			}
+			state.Operations = append(state.Operations, op)
+			if len(step.Results) == 1 {
+				if reply == nil {
+					reply = &model.Message{Role: "assistant"}
+				}
 				for _, c := range step.Calls {
-					if c.ID == result.ID {
-						call = c
-						break
-					}
+					reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
 				}
-				op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay)
-				if err != nil {
-					return err
-				}
-				if extra.Image != nil {
-					msg.ToolImageHandle = *extra.Image
-					if err := s.importLegacyToolImages(dir, *extra.Image); err != nil {
-						return err
-					}
-				}
-				if op.Legacy.Replay != "" {
-					if err := s.importLegacyReplay(dir, op.Legacy); err != nil {
-						return err
-					}
-				}
-				state.Operations = append(state.Operations, op)
-				if len(step.Results) == 1 {
-					if reply == nil {
-						reply = &model.Message{Role: "assistant"}
-					}
-					for _, c := range step.Calls {
-						reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
-					}
-					messages = append(messages, *reply)
-					reply = nil
-				}
-				messages = append(messages, msg)
-				if len(step.Calls) == len(step.Results) {
-					step = InspectStep{}
-				}
-			case "turn_completed", "interrupted":
-				var end struct {
-					Files   []FileEvidence
-					Partial string `json:"partial_text"`
-					Summary *struct {
-						Completed int64 `json:"completed_at_ms"`
-						Duration  int64 `json:"turn_duration_ms"`
-						Tokens    struct {
-							Input  uint64 `json:"input_tokens"`
-							Output uint64 `json:"output_tokens"`
-						} `json:"token_progress"`
-					} `json:"turn_summary"`
-				}
-				if prompt == nil || len(step.Calls) > 0 || json.Unmarshal(data, &end) != nil {
+				messages = append(messages, *reply)
+				reply = nil
+			}
+			messages = append(messages, msg)
+			if len(step.Calls) == len(step.Results) {
+				step = InspectStep{}
+			}
+		case "turn_completed", "interrupted":
+			var end struct {
+				Files   []FileEvidence
+				Partial string `json:"partial_text"`
+				Summary *struct {
+					Completed int64 `json:"completed_at_ms"`
+					Duration  int64 `json:"turn_duration_ms"`
+					Tokens    struct {
+						Input  uint64 `json:"input_tokens"`
+						Output uint64 `json:"output_tokens"`
+					} `json:"token_progress"`
+				} `json:"turn_summary"`
+			}
+			if prompt == nil || len(step.Calls) > 0 || json.Unmarshal(data, &end) != nil {
+				return ErrInvalidSessionFormat
+			}
+			if len(end.Files) > 0 {
+				if turnOps == len(state.Operations) {
 					return ErrInvalidSessionFormat
 				}
-				if len(end.Files) > 0 {
-					return errors.New("gx cannot import this legacy turn's file evidence yet")
-				}
-				var summary *model.TurnSummary
-				if v := end.Summary; v != nil {
-					summary = &model.TurnSummary{CompletedMS: v.Completed, DurationMS: v.Duration, Input: v.Tokens.Input, Output: v.Tokens.Output}
-				}
-				state.Messages = append(state.Messages, *prompt)
-				state.Messages = append(state.Messages, messages...)
-				messages = nil
-				state.Interrupted = kind == "interrupted"
-				if state.Interrupted {
-					if reply != nil {
-						return errors.New("gx cannot import this interrupted assistant step yet")
-					}
-					last := &state.Messages[len(state.Messages)-1]
-					last.InterruptedReply = end.Partial
-					last.TurnSummary = summary
-				} else {
-					if reply == nil {
-						reply = &model.Message{Role: "assistant"}
-					}
-					reply.TurnSummary = summary
-					state.Messages = append(state.Messages, *reply)
-				}
-				state.sealFinishedTurns()
-				prompt, reply = nil, nil
-			default:
-				return fmt.Errorf("gx cannot import legacy %s events yet", kind)
+				state.Operations[turnOps].Legacy.Files = end.Files
 			}
+			var summary *model.TurnSummary
+			if v := end.Summary; v != nil {
+				summary = &model.TurnSummary{CompletedMS: v.Completed, DurationMS: v.Duration, Input: v.Tokens.Input, Output: v.Tokens.Output}
+			}
+			state.Messages = append(state.Messages, *prompt)
+			state.Messages = append(state.Messages, messages...)
+			messages = nil
+			state.Interrupted = kind == "interrupted"
+			if state.Interrupted {
+				if reply != nil {
+					return errors.New("gx cannot import this interrupted assistant step yet")
+				}
+				last := &state.Messages[len(state.Messages)-1]
+				last.InterruptedReply = end.Partial
+				last.TurnSummary = summary
+			} else {
+				if reply == nil {
+					reply = &model.Message{Role: "assistant"}
+				}
+				reply.TurnSummary = summary
+				state.Messages = append(state.Messages, *reply)
+			}
+			state.sealFinishedTurns()
+			turnOps = len(state.Operations)
+			prompt, reply = nil, nil
+		default:
+			return fmt.Errorf("gx cannot import legacy %s events yet", kind)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	if reply != nil || len(step.Calls) > 0 {
+		return errors.New("gx cannot import an unfinished legacy turn yet")
+	}
+	if prompt != nil {
+		state.Messages = append(state.Messages, *prompt)
+		state.Messages = append(state.Messages, messages...)
+		state.Interrupted = true
+		state.sealFinishedTurns()
+	}
+	return nil
 }

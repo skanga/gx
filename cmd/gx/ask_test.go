@@ -142,6 +142,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_FX_REPAIR") == "1" {
+		http.DefaultTransport = &resumeRepairFixture{}
+	}
 	if os.Getenv("GX_GROK_TURN_FIXTURE") == "1" {
 		http.DefaultTransport = &grokTurnFixture{}
 	}

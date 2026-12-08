@@ -206,6 +206,11 @@ func parseCursor(cursor string, editor bool) (int64, string, error) {
 }
 
 func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, error) {
+	return SavedPageFrom(root, repo, "", all, limit, cursor)
+}
+
+// SavedPageFrom uses the launching directory to match fx journal workspaces.
+func SavedPageFrom(root, repo, cwd string, all bool, limit int, cursor string) (Page, error) {
 	_, canonical, err := location(root, repo)
 	if err != nil {
 		return Page{}, err
@@ -218,7 +223,10 @@ func SavedPage(root, repo string, all bool, limit int, cursor string) (Page, err
 			return Page{}, err
 		}
 	}
-	return savedPage(root, canonical, all, limit, after, afterID, nil)
+	if cwd == "" {
+		cwd = canonical
+	}
+	return savedPage(root, canonical, cwd, all, limit, after, afterID, nil)
 }
 
 // EditorListing retains legacy catalog rows for one ACP connection while its
@@ -252,7 +260,7 @@ func (listing *EditorListing) SavedWorkspacePage(root, workspace string, limit i
 	if afterID == "" || after != listing.nextUpdated || afterID != listing.nextID {
 		*listing = EditorListing{}
 	}
-	page, err := savedPage(root, workspace, workspace == "", limit, after, afterID, &listing.legacy)
+	page, err := savedPage(root, workspace, workspace, workspace == "", limit, after, afterID, &listing.legacy)
 	if page.More {
 		last := page.Sessions[len(page.Sessions)-1]
 		listing.nextID, listing.nextUpdated = last.ID, last.Updated
@@ -262,7 +270,7 @@ func (listing *EditorListing) SavedWorkspacePage(root, workspace string, limit i
 	return page, err
 }
 
-func savedPage(root, repo string, all bool, limit int, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
+func savedPage(root, repo, cwd string, all bool, limit int, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	if limit < 1 || limit > 100 {
 		return p, errors.New("--limit takes a whole number from 1 to 100")
@@ -271,7 +279,7 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 	if err != nil {
 		return p, err
 	}
-	p, err = readStoredCatalog(dir, repo, all, after, afterID, legacy)
+	p, err = readStoredCatalog(dir, repo, cwd, all, after, afterID, legacy)
 	if err != nil {
 		return p, err
 	}
@@ -297,18 +305,18 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
-	return readStoredCatalog(dir, repo, all, after, afterID, nil)
+	return readStoredCatalog(dir, repo, repo, all, after, afterID, nil)
 }
 
-func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
+func readStoredCatalog(dir, repo, cwd string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return p, err
 	}
 	native := make(map[string]bool)
-	include := func(s Summary) {
-		if s.Title == "" || (!all && s.Workspace != repo) {
+	include := func(s Summary, workspace string) {
+		if s.Title == "" || (!all && s.Workspace != workspace) {
 			return
 		}
 		if afterID != "" && (s.Updated > after || (s.Updated == after && s.ID >= afterID)) {
@@ -338,7 +346,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 				p.Skipped++
 				continue
 			}
-			include(s)
+			include(s, repo)
 		}
 	}
 	// A native conversion wins over v2, and v2 wins over a v1 session with the same ID.
@@ -353,7 +361,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		}
 		if summary, ok := fxCatalogSummary(v2, entry); ok {
 			native[id] = true
-			include(summary)
+			include(summary, cwd)
 		}
 	}
 	var rows []legacyCatalogRow
@@ -381,7 +389,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 			p.Skipped++
 			continue
 		}
-		include(row.summary)
+		include(row.summary, repo)
 	}
 	sort.Slice(p.Sessions, func(i, j int) bool {
 		a, b := p.Sessions[i], p.Sessions[j]

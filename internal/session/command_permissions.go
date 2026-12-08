@@ -97,6 +97,11 @@ func readSavedPermissions(path string) (*savedPermissionState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeSavedPermissions(data)
+}
+
+func decodeSavedPermissions(data []byte) (*savedPermissionState, error) {
+	const limit = 1 << 20
 	var p savedPermissionState
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()

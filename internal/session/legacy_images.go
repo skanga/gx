@@ -2,6 +2,7 @@ package session
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -29,6 +30,7 @@ func (r *savedImageRef) UnmarshalJSON(raw []byte) error {
 }
 
 type legacyPromptImage struct {
+	Blob      string        `json:"blob"`
 	ID        int           `json:"id"`
 	Path      *string       `json:"path"`
 	MediaType *string       `json:"media_type"`
@@ -144,4 +146,47 @@ func (s *Session) importLegacyToolImages(dir, handle string) error {
 	}
 	_, err = saveImageBytesAt(filepath.Join(dst, name), data, sha256.Sum256(data))
 	return err
+}
+
+// fx v2 can place the bytes directly in the journal or refer to a session blob.
+// Imported attachments never depend on the path displayed in the old prompt.
+func restoreFXImages(dir string, saved []legacyPromptImage) ([]model.Image, error) {
+	var images []model.Image
+	for _, src := range saved {
+		if src.Path == nil || src.MediaType == nil || src.ID < 0 {
+			return nil, ErrInvalidSessionFormat
+		}
+		var data []byte
+		var err error
+		switch {
+		case src.Blob != "":
+			if src.Inline != nil || src.Digest != "" || src.Snapshot != nil {
+				return nil, ErrInvalidSessionFormat
+			}
+			data, err = readFXBlob(dir, src.Blob, attachment.MaxImageBytes)
+		case src.Inline != nil:
+			data, err = base64.StdEncoding.Strict().DecodeString(*src.Inline)
+			if int64(len(data)) > attachment.MaxImageBytes {
+				return nil, ErrInvalidSessionFormat
+			}
+			if src.Digest != "" {
+				digest := sha256.Sum256(data)
+				if hex.EncodeToString(digest[:]) != src.Digest {
+					return nil, ErrInvalidSessionFormat
+				}
+			}
+		default:
+			return nil, errors.New("gx cannot restore this fx prompt image without its saved bytes")
+		}
+		if err != nil {
+			return nil, err
+		}
+		im, err := attachment.ImageFromBytes(*src.Path, data)
+		if err != nil || im.MediaType != *src.MediaType {
+			return nil, ErrInvalidSessionFormat
+		}
+		im.ID, im.SourceRef = src.ID, string(src.SourceRef)
+		images = append(images, im)
+	}
+	return images, nil
 }

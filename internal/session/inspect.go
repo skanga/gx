@@ -373,6 +373,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
 					if op.Legacy != nil {
+						turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
 						step.Calls[len(step.Calls)-1].ProviderResult = op.Legacy.ProviderResult
 						step.Results = append(step.Results, op.Legacy.InspectResult)
 						continue
