@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 )
 
@@ -19,6 +20,14 @@ type Notice struct {
 	ID   string `json:"hook_id"`
 	Text string `json:"text"`
 }
+
+func (n Notice) DisplayLine() string {
+	if n.Kind == "message" {
+		return gateway.SafeLine("Hook " + n.ID + ": " + n.Text)
+	}
+	return gateway.SafeLine("Hook " + n.Text)
+}
+
 type Outcome struct {
 	Kind         string   `json:"kind"`
 	Event        string   `json:"event"`

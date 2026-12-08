@@ -370,6 +370,22 @@ func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *
 	t.applyModelSpeed(client, id, effort, fast, false)
 }
 
+func speedChange(before, after model.TurnSelection) (key string, enabled bool) {
+	if before.Speed() == after.Speed() {
+		return "", false
+	}
+	switch {
+	case after.Ultrafast:
+		return "ultrafast_mode", true
+	case after.Fast:
+		return "fast_mode", true
+	case before.Ultrafast:
+		return "ultrafast_mode", false
+	default:
+		return "fast_mode", false
+	}
+}
+
 func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, fast *bool, ultra bool) {
 	oldModel := t.Model
 	switchModel := func() error {
@@ -385,17 +401,10 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 	}
 	checkSpeed := func() error {
 		if fast != nil || ultra {
-			wasFast := !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)
-			wantFast := fast != nil && *fast && !ultra
-			switch {
-			case ultra && !t.ultrafastMode():
-				return t.changeSpeed("ultrafast_mode", false, true, switchModel)
-			case wantFast && !wasFast:
-				return t.changeSpeed("fast_mode", false, true, switchModel)
-			case t.ultrafastMode() && !ultra:
-				return t.changeSpeed("ultrafast_mode", true, false, switchModel)
-			case wasFast && !wantFast:
-				return t.changeSpeed("fast_mode", true, false, switchModel)
+			before := model.TurnSelection{Ultrafast: t.ultrafastMode(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)}
+			after := model.TurnSelection{Ultrafast: ultra, Fast: fast != nil && *fast}
+			if key, enabled := speedChange(before, after); key != "" {
+				return t.changeSpeed(key, !enabled, enabled, switchModel)
 			}
 		}
 		return switchModel()

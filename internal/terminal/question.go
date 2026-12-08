@@ -55,7 +55,7 @@ func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
 	return context.Canceled
 }
 
-func (t *Terminal) pickChildModel(ctx context.Context, name string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
+func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
 	p := modelChoices(models, current.Model)
 	if len(p.items) == 0 {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
@@ -70,7 +70,10 @@ func (t *Terminal) pickChildModel(ctx context.Context, name string, current mode
 		}
 		return next
 	}
-	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, advanceModel: advance, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
+	submit := func(reply chan string) {
+		t.checkChildModel(ctx, child, current, picked, reply)
+	}
+	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, advanceModel: advance, submitModel: submit, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
 	if err != nil || answer == "" {
 		return model.TurnSelection{}, err
 	}

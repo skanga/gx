@@ -790,7 +790,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if "You are the subagent" in json.dumps(request["prompt"][0]):
                     child_credit_turns.append(model)
                     child_credit_options.append((request.get("reasoning"), request.get("providerOptions", {}), request["prompt"]))
-                    if model == child_initial_model or len(child_credit_turns) == 3:
+                    if model == child_initial_model or len(child_credit_turns) in (4,6):
                         assert release_child_credit.wait(10)
                         self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
                         return
@@ -800,7 +800,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     parent_credit_options.append((request.get("reasoning"), request.get("providerOptions", {})))
                     if "Unsent parent draft" in json.dumps(request["prompt"][-1]):
                         parent_draft_received.set()
-                    if len(parent_credit_models) == 1 or request["prompt"][-1]["role"] == "user" and "Reopen the saved payer" in json.dumps(request["prompt"][-1]):
+                    if len(parent_credit_models) == 1 or request["prompt"][-1]["role"] == "user" and any(phrase in json.dumps(request["prompt"][-1]) for phrase in ("Reopen the saved payer","Deliver the post-switch context","Close the waiting payer")):
                         frames = [{"type":"tool-call", "toolCallId":"delegate-"+str(len(parent_credit_models)), "toolName":"subagent",
                                    "input":{"request":{"action":"message", "agent":"payer", "message":"Run child credit task."}}}]
                     else:
@@ -8198,8 +8198,31 @@ check_gateway_credit_recovery()
 def check_child_credit_recovery():
     state = tmp / "child-credit-wait"
     state.mkdir()
-    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    (state / "settings.json").write_text(json.dumps({"session_titles": False,"experimental":{"hooks":True}}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="child-credit-fixture")
+    gate = ('payload=$(cat); echo "$payload" >> "$GX_HOME/events"; '
+            'if test -f "$GX_HOME/hold" && echo "$payload" | grep -q PreModelSwitch; '
+            'then echo $$ > "$GX_HOME/entered"; while test -f "$GX_HOME/hold"; do sleep .05; done; fi; '
+            'if test -s "$GX_HOME/block" && echo "$payload" | grep -Fq "$(cat "$GX_HOME/block")"; '
+            'then echo credit-choice-locked >&2; exit 2; fi')
+    post = json.dumps({"systemMessage":"child model switch observed","hookSpecificOutput":{
+        "hookEventName":"PostModelSwitch","additionalContext":"context for payer only"}})
+    (state / "hooks.json").write_text(json.dumps({"hooks":{
+        "ConfigChange":[{"hooks":[{"type":"command","command":gate}]}],
+        "PreModelSwitch":[{"hooks":[{"type":"command","command":gate}]}],
+        "PostModelSwitch":[{"hooks":[{"type":"command","id":"credit-post",
+              "command":'cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; while ! test -f "$GX_HOME/post-release"; do sleep .05; done; printf %s '+shlex.quote(post)}]}]}}))
+    subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
+    def events():
+        return [json.loads(line) for line in (state / "events").read_text().splitlines()]
+    def select_child():
+        os.write(t.fd,b"2")
+        t.expect(b"Model [")
+        t.send(child_speed_model.encode())
+        t.expect(b"Reasoning [")
+        t.send(b"high")
+        t.expect(b"Speed [")
+        t.send(b"fast")
     t = Terminal(model=child_initial_model, extra_env=env, second_http=True)
     t.send(b"Delegate the credit fixture.")
     t.expect(b"Parent finished.")
@@ -8216,6 +8239,31 @@ def check_child_credit_recovery():
     os.write(t.fd, b"\x1b")
     t.expect(card)
     assert child_credit_turns == [child_initial_model]
+    for block, expected in [("effort", ["effort"]), ("fast_mode", ["effort","fast_mode"]),
+                            ("PreModelSwitch", ["effort","fast_mode","PreModelSwitch"])]:
+        (state / "events").write_text("")
+        (state / "block").write_text(block)
+        select_child()
+        t.expect(b"credit-choice-locked")
+        t.expect(card)
+        assert [row.get("key",row["hook_event_name"]) for row in events()] == expected
+        assert child_credit_turns == [child_initial_model]
+    (state / "block").unlink()
+    (state / "hold").touch()
+    select_child()
+    t.wait_for(lambda: (state / "entered").exists(), "child hook started")
+    t.expect(b"Checking hooks for the model change")
+    os.write(t.fd,b"x")
+    draft += b"x"
+    t.expect(draft)
+    os.write(t.fd,b"\x1b")
+    t.expect(b"esc again to interrupt")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"The model change was cancelled.")
+    t.expect(card)
+    assert child_credit_turns == [child_initial_model]
+    (state / "hold").unlink()
+    (state / "events").write_text("")
     os.write(t.fd, b"2")
     t.expect(b"Model [")
     t.send(child_speed_model.encode())
@@ -8229,17 +8277,30 @@ def check_child_credit_recovery():
     assert child_credit_turns == [child_initial_model]
     t.send(b"fast")
     t.expect(f"payer continues with {child_speed_model} (effort: high, speed: fast)".encode())
+    t.expect(b"Running the model switch hooks")
+    t.wait_for(lambda:len(child_credit_turns)==2, "the child resends while the post-switch hook runs")
+    (state / "post-release").touch()
+    t.expect(b"Hook credit-post: child model switch observed")
+    assert [row.get("key",row["hook_event_name"]) for row in events()] == ["effort","fast_mode","PreModelSwitch","PostModelSwitch"]
+    assert len({row["session_id"] for row in events()}) == 1
+    assert all(row["fx_surface"]=="subagent" for row in events())
     t.expect(draft)
     t.send(b"")
     t.expect(b"Parent finished.")
     assert child_credit_turns == [child_initial_model, child_speed_model]
     assert parent_draft_received.wait(5)
     assert set(parent_credit_models) == {child_initial_model}
+    t.send(b"Deliver the post-switch context")
+    t.wait_for(lambda:len(child_credit_turns)==3, "the next child turn receives the post-switch context")
+    assert "context for payer only" not in json.dumps(child_credit_options[1][2])
+    assert "context for payer only" in json.dumps(child_credit_options[2][2])
+    t.expect(b"Parent finished.")
     t.close()
     t = Terminal(True, model=child_initial_model, extra_env=env, second_http=True)
     t.send(b"Reopen the saved payer")
-    t.wait_for(lambda: len(child_credit_turns) == 3, "the resumed child uses its saved model options")
+    t.wait_for(lambda: len(child_credit_turns) == 4, "the resumed child uses its saved model options")
     assert child_credit_turns[-1] == child_speed_model
+    assert "context for payer only" not in json.dumps(child_credit_options[3][2])
     for effort, options, _ in child_credit_options[1:]:
         assert effort == "high" and options["gateway"]["speed"] == "fast", (effort, options)
     t.expect(card)
@@ -8252,13 +8313,41 @@ def check_child_credit_recovery():
     t.expect(b"Speed [")
     t.send(b"ultrafast")
     t.expect(f"payer continues with {child_speed_model} (effort: low, speed: ultrafast)".encode())
-    t.wait_for(lambda: len(child_credit_options) == 4, "the child retries at ultrafast speed")
+    t.wait_for(lambda: len(child_credit_options) == 5, "the child retries at ultrafast speed")
     effort, options, prompt = child_credit_options[-1]
     assert options["openai"]["serviceTier"] == "ultrafast" and options["gateway"]["only"] == ["openai"]
     assert effort == "high" and any(part.get("providerOptions", {}).get("openai", {}).get("reasoningEffortUpdate") == "low"
                                     for part in prompt), (effort, prompt)
     assert all(not effort and not opts.get("gateway", {}).get("speed") and not opts.get("openai", {}).get("serviceTier")
                for effort,opts in parent_credit_options)
+    t.send(b"Close the waiting payer")
+    t.expect(card)
+    (state / "entered").unlink()
+    (state / "hold").touch()
+    os.write(t.fd,b"2")
+    t.expect(b"Model [")
+    t.send(child_initial_model.encode())
+    t.wait_for(lambda:(state / "entered").exists() and (state / "entered").stat().st_size>0, "close during the pre-switch check")
+    hook_pid=int((state / "entered").read_text().strip())
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"\x1b[B")
+    t.expect(b"Delete close")
+    os.write(t.fd,b"\x1b[3~")
+    t.expect(b"Press Delete again")
+    os.write(t.fd,b"\x1b[3~")
+    t.expect(b"The model change was dropped: its agent closed while its hooks ran.")
+    def hook_stopped():
+        try:
+            os.kill(hook_pid,0)
+            return False
+        except ProcessLookupError:
+            return True
+    t.wait_for(hook_stopped,"closed child's hook process exited")
+    assert len(child_credit_turns)==6
+    os.write(t.fd,b"\x1b")
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"gx> ")
     t.close()
 
 
@@ -8267,8 +8356,11 @@ check_child_credit_recovery()
 def check_sibling_credit_waits():
     state = tmp / "sibling-credit-waits"
     state.mkdir()
-    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    (state / "settings.json").write_text(json.dumps({"session_titles": False,"experimental":{"hooks":True}}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="sibling-credit-fixture")
+    (state / "hooks.json").write_text(json.dumps({"hooks":{"PreModelSwitch":[{"hooks":[
+        {"type":"command","id":"hold-sibling-choice","command":'touch "$GX_HOME/holding"; exec sleep 30'}]}]}}))
+    subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
     t = Terminal(model="native-model", extra_env=env, second_http=True)
     t.send(b"Delegate two credit tasks.")
     assert sibling_credit_started.wait(5)
@@ -8286,6 +8378,22 @@ def check_sibling_credit_waits():
     assert card
     first = card[1].decode()
     second, = set(ids) - {first}
+    os.write(t.fd,b"2")
+    t.expect(b"Choose a model for "+first.encode())
+    t.expect(b"Model [")
+    mark=len(t.output)
+    t.send(b"alternate")
+    t.wait_for(lambda: (state / "holding").exists(), "first child's model hook started")
+    t.wait_for(lambda: b"state=working:id=subagent/"+ids[first] in t.output[mark:], "the checked child is working")
+    os.write(t.fd,b"!")
+    t.expect(b"Retained sibling draft!")
+    assert second.encode()+b": Out of credits" not in t.output[mark:]
+    os.write(t.fd,b"\x1b")
+    t.expect(b"esc again to interrupt")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"The model change was cancelled.")
+    t.expect(first.encode()+b": Out of credits")
+    assert sibling_credit_attempts=={"asker1":1,"asker2":1}
     os.write(t.fd, b"1")
     t.wait_for(lambda: sibling_credit_attempts[first] == 2, "retry the first child")
     assert sibling_credit_attempts[second] == 1

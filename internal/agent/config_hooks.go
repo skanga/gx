@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"strings"
+	"time"
 
 	"gx/internal/gateway"
 	"gx/internal/hooks"
@@ -53,28 +54,56 @@ func changeRefusal(outcome hooks.Outcome, err error, prefix, stopped string) str
 	return prefix + reason
 }
 
+// Resume the child's working clock while a hook checks the person's choice.
+// A closed or stopped child can finish before the hook returns.
+func (a *Agent) CheckingModelSwitch() func() {
+	wait := a.rosterTurn.Load()
+	if wait == nil || wait.state != "has a question" {
+		return func() {}
+	}
+	running := &rosterTurn{started: wait.started.Add(time.Since(wait.paused))}
+	if !a.rosterTurn.CompareAndSwap(wait, running) {
+		return func() {}
+	}
+	return func() {
+		a.rosterTurn.CompareAndSwap(running, &rosterTurn{started: running.started, paused: time.Now(), state: wait.state})
+	}
+}
+
+// A completed child may be idle when its post-switch hook returns.
+func (a *Agent) ModelSwitchTargetOpen() bool {
+	for child := a; child.parentAgent != nil; child = child.parentAgent {
+		if child.parentAgent.Session.ChildID(child.agentName) != child.Session.ID() {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *Agent) QueueModelSwitchContext(text string) {
 	if text == "" {
 		return
 	}
-	a.sessionStartMu.Lock()
-	defer a.sessionStartMu.Unlock()
-	if a.modelSwitchNotes == nil {
-		a.modelSwitchNotes = make(map[string][]string)
+	root := a.rootAgent()
+	root.sessionStartMu.Lock()
+	defer root.sessionStartMu.Unlock()
+	if root.modelSwitchNotes == nil {
+		root.modelSwitchNotes = make(map[string][]string)
 	}
 	id := a.Session.ID()
-	if id == "" || len(a.modelSwitchNotes[id]) >= 64 {
+	if id == "" || len(root.modelSwitchNotes[id]) >= 64 {
 		return
 	}
 	note := []rune("<hook-context event=\"PostModelSwitch\">\n" + text + "\n</hook-context>")
-	a.modelSwitchNotes[id] = append(a.modelSwitchNotes[id], string(note[:min(len(note), 10000)]))
+	root.modelSwitchNotes[id] = append(root.modelSwitchNotes[id], string(note[:min(len(note), 10000)]))
 }
 
 func (a *Agent) takeModelSwitchContext() string {
-	a.sessionStartMu.Lock()
-	defer a.sessionStartMu.Unlock()
+	root := a.rootAgent()
+	root.sessionStartMu.Lock()
+	defer root.sessionStartMu.Unlock()
 	id := a.Session.ID()
-	note := strings.Join(a.modelSwitchNotes[id], "\n\n")
-	delete(a.modelSwitchNotes, id)
+	note := strings.Join(root.modelSwitchNotes[id], "\n\n")
+	delete(root.modelSwitchNotes, id)
 	return note
 }

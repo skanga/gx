@@ -74,13 +74,17 @@ func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error
 		if err != nil {
 			return err
 		}
-		selected, err := a.PickChildModel(ctx, a.agentName, c.TurnSelection(ctx), catalog)
+		selected, err := a.PickChildModel(ctx, a, a.agentName, c.TurnSelection(ctx), catalog)
 		if err != nil {
 			return err
 		}
 		if selected.Model == "" {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		oldModel := c.Model
 		p := a.Session.AgentProfile()
 		p.Model, p.Speed = selected.Model, selected.Speed()
 		if selected.Effort != "" {
@@ -101,6 +105,9 @@ func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error
 			effort = "default"
 		}
 		a.rootAgent().Print(fmt.Sprintf("%s continues with %s (effort: %s, speed: %s)\n", a.agentName, p.Model, effort, p.Speed))
+		if oldModel != p.Model && a.ObserveChildSwitch != nil {
+			a.ObserveChildSwitch(ctx, a, oldModel, p.Model)
+		}
 		return errChildModelChanged
 	}
 	r.CreditsNotice = ""

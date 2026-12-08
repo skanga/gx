@@ -98,6 +98,7 @@ type question struct {
 	showOnParent bool
 	modelPicker  *sessionPicker
 	advanceModel func(*sessionPicker) *sessionPicker
+	submitModel  func(chan string)
 	replyDraft   *composer
 	agentName    string
 	childID      string
@@ -1317,6 +1318,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.Agent.ContinueAfterCredits = t.askOutOfCredits
 	t.Agent.PickChildModel = t.pickChildModel
+	type observedSwitch struct {
+		child              *agent.Agent
+		oldModel, newModel string
+	}
+	switches := make(chan observedSwitch)
+	var pendingSwitches []observedSwitch
+	t.Agent.ObserveChildSwitch = func(ctx context.Context, child *agent.Agent, oldModel, newModel string) {
+		select {
+		case switches <- observedSwitch{child, oldModel, newModel}:
+		case <-ctx.Done():
+		}
+	}
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
@@ -1813,6 +1826,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var pendingQuestions []question
+	// Changing a credit choice can cross multiple worker/UI exchanges. Keep
+	// that child's place until the request continues or its card returns.
+	var creditOwner string
+	var creditDone <-chan struct{}
 	var waiting *question
 	var savedDraft composer
 	leaveAgentView := func() {
@@ -2576,8 +2593,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			waiting = nil
 		}
 		pendingQuestions = slices.DeleteFunc(pendingQuestions, func(q question) bool { return q.ctx.Err() != nil })
-		readyQuestion := slices.IndexFunc(pendingQuestions, func(q question) bool { return q.visibleIn(pager) })
-		if waiting == nil && readyQuestion >= 0 {
+		readyQuestion := slices.IndexFunc(pendingQuestions, func(q question) bool {
+			return (creditOwner == "" || q.childID == creditOwner) && q.visibleIn(pager)
+		})
+		if waiting == nil && t.settingCheck.childReply == nil && readyQuestion >= 0 {
 			q := pendingQuestions[readyQuestion]
 			pendingQuestions = slices.Delete(pendingQuestions, readyQuestion, readyQuestion+1)
 			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
@@ -2707,6 +2726,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if browser != nil {
 			serverMenuTick = time.After(time.Until(nextBrowserRefresh))
 		}
+		if len(pendingSwitches) > 0 && t.settingCheck.answer == nil {
+			sw := pendingSwitches[0]
+			pendingSwitches = slices.Delete(pendingSwitches, 0, 1)
+			t.observeChildSwitch(sw.child, sw.oldModel, sw.newModel)
+			redraw()
+			continue
+		}
 		select {
 		case <-retryTick:
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
@@ -2795,9 +2821,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else {
 				t.draw(prefix, &input)
 			}
+		case sw := <-switches:
+			pendingSwitches = append(pendingSwitches, sw)
 		case answer := <-t.settingCheck.ready(done != nil):
 			t.hide()
-			t.finishSetting(answer)
+			if dropped := t.finishSetting(answer); dropped != "" && pager != nil && pager.agents != nil {
+				pager.agents.closeError = dropped
+			}
 			disarmEscape()
 			if statusOffset >= 0 {
 				statusOffset = drawStatus(statusOffset)
@@ -2808,6 +2838,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else {
 				t.draw(prefix, &input)
 			}
+		case <-creditDone:
+			creditOwner, creditDone = "", nil
 		case <-questionDone:
 			if pager != nil && pager.agents != nil && pager.agents.approval != nil {
 				pager.agents.approval = nil
@@ -3679,7 +3711,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if waiting != nil && waiting.modelPicker != nil {
 				p := waiting.modelPicker
-				choice := ""
 				if ev.key == left && p.previous != nil {
 					waiting.modelPicker = p.previous
 					t.hide()
@@ -3704,9 +3735,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.drawPicker(next, next.prefix())
 						continue
 					}
-					choice = "selected"
+					waiting.submitModel(waiting.response)
+				} else {
+					waiting.response <- ""
 				}
-				waiting.response <- choice
 				dismissQuestion()
 				t.draw(prefix, &input)
 				continue
@@ -3716,6 +3748,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				before := batch.current
 				complete, cancelled := batch.input(ev)
 				if complete {
+					if waiting.showOnParent && waiting.childID != "" {
+						if !cancelled && batch.choicesOnly && batch.selected[0] == 1 {
+							creditOwner, creditDone = waiting.childID, waiting.ctx.Done()
+						} else if waiting.childID == creditOwner {
+							creditOwner, creditDone = "", nil
+						}
+					}
 					t.hide()
 					if cancelled {
 						waiting.response <- ""

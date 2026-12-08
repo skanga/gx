@@ -5,8 +5,9 @@ import (
 	"errors"
 	"slices"
 
-	"gx/internal/gateway"
+	"gx/internal/agent"
 	"gx/internal/hooks"
+	"gx/internal/model"
 	"gx/internal/profile"
 )
 
@@ -17,12 +18,14 @@ type settingAnswer struct {
 }
 
 type settingCheck struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	answer chan settingAnswer
-	label  string
-	apply  func() error
-	report func(string)
+	childReply chan string
+	child      *agent.Agent
+	ctx        context.Context
+	cancel     context.CancelFunc
+	answer     chan settingAnswer
+	label      string
+	apply      func() error
+	report     func(string)
 }
 
 func (c *settingCheck) status() string {
@@ -42,7 +45,7 @@ func (c *settingCheck) status() string {
 // Apply provider changes between requests. A turn can start while a hook
 // runs, and its worker still reads the active model and speed.
 func (c *settingCheck) ready(busy bool) <-chan settingAnswer {
-	if !busy || c.ctx == nil || c.ctx.Err() != nil || c.label == "permission mode" || c.label == "model switch hooks" {
+	if !busy || c.childReply != nil || c.ctx == nil || c.ctx.Err() != nil || c.label == "permission mode" || c.label == "model switch hooks" {
 		return c.answer
 	}
 	return nil
@@ -54,6 +57,9 @@ func (c *settingCheck) stop() {
 	if c.answer != nil {
 		c.cancel()
 		<-c.answer
+		if c.childReply != nil {
+			c.childReply <- ""
+		}
 		*c = settingCheck{}
 	}
 }
@@ -99,30 +105,49 @@ func (t *Terminal) checkChange(event, match, label string, changed bool, run fun
 	if err != nil {
 		return err
 	}
-	if inventory.Refused || !slices.ContainsFunc(inventory.Hooks, func(h profile.Hook) bool {
-		return h.Event == event && h.Matches(match) && (h.Status == "trusted" || h.Status == "changed")
-	}) {
+	if !hasChangeHook(inventory, event, match) {
 		return apply()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	t.startSettingCheck(context.Background(), label, nil, run, apply)
+	return nil
+}
+
+func hasChangeHook(inventory profile.HookInventory, event, match string) bool {
+	return !inventory.Refused && slices.ContainsFunc(inventory.Hooks, func(h profile.Hook) bool {
+		return h.Event == event && h.Matches(match) && (h.Status == "trusted" || h.Status == "changed")
+	})
+}
+
+func (t *Terminal) startSettingCheck(parent context.Context, label string, reply chan string, run func(context.Context) settingAnswer, apply func() error) {
+	ctx, cancel := context.WithCancel(parent)
 	answer := make(chan settingAnswer, 1)
-	t.settingCheck = settingCheck{ctx: ctx, cancel: cancel, answer: answer, label: label, apply: apply}
+	t.settingCheck = settingCheck{ctx: ctx, cancel: cancel, answer: answer, label: label, apply: apply, childReply: reply}
 	if !t.raw {
 		t.print(t.settingCheck.status() + "\n")
 	}
 	go func() {
 		answer <- run(ctx)
 	}()
-	return nil
 }
 
-func (t *Terminal) finishSetting(answer settingAnswer) {
+func (t *Terminal) finishSetting(answer settingAnswer) (dropped string) {
 	c := t.settingCheck
 	t.settingCheck = settingCheck{}
 	defer c.cancel()
+	result := ""
+	if c.childReply != nil {
+		defer func() { c.childReply <- result }()
+	}
 	report := t.print
 	if c.report != nil {
 		report = c.report
+	}
+	if c.child != nil && !c.child.ModelSwitchTargetOpen() {
+		if c.childReply != nil {
+			dropped = "The model change was dropped: its agent closed while its hooks ran."
+			report(dropped + "\n")
+		}
+		return
 	}
 	if c.ctx.Err() != nil {
 		label := c.label
@@ -137,20 +162,104 @@ func (t *Terminal) finishSetting(answer settingAnswer) {
 		return
 	}
 	for _, n := range answer.notices {
-		text := "Hook " + n.Text
-		if n.Kind == "message" {
-			text = "Hook " + n.ID + ": " + n.Text
-		}
-		report(gateway.SafeLine(text) + "\n")
+		report(n.DisplayLine() + "\n")
 	}
 	if answer.refusal != "" {
 		report(answer.refusal + "\n")
+		return
+	}
+	if c.childReply != nil {
+		result = "selected"
+		return
+	}
+	if c.child != nil {
+		c.child.QueueModelSwitchContext(answer.contextNote)
 		return
 	}
 	t.Agent.QueueModelSwitchContext(answer.contextNote)
 	if err := c.apply(); err != nil {
 		report(err.Error() + "\n")
 	}
+	return
+}
+
+func (t *Terminal) observeChildSwitch(child *agent.Agent, oldModel, newModel string) {
+	if !child.ModelSwitchTargetOpen() {
+		return
+	}
+	enabled, err := child.HookActivation.Enabled(child.Profile)
+	if !enabled || err != nil {
+		return
+	}
+	inventory, err := child.HookActivation.Load(child.Profile, child.Workspace.LaunchDirectory)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	if !hasChangeHook(inventory, "PostModelSwitch", "") {
+		return
+	}
+	t.startSettingCheck(context.Background(), "model switch hooks", nil, func(ctx context.Context) settingAnswer {
+		outcome, _ := child.ModelSwitch(ctx, "PostModelSwitch", oldModel, newModel)
+		answer := settingAnswer{notices: outcome.Notices}
+		if outcome.Context != nil {
+			answer.contextNote = *outcome.Context
+		}
+		return answer
+	}, nil)
+	t.settingCheck.child = child
+}
+
+// The child worker owns the resend. Keep its picker reply pending while the
+// terminal checks the complete choice, so a refusal cannot partly apply it.
+func (t *Terminal) checkChildModel(parent context.Context, child *agent.Agent, current, picked model.TurnSelection, reply chan string) {
+	if t.settingCheck.answer != nil {
+		t.print("A hook check is still running.\n")
+		reply <- ""
+		return
+	}
+	enabled, err := child.HookActivation.Enabled(child.Profile)
+	if !enabled || err != nil {
+		reply <- "selected"
+		return
+	}
+	inventory, err := child.HookActivation.Load(child.Profile, child.Workspace.LaunchDirectory)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		reply <- ""
+		return
+	}
+	effort := picked.Effort != "" && picked.Effort != current.Effort && hasChangeHook(inventory, "ConfigChange", "effort")
+	speedKey, speedOn := speedChange(current, picked)
+	speed := speedKey != "" && hasChangeHook(inventory, "ConfigChange", "settings")
+	pre := picked.Model != current.Model && hasChangeHook(inventory, "PreModelSwitch", "")
+	if !effort && !speed && !pre {
+		reply <- "selected"
+		return
+	}
+	t.startSettingCheck(parent, "model change", reply, func(ctx context.Context) settingAnswer {
+		finish := child.CheckingModelSwitch()
+		defer finish()
+		var answer settingAnswer
+		setting := func(source, key, oldValue, newValue string) {
+			refusal, notices := child.ConfigChange(ctx, source, key, oldValue, newValue)
+			answer.refusal = refusal
+			answer.notices = append(answer.notices, notices...)
+		}
+		if effort {
+			setting("effort", "effort", current.Effort, picked.Effort)
+		}
+		if speed && answer.refusal == "" && ctx.Err() == nil {
+			setting("settings", speedKey, onOff(!speedOn), onOff(speedOn))
+		}
+		if pre && answer.refusal == "" && ctx.Err() == nil {
+			outcome, refusal := child.ModelSwitch(ctx, "PreModelSwitch", current.Model, picked.Model)
+			answer.notices = append(answer.notices, outcome.Notices...)
+			answer.refusal = refusal
+		}
+		return answer
+	}, nil)
+	t.settingCheck.child = child
 }
 
 type permissionChange struct{ save, reset, announce bool }
