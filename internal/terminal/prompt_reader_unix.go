@@ -5,6 +5,7 @@ package terminal
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 
@@ -14,7 +15,7 @@ import (
 
 // Wait for canonical input or cancellation before reading stdin. A withdrawn
 // prompt must release the terminal even if the user never presses Return.
-func terminalPromptReader(file *os.File, buffered []byte) func(context.Context) (string, error) {
+func terminalPromptReader(file *os.File, buffered []byte, limit int) func(context.Context) (string, error) {
 	fd := int32(file.Fd())
 	if !term.IsTerminal(uintptr(fd)) {
 		return nil
@@ -41,7 +42,13 @@ func terminalPromptReader(file *os.File, buffered []byte) func(context.Context) 
 			if i := bytes.IndexByte(buffered, '\n'); i >= 0 {
 				line := trimPromptLine(string(buffered[:i+1]))
 				buffered = buffered[i+1:]
+				if limit > 0 && len(line) > limit {
+					return "", fmt.Errorf("input line exceeds %d bytes", limit)
+				}
 				return line, nil
+			}
+			if limit > 0 && len(buffered) > limit+1 {
+				return "", fmt.Errorf("input line exceeds %d bytes", limit)
 			}
 			_, err := unix.Poll(poll, -1)
 			if err == unix.EINTR || ctx.Err() != nil {

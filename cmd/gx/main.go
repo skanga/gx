@@ -736,7 +736,9 @@ func run() error {
 	switch {
 	case launch.resume:
 	case verb == "login" || verb == "logout":
-		handled, err := gatewayLogin(command, func(ctx context.Context) error { return selectProvider(ctx, storage, newClient("gateway")) })
+		handled, err := gatewayLogin(command, func(ctx context.Context, protocol string) error {
+			return selectProvider(ctx, storage, newClient(protocol))
+		})
 		if handled || err != nil {
 			return err
 		}

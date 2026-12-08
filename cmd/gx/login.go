@@ -12,10 +12,12 @@ import (
 	"github.com/charmbracelet/x/term"
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
+	"gx/internal/mcp"
+	"gx/internal/terminal"
 )
 
 // Bare login and logout keep their original Codex behavior.
-func gatewayLogin(command []string, activate func(context.Context) error) (bool, error) {
+func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
 	usage := "gx login [codex | vercel [--api-key] | google [--api-key]]"
 	if verb == "logout" {
@@ -51,7 +53,19 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 		case verb == "login" && len(args) == 1:
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			err := googleauth.Login(ctx, func(link string) { fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:", link) })
+			err := googleauth.Login(ctx, googleauth.LoginUI{
+				Present: func(link string) {
+					fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:")
+					fmt.Fprintln(os.Stdout, link)
+					fmt.Fprintln(os.Stdout, "Paste the full callback URL and press Enter if the browser cannot reach 127.0.0.1.")
+					mcp.OpenBrowser(ctx, link)
+				},
+				ReadLine: terminal.NewLimitedPromptReader(os.Stdin, 4096),
+				Notice:   func(s string) { fmt.Fprintln(os.Stdout, s) },
+			})
+			if err == nil {
+				err = activate(ctx, "google")
+			}
 			if err == nil {
 				fmt.Println("Signed in to Google.")
 				_ = googleauth.RetryDisconnect(ctx)
@@ -107,7 +121,7 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 		defer stop()
 		err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
 		if err == nil {
-			err = activate(ctx)
+			err = activate(ctx, "gateway")
 		}
 		if err == nil {
 			fmt.Println("Signed in to Vercel.")

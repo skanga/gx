@@ -1712,6 +1712,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		pager = nil
 		t.closeTranscript()
 	}
+	var wireClipboard terminalClipboardRead
+	defer wireClipboard.reset()
 	var loginPaste *loginInput
 	acceptLoginInput := func(ev inputEvent) {
 		loginPaste.input(ev)
@@ -1873,13 +1875,37 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var switching *provider.Client
 	var switchCtx context.Context
-	startSwitch := func(protocol string) {
+	startSwitch := func(protocol string, login bool) {
 		target := t.NewProvider(protocol)
 		ctx, stop := context.WithCancel(turns)
 		cancel, switchCtx, switching = stop, ctx, target
 		done = make(chan error, 1)
 		t.print("Connecting to " + protocol + "…\n")
+		var ui googleauth.LoginUI
+		if login && target.Protocol == "google" && target.Connection == nil {
+			loginPaste = &loginInput{lines: make(chan string, 4)}
+			prefix = "Callback URL> "
+			if t.raw {
+				prefix = "Callback URL (hidden)> "
+			}
+			wireClipboard.abandon()
+			t.draw(prefix, &input)
+			ui = googleauth.LoginUI{
+				Present: func(link string) {
+					t.print("Open this URL to sign in with Google:\n" + link + "\nPaste the full callback URL if your browser cannot reach 127.0.0.1.\n")
+					mcp.OpenBrowser(ctx, link)
+				},
+				Notice: func(s string) { t.print(s + "\n") }, ReadLine: loginPaste.read,
+			}
+		}
 		go func(result chan error) {
+			if ui.Present != nil {
+				if err := googleauth.Login(ctx, ui); err != nil {
+					result <- err
+					return
+				}
+				_ = googleauth.RetryDisconnect(ctx)
+			}
 			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })
 			target.Model = id
 			result <- err
@@ -2009,8 +2035,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var checkedSession *session.Session
 	pasteEvents, terminalClipboardProven := t.raw, false
 	var pastePicker *sessionPicker
-	var wireClipboard terminalClipboardRead
-	defer wireClipboard.reset()
 	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu
 	startMCPCommand := func(args []string, selected *mcp.ServerCompletion) {
@@ -2756,9 +2780,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if loginPaste != nil {
 				wireClipboard.abandon()
 				clear(loginPaste.draft)
+				if loginPaste.commands != nil {
+					t.Agent.MCP.LoginReadLine = nil
+					t.Agent.MCP.LoginCommands = nil
+				}
 				loginPaste = nil
-				t.Agent.MCP.LoginReadLine = nil
-				t.Agent.MCP.LoginCommands = nil
 				prefix = "gx> "
 			}
 			if authMenu != nil {
@@ -2898,7 +2924,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
 				teamAction = ""
 				prefix = "gx> "
-				startSwitch("gateway")
+				startSwitch("gateway", false)
 				continue
 			}
 			message := ""
@@ -3784,7 +3810,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if login && target == "gateway" {
 						startTeams("")
 					} else {
-						startSwitch(target)
+						startSwitch(target, login)
 					}
 					continue
 				}
@@ -4322,7 +4348,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
 					startTeams("")
 				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
-					startSwitch(fields[1])
+					startSwitch(fields[1], fields[0] == "/login")
 				default:
 					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
 					t.draw(prefix, &input)

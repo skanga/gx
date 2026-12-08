@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"time"
@@ -14,7 +15,13 @@ import (
 // Desktop app credentials belong to the distributor and are supplied at build time.
 var desktopClientID, desktopClientSecret string
 
-func Login(ctx context.Context, present func(string)) error {
+type LoginUI struct {
+	Present  func(string)
+	Notice   func(string)
+	ReadLine func(context.Context) (string, error)
+}
+
+func Login(ctx context.Context, ui LoginUI) error {
 	if desktopClientID == "" || desktopClientSecret == "" {
 		return errClientUnavailable
 	}
@@ -28,15 +35,22 @@ func Login(ctx context.Context, present func(string)) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, present)
+	return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, ui)
 }
 
-func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, present func(string)) error {
+func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, ui LoginUI) error {
 	defer listener.Close()
 	addr := listener.Addr().(*net.TCPAddr)
 	flow, err := prepareBrowser(id, secret, addr.Port)
 	if err != nil {
 		return err
+	}
+	complete := func(callback string) error {
+		result, err := flow.exchangeCallback(ctx, client, endpoint, callback, time.Now())
+		if err != nil {
+			return err
+		}
+		return saveExchange(ctx, path, result)
 	}
 	completed := make(chan error, 1)
 	srv := http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
@@ -46,13 +60,10 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 			return
 		}
 		callback := flow.grant.Redirect + "?" + r.URL.RawQuery
-		result, err := flow.exchangeCallback(ctx, client, endpoint, callback, time.Now())
+		err := complete(callback)
 		if errors.Is(err, errCallbackState) || errors.Is(err, errCallbackReplay) || errors.Is(err, errCallback) {
 			http.NotFound(w, r)
 			return
-		}
-		if err == nil {
-			err = saveExchange(ctx, path, result)
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		if err != nil {
@@ -68,16 +79,70 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Serve(listener) }()
 	defer srv.Close()
-	present(flow.authorizationURL())
-	select {
-	case err := <-completed:
-		shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		srv.Shutdown(shutdown)
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-stopped:
-		return err
+	ui.Present(flow.authorizationURL())
+	type inputLine struct {
+		text string
+		err  error
+	}
+	var input chan inputLine
+	if ui.ReadLine != nil {
+		input = make(chan inputLine)
+		readCtx, stop := context.WithCancel(ctx)
+		readerDone := make(chan struct{})
+		defer func() { stop(); <-readerDone }()
+		go func(out chan<- inputLine) {
+			defer close(readerDone)
+			defer close(out)
+			for readCtx.Err() == nil {
+				line, err := ui.ReadLine(readCtx)
+				select {
+				case out <- inputLine{line, err}:
+				case <-readCtx.Done():
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}(input)
+	}
+	for {
+		select {
+		case line, ok := <-input:
+			if !ok {
+				input = nil
+				continue
+			}
+			if line.err != nil && !errors.Is(line.err, io.EOF) {
+				return line.err
+			}
+			if len(line.text) > 4096 {
+				return errors.New("Google callback URL exceeds 4096 bytes")
+			}
+			if line.text == "" {
+				continue
+			}
+			err := complete(line.text)
+			switch {
+			case errors.Is(err, errCallbackReplay):
+				continue
+			case errors.Is(err, errCallback):
+				ui.Notice("Paste the full callback URL from your browser (http://127.0.0.1:.../oauth2callback?...).")
+			case errors.Is(err, errCallbackState):
+				ui.Notice("Ignored callback URL for a different sign-in attempt. Paste the current callback URL or finish in the browser.")
+			default:
+				return err
+			}
+
+		case err := <-completed:
+			shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			srv.Shutdown(shutdown)
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-stopped:
+			return err
+		}
 	}
 }

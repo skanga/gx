@@ -2,10 +2,12 @@ package googleauth
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,11 @@ import (
 )
 
 func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual_%t", manual), func(t *testing.T) { testLoginSavesValidatedAccount(t, manual) })
+	}
+}
+func testLoginSavesValidatedAccount(t *testing.T, manual bool) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -22,8 +29,23 @@ func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
 	path := filepath.Join(dir, SessionFile)
 	listener := testutil.NewPipeListener()
 	tokenListener := testutil.NewPipeListener()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	exchanging := make(chan struct{})
+	resume := make(chan struct{})
 	nonce := make(chan string, 1)
 	tokenServer := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if manual && r.FormValue("code") != "manual+code" {
+			t.Error("incorrect pasted code")
+		}
+		if manual {
+			close(exchanging)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return
+			}
+		}
 		w.Header().Set("DPoP-Nonce", "refresh-nonce")
 		w.Write(tokenResponse(t, func(token, claims map[string]any) {
 			token["expires_in"] = 3600
@@ -39,10 +61,21 @@ func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
 	defer tokens.CloseIdleConnections()
 	urls := make(chan string, 1)
 	done := make(chan error, 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	lines := make(chan string)
+	notices := make(chan string, 2)
+	ui := LoginUI{Present: func(link string) { urls <- link }, Notice: func(s string) { notices <- s }, ReadLine: func(ctx context.Context) (string, error) {
+		select {
+		case s, ok := <-lines:
+			if !ok {
+				return "", io.EOF
+			}
+			return s, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}}
 	go func() {
-		done <- serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, func(link string) { urls <- link })
+		done <- serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, ui)
 	}()
 	var raw string
 	select {
@@ -56,18 +89,60 @@ func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
 	}
 	q := link.Query()
 	nonce <- q.Get("nonce")
-	for _, test := range []struct {
-		query  string
-		status int
-	}{{"?code=ignore&state=wrong", 404}, {"?code=code&state=" + q.Get("state"), 200}} {
-		r, err := browser.Get(q.Get("redirect_uri") + test.query)
+	if manual {
+		for _, bad := range []string{"bare-auth-code", q.Get("redirect_uri") + "?code=old&state=wrong"} {
+			select {
+			case lines <- bad:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case msg := <-notices:
+				if strings.Contains(msg, bad) {
+					t.Fatal("echoed rejected callback")
+				}
+			case <-ctx.Done():
+				t.Fatal("missing callback notice")
+			}
+		}
+		select {
+		case lines <- q.Get("redirect_uri") + "?code=manual%2Bcode&state=" + q.Get("state"):
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case <-exchanging:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", q.Get("redirect_uri")+"?code=duplicate&state="+q.Get("state"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.Copy(io.Discard, r.Body)
-		r.Body.Close()
-		if r.StatusCode != test.status {
-			t.Fatalf("status %d", r.StatusCode)
+		resp, err := browser.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatal("browser replay accepted")
+		}
+		close(resume)
+	} else {
+		close(lines)
+		for _, test := range []struct {
+			query  string
+			status int
+		}{{"?code=ignore&state=wrong", 404}, {"?code=code&state=" + q.Get("state"), 200}} {
+			r, err := browser.Get(q.Get("redirect_uri") + test.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+			if r.StatusCode != test.status {
+				t.Fatalf("status %d", r.StatusCode)
+			}
 		}
 	}
 	if err := <-done; err != nil {

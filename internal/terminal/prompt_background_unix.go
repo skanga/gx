@@ -80,7 +80,7 @@ func ProbePromptBackground(ctx context.Context, in *os.File, out io.Writer) (lig
 			break
 		}
 	}
-	next := terminalPromptReader(in, pending)
+	next := terminalPromptReader(in, pending, 0)
 	if fenced {
 		return light, next, nil
 	}
