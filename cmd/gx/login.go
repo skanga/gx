@@ -17,6 +17,36 @@ import (
 	"gx/internal/terminal"
 )
 
+func loginGoogle(ctx context.Context, activate func(context.Context, string) error) error {
+	ui := googleauth.LoginUI{
+		Present: func(link string) {
+			fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:")
+			fmt.Fprintln(os.Stdout, link)
+			fmt.Fprintln(os.Stdout, "Paste the full callback URL and press Enter if the browser cannot reach 127.0.0.1.")
+			mcp.OpenBrowser(ctx, link)
+		},
+		ReadLine: terminal.NewLimitedPromptReader(os.Stdin, 4096),
+		Notice:   func(s string) { fmt.Fprintln(os.Stdout, s) },
+	}
+	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd()) {
+		ui.ConfirmConsent = func(ctx context.Context) (bool, error) {
+			fmt.Fprint(os.Stderr, "Google did not grant permission to run Gemini models on your plan. Retry sign-in and ask for permission again? [y/N] ")
+			answer, err := ui.ReadLine(ctx)
+			answer = strings.TrimSpace(answer)
+			return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
+		}
+	}
+	email, err := googleauth.Login(ctx, ui)
+	if err == nil {
+		err = activate(ctx, "google")
+	}
+	if err == nil {
+		fmt.Println(googleauth.ConnectedNotice(email))
+		_ = googleauth.RetryDisconnect(ctx)
+	}
+	return err
+}
+
 // Bare login and logout keep their original Codex behavior.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
@@ -52,33 +82,14 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 	if slices.Contains(args, "google") {
 		switch {
 		case verb == "login" && len(args) == 1:
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := askContext()
 			defer stop()
-			ui := googleauth.LoginUI{
-				Present: func(link string) {
-					fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:")
-					fmt.Fprintln(os.Stdout, link)
-					fmt.Fprintln(os.Stdout, "Paste the full callback URL and press Enter if the browser cannot reach 127.0.0.1.")
-					mcp.OpenBrowser(ctx, link)
-				},
-				ReadLine: terminal.NewLimitedPromptReader(os.Stdin, 4096),
-				Notice:   func(s string) { fmt.Fprintln(os.Stdout, s) },
-			}
-			if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd()) {
-				ui.ConfirmConsent = func(ctx context.Context) (bool, error) {
-					fmt.Fprint(os.Stderr, "Google did not grant permission to run Gemini models on your plan. Retry sign-in and ask for permission again? [y/N] ")
-					answer, err := ui.ReadLine(ctx)
-					answer = strings.TrimSpace(answer)
-					return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
-				}
-			}
-			email, err := googleauth.Login(ctx, ui)
-			if err == nil {
-				err = activate(ctx, "google")
-			}
-			if err == nil {
-				fmt.Println(googleauth.ConnectedNotice(email))
-				_ = googleauth.RetryDisconnect(ctx)
+			err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+				return loginGoogle(ctx, activate)
+			})
+			var interrupted terminal.ExitSignal
+			if errors.As(context.Cause(ctx), &interrupted) {
+				return true, interrupted
 			}
 			return true, err
 		case verb == "logout" && len(args) == 1:
