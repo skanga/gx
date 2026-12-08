@@ -193,6 +193,19 @@ Type `/` followed by part of a name to see matching commands and skills. The rig
 
 Use `/skills` to list available skills. To share a skill across repositories, put its `SKILL.md` in `skills/<name>/` inside the gx profile. gx also reads the user skill directories for Codex, Claude, OpenCode, Claw, and `~/.agents/skills`. The list shows each skill’s path so you can select a particular copy when names overlap. The model receives a scoped location for each listed copy. It can search skill names and descriptions with `toolbox search`, then pass a matching location to `toolbox open` to load the instructions or add a relative `resource` path to read a supporting file. In ask mode, gx shows the target file for approval.
 
+### Run commands through a sandbox provider
+
+Set `gx config set experimental.sandbox_execution true`, then create `sandbox/config.json` in the gx profile. Set `provider` to the executable and fixed arguments for a provider you have installed. This example routes Go tests to that provider.
+
+```json
+{
+  "provider": ["/absolute/path/to/your-provider"],
+  "rules": [{"command": "go test*", "runner": "remote"}]
+}
+```
+
+Start a new gx session to load the rules. gx passes the provider a `run` subcommand, the mode, workspace root, working directory, and state directory. The complete shell command follows `--` as one argument. The provider performs the remote execution or isolation and returns its output and exit status. For a rule such as `isolated:test`, gx passes `--profile test` followed by the arguments configured in `profiles.test`.
+
 ## Connect an editor over ACP
 
 Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a specific model, use `gx acp --provider chat --model <model-id>` or `gx acp --provider codex --model <model-id>`. The editor can create a session in a workspace, send text and images, display streaming replies and tool activity, answer permission requests, and cancel a running prompt. Use the editor’s session settings to switch providers or models and to select reasoning effort or speed on models that offer them. gx saves the model and provider with the conversation. When the editor opens or reloads a session, gx reads the current profile permission mode, including changes saved by another process. A permission mode supplied at launch takes precedence. Use `session/list` to find saved conversations across workspaces or in a specific directory. Open one with `session/load` to replay messages, images, and tool activity. Use `session/resume` to continue a conversation already displayed in the editor. Supply a different absolute `cwd` on either request to move the conversation to that workspace. Subsequent tool calls use the new workspace, and the conversation appears there in `session/list`. An editor that advertises `clientCapabilities.elicitation.form` can answer MCP forms through `elicitation/create`. Each request identifies its session and tool call. Cancelling the prompt withdraws its unanswered form. With `clientCapabilities.elicitation.url`, the editor can also present URL requests from modern MCP servers. After the server consumes an accepted request and returns a tool result, the editor receives `elicitation/complete` with the matching ID. For direct URL requests from November 2025 MCP servers over HTTP or stdio, gx waits for both editor consent and the server’s completion notification. The notification can arrive after the prompt ends. When a November 2025 server returns error `-32042` for a tool call, the editor asks for each URL. gx retries with the original arguments and a new request ID once the user has accepted every URL and the server has confirmed each one.

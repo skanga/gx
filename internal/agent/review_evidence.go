@@ -225,6 +225,7 @@ func reviewProposal(request string, action *workspace.Action, prior string) ([]b
 		Preimage         string `json:",omitempty"`
 		TargetOS         string `json:",omitempty"`
 		Executable       string `json:",omitempty"`
+		SandboxPlacement string `json:",omitempty"`
 		Call             model.Call
 		Diff             string
 		Schema           string                   `json:",omitempty"`
@@ -255,6 +256,7 @@ func reviewProposal(request string, action *workspace.Action, prior string) ([]b
 			review.Shell = &run
 			review.TargetOS = runtime.GOOS
 			review.Executable = action.CommandExecutable()
+			review.SandboxPlacement = action.SandboxPlacement()
 			if reviewFieldSize(review.Executable) > reviewFieldLimit {
 				return nil, permissions.ErrIncompleteReview
 			}

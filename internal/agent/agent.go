@@ -365,6 +365,10 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		Label:       action.Call.Name + " " + label,
 		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
 	}
+	if target := action.SandboxPlacement(); target != "" {
+		prompt.Label += " (" + target + " runner)"
+		prompt.Text += "\nRunner: " + target
+	}
 	if targets := action.VisionPermissionTargets(); len(targets) > 0 && targets[0].Role == "image" {
 		var paths []string
 		for _, target := range targets {

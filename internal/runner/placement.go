@@ -7,26 +7,33 @@ import (
 
 // Placement chooses the first matching command rule. An isolated folder may
 // select another isolated profile but never relax isolation for a command.
-func (c Config) Placement(root, command, request string) string {
+func (c Config) Placement(root, command, request string) (target, notice string) {
 	folderTarget := "local"
-	longest := -1
+	bestFolder := ""
 	for folder, target := range c.Workspaces {
 		rel, err := filepath.Rel(folder, root)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(folder) > longest {
-			folderTarget, longest = target, len(folder)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(folder) > len(bestFolder) {
+			folderTarget, bestFolder = target, folder
 		}
 	}
 	isolated := strings.HasPrefix(folderTarget, "isolated")
+	if isolated && request != "" {
+		notice = "gx: ran isolated because of your folder rule for " + bestFolder
+	}
 	command = strings.Trim(command, " \t\r\n\v\f")
 	for _, rule := range c.Rules {
 		if (!isolated || strings.HasPrefix(rule.Runner, "isolated")) && matches(rule.Command, command) {
-			return rule.Runner
+			if !isolated && request != "" && request != rule.Runner {
+				mode, _, _ := strings.Cut(rule.Runner, ":")
+				notice = "gx: ran on " + mode + " because of your rule for " + rule.Command
+			}
+			return rule.Runner, notice
 		}
 	}
 	if !isolated && request != "" {
-		return request
+		return request, ""
 	}
-	return folderTarget
+	return folderTarget, notice
 }
 
 // The fx patterns match bytes. Slashes and shell quoting are ordinary text.

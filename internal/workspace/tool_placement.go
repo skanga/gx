@@ -92,7 +92,7 @@ var toolboxWebSearch = model.Tool{
 }
 
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
-	definitions := Tools()
+	definitions := tools(w.sandbox != nil || w.sandboxErr != nil)
 	if w.Placement.behind("web_search") {
 		definitions = append(definitions, toolboxWebSearch)
 	}

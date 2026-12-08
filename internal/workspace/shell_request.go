@@ -13,6 +13,7 @@ import (
 
 // ShellRun contains the execution inputs shared by planning and retry matching.
 type ShellRun struct {
+	Runner                          string `json:",omitempty"`
 	Force, TTY                      bool
 	Reload                          bool `json:",omitempty"`
 	Chars                           string
@@ -39,7 +40,7 @@ type shellActionSpec struct {
 }
 
 var shellActions = map[string]shellActionSpec{
-	"run":      {"command", []string{"command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload"}},
+	"run":      {"command", []string{"runner", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload"}},
 	"interact": {"session_id", []string{"session_id", "chars", "yield_time_ms"}},
 	"stop":     {"session_id", []string{"session_id", "force"}},
 }
@@ -96,7 +97,7 @@ func removeShellPlaceholders(fields map[string]json.RawMessage) {
 			continue
 		}
 		var value string
-		if string(raw) == "null" || raw[0] == '"' && json.Unmarshal(raw, &value) == nil &&
+		if string(raw) == "null" || name != "runner" && raw[0] == '"' && json.Unmarshal(raw, &value) == nil &&
 			strings.EqualFold(strings.Trim(value, " \t\n\r\v\f"), "null") {
 			delete(fields, name)
 		}
@@ -104,7 +105,7 @@ func removeShellPlaceholders(fields map[string]json.RawMessage) {
 }
 
 func emptyShellField(name string, raw json.RawMessage) bool {
-	return (string(raw) == `""` || string(raw) == "false") && knownShellField(name)
+	return name != "runner" && (string(raw) == `""` || string(raw) == "false") && knownShellField(name)
 }
 
 func (spec shellActionSpec) fits(fields map[string]json.RawMessage, allowEmpty bool) bool {
@@ -198,6 +199,10 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)
 		}
 		switch name {
+		case "runner":
+			if json.Unmarshal(raw, &run.Runner) != nil || run.Runner != "remote" && run.Runner != "local" {
+				return run, shellProblem(`runner must be "local" or "remote"`, nil)
+			}
 		case "profile":
 			if json.Unmarshal(raw, &run.Profile) != nil || run.Profile != "clean" && run.Profile != "user" {
 				return run, shellProblem("profile must be clean or user.", nil)
@@ -263,6 +268,14 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 	return run, nil
 }
 
+// SandboxPlacement reports the effective provider target for an approval.
+func (a *Action) SandboxPlacement() string {
+	if a.providerLaunch != nil {
+		return a.providerLaunch.Placement
+	}
+	return ""
+}
+
 // ShellApprovalRevision binds a remembered command to the startup files it was approved with.
 func (a *Action) ShellApprovalRevision() (uint64, bool) {
 	return a.shellEpoch, !a.shell.Reload
@@ -300,6 +313,9 @@ func (a *Action) PermissionCommand() (command, execution string, grantable bool)
 	}
 	if a.shell.TTY {
 		return "@fx-shell-mode:tty:" + command, "tty", grantable
+	}
+	if a.providerLaunch != nil {
+		command = a.providerLaunch.PermissionPrefix + command
 	}
 	return command, "foreground", grantable
 }

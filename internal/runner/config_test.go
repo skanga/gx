@@ -28,7 +28,7 @@ func TestPlacementFromProfile(t *testing.T) {
 		{"repo/public", "other", "remote", "remote"},
 		{"repo2", "other", "", "local"},
 	} {
-		if got := cfg.Placement(filepath.Join(home, tc.root), tc.command, tc.request); got != tc.want {
+		if got, _ := cfg.Placement(filepath.Join(home, tc.root), tc.command, tc.request); got != tc.want {
 			t.Errorf("%+v: got %q", tc, got)
 		}
 	}

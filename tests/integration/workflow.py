@@ -4545,6 +4545,52 @@ assert not (repo / "misplaced-sandbox-command").exists()
 t.close()
 requests.clear()
 
+# A configured provider receives the command as a single argv element.
+provider_log = sandbox_dir / "provider calls.jsonl"
+provider_script = sandbox_dir / "record argv.py"
+provider_script.write_text("""import json, signal, sys, time
+with open(sys.argv[1], "a") as log:
+    print(json.dumps(sys.argv[2:]), file=log)
+if sys.argv[-1] == "wait for timeout":
+    def stopped(*_):
+        print("provider handled TERM", flush=True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stopped)
+    time.sleep(60)
+print("provider answered")
+""")
+(sandbox_dir / "config.json").write_text(json.dumps({
+    "provider": [sys.executable, str(provider_script), str(provider_log)],
+    "provider_args": ["prefix with spaces"], "env": ["LANG"],
+    "profiles": {"test": ["--profile-option", "one value"]},
+    "rules": [{"command": "isolated *", "runner": "isolated:test"}]}))
+remote_command = "printf '%s' '$HOME'; touch misplaced-sandbox-command"
+steps = [("shell", {"command": remote_command, "runner": "remote"}),
+         ("shell", {"command": "isolated check", "runner": "local"}),
+         ("shell", {"command": "isolated tty", "tty": True}),
+         ("shell", {"command": "isolated reload", "reload": True}),
+         ("shell", {"command": "wait for timeout", "runner": "remote", "timeout_ms": 1200})]
+t = Terminal(extra_env=sandbox_env, flags=("-mode", "full-access"))
+t.send(b"Exercise the configured provider.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.close()
+calls = [json.loads(row) for row in provider_log.read_text().splitlines()]
+common = ["--root", str(repo), "--cwd", str(repo), "--state", str(sandbox_dir / "state")]
+assert calls == [
+    ["prefix with spaces", "run", "--mode", "remote", *common, "--env", "LANG", "--", remote_command],
+    ["prefix with spaces", "run", "--mode", "isolated", *common, "--profile", "test", "--profile-option", "one value", "--", "isolated check"],
+    ["prefix with spaces", "run", "--mode", "remote", *common, "--env", "LANG", "--", "wait for timeout"]], calls
+assert "provider answered" in requests[1]["messages"][-1]["content"]
+assert json.loads(requests[2]["messages"][-1]["content"])["notice"] == "gx: ran on isolated because of your rule for isolated *"
+assert "tty=true command cannot run in a sandbox" in requests[3]["messages"][-1]["content"]
+assert "reload applies only to local runs" in requests[4]["messages"][-1]["content"]
+timed_out = json.loads(requests[5]["messages"][-1]["content"])
+assert timed_out["error"] == "TimeoutExpired" and timed_out["notice"] == "gx: timed out after 1200 ms", timed_out
+assert "provider handled TERM" in timed_out["output_delta"], timed_out
+assert not (repo / "misplaced-sandbox-command").exists()
+requests.clear()
+
 # Reload is deferred until a captured shell runs. A tool call can request it too.
 requests.clear()
 steps = [("shell", {"profile": "user", "command": "printf snapshot-ready", "reload": True})]

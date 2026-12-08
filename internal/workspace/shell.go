@@ -58,6 +58,9 @@ func (o *limitedOutput) Write(p []byte) (int, error) {
 
 // CommandExecutable identifies the program used by the prepared shell action.
 func (a *Action) CommandExecutable() string {
+	if a.providerLaunch != nil {
+		return a.providerLaunch.Argv[0]
+	}
 	if len(a.direct) > 0 {
 		return a.direct[0]
 	}
@@ -71,6 +74,10 @@ func (a *Action) CommandExecutable() string {
 }
 
 func (a *Action) runTo(ctx context.Context, job *shellJob) (int, error) {
+	if launch := a.providerLaunch; launch != nil {
+		cmd := exec.CommandContext(ctx, launch.Argv[0], launch.Argv[1:]...)
+		return a.runProcess(ctx, job, cmd)
+	}
 	var cmd *exec.Cmd
 	epoch := a.shellEpoch
 	if epoch != startupCache.revision("") {
@@ -152,6 +159,24 @@ func (a *Action) runProcess(ctx context.Context, job *shellJob, cmd *exec.Cmd) (
 	cmd.Dir = a.Target
 	configureProcess(cmd)
 	cmd.WaitDelay = time.Second
+	var killTimer *time.Timer
+	if job.stopGrace > 0 {
+		killTree := cmd.Cancel
+		cmd.Cancel = func() error {
+			if ctx.Err() != context.DeadlineExceeded || terminateShell(cmd.Process) != nil {
+				return killTree()
+			}
+			killTimer = time.AfterFunc(job.stopGrace, func() { _ = killTree() })
+			return nil
+		}
+		cmd.WaitDelay = job.stopGrace + time.Second
+		// Wait joins os/exec's cancellation watcher before returning.
+		defer func() {
+			if killTimer != nil {
+				killTimer.Stop()
+			}
+		}()
+	}
 	var err error
 	if a.shell.TTY {
 		err = runShellTTY(cmd, job)

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,6 +100,9 @@ type shellJobs struct {
 }
 
 type shellJob struct {
+	endNotice                 string
+	timeoutBudget             time.Duration
+	stopGrace                 time.Duration
 	observer                  ShellOutputObserver
 	callID                    string
 	stdoutBytes, stderrBytes  int64
@@ -266,10 +270,14 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		child, cancel = context.WithCancel(parent)
 	}
 	j := &shellJob{ctx: child, owner: a.workspace.ShellOwner, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	if a.providerLaunch != nil {
+		j.stopGrace = time.Duration(a.workspace.sandbox.GraceMS) * time.Millisecond
+		j.timeoutBudget = a.shell.Timeout
+	}
 	if steering := a.workspace.ShellSteering; steering != nil {
 		j.observer, j.callID = steering.Output, a.Call.ID
 	}
-	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
+	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && a.providerLaunch == nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
 		if err != nil {
@@ -358,11 +366,18 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 		default:
 		}
 		j.mu.Lock()
+		if !j.stopped && force && j.stopGrace > 0 {
+			j.endNotice = "gx: force stop: the remote command may still run in the sandbox"
+		}
 		j.stopped = true
 		process := j.process
 		j.mu.Unlock()
 		if !force && terminateShell(process) == nil {
-			timer := time.NewTimer(700 * time.Millisecond)
+			grace := j.stopGrace
+			if grace == 0 {
+				grace = 700 * time.Millisecond
+			}
+			timer := time.NewTimer(grace)
 			select {
 			case <-j.done:
 			case <-timer.C:
@@ -570,8 +585,12 @@ waiting:
 			result.State, result.Error = "stopped", cancelErr.Error()
 		case j.stopped || errors.Is(j.err, context.Canceled):
 			result.State = "stopped"
-		case j.tty && errors.Is(j.err, context.DeadlineExceeded):
+		case (j.tty || j.stopGrace > 0) && errors.Is(j.err, context.DeadlineExceeded):
 			result.Error = "TimeoutExpired"
+			if j.timeoutBudget > 0 {
+				j.endNotice = fmt.Sprintf("gx: timed out after %d ms", j.timeoutBudget.Milliseconds())
+				j.timeoutBudget = 0
+			}
 		case j.err != nil:
 			j.finishReplay(false)
 			return result.Output, j.err
@@ -609,7 +628,19 @@ waiting:
 		result.ReplayError = "Exact output could not be saved: " + replayErr.Error()
 	}
 	if started {
-		result.Notice = startupCache.takeResultNotice()
+		result.Notice = a.placementNotice
+		if a.providerLaunch == nil {
+			if startup := startupCache.takeResultNotice(); startup != "" {
+				if result.Notice != "" {
+					result.Notice += "\n"
+				}
+				result.Notice += startup
+			}
+		}
+	}
+	if j.endNotice != "" {
+		result.Notice = strings.TrimPrefix(result.Notice+"\n"+j.endNotice, "\n")
+		j.endNotice = ""
 	}
 	raw, err := json.Marshal(result)
 	j.delivered = j.delivered || j.output.total > 0

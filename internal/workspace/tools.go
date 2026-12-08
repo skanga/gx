@@ -26,11 +26,16 @@ var specs = []toolSpec{
 	{"shell", "Run a shell command in the workspace or the supplied cwd. Returns combined output and exit status.", []string{"command"}, []string{"cwd"}},
 }
 
-func Tools() []model.Tool {
+func Tools() []model.Tool { return tools(false) }
+
+func tools(sandbox bool) []model.Tool {
 	var result []model.Tool
 	for _, s := range specs {
 		props := map[string]any{}
 		if s.name == "shell" {
+			if sandbox {
+				props["runner"] = map[string]any{"type": "string", "enum": []string{"local", "remote"}, "description": "For run: local (this machine, default) or remote (the user's sandbox)."}
+			}
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
 			if supportsShellTTY {
 				props["reload"] = map[string]string{"type": "boolean", "description": "Reload startup files before a captured shell run."}

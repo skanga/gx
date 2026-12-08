@@ -387,6 +387,8 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	placementNotice string
+	providerLaunch  *runner.Launch
 	fetchURL        *webfetch.Target
 	CommandFailed   bool
 	CommandResult   *model.CommandResult
@@ -548,6 +550,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if err != nil {
 			return nil, err
 		}
+		if run.Runner != "" && w.sandbox == nil && w.sandboxErr == nil {
+			return nil, shellProblem("Field \"runner\" is not accepted for run.", nil)
+		}
 		args = map[string]string{"command": run.Command, "cwd": run.Cwd}
 		if run.Action != "run" {
 			job := w.jobs.get(run.SessionID)
@@ -623,8 +628,28 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, fmt.Errorf("gx could not read the sandbox configuration: %w", w.sandboxErr)
 		}
 		if w.sandbox != nil {
-			if target := w.sandbox.Placement(w.Root, run.Command, ""); target != "local" {
-				return nil, fmt.Errorf("the command requires the %s runner, which is unavailable", target)
+			placement, notice := w.sandbox.Placement(w.Root, run.Command, run.Runner)
+			a.placementNotice = notice
+			if placement != "local" {
+				switch {
+				case run.ShellPath != "":
+					return nil, errors.New("shell applies only to local runs")
+				case run.Reload:
+					return nil, errors.New("reload applies only to local runs")
+				case run.Profile == "user":
+					return nil, errors.New("profile applies only to local runs")
+				}
+				if run.TTY {
+					return nil, errors.New("gx did not run this command: a tty=true command cannot run in a sandbox. Run it without tty, or change the rule in ~/.gx/sandbox/config.json.")
+				}
+				if _, insideRoot := w.relative(target); !insideRoot {
+					return nil, fmt.Errorf("gx did not run this command: a remote run needs a cwd inside the workspace %s.", w.Root)
+				}
+				a.providerLaunch, err = w.sandbox.Launch(filepath.Dir(w.hookTrustPath), w.Root, target, placement, run.Command)
+				if err != nil {
+					return nil, err
+				}
+				return a, nil
 			}
 		}
 		if run.TTY && !supportsShellTTY {
