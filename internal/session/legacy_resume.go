@@ -108,6 +108,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	var hasTerminal bool
 	var children []legacyChild
 	var savedRules *savedPermissionState
 	entries, err := os.ReadDir(dir)
@@ -119,10 +120,15 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		if err != nil {
 			return err
 		}
+		if e.Name() == "terminal" && !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
 		if info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
 			return ErrUnsafeRecoveryPath
 		}
 		switch e.Name() {
+		case "terminal":
+			hasTerminal = info.IsDir()
 		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images":
 		case "subagent":
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
@@ -172,6 +178,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 	if err := s.restoreLegacyChildren(dir, &state, children, family); err != nil {
 		return err
+	}
+	if hasTerminal {
+		if err := s.importLegacyTerminal(dir); err != nil {
+			return err
+		}
 	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
 	title := m.Title

@@ -1,0 +1,127 @@
+package session
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"gx/internal/filelock"
+	"gx/internal/safepath"
+)
+
+// Stage the hosted terminal files before publishing the session snapshot.
+// The archive uses the same per-session terminal directory as fx conversion.
+func (s *Session) importLegacyTerminal(sessionDir string) error {
+	// macOS temporary directories and WSL profile parents may have aliases.
+	// Open every component inside the profile without following links.
+	profile := filepath.Dir(filepath.Dir(sessionDir))
+	abs, err := filepath.Abs(profile)
+	if err != nil {
+		return err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return err
+	}
+	source := filepath.Join(parent, filepath.Base(abs), "sessions", s.id, "terminal")
+	from, err := safepath.Open(source, true)
+	if err != nil {
+		// fx leaves an unreadable terminal directory in the v1 session.
+		return nil
+	}
+	defer from.Close()
+	owner := s.canonicalProfile
+	for _, part := range []string{"terminal", s.id} {
+		owner = filepath.Join(owner, part)
+		if _, err := ensureFilesDir(owner); err != nil {
+			return err
+		}
+		dir, err := safepath.Open(owner, true)
+		if err != nil {
+			return err
+		}
+		// fx makes older profile terminal folders private as it opens them.
+		if runtime.GOOS != "windows" {
+			err = dir.Chmod(0700)
+		}
+		if err := errors.Join(err, dir.Close()); err != nil {
+			return err
+		}
+	}
+	// The native session lease serializes imports and lets a retry discard
+	// the staging directory left by an interrupted copy.
+	stage := filepath.Join(owner, ".gx-terminal-import")
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
+	if err := os.Mkdir(stage, 0700); err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := copyLegacyTerminalTree(from, stage, 0); err != nil {
+		return err
+	}
+	target := filepath.Join(owner, "terminal")
+	// The parent writer lease is held. The imported snapshot is published
+	// only after this rename and its directory sync.
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, target); err != nil {
+		return err
+	}
+	return filelock.SyncDir(owner)
+}
+
+func copyLegacyTerminalTree(source *os.File, target string, depth int) error {
+	// Keep entries returned before a source directory read error, as fx does.
+	entries, _ := source.ReadDir(-1)
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(source.Name(), name)
+		dest := filepath.Join(target, name)
+		switch {
+		case entry.IsDir():
+			if depth+1 >= 8 {
+				continue
+			}
+			child, err := safepath.Open(path, true)
+			if err != nil {
+				continue
+			}
+			err = os.Mkdir(dest, 0700)
+			if err == nil {
+				err = copyLegacyTerminalTree(child, dest, depth+1)
+			}
+			child.Close()
+			if err != nil {
+				return err
+			}
+		case entry.Type().IsRegular():
+			file, err := safepath.Open(path, false)
+			if err != nil {
+				continue
+			}
+			err = copyLegacyTerminalFile(file, dest)
+			file.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return filelock.SyncDir(target)
+}
+
+func copyLegacyTerminalFile(source *os.File, target string) error {
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, source)
+	if err == nil {
+		err = file.Sync()
+	}
+	return errors.Join(err, file.Close())
+}
