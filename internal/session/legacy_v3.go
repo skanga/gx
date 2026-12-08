@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -58,10 +59,7 @@ type v3Frame struct {
 	Payload    json.RawMessage
 }
 
-// The manifest and checkpoint are projections. Only the generation's commit
-// record decides how many bytes of the journal are authoritative.
-func readV3History(dir, id string) (legacyHeader, error) {
-	h := legacyHeader{ID: id, Version: 3}
+func validateV3Authority(dir, id string) error {
 	var marker struct {
 		Version   int    `json:"schema_version"`
 		ID        string `json:"session_id"`
@@ -70,10 +68,20 @@ func readV3History(dir, id string) (legacyHeader, error) {
 		Source    string
 	}
 	if err := v3Metadata(dir, "authority.json", &marker); err != nil {
-		return h, err
+		return err
 	}
 	if marker.Version != 1 || marker.ID != id || marker.Format != "event_log_v1" || !v3Identifier(marker.Authority) || marker.Source != "native_create" && marker.Source != "legacy_migration" {
-		return h, ErrInvalidSessionFormat
+		return ErrInvalidSessionFormat
+	}
+	return nil
+}
+
+// The manifest and checkpoint are projections. Only the generation's commit
+// record decides how many bytes of the journal are authoritative.
+func readV3History(dir, id string) (legacyHeader, error) {
+	h := legacyHeader{ID: id, Version: 3}
+	if err := validateV3Authority(dir, id); err != nil {
+		return h, err
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
 	if err != nil {
@@ -102,7 +110,12 @@ func readV3History(dir, id string) (legacyHeader, error) {
 	if commit.Version != 1 || commit.ID != id || commit.Generation != h.generation || !v3Identifier(commit.Event) || commit.Seq == 0 || commit.Bytes <= 0 {
 		return h, ErrInvalidSessionFormat
 	}
-	reader := io.NewSectionReader(f, 0, commit.Bytes)
+	return replayV3Prefix(f, h, commit.Bytes, commit.Seq, commit.Event)
+}
+
+func replayV3Prefix(f *os.File, h legacyHeader, length int64, through uint64, event string) (legacyHeader, error) {
+	reader := io.NewSectionReader(f, 0, length)
+	var err error
 	var consumed int64
 	var seq uint64
 	var last string
@@ -147,7 +160,7 @@ func readV3History(dir, id string) (legacyHeader, error) {
 	if err := scanner.Err(); err != nil {
 		return h, err
 	}
-	if replacement != nil || consumed != commit.Bytes || seq != commit.Seq || last != commit.Event {
+	if replacement != nil || consumed != length || seq != through || event != "" && last != event {
 		return h, ErrInvalidSessionFormat
 	}
 	return h, nil

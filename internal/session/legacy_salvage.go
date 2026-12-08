@@ -46,6 +46,11 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	m, err := readLegacyHeader(dir, id)
+	fromManifest := false
+	if m.Version == 3 && (errors.Is(err, ErrInvalidSessionFormat) || errors.Is(err, ErrUnsupportedVersion) || errors.Is(err, os.ErrNotExist)) {
+		m, err = recoverV3Manifest(dir, id)
+		fromManifest = err == nil
+	}
 	if err != nil {
 		return result, err
 	}
@@ -122,7 +127,7 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	}
 	rules, err := readSavedPermissions(filepath.Join(dir, "permissions.json"))
 	dropped := err != nil && !errors.Is(err, os.ErrNotExist)
-	if !cut && !dropped {
+	if !cut && !dropped && !fromManifest {
 		return result, ErrRecoveryNotNeeded
 	}
 	dst, err := newSavedCopy(root, m.Origin)
