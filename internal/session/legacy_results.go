@@ -30,8 +30,9 @@ type legacyToolResult struct {
 	ProviderResult json.RawMessage
 	Order          int
 	HasBody        bool
-	Replay         string `json:",omitempty"`
-	ReplayFile     string `json:",omitempty"`
+	Replay         string         `json:",omitempty"`
+	ReplayFile     string         `json:",omitempty"`
+	DiffContent    *fxDiffContent `json:",omitempty"`
 }
 
 var legacyReplayName = regexp.MustCompile(`^fx-command-replay-[0-9a-f]{32}-([0-9a-f]{16})\.bin$`)
@@ -76,6 +77,9 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 	}
 	if folder == "blobs" && !op.Legacy.HasBody {
 		return op, msg, fmt.Errorf("cannot restore fx tool result %s: %w", r.Handle, ErrInvalidSessionFormat)
+	}
+	if folder == "tool-results" {
+		op.Legacy.DiffContent = loadFXDiffContent(dir, c.ID, r.Presentation)
 	}
 	msg.Content = op.modelOutput()
 	return op, msg, nil

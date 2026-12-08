@@ -113,22 +113,23 @@ func (op Operation) ImportedFileReview() (string, string) {
 		return "", ""
 	}
 	var p struct {
-		Path, Kind string
-		Lines      []fxReviewLine
-		Full       []fxReviewLine `json:"review_lines"`
-		Before     *string        `json:"previous_content"`
-		After      *string        `json:"after_content"`
-		Truncated  bool
+		Path      string
+		Lines     []fxReviewLine
+		Full      []fxReviewLine  `json:"review_lines"`
+		Before    json.RawMessage `json:"previous_content"`
+		After     json.RawMessage `json:"after_content"`
+		Truncated bool
 	}
 	if json.Unmarshal(op.Legacy.Presentation, &p) != nil || p.Path == "" {
 		return "", ""
 	}
-	if p.After != nil && (p.Before != nil || p.Kind == "added") {
-		e := model.Edit{Path: p.Path, After: *p.After, Created: p.Kind == "added"}
-		if p.Before != nil {
-			e.Before = *p.Before
-		}
-		return p.Path, FormatEdit(e)
+	before, beforeErr := fxSnapshotBytes(p.Before)
+	after, afterErr := fxSnapshotBytes(p.After)
+	if pack := op.Legacy.DiffContent; pack != nil {
+		before, after = pack.Before, pack.After
+	}
+	if after != nil && beforeErr == nil && afterErr == nil {
+		return p.Path, FormatEdit(model.Edit{Path: p.Path, Before: string(before), After: string(after), Created: before == nil})
 	}
 	lines := p.Full
 	if lines == nil {
