@@ -15,8 +15,8 @@ type toolImageList struct {
 	encodedBytes int
 }
 
-// Capture only inline data supplied by the server. A resource URI identifies
-// the content and is never used to fetch an image.
+// Validate media supplied by the server. Model calls also collect inline images.
+// Shell calls pass a nil list because they only print the result.
 func (l *toolImageList) add(raw json.RawMessage, kind string) error {
 	var fields map[string]json.RawMessage
 	invalid := errors.New("MCP tool returned invalid media content")
@@ -38,11 +38,15 @@ func (l *toolImageList) add(raw json.RawMessage, kind string) error {
 			return invalid
 		}
 		if fields[key] == nil {
+			var text *string
+			if json.Unmarshal(fields["text"], &text) != nil || text == nil || len(*text) > maxContentTextBytes {
+				return invalid
+			}
 			return nil
 		}
 	case "image":
 		maxBytes = imagefile.MaxEncodedImageBytes
-		if ref := fields["sourceRef"]; ref != nil {
+		if ref := fields["sourceRef"]; ref != nil && l != nil {
 			if _, err := commandJSON(ref); err != nil {
 				return invalid
 			}
@@ -67,7 +71,7 @@ func (l *toolImageList) add(raw json.RawMessage, kind string) error {
 	if err != nil {
 		return invalid
 	}
-	if kind == "audio" || !imagefile.SupportedImageType(im.MediaType) {
+	if l == nil || kind == "audio" || !imagefile.SupportedImageType(im.MediaType) {
 		return nil
 	}
 	if len(l.items) >= 8 || l.encodedBytes+len(im.Base64) > 8<<20 {

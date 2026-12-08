@@ -271,11 +271,16 @@ func CommandDiagnostic(text string) string {
 	return out.String()
 }
 
+const maxContentTextBytes = 8 << 20
+
 func projectToolContent(content []byte, images *toolImageList) ([]byte, []string, error) {
 	var err error
 	var items []json.RawMessage
 	if json.Unmarshal(content, &items) != nil || items == nil {
 		return nil, nil, errors.New("MCP tool result must contain a content array")
+	}
+	if len(items) > 256 {
+		return nil, nil, errors.New("MCP tool result exceeds 256 content items")
 	}
 	var texts []string
 	changed := false
@@ -291,17 +296,15 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 		}
 		switch item.Type {
 		case "text":
-			if item.Text == nil {
+			if item.Text == nil || len(*item.Text) > maxContentTextBytes {
 				return nil, nil, errors.New("invalid MCP text item")
 			}
 			if images == nil {
 				texts = append(texts, *item.Text)
 			}
 		case "image", "audio":
-			if images != nil {
-				if e := images.add(raw, item.Type); e != nil {
-					return nil, nil, e
-				}
+			if e := images.add(raw, item.Type); e != nil {
+				return nil, nil, e
 			}
 			delivery := "unsupported media; content was not sent to the model"
 			if item.Type == "image" && imagefile.SupportedImageType(item.MimeType) {
@@ -314,10 +317,8 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 				Blob     json.RawMessage
 				MimeType json.RawMessage
 			}
-			if images != nil {
-				if e := images.add(item.Resource, "resource"); e != nil {
-					return nil, nil, e
-				}
+			if e := images.add(item.Resource, "resource"); e != nil {
+				return nil, nil, e
 			}
 			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
 				delivery := "binary resource content was not sent to the model"
@@ -342,6 +343,12 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 				items[i] = commandObject(fields)
 				changed = true
 			}
+		case "resource_link":
+			if !validResourceLink(raw) {
+				return nil, nil, errors.New("invalid MCP resource link")
+			}
+		default:
+			return nil, nil, errors.New("unsupported MCP content item type")
 		}
 		if err != nil {
 			return nil, nil, err
@@ -360,4 +367,36 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 		content = arr.Bytes()
 	}
 	return content, texts, nil
+}
+
+func validResourceLink(raw json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var link map[string]any
+	if d.Decode(&link) != nil {
+		return false
+	}
+	uri, hasURI := link["uri"].(string)
+	name, hasName := link["name"].(string)
+	if !hasURI || len(uri) > 1<<20 || !hasName || len(name) > titleLimit ||
+		!optionalText(link, "title", titleLimit) || !optionalText(link, "description", 64<<10) ||
+		!optionalText(link, "mimeType", titleLimit) {
+		return false
+	}
+	if icons, ok := link["icons"]; ok && !validToolIcons(icons) {
+		return false
+	}
+	if size, ok := link["size"]; ok {
+		n, ok := size.(json.Number)
+		if !ok || !argumentNumber(n.String(), true) {
+			return false
+		}
+		mantissa, _, _ := strings.Cut(strings.ToLower(n.String()), "e")
+		if strings.Trim(mantissa, "-.0") == "" {
+			return true
+		}
+		value := decimal(json.RawMessage(n))
+		return value != nil && value.IsInt() && value.Num().IsUint64()
+	}
+	return true
 }

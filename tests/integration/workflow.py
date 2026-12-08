@@ -11018,6 +11018,19 @@ t.close()
 t=Terminal(resume=True)
 assert b"fixture-detail-only" not in t.output
 t.close()
+# An invalid result fails its tool call. The next call can use the same connection.
+wire.write_text("")
+requests.clear()
+steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"manyItems":True}}),
+       ("toolbox",{"run":"mcp_fixture_echo","arguments":{"text":"still connected"}})]
+t=Terminal(flags=("--full-access",))
+exchange(t,"Check the content item limit and retry the server.")
+tool_outputs=[m["content"] for m in requests[-1]["messages"] if m.get("role")=="tool"]
+assert len(tool_outputs)==2 and "exceeds 256 content items" in tool_outputs[0], tool_outputs
+assert "over-limit fixture" not in tool_outputs[0] and "still connected" in tool_outputs[1]
+methods=wire.read_text().splitlines()
+assert methods.count("server/discover")==1 and methods.count("tools/call")==2, methods
+t.close()
 # The model receives one copy of a structured result on the initial turn and on resume.
 requests.clear()
 steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"copies":True}})]
