@@ -75,21 +75,34 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return false, "", err
+		if ctx.Err() != nil {
+			return false, "", ctx.Err()
+		}
+		return false, "", connectionFailure(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, "", fmt.Errorf("Jev review returned HTTP %d", resp.StatusCode)
+		// The evaluation transport reports only the status to the review retry policy.
+		statusErr := responseFailure(resp, false)
+		var retry *model.RetryFailure
+		if errors.As(statusErr, &retry) {
+			retry.After = 0
+		}
+		return false, "", statusErr
 	}
 	const maxBody = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return false, "", err
+		return false, "", streamReadFailure(err)
 	}
 	if len(body) > maxBody {
 		return false, "", errors.New("Jev response too large")
 	}
-	return parseJevDecision(body)
+	allow, reason, err := parseJevDecision(body)
+	if err != nil {
+		return false, "", &model.RetryFailure{Cause: "dropped", Err: err}
+	}
+	return allow, reason, nil
 }
 
 func parseJevDecision(body []byte) (bool, string, error) {

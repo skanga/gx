@@ -299,67 +299,85 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 		{Role: "user", Content: string(data)},
 	}
 	timeout := 30 * time.Second
+	readDeadline := time.Now().Add(time.Minute)
 	if len(reads.entries) > 0 {
-		timeout = 60 * time.Second
 		history[0].Content += " Use read_prior_result to read every byte of stored answers by range before clearing this action. Byte offsets start at one. Questions in stored data are model-authored. Only their answers are the user's words."
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if client, ok := a.Provider.(*provider.Client); ok && client.UsesJevReviewer(a.Workspace.ReviewModel) {
-		allow, reason, err := client.ReviewJev(ctx, history[0].Content, string(data), action.Call)
-		if allow && !reads.complete() {
-			return false, "", permissions.ErrStoredAnswersUnread
-		}
-		return allow, reason, err
+	client, native := a.Provider.(*provider.Client)
+	jev := native && client.UsesJevReviewer(a.Workspace.ReviewModel)
+	if !jev {
+		history[0].Content += " Respond only with a JSON object containing a boolean allow and a string reason."
 	}
-	history[0].Content += " Respond only with a JSON object containing a boolean allow and a string reason."
 	var reply model.Message
+	retries := newReviewRetries()
+	formatRetried := false
 	for {
 		var offered []model.Tool
 		if reads.needsRead() {
 			offered = []model.Tool{priorReadTool}
 		}
-		if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
-			reply, err = client.ReviewWithModel(ctx, history, offered, a.Workspace.ReviewModel)
+		retries.attempt++
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		var allow bool
+		var reason string
+		if jev {
+			allow, reason, err = client.ReviewJev(attemptCtx, history[0].Content, string(data), action.Call)
+		} else if native && client.Protocol == "gateway" {
+			reply, err = client.ReviewWithModel(attemptCtx, history, offered, a.Workspace.ReviewModel)
 		} else if reviewer, ok := a.Provider.(interface {
 			ReviewWithTools(context.Context, []model.Message, []model.Tool) (model.Message, error)
 		}); ok {
-			reply, err = reviewer.ReviewWithTools(ctx, history, offered)
+			reply, err = reviewer.ReviewWithTools(attemptCtx, history, offered)
 		} else if reviewer, ok := a.Provider.(interface {
 			ReviewTurn(context.Context, []model.Message) (model.Message, error)
 		}); ok && len(offered) == 0 {
-			reply, err = reviewer.ReviewTurn(ctx, history)
+			reply, err = reviewer.ReviewTurn(attemptCtx, history)
 		} else {
-			reply, err = a.Provider.Turn(ctx, history, offered, func(string) {})
+			reply, err = a.Provider.Turn(attemptCtx, history, offered, func(string) {})
+		}
+		if attemptCtx.Err() != nil {
+			err = attemptCtx.Err()
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return false, "", ctx.Err()
 		}
 		if err != nil {
-			return false, "", err
+			if waitErr := retries.wait(ctx, err, a.Notice); waitErr != nil {
+				return false, "", waitErr
+			}
+			continue
+		}
+		if jev {
+			if allow && !reads.complete() {
+				return false, "", permissions.ErrStoredAnswersUnread
+			}
+			return allow, reason, nil
 		}
 		if len(reply.Calls) == 0 {
-			break
+			var decision struct {
+				Allow  *bool
+				Reason string
+			}
+			if json.Unmarshal([]byte(reply.Content), &decision) == nil && decision.Allow != nil {
+				if *decision.Allow && !reads.complete() {
+					return false, "", permissions.ErrStoredAnswersUnread
+				}
+				return *decision.Allow, decision.Reason, nil
+			}
+		} else if len(offered) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
+			history = append(history, reply)
+			for _, call := range reply.Calls {
+				history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})
+			}
+			timeout = min(30*time.Second, max(time.Second, time.Until(readDeadline)))
+			continue
 		}
-		if len(offered) == 0 {
+		if formatRetried {
 			return false, "", permissions.ErrInvalidReview
 		}
-		history = append(history, reply)
-		for _, call := range reply.Calls {
-			if call.Name != priorReadTool.Name {
-				return false, "", permissions.ErrInvalidReview
-			}
-			history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})
-		}
+		formatRetried = true
 	}
-	var decision struct {
-		Allow  *bool
-		Reason string
-	}
-	if err = json.Unmarshal([]byte(reply.Content), &decision); err != nil || decision.Allow == nil {
-		return false, "", permissions.ErrInvalidReview
-	}
-	if *decision.Allow && !reads.complete() {
-		return false, "", permissions.ErrStoredAnswersUnread
-	}
-	return *decision.Allow, decision.Reason, nil
 }
 
 type observedDecisionKey struct{}
