@@ -1533,6 +1533,32 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if historyEnabled {
 		loadHistory()
 	}
+	restoreDraft := func() (bool, error) {
+		draft, err := t.Agent.Session.TakeRestoredDraft()
+		if err != nil || draft == nil {
+			return false, err
+		}
+		for _, m := range draft.Prompts {
+			input.appendRecoveredPrompt(m)
+		}
+		if n := len(draft.Prompts); n > 0 {
+			t.print("Restored " + recapCount(n, "undelivered prompt", "undelivered prompts") + " to the composer. Press Enter to send.\n")
+			if !t.raw {
+				t.print("Draft (Enter sends, or type a replacement): " + input.expandedDraft() + "\n")
+			}
+		}
+		if draft.Unreadable > 0 {
+			t.print(recapCount(draft.Unreadable, "prompt", "prompts") + " could not be restored.\n")
+		}
+		if draft.MissingImages > 0 {
+			t.print(recapCount(draft.MissingImages, "image", "images") + " could not be restored.\n")
+		}
+		return len(draft.Prompts) > 0, nil
+	}
+	if _, err := restoreDraft(); err != nil {
+		return err
+	}
+	draftSession := t.Agent.Session
 	attachClipboardImage := func(img *model.Image) {
 		if input.insertImage(img) {
 			t.print("attached image: " + img.Name + "\n")
@@ -2298,6 +2324,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
 	}
 	for {
+		if draftSession != t.Agent.Session {
+			draftSession = t.Agent.Session
+			restored, err := restoreDraft()
+			if err != nil {
+				return err
+			}
+			if restored && picker == nil {
+				t.draw(prefix, &input)
+			}
+		}
 		if (t.raw || t.instance != nil) && observed != t.Agent.Session {
 			settledStatus = programIdle
 			tab.base = tabBase("", fallbackTab)

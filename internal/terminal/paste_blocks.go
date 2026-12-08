@@ -263,3 +263,58 @@ func (c *composer) shiftBlocks(start, end, delta int, inserted []pasteBlock) {
 		c.trackBlock(c.pastes[at+i])
 	}
 }
+
+// appendRecoveredPrompt claims each saved image marker once. Subsequent literal
+// occurrences remain editable text, and attachments without markers go last.
+func (c *composer) appendRecoveredPrompt(m model.Message) {
+	if c.index < len(c.history) {
+		c.restoreDraft(c.draft)
+		c.index = len(c.history)
+	}
+	if len(c.text) > 0 {
+		c.text = append(c.text, '\n', '\n')
+	}
+	var clean composer
+	clean.setDraft(m.Content)
+	line := string(clean.text)
+	used := make([]bool, len(m.Images))
+	appendImage := func(i int) {
+		used[i] = true
+		label, block := imageBlock(c.lastImageID+1, &m.Images[i])
+		block.start = len(c.text)
+		c.text = append(c.text, label...)
+		block.end = len(c.text)
+		c.pastes = append(c.pastes, block)
+		c.trackBlock(block)
+	}
+	at := 0
+	if len(m.Images) > 0 {
+		for _, span := range literalImageMarker.FindAllStringSubmatchIndex(line, -1) {
+			id, err := strconv.Atoi(line[span[2]:span[3]])
+			if err != nil {
+				continue
+			}
+			for i, img := range m.Images {
+				if !used[i] && img.ID == id {
+					c.text = append(c.text, []rune(line[at:span[0]])...)
+					appendImage(i)
+					at = span[1]
+					break
+				}
+			}
+		}
+	}
+	c.text = append(c.text, []rune(line[at:])...)
+	for i := range m.Images {
+		if !used[i] {
+			if len(c.text) > 0 && c.text[len(c.text)-1] != '\n' {
+				c.text = append(c.text, ' ')
+			}
+			appendImage(i)
+		}
+	}
+	c.cursor = len(c.text)
+	c.selecting = false
+	c.rows = nil
+	c.edits = editHistory{}
+}

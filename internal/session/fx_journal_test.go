@@ -69,7 +69,7 @@ func TestFXCatalogJournalAndInterruptedDetail(t *testing.T) {
 	}
 }
 
-func TestFXResumeWaitsForWriterAndQueuedInput(t *testing.T) {
+func TestFXResumeWaitsForWriterAndRestoresQueuedInput(t *testing.T) {
 	profile, repo := t.TempDir(), t.TempDir()
 	const id = "journal12345"
 	dir := filepath.Join(profile, "sessions", "v2", id)
@@ -89,19 +89,34 @@ func TestFXResumeWaitsForWriterAndQueuedInput(t *testing.T) {
 	header := frame(1, fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%s,"id":%q`, ws, id))
 	log := filepath.Join(dir, "log.jsonl")
 	journal := header + frame(2, `"kind":"input_accepted","id":1,"text":"still waiting"`)
-	requireOK(t, os.WriteFile(log, []byte(journal), 0600))
-	if s, err := open(); err == nil {
-		s.Close()
-		t.Fatal("imported ahead of queued input")
-	}
-	if _, err := openSnapshot(profile, repo, id); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected native snapshot: %v", err)
-	}
-	journal += frame(3, `"kind":"input_withdrawn","id":1`)
+	journal += frame(3, `"kind":"input_accepted","id":2,"text":"already delivered"`) +
+		frame(4, `"kind":"input_delivered","id":2`) +
+		frame(5, `"kind":"input_accepted","id":3,"text":"withdrawn"`) +
+		frame(6, `"kind":"input_withdrawn","id":3`) +
+		frame(7, `"kind":"input_accepted","id":4,"text":"and another"`)
 	requireOK(t, os.WriteFile(log, []byte(journal), 0600))
 	s, err := open()
 	requireOK(t, err)
+	if s.HasPendingForegroundWork() || s.HasPendingTurn() {
+		t.Fatal("import submitted queued prompts")
+	}
 	requireOK(t, s.Close())
+	s, err = open()
+	requireOK(t, err)
+	draft, err := s.TakeRestoredDraft()
+	requireOK(t, err)
+	if draft == nil || len(draft.Prompts) != 2 || draft.Prompts[0].Content != "still waiting" || draft.Prompts[1].Content != "and another" {
+		t.Fatalf("draft %+v", draft)
+	}
+	requireOK(t, s.Close())
+	s, err = open()
+	requireOK(t, err)
+	defer s.Close()
+	draft, err = s.TakeRestoredDraft()
+	requireOK(t, err)
+	if draft != nil {
+		t.Fatal("restored twice")
+	}
 }
 
 func TestFXPromptImageRestoresJournalBytes(t *testing.T) {
@@ -185,5 +200,35 @@ func TestFXCrashBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFXQueuedPromptBlobAndSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	requireOK(t, os.Mkdir(filepath.Join(dir, "blobs"), 0700))
+	raw := []byte(strings.Repeat("queued input ", 5000))
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "blobs", digest), raw, 0600))
+	image := []byte("GIF89a")
+	photo := filepath.Join(dir, "snap.bin")
+	requireOK(t, os.WriteFile(photo, image, 0600))
+	missing := filepath.Join(dir, "lost.bin")
+	name, media := "photo.gif", "image/gif"
+	good := legacyPromptImage{ID: 9, Path: &name, MediaType: &media, Snapshot: &photo, Digest: fmt.Sprintf("%x", sha256.Sum256(image))}
+	bad := good
+	bad.Snapshot = &missing
+	corrupt := good
+	corrupt.Digest = digest
+	ref := fmt.Sprintf(`{"$blob":"%s"}`, digest)
+	lost := strings.Repeat("a", 64)
+	inputs := []fxRecord{
+		{ID: json.RawMessage("1"), Text: ref, Blobs: []string{digest}, Images: []legacyPromptImage{good, bad, corrupt}},
+		{ID: json.RawMessage("2"), Text: fmt.Sprintf(`{"$blob":"%s"}`, lost), Blobs: []string{lost}},
+		{ID: json.RawMessage("3"), Text: ref},
+	}
+	draft, err := restoreFXInputs(dir, inputs, nil)
+	requireOK(t, err)
+	if draft.Unreadable != 1 || draft.MissingImages != 2 || len(draft.Prompts) != 2 || draft.Prompts[0].Content != string(raw) || draft.Prompts[1].Content != ref || len(draft.Prompts[0].Images) != 1 || draft.Prompts[0].Images[0].ID != 9 {
+		t.Fatalf("unreadable %d, missing images %d, prompts %d", draft.Unreadable, draft.MissingImages, len(draft.Prompts))
 	}
 }

@@ -221,3 +221,87 @@ func repairFXJournal(t *testing.T, crashed bool) {
 		t.Fatal("fx source journal changed")
 	}
 }
+
+func TestResumeFXDraftWaitsForEnter(t *testing.T) {
+	repo, root := t.TempDir(), t.TempDir()
+	const id = "queuedFx1234"
+	dir := filepath.Join(root, "sessions", "v2", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := json.Marshal(repo)
+	var journal bytes.Buffer
+	for i, body := range []string{
+		fmt.Sprintf(`"kind":"session_created","id":%q,"role":"root","host":"app","workspace":%s`, id, ws),
+		`"kind":"input_accepted","id":1,"text":"read the tests"`,
+		`"kind":"input_accepted","id":2,"text":"then explain"`,
+	} {
+		line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, body)
+		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), crc32.MakeTable(crc32.Castagnoli)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), journal.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	capture := filepath.Join(root, "captured-prompt")
+	run := func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "--resume", id)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+root, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_CAPTURE_PROMPT="+capture, "GX_TEST_FINAL_REPLY=Received.")
+		return cmd
+	}
+	cmd := run()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var transcript bytes.Buffer
+	r := bufio.NewReader(out)
+	until := func(end string) {
+		t.Helper()
+		for !bytes.HasSuffix(transcript.Bytes(), []byte(end)) {
+			ch, err := r.ReadByte()
+			if err != nil {
+				t.Fatalf("waiting for %q: %v\n%s", end, err, transcript.String())
+			}
+			transcript.WriteByte(ch)
+		}
+	}
+	until("gx> ")
+	if !strings.Contains(transcript.String(), "read the tests\n\nthen explain") {
+		t.Fatal(transcript.String())
+	}
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatal("provider contacted before Enter", err)
+	}
+	fmt.Fprintln(in)
+	until("Received.")
+	fmt.Fprintln(in, "/quit")
+	in.Close()
+	io.Copy(io.Discard, r)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := os.ReadFile(capture)
+	if err != nil || string(sent) != "read the tests\n\nthen explain" {
+		t.Fatalf("%q %v", sent, err)
+	}
+	again := run()
+	again.Stdin = strings.NewReader("/quit\n")
+	log, err := again.CombinedOutput()
+	if err != nil || bytes.Contains(log, []byte("to the composer")) {
+		t.Fatalf("%v %s", err, log)
+	}
+}

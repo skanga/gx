@@ -99,6 +99,7 @@ type snapshot struct {
 	PendingSteering     []model.Message `json:",omitempty"`
 	TurnRunning         bool            `json:",omitempty"`
 	TurnCrashes         uint8           `json:",omitempty"`
+	RestoredDraft       *RestoredDraft  `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {

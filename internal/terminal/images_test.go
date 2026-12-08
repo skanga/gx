@@ -129,3 +129,16 @@ func TestImageCommandPasteIsOneEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveredPromptRestoresDraftAndBindsImageOnce(t *testing.T) {
+	var c composer
+	c.remember("earlier entry")
+	c.setDraft("my draft")
+	c.edit(up)
+	c.appendRecoveredPrompt(model.Message{Content: "look [Image #9] literal [Image #9]", Images: []model.Image{{ID: 9, Name: "one"}, {ID: 10, Name: "two"}}})
+	c.appendRecoveredPrompt(model.Message{Content: "next"})
+	text, images := c.projectDraft(nil)
+	if text != "my draft\n\nlook [Image #1] literal [Image #9] [Image #2]\n\nnext" || len(images) != 2 || images[0].Name != "one" || images[1].Name != "two" {
+		t.Fatalf("%q %+v", text, images)
+	}
+}

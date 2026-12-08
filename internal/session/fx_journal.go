@@ -188,6 +188,9 @@ type fxRecord struct {
 	Turn                                     uint64
 	Type                                     string
 	ID, Data, Value                          json.RawMessage
+	Text                                     string
+	Blobs                                    []string
+	Images                                   []legacyPromptImage
 	State                                    *struct {
 		Title, Language, Workspace string
 		Committed, Interrupted     *int

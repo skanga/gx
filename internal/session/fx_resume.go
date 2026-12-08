@@ -88,7 +88,8 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	var recordMap string
 	var cuts []fxCut
 	var starts []fxTurnStart
-	pendingInputs := make(map[uint64]bool)
+	var accepted []fxRecord
+	settled := make(map[uint64]bool)
 	observe := func(r fxRecord) error {
 		switch r.Kind {
 		case "compacted":
@@ -145,9 +146,9 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 				return ErrInvalidSessionFormat
 			}
 			if r.Kind == "input_accepted" {
-				pendingInputs[id] = true
+				accepted = append(accepted, r)
 			} else {
-				delete(pendingInputs, id)
+				settled[id] = true
 			}
 		case "turn_started", "turn_committed", "turn_interrupted", "closed", "snapshot":
 		default:
@@ -207,8 +208,9 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	if turns != summary.Turns {
 		return ErrInvalidSessionFormat
 	}
-	if len(pendingInputs) > 0 {
-		return errors.New("gx cannot import queued fx input yet")
+	state.RestoredDraft, err = restoreFXInputs(dir, accepted, settled)
+	if err != nil {
+		return err
 	}
 	if state.SavedPermissions != nil {
 		state.SavedPermissions.AfterMessages = len(state.Messages)
