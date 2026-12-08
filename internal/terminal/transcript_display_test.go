@@ -1,7 +1,9 @@
 package terminal
 
 import (
+	"bytes"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -30,5 +32,25 @@ func TestOpenReplyLineAtViewportEdge(t *testing.T) {
 	draft := projectViewport(body, true, 10, 2)
 	if draft.open || draft.pending != "partial" || !slices.Equal(draft.rows, []string{"two"}) {
 		t.Fatal(draft)
+	}
+}
+
+func TestResizeReplaysPlainTranscriptAtNewWidth(t *testing.T) {
+	var out bytes.Buffer
+	term := Terminal{Out: &out, raw: true, frame: "gx> draft"}
+	term.display.width, term.display.height = 16, 12
+	term.display.append("0123456789abcdef\n", nil)
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{8, "01234567\r\n89abcdef\r\n"},
+		{16, "0123456789abcdef\r\n"},
+	} {
+		out.Reset()
+		term.resizeTranscriptLocked(tc.width, 12, 1)
+		if !strings.HasSuffix(out.String(), tc.want) {
+			t.Fatalf("width %d: got %q, want suffix %q", tc.width, out.String(), tc.want)
+		}
 	}
 }

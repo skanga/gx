@@ -99,10 +99,16 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, replace func()) bool {
 	d := &t.display
 	t.clearProgressLocked()
+	// A terminal may clip existing rows when its width changes. Measure the
+	// painted rows at their last width so clipped text gets replayed.
+	paintedWidth := d.width
+	if paintedWidth < 1 {
+		paintedWidth = width
+	}
 	d.width, d.height = width, height
 	hadFrame := t.frame != ""
 	original := viewportText(d.painted, d.entries[d.next:], false, width, height)
-	before := projectViewport(original, hadFrame, width, max(1, height-strings.Count(t.frame, "\n")))
+	before := projectViewport(original, hadFrame, paintedWidth, max(1, height-strings.Count(t.frame, "\n")))
 	if replace != nil {
 		replace()
 	} else if t.activeReply != nil {

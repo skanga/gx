@@ -23,7 +23,7 @@ func TestStatsCompletionAndInstanceOutput(t *testing.T) {
 	host.active = instance
 	term.print("visible")
 	term.command("/stats")
-	want := "visible[stats] ansi_bytes=7, redraws=0, debounced_resizes=0, footer_updates=0, stream_chunks=0\n"
+	want := "visible* stats: ansi_bytes=7, redraws=0, debounced_resizes=0, footer_updates=0, stream_chunks=0\n"
 	if screen.String() != want {
 		t.Errorf("screen = %q, want %q", screen.String(), want)
 	}

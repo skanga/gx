@@ -1105,8 +1105,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	case "/quit", "/exit":
 		return true, true
 	case "/stats":
-		s := t.counters.snapshot()
-		t.print(fmt.Sprintf("[stats] ansi_bytes=%d, redraws=%d, debounced_resizes=%d, footer_updates=%d, stream_chunks=%d\n", s.ANSIBytes, s.FullRedraws, s.DebouncedResizes, s.FooterUpdates, s.StreamChunks))
+		t.showRenderStats()
 	case "/version":
 		t.print("gx " + t.Version + "\n")
 	case "/help":
