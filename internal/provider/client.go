@@ -232,6 +232,9 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 			endpointHash = c.connectionBinding()
 		}
 	}
+	if c.Protocol != "gateway" {
+		history = projectRepeatedCalls(history)
+	}
 	aliases, err := c.toolCallAliases(history, name, endpointHash)
 	if err != nil {
 		return nil, err
@@ -709,7 +712,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	var msg model.Message
 	if c.google() {
-		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, model.StreamProgressFrom(ctx))
+		prior := newGatewayCallIDs(ctx, view)
+		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, model.StreamProgressFrom(ctx), &prior)
 	} else if c.Protocol == "gateway" {
 		var hostedSearch string
 		for _, tool := range tools {
@@ -721,13 +725,15 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, view...)
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
-		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))
+		prior := newGatewayCallIDs(ctx, view)
+		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx), &prior)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.connectionBinding()
 		}
 	} else {
-		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx))
+		prior := newGatewayCallIDs(ctx, view)
+		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx), &prior)
 	}
 
 	reserveReplyAliases(&msg, view, requestIDs)

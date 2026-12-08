@@ -102,7 +102,7 @@ func TestAnthropicStructuredCutAndFallback(t *testing.T) {
 		{structuredWire("read_file", "tool_use"), "", errInvalid},
 		{anthropicFixture(t, "text"), "Ok.", nil},
 	} {
-		msg, err := readAnthropicReply(strings.NewReader(tc.wire), func(s string) { t.Fatalf("unexpected stream text %q", s) }, false, &format, "example", nil)
+		msg, err := readAnthropicReply(strings.NewReader(tc.wire), func(s string) { t.Fatalf("unexpected stream text %q", s) }, false, &format, "example", nil, nil)
 		if !errors.Is(err, tc.err) || msg.Content != tc.text || len(msg.Calls) > 0 {
 			t.Fatal(msg, err)
 		}

@@ -101,12 +101,14 @@ func TestGatewayHostedSearchTurn(t *testing.T) {
 	}
 }
 
-func TestGatewayResentChildMessage(t *testing.T) {
-	t.Run("resume", func(t *testing.T) { testGatewayResentChildMessage(t, false) })
-	t.Run("within-turn compaction", func(t *testing.T) { testGatewayResentChildMessage(t, true) })
+func TestProviderResentChildMessage(t *testing.T) {
+	for _, protocol := range []string{"gateway", "codex", "chat", "google", "anthropic"} {
+		t.Run(protocol+"/resume", func(t *testing.T) { testProviderResentChildMessage(t, protocol, false) })
+		t.Run(protocol+"/within-turn compaction", func(t *testing.T) { testProviderResentChildMessage(t, protocol, true) })
+	}
 }
 
-func testGatewayResentChildMessage(t *testing.T, compact bool) {
+func testProviderResentChildMessage(t *testing.T, protocol string, compact bool) {
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
 	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
 	t.Setenv("VERCEL_OIDC_TOKEN", "")
@@ -124,7 +126,14 @@ func testGatewayResentChildMessage(t *testing.T, compact bool) {
 		}), "fixture"
 	}
 	turns := 0
-	a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+	var connection *profile.ModProvider
+	if protocol == "anthropic" {
+		connection = &profile.ModProvider{Name: "fixture", Protocol: "anthropic-messages", BaseURL: "http://localhost:8765"}
+	}
+	a.Provider = &provider.Client{Protocol: protocol, Connection: connection, BaseURL: "http://localhost:8765", APIKey: "fixture", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, err
@@ -132,16 +141,56 @@ func testGatewayResentChildMessage(t *testing.T, compact bool) {
 		turns++
 		args := `{"action":"message","agent":"worker","message":"Read the notes","report":"never"}`
 		frames := []string{`{"type":"text-delta","delta":"Done."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
-		if turns == 1 || turns == 2 && compact || turns == 3 && !compact {
+		idField := map[string]string{"gateway": "toolCallId", "codex": "call_id", "chat": "tool_call_id", "google": "call_id", "anthropic": "tool_use_id"}[protocol]
+		wireID := fmt.Sprintf(`"%s":"delegate"`, idField)
+		resend := turns == 1 || turns == 2 && compact || turns == 3 && !compact
+		if resend {
 			if turns != 1 {
-				if compact && strings.Contains(string(body), `"toolCallId":"delegate"`) {
+				if compact && strings.Contains(string(body), wireID) {
 					t.Error("checkpoint retained tool frames in the prompt")
 				}
 				args = `{"request":{"report":"never","message":"Read the notes","agent":"worker","action":"message"}}`
 			}
 			frames = []string{`{"type":"tool-call","toolName":"subagent","toolCallId":"delegate","input":` + args + `}`, `{"type":"finish","finishReason":{"unified":"tool-calls"}}`}
-		} else if turns == 4 && strings.Count(string(body), `"toolCallId":"delegate"`) != 4 {
-			t.Errorf("resent call and results lost their original wire IDs")
+		} else if turns == 4 {
+			count := strings.Count(string(body), wireID)
+			if protocol == "chat" || protocol == "google" || protocol == "anthropic" {
+				count += strings.Count(string(body), `"id":"delegate"`)
+			}
+			if count != 4 {
+				t.Errorf("found %d call and result IDs, want 4", count)
+			}
+		}
+		switch protocol {
+		case "anthropic":
+			block, finish := `{"type":"text","text":"Done."}`, "end_turn"
+			if resend {
+				block, finish = `{"type":"tool_use","id":"delegate","name":"subagent","input":`+args+`}`, "tool_use"
+			}
+			frames = []string{`{"type":"message_start","message":{}}`, `{"type":"content_block_start","index":0,"content_block":` + block + `}`, `{"type":"content_block_stop","index":0}`, `{"type":"message_delta","delta":{"stop_reason":"` + finish + `"}}`, `{"type":"message_stop"}`}
+		case "google":
+			frames = []string{`{"event_type":"interaction.created","interaction":{"id":"i"}}`}
+			status := "completed"
+			if resend {
+				frames = append(frames, `{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"delegate","name":"subagent","arguments":`+args+`}}`)
+				status = "requires_action"
+			} else {
+				frames = append(frames, `{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`, `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Done."}}`)
+			}
+			frames = append(frames, `{"event_type":"step.stop","index":0}`, `{"event_type":"interaction.completed","interaction":{"id":"i","status":"`+status+`"}}`, "[DONE]")
+		case "codex":
+			output := `{"type":"message","content":[{"type":"output_text","text":"Done."}]}`
+			if resend {
+				output = fmt.Sprintf(`{"type":"function_call","call_id":"delegate","name":"subagent","arguments":%q}`, args)
+			}
+			frames = []string{`{"type":"response.completed","response":{"status":"completed","output":[` + output + `]}}`}
+		case "chat":
+			delta, finish := `{"content":"Done."}`, "stop"
+			if resend {
+				delta = fmt.Sprintf(`{"tool_calls":[{"index":0,"id":"delegate","function":{"name":"subagent","arguments":%q}}]}`, args)
+				finish = "tool_calls"
+			}
+			frames = []string{`{"choices":[{"index":0,"delta":` + delta + `,"finish_reason":"` + finish + `"}]}`, "[DONE]"}
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
 	})}}

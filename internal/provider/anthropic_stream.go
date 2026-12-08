@@ -55,10 +55,10 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil, "", nil)
+	return readAnthropicReply(body, emit, allowTools, nil, "", nil, nil)
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress) (model.Message, error) {
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
 	state := anthropicReader{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
@@ -81,7 +81,7 @@ func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, form
 			return model.Message{}, err
 		}
 		if event.Type == "message_stop" {
-			return state.finish()
+			return state.finish(prior)
 		}
 	}
 	return model.Message{}, errors.New("too many Anthropic stream events")
@@ -276,7 +276,7 @@ func (s *anthropicReader) updateUsage(fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func (s *anthropicReader) finish() (model.Message, error) {
+func (s *anthropicReader) finish(prior *gatewayCallIDs) (model.Message, error) {
 	switch s.stop {
 	case "tool_use", "end_turn", "stop_sequence":
 		if s.stop == "tool_use" && s.calls == 0 || s.format == nil && s.stop != "tool_use" && s.calls > 0 {
@@ -330,7 +330,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			m.Anthropic.Blocks = append(m.Anthropic.Blocks, model.ThinkingBlock{Redacted: b.kind == "redacted_thinking", Text: b.data.String(), Signature: b.signature.String()})
 		}
 	}
-	assignReplyCallIDs(m.Calls)
+	assignReplyCallIDs(m.Calls, prior)
 	u := s.usage
 	if u.Input != nil || u.CacheRead != nil || u.CacheWrite != nil {
 		total := int64(0)

@@ -23,9 +23,9 @@ type gatewayCallIDs struct {
 
 type gatewayCompactedCallsKey struct{}
 
-// WithGatewayCompactedCalls reserves IDs from the current turn that were
+// WithCompactedCalls reserves IDs from the current turn that were
 // folded into its checkpoint. These calls never enter the outgoing prompt.
-func WithGatewayCompactedCalls(ctx context.Context, calls []model.Call) context.Context {
+func WithCompactedCalls(ctx context.Context, calls []model.Call) context.Context {
 	if len(calls) == 0 {
 		return ctx
 	}

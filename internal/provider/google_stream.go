@@ -87,14 +87,14 @@ type googleStream struct {
 	calls, thoughtBytes int
 }
 
-func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress) (model.Message, error) {
+func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
 	reader := newEventReader(r)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
 	s := googleStream{name: name, allowTools: allowTools, emit: emit, progress: streamProgress{firstOutput: traceOutput(r), report: report}, msg: model.Message{Role: "assistant"}}
 	for count := 0; count < 100000; count++ {
 		raw, err := reader.next()
 		if err == io.EOF || raw == "[DONE]" {
-			return s.finish()
+			return s.finish(prior)
 		}
 		if err != nil {
 			return model.Message{}, streamReadFailure(err)
@@ -248,7 +248,7 @@ func (s *googleStream) startStep(step googleStep) error {
 	}
 	return nil
 }
-func (s *googleStream) finish() (model.Message, error) {
+func (s *googleStream) finish(prior *gatewayCallIDs) (model.Message, error) {
 	if s.status == "" {
 		return model.Message{}, incompleteStream()
 	}
@@ -290,7 +290,7 @@ func (s *googleStream) finish() (model.Message, error) {
 			s.msg.Calls = append(s.msg.Calls, call)
 		}
 	}
-	assignReplyCallIDs(s.msg.Calls)
+	assignReplyCallIDs(s.msg.Calls, prior)
 	if s.msg.OutputCut != nil {
 		if s.msg.OutputCut.Skipped > 0 {
 			s.msg.Gemini = nil

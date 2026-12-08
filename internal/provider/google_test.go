@@ -118,7 +118,7 @@ func TestGoogleStreamRecovery(t *testing.T) {
 		for _, e := range events {
 			wire.WriteString("data: " + e + "\n\n")
 		}
-		return readGoogleReply(strings.NewReader(wire.String()), nil, GoogleDefaultModel, true, nil)
+		return readGoogleReply(strings.NewReader(wire.String()), nil, GoogleDefaultModel, true, nil, nil)
 	}
 	t.Run("length before step stop", func(t *testing.T) {
 		m, err := read(created, start, partial, incomplete, "[DONE]")

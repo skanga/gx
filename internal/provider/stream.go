@@ -114,7 +114,7 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	return nil
 }
 
-func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress) (model.Message, error) {
+func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
 	s := stream{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
@@ -129,7 +129,7 @@ func readModelStream(body io.Reader, codex bool, requestedModel string, emit fun
 			if err := s.chatFinish(); err != nil {
 				return model.Message{}, err
 			}
-			return s.result()
+			return s.result(prior)
 		}
 		if err != nil {
 			return model.Message{}, streamReadFailure(err)
@@ -147,12 +147,12 @@ func readModelStream(body io.Reader, codex bool, requestedModel string, emit fun
 			return model.Message{}, err
 		}
 		if done {
-			return s.result()
+			return s.result(prior)
 		}
 	}
 }
 
-func (s *stream) result() (model.Message, error) {
+func (s *stream) result(prior *gatewayCallIDs) (model.Message, error) {
 	msg := assistantReply(s.text.String(), s.generationID, s.requestedModel, s.responseModel)
 	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil || s.usage.reasoning != nil {
 		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite, Reasoning: s.usage.reasoning}
@@ -184,7 +184,7 @@ func (s *stream) result() (model.Message, error) {
 		}
 		msg.Calls = append(msg.Calls, functionCall(c.id, c.name, c.arguments.String(), 256))
 	}
-	assignReplyCallIDs(msg.Calls)
+	assignReplyCallIDs(msg.Calls, prior)
 	if msg.OutputCut == nil || msg.OutputCut.Skipped == 0 {
 		var err error
 		msg.Chat, err = s.chatReasoning.replay(msg.Calls)
@@ -200,7 +200,7 @@ func (s *stream) result() (model.Message, error) {
 
 // Stream indexes identify calls as they arrive. Once admitted, every call
 // needs its own ID in the assistant message and in the matching tool result.
-func assignReplyCallIDs(calls []model.Call) {
+func assignReplyCallIDs(calls []model.Call, prior *gatewayCallIDs) {
 	if len(calls) == 0 {
 		return
 	}
@@ -211,6 +211,9 @@ func assignReplyCallIDs(calls []model.Call) {
 	used := make(map[string]bool, len(calls))
 	next := 1
 	for i, c := range calls {
+		if prior != nil && len(c.ID) <= maxToolIDBytes && strings.Trim(c.ID, " \t\r\n") != "" {
+			prior.restoreRepeat(c.ID, &calls[i])
+		}
 		if len(c.ID) <= maxToolIDBytes && strings.TrimSpace(c.ID) != "" && !used[c.ID] {
 			used[c.ID] = true
 			continue

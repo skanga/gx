@@ -927,8 +927,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if visionRequired {
 			requestCtx = model.RequireVision(requestCtx)
 		}
-		if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
-			requestCtx = provider.WithGatewayCompactedCalls(requestCtx, a.Session.CompactedTurnCalls())
+		if _, ok := a.Provider.(*provider.Client); ok {
+			requestCtx = provider.WithCompactedCalls(requestCtx, a.Session.CompactedTurnCalls())
 		}
 		requestCtx = recovery.Context(requestCtx)
 		submitted = true
