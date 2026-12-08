@@ -212,10 +212,21 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 }
 
 func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
+	p := modelChoices(models, t.Model)
+	if len(p.items) == 0 {
+		t.print("Provider returned no models.\n")
+		return nil
+	}
+	t.print("Choose a model. Type to filter, Enter to select, Ctrl-C to cancel.\n")
+	p.showRows(t)
+	return p
+}
+
+func modelChoices(models []provider.CatalogModel, current string) *sessionPicker {
 	p := &sessionPicker{label: "Model"}
 	for i, m := range models {
 		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
-		if m.ID == t.Model {
+		if m.ID == current {
 			item.text += " (current)"
 			p.selected = i
 		}
@@ -233,13 +244,7 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 		}
 		p.all = append(p.all, item)
 	}
-	if len(p.all) == 0 {
-		t.print("Provider returned no models.\n")
-		return nil
-	}
 	p.items = p.all
-	t.print("Choose a model. Type to filter, Enter to select, Ctrl-C to cancel.\n")
-	p.showRows(t)
 	return p
 }
 

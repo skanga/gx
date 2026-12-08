@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/provider"
 	"gx/internal/syntax"
 )
 
@@ -27,14 +28,18 @@ type questionBatch struct {
 	options                     [][]questionOptionRow
 }
 
-func (t *Terminal) askOutOfCredits(ctx context.Context) error {
+func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
 	entry := agent.Question{Text: "Out of credits. What should gx do?", Options: []agent.QuestionOption{
 		{Label: "I added credits, retry", Description: "Send the request again."},
 		{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."},
 		{Label: "Cancel this turn", Description: "Stop this request."},
 	}}
+	if child != "" {
+		entry.Text = child + ": " + entry.Text
+		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
+	}
 	b := &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{0}, drafts: make([]composer, 1), answers: make([]string, 1)}
-	answer, err := t.awaitQuestion(question{ctx: ctx, batch: b, response: make(chan string, 1)})
+	answer, err := t.awaitQuestion(question{ctx: ctx, agentName: child, batch: b, response: make(chan string, 1)})
 	if err != nil {
 		return err
 	}
@@ -47,6 +52,14 @@ func (t *Terminal) askOutOfCredits(ctx context.Context) error {
 		}
 	}
 	return context.Canceled
+}
+
+func (t *Terminal) pickChildModel(ctx context.Context, name, current string, models []provider.CatalogModel) (string, error) {
+	p := modelChoices(models, current)
+	if len(p.items) == 0 {
+		return "", fmt.Errorf("provider returned no models for %s", name)
+	}
+	return t.awaitQuestion(question{ctx: ctx, modelPicker: p, text: "Choose a model for " + name + ".", response: make(chan string, 1)})
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {

@@ -95,16 +95,17 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
-	replyDraft *composer
-	agentName  string
-	childID    string
-	approval   *approvalMenu
-	prefix     string
-	batch      *questionBatch
-	ctx        context.Context
-	text       string
-	status     string
-	response   chan string
+	modelPicker *sessionPicker
+	replyDraft  *composer
+	agentName   string
+	childID     string
+	approval    *approvalMenu
+	prefix      string
+	batch       *questionBatch
+	ctx         context.Context
+	text        string
+	status      string
+	response    chan string
 }
 
 func (q question) visibleIn(pager *transcriptPager) bool {
@@ -1313,6 +1314,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return err
 	}
 	t.Agent.ContinueAfterCredits = t.askOutOfCredits
+	t.Agent.PickChildModel = t.pickChildModel
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
@@ -1820,7 +1822,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			prefix = "Allow? [y/N] "
 			t.print(waiting.text + "\n")
 		}
-		if waiting != nil && waiting.batch != nil {
+		if waiting != nil && waiting.modelPicker != nil {
+			t.drawPicker(waiting.modelPicker, waiting.modelPicker.prefix())
+		} else if waiting != nil && waiting.batch != nil {
 			t.drawQuestion(waiting.batch)
 		} else {
 			t.draw(prefix, &input)
@@ -2600,6 +2604,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = *q.replyDraft
 			}
 			waiting = &q
+			if q.modelPicker != nil || q.batch != nil && q.agentName != "" {
+				picker, workspacePicker = nil, nil
+				shortcutModel = false
+				if catalogCommand == "Ctrl-P" || catalogCommand == "/model" {
+					catalogCommand = ""
+					cancel()
+				}
+			}
+			if p := q.modelPicker; p != nil {
+				waiting.status = blockedStatus("question", q.text)
+				t.print(q.text + "\n")
+				p.showRows(t)
+				t.drawPicker(p, p.prefix())
+				continue
+			}
 			if q.batch != nil {
 				waiting.status = q.batch.status()
 				t.drawQuestion(q.batch)
@@ -2628,6 +2647,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if pager != nil {
 				pager.palette = t.currentPalette(t.colorEnabled())
 				pager.render(t, 0)
+				return
+			}
+			if waiting != nil && waiting.modelPicker != nil {
+				t.drawPicker(waiting.modelPicker, waiting.modelPicker.prefix())
 				return
 			}
 			if waiting != nil && waiting.batch != nil {
@@ -3652,6 +3675,25 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return ExitSignal(syscall.SIGHUP)
 				}
 				return ev.err
+			}
+			if waiting != nil && waiting.modelPicker != nil {
+				p := waiting.modelPicker
+				choice := ""
+				if ev.key != 27 && ev.key != 3 && ev.key != 4 {
+					done, err := p.input(ev)
+					if err != nil {
+						t.print(err.Error() + "\n")
+					}
+					if !done {
+						t.drawPicker(p, p.prefix())
+						continue
+					}
+					choice = p.items[p.selected].id
+				}
+				waiting.response <- choice
+				dismissQuestion()
+				t.draw(prefix, &input)
+				continue
 			}
 			if waiting != nil && waiting.batch != nil {
 				batch := waiting.batch

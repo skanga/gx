@@ -143,6 +143,10 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
+child_credit_turns = []
+parent_credit_models = []
+parent_draft_received = threading.Event()
+release_child_credit = threading.Event()
 checkpoint_requests = []
 hosted_search_requests = []
 preview_target = threading.Event()
@@ -248,7 +252,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
-            if self.headers.get("Authorization") == "Bearer recover-credit-fixture":
+            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer child-credit-fixture"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
                 return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
@@ -276,7 +280,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -704,6 +708,28 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if "Check downgrade" not in json.dumps(request["prompt"][-1]):
                     reply[-1]["providerMetadata"] = {"gateway":{"serviceTier":"ultrafast"}}
                 self.mcp_reply(200,"".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(),"text/event-stream")
+                return
+            if self.headers.get("Authorization") == "Bearer child-credit-fixture":
+                model = self.headers["ai-language-model-id"]
+                if "You are the subagent" in json.dumps(request["prompt"][0]):
+                    child_credit_turns.append(model)
+                    if model == "native-model":
+                        assert release_child_credit.wait(10)
+                        self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
+                        return
+                    frames = [{"type":"text-delta", "delta":"Child recovered."}]
+                else:
+                    parent_credit_models.append(model)
+                    if "Unsent parent draft" in json.dumps(request["prompt"][-1]):
+                        parent_draft_received.set()
+                    if len(parent_credit_models) == 1:
+                        frames = [{"type":"tool-call", "toolCallId":"delegate", "toolName":"subagent",
+                                   "input":{"request":{"action":"message", "agent":"payer", "message":"Run child credit task."}}}]
+                    else:
+                        frames = [{"type":"text-delta", "delta":"Parent finished."}]
+                reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
+                frames.append({"type":"finish", "finishReason":{"unified":reason}})
+                self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer recover-credit-fixture":
                 active_model = self.headers.get("ai-language-model-id")
@@ -8090,6 +8116,42 @@ def check_gateway_credit_recovery():
 
 
 check_gateway_credit_recovery()
+
+def check_child_credit_recovery():
+    state = tmp / "child-credit-wait"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="child-credit-fixture")
+    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    t.send(b"Delegate the credit fixture.")
+    t.expect(b"Parent finished.")
+    draft = b"Unsent parent draft"
+    os.write(t.fd, draft)
+    t.expect(draft)
+    os.write(t.fd, b"\x0f")
+    t.expect(b"Full transcript")
+    release_child_credit.set()
+    card = b"payer: Out of credits"
+    t.expect(card)
+    os.write(t.fd, b"2")
+    t.expect(b"Model [")
+    os.write(t.fd, b"\x1b")
+    t.expect(card)
+    assert child_credit_turns == ["native-model"]
+    os.write(t.fd, b"2")
+    t.expect(b"Model [")
+    t.send(b"alternate")
+    t.expect(b"payer continues with alternate")
+    t.expect(draft)
+    t.send(b"")
+    t.expect(b"Parent finished.")
+    assert child_credit_turns == ["native-model", "alternate"]
+    assert parent_draft_received.wait(5)
+    assert set(parent_credit_models) == {"native-model"}
+    t.close()
+
+
+check_child_credit_recovery()
 
 def check_scheduled_checkpoint():
     state = tmp / "scheduled-checkpoint"

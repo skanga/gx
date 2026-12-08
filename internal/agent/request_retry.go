@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -34,6 +35,58 @@ func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, bu
 	return d, d
 }
 
+// Rebuild the request for the selected model before resending the pending turn.
+var errChildModelChanged = errors.New("child model changed")
+
+func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error {
+	if a.ContinueAfterCredits == nil {
+		return model.ErrOutOfCredits
+	}
+	a.Print(r.CreditsNotice + "\n")
+	for {
+		err := a.ContinueAfterCredits(ctx, a.agentName)
+		var change *SwitchModelRequest
+		if a.parentAgent == nil || !errors.As(err, &change) {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		c, ok := a.Provider.(*provider.Client)
+		if !ok || a.PickChildModel == nil {
+			return err
+		}
+		catalog, err := c.Models(ctx)
+		if err != nil {
+			return err
+		}
+		selected, err := a.PickChildModel(ctx, a.agentName, c.Model, catalog)
+		if err != nil {
+			return err
+		}
+		if selected == "" {
+			continue
+		}
+		p := a.Session.AgentProfile()
+		p.Model = selected
+		if err := a.Session.SetAgentProfile(p); err != nil {
+			return err
+		}
+		if err := a.Session.TrackLive(selected); err != nil {
+			return err
+		}
+		c.Model = selected
+		a.rootAgent().Print(fmt.Sprintf("%s continues with %s\n", a.agentName, selected))
+		r.CreditsNotice = ""
+		if err := a.Session.SaveRequestRetry(*r, false); err != nil {
+			return err
+		}
+		return errChildModelChanged
+	}
+	r.CreditsNotice = ""
+	return nil
+}
+
 func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
 	r := a.Session.RequestRetry()
 	show := func(state, message string) {
@@ -56,19 +109,8 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		r.AwaitFilterChoice = false
 		return nil
 	}
-	awaitCredits := func() error {
-		if a.ContinueAfterCredits == nil {
-			return model.ErrOutOfCredits
-		}
-		a.Print(r.CreditsNotice + "\n")
-		if err := a.ContinueAfterCredits(ctx); err != nil {
-			return err
-		}
-		r.CreditsNotice = ""
-		return nil
-	}
 	if r.CreditsNotice != "" {
-		if err := awaitCredits(); err != nil {
+		if err := a.awaitCredits(ctx, &r); err != nil {
 			return model.Message{}, err
 		}
 	}
@@ -107,7 +149,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 			if err := a.Session.SaveRequestRetry(r, false); err != nil {
 				return model.Message{}, err
 			}
-			if err := awaitCredits(); err != nil {
+			if err := a.awaitCredits(ctx, &r); err != nil {
 				return model.Message{}, err
 			}
 			r.Attempt++
