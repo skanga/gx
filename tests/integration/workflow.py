@@ -8206,12 +8206,12 @@ if sys.platform.startswith("linux"):
         if action == "cancel":
             os.write(picker.fd, b"cancel-fixture-key\x03")
         else:
-            picker.send(b"invalid fixture key")
+            picker.send(b"   ")
             picker.expect(b"invalid Gemini API key")
         picker.expect(b"gx> ")
         assert gemini_key.read_bytes() == b"gemini-paste-fixture"
     picker.close()
-    assert b"cancel-fixture-key" not in picker.output and b"invalid fixture key" not in picker.output
+    assert b"cancel-fixture-key" not in picker.output
     for expected in (b"Signed out of Google.", b"No Google API key found."):
         logout = subprocess.run([binary, "logout", "google"], cwd=repo, env=dict(os.environ, **gemini_env),
                                 check=True, capture_output=True)

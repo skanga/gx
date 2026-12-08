@@ -122,11 +122,18 @@ func readProfileKey(ctx context.Context, filename string) (key, source string, e
 		return "", "unavailable", fmt.Errorf("could not read the stored %s API key", keyProvider(filename))
 	}
 	defer clear(raw)
-	key = strings.Trim(string(raw), "\r\n")
+	if filename == GeminiKeyFile {
+		if !useKeychain(filename) && len(raw) > MaxKeyBytes {
+			return "", "unavailable", errors.New("stored Gemini API key exceeds the size limit")
+		}
+		key = string(bytes.Trim(raw, " \t\r\n"))
+	} else {
+		key = strings.Trim(string(raw), "\r\n")
+	}
 	if key == "" {
 		return "", "missing", nil
 	}
-	if !validKey([]byte(key)) {
+	if !validProfileKey(filename, []byte(key)) {
 		return "", "unavailable", fmt.Errorf("invalid stored %s API key", keyProvider(filename))
 	}
 	return key, "stored API key", nil
@@ -263,6 +270,13 @@ func validKey(key []byte) bool {
 	return true
 }
 
+func validProfileKey(filename string, key []byte) bool {
+	if filename == GeminiKeyFile {
+		return len(key) > 0 && len(key) <= MaxKeyBytes
+	}
+	return validKey(key)
+}
+
 // StoreKey delegates masked input to the native Keychain on macOS.
 func StoreKey(prompt func() ([]byte, error)) (string, error) {
 	return storeProfileKey(KeyFile, prompt)
@@ -274,7 +288,7 @@ func StoreGeminiKey(prompt func() ([]byte, error)) (string, error) {
 // SaveGeminiKey stores a key supplied by the terminal's hidden input field.
 func SaveGeminiKey(ctx context.Context, key []byte) error {
 	key = bytes.Trim(key, " \t\r\n")
-	if !validKey(key) {
+	if !validProfileKey(GeminiKeyFile, key) {
 		return errors.New("invalid Gemini API key")
 	}
 	path, err := ProfileKeyPath(GeminiKeyFile)
@@ -341,7 +355,7 @@ func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, er
 	if filename == GeminiKeyFile {
 		key = bytes.Trim(key, " \t\r\n")
 	}
-	if err != nil || !validKey(key) {
+	if err != nil || !validProfileKey(filename, key) {
 		return "", errors.New("API key was not saved")
 	}
 	return "profile file", WritePrivateFile(path, key)

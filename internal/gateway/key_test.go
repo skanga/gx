@@ -105,10 +105,10 @@ func TestSaveGeminiKeyFromTerminal(t *testing.T) {
 	t.Setenv("GX_HOME", root)
 	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	ctx := context.Background()
-	if err := SaveGeminiKey(ctx, []byte(" fixture ")); err != nil {
+	if err := SaveGeminiKey(ctx, []byte("  example key  ")); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveGeminiKey(ctx, []byte("invalid key")); err == nil {
+	if err := SaveGeminiKey(ctx, []byte("  \r\n")); err == nil {
 		t.Fatal("accepted invalid key")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -117,7 +117,7 @@ func TestSaveGeminiKeyFromTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, source, err := GeminiCredential(ctx, "")
-	if key != "fixture" || source != "stored API key" || err != nil {
+	if key != "example key" || source != "stored API key" || err != nil {
 		t.Fatal("previous key was lost", err)
 	}
 }
