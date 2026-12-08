@@ -302,6 +302,9 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 }
 
 func joinFXDetail(head InspectTurn, tail *InspectTurn) {
+	if tail.User.workID != "" {
+		head.User.workID = tail.User.workID
+	}
 	tail.User = head.User
 	first, last := head.Execution, tail.Execution
 	if first == nil {

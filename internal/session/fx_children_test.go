@@ -133,11 +133,65 @@ func TestFXFamilyPendingReportAcrossWork(t *testing.T) {
 	end("a", "interrupted")
 	spawn("b", `{"agent":"reader","report":"never"}`)
 	end("b", "ok")
-	if !family.pending[fxWorkKey{"kid", "a"}] {
+	if _, ok := family.pending[fxWorkKey{"kid", "a"}]; !ok {
 		t.Fatal("a newer work hid an undelivered crash report")
 	}
-	spawn("c", `{"agent":"reader","replaces":"a"}`)
+	spawn("c", `{"agent":"reader","report":"final","replaces":"a"}`)
+	observe(fxRecord{Seq: 4, Kind: "child_finished", Child: "kid", WorkID: "c", Outcome: "interrupted", Data: []byte("{}")})
 	if len(family.pending) != 0 {
 		t.Fatal("replacement left a duplicate report")
+	}
+}
+
+func TestResumeFXUndeliveredReports(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	const parent, named, oneOff = "FamilyRoot01", "ReviewKid001", "OneOffKid001"
+	spawn := func(id, work, name string) string {
+		return fmt.Sprintf(`"kind":"child_spawned","child":%q,"work_id":%q,"data":{"agent":%q,"report":"final","by":"user"}`, id, work, name)
+	}
+	finish := func(id, work, outcome, data string) string {
+		return fmt.Sprintf(`"kind":"child_finished","child":%q,"work_id":%q,"outcome":%q%s`, id, work, outcome, data)
+	}
+	write(parent, "root", "", spawn(named, "old", "reviewer"), spawn(oneOff, "temporary", ""),
+		finish(oneOff, "temporary", "ok", `,"data":{"report":true}`), finish(named, "old", "failed", `,"data":{"report":true,"failure":"upload failed"}`),
+		spawn(named, "new", "reviewer"), finish(named, "new", "interrupted", ""))
+	turn := func(number int, work, reply string) []string {
+		return []string{fmt.Sprintf(`"kind":"turn_started","turn":%d`, number), fmt.Sprintf(`"kind":"item","turn":%d,"type":"user","data":{"text":"check","images":[],"work_id":%q}`, number, work), fmt.Sprintf(`"kind":"item","turn":%d,"type":"assistant","data":{"text":%q}`, number, reply), fmt.Sprintf(`"kind":"item","turn":%d,"type":"turn_end","data":{"files":[]}`, number), fmt.Sprintf(`"kind":"turn_committed","turn":%d`, number)}
+	}
+	write(oneOff, "child", `,"parent":"FamilyRoot01"`, turn(1, "temporary", "one-off result")...)
+	write(named, "child", `,"parent":"FamilyRoot01"`, append(turn(1, "old", "saved partial"), turn(2, "new", "second reply")...)...)
+	s, err := OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	reports := s.PendingChildReports()
+	if len(reports) != 3 {
+		t.Fatalf("got %d reports", len(reports))
+	}
+	for i, expected := range []ChildReport{
+		{Agent: oneOff, ChildID: oneOff, WorkID: "temporary", Outcome: "completed", Output: "one-off result"},
+		{Agent: "reviewer", ChildID: named, WorkID: "old", Outcome: "failed", Output: "Subagent failed: upload failed. Earlier tool calls may have completed; their effects are not rolled back.\n\nPartial result:\nsaved partial"},
+		{Agent: "reviewer", ChildID: named, WorkID: "new", Outcome: "interrupted", Output: "fx stopped before it finished.\n\nWhat it had written:\nsecond reply", StartedBy: "user"},
+	} {
+		if got := reports[i]; got != expected.Message(true) {
+			t.Fatalf("report %d: %q", i, got)
+		}
+	}
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(filepath.Join(root, "sessions", "v2")))
+	for i, report := range reports {
+		s, err = OpenStoredID(root, repo, parent)
+		requireOK(t, err)
+		if !slices.Equal(s.PendingChildReports(), reports[i:]) {
+			t.Fatal("lost queue position after reopening")
+		}
+		requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: report, ChildMail: true}, "test", false))
+		requireOK(t, s.Append(model.Message{Role: "assistant", Content: "received"}))
+		requireOK(t, s.Close())
+	}
+	s, err = OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	defer s.Close()
+	if len(s.PendingChildReports()) != 0 || len(s.Messages()) != 6 {
+		t.Fatal("report delivered more than once")
 	}
 }

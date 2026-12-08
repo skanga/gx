@@ -273,6 +273,13 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				return ErrInvalidSessionFormat
 			}
 			saved := state.Messages[start]
+			var later TurnUser
+			if json.Unmarshal(data, &later) != nil {
+				return ErrInvalidSessionFormat
+			}
+			if later.workID != "" {
+				saved.ChildWorkID = later.workID
+			}
 			prompt = &saved
 			messages = append([]model.Message(nil), state.Messages[start+1:]...)
 			state.Messages = state.Messages[:start]
@@ -322,15 +329,19 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			if prompt != nil || json.Unmarshal(data, &user) != nil || user.Text == nil {
 				return ErrInvalidSessionFormat
 			}
+			var work string
 			if user.Work != nil {
-				return errors.New("gx cannot import this legacy child task yet")
+				work = *user.Work
+				if work == "" || !validFXWorkID(work) {
+					return ErrInvalidSessionFormat
+				}
 			}
 			images, err := restoreImages(dir, user.Images)
 			if err != nil {
 				return err
 			}
 			running = InspectStep{}
-			prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: stamp, Images: images}
+			prompt = &model.Message{Role: "user", Content: *user.Text, ChildWorkID: work, SentAtMS: stamp, Images: images}
 		case "context_note":
 			var note struct{ Text *string }
 			if prompt == nil || json.Unmarshal(data, &note) != nil || note.Text == nil || len(step.Calls) != 0 {

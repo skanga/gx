@@ -25,7 +25,7 @@ type fxFamily struct {
 	byID     map[string]int
 	forkSeq  uint64
 	parent   string
-	pending  map[fxWorkKey]bool
+	pending  map[fxWorkKey]fxPendingReport
 }
 
 type fxWorkKey struct {
@@ -46,22 +46,33 @@ func (f *fxFamily) observeForImport(dir string, r fxRecord) error {
 			delete(f.pending, fxWorkKey{r.Child, spawn.Replaces})
 		}
 	case "child_finished":
-		var finish struct{ Report *bool }
+		var finish fxReportFinish
 		if len(r.Data) > 0 && json.Unmarshal(r.Data, &finish) != nil {
 			return ErrInvalidSessionFormat
 		}
 		var owed bool
 		if finish.Report != nil {
 			owed = *finish.Report
-		} else if i, ok := f.byID[r.Child]; ok && f.children[i].work == r.WorkID && (r.Outcome == "interrupted" || r.Outcome == "lost") {
+		} else if i, ok := f.byID[r.Child]; len(r.Data) == 0 && ok && f.children[i].work == r.WorkID && (r.Outcome == "interrupted" || r.Outcome == "lost") {
 			var spawn struct{ Report *string }
 			owed = json.Unmarshal(f.children[i].spawn, &spawn) == nil && spawn.Report != nil
 		}
 		if owed {
 			if f.pending == nil {
-				f.pending = make(map[fxWorkKey]bool)
+				f.pending = make(map[fxWorkKey]fxPendingReport)
 			}
-			f.pending[fxWorkKey{r.Child, r.WorkID}] = true
+			key := fxWorkKey{r.Child, r.WorkID}
+			if _, exists := f.pending[key]; !exists {
+				if len(r.Data) == 0 {
+					if i, ok := f.byID[r.Child]; ok {
+						var spawn struct{ By string }
+						if json.Unmarshal(f.children[i].spawn, &spawn) == nil {
+							finish.By = spawn.By
+						}
+					}
+				}
+				f.pending[key] = fxPendingReport{key: key, seq: r.Seq, outcome: r.Outcome, finish: finish}
+			}
 		}
 	case "item":
 		if r.Type == "child_report" {
@@ -247,9 +258,7 @@ func (f fxFamily) setRoster(state *snapshot) {
 func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source string) error {
 	// Materialize descendants while the source and destination parent leases
 	// are held. Only publishing the parent's snapshot makes the copies visible.
-	if len(f.pending) > 0 {
-		return fmt.Errorf("gx cannot yet restore %d undelivered fx subagent reports", len(f.pending))
-	}
+
 	newest := make(map[string]fxChild)
 	for _, c := range f.children {
 		if c.seq > newest[c.name].seq {
@@ -297,5 +306,5 @@ func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source strin
 			}
 		}
 	}
-	return nil
+	return f.restoreReports(state, source, parent.id)
 }

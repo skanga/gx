@@ -25,9 +25,31 @@ type TurnImage struct {
 	MediaType string `json:"media_type"`
 }
 type TurnUser struct {
+	workID string
 	Text   string      `json:"text"`
 	Images []TurnImage `json:"images"`
 }
+
+// fx includes the work ID in its journal but omits it from session detail JSON.
+func (u *TurnUser) UnmarshalJSON(raw []byte) error {
+	type plain TurnUser
+	var saved struct {
+		plain
+		Work *string `json:"work_id"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return err
+	}
+	*u = TurnUser(saved.plain)
+	if saved.Work != nil {
+		if *saved.Work == "" || !validFXWorkID(*saved.Work) {
+			return ErrInvalidSessionFormat
+		}
+		u.workID = *saved.Work
+	}
+	return nil
+}
+
 type InspectCall struct {
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
@@ -342,7 +364,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
 			if len(m.WorkspaceCaptures) > 0 {
 				turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
 			}
