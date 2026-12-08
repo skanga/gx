@@ -10587,6 +10587,7 @@ bad_list = {"bad-list-version": "the answer is not a readable tool list",
             "bad-list-duplicate": "a field is written twice",
             "bad-list-truncated": "the answer is not a readable tool list",
             "bad-list-no-tools": "the answer is not a readable tool list",
+            "bad-list-url": "the server answered the list with an error",
             "bad-list-error": "the server answered the list with an error"}
 for mode in ("modern", "legacy", "refuse", *bad_list, "partial-ack", "cursor-restart", "cursor-refused", "cursor-repeat", "cursor-change", "catalog-validation", "catalog-large", "stall"):
     wire.write_text("")

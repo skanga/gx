@@ -192,6 +192,7 @@ for line in sys.stdin:
                     "duplicate": '"jsonrpc":"2.0","result":{},"resul\\u0074":{}}',
                     "truncated": '"jsonrpc":"2.0","result":',
                     "no-tools": '"jsonrpc":"2.0","result":{"nextCursor":null}}',
+                    "url": '"jsonrpc":"2.0","error":{"code":-32042,"message":"authorize","data":{"elicitations":[{"mode":"url","url":"https://example.test/login","message":"Sign in","elicitationId":"one"}]}}}',
                     "error": '"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid reply"}}'}
             print('{"id":%d,' % msg["id"] + tail[mode[9:]], flush=True)
             continue
