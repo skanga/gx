@@ -391,7 +391,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	defer lock.Close()
 	var cache usageDays
-	if raw, err := readPrivateFile(path, 2<<20); err == nil {
+	if raw, err := ReadPrivateFile(path, 2<<20); err == nil {
 		if err := json.Unmarshal(raw, &cache); err != nil {
 			cache = usageDays{}
 		}

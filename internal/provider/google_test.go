@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"gx/internal/model"
 )
 
@@ -167,7 +169,7 @@ func TestGeminiRateLimitBackoff(t *testing.T) {
 		{"unreadable", "", 15, 15},
 		{"unreadable", "4", 4, 4},
 	} {
-		err := googleResponseFailure(&http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {tc.header}}}, []byte(tc.body), "fixture", "")
+		err := googleResponseFailure(&http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {tc.header}}}, []byte(tc.body), "fixture", "", false)
 		var retry *model.RetryFailure
 		if !errors.As(err, &retry) || retry.After != time.Duration(tc.delay)*time.Second || retry.Error() != fmt.Sprintf("Rate limited by Gemini; retry in %d s.", tc.label) {
 			t.Fatal(err)
@@ -195,5 +197,38 @@ func TestGoogleHTTPRefusals(t *testing.T) {
 		if !errors.As(err, &failure) || failure.FailureKind() != tc.kind || !strings.Contains(err.Error(), tc.notice) || strings.Contains(err.Error(), "fixture-key") {
 			t.Fatalf("HTTP %d: %v", tc.status, err)
 		}
+	}
+}
+
+func TestSavedGooglePlanTurn(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", dir)
+	private := make([]byte, 32)
+	private[31] = 1
+	record := fmt.Sprintf(`{"schema_version":1,"active_account_sub":"123","accounts":{"123":{"subject":"123","email":"test@example.test","client_id":"gx-test","access_token":"plan-access","access_token_expires_at_s":%d,"refresh_token":"refresh","refresh_token_expires_at_s":%d,"dpop_private_key":"%s","granted_scopes":[]}}}`, time.Now().Unix()+3600, time.Now().Unix()+7200, base64.RawURLEncoding.EncodeToString(private))
+	if err := gateway.WritePrivateFile(filepath.Join(dir, googleauth.SessionFile), []byte(record)); err != nil {
+		t.Fatal(err)
+	}
+	hits := 0
+	c := Client{Protocol: "google", Model: GoogleDefaultModel, APIKey: "also-configured", HTTP: &http.Client{Transport: googleTransport(func(r *http.Request) (*http.Response, error) {
+		hits++
+		if r.URL.String() != "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota" || r.Header.Get("Authorization") != "Bearer plan-access" || r.Header.Get("x-goog-api-key") != "" || r.Header.Get("DPoP") != "" {
+			t.Fatal("incorrect Google plan request")
+		}
+		f, err := os.Open("testdata/google-text.sse")
+		return &http.Response{StatusCode: 200, Body: f}, err
+	})}}
+	if status := c.LocalAuth(); status.Source != "Google AI Ultra plan" {
+		t.Fatal(status.Source)
+	}
+	if rows, err := c.googleModels(context.Background()); err != nil || len(rows) != len(geminiLineup) || hits != 0 {
+		t.Fatal("plan model list used the wrong credential")
+	}
+	msg, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)
+	if err != nil || msg.Content == "" || hits != 1 {
+		t.Fatal("saved plan turn failed", err)
 	}
 }

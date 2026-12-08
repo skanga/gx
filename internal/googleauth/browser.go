@@ -23,7 +23,7 @@ type browserFlow struct {
 
 func prepareBrowser(clientID, secret string, port int) (*browserFlow, error) {
 	if clientID == "" || secret == "" {
-		return nil, errors.New("this build has no Google client secret, so it cannot sign in with Google. Use gx login google --api-key.")
+		return nil, errClientUnavailable
 	}
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid Google callback port")
@@ -60,6 +60,8 @@ func (f *browserFlow) authorizationURL() string {
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode()
 }
 
+var errClientUnavailable = errors.New("this build has no Google client secret, so it cannot sign in with Google. Use gx login google --api-key.")
+var errCallbackReplay = errors.New("Google callback already received")
 var errCallback = errors.New("paste the full Google callback URL from your browser")
 var errCallbackState = errors.New("Google sign-in state could not be verified")
 
@@ -93,11 +95,14 @@ func (f *browserFlow) callbackCode(input string) (string, error) {
 
 func (f *browserFlow) exchangeCallback(ctx context.Context, client *http.Client, endpoint, callback string, now time.Time) (*exchangeResult, error) {
 	code, err := f.callbackCode(callback)
-	if err != nil {
+	if errors.Is(err, errCallbackState) || errors.Is(err, errCallback) {
 		return nil, err
 	}
 	if !f.exchanged.CompareAndSwap(false, true) {
-		return nil, errors.New("Google callback already received")
+		return nil, errCallbackReplay
+	}
+	if err != nil {
+		return nil, err
 	}
 	grant := f.grant
 	grant.Code = code

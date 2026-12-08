@@ -32,7 +32,7 @@ type classifiedGoogleFailure struct {
 
 func (f classifiedGoogleFailure) FailureKind() string { return f.kind }
 
-func googleResponseFailure(resp *http.Response, raw []byte, name, key string) error {
+func googleResponseFailure(resp *http.Response, raw []byte, name, key string, plan bool) error {
 	var envelope struct{ Error googleErrorDetail }
 	if len(raw) <= 8<<10 {
 		if err := json.Unmarshal(raw, &envelope); err != nil {
@@ -69,6 +69,13 @@ func googleResponseFailure(resp *http.Response, raw []byte, name, key string) er
 			return errRequestTooLarge
 		}
 	case 401, 402, 403:
+		if plan {
+			failure.detail = fmt.Sprintf("Google refused the Google AI plan request (HTTP %d).", status)
+			if status == 401 {
+				failure.detail += " Run gx login google to sign in again."
+			}
+			return classifiedGoogleFailure{failure, "forbidden"}
+		}
 		if status == 403 && reason == "SERVICE_DISABLED" {
 			failure.detail = "Generative Language API is disabled for this Google project."
 			break

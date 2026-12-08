@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 )
 
 var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"}
@@ -51,7 +52,14 @@ func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
 }
 
 func (c *Client) googleModels(ctx context.Context) ([]CatalogModel, error) {
-	key, _, err := gateway.GeminiCredential(ctx, c.APIKey)
+	plan, err := googleauth.HasSession()
+	if err != nil {
+		return nil, err
+	}
+	var key string
+	if !plan {
+		key, _, err = gateway.GeminiCredential(ctx, c.APIKey)
+	}
 	if err != nil {
 		return nil, err
 	}

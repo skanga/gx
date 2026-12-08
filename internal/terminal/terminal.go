@@ -24,6 +24,7 @@ import (
 	"gx/internal/attachment"
 	"gx/internal/filelock"
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -4257,7 +4258,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				done = make(chan error, 1)
 				go func(ch chan error) {
 					if target == "google" {
-						message, err := gateway.GeminiLogout(ctx)
+						message, err := googleauth.Logout(ctx)
 						if err == nil {
 							t.print(message + "\n")
 						}

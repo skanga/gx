@@ -22,9 +22,9 @@ const KeyFile = "api-key"
 const GeminiKeyFile = "gemini-api-key"
 const MaxKeyBytes = 8192
 
-func keyPath() (string, error) { return profileKeyPath(KeyFile) }
+func keyPath() (string, error) { return ProfileKeyPath(KeyFile) }
 
-func profileKeyPath(filename string) (string, error) {
+func ProfileKeyPath(filename string) (string, error) {
 	root := os.Getenv("GX_HOME")
 	if root == "" {
 		dir, err := os.UserConfigDir()
@@ -99,7 +99,7 @@ func readProfileKey(ctx context.Context, filename string) (key, source string, e
 	if filename == KeyFile && storedDisabled() {
 		return "", "missing", nil
 	}
-	path, err := profileKeyPath(filename)
+	path, err := ProfileKeyPath(filename)
 	if err != nil {
 		return "", "unavailable", err
 	}
@@ -157,7 +157,7 @@ func GeminiKeyStatus(ctx context.Context) (string, error) {
 		_, source, err := readProfileKey(ctx, GeminiKeyFile)
 		return source, err
 	}
-	path, err := profileKeyPath(GeminiKeyFile)
+	path, err := ProfileKeyPath(GeminiKeyFile)
 	if err != nil {
 		return "unavailable", err
 	}
@@ -186,7 +186,7 @@ func GeminiLogout(ctx context.Context) (string, error) {
 }
 
 func deleteGeminiKey(ctx context.Context) (bool, error) {
-	path, err := profileKeyPath(GeminiKeyFile)
+	path, err := ProfileKeyPath(GeminiKeyFile)
 	if err != nil {
 		return false, err
 	}
@@ -228,10 +228,10 @@ func readStoredKey(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return nil, err
 	}
-	return readPrivateFile(path, 2*MaxKeyBytes)
+	return ReadPrivateFile(path, 2*MaxKeyBytes)
 }
 
-func readPrivateFile(path string, limit int64) ([]byte, error) {
+func ReadPrivateFile(path string, limit int64) ([]byte, error) {
 	f, err := safepath.Open(path, false)
 	if err != nil {
 		return nil, err
@@ -274,7 +274,7 @@ func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, er
 	if filename == KeyFile && storedDisabled() {
 		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
 	}
-	path, err := profileKeyPath(filename)
+	path, err := ProfileKeyPath(filename)
 	if err != nil {
 		return "", err
 	}

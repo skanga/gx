@@ -31,7 +31,7 @@ func readRevocations(path string) ([]pendingRevocation, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	raw, err := readPrivateFile(path, 256<<10)
+	raw, err := ReadPrivateFile(path, 256<<10)
 	if err != nil {
 		return nil, err
 	}

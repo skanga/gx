@@ -13,10 +13,16 @@ import (
 const requiredScope = "https://www.googleapis.com/auth/generative-language.peruserquota"
 
 type account struct {
-	Subject, Email, ClientID      string
-	AccessToken, RefreshToken     string
-	AccessExpires, RefreshExpires int64
-	Scopes                        []string
+	Subject        string   `json:"subject"`
+	Email          string   `json:"email"`
+	ClientID       string   `json:"client_id"`
+	AccessToken    string   `json:"access_token"`
+	RefreshToken   string   `json:"refresh_token"`
+	AccessExpires  int64    `json:"access_token_expires_at_s"`
+	RefreshExpires int64    `json:"refresh_token_expires_at_s"`
+	Scopes         []string `json:"granted_scopes"`
+	PrivateKey     string   `json:"dpop_private_key"`
+	DPoPNonce      string   `json:"dpop_nonce,omitempty"`
 }
 
 var errInvalidResponse = errors.New("invalid Google token response")

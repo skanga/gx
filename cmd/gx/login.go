@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 )
 
 // Bare login and logout keep their original Codex behavior.
@@ -30,9 +31,15 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	if slices.Contains(args, "google") {
 		switch {
 		case verb == "login" && len(args) == 1:
-			return true, errors.New("this build has no Google client secret, so it cannot sign in with Google. Use gx login google --api-key.")
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err := googleauth.Login(ctx, func(link string) { fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:", link) })
+			if err == nil {
+				fmt.Println("Signed in to Google.")
+			}
+			return true, err
 		case verb == "logout" && len(args) == 1:
-			message, err := gateway.GeminiLogout(context.Background())
+			message, err := googleauth.Logout(context.Background())
 			if err == nil {
 				fmt.Println(message)
 			}

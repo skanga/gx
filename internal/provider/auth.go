@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"io"
 	"net"
 	"net/http"
@@ -131,6 +132,15 @@ func (c *Client) LocalAuth() AuthStatus {
 			return AuthStatus{Source: source}
 		}
 		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN, or run gx login vercel --api-key"}
+	}
+	if c.google() {
+		has, err := googleauth.HasSession()
+		if err != nil {
+			return AuthStatus{Source: "unavailable", Help: err.Error()}
+		}
+		if has {
+			return AuthStatus{Source: "Google AI Ultra plan"}
+		}
 	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}

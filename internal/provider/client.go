@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"gx/internal/model"
 	"gx/internal/netdiag"
 	"gx/internal/profile"
@@ -808,8 +809,18 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
+	googlePlan := false
 	if c.google() {
-		key, _, err := gateway.GeminiCredential(ctx, c.APIKey)
+		key, err := googleauth.PlanToken()
+		if err == nil && key != "" {
+			googlePlan = true
+			if suffix != "/interactions" {
+				return nil, errors.New("unsupported Google plan endpoint")
+			}
+			suffix += ":createPerUserQuota"
+		} else if err == nil {
+			key, _, err = gateway.GeminiCredential(ctx, c.APIKey)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -865,7 +876,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Accept", accept)
-		if c.google() {
+		if c.google() && !googlePlan {
 			req.Header.Set("x-goog-api-key", cred.AccessToken)
 		} else if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
@@ -929,7 +940,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
 			}
 			if c.google() {
-				googleFailure = googleResponseFailure(resp, readDetail(), name, cred.AccessToken)
+				googleFailure = googleResponseFailure(resp, readDetail(), name, cred.AccessToken, googlePlan)
 			} else if resp.StatusCode == http.StatusTooManyRequests {
 				quota = quotaExceeded(readDetail())
 			} else if resp.StatusCode == http.StatusBadRequest {

@@ -168,7 +168,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 		At    int64
 		Usage *CodexUsage
 	}
-	if data, err := readPrivateFile(path, 2<<20); err == nil && json.Unmarshal(data, &cache) == nil && cache.At > 0 && cache.Usage != nil {
+	if data, err := ReadPrivateFile(path, 2<<20); err == nil && json.Unmarshal(data, &cache) == nil && cache.At > 0 && cache.Usage != nil {
 		r.Codex = cache.Usage
 		at := cache.At
 		r.Fetched = &at
