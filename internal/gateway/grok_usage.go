@@ -167,9 +167,9 @@ func parseGrokSettings(raw []byte) *GrokSettings {
 func FetchGrokUsage(ctx context.Context, storage, period string, progress UsageProgress) UsageReport {
 	r := UsageReport{Kind: "usage", Schema: 2, Source: "ai_gateway", Period: period, Models: []ModelUsage{}}
 	path := filepath.Join(storage, "grok-auth.json")
-	login, err := readGrokSession(path)
+	login, err := currentGrokSession(ctx, path)
 	now := time.Now().UnixMilli()
-	if err != nil || *login.Expires <= now {
+	if err != nil {
 		return r.problem("unavailable", "no_gateway_sign_in")
 	}
 	r.Source = "grok"
@@ -193,6 +193,13 @@ func FetchGrokUsage(ctx context.Context, storage, period string, progress UsageP
 		return accountUsageGet(ctx, "https://cli-chat-proxy.grok.com/v1"+path, RequestAuth{Key: login.Token}, "x-userid", login.Account, 256<<10)
 	}
 	body, reason := get("/billing?format=credits")
+	if reason == "refused" && ctx.Err() == nil {
+		newer, err := readGrokSession(path)
+		if err == nil && newer.Account == login.Account && newer.Token != login.Token {
+			login = newer
+			body, reason = get("/billing?format=credits")
+		}
+	}
 	if reason != "" {
 		return r.problem("failed", reason)
 	}

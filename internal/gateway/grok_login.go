@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -145,6 +146,9 @@ func grokBrowserLogin(parent context.Context, ln net.Listener, path string, pres
 
 func validGrokCode(s string) bool { return len(s) <= 4096 && validKey([]byte(s)) }
 
+var errInvalidGrokResponse = errors.New("invalid Grok sign-in response")
+var errGrokGrantRejected = errors.New("Grok refresh grant rejected")
+
 func grokJSON(ctx context.Context, method, endpoint string, form url.Values, bearer string, dst any) error {
 	var body io.Reader
 	if form != nil {
@@ -166,20 +170,29 @@ func grokJSON(ctx context.Context, method, endpoint string, form url.Values, bea
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Grok sign-in failed (HTTP %d)", resp.StatusCode)
-	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthResponse+1))
 	defer clear(data)
-	if err != nil || len(data) > maxOAuthResponse || json.Unmarshal(data, dst) != nil {
-		return errors.New("invalid Grok sign-in response")
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if form.Get("grant_type") == "refresh_token" && bytes.Contains(data, []byte(`"invalid_grant"`)) {
+			return errGrokGrantRejected
+		}
+		return fmt.Errorf("Grok sign-in failed (HTTP %d)", resp.StatusCode)
+	}
+	if len(data) > maxOAuthResponse || !json.Valid(data) {
+		return errors.New("could not read Grok sign-in response")
+	}
+	if json.Unmarshal(data, dst) != nil {
+		return errInvalidGrokResponse
 	}
 	return nil
 }
 
 // Only inspect claims in the token obtained directly from the issuer. xAI
 // does not expose a personal userinfo subject for a Team grant.
-func grokAccountID(ctx context.Context, token string) (string, error) {
+func grokTeamID(token string) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) == 3 {
 		data, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -203,6 +216,13 @@ func grokAccountID(ctx context.Context, token string) (string, error) {
 				return id, nil
 			}
 		}
+	}
+	return "", nil
+}
+
+func grokAccountID(ctx context.Context, token string) (string, error) {
+	if team, err := grokTeamID(token); team != "" || err != nil {
+		return team, err
 	}
 	var user struct{ Sub string }
 	if err := grokJSON(ctx, "GET", "/oauth2/userinfo", nil, token, &user); err != nil {
