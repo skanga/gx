@@ -79,21 +79,24 @@ const backJournalName = "manifest.journal"
 
 // Called under the repository lock before either direction of sync. A crash
 // can cut off the last line. Only newline-terminated records are durable.
-func (s persistentSandbox) foldBackJournal() error {
+func (s persistentSandbox) foldBackJournal() (bool, error) {
 	b, err := readBounded(filepath.Join(s.dir.Name(), backJournalName), 16<<20)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	setAside := func() error { return installBackTemp(s.dir, backJournalName, backJournalName+".damaged", true) }
+	setAside := func() (bool, error) {
+		err := installBackTemp(s.dir, backJournalName, backJournalName+".damaged", true)
+		return err == nil, err
+	}
 	m, err := s.readBackManifest()
 	if errors.Is(err, errBackManifest) || errors.Is(err, os.ErrNotExist) {
 		return setAside()
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	for {
 		line, rest, ok := bytes.Cut(b, []byte{'\n'})
@@ -112,9 +115,9 @@ func (s persistentSandbox) foldBackJournal() error {
 		dst[e.Name] = syncRecord{Size: *e.Size, Mtime: *e.Mtime, Hash: e.Hash}
 	}
 	if err := m.save(s.dir); err != nil {
-		return err
+		return false, err
 	}
-	return removeStateFile(s.dir, backJournalName)
+	return false, removeStateFile(s.dir, backJournalName)
 }
 
 type pendingBackRun struct {
@@ -210,7 +213,7 @@ func (s persistentSandbox) returnWorkspace(ctx context.Context, session sandboxS
 		return report, err
 	}
 	defer lock.Close()
-	if err := s.foldBackJournal(); err != nil {
+	if _, err := s.foldBackJournal(); err != nil {
 		return report, err
 	}
 	m, err := s.readBackManifest()

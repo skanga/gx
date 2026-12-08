@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"gx/internal/jsonwire"
+	"gx/internal/safepath"
 )
 
 var sandboxUser = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -37,21 +38,22 @@ func sandboxPath(local string) string {
 
 // withWorkspace verifies the remote generation while holding the same repository
 // lock that protects the subsequent upload and local manifest commit.
-func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push func(sandboxSession, string, string, bool) error) (sandboxSession, error) {
+func (s persistentSandbox) withWorkspace(ctx context.Context, root string, report *syncReport, push func(sandboxSession, string) error) (sandboxSession, error) {
 	if !filepath.IsAbs(root) {
 		return sandboxSession{}, errors.New("workspace root must be absolute")
 	}
 	var prepared sandboxSession
-	_, err := s.withSession(ctx, func(session sandboxSession, created bool) error {
+	_, err := s.withSession(ctx, report, func(session sandboxSession, created bool) error {
 		root := sandboxPath(root)
 		repaired, recovered := false, false
 		for {
 			sizeNote, err := s.applySize(ctx, &session)
 			if err == nil {
 				var gen string
-				gen, err = s.prepareWorkspace(ctx, session, root, created)
+				gen, err = s.prepareWorkspace(ctx, session, root, created, report)
 				if err == nil {
-					err = push(session, gen, sizeNote, recovered)
+					report.SizeNote, report.Recovered = sizeNote, recovered
+					err = push(session, gen)
 				}
 			}
 			if err == nil {
@@ -86,12 +88,12 @@ func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push 
 	return prepared, err
 }
 
-func (s persistentSandbox) prepareWorkspace(ctx context.Context, session sandboxSession, root string, created bool) (string, error) {
+func (s persistentSandbox) prepareWorkspace(ctx context.Context, session sandboxSession, root string, created bool, report *syncReport) (string, error) {
 	if created {
 		if err := s.ensureRoot(ctx, session, root); err != nil {
 			return "", err
 		}
-		if _, err := s.startGeneration(ctx, session, root); err != nil {
+		if _, err := s.startGeneration(ctx, session, root, report); err != nil {
 			return "", err
 		}
 	}
@@ -100,22 +102,20 @@ func (s persistentSandbox) prepareWorkspace(ctx context.Context, session sandbox
 		return "", err
 	}
 	marker = strings.Trim(marker, " \r\n\t")
-	if code == 0 && marker != "" && len(marker) <= 128 {
-		gen, err := s.manifestGeneration()
-		if err != nil {
-			return "", err
-		}
-		if marker == gen {
-			return marker, nil
-		}
+	gen, err := s.manifestGeneration(report)
+	if err != nil {
+		return "", err
 	}
-	gen, err := s.startGeneration(ctx, session, root)
+	if code == 0 && marker != "" && marker == gen {
+		return marker, nil
+	}
+	gen, err = s.startGeneration(ctx, session, root, report)
 	if errors.Is(err, errWriteMarker) && !created {
 		// A previous first use may have been interrupted before mkdir.
 		if err := s.ensureRoot(ctx, session, root); err != nil {
 			return "", err
 		}
-		return s.startGeneration(ctx, session, root)
+		return s.startGeneration(ctx, session, root, report)
 	}
 	return gen, err
 }
@@ -144,7 +144,7 @@ func (s persistentSandbox) ensureRoot(ctx context.Context, session sandboxSessio
 
 var errWriteMarker = errors.New("the marker could not be written")
 
-func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxSession, root string) (string, error) {
+func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxSession, root string, report *syncReport) (string, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -158,9 +158,14 @@ func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxS
 	if err := removeStateFile(s.dir, "manifest.json"); err != nil {
 		return "", err
 	}
+	count, err := s.countPendingEntries()
+	if err != nil {
+		return "", err
+	}
 	if err := removeStateEntry(s.dir, "pending"); err != nil {
 		return "", err
 	}
+	report.PendingCleared += count
 	_, code, err := s.setupCommand(ctx, session, "bash", []string{"-c", `cd "$1" && git init -q && printf %s "$2" > .git/fx-generation`, "gx", root, gen}, false)
 	if err != nil {
 		return "", err
@@ -172,7 +177,29 @@ func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxS
 	return gen, replaceRecord(s.dir, "manifest.json", b)
 }
 
-func (s persistentSandbox) manifestGeneration() (string, error) {
+func (s persistentSandbox) countPendingEntries() (int, error) {
+	dir, err := safepath.Open(filepath.Join(s.dir.Name(), "pending"), true)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	count := 0
+	for {
+		names, err := dir.Readdirnames(128)
+		count += len(names)
+		if err == io.EOF {
+			return count, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+}
+
+func (s persistentSandbox) manifestGeneration(report *syncReport) (string, error) {
 	b, err := readBounded(filepath.Join(s.dir.Name(), "manifest.json"), 64<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
@@ -182,6 +209,7 @@ func (s persistentSandbox) manifestGeneration() (string, error) {
 	}
 	generation, ok := decodeGeneration(b)
 	if !ok {
+		report.ManifestReset = true
 		return "", nil
 	}
 	return generation, nil

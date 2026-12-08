@@ -66,6 +66,22 @@ func (s persistentSandbox) expireSession(ctx context.Context, id string) error {
 	return s.saveSession(state)
 }
 
+func (r syncReport) writeRecoveryNotes(w io.Writer) {
+	if r.ManifestReset {
+		fmt.Fprintln(w, "gx: the sync record for this repository could not be read and was reset; all files are sent again")
+	}
+	if r.JournalSetAside {
+		fmt.Fprintln(w, "gx: the sync journal was damaged, so gx set it aside; files from the last bring-back count as changed on this machine")
+	}
+	if r.PendingCleared > 0 {
+		noun := "runs"
+		if r.PendingCleared == 1 {
+			noun = "run"
+		}
+		fmt.Fprintf(w, "gx: files from %d earlier stopped %s were not brought back, because the sandbox was replaced or its record was reset\n", r.PendingCleared, noun)
+	}
+}
+
 func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout, stderr io.Writer) int {
 
 	var nonce [8]byte
@@ -84,6 +100,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 	for attempt := 0; ; attempt++ {
 		var report syncReport
 		state, report, err = s.uploadWorkspace(ctx, root, id, run.include, run.bringBack)
+		report.writeRecoveryNotes(stderr)
 		if err != nil {
 			return refuseRemote(ctx, stderr, err)
 		}

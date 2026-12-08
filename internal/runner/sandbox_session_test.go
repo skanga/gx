@@ -155,7 +155,7 @@ func TestSandboxSyncLockCoversThePush(t *testing.T) {
 	client := persistentSandbox{dir: dir}
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := client.withSession(context.Background(), func(s sandboxSession, created bool) error {
+		_, err := client.withSession(context.Background(), &syncReport{}, func(s sandboxSession, created bool) error {
 			if s.ID != "live" || created {
 				return errors.New("wrong cached session")
 			}
@@ -171,7 +171,7 @@ func TestSandboxSyncLockCoversThePush(t *testing.T) {
 		t.Fatal("failed before upload", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	_, err = client.withSession(ctx, func(sandboxSession, bool) error { return errors.New("overlapping uploads") })
+	_, err = client.withSession(ctx, &syncReport{}, func(sandboxSession, bool) error { return errors.New("overlapping uploads") })
 	cancel()
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -180,7 +180,7 @@ func TestSandboxSyncLockCoversThePush(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = client.withSession(context.Background(), func(sandboxSession, bool) error { return nil }); err != nil {
+	if _, err = client.withSession(context.Background(), &syncReport{}, func(sandboxSession, bool) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }

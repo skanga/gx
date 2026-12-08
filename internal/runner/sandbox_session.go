@@ -100,13 +100,17 @@ func (s persistentSandbox) saveSession(state sandboxSession) error {
 
 // withSession serializes creation, recovery, and the file push for this
 // repository. The user command executes after this synchronization finishes.
-func (s persistentSandbox) withSession(ctx context.Context, syncFiles func(sandboxSession, bool) error) (sandboxSession, error) {
+func (s persistentSandbox) withSession(ctx context.Context, report *syncReport, syncFiles func(sandboxSession, bool) error) (sandboxSession, error) {
 	lock, err := lockRunnerFile(ctx, s.dir, "lock")
 	if err != nil {
 		return sandboxSession{}, err
 	}
 	defer lock.Close()
 	if err := ctx.Err(); err != nil {
+		return sandboxSession{}, err
+	}
+	report.JournalSetAside, err = s.foldBackJournal()
+	if err != nil {
 		return sandboxSession{}, err
 	}
 	state, created, err := s.establish(ctx, time.Now())

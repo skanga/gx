@@ -179,6 +179,29 @@ func TestBuiltinRemoteRepair(t *testing.T) {
 	if creates != 1 || uploads != 1 || execs != 3 || extends < 1 || resizes != 1 {
 		t.Fatalf("creates=%d uploads=%d execs=%d extends=%d resizes=%d", creates, uploads, execs, extends, resizes)
 	}
+	// A later transfer fails and leaves a pending run. Lose its remote marker
+	// and damage both local records before the next invocation.
+	failBack = true
+	if log := invoke("true", 0); !strings.Contains(log, "did not bring back the files") {
+		t.Fatal(log)
+	}
+	failBack = false
+	if err := os.Remove(filepath.Join(remote, ".git/fx-generation")); err != nil {
+		t.Fatal(err)
+	}
+	backPut(t, state, backJournalName, "damaged journal\n")
+	backPut(t, state, "manifest.json", "{")
+	recoveryNotes := []string{"the sync record for this repository could not be read", "the sync journal was damaged", "files from 1 earlier stopped run were not brought back"}
+	recovered := invoke("go test ./...", 0)
+	next := invoke("true", 0)
+	for _, note := range recoveryNotes {
+		if strings.Count(recovered, note) != 1 || strings.Contains(next, note) {
+			t.Fatalf("recovery note %q: first %q, next %q", note, recovered, next)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(state, backJournalName+".damaged")); err != nil || string(b) != "damaged journal\n" {
+		t.Fatalf("damaged journal: %q, %v", b, err)
+	}
 	c := exec.Command("go", "test", "./...")
 	c.Dir = root
 	if b, err := c.CombinedOutput(); err != nil {

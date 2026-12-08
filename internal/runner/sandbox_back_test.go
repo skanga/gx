@@ -229,7 +229,7 @@ func TestBackJournalRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	backPut(t, state.Name(), backJournalName, string(line)+"\n{\"k\":")
-	if err := s.foldBackJournal(); err != nil {
+	if aside, err := s.foldBackJournal(); err != nil || aside {
 		t.Fatal(err)
 	}
 	m, err := s.readBackManifest()
@@ -240,7 +240,7 @@ func TestBackJournalRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	backPut(t, state.Name(), backJournalName, "bad\n")
-	if err := s.foldBackJournal(); err != nil {
+	if aside, err := s.foldBackJournal(); err != nil || !aside {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(state.Name(), backJournalName+".damaged")); err != nil || string(b) != "bad\n" {

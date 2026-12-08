@@ -24,11 +24,13 @@ import (
 )
 
 type syncReport struct {
-	SizeNote      string
-	Recovered     bool
-	Missing       []string
-	Complete      bool
-	Sent, Deleted int
+	ManifestReset, JournalSetAside bool
+	PendingCleared                 int
+	SizeNote                       string
+	Recovered                      bool
+	Missing                        []string
+	Complete                       bool
+	Sent, Deleted                  int
 }
 
 func nulList(paths []string) string {
@@ -46,10 +48,7 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 	if !lowerHex(runID, 16) {
 		return sandboxSession{}, report, errors.New("invalid run ID")
 	}
-	state, err := s.withWorkspace(ctx, root, func(session sandboxSession, gen, sizeNote string, recovered bool) error {
-		if err := s.foldBackJournal(); err != nil {
-			return err
-		}
+	state, err := s.withWorkspace(ctx, root, &report, func(session sandboxSession, gen string) error {
 		raw, err := readBounded(filepath.Join(s.dir.Name(), "manifest.json"), 64<<20)
 		if err != nil {
 			return err
@@ -72,7 +71,7 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 		if err != nil {
 			return err
 		}
-		report = syncReport{Missing: listing.missing, Complete: listing.complete, SizeNote: sizeNote, Recovered: recovered}
+		report.Missing, report.Complete = listing.missing, listing.complete
 		plan, err := planSync(ctx, root, listing, prior)
 		if err != nil {
 			return err

@@ -90,16 +90,18 @@ func TestSandboxWorkspaceGenerations(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
 	})
+	var report syncReport
 	run := func(want ...string) string {
 		t.Helper()
 		calls = nil
+		report = syncReport{}
 		old := marker
-		_, err := client.withWorkspace(context.Background(), root, func(s sandboxSession, gen, _ string, _ bool) error {
+		_, err := client.withWorkspace(context.Background(), root, &report, func(s sandboxSession, gen string) error {
 			calls = append(calls, "push")
 			if gen != marker || gen == "" || s.ID != "s1" {
 				t.Fatal(gen, s)
 			}
-			saved, err := client.manifestGeneration()
+			saved, err := client.manifestGeneration(&report)
 			if err != nil || saved != gen {
 				t.Fatal("manifest not ready", saved, err)
 			}
@@ -127,6 +129,9 @@ func TestSandboxWorkspaceGenerations(t *testing.T) {
 	if old := run("marker", "generation", "push"); old == marker {
 		t.Fatal("marker reused")
 	}
+	if report.PendingCleared != 1 || report.ManifestReset {
+		t.Fatal(report)
+	}
 	if _, err := os.Lstat(pending); !os.IsNotExist(err) {
 		t.Fatal("old pending directory retained")
 	}
@@ -135,6 +140,9 @@ func TestSandboxWorkspaceGenerations(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("marker", "generation", "push")
+	if !report.ManifestReset || report.PendingCleared != 0 {
+		t.Fatal(report)
+	}
 }
 
 func TestSandboxSetupOutput(t *testing.T) {
@@ -199,7 +207,7 @@ func TestPrepareWorkspaceRecoversEndedSessionOnce(t *testing.T) {
 				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 			sent := false
-			session, err := client.withWorkspace(context.Background(), dir.Name(), func(state sandboxSession, generation, _ string, _ bool) error {
+			session, err := client.withWorkspace(context.Background(), dir.Name(), &syncReport{}, func(state sandboxSession, generation string) error {
 				if state.ID != "new" || generation != "seen" {
 					t.Fatal(state, generation)
 				}
