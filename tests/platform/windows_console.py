@@ -133,11 +133,12 @@ def fixture(work):
             requests.append(payload)
             if index < len(calls):
                 name, args = calls[index]
-                delta = {"tool_calls": [{"index": 0, "id": f"w{index}", "type": "function",
+                delta = {"tool_calls": [{"index": 0, "id": f"w{index}-{name}", "type": "function",
                          "function": {"name": name, "arguments": json.dumps(args)}}]}
                 reason = "tool_calls"
             else:
-                delta, reason = {"content": "Windows session resumed."}, "stop"
+                reply = "Watching the Windows worker." if calls[-1][0] == "monitor" else "Windows session resumed."
+                delta, reason = {"content": reply}, "stop"
             chunk = {"choices": [{"delta": delta, "finish_reason": reason}]}
             body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
             self.send_response(200)
@@ -239,7 +240,7 @@ def exercise(tmp):
             requests.clear()
             calls[:] = [("monitor", {"action": "start", "command": "python worker.py", "label": "worker"})]
             console.line("Watch the Windows worker.")
-            console.expect("Windows session resumed.", process, after="Started monitor")
+            console.expect("gx>", process, after="Watching the Windows worker.")
             assert len(requests) == 2
             result = requests[-1]["messages"][-1]["content"]
             assert "(worker) started" in result, result
