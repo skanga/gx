@@ -773,6 +773,9 @@ func (c *Client) baseURL() string {
 		base, _ := gateway.Origin()
 		return base
 	}
+	if c.Protocol == "google" {
+		return "https://generativelanguage.googleapis.com/v1beta"
+	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base
 	}

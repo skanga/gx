@@ -591,6 +591,9 @@ func run() error {
 			configured[c.Name] = c
 		}
 	}
+	if verb == "models" && !slices.Contains(names, "google") {
+		names = append(names, "google")
+	}
 	explicitProvider := *protocol
 	if verb == "provider" {
 		if len(command) != 2 || !slices.Contains(names, subcommand) {
@@ -622,6 +625,10 @@ func run() error {
 		}
 		if protocol == "codex" && *base != "" {
 			client.APIKey = os.Getenv("GX_API_KEY")
+		}
+		if protocol == "google" {
+			client.APIKey = os.Getenv("GEMINI_API_KEY")
+			client.BaseURL = ""
 		}
 		if protocol == "chat" {
 			client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))

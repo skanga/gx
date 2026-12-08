@@ -154,6 +154,9 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 }
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.Protocol == "google" {
+		return c.googleModels(ctx)
+	}
 	if c.Protocol == "gateway" {
 		cat, err := gateway.FetchPrivateCatalog(ctx)
 		if err != nil {

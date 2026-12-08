@@ -1,0 +1,126 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"}
+var geminiID = regexp.MustCompile("^[a-z0-9._-]+$")
+var nonChatModels = strings.Fields("-tts -image nano-banana lyria transcribe embedding -live native-audio computer-use robotics deep-research antigravity genie")
+
+type listedGoogleModel struct {
+	Name                              string
+	InputTokenLimit, OutputTokenLimit uint64
+	SupportedGenerationMethods        []string
+}
+
+func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
+	known := slices.Contains(geminiLineup, id) || id == "gemini-flash-lite-latest"
+	limit := func(value uint64, fallback uint32) uint32 {
+		if known || value == 0 {
+			return fallback
+		}
+		return uint32(min(value, math.MaxUint32))
+	}
+	levels := []string{}
+	switch id {
+	case "gemini-4-neon", "gemini-4-hydrogen":
+		levels = []string{"low", "medium", "high", "xhigh"}
+	case "gemini-4-carbon":
+		levels = []string{"low", "medium", "high"}
+	case "gemini-3.5-flash-lite", "gemini-flash-lite-latest":
+		levels = []string{"minimal", "low", "medium", "high"}
+	}
+	return CatalogModel{ID: id, Source: "google", Capabilities: &Capabilities{
+		ImageInput: &known, Efforts: levels,
+		ContextWindow:   limit(listed.InputTokenLimit, 1048576),
+		MaxOutputTokens: limit(listed.OutputTokenLimit, 65536),
+	}}
+}
+
+func (c *Client) googleModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.APIKey != "" {
+		timed, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if rows := c.googleLiveModels(timed); len(rows) > 0 {
+			return rows, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var rows []CatalogModel
+	for _, id := range geminiLineup {
+		rows = append(rows, googleCatalogRow(id, listedGoogleModel{}))
+	}
+	return rows, nil
+}
+
+func (c *Client) googleLiveModels(ctx context.Context) []CatalogModel {
+	query := url.Values{"pageSize": {"1000"}}
+	seen := map[string]bool{}
+	var rows []CatalogModel
+	count := 0
+	for range 4 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/models?"+query.Encode(), nil)
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("x-goog-api-key", c.APIKey)
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return nil
+		}
+		const bound = 1 << 20
+		data, err := io.ReadAll(io.LimitReader(resp.Body, bound+1))
+		resp.Body.Close()
+		var page struct {
+			Models        []listedGoogleModel
+			NextPageToken string
+		}
+		if resp.StatusCode != 200 || err != nil || len(data) > bound || !utf8.Valid(data) || json.Unmarshal(data, &page) != nil {
+			return nil
+		}
+		count += len(page.Models)
+		if count > 512 {
+			return nil
+		}
+		for _, m := range page.Models {
+			id, ok := strings.CutPrefix(m.Name, "models/")
+			if !ok || seen[id] || len(id) > 1024 || !geminiID.MatchString(id) {
+				continue
+			}
+			if strings.HasPrefix(id, "gemini-2.5-") || !slices.Contains(m.SupportedGenerationMethods, "generateContent") {
+				continue
+			}
+			if slices.ContainsFunc(nonChatModels, func(marker string) bool { return strings.Contains(id, marker) }) {
+				continue
+			}
+			seen[id] = true
+			rows = append(rows, googleCatalogRow(id, m))
+		}
+		if page.NextPageToken == "" {
+			rank := func(id string) int {
+				i := slices.Index(geminiLineup[:3], id)
+				if i < 0 {
+					return 3
+				}
+				return i
+			}
+			slices.SortStableFunc(rows, func(a, b CatalogModel) int { return rank(a.ID) - rank(b.ID) })
+			return rows
+		}
+		query.Set("pageToken", page.NextPageToken)
+	}
+	return nil
+}
