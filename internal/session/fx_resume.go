@@ -343,17 +343,20 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 	for _, r := range step.Results {
 		answered[r.ID] = true
 	}
-	uncertain := func(c InspectCall, wasRunning bool) {
-		result := fxUnfinishedResult(c)
-		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
-		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{RunningAtInterruption: wasRunning, InspectResult: result, ProviderResult: c.ProviderResult}})
-		messages = append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: result.Output, ToolFailed: true})
-	}
 	for _, c := range step.Calls {
 		if !answered[c.ID] {
-			uncertain(c, false)
+			messages = appendFXUncertainResult(state, messages, c, false)
 		}
 	}
+	messages = appendFXRunningMessages(state, messages, running, seenCalls)
+	state.Messages = append(state.Messages, *prompt)
+	state.Messages = append(state.Messages, messages...)
+	state.Interrupted = false
+	state.SuspendedSystem = new(string)
+	state.TurnRunning = crashed
+}
+
+func appendFXRunningMessages(state *snapshot, messages []model.Message, running InspectStep, seenCalls map[string]bool) []model.Message {
 	batch := model.Message{Role: "assistant"}
 	if running.Assistant != nil {
 		batch.Content = *running.Assistant
@@ -367,15 +370,18 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 		messages = append(messages, batch)
 		for _, c := range running.Calls {
 			if !seenCalls[c.ID] {
-				uncertain(c, true)
+				messages = appendFXUncertainResult(state, messages, c, true)
 			}
 		}
 	}
-	state.Messages = append(state.Messages, *prompt)
-	state.Messages = append(state.Messages, messages...)
-	state.Interrupted = false
-	state.SuspendedSystem = new(string)
-	state.TurnRunning = crashed
+	return messages
+}
+
+func appendFXUncertainResult(state *snapshot, messages []model.Message, c InspectCall, wasRunning bool) []model.Message {
+	result := fxUnfinishedResult(c)
+	call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+	state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{RunningAtInterruption: wasRunning, InspectResult: result, ProviderResult: c.ProviderResult}})
+	return append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: result.Output, ToolFailed: true})
 }
 
 // fx recovery v1 records encode the clean-exit flag in bit zero. Only trust

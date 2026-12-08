@@ -404,7 +404,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				}
 				turn.Call = &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
 				if op := operations[c.ID]; op.Legacy != nil {
-					turn.Call.ProviderResult = op.Legacy.ProviderResult
+					if string(op.Legacy.ProviderResult) != "null" {
+						turn.Call.ProviderResult = op.Legacy.ProviderResult
+					}
 					turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
 				}
 				if m.Content != "" {
@@ -450,7 +452,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
 		}
-		if turn != nil && m.TurnSummary != nil {
+		if turn != nil && m.TurnSummary != nil && !m.TurnSummary.FXJournalOrigin {
 			turn.CancellationOrigin = m.TurnSummary.CancellationOrigin
 		}
 		if turn != nil && m.InterruptedReply != "" {

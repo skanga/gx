@@ -134,6 +134,13 @@ func TestFXContinuationHistory(t *testing.T) {
 					t.Fatalf("running step: %+v", failed)
 				}
 			}
+			fork, err := ForkID(root, repo, id)
+			requireOK(t, err)
+			forked, err := Inspect(root, repo, fork.ForkID, 0)
+			requireOK(t, err)
+			if len(forked.History) != want || len(forked.History[want-1].Execution.Steps) != steps {
+				t.Fatalf("forked history: %+v", forked)
+			}
 			// Insert a compaction while fx is holding the first attempt.
 			writeJournal(slices.Insert(slices.Clone(records), beforeContinuation, `"kind":"compacted","data":{"summary":"earlier work","removed_turn_count":7,"compaction_count":9}`))
 			compacted, err := Inspect(root, repo, id, 0)

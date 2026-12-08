@@ -22,6 +22,7 @@ type fxLogTurn struct {
 	stopped    bool
 	superseded bool
 	skip, join bool
+	extended   bool
 	crashes    uint8
 }
 
@@ -155,6 +156,7 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 					continue
 				}
 				turn.join = true
+				held[len(held)-1].extended = true
 			} else {
 				for _, old := range held {
 					old.skip = true

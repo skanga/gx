@@ -10,9 +10,11 @@ type InterruptionDetails struct {
 // TurnSummary is stored with the last message of a settled turn.
 type TurnSummary struct {
 	CancellationOrigin string `json:",omitempty"`
-	CompletedMS        int64
-	DurationMS         int64
-	Input, Output      uint64
+	// fx v2 uses the origin when resuming but omits it from session detail.
+	FXJournalOrigin bool `json:",omitempty"`
+	CompletedMS     int64
+	DurationMS      int64
+	Input, Output   uint64
 }
 
 // TokenEstimator counts four-byte groups within ASCII-whitespace-delimited

@@ -161,7 +161,7 @@ func repairFXJournal(t *testing.T, crashed bool) {
 	} else {
 		line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo repeated > duplicate\"}"}`)
 		line(`"kind":"item","turn":1,"type":"interruption","data":{"reason":"cancelled","files":[]}`)
-		line(`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`)
+		line(`"kind":"turn_interrupted","turn":1,"reason":"cancel"`)
 	}
 	write("log.jsonl", journal.Bytes())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

@@ -40,7 +40,7 @@ func TestFXCatalogJournalAndInterruptedDetail(t *testing.T) {
 	journal := header + frame(`{"v":1,"seq":2,"ts":2,"kind":"set","key":"title","value":"hello"`) +
 		frame(`{"v":1,"seq":3,"ts":3,"kind":"turn_started","turn":1`) +
 		frame(`{"v":1,"seq":4,"ts":4,"kind":"item","turn":1,"type":"user","data":{"text":"hello","images":[]}`) +
-		frame(`{"v":1,"seq":5,"ts":5,"kind":"turn_interrupted","turn":1`)
+		frame(`{"v":1,"seq":5,"ts":5,"kind":"turn_interrupted","turn":1,"reason":"cancel"`)
 	write(log, journal+"partial")
 	entries, err := fxCatalog(base)
 	if err != nil || len(entries) != 0 {
@@ -272,8 +272,8 @@ func TestFXResumeExplicitlyInterruptedCall(t *testing.T) {
 		`"kind":"item","turn":1,"type":"user","data":{"text":"update the file","images":[]}`,
 		`"kind":"item","turn":1,"type":"assistant","data":{"text":"old pending text"}`,
 		`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"active","tool_name":"run_command","arguments_json":"{\"command\":\"slow\"}"}`,
-		fmt.Sprintf(`"kind":"item","turn":1,"type":"interruption","data":{"partial_text":"stopping","reason":"cancelled","files":[],"command_replay_ref":%q,"command_replay_bytes":%d}`, handle, len(frame)),
-		`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`,
+		fmt.Sprintf(`"kind":"item","turn":1,"type":"interruption","data":{"partial_text":"stopping","reason":"cancelled","cancellation_origin":"compaction","files":[],"command_replay_ref":%q,"command_replay_bytes":%d}`, handle, len(frame)),
+		`"kind":"turn_interrupted","turn":1,"reason":"cancel"`,
 	} {
 		line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, record)
 		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
@@ -282,6 +282,15 @@ func TestFXResumeExplicitlyInterruptedCall(t *testing.T) {
 	for range 2 {
 		s, err := OpenID(profile, repo, dir)
 		requireOK(t, err)
+		messages := s.Messages()
+		if last := messages[len(messages)-1]; last.TurnSummary == nil || last.TurnSummary.CancellationOrigin != "compaction" {
+			t.Fatal("resume lost the cancellation origin")
+		}
+		detail, err := Inspect(profile, repo, id, 0)
+		requireOK(t, err)
+		if len(detail.History) != 1 || detail.History[0].CancellationOrigin != "" {
+			t.Fatal(detail)
+		}
 		h := s.ContextMessages()
 		if len(h) != 4 || h[3].Content != fxAbortedTurnContext || h[1].Content != "stopping" || len(h[1].Calls) != 1 || h[1].Calls[0].ID != "active" || h[2].ToolCallID != "active" || !strings.Contains(h[2].Content, "<command_output_handle>"+handle+"</command_output_handle>") || !h[2].ToolFailed || s.HasPendingTurn() {
 			t.Fatalf("resume history %+v", h)

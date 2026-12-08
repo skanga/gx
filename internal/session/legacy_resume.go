@@ -388,6 +388,11 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		reply = nil
 	}
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
+		stopped := kind == "fx_interrupted"
+		fxPieceEnd := kind == "fx_interruption_piece"
+		if stopped || fxPieceEnd {
+			kind = "interrupted"
+		}
 		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
@@ -784,6 +789,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				}
 				state.Operations[op].Legacy.Files = append(state.Operations[op].Legacy.Files, end.Files...)
 			}
+			if stopped {
+				messages = appendFXRunningMessages(state, messages, running, seenCalls)
+			}
 			var summary *model.TurnSummary
 			if v := end.Summary; v != nil {
 				summary = &model.TurnSummary{CompletedMS: v.Completed, DurationMS: v.Duration, Input: v.Tokens.Input, Output: v.Tokens.Output}
@@ -793,6 +801,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 					summary = &model.TurnSummary{}
 				}
 				summary.CancellationOrigin = end.Origin
+				summary.FXJournalOrigin = fxPieceEnd
 			}
 			prompt.ImportedInterruption = kind == "interrupted"
 			state.Messages = append(state.Messages, *prompt)

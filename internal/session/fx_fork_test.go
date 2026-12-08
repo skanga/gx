@@ -102,3 +102,75 @@ func TestForkFXJournalFromFork(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestForkFXInterruptedTurn(t *testing.T) {
+	for _, scenario := range []string{"end before commit", "running tool", "failure before prompt", "unknown reason"} {
+		t.Run(scenario, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			const source = "stoppedFXTurn"
+			records := []string{`"kind":"turn_started","turn":1`}
+			if scenario != "failure before prompt" {
+				records = append(records, `"kind":"item","turn":1,"type":"user","data":{"text":"check","images":[]}`)
+			}
+			switch scenario {
+			case "end before commit":
+				records = append(records, `"kind":"item","turn":1,"type":"assistant","data":{"text":"done"}`, `"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`, `"kind":"turn_interrupted","turn":1,"reason":"cancel"`)
+			case "running tool":
+				records = append(records, `"kind":"item","turn":1,"type":"assistant_running","data":{"text":"checking"}`, `"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"run1","tool_name":"shell","arguments_json":"{}"}`, `"kind":"turn_interrupted","turn":1,"reason":"crash"`)
+			case "failure before prompt":
+				records = append(records, `"kind":"turn_interrupted","turn":1,"reason":"failed"`)
+			case "unknown reason":
+				records = append(records, `"kind":"turn_interrupted","turn":1,"reason":"unknown"`)
+			}
+			fxFamilyFixture(t, home, repo)(source, "root", "", records...)
+			fork, err := ForkID(home, repo, source)
+			if scenario == "unknown reason" {
+				if !errors.Is(err, ErrInvalidSessionFormat) {
+					t.Fatal(err)
+				}
+				return
+			}
+			requireOK(t, err)
+			if scenario == "running tool" {
+				recovered, err := Recover(home, repo, source)
+				requireOK(t, err)
+				d, err := Inspect(home, repo, recovered.RecoveredID, 0)
+				requireOK(t, err)
+				if len(d.History) != 1 || d.History[0].Kind != "interrupted" || d.History[0].Execution == nil || len(d.History[0].Execution.Steps) != 1 {
+					t.Fatal(d)
+				}
+			}
+			s, err := OpenStoredID(home, repo, fork.ForkID)
+			requireOK(t, err)
+			if s.HasPendingTurn() {
+				t.Fatal("fork reopened a finished request")
+			}
+			requireOK(t, s.Close())
+			d, err := Inspect(home, repo, fork.ForkID, 0)
+			requireOK(t, err)
+			if scenario == "failure before prompt" {
+				if d.Total != 0 {
+					t.Fatal(d)
+				}
+				return
+			}
+			if len(d.History) != 1 {
+				t.Fatal(d)
+			}
+			turn := d.History[0]
+			if scenario == "end before commit" {
+				if turn.Kind != "assistant" || turn.Assistant == nil || *turn.Assistant != "done" {
+					t.Fatal(turn)
+				}
+				return
+			}
+			if turn.Kind != "interrupted" || turn.Execution == nil || len(turn.Execution.Steps) != 1 {
+				t.Fatal(turn)
+			}
+			step := turn.Execution.Steps[0]
+			if step.Assistant == nil || *step.Assistant != "checking" || len(step.Results) != 1 || step.Results[0].ID != "run1" || step.Results[0].Output != fxUnfinishedToolResult {
+				t.Fatal(step)
+			}
+		})
+	}
+}

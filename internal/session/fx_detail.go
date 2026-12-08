@@ -133,6 +133,9 @@ func (v fxJournalView) inspect(id string, tail int, wantRoot bool) (Detail, erro
 		if err := apply(int(r.Seq), kind, data); err != nil {
 			return err
 		}
+		if r.Type == "interruption" && len(result.History) > n {
+			result.History[n].CancellationOrigin = ""
+		}
 		if r.Kind == "turn_interrupted" && kind == "interrupted" && len(result.History) > n {
 			appendFXRunningStep(&result.History[n], running, represented)
 		}
@@ -265,7 +268,13 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 				end = r.Type
 				kind := "turn_completed"
 				if end == "interruption" {
+					if !validFXInterruption(data) {
+						return ErrInvalidSessionFormat
+					}
 					kind = "interrupted"
+					if observe != nil {
+						kind = "fx_interruption_piece"
+					}
 				}
 				return apply(r, kind, data)
 			}
@@ -276,29 +285,36 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			open = 0
 			previous := end
 			end = ""
-			if previous == "turn_end" && (r.Kind == "turn_committed" || r.Reason == "crash" || r.Reason == "closed") {
+			if r.Kind == "turn_interrupted" {
+				switch r.Reason {
+				case "cancel", "failed", "closed", "crash":
+				default:
+					return ErrInvalidSessionFormat
+				}
+			}
+			if previous == "turn_end" {
 				return nil
 			}
-			if r.Kind != "turn_interrupted" || previous == "turn_end" {
+			if r.Kind != "turn_interrupted" {
 				return ErrInvalidSessionFormat
 			}
 			if previous == "interruption" {
 				return nil
 			}
-			if v.cancelTurn != 0 && r.Turn == v.cancelTurn && !hasUser {
+			if !hasUser {
 				empty++
 				return nil
 			}
-			if r.Reason == "crash" || r.Reason == "closed" {
-				if !hasUser {
-					empty++
-					return nil
-				}
-				if observe != nil {
-					return resume(r)
-				}
+			// The source may resume an unfinished request after a crash or close.
+			// Fork and recovery read a pinned prefix and finish its last turn.
+			if observe != nil && (v.file == nil || turn.extended) && (r.Reason == "crash" || r.Reason == "closed") {
+				return resume(r)
 			}
-			return apply(r, "interrupted", json.RawMessage(`{"files":[]}`))
+			kind := "interrupted"
+			if observe != nil {
+				kind = "fx_interrupted"
+			}
+			return apply(r, kind, json.RawMessage(`{"files":[]}`))
 		case "compacted":
 			return apply(r, "fx_compacted", r.Data)
 		}
@@ -338,6 +354,25 @@ func joinFXDetail(head InspectTurn, tail *InspectTurn) {
 	last.Files = append(first.Files, last.Files...)
 	last.ModelCalls = append(first.ModelCalls, last.ModelCalls...)
 	last.WorkspaceCaptures = append(first.WorkspaceCaptures, last.WorkspaceCaptures...)
+}
+
+// The v2 interruption piece carries its reason separately from the journal
+// boundary. fx only accepts the fields in its persisted interruption schema.
+func validFXInterruption(raw json.RawMessage) bool {
+	origin := "turn"
+	wire := struct {
+		Reason   string
+		Partial  *string `json:"partial_text"`
+		Replay   *string `json:"command_replay_ref"`
+		Size     *uint64 `json:"command_replay_bytes"`
+		Artifact *string `json:"command_artifact_ref"`
+		Files    json.RawMessage
+		Summary  json.RawMessage `json:"turn_summary"`
+		Origin   *string         `json:"cancellation_origin"`
+	}{Origin: &origin}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return d.Decode(&wire) == nil && (wire.Reason == "cancelled" || wire.Reason == "failed") && wire.Origin != nil && (*wire.Origin == "turn" || *wire.Origin == "compaction")
 }
 
 func appendFXRunningStep(turn *InspectTurn, running InspectStep, represented map[string]bool) {
