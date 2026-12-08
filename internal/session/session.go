@@ -648,7 +648,7 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Rename(f.Name(), s.path); err != nil {
+	if err = replaceSnapshot(f.Name(), s.path); err != nil {
 		return err
 	}
 	s.transcriptRevision++
