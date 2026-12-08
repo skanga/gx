@@ -180,7 +180,12 @@ export function createSubscriptionAuthorizer(specs, { credentials, onCredentials
 
   return {
     /** The spec that authorizes requests to `endpoint` (origin and path), if any. */
-    specFor: (endpoint) => specs.find((spec) => spec.matches(endpoint)),
+    specFor(endpoint) {
+      let url;
+      try { url = new URL(endpoint); } catch { return undefined; }
+      if (url.username || url.password) return undefined;
+      return specs.find(spec => spec.matches(url.origin + url.pathname));
+    },
     /** Sends one request with credentials, refreshing once after a 401. */
     async fetch(spec, endpoint, hostFetch, input, init = {}) {
       // Resolve the actual destination before consulting the host for secrets.

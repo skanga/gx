@@ -5,6 +5,7 @@ import { createCredentialMemory, createSubscriptionAuthorizer } from "./subscrip
 import { codexSubscription } from "./chatgpt.mjs";
 import { grokSubscription } from "./grok.mjs";
 import { googleApiKeySpec } from "./google.mjs";
+import { customProviderDefinition, customProviderSpec } from "./custom-provider.mjs";
 
 const codex = "https://chatgpt.com/backend-api/codex/responses";
 const google = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -121,4 +122,46 @@ test("a failed host write can persist the same rotation on the next request", as
   assert.equal(await response.text(), "ok");
   assert.equal(writes, 2);
   assert.equal(rotations, 1);
+});
+
+test("custom OpenAI-compatible providers authorize only their chat endpoint", async () => {
+  const definition = customProviderDefinition({
+    name: "local", baseUrl: "http://127.0.0.1:8080/v1/",
+    models: { fixture: { contextWindow: 8192, maxOutputTokens: 1024, supportsToolUse: true } },
+    titleModel: "fixture",
+  });
+  const url = "http://127.0.0.1:8080/v1/chat/completions";
+  assert.equal(definition.chatUrl, url);
+  assert.deepEqual(JSON.parse(definition.json).local, {
+    protocol: "openai-chat-completions", base_url: "http://127.0.0.1:8080/v1/",
+    auth: { type: "none" }, title_model: "fixture",
+    model_metadata: { fixture: { context_window: 8192, max_output_tokens: 1024, supports_tool_use: true } },
+  });
+  const spec = customProviderSpec(definition, () => "session");
+  const auth = createSubscriptionAuthorizer([spec], {
+    credentials(req) { assert.deepEqual(req, { provider: "local", sessionId: "session" }); return { apiKey: "local-key" }; },
+  });
+  assert.equal(auth.specFor(new URL(url + "?stream=true")), spec);
+  for (const other of [url + "/extra", url.replace(":8080", ":8081"), url.replace("/chat/completions", "/models")]) {
+    assert.equal(auth.specFor(other), undefined);
+    await assert.rejects(auth.fetch(spec, url, assert.fail, other), /destination/);
+  }
+  const response = await auth.fetch(spec, url, (_input, init) => {
+    assert.equal(init.headers.get("authorization"), "Bearer local-key");
+    return new Response("bad local-key", { status: 403 });
+  }, url);
+  assert.equal(await response.text(), "bad *********");
+});
+
+test("custom provider settings preserve arbitrary model IDs and reject invalid definitions", () => {
+  const provider = { name: "custom", baseUrl: "https://models.example/v1" };
+  const models = JSON.parse('{"__proto__":{"supportsVision":true}}');
+  const def = customProviderDefinition({ ...provider, models });
+  assert.deepEqual(JSON.parse(def.json).custom.model_metadata["__proto__"], { supports_vision: true });
+  for (const invalid of [
+    { ...provider, name: "CoDeX" }, { ...provider, baseUrl: "http://models.example" },
+    { ...provider, baseUrl: "https://user:pass@models.example" },
+    { ...provider, modelDefaults: { constructor: false } },
+    { ...provider, models: { first: { contextWindow: 10, maxOutputTokens: 10 } } },
+  ]) assert.throws(() => customProviderDefinition(invalid));
 });

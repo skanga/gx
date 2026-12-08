@@ -291,3 +291,5 @@ const response = await auth.fetch(codexSubscription, url, fetch, url, {
 ```
 
 The host supplies `readCredentials`, `saveCredentials`, and the session ID. Hosts with multiple authorizers can share a `createCredentialMemory()` instance to coordinate refreshes. Hosts with multiple processes can supply `refreshLock(request, refresh)` and await `refresh()` while holding the account lock.
+
+For a custom OpenAI-compatible server, import `customProviderDefinition` and `customProviderSpec` from `./sdk/custom-provider.mjs`. Pass an object with `name`, `baseUrl`, and optional model settings to `customProviderDefinition`, then pass its result and a session ID callback to `customProviderSpec`. The host supplies `{ apiKey }` for the configured chat endpoint. The generated settings JSON contains the provider configuration without the key.
