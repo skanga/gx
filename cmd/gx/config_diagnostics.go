@@ -77,7 +77,7 @@ func projectSettingFix(key, file string) string {
 		return "use /permissions to select the profile default"
 	case "permission":
 		return "use /allowlist to manage permission rules"
-	case "model", "models":
+	case "model", "models", "grok_model", "codex_model":
 		return "use /model to select a model"
 	case "prompt_history":
 		return "use gx config set prompt_history.enabled true or false"

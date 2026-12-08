@@ -385,7 +385,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	defer s.Close()
 	defer w.CloseShellJobs()
-	if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, o.explicitProvider) {
+	if saved := s.SavedConnection(); provider.ShouldRestoreSessionConnection(saved, o.explicitProvider) {
 		client, err = provider.RestoreSessionClient(saved, client, names, newClient)
 		if err != nil {
 			return o.inputFailure(1, "SessionError", err.Error())

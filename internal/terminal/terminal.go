@@ -784,7 +784,7 @@ func (t *Terminal) resume(id string) error {
 }
 
 func (t *Terminal) switchSession(next *session.Session) error {
-	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.IsCustomSessionConnection(next.SavedConnection()) && !provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
+	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.ShouldRestoreSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
 		target, err := provider.RestoreSessionClient(next.SavedConnection(), current, t.ProviderNames, t.NewProvider)
 		if err != nil {
 			next.Close()

@@ -7,7 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"gx/internal/filelock"
+	"gx/internal/model"
+	"strings"
 )
 
 const ModelsFile = "model-preferences.json"
@@ -35,7 +36,107 @@ func modelPreferences(root string) (map[string]string, error) {
 	return ids, nil
 }
 
+type ModelSetting struct{ Key, Value string }
+
+type ModelSettings []ModelSetting
+
+func (fields ModelSettings) Value(key string) string {
+	for _, field := range fields {
+		if field.Key == key {
+			return field.Value
+		}
+	}
+	return ""
+}
+
+// ReadModelSettings reads only the profile. Project files cannot choose which
+// provider receives the conversation. Keep file order for gx config get models.
+func ReadModelSettings(root string) (ModelSettings, error) {
+	data, err := SettingsJSON(root)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, errors.New("invalid profile settings")
+	}
+	members, err := modMembers(data)
+	if err != nil {
+		return nil, fmt.Errorf("invalid profile settings: %w", err)
+	}
+	var fields ModelSettings
+	readModel := func(key string, raw json.RawMessage) error {
+		var id string
+		if json.Unmarshal(raw, &id) != nil || !model.ValidModelID(id) {
+			return fmt.Errorf("invalid model in profile setting %s", key)
+		}
+		fields = append(fields, ModelSetting{key, id})
+		return nil
+	}
+	for _, m := range members {
+		switch m.name {
+		case "provider":
+			var name string
+			if json.Unmarshal(m.raw, &name) != nil || !validProviderName(name) {
+				return nil, errors.New("invalid provider in profile settings")
+			}
+			fields = append(fields, ModelSetting{m.name, name})
+		case "model", "codex_model", "grok_model":
+			if err := readModel(m.name, m.raw); err != nil {
+				return nil, err
+			}
+		case "models":
+			models, err := modMembers(m.raw)
+			if err != nil {
+				return nil, errors.New("models must be an object containing provider model names")
+			}
+			for _, entry := range models {
+				if !validProviderName(entry.name) {
+					return nil, errors.New("invalid provider in models setting")
+				}
+				if err := readModel("models."+entry.name, entry.raw); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return fields, nil
+}
+
+func canonicalProvider(name string) string {
+	switch lower := strings.ToLower(name); lower {
+	case "codex", "gateway", "grok", "google":
+		return lower
+	}
+	return name
+}
+
+func validProviderName(name string) bool { return len(name) <= 64 && providerID.MatchString(name) }
+
+func legacyModelKey(name string) string {
+	switch name {
+	case "gateway":
+		return "model"
+	case "codex", "grok":
+		return name + "_model"
+	}
+	return ""
+}
+
 func Model(root, connection string) (string, error) {
+	fields, err := ReadModelSettings(root)
+	if err != nil {
+		return "", err
+	}
+	name, _, _ := strings.Cut(connection, ":")
+	for i := len(fields) - 1; i >= 0; i-- {
+		k, ok := strings.CutPrefix(fields[i].Key, "models.")
+		if ok && canonicalProvider(k) == name {
+			return fields[i].Value, nil
+		}
+	}
+	if id := fields.Value(legacyModelKey(name)); id != "" {
+		return id, nil
+	}
 	ids, err := modelPreferences(root)
 	return ids[connection], err
 }
@@ -44,42 +145,49 @@ func SaveModel(root, connection, id string) error {
 	return saveModelChoice(root, connection, id, "")
 }
 
-// SelectProvider stores the active protocol and its selected model together.
 func SelectProvider(root, protocol, connection, id string) error {
 	return saveModelChoice(root, connection, id, protocol)
 }
 
 func SelectedProvider(root string) (string, error) {
-	ids, err := modelPreferences(root)
+	fields, err := ReadModelSettings(root)
 	if err != nil {
 		return "", err
 	}
-	return ids["provider"], nil
+	if name := fields.Value("provider"); name != "" {
+		return canonicalProvider(name), nil
+	}
+	ids, err := modelPreferences(root)
+	return ids["provider"], err
 }
 
 func saveModelChoice(root, connection, id, protocol string) error {
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
+	name, _, _ := strings.Cut(connection, ":")
+	if !validProviderName(name) || !model.ValidModelID(id) || protocol != "" && protocol != name {
+		return errors.New("invalid provider or model selection")
 	}
-	lock, err := filelock.Try(filepath.Join(root, ModelsFile+".lock"))
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	ids, err := modelPreferences(root)
-	if err != nil || (ids[connection] == id && (protocol == "" || ids["provider"] == protocol)) {
-		return err
-	}
-	ids[connection] = id
-	if protocol != "" {
-		ids["provider"] = protocol
-	}
-	data, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	if len(data) > 1<<20 {
-		return errors.New("model preferences exceed the size limit")
-	}
-	return replaceFile(filepath.Join(root, ModelsFile), data)
+	_, err := editSettings(root, nil, true, func(doc map[string]any) (bool, error) {
+		models, ok := doc["models"].(map[string]any)
+		if _, exists := doc["models"]; exists && !ok {
+			return false, errors.New("models must be an object containing provider model names")
+		}
+		if models == nil {
+			models = make(map[string]any)
+			doc["models"] = models
+		}
+		changed := models[name] != id
+		models[name] = id
+		if protocol != "" && doc["provider"] != protocol {
+			doc["provider"] = protocol
+			changed = true
+		}
+		if key := legacyModelKey(name); key != "" {
+			if _, ok := doc[key]; ok {
+				delete(doc, key)
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	return err
 }

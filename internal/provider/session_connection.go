@@ -42,6 +42,18 @@ func IsCustomSessionConnection(saved string) bool {
 	return ok && name != "chat" && name != "codex" && name != "gateway"
 }
 
+// Restore named built-ins from imported fx sessions as well as bound gx connections.
+func ShouldRestoreSessionConnection(saved, explicit string) bool {
+	if OverridesSessionConnection(saved, explicit) {
+		return false
+	}
+	switch saved {
+	case "gateway", "google", "codex", "grok", "chat":
+		return true
+	}
+	return IsCustomSessionConnection(saved)
+}
+
 // An explicit provider change on resume uses the newly selected connection.
 func OverridesSessionConnection(saved, explicit string) bool {
 	name, _, _ := strings.Cut(saved, ":")

@@ -109,6 +109,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 	if op == "schema" {
 		return schemas.Write(out, project)
 	}
+	modelKey := len(words) > 1 && (slices.Contains([]string{"models", "model", "grok_model", "codex_model"}, words[1]) || strings.HasPrefix(words[1], "models."))
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
 	shortcutKey := len(words) > 1 && (words[1] == "shortcuts" || strings.HasPrefix(words[1], "shortcuts."))
 	var chord, field string
@@ -141,7 +142,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -298,15 +299,27 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		if !workspace && (key == "" || key == "provider") {
-			selected, err := profile.SelectedProvider(root)
+		if !workspace && (key == "" || modelKey || key == "provider") {
+			fields, err := profile.ReadModelSettings(root)
 			if err != nil {
 				return err
 			}
-			if selected != "" {
-				entries = append(entries, configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""})
-			} else if key == "provider" && !global {
-				entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
+			for _, field := range fields {
+				k, v := field.Key, field.Value
+				if key == "" || key == k || key == "models" && strings.HasPrefix(k, "models.") {
+					entries = append(entries, configEntry{k, v, "global", filepath.Join(root, profile.SettingsFile), "", ""})
+				}
+			}
+			if fields.Value("provider") == "" && (key == "" || key == "provider") {
+				selected, err := profile.SelectedProvider(root)
+				if err != nil {
+					return err
+				}
+				if selected != "" {
+					entries = append(entries, configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""})
+				} else if key == "provider" && !global {
+					entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
+				}
 			}
 		}
 		for _, k := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
@@ -430,7 +443,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -452,7 +465,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -496,7 +509,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -533,6 +546,9 @@ func configCommand(root string, args []string, out io.Writer) error {
 	}
 	if key == "status_line" {
 		return fail("RefusedConfigSetting", "set status_line.context, status_line.session, or status_line.workspace")
+	}
+	if modelKey {
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use /model in a session")
 	}
 	if key == "provider" {
 		return fail("RefusedConfigSetting", "can't change provider with gx config; use gx provider <name>")

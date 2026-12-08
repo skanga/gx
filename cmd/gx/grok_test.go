@@ -94,11 +94,14 @@ func TestGrokReadFileRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "grok-auth.json"), []byte(grant), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"provider":"grok","grok_model":"old-model","models":{"grok":"grok-fixture"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "-provider", "grok", "-model", "grok-fixture", "-mode", "ask")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "-mode", "ask")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_GROK_TURN_FIXTURE=1", "GX_BASE_URL=https://custom.invalid")
+	cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_GROK_TURN_FIXTURE=1", "GX_BASE_URL=https://custom.invalid", "GX_PROVIDER=", "GX_MODEL=")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +142,9 @@ func TestGrokReadFileRoundTrip(t *testing.T) {
 		t.Fatal("missing session resume command")
 	}
 	id := strings.TrimSpace(saved)
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"provider":"chat","models":{"chat":"another-model"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	resumed := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--json", "What was the module name?")
 	resumed.Dir = repo
 	resumed.Env = append(cmd.Env, "GX_GROK_RESUME_FIXTURE="+id, "GX_PROVIDER=", "GX_MODEL=")
@@ -148,4 +154,51 @@ func TestGrokReadFileRoundTrip(t *testing.T) {
 		t.Fatalf("resume: %v\n%s", err, raw)
 	}
 
+}
+
+// The fx header stores a provider name, while native gx sessions include an endpoint binding.
+func TestImportedGrokSessionRestoresProvider(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(home, os.DirFS("../../testdata/legacy-session")); err != nil {
+		t.Fatal(err)
+	}
+	const id = "IerT7Kltrcr8"
+	path := filepath.Join(home, "sessions", id, "session.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta["workspace_root"], meta["origin_workspace_root"] = cwd, cwd
+	meta["provider"], meta["model"] = "grok", "imported-model"
+	raw, err = json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"provider":"chat","models":{"chat":"wrong-model"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--json", "continue")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_PROVIDER=", "GX_MODEL=")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	var result askResult
+	if err == nil || json.Unmarshal(out, &result) != nil || result.Model != "imported-model" || !strings.Contains(stderr.String(), "run gx login grok") {
+		t.Fatalf("resume: %v\n%s\n%s", err, out, stderr.String())
+	}
 }

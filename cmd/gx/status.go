@@ -124,7 +124,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	auth := client.LocalAuth()
 	field("auth", auth.Source)
 	var connected []string
-	for _, protocol := range []string{"chat", "codex", "gateway", "google"} {
+	for _, protocol := range []string{"chat", "codex", "gateway", "google", "grok"} {
 		state := auth
 		if protocol != client.Protocol {
 			state = newClient(protocol).LocalAuth()

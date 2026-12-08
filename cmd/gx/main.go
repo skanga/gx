@@ -812,7 +812,7 @@ func run() error {
 			}
 			return nil, err
 		}
-		if saved := s.SavedConnection(); provider.IsCustomSessionConnection(saved) && !provider.OverridesSessionConnection(saved, explicitProvider) {
+		if saved := s.SavedConnection(); provider.ShouldRestoreSessionConnection(saved, explicitProvider) {
 			client, err = provider.RestoreSessionClient(saved, client, names, newClient)
 			if err != nil {
 				s.Close()
