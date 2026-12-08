@@ -28,13 +28,16 @@ type LoginUI struct {
 
 // ConnectedNotice identifies the granted account on a single terminal line.
 func ConnectedNotice(email string) string {
-	email = strings.Map(func(r rune) rune {
+	return fmt.Sprintf("Google AI Ultra plan connected (%s).\nRequests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services", displayEmail(email))
+}
+
+func displayEmail(email string) string {
+	return strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
 		}
 		return r
 	}, email)
-	return fmt.Sprintf("Google AI Ultra plan connected (%s).\nRequests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services", email)
 }
 
 func Login(ctx context.Context, ui LoginUI) (string, error) {

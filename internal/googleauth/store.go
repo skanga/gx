@@ -165,6 +165,15 @@ func activeAccount() (*account, error) {
 	return &a, nil
 }
 
+// ConnectedEmail is the terminal-safe label for the active saved plan.
+func ConnectedEmail() (string, error) {
+	a, err := activeAccount()
+	if a == nil || err != nil {
+		return "", err
+	}
+	return displayEmail(a.Email), nil
+}
+
 // HasSession reports whether the profile has an active Google plan login.
 func HasSession() (bool, error) { a, err := activeAccount(); return a != nil, err }
 

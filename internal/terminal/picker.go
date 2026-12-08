@@ -532,26 +532,36 @@ func (t *Terminal) providerPicker(current string) *sessionPicker {
 	return p
 }
 
-func (t *Terminal) googleCredentialPicker(target *provider.Client) *sessionPicker {
-	plan, _ := googleauth.HasSession()
+func (t *Terminal) googleCredentialPicker(target, active *provider.Client) *sessionPicker {
+	email, _ := googleauth.ConnectedEmail()
 	key := target.APIKey != ""
 	if !key {
 		status, err := gateway.GeminiKeyStatus(context.Background())
 		key = err == nil && status != "missing"
 	}
 	p := &sessionPicker{label: "Google credential"}
-	if plan {
-		p.all = append(p.all, pickerItem{id: profile.GoogleSubscription, text: "Google AI Ultra plan", search: "google ai ultra plan"})
+	if email != "" {
+		label := "Google AI Ultra plan · " + email
+		p.all = append(p.all, pickerItem{id: profile.GoogleSubscription, text: label, search: strings.ToLower(label)})
 	}
 	if key {
 		p.all = append(p.all, pickerItem{id: profile.GeminiAPIKey, text: "Gemini API key", search: "gemini api key"})
 	}
-	selected := target.LocalAuth().Source
-	if key && selected != "Google AI Ultra plan" {
-		p.selected = len(p.all) - 1
+	current := active != nil && active.Protocol == "google" && active.Connection == nil
+	if current {
+		target = active
+	}
+	status := target.LocalAuth()
+	if status.Help == "" && len(p.all) > 0 {
+		if key && status.Source != "Google AI Ultra plan" {
+			p.selected = len(p.all) - 1
+		}
+		if current {
+			p.all[p.selected].text += " · current"
+		}
 	}
 	p.all = append(p.all,
-		pickerItem{id: "google_login", text: "Sign in with Google", search: "sign in with google plan"},
+		pickerItem{id: "google_login", text: "Sign in with Google (AI Ultra)", search: "sign in with google plan"},
 		pickerItem{id: "gemini_setup", text: "Paste Gemini API key", search: "paste gemini api key"},
 	)
 	p.items = p.all

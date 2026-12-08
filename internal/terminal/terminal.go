@@ -3888,9 +3888,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					picker = nil
 					prefix = "gx> "
 					if !login && target == "google" {
-						client := t.NewProvider(target)
-						if client.Connection == nil {
-							picker = t.googleCredentialPicker(client)
+						candidate := t.NewProvider(target)
+						if candidate.Connection == nil {
+							picker = t.googleCredentialPicker(candidate, client)
 							prefix = picker.prefix()
 							t.drawPicker(picker, prefix)
 							continue
