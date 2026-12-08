@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -27,4 +28,25 @@ func ContextScalar(s string) string {
 		}
 	}
 	return b.String()
+}
+
+const carriedName = `(?i:(/?(?:scoped-rules|fx-context-update|fx-skill-used)))`
+
+var carriedTag = regexp.MustCompile("<" + carriedName)
+var escapedCarriedTag = regexp.MustCompile("&lt;" + carriedName)
+
+func UnescapeCarriedTags(text string) string {
+	if !strings.Contains(text, "&lt;") {
+		return text
+	}
+	return escapedCarriedTag.ReplaceAllString(text, "<$1")
+}
+
+// EscapeCarriedTags distinguishes literal tool and file content from notes
+// added by the host at a conversation boundary.
+func EscapeCarriedTags(text string) string {
+	if !strings.Contains(text, "<") || !carriedTag.MatchString(text) {
+		return text
+	}
+	return carriedTag.ReplaceAllString(text, "&lt;$1")
 }

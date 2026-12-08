@@ -714,7 +714,20 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.HookSurface == "acp" {
 			teamNote = a.childTeamNote()
 		}
-		history := []model.Message{{Role: "system", Content: system}}
+		instructions := system
+		if p, ok := a.Provider.(interface {
+			TurnSelection(context.Context) model.TurnSelection
+		}); ok {
+			current := turnWorkspace.TurnContext(ctx, p.TurnSelection(ctx), a.PermissionMode())
+			base, err := a.Session.PrepareRuntimeContext(current)
+			if err != nil {
+				return nil, err
+			}
+			if base != "" {
+				instructions += "\n\n" + base
+			}
+		}
+		history := []model.Message{{Role: "system", Content: instructions}}
 		if startNote != "" {
 			history = append(history, model.Message{Role: "system", Content: startNote})
 		}

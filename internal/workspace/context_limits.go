@@ -135,7 +135,7 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string) (text, marker
 			w.ContextNotice(fmt.Sprintf("[context] project instruction file \"%s\" truncated: observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", model.ContextScalar(sourcePath), observed, limit, source, instructionFile))
 		}
 	}
-	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), content), marker, nil
+	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), model.EscapeCarriedTags(content)), marker, nil
 }
 
 func (w *Workspace) instructionOmission(path, rel, reason, repair string) string {

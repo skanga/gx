@@ -95,7 +95,15 @@ func TestEditorCompactionNotice(t *testing.T) {
 				t.Fatal(issue)
 			}
 			s.workers.Wait()
-			if !strings.Contains(lastRequest, `"/compact"`) || !strings.Contains(wire.String(), `"stopReason":"end_turn"`) {
+			var request struct {
+				Messages []struct{ Role, Content string }
+			}
+			if err := json.Unmarshal([]byte(lastRequest), &request); err != nil || len(request.Messages) == 0 {
+				t.Fatal("missing rerun request", err)
+			}
+			last := request.Messages[len(request.Messages)-1]
+			prompt, _, _ := strings.Cut(last.Content, "\n\n<fx-context-update>")
+			if last.Role != "user" || prompt != "/compact" || !strings.Contains(wire.String(), `"stopReason":"end_turn"`) {
 				t.Fatal(lastRequest, wire.String())
 			}
 

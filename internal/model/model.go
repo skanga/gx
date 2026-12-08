@@ -84,7 +84,15 @@ type GatewayReplay struct {
 	Continue        bool              `json:"continue,omitempty"`
 }
 
+type TurnSelection struct {
+	Provider, Model, Effort string
+	Fast, Ultrafast         bool
+}
+
 type Message struct {
+	RuntimeBase   string `json:",omitempty"` // Frozen instructions captured at this boundary.
+	RuntimeUpdate string `json:",omitempty"` // Later instructions applied after this boundary.
+	RuntimeNote   bool   `json:"-"`          // In-conversation system note projected for the provider.
 	// Gateway GPT turns retain their effort decision across retries and resume.
 	TurnEffort     string `json:",omitempty"`
 	EffortUpdate   string `json:",omitempty"`

@@ -682,11 +682,18 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		after := args["content"]
 		if call.Name == "edit_file" {
-			old := args["old_string"]
-			if strings.Count(before, old) != 1 {
+			old, replacement := args["old_string"], args["new_string"]
+			count := strings.Count(before, old)
+			if count == 0 {
+				if shown := model.UnescapeCarriedTags(old); shown != old {
+					old, replacement = shown, model.UnescapeCarriedTags(replacement)
+					count = strings.Count(before, old)
+				}
+			}
+			if count != 1 {
 				return nil, errors.New("old_string must match exactly once; read the current file and retry")
 			}
-			after = strings.Replace(before, old, args["new_string"], 1)
+			after = strings.Replace(before, old, replacement, 1)
 		}
 		if len(after) > maxFileBytes || strings.IndexByte(after, 0) >= 0 {
 			return nil, errors.New("result must fit the text file limit and contain no NUL bytes")

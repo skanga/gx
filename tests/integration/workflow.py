@@ -591,6 +591,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if request.get("providerOptions", {}).get("openai", {}).get("compactionTrigger"):
                     frame = {"type": "custom", "kind": "openai.compaction", "providerMetadata": {"openai": {"itemId": "scheduled-cmp"}}}
                 frames = [frame, {"type": "finish", "finishReason": {"unified": "stop"}}]
+                last = request["prompt"][-1]
+                if last["role"] == "user" and last["content"] == [{"type":"text","text":"Switch to the context-test branch."}]:
+                    frames = [{"type":"tool-call","toolCallId":"change_branch","toolName":"shell",
+                               "input":{"command":"git switch -c context-test"}},
+                              {"type":"finish","finishReason":{"unified":"tool-calls"}}]
                 if self.headers.get("ai-language-model-id") == "anthropic/claude-fable-5.2":
                     frames[:0] = [{"type": "reasoning-start", "id": "r"},
                                   {"type": "reasoning-delta", "id": "r", "delta": "Checking."},
@@ -735,7 +740,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/mcp/"):
             self.handle_mcp(request)
             return
-        prompt = request.get("messages", [{}])[-1].get("content")
+        message = request.get("messages", [{}])[-1]
+        prompt = message.get("content")
+        if message.get("role") == "user" and isinstance(prompt, str):
+            prompt = prompt.partition("\n\n<fx-context-update>")[0]
         if request.get("tools") and any(m.get("content") == parallel_prompt or m.get("content") in parallel_tasks.values()
                                         for m in request.get("messages", [])):
             self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
@@ -3119,7 +3127,10 @@ try:
     t.send(child_prompt.encode())
     t.expect(b"Sent to reviewer")
     t.wait_for(lambda: len(requests) >= 2, "reviewer request")
-    assert len(requests) == 2 and requests[1]["messages"][-1]["content"] == child_prompt, requests
+    assert len(requests) == 2
+    child_input = requests[1]["messages"][-1]
+    assert child_input["role"] == "user" and child_input["content"].startswith(child_prompt + "\n\n<fx-context-update>")
+    assert "permission mode is full-access." in child_input["content"]
     assert any(m.get("content") == "Inspect child fixture." for m in requests[1]["messages"])
     t.expect(b"state=done:app=gx")
     assert not shell_release.exists()
@@ -3179,7 +3190,9 @@ for allow in (False, True):
     deadline = time.monotonic() + 10
     while len(requests) < 2 and time.monotonic() < deadline:
         time.sleep(.01)
-    assert len(requests) == 2 and requests[0]["messages"][-1]["content"] == "Write the child result.", requests
+    assert len(requests) == 2
+    child_input = requests[0]["messages"][-1]
+    assert child_input["role"] == "user" and child_input["content"].partition("\n\n<fx-context-update>")[0] == "Write the child result."
     assert any(m.get("content") == "Inspect child fixture." for m in requests[0]["messages"])
     assert not any(m.get("content") == "Delegate the inspection." for m in requests[0]["messages"])
     assert (repo / "direct-child-result").exists() == allow
@@ -7795,7 +7808,7 @@ def check_scheduled_checkpoint():
     exchange(t, "Remember checkpoint turn 8.")
     resumed = checkpoint_requests[-1]
     def effort_updates(req):
-        return [(m["providerOptions"]["openai"]["reasoningEffortUpdate"], req["prompt"][i+1]["content"][0]["text"])
+        return [(m["providerOptions"]["openai"]["reasoningEffortUpdate"], req["prompt"][i+1]["content"][0]["text"].split("\n", 1)[0])
                 for i, m in enumerate(req["prompt"]) if "reasoningEffortUpdate" in m.get("providerOptions", {}).get("openai", {})]
     assert all(req.get("reasoning") == "high" for req in checkpoint_requests)
     assert effort_updates(block) == [("low", "Remember checkpoint turn 2.")]
@@ -7807,6 +7820,11 @@ def check_scheduled_checkpoint():
     claude = "anthropic/claude-fable-5.2"
     switch(claude)
     exchange(t, "Remember checkpoint turn 9.")
+    switched = checkpoint_requests[-1]["prompt"]
+    assert "model: openai/gpt-6.1-sol" in switched[0]["content"]
+    assert switched[-1]["role"] == "user"
+    switched_text = switched[-1]["content"][0]["text"]
+    assert switched_text.startswith("Remember checkpoint turn 9.\n\n<fx-context-update>") and f"model: {claude}" in switched_text
     exchange(t, "Remember checkpoint turn 10.")
     assert "checkpoint-sig" in json.dumps(checkpoint_requests[-1]["prompt"])
     switch("openai/gpt-6.1-sol")
@@ -7829,11 +7847,26 @@ def check_scheduled_checkpoint():
     requests_after_switch = checkpoint_requests[before:]
     assert any("compaction" in r.get("providerOptions", {}).get("anthropic", {}) for r in requests_after_switch)
     local_prompt = requests_after_switch[-1]["prompt"]
+    assert f"model: {claude}" in local_prompt[0]["content"] and "model: openai/gpt-6.1-sol" not in local_prompt[0]["content"]
     handoff = next(m for m in local_prompt if m["role"] != "system")
     assert handoff["role"] == "user" and "<compacted_conversation>" in json.dumps(handoff)
     assert "scheduled-cmp" not in json.dumps(local_prompt) and "checkpoint-sig" not in json.dumps(local_prompt)
     exchange(t, "Remember checkpoint turn 15.")
     assert checkpoint_requests[-1]["prompt"][:len(local_prompt)] == local_prompt
+    t.close(terminate=True)
+
+    checkout = tmp / "branch-context"
+    subprocess.run(["git", "init", "-q", "-b", "main", checkout], check=True)
+    t = Terminal(model="openai/gpt-6.1-sol", workdir=checkout, extra_env=env, flags=("--full-access",))
+    exchange(t, "Switch to the context-test branch.")
+    after_tool = checkpoint_requests[-1]["prompt"]
+    assert "git_branch: main" in after_tool[0]["content"]
+    assert after_tool[-1]["role"] == "tool"
+    assert "git_branch: context-test" in after_tool[-1]["content"][0]["output"]["value"]
+    t.close(terminate=True)
+    t = Terminal(resume=True, model="openai/gpt-6.1-sol", workdir=checkout, extra_env=env, flags=("--full-access",))
+    exchange(t, "Which branch is checked out?")
+    assert checkpoint_requests[-1]["prompt"][:len(after_tool)] == after_tool
     t.close(terminate=True)
 
 check_scheduled_checkpoint()

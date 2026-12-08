@@ -12,14 +12,16 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
-	Gateway    *model.GatewayReplay `json:",omitempty"`
-	WorkNotes  map[int]string       `json:",omitempty"`
-	ToolNotes  map[int]string       `json:",omitempty"`
-	Entries    []ledgerEntry        `json:",omitempty"`
-	Folded     bool                 `json:",omitempty"`
-	WithinTurn bool                 `json:",omitempty"`
-	End        int
-	Notes      string
+	RuntimeBase   string               `json:",omitempty"`
+	RuntimeUpdate string               `json:",omitempty"`
+	Gateway       *model.GatewayReplay `json:",omitempty"`
+	WorkNotes     map[int]string       `json:",omitempty"`
+	ToolNotes     map[int]string       `json:",omitempty"`
+	Entries       []ledgerEntry        `json:",omitempty"`
+	Folded        bool                 `json:",omitempty"`
+	WithinTurn    bool                 `json:",omitempty"`
+	End           int
+	Notes         string
 }
 
 func validateCheckpoints(state snapshot) error {
@@ -251,6 +253,8 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	var note string
 	left := 0
 	for _, m := range messages {
+		runtimeUpdate := m.RuntimeUpdate
+		m.RuntimeBase, m.RuntimeUpdate = "", ""
 		if n := len(checkpoints); n > 0 && checkpoints[n-1].Gateway != nil {
 			writer := checkpoints[n-1].Gateway.Model
 			// A retained reply was sent against the old prefix. The block can
@@ -318,6 +322,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 			history = append(history, model.Message{Role: "user", Content: note})
 			note = ""
 		}
+		if runtimeUpdate != "" {
+			history = append(history, runtimeUpdateMessage(runtimeUpdate))
+		}
 		if partial != "" {
 			history = append(history, model.Message{Role: "assistant", Content: partial})
 		}
@@ -328,6 +335,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 // The user message owns its hook note on disk. Providers receive a separate
 // user-role message immediately after the prompt, including on session replay.
 func appendPromptContext(history []model.Message, m model.Message) []model.Message {
+	m.RuntimeBase, m.RuntimeUpdate = "", ""
 	note := m.ContextNote
 	if m.Role == "user" {
 		m.ContextNote = ""
@@ -464,6 +472,9 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		history = append(history, checkpoint)
 	}
 
+	if c.RuntimeUpdate != "" {
+		history = append(history, runtimeUpdateMessage(c.RuntimeUpdate))
+	}
 	return history
 }
 
@@ -656,6 +667,11 @@ func (s *Session) saveCheckpoint(start, end int, notes string, follow Compaction
 	}
 	withinTurn := !atTurnStart && (next.Messages[end-1].Role == "tool" || block != nil && completedCheckpointExchange(next.Messages[:end]))
 	checkpoint := Checkpoint{Gateway: block, End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && (!s.memory || block != nil), WithinTurn: withinTurn}
+	base, latest := runtimeHistory(next)
+	checkpoint.RuntimeBase = base
+	if block == nil {
+		checkpoint.RuntimeBase = latest
+	}
 	next.RequestRetry = nil
 	next.Checkpoints = append(slices.Clone(next.Checkpoints), checkpoint)
 	if err := validateCheckpoints(next); err != nil {

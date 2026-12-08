@@ -208,8 +208,6 @@ func (w *Workspace) SlashSkill(prompt string) bool {
 	return false
 }
 
-var carriedTag = regexp.MustCompile(`(?i)<(/?(?:scoped-rules|fx-context-update|fx-skill-used))`)
-
 func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, catalog []Skill, selected []Skill, notice func(string)) (string, error) {
 	if !strings.ContainsAny(prompt, "$/") && naturalSkillRequest(prompt) == "" {
 		return "", nil
@@ -265,7 +263,7 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		}
 		if err == nil {
 			loaded++
-			body = carriedTag.ReplaceAllString(body, "&lt;$1")
+			body = model.EscapeCarriedTags(body)
 		} else {
 			body = fmt.Sprintf("Could not load skill %q: %v", name, err)
 		}

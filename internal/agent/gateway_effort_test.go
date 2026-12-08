@@ -82,7 +82,8 @@ func TestGatewayEffortUpdatesSurviveCompactionAndResume(t *testing.T) {
 				if err := json.Unmarshal(r.Prompt[i+1].Content, &parts); err != nil || len(parts) != 1 {
 					t.Fatal("missing updated user prompt", err)
 				}
-				got = append(got, update+" "+parts[0].Text)
+				prompt, _, _ := strings.Cut(parts[0].Text, "\n\n<fx-context-update>")
+				got = append(got, update+" "+prompt)
 			}
 		}
 		if r.Reasoning != reasoning || strings.Join(got, ";") != strings.Join(want, ";") {

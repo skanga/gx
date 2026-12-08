@@ -212,6 +212,7 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			history[i] = model.Message{Role: "user", Content: "<compacted_conversation>\n" + m.Content + "\n</compacted_conversation>\n"}
 		}
 	}
+	history = carryContextNotes(history)
 	var body object
 	if c.Protocol == "gateway" {
 		return gatewayBody(name, history, tools, effortLevels), nil
@@ -295,6 +296,17 @@ func (c *Client) CallIdentity() (string, string) {
 	return safeCallText(c.Protocol, 256), safeCallText(c.Model, 1024)
 }
 
+func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
+	provider, name := c.CallIdentity()
+	s := model.TurnSelection{Provider: provider, Model: name}
+	if c.ReasoningEffort != nil {
+		s.Effort = c.ReasoningEffort()
+	}
+	s.Ultrafast = c.UltrafastMode != nil && c.UltrafastMode()
+	s.Fast = !s.Ultrafast && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode()
+	return s
+}
+
 // BindsReasoning reports whether a local summary must fold every completed turn.
 func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
 
@@ -335,12 +347,8 @@ func (c *Client) ValidateTurnSpeed(ctx context.Context) error {
 }
 
 func (c *Client) conversationTurn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), rebuilt bool) (model.Message, error) {
-	effort := ""
-	if c.ReasoningEffort != nil {
-		effort = c.ReasoningEffort()
-	}
-	ultra := c.UltrafastMode != nil && c.UltrafastMode()
-	return c.turnRequest(ctx, history, tools, emit, c.Model, effort, !ultra && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil, conversationRequest, ultra)
+	selection := c.TurnSelection(ctx)
+	return c.turnRequest(ctx, history, tools, emit, c.Model, selection.Effort, selection.Fast, rebuilt, nil, conversationRequest, selection.Ultrafast)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
