@@ -24,6 +24,8 @@ import (
 )
 
 type syncReport struct {
+	SizeNote      string
+	Recovered     bool
 	Missing       []string
 	Complete      bool
 	Sent, Deleted int
@@ -44,7 +46,7 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 	if !lowerHex(runID, 16) {
 		return sandboxSession{}, report, errors.New("invalid run ID")
 	}
-	state, err := s.withWorkspace(ctx, root, func(session sandboxSession, gen string) error {
+	state, err := s.withWorkspace(ctx, root, func(session sandboxSession, gen, sizeNote string, recovered bool) error {
 		if err := s.foldBackJournal(); err != nil {
 			return err
 		}
@@ -70,7 +72,7 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 		if err != nil {
 			return err
 		}
-		report = syncReport{Missing: listing.missing, Complete: listing.complete}
+		report = syncReport{Missing: listing.missing, Complete: listing.complete, SizeNote: sizeNote, Recovered: recovered}
 		plan, err := planSync(ctx, root, listing, prior)
 		if err != nil {
 			return err
@@ -209,7 +211,7 @@ func (s persistentSandbox) uploadChunk(ctx context.Context, root, session string
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	headers := http.Header{"Content-Type": {"application/gzip"}, "X-Cwd": {filepath.ToSlash(root)}}
+	headers := http.Header{"Content-Type": {"application/gzip"}, "X-Cwd": {sandboxPath(root)}}
 	endpoint := "/v2/sandboxes/sessions/" + url.PathEscape(session) + "/fs/write?teamId=" + url.QueryEscape(s.team)
 	timeout := 30*time.Second + time.Duration((length+(128<<10)-1)/(128<<10))*time.Second
 	resp, err := s.login.sendRequest(ctx, http.MethodPost, endpoint, io.LimitReader(f, length), headers, length, timeout)
@@ -218,6 +220,9 @@ func (s persistentSandbox) uploadChunk(ctx context.Context, root, session string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == 404 || resp.StatusCode == 410 || resp.StatusCode == 401 || resp.StatusCode == 403 {
+			return &sandboxStatus{code: resp.StatusCode, detail: "the workspace upload was refused"}
+		}
 		return fmt.Errorf("sending files failed: HTTP %d", resp.StatusCode)
 	}
 	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 256<<10))

@@ -207,3 +207,68 @@ func (s persistentSandbox) call(ctx context.Context, name string, create bool) (
 	}
 	return state, nil
 }
+
+// A resumed sandbox can keep its old resources until the next session.
+// Remember an acknowledged request so each command doesn't PATCH it again.
+func (s persistentSandbox) applySize(ctx context.Context, state *sandboxSession) (string, error) {
+	wanted := s.vcpus
+	switch {
+	case wanted == 0:
+		return "", nil
+	case wanted == state.VCPUs:
+		if state.Requested == nil {
+			return "", nil
+		}
+		state.Requested = nil
+		return "", s.saveSession(*state)
+	case state.Requested != nil && *state.Requested == wanted:
+		return "", nil
+	}
+	endpoint := "/v2/sandboxes/" + url.PathEscape(state.Name) + "?projectId=" + url.QueryEscape(s.project) + "&teamId=" + url.QueryEscape(s.team)
+	body, err := json.Marshal(map[string]any{"resources": map[string]int{"vcpus": wanted, "memory": wanted * 2048}})
+	if err != nil {
+		return "", err
+	}
+	failure := func(detail string) (string, error) {
+		return fmt.Sprintf("could not change the sandbox size to %d: %s", wanted, detail), nil
+	}
+	resp, err := s.login.send(ctx, http.MethodPatch, endpoint, bytes.NewReader(body))
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return failure(err.Error())
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 401, 403, 404, 410:
+		return "", &sandboxStatus{code: resp.StatusCode, detail: "the sandbox size change was refused"}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return failure(fmt.Sprintf("HTTP %d", resp.StatusCode))
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (256<<10)+1))
+	if err != nil {
+		return failure("the reply could not be read")
+	}
+	var reply struct {
+		Sandbox struct {
+			VCPUs   int
+			Expires *int64 `json:"expiresAt"`
+		}
+	}
+	if len(raw) > 256<<10 || !jsonwire.Valid(raw) || json.Unmarshal(raw, &reply) != nil || reply.Sandbox.VCPUs < 1 || reply.Sandbox.VCPUs > 1024 || reply.Sandbox.Expires != nil && *reply.Sandbox.Expires < 0 {
+		return failure("the reply was malformed")
+	}
+	state.VCPUs = reply.Sandbox.VCPUs
+	if reply.Sandbox.Expires != nil {
+		state.Expires = reply.Sandbox.Expires
+	}
+	note := ""
+	state.Requested = nil
+	if wanted != state.VCPUs {
+		state.Requested = &wanted
+		note = fmt.Sprintf("vcpus %d applies from the next session of this repository's sandbox; it now has %d", wanted, state.VCPUs)
+	}
+	return note, s.saveSession(*state)
+}

@@ -165,7 +165,7 @@ func (s persistentSandbox) fetchBack(ctx context.Context, session sandboxSession
 	if err != nil {
 		return report, notes, err
 	}
-	body, err := json.Marshal(map[string]any{"command": "bash", "args": args, "cwd": a.root, "wait": true, "logs": true, "env": map[string]string{}})
+	body, err := json.Marshal(map[string]any{"command": "bash", "args": args, "cwd": sandboxPath(a.root), "wait": true, "logs": true, "env": map[string]string{}})
 	if err != nil {
 		return report, notes, err
 	}

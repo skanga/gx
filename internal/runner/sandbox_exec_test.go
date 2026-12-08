@@ -84,6 +84,9 @@ func TestCommandInterrupt(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			return nil, err
+		}
 		go func() { _, _ = io.WriteString(writer, "{\"command\":{\"id\":\"c\"}}\n"); cancel() }()
 		return &http.Response{StatusCode: 200, Body: reader}, nil
 	})
@@ -194,5 +197,29 @@ func TestStreamingCommandExtendsSession(t *testing.T) {
 	res := (persistentSandbox{}).watchCommand(ctx, readCtx, cancel, "/v2/sandboxes/sessions/s/cmd", "teamId=t", ids, 800, time.Millisecond)
 	if calls != 2 || !isSandboxStatus(res.gone, 410) || res.warning != "HTTP 500" || readCtx.Err() == nil {
 		t.Fatalf("calls=%d result=%+v", calls, res)
+	}
+}
+
+func TestInterruptedBeforeRequestBody(t *testing.T) {
+	prev := http.DefaultTransport
+	defer func() { http.DefaultTransport = prev }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	http.DefaultTransport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+			t.Fatal("connection was not cancelled")
+		}
+		b, err := io.ReadAll(r.Body)
+		if len(b) != 0 || !errors.Is(err, errStoppedBeforeSend) {
+			t.Fatal("cancelled request released its command")
+		}
+		return nil, r.Context().Err()
+	})
+	res, err := (persistentSandbox{}).executeCommand(ctx, sandboxSession{ID: "s"}, testRemoteRun(), "0123456789abcdef", io.Discard, io.Discard)
+	if res.Code != 143 || !errors.Is(err, errStoppedBeforeSend) {
+		t.Fatal(res, err)
 	}
 }

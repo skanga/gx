@@ -34,11 +34,15 @@ func init() {
 	// A streamed tool call needs a second connection to post its answer.
 	transport.MaxConnsPerHost = 1
 	var connections atomic.Int32
-	if os.Getenv("GX_FIXTURE_READ2") != "" {
+	runnerPipe := os.Getenv("GX_FIXTURE_RUNNER_PIPE") == "1"
+	if !runnerPipe && os.Getenv("GX_FIXTURE_READ2") != "" {
 		transport.MaxConnsPerHost = 2
 	}
 	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		suffix := ""
+		if runnerPipe && len(os.Args) > 1 && os.Args[1] == "__gx_runner__" {
+			suffix = "2"
+		}
 		if transport.MaxConnsPerHost == 2 {
 			switch connections.Add(1) {
 			case 1:

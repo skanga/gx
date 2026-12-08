@@ -24,37 +24,57 @@ import (
 
 var sandboxUser = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
+// Vercel runs Linux. Keep Unix paths intact and give Windows volumes a
+// stable absolute location shared by setup, upload, exec, and download.
+func sandboxPath(local string) string {
+	volume := filepath.VolumeName(local)
+	if volume == "" {
+		return filepath.ToSlash(local)
+	}
+	prefix := hex.EncodeToString([]byte(strings.ToLower(volume)))
+	return path.Join("/gx/volumes", prefix, filepath.ToSlash(local[len(volume):]))
+}
+
 // withWorkspace verifies the remote generation while holding the same repository
 // lock that protects the subsequent upload and local manifest commit.
-func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push func(sandboxSession, string) error) (sandboxSession, error) {
+func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push func(sandboxSession, string, string, bool) error) (sandboxSession, error) {
 	if !filepath.IsAbs(root) {
 		return sandboxSession{}, errors.New("workspace root must be absolute")
 	}
 	var prepared sandboxSession
 	_, err := s.withSession(ctx, func(session sandboxSession, created bool) error {
-		root := filepath.ToSlash(root)
-		gen, err := s.prepareWorkspace(ctx, session, root, created)
-		if isSandboxStatus(err, 404) || isSandboxStatus(err, 410) {
-			// The server can end a session before its cached expiry. Mark it
-			// expired before recovery so a failed recovery is safe to retry.
+		root := sandboxPath(root)
+		for attempt := 0; ; attempt++ {
+			sizeNote, err := s.applySize(ctx, &session)
+			if err == nil {
+				var gen string
+				gen, err = s.prepareWorkspace(ctx, session, root, created)
+				if err == nil {
+					err = push(session, gen, sizeNote, attempt > 0)
+				}
+			}
+			if err == nil {
+				prepared = session
+				return nil
+			}
+			if !isSandboxStatus(err, 404) && !isSandboxStatus(err, 410) {
+				return err
+			}
+			// A session can disappear between setup and the last upload. Expire
+			// its record even when this run already used its one recovery.
 			expired := int64(0)
 			session.Expires = &expired
-			if err := s.saveSession(session); err != nil {
+			if saveErr := s.saveSession(session); saveErr != nil {
+				return saveErr
+			}
+			if attempt > 0 {
 				return err
 			}
 			session, created, err = s.establish(ctx, time.Now())
-			if err == nil {
-				gen, err = s.prepareWorkspace(ctx, session, root, created)
+			if err != nil {
+				return err
 			}
 		}
-		if err != nil {
-			return err
-		}
-		if err := push(session, gen); err != nil {
-			return err
-		}
-		prepared = session
-		return nil
 	})
 	return prepared, err
 }

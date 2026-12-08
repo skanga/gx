@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/jsonwire"
@@ -25,6 +26,34 @@ const sandboxWrapper = `for f in .git/fx-delete-*; do [ -f "$f" ] || continue; {
 
 var errUnknownExit = errors.New("the remote command result is unknown")
 var errCwdRefused = errors.New(cwdRefused)
+
+var errStoppedBeforeSend = errors.New("stopped before the command was sent")
+
+// The transport may still be dialing when an interrupt arrives. Once it has
+// started reading the body, let it finish so we can receive the command ID
+// and ask the service to stop it.
+type commandUpload struct {
+	ctx   context.Context
+	body  *bytes.Reader
+	state atomic.Int32
+}
+
+const (
+	commandWaiting int32 = iota
+	commandSending
+	commandStopped
+)
+
+func (u *commandUpload) Read(p []byte) (int, error) {
+	if u.ctx.Err() != nil {
+		u.state.CompareAndSwap(commandWaiting, commandStopped)
+	}
+	u.state.CompareAndSwap(commandWaiting, commandSending)
+	if u.state.Load() == commandStopped {
+		return 0, errStoppedBeforeSend
+	}
+	return u.body.Read(p)
+}
 
 type commandResult struct {
 	ID        string
@@ -122,10 +151,10 @@ func (run builtinRun) commandBody(runID string) ([]byte, int64, error) {
 			env[name] = v
 		}
 	}
-	root := run.flags["--root"]
+	root := sandboxPath(run.flags["--root"])
 	body, err := json.Marshal(map[string]any{
 		"command": "bash", "cwd": root, "env": env, "wait": true, "logs": true, "timeout": timeout,
-		"args": []string{"-c", sandboxWrapper, "fx", path.Join(root, ".git/fx-stamp-"+runID), run.flags["--cwd"], run.command},
+		"args": []string{"-c", sandboxWrapper, "fx", path.Join(root, ".git/fx-stamp-"+runID), sandboxPath(run.flags["--cwd"]), run.command},
 	})
 	return body, grace, err
 }
@@ -138,7 +167,7 @@ func (s persistentSandbox) executeCommand(ctx context.Context, session sandboxSe
 		return commandResult{Code: 125}, err
 	}
 	if ctx.Err() != nil {
-		return commandResult{Code: 143}, ctx.Err()
+		return commandResult{Code: 143}, errors.Join(errStoppedBeforeSend, ctx.Err())
 	}
 	base := "/v2/sandboxes/sessions/" + url.PathEscape(session.ID) + "/cmd"
 	query := "teamId=" + url.QueryEscape(s.team)
@@ -149,7 +178,14 @@ func (s persistentSandbox) executeCommand(ctx context.Context, session sandboxSe
 	go func() {
 		watched <- s.watchCommand(ctx, readCtx, cancel, base, query, ids, grace, 20*time.Minute)
 	}()
-	err = s.streamCommand(readCtx, base, query, body, &st)
+	upload := commandUpload{ctx: ctx, body: bytes.NewReader(body)}
+	stop := context.AfterFunc(ctx, func() {
+		if upload.state.CompareAndSwap(commandWaiting, commandStopped) {
+			cancel()
+		}
+	})
+	err = s.streamCommand(readCtx, base, query, &upload, int64(len(body)), &st)
+	stop()
 	cancel()
 	watch := <-watched
 	if watch.warning != "" {
@@ -160,6 +196,9 @@ func (s persistentSandbox) executeCommand(ctx context.Context, session sandboxSe
 	}
 	if ctx.Err() != nil {
 		st.Code = 143
+		if upload.state.Load() != commandSending && st.ID == "" {
+			return st.commandResult, errors.Join(errStoppedBeforeSend, ctx.Err())
+		}
 		return st.commandResult, ctx.Err()
 	}
 	if st.Confirmed && st.Code == 125 && st.refused {
@@ -251,9 +290,13 @@ func (s persistentSandbox) watchCommand(ctx, readCtx context.Context, cancel con
 	return
 }
 
-func (s persistentSandbox) streamCommand(ctx context.Context, base, query string, body []byte, st *commandStream) error {
-	resp, err := s.login.sendWithTimeout(ctx, "POST", base+"?"+query, bytes.NewReader(body), 0)
+func (s persistentSandbox) streamCommand(ctx context.Context, base, query string, body *commandUpload, length int64, st *commandStream) error {
+	resp, err := s.login.sendRequest(ctx, http.MethodPost, base+"?"+query, body, http.Header{"Content-Type": {"application/json"}}, length, 0)
 	if err != nil {
+		if body.state.Load() != commandSending {
+			st.Code = 125
+			return fmt.Errorf("sending the command failed: %w", err)
+		}
 		return errUnknownExit
 	}
 	if resp.StatusCode != 200 {

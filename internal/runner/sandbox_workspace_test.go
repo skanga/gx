@@ -21,7 +21,7 @@ func TestSandboxWorkspaceGenerations(t *testing.T) {
 	}
 	defer dir.Close()
 	root := filepath.Join(t.TempDir(), "repo 'with' spaces; $name")
-	target := filepath.ToSlash(root)
+	target := sandboxPath(root)
 	client := persistentSandbox{login: vercelLogin{token: "private-test"}, dir: dir, project: "project", team: "test"}
 	t.Setenv("GX_TEST_VERCEL_API_URL", "http://127.0.0.1:12345")
 	original := http.DefaultTransport
@@ -94,7 +94,7 @@ func TestSandboxWorkspaceGenerations(t *testing.T) {
 		t.Helper()
 		calls = nil
 		old := marker
-		_, err := client.withWorkspace(context.Background(), root, func(s sandboxSession, gen string) error {
+		_, err := client.withWorkspace(context.Background(), root, func(s sandboxSession, gen, _ string, _ bool) error {
 			calls = append(calls, "push")
 			if gen != marker || gen == "" || s.ID != "s1" {
 				t.Fatal(gen, s)
@@ -199,7 +199,7 @@ func TestPrepareWorkspaceRecoversEndedSessionOnce(t *testing.T) {
 				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 			sent := false
-			session, err := client.withWorkspace(context.Background(), dir.Name(), func(state sandboxSession, generation string) error {
+			session, err := client.withWorkspace(context.Background(), dir.Name(), func(state sandboxSession, generation, _ string, _ bool) error {
 				if state.ID != "new" || generation != "seen" {
 					t.Fatal(state, generation)
 				}

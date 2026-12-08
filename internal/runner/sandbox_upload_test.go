@@ -93,7 +93,7 @@ func TestWorkspaceUploadAndRetry(t *testing.T) {
 			body = fmt.Sprintf("{\"stream\":\"stdout\",\"data\":%q}\n{\"command\":{\"exitCode\":0}}\n", marker)
 		case "/v2/sandboxes/sessions/session/fs/write":
 			uploads++
-			if r.Header.Get("Content-Type") != "application/gzip" || r.ContentLength <= 0 || r.Header.Get("X-Cwd") != filepath.ToSlash(root) || r.Header.Get("Authorization") != "Bearer fx-test-token" {
+			if r.Header.Get("Content-Type") != "application/gzip" || r.ContentLength <= 0 || r.Header.Get("X-Cwd") != sandboxPath(root) || r.Header.Get("Authorization") != "Bearer fx-test-token" {
 				t.Fatal("incorrect upload headers")
 			}
 			if fail {

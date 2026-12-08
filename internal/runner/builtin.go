@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -8,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gx/internal/gateway"
@@ -207,46 +210,56 @@ func validateRepoPath(path string) error {
 // RunBuiltin is the private child-process entry point. A refusal before the
 // remote command starts has exit status 125, including a changed login.
 func RunBuiltin(args []string, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runBuiltin(ctx, args, os.Stdout, stderr)
+}
+
+func runBuiltin(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	run, err := parseBuiltin(args)
 	if err == nil {
-		err = run.preflight()
+		var client persistentSandbox
+		client, err = run.openSandbox()
+		if err == nil {
+			defer client.dir.Close()
+			if run.flags["--mode"] == "remote" {
+				return client.runRemote(ctx, run, stdout, stderr)
+			}
+			err = errors.New("the command requires the isolated runner, which is unavailable")
+		}
 	}
-	if err != nil {
-		fmt.Fprintln(stderr, "gx: did not run:", err)
-	}
+	fmt.Fprintln(stderr, "gx: did not run:", err)
 	return 125
 }
 
-func (r builtinRun) preflight() error {
+func (r builtinRun) openSandbox() (persistentSandbox, error) {
 	login, err := loadVercelLogin(time.Now())
 	expected, _ := hex.DecodeString(r.flags["--token-sha256"])
 	actual := sha256.Sum256([]byte(login.token))
 	if err != nil || subtle.ConstantTimeCompare(actual[:], expected) != 1 {
-		return errors.New("the Vercel login changed during the call")
+		return persistentSandbox{}, errors.New("the Vercel login changed during the call")
 	}
 	if r.flags["--mode"] == "isolated" {
 		if argument, ok := unknownNetworkArgument(r.profileArgs); ok {
-			return fmt.Errorf("profile %s has an unknown argument %s", gateway.SafeLine(r.flags["--profile"]), gateway.SafeLine(argument))
+			return persistentSandbox{}, fmt.Errorf("profile %s has an unknown argument %s", gateway.SafeLine(r.flags["--profile"]), gateway.SafeLine(argument))
 		}
 	}
 	state := r.flags["--state"]
+	var dir *os.File
 	parent, err := safepath.Open(filepath.Dir(state), true)
 	if err == nil {
 		defer parent.Close()
-		var dir *os.File
 		dir, err = consentDir(parent, filepath.Base(state))
-		if err == nil {
-			defer dir.Close()
-		}
 	}
 	if err != nil {
 		detail := "AccessDenied"
 		if errors.Is(err, os.ErrNotExist) {
 			detail = "FileNotFound"
 		}
-		return errors.New("the runner state folder could not be opened: " + detail)
+		return persistentSandbox{}, errors.New("the runner state folder could not be opened: " + detail)
 	}
-	return fmt.Errorf("the command requires the %s runner, which is unavailable", r.flags["--mode"])
+	cpus, _ := strconv.Atoi(strings.ReplaceAll(r.flags["--vcpus"], "_", ""))
+	return persistentSandbox{login: login, team: r.flags["--team"], project: r.flags["--project"], vcpus: cpus, dir: dir}, nil
 }
 
 // Isolated profiles either select a network mode or list allowed domains.

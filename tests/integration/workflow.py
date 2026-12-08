@@ -6,6 +6,7 @@ import faulthandler
 import fcntl
 import hashlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import termios
 import threading
@@ -583,6 +585,33 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/v3/sandboxes?teamId=team_test":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.mcp_reply(503, b'{"error":{"message":"fixture provisioning refused"}}')
+            return
+        if self.path == "/v2/sandboxes/sessions/cli-fixture/cmd?teamId=cli-team":
+            assert self.headers["Authorization"] == "Bearer fx-test-token"
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            code, output, stderr = 0, "", ""
+            if body["command"] == "cat":
+                output = "generation"
+            elif body["args"][-1] == "exit 7":
+                code, output = 7, "command output\n"
+            else:
+                assert body["command"] == "bash" and body["cwd"] == str(cli_workspace)
+                stamp = body["args"][3]
+                assert re.fullmatch("fx-stamp-[0-9a-f]{16}", stamp)
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                    entry = tarfile.TarInfo("returned.txt")
+                    entry.size = 5
+                    archive.addfile(entry, io.BytesIO(b"hello"))
+                output = base64.b64encode(data.getvalue()).decode()
+                stderr = f"root {stamp}\n"
+            events = [{"stream": "stdout", "data": output}, {"stream": "stderr", "data": stderr},
+                      {"command": {"id": "cli-command", "exitCode": code}}]
+            self.mcp_reply(200, ("\n".join(map(json.dumps, events)) + "\n").encode())
+            return
         if self.path == "/oauth2/token":
             grant = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             refresh = grant["refresh_token"][0]
@@ -4549,15 +4578,15 @@ cli_auth = login_home / "com.vercel.cli" / "auth.json"
 cli_auth.parent.mkdir(parents=True)
 for source, expected in [("missing", "no Vercel login"), ("expired", "login has expired"),
                          ("environment", "declined copying this repository"),
-                         ("approve", "gx: did not run: the command requires the remote runner"),
-                         ("reopen", "gx: did not run: the command requires the remote runner")]:
+                         ("approve", "gx: did not run: the Vercel sandbox could not start"),
+                         ("reopen", "gx: did not run: the Vercel sandbox could not start")]:
     if source == "expired":
         cli_auth.write_text(json.dumps({"token": "test-file-secret", "expiresAt": 1}))
     token = "test-env-secret" if source in ("environment", "approve", "reopen") else ""
     t = Terminal(extra_env={**sandbox_env, "HOME": str(login_home), "XDG_DATA_HOME": str(login_home),
-                            "VERCEL_TOKEN": token,
+                            "VERCEL_TOKEN": token, "GX_FIXTURE_RUNNER_PIPE": "1",
                             "GX_TEST_VERCEL_API_URL": f"http://127.0.0.1:{server.server_port if server else 80}"},
-                 flags=("-mode", "full-access"))
+                 flags=("-mode", "full-access"), second_http=True)
     t.send(b"Run the remote test.")
     if source in ("environment", "approve"):
         t.expect(b"team Fixture Team, project web?")
@@ -4577,6 +4606,42 @@ assert (record["version"], record["team_id"], record["project_id"]) == (1, "team
 saved_config = json.loads((sandbox_dir / "config.json").read_text())
 assert saved_config["rules"] == [{"command": "touch *", "runner": "remote"}]
 assert saved_config["remote"]["user_id"] == "usr_test"
+
+# Exercise the compiled child directly. The restricted fixture passes its HTTP
+# connection on inherited pipes, which are available to this child.
+cli_workspace = tmp / "remote-cli-workspace"
+cli_workspace.mkdir()
+cli_state = tmp / "remote-cli-state" / "0123456789abcdef"
+cli_state.mkdir(parents=True)
+(cli_state / "sandbox.json").write_text(json.dumps({
+    "name": "fx-" + cli_state.name, "session_id": "cli-fixture",
+    "expires_at_ms": int(time.time() * 1000) + 3600000, "vcpus": 2,
+}))
+(cli_state / "manifest.json").write_text('{"generation":"generation","files":{}}')
+cli_env = dict(os.environ, VERCEL_TOKEN="cli-secret",
+               GX_TEST_VERCEL_API_URL=f"http://127.0.0.1:{server.server_port if server else 80}")
+cli_fds = ()
+if not server:
+    read_request, write_request = os.pipe()
+    read_reply, write_reply = os.pipe()
+    cli_fds = (read_reply, write_request)
+    for fd in cli_fds:
+        os.set_blocking(fd, False)
+    cli_env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
+    threading.Thread(target=serve_fixture_pipe, args=(read_request, write_reply), daemon=True).start()
+try:
+    cli_run = subprocess.run([
+        binary, "__gx_runner__", "run", "--contract", "1", "--mode", "remote",
+        "--root", cli_workspace, "--cwd", cli_workspace, "--state", cli_state,
+        "--team", "cli-team", "--team-slug", "slug", "--project", "proj",
+        "--project-name", "repo", "--user-id", "cli-user", "--grace-ms", "1000",
+        "--token-sha256", hashlib.sha256(b"cli-secret").hexdigest(), "--", "exit 7",
+    ], env=cli_env, pass_fds=cli_fds, timeout=20, capture_output=True)
+finally:
+    for fd in cli_fds:
+        os.close(fd)
+assert cli_run.returncode == 7 and cli_run.stdout == b"command output\n", cli_run
+assert b"1 file back" in cli_run.stderr and (cli_workspace / "returned.txt").read_bytes() == b"hello", cli_run
 
 # A configured provider receives the command as a single argv element.
 provider_log = sandbox_dir / "provider calls.jsonl"

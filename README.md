@@ -195,7 +195,15 @@ Use `/skills` to list available skills. To share a skill across repositories, pu
 
 ### Run commands through a sandbox provider
 
-Set `gx config set experimental.sandbox_execution true`, then create `sandbox/config.json` in the gx profile. Set `provider` to the executable and fixed arguments for a provider you have installed. This example routes Go tests to that provider.
+Run `gx config set experimental.sandbox_execution true`, then create `sandbox/config.json` in the gx profile. To run Go tests in a persistent Vercel sandbox, sign in with `vercel login` or set `VERCEL_TOKEN` and use this rule.
+
+```json
+{"rules": [{"command": "go test*", "runner": "remote"}]}
+```
+
+Start a new interactive session and confirm the team and project when gx asks. gx uploads the repository files selected by Git and any configured includes, streams the command output, and brings changed files back for review. A failed test keeps its exit status. If the file transfer back fails after the test finishes, the next remote command retries the transfer.
+
+To use an installed provider executable, add its path and fixed arguments to `provider`.
 
 ```json
 {
