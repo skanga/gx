@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -16,6 +17,13 @@ type fxReplay struct {
 }
 
 func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision int) error {
+	if r.Source.Provider == "google" {
+		replay, err := r.gemini(revision)
+		if err == nil {
+			reply.Gemini = replay
+		}
+		return err
+	}
 	if r.Source.Provider == "codex" {
 		if !model.ValidModelID(r.Source.Model) || r.Parts == "" {
 			return ErrInvalidSessionFormat
@@ -32,6 +40,42 @@ func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision in
 		reply.Gateway = replay
 	}
 	return err
+}
+
+// A signed thought may omit its summary or contain several text blocks.
+func (r fxReplay) gemini(revision int) (*model.GeminiReplay, error) {
+	var steps []map[string]any
+	raw := []byte(r.Parts)
+	if !model.ValidModelID(r.Source.Model) || len(raw) > 4<<20 || !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(r.Parts, 64) || json.Unmarshal(raw, &steps) != nil || len(steps) == 0 {
+		return nil, ErrInvalidSessionFormat
+	}
+	replay := &model.GeminiReplay{Model: r.Source.Model, Checkpoints: revision}
+	for _, step := range steps {
+		sig, ok := step["signature"].(string)
+		if step["type"] != "thought" || !ok {
+			return nil, ErrInvalidSessionFormat
+		}
+		summary, present := step["summary"]
+		thought := model.GeminiThought{Signature: sig, OmitSummary: !present}
+		if present {
+			parts, ok := summary.([]any)
+			if !ok || len(step) != 3 {
+				return nil, ErrInvalidSessionFormat
+			}
+			for _, part := range parts {
+				block, ok := part.(map[string]any)
+				text, isText := block["text"].(string)
+				if !ok || len(block) != 2 || block["type"] != "text" || !isText {
+					return nil, ErrInvalidSessionFormat
+				}
+				thought.SummaryParts = append(thought.SummaryParts, text)
+			}
+		} else if len(step) != 2 {
+			return nil, ErrInvalidSessionFormat
+		}
+		replay.Thoughts = append(replay.Thoughts, thought)
+	}
+	return replay, nil
 }
 
 // fx stores text as byte ranges and calls by ID. gx stores the wire text and

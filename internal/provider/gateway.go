@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -349,7 +350,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			delete(replay.latest, segmentKey{"text", ""})
 			if hosted {
 				call := model.Call{ID: id, Name: toolName, Arguments: raw}
-				if !validJSONWithinDepth(raw, 256) {
+				if !jsonwire.ValidWithinDepth(raw, 256) {
 					return zero, errors.New("MalformedProviderToolArguments")
 				}
 				part.wire = object{"type": "tool-call", "toolCallId": id, "toolName": call.Name, "input": json.RawMessage(call.Arguments), "providerExecuted": true}

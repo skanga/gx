@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -51,11 +52,17 @@ func googleBody(name, effort string, history []model.Message, tools []model.Tool
 			replay := m.Gemini != nil && m.Gemini.Model == name && len(m.Gemini.Thoughts) > 0
 			if replay {
 				for _, part := range m.Gemini.Thoughts {
-					summary := []object{}
-					if part.Summary != "" {
-						summary = append(summary, object{"type": "text", "text": part.Summary})
+					step := object{"type": "thought", "signature": part.Signature}
+					if !part.OmitSummary {
+						summary := []object{}
+						if part.Summary != "" {
+							summary = append(summary, object{"type": "text", "text": part.Summary})
+						}
+						for _, text := range part.SummaryParts {
+							summary = append(summary, object{"type": "text", "text": text})
+						}
+						step["summary"] = summary
 					}
-					step := object{"type": "thought", "signature": part.Signature, "summary": summary}
 					input = append(input, step)
 				}
 			}
@@ -88,5 +95,5 @@ func googleBody(name, effort string, history []model.Message, tools []model.Tool
 }
 
 func googleArguments(raw string) bool {
-	return strings.HasPrefix(strings.TrimSpace(raw), "{") && validJSONWithinDepth(raw, 64)
+	return strings.HasPrefix(strings.TrimSpace(raw), "{") && jsonwire.ValidWithinDepth(raw, 64)
 }

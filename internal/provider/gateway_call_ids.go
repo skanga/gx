@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -56,7 +57,7 @@ func newGatewayCallIDs(ctx context.Context, history []model.Message) gatewayCall
 
 func gatewayRequestArguments(raw string) string {
 	var wrapper map[string]json.RawMessage
-	if !validJSONWithinDepth(raw, 256) || json.Unmarshal([]byte(raw), &wrapper) != nil || len(wrapper) != 1 {
+	if !jsonwire.ValidWithinDepth(raw, 256) || json.Unmarshal([]byte(raw), &wrapper) != nil || len(wrapper) != 1 {
 		return raw
 	}
 	nested := wrapper["request"]
@@ -122,7 +123,7 @@ func (ids *gatewayCallIDs) call(source string, hosted bool) string {
 // Gateway can announce a provisional ID, then finish the same call under
 // another ID. Compare decoded values without rounding integer arguments.
 func gatewayArgumentsEqual(left, right string) bool {
-	if !validJSONWithinDepth(left, 256) || !validJSONWithinDepth(right, 256) {
+	if !jsonwire.ValidWithinDepth(left, 256) || !jsonwire.ValidWithinDepth(right, 256) {
 		return false
 	}
 	if left == right {

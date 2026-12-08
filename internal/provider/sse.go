@@ -22,7 +22,7 @@ func decodeStreamEvent(data string, event any) error {
 	if !utf8.ValidString(data) || !json.Valid([]byte(data)) {
 		return &model.RetryFailure{Cause: "unreadable", Label: "Unreadable reply", Err: errors.New("malformed JSON in provider stream")}
 	}
-	if !validJSONWithinDepth(data, 64) || json.Unmarshal([]byte(data), event) != nil {
+	if !jsonwire.ValidWithinDepth(data, 64) || json.Unmarshal([]byte(data), event) != nil {
 		return errInvalid
 	}
 	return nil

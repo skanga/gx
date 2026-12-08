@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -64,7 +65,7 @@ func (r *chatReasoning) accept(fields [3]json.RawMessage) error {
 			return errInvalid
 		}
 		for _, item := range items {
-			if len(item) == 0 || item[0] != '{' || !validJSONWithinDepth(string(item), 64) {
+			if len(item) == 0 || item[0] != '{' || !jsonwire.ValidWithinDepth(string(item), 64) {
 				return errInvalid
 			}
 			var compact bytes.Buffer
@@ -133,7 +134,7 @@ func replayChat(item object, m model.Message, binding, name string) ([]string, b
 	}
 	r := m.Chat
 	invalid := errors.New("invalid saved chat reasoning")
-	if len(r.Parts) > maxChatReplay || !validJSONWithinDepth(r.Parts, 64) {
+	if len(r.Parts) > maxChatReplay || !jsonwire.ValidWithinDepth(r.Parts, 64) {
 		return nil, false, invalid
 	}
 	var fields map[string]json.RawMessage

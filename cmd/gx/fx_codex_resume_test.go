@@ -56,9 +56,8 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + response + "\n\n"))}, nil
 }
 
-func TestResumeFXCodexReplayCLI(t *testing.T) {
-	root, repo := t.TempDir(), t.TempDir()
-	const id = "codexFx12345"
+func writeFXReplayJournal(t *testing.T, root, repo, id, protocol, name, replay string) {
+	t.Helper()
 	dir := filepath.Join(root, "sessions", "v2", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -67,15 +66,14 @@ func TestResumeFXCodexReplayCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws, _ := json.Marshal(repo)
-	const replay = `[{"type":"message","offset":0,"length":8,"phase":"commentary"},{"type":"reasoning","encrypted_content":"archive","sequence":9007199254740993},{"type":"message","offset":10,"length":4,"phase":"final_answer"}]`
 	quoted, _ := json.Marshal(replay)
 	var journal strings.Builder
 	for i, body := range []string{
 		fmt.Sprintf(`"kind":"session_created","id":%q,"role":"root","host":"ask","workspace":%s`, id, ws),
-		`"kind":"set","key":"prefs","value":{"model":"fixture","provider":"codex"}`,
+		fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%q,"provider":%q}`, name, protocol),
 		`"kind":"turn_started","turn":1`,
 		`"kind":"item","turn":1,"type":"user","data":{"text":"help","images":[]}`,
-		fmt.Sprintf(`"kind":"item","turn":1,"type":"assistant","data":{"text":"résumé\n\ndone","provider_replay":{"source":{"provider":"codex","model":"fixture"},"parts_json":%s}}`, quoted),
+		fmt.Sprintf(`"kind":"item","turn":1,"type":"assistant","data":{"text":"résumé\n\ndone","provider_replay":{"source":{"provider":%q,"model":%q},"parts_json":%s}}`, protocol, name, quoted),
 		`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
 		`"kind":"turn_committed","turn":1`,
 	} {
@@ -85,6 +83,13 @@ func TestResumeFXCodexReplayCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(journal.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestResumeFXCodexReplayCLI(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "codexFx12345"
+	const replay = `[{"type":"message","offset":0,"length":8,"phase":"commentary"},{"type":"reasoning","encrypted_content":"archive","sequence":9007199254740993},{"type":"message","offset":10,"length":4,"phase":"final_answer"}]`
+	writeFXReplayJournal(t, root, repo, id, "codex", "fixture", replay)
 	for _, tc := range []struct{ mode, model, base string }{
 		{"import", "fixture", "https://chatgpt.com/backend-api/codex"},
 		{"reopen", "fixture", "https://chatgpt.com/backend-api/codex"},

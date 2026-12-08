@@ -279,6 +279,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 					if m.Gateway != nil && m.Gateway.Model != writer {
 						m.Gateway = nil
 					}
+					if m.Gemini != nil && m.Gemini.Model != writer {
+						m.Gemini = nil
+					}
 					if m.Codex != nil && m.Codex.Model != writer {
 						m.Codex = nil
 					}
@@ -293,7 +296,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 				if m.Codex != nil && m.Codex.Checkpoints != n {
 					m.Codex = nil
 				}
-				if m.Gemini != nil && m.Gemini.Checkpoints != n {
+				if m.Gemini != nil && m.Gemini.Checkpoints != n && m.Gemini.Model != writer {
 					m.Gemini = nil
 				}
 				if m.Anthropic != nil && m.Anthropic.Checkpoints != n {

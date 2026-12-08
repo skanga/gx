@@ -78,6 +78,8 @@ func (s SkillSpan) Matches(text string) bool {
 
 type GeminiThought struct {
 	Signature, Summary string
+	SummaryParts       []string `json:",omitempty"`
+	OmitSummary        bool     `json:",omitempty"`
 }
 
 type GeminiReplay struct {
@@ -188,6 +190,9 @@ func (m Message) Clone() Message {
 	if m.Gemini != nil {
 		r := *m.Gemini
 		r.Thoughts = slices.Clone(r.Thoughts)
+		for i := range r.Thoughts {
+			r.Thoughts[i].SummaryParts = slices.Clone(r.Thoughts[i].SummaryParts)
+		}
 		m.Gemini = &r
 	}
 	if m.Gateway != nil {

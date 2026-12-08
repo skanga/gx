@@ -3,7 +3,11 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
+
+	"gx/internal/model"
 )
 
 func TestFXGatewayReplayParts(t *testing.T) {
@@ -36,6 +40,40 @@ func TestFXGatewayReplayParts(t *testing.T) {
 		source.Parts = invalid
 		if _, err := source.gateway(content, calls, 0); !errors.Is(err, ErrInvalidSessionFormat) {
 			t.Errorf("%s: %v", invalid, err)
+		}
+	}
+}
+
+func TestFXGeminiReplayRejectsDamagedSteps(t *testing.T) {
+	var src fxReplay
+	src.Source.Provider, src.Source.Model = "google", "gemini-4-hydrogen"
+	for _, parts := range []string{
+		`[]`, `{}`, `[{}]`, `[{"type":"thought","signature":null}]`,
+		`[{"type":"thought","Signature":"x"}]`, `[{"type":"thinking","signature":"x"}]`,
+		`[{"type":"thought","signature":"x","signature":"y"}]`,
+		`[{"type":"thought","signature":"x","summary":null}]`,
+		`[{"type":"thought","signature":"x","summary":[{"type":"text","text":12}]}]`,
+		`[{"type":"thought","signature":"x","summary":[{"type":"text","text":"","extra":true}]}]`,
+		`[{"type":"thought","signature":"x","summary":[],"extra":true}]`,
+		`[{"type":"thought","signature":"\ud800"}]`, strings.Repeat(" ", 4<<20) + "[]",
+	} {
+		src.Parts = parts
+		var reply model.Message
+		if err := src.restore(&reply, nil, 0); !errors.Is(err, ErrInvalidSessionFormat) || reply.Gemini != nil {
+			t.Errorf("accepted invalid replay of %d bytes: %v", len(parts), err)
+		}
+	}
+}
+
+func TestGeminiReplayAcrossCheckpoint(t *testing.T) {
+	const original = "gemini-4-hydrogen"
+	replay := &model.GeminiReplay{Model: original, Thoughts: []model.GeminiThought{{Signature: "signed"}}}
+	history := []model.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "one", Gemini: replay}, {Role: "user", Content: "second"}, {Role: "assistant", Content: "two", Gemini: replay}}
+	for _, writer := range []string{original, "other-model"} {
+		checkpoints := []Checkpoint{{Gateway: &model.GatewayReplay{Model: writer}, FX: &fxCheckpoint{keptTurns: 1}}}
+		out := appendContext(nil, history, checkpoints)
+		if len(out) != 4 || (out[1].Gemini != nil) != (writer == original) || !reflect.DeepEqual(out[3].Gemini, replay) || history[1].Gemini != replay {
+			t.Fatalf("writer %s: %+v", writer, out)
 		}
 	}
 }
