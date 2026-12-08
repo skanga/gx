@@ -159,7 +159,7 @@ def fixture(work):
         "    os.replace('child.tmp', 'child.pid')\n"
         "    time.sleep(90)\n"
     )
-    return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests
+    return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests, calls
 
 
 def exercise(tmp):
@@ -171,11 +171,15 @@ def exercise(tmp):
     original = note.read_bytes()
     binary = tmp / "gx.exe"
     subprocess.run(["go", "build", "-o", binary, "./cmd/gx"], check=True, cwd=root)
-    server, requests = fixture(repo)
+    server, requests, calls = fixture(repo)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, GX_HOME=str(tmp / "storage"), GX_PROVIDER="chat", GX_MODEL="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", GX_MODE="full-access",
                GX_API_KEY="fixture")
+
+    storage = Path(env["GX_HOME"])
+    storage.mkdir()
+    (storage / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
 
     with ExitStack() as files:
         # Both APIs require access beyond that of redirected standard streams.
@@ -222,9 +226,30 @@ def exercise(tmp):
             console.expect("Shell activity", process)
             console.line("Summarize.")
             console.expect("gx>", process, after="Windows session resumed.")
+            assert len(requests) == 6
+            results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+            assert len(results) == 5 and "want 5" in results[0] and "ok" in results[3], results
+            assert (repo / "effects").read_text().splitlines() == ["once"]
+            winfunc("CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
+            handle = None
+
+            # A quiet monitor must survive its launching turn. Quitting gx must
+            # reap its child even when the child has a separate console group.
+            (repo / "child.pid").unlink()
+            requests.clear()
+            calls[:] = [("monitor", {"action": "start", "command": "python worker.py", "label": "worker"})]
+            console.line("Watch the Windows worker.")
+            console.expect("Windows session resumed.", process, after="Started monitor")
+            assert len(requests) == 2
+            result = requests[-1]["messages"][-1]["content"]
+            assert "(worker) started" in result, result
+            pid = int((repo / "child.pid").read_text())
+            handle = checked(open_process(0x100000, False, pid))
+            assert wait(handle, 0) == 258, "monitor child exited during its launching turn"
             console.line("/quit")
             assert process.wait(timeout=10) == 0
-            assert console.modes() == before, "resumed terminal changed console modes"
+            assert wait(handle, 5000) == 0, "monitor descendant survived gx exit"
+            assert console.modes() == before, "monitor session changed console modes"
         finally:
             if process.poll() is None:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=False)
@@ -236,10 +261,7 @@ def exercise(tmp):
             server.shutdown()
             server.server_close()
     assert note.read_bytes() == original
-    assert (repo / "effects").read_text().splitlines() == ["once"]
-    assert len(requests) == 6
-    results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
-    assert len(results) == 5 and "want 5" in results[0] and "ok" in results[3], results
+    assert (repo / "effects").read_text().splitlines() == ["once", "once"]
 
 
 if __name__ == "__main__":
