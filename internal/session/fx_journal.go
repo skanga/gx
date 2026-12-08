@@ -188,6 +188,9 @@ type fxRecord struct {
 	Turn                                     uint64
 	Type                                     string
 	ID, Data, Value                          json.RawMessage
+	Child, Outcome                           string
+	WorkID                                   string                `json:"work_id"`
+	ForkedFrom                               *struct{ Seq uint64 } `json:"forked_from"`
 	Text                                     string
 	Blobs                                    []string
 	Images                                   []legacyPromptImage
@@ -234,6 +237,9 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 			role = rec.Role
 			original = rec.Workspace
 			s.Workspace = original
+			if visit != nil {
+				return visit(rec)
+			}
 			return nil
 		}
 		switch rec.Kind {

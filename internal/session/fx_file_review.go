@@ -28,7 +28,7 @@ type fxFileReview struct {
 
 // Decode known fields once, using fx's case-sensitive wire names. Future
 // writers can add fields without changing the meaning of an existing review.
-func decodeReviewFields(data json.RawMessage, fields map[string]any) bool {
+func decodeFXFields(data json.RawMessage, fields map[string]any) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if start, _ := d.Token(); start != json.Delim('{') {
 		return false
@@ -61,9 +61,9 @@ func readFXFileReview(data json.RawMessage) *fxFileReview {
 	var review fxFileReview
 	var lifecycle json.RawMessage
 	var rows []json.RawMessage
-	if !jsonwire.Valid(data) || !decodeReviewFields(data, map[string]any{
+	if !jsonwire.Valid(data) || !decodeFXFields(data, map[string]any{
 		"call_id": &review.CallID, "lifecycle_id": &lifecycle, "rows": &rows,
-	}) || rows == nil || !decodeReviewFields(lifecycle, map[string]any{
+	}) || rows == nil || !decodeFXFields(lifecycle, map[string]any{
 		"turn_id": &review.Lifecycle.Turn, "call_id": &review.Lifecycle.Call,
 	}) {
 		return nil
@@ -74,7 +74,7 @@ func readFXFileReview(data json.RawMessage) *fxFileReview {
 	review.Rows = make([]fxReviewLine, len(rows))
 	for i, raw := range rows {
 		line := &review.Rows[i]
-		if !decodeReviewFields(raw, map[string]any{"kind": &line.Kind, "old_line": &line.Old, "new_line": &line.New, "text": &line.Text}) || line.Text == nil || len(*line.Text) > 64<<20 {
+		if !decodeFXFields(raw, map[string]any{"kind": &line.Kind, "old_line": &line.Old, "new_line": &line.New, "text": &line.Text}) || line.Text == nil || len(*line.Text) > 64<<20 {
 			return nil
 		}
 		switch line.Kind {

@@ -52,6 +52,10 @@ func readFXBlob(dir, id string, limit int64) ([]byte, error) {
 }
 
 func inspectFXJournal(dir, id string, tail int) (Detail, error) {
+	return inspectFXJournalRole(dir, id, tail, true)
+}
+
+func inspectFXJournalRole(dir, id string, tail int, wantRoot bool) (Detail, error) {
 	result := Detail{Kind: "session_detail", ID: id, History: []InspectTurn{}}
 	apply := fxDetailEvents(&result, "log.jsonl")
 	var head *InspectTurn
@@ -137,7 +141,7 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	if !root {
+	if root != wantRoot {
 		return Detail{}, os.ErrNotExist
 	}
 	result.Created, result.Updated, result.Language = summary.Created, summary.Updated, summary.Language
@@ -171,6 +175,9 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 	}
 
 	summary, root, err := readFXConversation(dir, id, observe != nil, func(r fxRecord, turn *fxLogTurn) error {
+		if r.Kind == "session_created" {
+			return nil
+		}
 		if r.Kind == "item" && (r.Type == "turn_continued" || r.Type == "superseded") {
 			return nil
 		}

@@ -266,6 +266,9 @@ func inspectAddress(root, repo, address string, tail int) (Detail, error) {
 	}
 	for i, name := range parts[1:] {
 		state, err := readSnapshot(root, repo, id)
+		if i == 0 && errors.Is(err, os.ErrNotExist) {
+			return inspectFXAddress(root, parts, tail)
+		}
 		if err != nil {
 			return Detail{}, err
 		}
