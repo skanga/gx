@@ -803,6 +803,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     if len(parent_credit_models) == 1 or request["prompt"][-1]["role"] == "user" and any(phrase in json.dumps(request["prompt"][-1]) for phrase in ("Reopen the saved payer","Deliver the post-switch context","Close the waiting payer")):
                         frames = [{"type":"tool-call", "toolCallId":"delegate-"+str(len(parent_credit_models)), "toolName":"subagent",
                                    "input":{"request":{"action":"message", "agent":"payer", "message":"Run child credit task."}}}]
+                    elif (len(child_credit_turns) == 6 and request["prompt"][-1]["role"] == "user"
+                          and "waits for the user" in json.dumps(request["prompt"][-1])):
+                        frames = [{"type":"tool-call","toolCallId":"busy-parent","toolName":"read_file",
+                                   "input":{"path":"parent-read.txt"}}]
                     else:
                         frames = [{"type":"text-delta", "delta":"Parent finished."}]
                 reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
@@ -8210,6 +8214,8 @@ def check_child_credit_recovery():
     (state / "hooks.json").write_text(json.dumps({"hooks":{
         "ConfigChange":[{"hooks":[{"type":"command","command":gate}]}],
         "PreModelSwitch":[{"hooks":[{"type":"command","command":gate}]}],
+        "PreToolUse":[{"matcher":"read_file","hooks":[{"type":"command","id":"busy-before-read",
+            "command":'cat >/dev/null; touch "$GX_HOME/parent-busy"; while ! test -f "$GX_HOME/parent-release"; do sleep .05; done'}]}],
         "PostModelSwitch":[{"hooks":[{"type":"command","id":"credit-post",
               "command":'cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; while ! test -f "$GX_HOME/post-release"; do sleep .05; done; printf %s '+shlex.quote(post)}]}]}}))
     subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
@@ -8320,6 +8326,7 @@ def check_child_credit_recovery():
                                     for part in prompt), (effort, prompt)
     assert all(not effort and not opts.get("gateway", {}).get("speed") and not opts.get("openai", {}).get("serviceTier")
                for effort,opts in parent_credit_options)
+    (repo / "parent-read.txt").write_text("Parent finished reading.")
     t.send(b"Close the waiting payer")
     t.expect(card)
     (state / "entered").unlink()
@@ -8328,6 +8335,7 @@ def check_child_credit_recovery():
     t.expect(b"Model [")
     t.send(child_initial_model.encode())
     t.wait_for(lambda:(state / "entered").exists() and (state / "entered").stat().st_size>0, "close during the pre-switch check")
+    t.wait_for(lambda:(state / "parent-busy").exists(), "parent is between scheduler admissions")
     hook_pid=int((state / "entered").read_text().strip())
     os.write(t.fd,b"\x18")
     t.expect(b"Agents 2")
@@ -8336,6 +8344,9 @@ def check_child_credit_recovery():
     os.write(t.fd,b"\x1b[3~")
     t.expect(b"Press Delete again")
     os.write(t.fd,b"\x1b[3~")
+    t.expect("› main".encode())
+    os.kill(hook_pid,0)
+    (state / "parent-release").touch()
     t.expect(b"The model change was dropped: its agent closed while its hooks ran.")
     def hook_stopped():
         try:

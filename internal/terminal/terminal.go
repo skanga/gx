@@ -2358,6 +2358,31 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		hostList.refresh(t)
 		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected}
 	}
+	// A confirmed roster close can land between a parent's request and its
+	// mailbox wait. Keep the original session address until the scheduler
+	// accepts it, while the terminal continues handling input and questions.
+	type pendingClose struct {
+		row    session.LiveAgent
+		finish func(error)
+	}
+	var pendingCloses []pendingClose
+	var closeTick <-chan time.Time
+	closeOrQueue := func(row session.LiveAgent, finish func(error)) (bool, error) {
+		err := t.Agent.CloseListedChild(row, done != nil)
+		if !errors.Is(err, agent.ErrParentBusy) {
+			return false, err
+		}
+		pendingCloses = append(pendingCloses, pendingClose{row, finish})
+		if closeTick == nil {
+			closeTick = time.After(25 * time.Millisecond)
+		}
+		return true, nil
+	}
+	defer func() {
+		for _, request := range pendingCloses {
+			request.finish(context.Canceled)
+		}
+	}()
 	var needsHTTPCollection bool
 	var startupTick <-chan time.Time
 	if t.raw {
@@ -2376,7 +2401,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	canRestart := func() bool {
 		held := workingTurn && t.Agent.ReadyForUpdate()
-		if done != nil && !held || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil && !held || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
+		if len(pendingCloses) > 0 || done != nil && !held || waiting != nil || len(pendingQuestions) > 0 || childFinished != nil && !held || pager != nil || picker != nil || workspacePicker != nil || statusOffset >= 0 || loginPaste != nil || pendingProfile || waitingStartup || browser != nil || settingsMenu != nil || helpMenu != nil || usage.open {
 			return false
 		}
 		if input.hasUnsentDraft() || len(t.images) != 0 || len(initialEvent) > 0 || len(clipboardKeys) > 0 || clipboard.result != nil || wireClipboard.timeout != nil || launchPrompt != "" || len(input.slash.items) > 0 || input.files != nil && !input.files.dismissed {
@@ -2768,14 +2793,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if pager == nil && waiting == nil {
 				t.paintTurnProgress()
 			}
-		case req := <-instanceClose:
-			err := t.Agent.CloseListedChild(req.child, done != nil)
-			snapshot := snapshotInstance()
-			if err == nil && pager != nil && pager.agents != nil && hostList.index(pager.agents.selected) < 0 {
-				leaveAgentView()
-				snapshot.current = t.Agent.Session.ID()
+		case <-closeTick:
+			closeTick = nil
+			request := pendingCloses[0]
+			err := t.Agent.CloseListedChild(request.row, done != nil)
+			if !errors.Is(err, agent.ErrParentBusy) {
+				pendingCloses = slices.Delete(pendingCloses, 0, 1)
+				request.finish(err)
+				redraw()
 			}
-			req.reply <- instanceCloseResult{snapshot, err}
+			if len(pendingCloses) > 0 {
+				closeTick = time.After(25 * time.Millisecond)
+			}
+		case req := <-instanceClose:
+			finish := func(err error) {
+				snapshot := snapshotInstance()
+				if err == nil && pager != nil && pager.agents != nil && hostList.index(pager.agents.selected) < 0 {
+					leaveAgentView()
+					snapshot.current = t.Agent.Session.ID()
+				}
+				req.reply <- instanceCloseResult{snapshot, err}
+			}
+			if queued, err := closeOrQueue(req.child, finish); !queued {
+				finish(err)
+			}
 		case reply := <-idleProbe:
 			reply <- canRestart()
 		case label := <-instanceUpdate:
@@ -3472,7 +3513,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if list.closeKey(ev.key, func(row session.LiveAgent) error {
-					return t.Agent.CloseListedChild(row, done != nil)
+					_, err := closeOrQueue(row, func(err error) {
+						if err != nil {
+							list.closeError = clean(err.Error())
+						}
+					})
+					return err
 				}) {
 					pager.render(t, 0)
 					continue

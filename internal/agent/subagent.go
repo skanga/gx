@@ -1465,6 +1465,8 @@ func (a *Agent) submitDirectPrompt(ctx context.Context, row session.LiveAgent, p
 	return a.onInteractiveHost(func() error { return a.startInteractiveChild(ctx, row, prompt, confirm, finished) })
 }
 
+var ErrParentBusy = errors.New("Parent is busy. Try again.")
+
 func (a *Agent) onInteractiveHost(run func() error) error {
 	if h := a.interactiveHost.Load(); h != nil {
 		h.directMu.Lock()
@@ -1480,7 +1482,7 @@ func (a *Agent) onInteractiveHost(run func() error) error {
 		default:
 		}
 	}
-	return errors.New("Parent is busy. Try again.")
+	return ErrParentBusy
 }
 
 // CloseListedChild closes the conversation shown in the terminal's roster.
