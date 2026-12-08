@@ -175,6 +175,20 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 	if _, err = io.ReadFull(reader, magic[:]); err != nil || string(magic[:]) != "FXRPLY01" {
 		return nil
 	}
+	// Keep the channel and length of each original frame alongside the
+	// decoded stream. These bytes reconstruct the original without storing
+	// a second copy of the command output.
+	var index *os.File
+	var frames *bufio.Writer
+	if folder == "logs/commands" {
+		index, err = os.CreateTemp(filepath.Dir(tmp.Name()), ".frames-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(index.Name())
+		defer index.Close()
+		frames = bufio.NewWriter(index)
+	}
 	for {
 		var frame [9]byte
 		_, err = io.ReadFull(reader, frame[:])
@@ -184,6 +198,11 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 		n := binary.LittleEndian.Uint64(frame[1:])
 		if err != nil || frame[0] > 1 || n == 0 || n > 1<<20 {
 			return nil
+		}
+		if frames != nil {
+			if _, err := frames.Write(frame[:]); err != nil {
+				return err
+			}
 		}
 		if _, err = io.CopyN(tmp, reader, int64(n)); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -204,8 +223,68 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 	}
 	r.ReplayFile = replayPrefix + digest[:32] + ".bin"
 	path := filepath.Join(filepath.Dir(tmp.Name()), r.ReplayFile)
+	if frames != nil {
+		if err := frames.Flush(); err != nil {
+			return err
+		}
+		if err := index.Sync(); err != nil {
+			return err
+		}
+		if err := index.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(index.Name(), path+".frames"); err != nil {
+			return err
+		}
+	}
 	if err = os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
 	return filelock.SyncDir(filepath.Dir(path))
+}
+
+// Verify both saved files against the digest of the original framed replay.
+// An older import may have only the decoded output, in which case v1 stays.
+func savedLegacyReplay(profile string, r *legacyToolResult, original [sha256.Size]byte) bool {
+	name := replayPrefix + hex.EncodeToString(original[:16]) + ".bin"
+	if r.ReplayFile != name {
+		return false
+	}
+	dir := filepath.Join(profile, "shell-replays")
+	if err := checkStoreDirectory(dir); err != nil {
+		return false
+	}
+	path := filepath.Join(dir, name)
+	payload, err := openSnapshotFile(path)
+	if err != nil {
+		return false
+	}
+	defer payload.Close()
+	index, err := openSnapshotFile(path + ".frames")
+	if err != nil {
+		return false
+	}
+	defer index.Close()
+	frames := bufio.NewReader(index)
+	h := sha256.New()
+	io.WriteString(h, "FXRPLY01")
+	var frame [9]byte
+	for {
+		_, err := io.ReadFull(frames, frame[:])
+		if err == io.EOF {
+			break
+		}
+		n := binary.LittleEndian.Uint64(frame[1:])
+		if err != nil || frame[0] > 1 || n == 0 || n > 1<<20 {
+			return false
+		}
+		h.Write(frame[:])
+		if _, err := io.CopyN(h, payload, int64(n)); err != nil {
+			return false
+		}
+	}
+	if n, err := payload.Read(frame[:1]); n != 0 || err != io.EOF {
+		return false
+	}
+	return [sha256.Size]byte(h.Sum(nil)) == original
 }

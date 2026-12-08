@@ -74,7 +74,32 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 	s, err := OpenStoredID(root, repo, id)
 	requireOK(t, err)
 	requireOK(t, s.Close())
-	requireOK(t, os.RemoveAll(dir))
+	sum := sha256.Sum256(replay.Bytes())
+	index := filepath.Join(root, "shell-replays", fmt.Sprintf("gx-replay-%x.bin.frames", sum[:16]))
+	frames, err := os.ReadFile(index)
+	requireOK(t, err)
+	if len(frames) != 18 || frames[0] != 0 || frames[9] != 1 {
+		t.Fatalf("saved frame headers: %x", frames)
+	}
+	changed := bytes.Clone(frames)
+	changed[0] = 1
+	requireOK(t, os.WriteFile(index, changed, 0600))
+	report, err := ConvertLegacySessions(root)
+	requireOK(t, err)
+	if report.Converted != 0 || len(report.Skipped) != 0 {
+		t.Fatal(report)
+	}
+	_, err = os.Stat(dir)
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(index, frames, 0600))
+	report, err = ConvertLegacySessions(root)
+	requireOK(t, err)
+	if report.Converted != 0 || len(report.Skipped) != 0 {
+		t.Fatal(report)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("expected verified tool batch to be cleaned", err)
+	}
 	s, err = OpenStoredID(root, repo, id)
 	requireOK(t, err)
 	defer s.Close()

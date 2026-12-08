@@ -34,7 +34,7 @@ func inspectLegacyCleanupSource(dir string) legacyCleanupSource {
 	var source legacyCleanupSource
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal" || name == "client") {
+		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal" || name == "client" || name == "logs") {
 			if source.sideFiles == nil {
 				source.sideFiles = make(map[string][sha256.Size]byte)
 			}
@@ -87,7 +87,7 @@ func (source *legacyCleanupSource) hashSideFiles(dir, folder string, digest hash
 	io.WriteString(digest, folder+"/\x00")
 	for _, entry := range entries {
 		path := folder + "/" + entry.Name()
-		if entry.IsDir() && terminal {
+		if entry.IsDir() && (terminal || path == "logs/commands") {
 			if depth+1 >= 8 || !source.hashSideFiles(dir, path, digest, depth+1) {
 				return false
 			}
@@ -103,12 +103,16 @@ func (source *legacyCleanupSource) hashSideFiles(dir, folder string, digest hash
 		// Larger files cannot be present in an imported inline image or result.
 		h := sha256.New()
 		var data io.Reader = f
+		limit := int64(attachment.MaxImageBytes)
+		if folder == "logs/commands" {
+			limit = 512 << 20
+		}
 		if !terminal {
-			data = io.LimitReader(f, attachment.MaxImageBytes+1)
+			data = io.LimitReader(f, limit+1)
 		}
 		n, err := io.Copy(h, data)
 		f.Close()
-		if err != nil || (!terminal && n > attachment.MaxImageBytes) {
+		if err != nil || (!terminal && n > limit) {
 			return false
 		}
 		sum := [sha256.Size]byte(h.Sum(nil))
@@ -137,6 +141,10 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 		delete(source.sideFiles, identities)
 	}
 	for _, msg := range state.Messages {
+		pack := "tool-results/" + msg.ToolImageHandle
+		if original, ok := source.sideFiles[pack]; ok && savedLegacyImagePack(dir, msg.ToolImageHandle, original) {
+			delete(source.sideFiles, pack)
+		}
 		for _, im := range msg.Images {
 			if im.Base64 == "" {
 				continue
@@ -155,7 +163,14 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 	}
 	for _, op := range state.Operations {
 		r := op.Legacy
-		if r == nil || r.ResultMetadata == nil || !r.HasBody {
+		if r == nil {
+			continue
+		}
+		replay := "logs/commands/" + r.Replay
+		if original, ok := source.sideFiles[replay]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), r, original) {
+			delete(source.sideFiles, replay)
+		}
+		if r.ResultMetadata == nil || !r.HasBody {
 			continue
 		}
 		name := "tool-results/" + r.Handle
