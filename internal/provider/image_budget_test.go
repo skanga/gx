@@ -60,8 +60,13 @@ func TestImageSizeRejectionLearnsLimitForModel(t *testing.T) {
 			}))
 			for _, name := range []string{"small", "small", "other"} {
 				c.Model = name
-				if _, err := c.Turn(context.Background(), history, nil, nil); err != nil {
+				admissions := 0
+				ctx := model.WithModelEvents(context.Background(), model.ModelEvents{Admitted: func() { admissions++ }})
+				if _, err := c.Turn(ctx, history, nil, nil); err != nil {
 					t.Fatal(err)
+				}
+				if admissions != 1 {
+					t.Fatalf("saw %d admissions for one logical call", admissions)
 				}
 			}
 			if !slices.Equal(counts, []int{3, 2, 1, 1, 3}) {

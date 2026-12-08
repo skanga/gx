@@ -121,6 +121,14 @@ func (t *observedTurn) BeginModel(name, purpose string, history []model.Message,
 	return t.nextModel
 }
 
+func (t *observedTurn) ModelAdmitted(id uint64) {
+	t.emit("model.admitted", object{"modelCallId": id}, false)
+}
+
+func (t *observedTurn) ModelOutputStarted(id uint64) {
+	t.emit("model.output_start", object{"modelCallId": id}, false)
+}
+
 func (t *observedTurn) EndModel(id uint64, record model.CallRecord, reply model.Message) {
 	data := object{"modelCallId": id, "error": nil, "cancelled": record.Outcome == "cancelled"}
 	b := captureBudget{enabled: t.capture, remaining: observerContentLimit}
@@ -129,6 +137,9 @@ func (t *observedTurn) EndModel(id uint64, record model.CallRecord, reply model.
 			data["output"] = b.text(reply.Content)
 		}
 		data["finishReason"] = record.Finish
+		if record.Finish == "tool_calls" {
+			data["finishReason"] = "tool-calls"
+		}
 		data["generationId"], data["provider"] = nil, nil
 		if reply.GenerationID != "" {
 			data["generationId"] = reply.GenerationID

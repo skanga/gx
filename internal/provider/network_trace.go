@@ -14,6 +14,7 @@ import (
 // One trace row per HTTP submission, including a rejected credential or image
 // envelope that the client replaces within the same model turn.
 type modelTrace struct {
+	events   model.ModelEvents
 	template netdiag.NetworkCall
 	call     netdiag.NetworkCall
 	start    time.Time
@@ -22,6 +23,11 @@ type modelTrace struct {
 func (t *modelTrace) begin() {
 	if t == nil {
 		return
+	}
+	// Credential refreshes and image retries start new trace rows for the same model call.
+	if t.events.Admitted != nil {
+		t.events.Admitted()
+		t.events.Admitted = nil
 	}
 	t.start = time.Now()
 	t.call = t.template
@@ -33,6 +39,10 @@ func (t *modelTrace) output() {
 	if t.call.FirstOutputMS == nil {
 		ms := time.Since(t.start).Milliseconds()
 		t.call.FirstOutputMS = &ms
+		if t.events.OutputStarted != nil {
+			t.events.OutputStarted()
+			t.events.OutputStarted = nil
+		}
 	}
 }
 

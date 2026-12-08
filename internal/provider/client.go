@@ -637,7 +637,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var view []model.Message
 	var err error
 	var cost model.RequestEstimate
-	trace := modelTrace{template: netdiag.NewCall(ctx, time.Now(), "gateway", false)}
+	trace := modelTrace{template: netdiag.NewCall(ctx, time.Now(), "gateway", false), events: model.ModelEventsFrom(ctx)}
 	trace.template.Model = safeCallText(name, 64)
 	trace.template.Provider = safeCallText(c.Protocol, 64)
 	if trace.template.Provider == "" {
@@ -969,6 +969,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if cred.AccountID != "" {
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		trace.begin()
 		resp, err := c.send(req)

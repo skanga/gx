@@ -137,8 +137,12 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 		}
 	}
 	var observedID uint64
-	if a.Observer != nil {
-		observedID = a.Observer.BeginModel(name, purpose, history, tools)
+	if observer := a.Observer; observer != nil {
+		observedID = observer.BeginModel(name, purpose, history, tools)
+		ctx = model.WithModelEvents(ctx, model.ModelEvents{
+			Admitted:      func() { observer.ModelAdmitted(observedID) },
+			OutputStarted: func() { observer.ModelOutputStarted(observedID) },
+		})
 	}
 	var reply model.Message
 	var err error

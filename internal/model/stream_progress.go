@@ -42,3 +42,17 @@ func ToolPreviewFrom(ctx context.Context) ToolPreview {
 	f, _ := ctx.Value(toolPreviewKey{}).(ToolPreview)
 	return f
 }
+
+// ModelEvents reports when a provider submits a model call and sees its first output.
+type ModelEvents struct {
+	Admitted, OutputStarted func()
+}
+type modelEventsKey struct{}
+
+func WithModelEvents(ctx context.Context, events ModelEvents) context.Context {
+	return context.WithValue(ctx, modelEventsKey{}, events)
+}
+func ModelEventsFrom(ctx context.Context) ModelEvents {
+	events, _ := ctx.Value(modelEventsKey{}).(ModelEvents)
+	return events
+}

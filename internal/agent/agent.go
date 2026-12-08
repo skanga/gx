@@ -74,6 +74,8 @@ type TurnObserver interface {
 	BeginApproval(callID, label string, externalID uint64) uint64
 	EndApproval(id uint64, outcome string, err error)
 	BeginModel(name, purpose string, history []model.Message, tools []model.Tool) uint64
+	ModelAdmitted(id uint64)
+	ModelOutputStarted(id uint64)
 	EndModel(id uint64, record model.CallRecord, reply model.Message)
 	Delegation(callID, childID, workID, operationID, phase string)
 	End(outcome string)

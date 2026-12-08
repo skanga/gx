@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"testing"
 
+	"gx/internal/model"
 	"gx/internal/netdiag"
+	"slices"
 )
 
 func TestModelNetworkTrace(t *testing.T) {
@@ -17,6 +19,11 @@ func TestModelNetworkTrace(t *testing.T) {
 				t.Run(outcome, func(t *testing.T) {
 					ctx, cancel := context.WithCancel(netdiag.WithPosition(context.Background(), 10, 2, true))
 					defer cancel()
+					var phases []string
+					ctx = model.WithModelEvents(ctx, model.ModelEvents{
+						Admitted:      func() { phases = append(phases, "admitted") },
+						OutputStarted: func() { phases = append(phases, "output") },
+					})
 					delta := `{"id":"gen-001","choices":[{"delta":{"content":"hello"}}]}`
 					end := events(`{"id":"gen-001","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":0}}}`, "[DONE]")
 					tool := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"read"}}]}}]}`
@@ -57,6 +64,13 @@ func TestModelNetworkTrace(t *testing.T) {
 							cancel()
 						}
 					})
+					expected := []string{"admitted", "output"}
+					if outcome == "refused" || outcome == "arguments-only" {
+						expected = expected[:1]
+					}
+					if !slices.Equal(phases, expected) {
+						t.Fatalf("model phases %v, want %v", phases, expected)
+					}
 					snap := netdiag.Process.Snapshot()
 					after, rows := snap.Totals, snap.Recent
 					row := rows[len(rows)-1]
@@ -93,5 +107,16 @@ func TestModelNetworkTrace(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestModelAdmissionRequiresValidRequest(t *testing.T) {
+	ctx := model.WithModelEvents(context.Background(), model.ModelEvents{
+		Admitted:      func() { t.Error("invalid request admitted") },
+		OutputStarted: func() { t.Error("invalid request produced output") },
+	})
+	c := Client{Protocol: "chat", BaseURL: "://invalid", Model: "fixture", APIKey: "fixture"}
+	if _, err := c.Turn(ctx, nil, nil, nil); err == nil {
+		t.Fatal("expected invalid URL")
 	}
 }
