@@ -1716,13 +1716,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer wireClipboard.reset()
 	var loginPaste *loginInput
 	acceptLoginInput := func(ev inputEvent) {
+		if k := loginPaste.key; k != nil {
+			if !k.input(ev) {
+				t.print("Gemini API key exceeds the 8192-byte limit.\n")
+			} else if ev.pasted && len(k.draft) > 0 {
+				t.print("Key pasted. Press Enter to save.\n")
+			}
+			if t.raw && !k.submitted {
+				var mask composer
+				mask.set(strings.Repeat("•", min(len(k.draft), 32)))
+				t.draw(prefix, &mask)
+			}
+			return
+		}
 		loginPaste.input(ev)
 		if ev.pasted && len(loginPaste.draft) > 0 && !loginPaste.tooLong {
-			if loginPaste.apiKey {
-				t.print("Key pasted. Press Enter to save.\n")
-			} else {
-				t.print("Callback pasted. Press Enter to submit.\n")
-			}
+			t.print("Callback pasted. Press Enter to submit.\n")
 		}
 	}
 	var pendingQuestions []question
@@ -1893,7 +1902,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		done = make(chan error, 1)
 		t.print("Connecting to " + protocol + "…\n")
 		var ui googleauth.LoginUI
-		var keyInput *loginInput
+		var keyInput *geminiKeyInput
 		if login && source == profile.GeminiAPIKey {
 			if !t.raw && inputOK && term.IsTerminal(inputFile.Fd()) {
 				var err error
@@ -1903,8 +1912,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return
 				}
 			}
-			keyInput = &loginInput{apiKey: true, lines: make(chan string, 1)}
-			loginPaste = keyInput
+			keyInput = newGeminiKeyInput()
+			loginPaste = &loginInput{key: keyInput}
 			wireClipboard.abandon()
 			prefix = "Gemini API key (hidden)> "
 			t.draw(prefix, &input)
@@ -1933,13 +1942,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		go func(result chan error) {
 			if keyInput != nil {
-				line, err := keyInput.read(ctx)
-				if err == nil {
-					key := []byte(line)
-					err = gateway.SaveGeminiKey(ctx, key)
-					clear(key)
-				}
-				if err != nil {
+				if err := keyInput.save(ctx); err != nil {
 					result <- err
 					return
 				}
@@ -2832,6 +2835,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if loginPaste != nil {
 				wireClipboard.abandon()
 				clear(loginPaste.draft)
+				if loginPaste.key != nil {
+					loginPaste.key.clear()
+				}
 				if loginPaste.commands != nil {
 					t.Agent.MCP.LoginReadLine = nil
 					t.Agent.MCP.LoginCommands = nil
