@@ -139,6 +139,12 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		if info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
 			return ErrUnsafeRecoveryPath
 		}
+		if m.Version == 3 {
+			switch e.Name() {
+			case "events.jsonl", "authority.json", "commit.lock", "commit." + m.generation + ".json", "checkpoint.json", "display.json":
+				continue
+			}
+		}
 		switch e.Name() {
 		case "terminal":
 			hasTerminal = info.IsDir()
@@ -148,6 +154,13 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			}
 		case "history-cache.bin", "session.json", "session.lock", "owner.live", "tool-results", "logs", "images", "artifacts":
 		case "subagent":
+			if m.Version == 3 {
+				if _, err := os.Lstat(filepath.Join(dir, "subagent", "relationship-index.bin")); err == nil {
+					return ErrUnsupportedVersion
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
 			if err != nil {
 				return err
@@ -245,6 +258,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		activity = 1
 	}
 	title := m.Title
+	if m.Version == 3 {
+		title = summarize(state, m.Created).Title
+	}
 	if title == "" {
 		title = "Untitled session"
 	}

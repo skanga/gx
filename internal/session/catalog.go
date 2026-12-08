@@ -169,7 +169,11 @@ legacy:
 		state.ActiveAt = info.ModTime().UnixNano()
 	}
 	s.Updated = time.Unix(0, state.ActiveAt).UnixMilli()
-	s.displaySummary = *summarize(state, s.Updated)
+	if state.Summary != nil && state.Summary.Title != "" {
+		s.displaySummary = *state.Summary
+	} else {
+		s.displaySummary = *summarize(state, s.Updated)
+	}
 	s.Workspace, s.Origin = state.workspace(), state.Repository
 	return s, nil
 }

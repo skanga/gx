@@ -17,6 +17,7 @@ import (
 )
 
 type legacyHeader struct {
+	generation  string
 	History     []json.RawMessage `json:"history,omitempty"`
 	HistoryLen  *int              `json:"history_len,omitempty"`
 	TotalInput  *int64            `json:"total_input_tokens,omitempty"`
@@ -77,6 +78,16 @@ func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
 
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	var meta legacyHeader
+	if _, err := os.Lstat(filepath.Join(dir, "authority.pending.json")); err == nil {
+		return meta, ErrUnsupportedVersion
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return meta, err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "authority.json")); err == nil {
+		return readV3History(dir, id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return meta, err
+	}
 	header, err := openSnapshotFile(filepath.Join(dir, "session.json"))
 	if err != nil {
 		return meta, err
@@ -114,6 +125,7 @@ type legacyInlineTurn struct {
 	User               struct {
 		Text   *string
 		Images []legacyPromptImage
+		Work   *string `json:"work_id"`
 	}
 	Assistant json.RawMessage
 	Call      json.RawMessage `json:"tool_call"`
@@ -237,7 +249,14 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		if turn.User.Images == nil {
 			turn.User.Images = []legacyPromptImage{}
 		}
-		user, _ := json.Marshal(map[string]any{"text": *turn.User.Text, "images": turn.User.Images})
+		payload := map[string]any{"text": *turn.User.Text, "images": turn.User.Images}
+		if work := turn.User.Work; work != nil {
+			if m.Version != 3 || *work == "" || !validFXWorkID(*work) {
+				return ErrInvalidSessionFormat
+			}
+			payload["work_id"] = *work
+		}
+		user, _ := json.Marshal(payload)
 		if err := emit(0, "user", user); err != nil {
 			return err
 		}
@@ -565,6 +584,20 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 	s = Summary{ID: id, Workspace: m.Workspace, Origin: m.Origin, Language: m.Language, Updated: m.Updated, displaySummary: displaySummary{Created: m.Created, Title: m.Title}}
 	if s.Title == "" {
 		s.Title = "Untitled session"
+	}
+	if m.Version == 3 {
+		var display struct {
+			Version int `json:"schema_version"`
+			Title   string
+			Preview *string
+			Origin  *string `json:"origin_workspace_root"`
+		}
+		err := v3Metadata(dir, "display.json", &display)
+		if err == nil && display.Version == 1 && display.Title != "" {
+			s.Title, s.Preview = display.Title, display.Preview
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrInvalidSessionFormat) {
+			return s, err
+		}
 	}
 	if m.Version < 4 {
 		s.Turns = len(m.History)
