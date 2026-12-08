@@ -368,6 +368,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				result.History = append(result.History, *turn)
 			}
 			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			if m.ImportedInterruption {
+				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+			}
 			if len(m.WorkspaceCaptures) > 0 {
 				turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
 			}
@@ -407,7 +410,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn = nil
 				continue
 			}
-			step := InspectStep{Results: []InspectResult{}}
+			step := InspectStep{Calls: []InspectCall{}, Results: []InspectResult{}}
 			if m.Content != "" {
 				step.Assistant = &m.Content
 			}

@@ -160,11 +160,16 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
 	return s.replayLegacyTurns(state, dir, restoreLegacyImages, func(emit legacyEventSink) error {
 		reader := bufio.NewReader(f)
+		var open bool
+		var lastStamp int64
+		var coverage legacyFrameCoverage
 		for seq := 1; ; seq++ {
 			line, err := reader.ReadBytes('\n')
 			if err == io.EOF {
-				if len(line) != 0 {
-					return ErrInvalidSessionFormat
+				// v1 only commits newline-terminated frames. Its converter
+				// closes the last complete open turn with a failed interruption.
+				if open {
+					return emit(lastStamp, "interrupted", json.RawMessage(`{"reason":"failed"}`))
 				}
 				return nil
 			}
@@ -181,9 +186,24 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 				return ErrInvalidSessionFormat
 			}
 			for kind, data := range frame.Event {
+				lastStamp = frame.Stamp
+				switch kind {
+				case "user":
+					open = true
+				case "turn_completed", "interrupted":
+					open = false
+				case "context_checkpoint":
+					if err := coverage.checkpoint(state, data); err != nil {
+						return err
+					}
+				case "assistant", "tool_call", "tool_result", "steering":
+				default:
+					return fmt.Errorf("unsupported v1 conversation event %q: %w", kind, ErrInvalidSessionFormat)
+				}
 				if err := emit(frame.Stamp, kind, data); err != nil {
 					return err
 				}
+				coverage.observe(kind, data)
 			}
 		}
 	})
@@ -212,7 +232,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {
-		case "assistant", "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
+		case "assistant", "tool_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
 			if pendingReplay != nil {
 				if kind != "interrupted" || len(step.Calls) == 0 {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
@@ -224,7 +244,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		}
 		// fx closes an unmarked assistant step when the next assistant arrives
 		// or the turn is interrupted. A signed reply also closes before steering.
-		if reply != nil && len(step.Calls) == 0 && (kind == "assistant" || kind == "interrupted" || kind == "steering" && hadReplay) {
+		if reply != nil && len(step.Calls) == 0 && (kind == "assistant" || kind == "interrupted" || kind == "context_checkpoint" || kind == "steering" && hadReplay) {
 			if reply.Content != "" || hadReplay {
 				finishStandalone()
 			} else {
@@ -247,6 +267,11 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 					messages[n-1].ChildMail = true
 				}
 			}
+		case "context_checkpoint":
+			if len(step.Calls) != 0 {
+				return ErrInvalidSessionFormat
+			}
+			checkpoints++
 		case "fx_compacted":
 			checkpoints++
 		case "fx_resume_turn", "fx_resume_closed":
@@ -543,6 +568,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				}
 				summary.CancellationOrigin = end.Origin
 			}
+			prompt.ImportedInterruption = kind == "interrupted"
 			state.Messages = append(state.Messages, *prompt)
 			state.Messages = append(state.Messages, messages...)
 			messages = nil
