@@ -692,7 +692,7 @@ func monitorMessage(m model.Message) (label, body string, ok bool) {
 		}
 		switch key {
 		case "agent":
-			label = statusLine(text, 64)
+			label = monitor.Label(text)
 		case "message":
 			body = text
 		}

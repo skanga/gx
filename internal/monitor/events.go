@@ -21,8 +21,12 @@ type event struct {
 // Events holds one command's output events until the session accepts them.
 // The monitor's polling goroutine owns the queue.
 type Events struct {
-	held    []event
-	dropped uint64
+	pending  []byte
+	lastAt   time.Time
+	lastText string
+	ended    bool
+	held     []event
+	dropped  uint64
 }
 
 func (e *Events) Hold(text string, at time.Time) {
