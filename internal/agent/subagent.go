@@ -661,7 +661,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if busy {
 		task.WaitingMessage = message
 	}
-	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text, ChildTask: &task})
+	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text, ChildTask: &task, SubagentStarted: created})
 	if err != nil {
 		return err
 	}

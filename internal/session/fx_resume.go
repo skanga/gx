@@ -136,7 +136,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 		case "item":
 			switch r.Type {
 			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
-				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait":
+				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
 			}
@@ -161,7 +161,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			if err := observe(r); err != nil {
 				return err
 			}
-			if r.Kind == "item" && (r.Type == "cancelled_command" || r.Type == "cancelled_wait") {
+			if r.Kind == "item" && (r.Type == "cancelled_command" || r.Type == "cancelled_wait" || r.Type == "subagent_started") {
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return nil

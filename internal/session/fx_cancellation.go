@@ -8,14 +8,14 @@ import (
 	"gx/internal/jsonwire"
 )
 
-type fxCancellationNote struct {
+type fxCallNote struct {
 	CallID, Subagents string
 }
 
-// fx keeps the last readable note of each kind in the turn. A malformed
-// replacement leaves the previous note intact.
-func readFXCancellationNote(kind string, data json.RawMessage) (fxCancellationNote, bool) {
-	var note fxCancellationNote
+// These fx transcript notes identify a tool call. Only cancelled waits carry
+// subagent names. Unknown fields are reserved for newer writers.
+func readFXCallNote(kind string, data json.RawMessage) (fxCallNote, bool) {
+	var note fxCallNote
 	if !jsonwire.Valid(data) {
 		return note, false
 	}

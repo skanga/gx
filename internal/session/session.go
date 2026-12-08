@@ -24,6 +24,7 @@ import (
 )
 
 type Operation struct {
+	SubagentStarted          bool                 `json:",omitempty"`
 	CommandResult            *model.CommandResult `json:",omitempty"`
 	Legacy                   *legacyToolResult    `json:",omitempty"`
 	DisplayError             string               `json:",omitempty"`
@@ -995,6 +996,18 @@ func (s *Session) CommandResult(id string) *model.CommandResult {
 	return nil
 }
 
+// SubagentStarted reports the saved outcome of a completed message call.
+func (s *Session) SubagentStarted(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Operations) - 1; i >= 0; i-- {
+		if op := s.state.Operations[i]; op.Call.ID == id {
+			return op.SubagentStarted
+		}
+	}
+	return false
+}
+
 func (s *Session) Operations() []Operation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1469,6 +1482,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	SubagentStarted                              bool
 	CommandResult                                *model.CommandResult
 	ChildTask                                    *ChildTask
 	ChildMail                                    string // Mail delivered by a wait is committed with its tool result.
@@ -1504,6 +1518,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
+		op.SubagentStarted = r.SubagentStarted
 		op.CommandResult = r.CommandResult
 		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {

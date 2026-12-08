@@ -224,6 +224,14 @@ func testProviderResentChildMessage(t *testing.T, protocol string, compact bool)
 		}
 	}
 	ops := a.Session.Operations()
+	if !a.Session.SubagentStarted("delegate") {
+		t.Fatal("the first message did not record that it started the child")
+	}
+	for _, op := range ops {
+		if op.Call.GatewayRepeatOf == "delegate" && op.SubagentStarted {
+			t.Fatal("the repeated message recorded a second start")
+		}
+	}
 	wantTurns := 4
 	if compact {
 		wantTurns = 3

@@ -375,6 +375,8 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 		return false
 	}
 	switch c.Name {
+	case "subagent":
+		return subagentMessageTarget(c) != ""
 	case "read_tool_result":
 		_, q := t.savedWebQuery(c)
 		return q != ""
@@ -446,6 +448,10 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			}
 			t.paintTurnProgressLocked()
 		}
+		return
+	}
+	if name := subagentMessageTarget(c); name != "" && status == "completed" {
+		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)
 		return
 	}
 	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.Repo))

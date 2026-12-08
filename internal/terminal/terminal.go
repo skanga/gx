@@ -700,6 +700,9 @@ func (t *Terminal) transcript() {
 		if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
 			t.flushGroup()
 			t.print(row + "\n")
+		} else if name := subagentMessageTarget(op.Call); m.Role == "tool" && name != "" && op.Status == "completed" {
+			t.flushGroup()
+			t.print(subagentMessageRow(name, m.Content, op.SubagentStarted) + "\n")
 		} else if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
 			var stats *session.EditSummary
 			if op.Edit != nil {

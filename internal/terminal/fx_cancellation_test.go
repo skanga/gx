@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/session"
 )
 
@@ -56,6 +58,32 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 		item("interruption", `{"reason":"cancelled","files":[]}`)
 		write(fmt.Sprintf(`"kind":"turn_interrupted","turn":%d,"reason":"cancelled"`, n))
 	}
+	// fx saves the same receipt for a start and an ordinary message. Only
+	// the later subagent_started item identifies which result started a child.
+	body := []byte(`{"ok":true,"result":"Sent to scout, which works on it now."}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	if err := os.Mkdir(filepath.Join(dir, "blobs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blobs", digest), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	write(`"kind":"turn_started","turn":7`)
+	item := func(kind, data string) { write(fmt.Sprintf(`"kind":"item","turn":7,"type":%q,"data":%s`, kind, data)) }
+	item("user", `{"text":"ask scout twice","images":[]}`)
+	for _, id := range []string{"start", "again"} {
+		item("tool_call", fmt.Sprintf(`{"call_id":%q,"tool_name":"subagent","arguments_json":"{\"action\":\"message\",\"agent\":\"scout\",\"message\":\"ping\"}"}`, id))
+	}
+	item("subagent_started", `{"call_id":"again"}`) // A future result cannot own the marker.
+	for _, id := range []string{"start", "again"} {
+		item("tool_result", fmt.Sprintf(`{"call_id":%q,"tool_name":"subagent","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, id, digest, len(body)))
+	}
+	item("subagent_started", `{"call_id":"start","future":1}`)
+	item("subagent_started", `{"call_id":"start","call_id":"again"}`)
+	item("subagent_started", `{"$blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	item("assistant", `{"text":"done"}`)
+	item("turn_end", `{"files":[]}`)
+	write(`"kind":"turn_committed","turn":7`)
 	if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(journal.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +101,7 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 			fmt.Fprintln(&full, entry.text)
 		}
 		for _, text := range []string{short.String(), full.String()} {
-			for _, row := range []string{"Cancelled command: sleep 30", "Cancelled command: wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n"} {
+			for _, row := range []string{"Cancelled command: sleep 30", "Cancelled command: wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n"} {
 				if strings.Count(text, row) != 1 {
 					t.Fatalf("expected one %q in transcript:\n%s", row, text)
 				}
@@ -82,10 +110,17 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 				t.Fatal(text)
 			}
 		}
+		receipts := 0
 		for _, m := range s.ContextMessages() {
+			if m.Role == "tool" && m.Content == string(body) {
+				receipts++
+			}
 			if strings.Contains(m.Content, "lander") {
 				t.Fatalf("presentation leaked into provider history: %q", m.Content)
 			}
+		}
+		if receipts != 2 {
+			t.Fatalf("expected both original receipts, got %d", receipts)
 		}
 	}
 	check(dir)
@@ -95,4 +130,33 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(fork.ForkID)
+}
+
+func TestSubagentMessageActivity(t *testing.T) {
+	s := session.NewEphemeral(t.TempDir())
+	defer s.Close()
+	var out strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out}
+	call := model.Call{ID: "first", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"worker"}}`}
+	if err := s.Start(call, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	receipt := `{"ok":true,"result":"Sent to worker."}`
+	if err := s.FinishTool(call.ID, "completed", session.ToolResultRecord{Text: receipt, SubagentStarted: true}); err != nil {
+		t.Fatal(err)
+	}
+	term.observeTool(call, "worker", "completed", receipt, nil, true)
+	if got := out.String(); got != "Started worker\n" {
+		t.Fatalf("live row: %q", got)
+	}
+	for _, tc := range []struct{ result, want string }{
+		{receipt, "Messaged worker"},
+		{`{"result":"The earlier worker closed. This one starts with no history."}`, "Started worker"},
+		{`{"delivery":"queued","result":"Sent into the running turn."}`, "Sent feedback to worker"},
+		{`{"delivery":"not_applied"}`, "Feedback to worker not applied"},
+	} {
+		if got := subagentMessageRow("worker", tc.result, false); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
 }

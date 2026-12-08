@@ -199,7 +199,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	seenCalls := make(map[string]bool)
 	var runtimeText string
 	var cancelledCommand string
-	var cancelledWait fxCancellationNote
+	var cancelledWait fxCallNote
 	turnOps := 0
 	finishStandalone := func() {
 		reply.StandaloneResponse = true
@@ -246,7 +246,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			step = InspectStep{}
 
 		case "fx_extend_user":
-			cancelledCommand, cancelledWait = "", fxCancellationNote{}
+			cancelledCommand, cancelledWait = "", fxCallNote{}
 			if state.SuspendedSystem == nil || prompt != nil {
 				return ErrInvalidSessionFormat
 			}
@@ -265,8 +265,21 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			state.TurnRunning = false
 			state.TurnCrashes = 0
 			running = InspectStep{}
+		case "subagent_started":
+			note, ok := readFXCallNote(kind, data)
+			if ok && prompt != nil {
+				for i := len(state.Operations) - 1; i >= turnOps; i-- {
+					op := &state.Operations[i]
+					if op.Call.ID == note.CallID {
+						if op.Call.Name == "subagent" && op.Legacy != nil {
+							op.SubagentStarted = true
+						}
+						break
+					}
+				}
+			}
 		case "cancelled_command", "cancelled_wait":
-			note, ok := readFXCancellationNote(kind, data)
+			note, ok := readFXCallNote(kind, data)
 			if ok && prompt != nil {
 				if kind == "cancelled_command" {
 					cancelledCommand = note.CallID
@@ -275,7 +288,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				}
 			}
 		case "user":
-			cancelledCommand, cancelledWait = "", fxCancellationNote{}
+			cancelledCommand, cancelledWait = "", fxCallNote{}
 			state.TurnCrashes = 0
 			if state.SuspendedSystem != nil {
 				state.Interrupted = true

@@ -178,6 +178,44 @@ func (e transcriptEntry) wrap(width int, complete bool) []string {
 	return rows
 }
 
+func subagentMessageTarget(call model.Call) string {
+	if call.Name != "subagent" {
+		return ""
+	}
+	type request struct{ Action, Agent string }
+	var args struct {
+		request
+		Request *request
+	}
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return ""
+	}
+	if args.Request != nil {
+		args.request = *args.Request
+	}
+	if args.Action != "message" {
+		return ""
+	}
+	return args.Agent
+}
+
+func subagentMessageRow(target, result string, started bool) string {
+	// Older fx sessions record creation only in receipts that include new-child context.
+	if started || strings.Contains(result, "starts with no history") {
+		return "Started " + target
+	}
+	var receipt struct{ Delivery string }
+	if json.Unmarshal([]byte(result), &receipt) == nil {
+		switch receipt.Delivery {
+		case "queued", "applied":
+			return "Sent feedback to " + target
+		case "not_applied":
+			return "Feedback to " + target + " not applied"
+		}
+	}
+	return "Messaged " + target
+}
+
 func cancelledFXRow(op session.Operation) string {
 	if op.Status != "cancelled" || op.Legacy == nil {
 		return ""
@@ -278,6 +316,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			if row := cancelledFXRow(op); m.InterruptedTool && row != "" {
 				add(row)
 				break
+			}
+			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
+				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
 			}
 			label := op.Call.Name
 			if label == "" {
