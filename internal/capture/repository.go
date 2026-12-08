@@ -63,12 +63,8 @@ func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 // Read only Git's Boolean index and file-mode settings. --get-regexp emits
 // the canonical Boolean after the key and returns exit status 1 for no match.
 func (r *repository) readIndexSettings(ctx context.Context) error {
-	data, err := git(ctx, r.workTree, "config", "--bool", "--get-regexp", `^(index\.sparse|core\.(filemode|symlinks))$`)
+	data, err := gitConfigOutput(ctx, r.workTree, "--bool", "--get-regexp", `^(index\.sparse|core\.(filemode|symlinks))$`)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return nil
-		}
 		return err
 	}
 	var sparse bool
@@ -95,11 +91,38 @@ func gitPath(ctx context.Context, dir, flag string) (string, error) {
 		return "", err
 	}
 	// Git terminates its answer with one LF. Other whitespace is filename data.
-	path := filepath.FromSlash(strings.TrimSuffix(string(out), "\n"))
+	return canonicalGitPath(strings.TrimSuffix(string(out), "\n"))
+}
+
+func canonicalGitPath(raw string) (string, error) {
+	path := filepath.FromSlash(raw)
 	if !filepath.IsAbs(path) {
 		return "", errForeignDir
 	}
 	return filepath.EvalSymlinks(path)
+}
+
+// A single rev-parse avoids two Git startups per discovery. Its path output
+// uses LF separators; ask individually for paths that themselves contain LF.
+func repositoryPaths(ctx context.Context, dir string) (repository, error) {
+	flags := []string{"--show-toplevel", "--git-dir", "--git-common-dir"}
+	data, err := git(ctx, dir, append([]string{"rev-parse", "--path-format=absolute"}, flags...)...)
+	if err != nil {
+		return repository{}, errNotGit
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	var r repository
+	for i, dst := range []*string{&r.workTree, &r.gitDir, &r.commonDir} {
+		if len(lines) == len(flags) {
+			*dst, err = canonicalGitPath(lines[i])
+		} else {
+			*dst, err = gitPath(ctx, dir, flags[i])
+		}
+		if err != nil {
+			return repository{}, err
+		}
+	}
+	return r, nil
 }
 
 func relativeInside(root, path string) (string, bool) {
@@ -116,12 +139,13 @@ func discover(ctx context.Context, folder, profile string) (repository, error) {
 	if err != nil {
 		return repository{}, err
 	}
-	root, err := gitPath(ctx, path, "--show-toplevel")
+	repo, err := repositoryPaths(ctx, path)
+	root := repo.workTree
 	if ctx.Err() != nil {
 		return repository{}, ctx.Err()
 	}
 	if err != nil {
-		return repository{}, errNotGit
+		return repository{}, err
 	}
 	if _, inside := relativeInside(root, path); !inside {
 		return repository{}, errForeignDir
@@ -136,7 +160,6 @@ func discover(ctx context.Context, folder, profile string) (repository, error) {
 			}
 		}
 	}
-	repo := repository{workTree: root}
 	if profile != "" {
 		if p, err := filepath.EvalSymlinks(profile); err == nil {
 			if _, inside := relativeInside(p, root); inside {
@@ -148,14 +171,6 @@ func discover(ctx context.Context, folder, profile string) (repository, error) {
 		} else if !os.IsNotExist(err) {
 			return repository{}, err
 		}
-	}
-	repo.gitDir, err = gitPath(ctx, root, "--git-dir")
-	if err != nil {
-		return repository{}, err
-	}
-	repo.commonDir, err = gitPath(ctx, root, "--git-common-dir")
-	if err != nil {
-		return repository{}, err
 	}
 	dot := filepath.Join(root, ".git")
 	stat, err := os.Lstat(dot)

@@ -173,38 +173,56 @@ func TestInvalidRequestLeavesProfileUntouched(t *testing.T) {
 }
 
 func TestCapturePreservesIndexModesOnEmulatedCheckout(t *testing.T) {
-	repo, profile := t.TempDir(), t.TempDir()
-	repoGit(t, repo, "init", "-q")
-	repoGit(t, repo, "config", "core.fileMode", "false")
-	repoGit(t, repo, "config", "core.symlinks", "false")
-	for _, name := range []string{"run", "link", "plain"} {
-		if err := os.WriteFile(filepath.Join(repo, name), []byte("target"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	repoGit(t, repo, "add", ".")
-	oid := strings.TrimSpace(repoGit(t, repo, "rev-parse", ":link"))
-	repoGit(t, repo, "update-index", "--cacheinfo", "120000,"+oid+",link")
-	repoGit(t, repo, "update-index", "--chmod=+x", "run")
-	repoGit(t, repo, "commit", "-qm", "fixture")
-	if err := os.Chmod(filepath.Join(repo, "plain"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Join(repo, "run"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "link"), []byte("different target"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := save(context.Background(), repo, profile, "session", "start")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Compute Git's own staged tree only after the capture completed.
-	repoGit(t, repo, "add", "-A")
-	want := strings.TrimSpace(repoGit(t, repo, "write-tree"))
-	if s.tree != want {
-		t.Fatalf("capture tree %s, git tree %s", s.tree, want)
+	for _, scope := range []string{"--local", "--global"} {
+		t.Run(scope, func(t *testing.T) {
+			repo, profile := t.TempDir(), t.TempDir()
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+			repoGit(t, repo, "init", "-q")
+			if scope == "--global" {
+				// git init records the filesystem probes locally on some platforms.
+				for _, key := range []string{"core.filemode", "core.symlinks"} {
+					cmd := exec.Command("git", "config", "--local", "--unset-all", key)
+					cmd.Dir = repo
+					if err := cmd.Run(); err != nil {
+						var exit *exec.ExitError
+						if !errors.As(err, &exit) || exit.ExitCode() != 5 {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			repoGit(t, repo, "config", scope, "core.fileMode", "false")
+			repoGit(t, repo, "config", scope, "core.symlinks", "false")
+			for _, name := range []string{"run", "link", "plain"} {
+				if err := os.WriteFile(filepath.Join(repo, name), []byte("target"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repoGit(t, repo, "add", ".")
+			oid := strings.TrimSpace(repoGit(t, repo, "rev-parse", ":link"))
+			repoGit(t, repo, "update-index", "--cacheinfo", "120000,"+oid+",link")
+			repoGit(t, repo, "update-index", "--chmod=+x", "run")
+			repoGit(t, repo, "commit", "-qm", "fixture")
+			if err := os.Chmod(filepath.Join(repo, "plain"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(repo, "run"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "link"), []byte("different target"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := save(context.Background(), repo, profile, "session", "start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Compute Git's own staged tree only after the capture completed.
+			repoGit(t, repo, "add", "-A")
+			want := strings.TrimSpace(repoGit(t, repo, "write-tree"))
+			if s.tree != want {
+				t.Fatalf("capture tree %s, git tree %s", s.tree, want)
+			}
+		})
 	}
 }
 

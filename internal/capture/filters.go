@@ -87,7 +87,11 @@ func trustedFilters(ctx context.Context, store string) ([]string, error) {
 // Read config as data. --show-scope preserves the origin of included files,
 // including when a repository defines a driver with the same name as a global one.
 func scopedConfig(ctx context.Context, dir, pattern string) ([]byte, error) {
-	cmd := filterGit(ctx, dir, "config", "--includes", "--null", "--show-scope", "--get-regexp", pattern)
+	return gitConfigOutput(ctx, dir, "--null", "--show-scope", "--get-regexp", pattern)
+}
+
+func gitConfigOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := filterGit(ctx, dir, append([]string{"config", "--includes"}, args...)...)
 	for _, key := range []string{"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
 		if v, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+v)

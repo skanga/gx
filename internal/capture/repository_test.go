@@ -132,3 +132,20 @@ func TestRepositoryBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscoveryWithNewlineInRepositoryPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows forbids LF in directory names")
+	}
+	root := filepath.Join(t.TempDir(), "repo\npart")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	repoGit(t, root, "init", "-q")
+	r, err := discover(context.Background(), sub, t.TempDir())
+	want, resolveErr := filepath.EvalSymlinks(root)
+	if err != nil || resolveErr != nil || r.workTree != want || r.gitDir != filepath.Join(want, ".git") || r.commonDir != r.gitDir {
+		t.Fatal(r, err, resolveErr)
+	}
+}
