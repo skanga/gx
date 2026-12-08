@@ -151,7 +151,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	data["modes"] = profile.ModeChoices()
 	data["commands"] = acp.AvailableCommands()
 	field("workspace", w.Root)
-	if inventory, err := profile.LoadHooks(storage, w.Root); err == nil {
+	if inventory, err := profile.LoadHooks(storage, w.LaunchDirectory); err == nil {
 		summary := summarizeHooks(inventory)
 		data["hooks"] = summary
 		fmt.Fprintf(&text, "[status] hooks=%s\n", summary.statusText())

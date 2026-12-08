@@ -25,13 +25,8 @@ func (a *Agent) beginCapture(ctx context.Context, resume bool) *turnCapture {
 	if a.Profile == "" {
 		return nil
 	}
-	settings, err := profile.SettingsJSON(a.Profile)
-	var flags struct {
-		Experimental struct {
-			Capture bool `json:"workspace_capture"`
-		} `json:"experimental"`
-	}
-	if err != nil || json.Unmarshal(settings, &flags) != nil || !flags.Experimental.Capture {
+	enabled, err := profile.ExperimentalEnabled(a.Profile, a.Workspace.LaunchDirectory, profile.WorkspaceCaptureSetting)
+	if err != nil || !enabled {
 		return nil
 	}
 	c := &turnCapture{owner: a.Session, ctx: ctx, dir: a.Workspace.Root, profile: a.Profile, session: a.Session.ID()}

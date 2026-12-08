@@ -111,6 +111,9 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 		u := unknownSetting{Key: prefix + name, File: file, Workspace: workspace}
 		if candidate := nearestName(name, known, 2); candidate != "" {
 			s := prefix + candidate
+			if prefix == "experimental." {
+				s = candidate
+			}
 			u.Suggestion = &s
 		}
 		found = append(found, u)
@@ -118,6 +121,11 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	scan := func(raw json.RawMessage, file string, workspace *string, names []string) {
 		for key, value := range objectFields(raw) {
 			check(key, "", file, workspace, names)
+			if key == "experimental" && slices.Contains(names, key) {
+				for sub := range objectFields(value) {
+					check(sub, "experimental.", file, workspace, []string{"hooks", "monitor", "sandbox_execution", "workspace_capture"})
+				}
+			}
 			if key == "context_limits" && slices.Contains(names, key) {
 				for sub := range objectFields(value) {
 					check(sub, key+".", file, workspace, limits)

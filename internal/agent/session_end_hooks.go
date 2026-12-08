@@ -61,7 +61,7 @@ func (h *SessionHooks) Notification(a *Agent, kind, message string) {
 }
 
 func (h *SessionHooks) detach(root, cwd string, ev hooks.Event) {
-	enabled, err := ev.Activation.Enabled(root)
+	enabled, err := ev.Activation.Enabled(root, cwd)
 	if err != nil || !enabled {
 		return
 	}

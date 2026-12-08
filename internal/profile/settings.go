@@ -203,7 +203,7 @@ func SettingsJSON(storage string) (json.RawMessage, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, fmt.Errorf("invalid settings file %s", path)
+		return nil, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 	}
 	return os.ReadFile(path)
 }
@@ -327,9 +327,91 @@ const RexSessionRename = "rex_session_rename"
 const SandboxExecution = "experimental.sandbox_execution"
 
 const HooksSetting = "experimental.hooks"
+const WorkspaceCaptureSetting = "experimental.workspace_capture"
+const MonitorSetting = "experimental.monitor"
+
+var ErrInvalidSettingsFormat = errors.New("invalid settings format")
+
+type ExperimentalLayer struct {
+	Origin, Workspace string
+	Raw               json.RawMessage
+	Flags             map[string]bool
+}
+
+// Only the user profile can enable these features. Preserve raw values for
+// config inspection, including those from a malformed settings layer.
+func ExperimentalLayers(storage, repo string) ([]ExperimentalLayer, error) {
+	data, err := SettingsJSON(storage)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	return decodeExperimentalLayers(data, repo)
+}
+
+func decodeExperimentalLayers(data []byte, repo string) ([]ExperimentalLayer, error) {
+	type layer struct{ Experimental json.RawMessage }
+	var doc struct {
+		layer
+		Workspaces map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	var local layer
+	if raw := doc.Workspaces[repo]; raw != nil && repo != "" {
+		if err := json.Unmarshal(raw, &local); err != nil {
+			return nil, err
+		}
+	}
+	var result []ExperimentalLayer
+	for _, l := range []ExperimentalLayer{{Origin: "global", Raw: doc.Experimental}, {Origin: "workspace", Workspace: repo, Raw: local.Experimental}} {
+		if l.Raw == nil {
+			continue
+		}
+		l.Flags = experimentalFlags(l.Raw)
+		result = append(result, l)
+	}
+	return result, nil
+}
+
+func experimentalFlags(raw json.RawMessage) map[string]bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	flags := make(map[string]bool)
+	for _, key := range []string{HooksSetting, MonitorSetting, SandboxExecution, WorkspaceCaptureSetting} {
+		switch string(fields[strings.TrimPrefix(key, "experimental.")]) {
+		case "":
+			continue
+		case "true":
+			flags[key] = true
+		case "false":
+			flags[key] = false
+		default:
+			return nil
+		}
+	}
+	return flags
+}
+
+func experimentalEnabled(layers []ExperimentalLayer, key string) bool {
+	var enabled bool
+	for _, l := range layers {
+		if v, ok := l.Flags[key]; ok {
+			enabled = v
+		}
+	}
+	return enabled
+}
+
+func ExperimentalEnabled(storage, repo, key string) (bool, error) {
+	layers, err := ExperimentalLayers(storage, repo)
+	return experimentalEnabled(layers, key), err
+}
 
 func DefaultJSONBool(key string) bool {
-	return key != CollapseToolCalls && key != MessageBackground && key != HooksSetting && key != SandboxExecution
+	return key != CollapseToolCalls && key != MessageBackground && !strings.HasPrefix(key, "experimental.")
 }
 
 func JSONBoolSetting(storage, key string) (bool, bool, error) {
@@ -386,7 +468,7 @@ func setNestedBool(storage, parent, field string, value *bool) (bool, error) {
 		raw, exists := doc[parent]
 		group, ok := raw.(map[string]any)
 		if exists && !ok {
-			return false, fmt.Errorf("%s must be an object", parent)
+			return false, fmt.Errorf("%s must be an object: %w", parent, ErrInvalidSettingsFormat)
 		}
 		if value == nil {
 			if _, ok := group[field]; !ok {
@@ -485,7 +567,7 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return false, fmt.Errorf("invalid settings file %s", path)
+			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
 		f, err := os.Open(path)
 		if err != nil {
@@ -497,12 +579,12 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 			return false, err
 		}
 		if len(data) > 1<<20 || !json.Valid(data) {
-			return false, fmt.Errorf("invalid settings file %s", path)
+			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(&obj); err != nil || obj == nil {
-			return false, fmt.Errorf("invalid settings file %s", path)
+			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err

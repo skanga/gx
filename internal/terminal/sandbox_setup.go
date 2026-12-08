@@ -12,12 +12,12 @@ import (
 
 var bareCommandWord = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
 
-func sandboxSetup(storage string, args []string) (prompt, notice string) {
+func sandboxSetup(storage, workspace string, args []string) (prompt, notice string) {
 	if len(args) != 1 || args[0] != "setup" {
 		return "", "usage: /sandbox setup"
 	}
 	const readError = "gx could not read its settings, so /sandbox setup did not run."
-	enabled, _, err := profile.JSONBoolSetting(storage, profile.SandboxExecution)
+	enabled, err := profile.ExperimentalEnabled(storage, workspace, profile.SandboxExecution)
 	if err != nil {
 		return "", readError
 	}

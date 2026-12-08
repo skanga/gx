@@ -52,7 +52,7 @@ func (t *Terminal) folderTrust(ctx context.Context, args []string) (bool, error)
 	}
 	hasServers := slices.ContainsFunc(servers, func(s mcp.Server) bool { return s.Source == "project" })
 	if len(args) == 0 {
-		enabled, err := t.Agent.HookActivation.Enabled(t.Storage)
+		enabled, err := t.Agent.HookActivation.Enabled(t.Storage, repo)
 		if err != nil {
 			return false, err
 		}

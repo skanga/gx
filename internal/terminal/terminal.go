@@ -5103,7 +5103,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) > 0 && fields[0] == "/sandbox" {
-				prompt, notice := sandboxSetup(t.Storage, fields[1:])
+				prompt, notice := sandboxSetup(t.Storage, t.Agent.Workspace.LaunchDirectory, fields[1:])
 				if notice != "" {
 					t.print(notice + "\n")
 					t.draw(prefix, &input)

@@ -24,7 +24,7 @@ func (a *Agent) instructionFilter(ctx context.Context) func(string, os.FileInfo)
 	if a.Profile == "" {
 		return nil
 	}
-	enabled, err := a.HookActivation.Enabled(a.Profile)
+	enabled, err := a.HookActivation.Enabled(a.Profile, a.Workspace.LaunchDirectory)
 	if err != nil || !enabled {
 		return nil
 	}

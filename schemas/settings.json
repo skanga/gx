@@ -22,7 +22,10 @@
     },
     "experimental": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
+        "workspace_capture": {"type":"boolean","default":false,"description":"Capture Git worktree changes during agent turns."},
+        "monitor": {"type":"boolean","default":false,"description":"Experimental monitor preference."},
         "sandbox_execution": {"type": "boolean", "default": false, "description": "Enable experimental sandbox execution settings."},
         "hooks": {"type": "boolean", "default": false, "description": "Run approved command hooks during compaction."}
       }
@@ -107,6 +110,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "experimental": {"$ref":"#/properties/experimental"},
         "provider_order": {"$ref": "#/properties/provider_order"},
         "provider_strict": {"$ref": "#/properties/provider_strict"},
         "sound": {"$ref": "#/properties/sound"},

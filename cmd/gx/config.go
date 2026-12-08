@@ -22,6 +22,90 @@ import (
 const historyKey = "prompt_history.enabled"
 const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|schema [--project]] [--global|--workspace] [--json] [--show-origin]"
 
+var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetting, profile.SandboxExecution, profile.WorkspaceCaptureSetting}
+
+func configSettingsPath(root string) string {
+	if os.Getenv("GX_HOME") != "" {
+		return "$GX_HOME/settings.json"
+	}
+	return filepath.Join(root, profile.SettingsFile)
+}
+
+// Preserve the order and values from the settings file for scoped reads.
+// Effective reads replace malformed switches with their boolean defaults.
+func experimentalConfigEntries(root, key string, effective, global, workspace bool) ([]configEntry, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	repo, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	layers, err := profile.ExperimentalLayers(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	var entries []configEntry
+	resolved := make(map[string]configEntry)
+	for _, layer := range layers {
+		if global && layer.Origin != "global" || workspace && layer.Origin != "workspace" {
+			continue
+		}
+		add := func(k string, raw json.RawMessage) {
+			e := configEntry{Key: k, Value: raw, Origin: layer.Origin, Workspace: layer.Workspace, File: configSettingsPath(root)}
+			if len(raw) > 0 && raw[0] == '"' {
+				var text string
+				if json.Unmarshal(raw, &text) == nil {
+					e.Value = text
+				}
+			}
+			entries = append(entries, e)
+			if !effective || k == "experimental" {
+				return
+			}
+			if value, ok := layer.Flags[k]; ok {
+				e.Value = value
+				resolved[k] = e
+			} else if _, set := resolved[k]; !set {
+				resolved[k] = configEntry{Key: k, Value: false, Origin: "default"}
+			}
+		}
+		empty := true
+		for leaf, value := range objectFields(layer.Raw) {
+			empty = false
+			k := "experimental." + leaf
+			if (key == "" || key == "experimental" || key == k) && slices.Contains(experimentalConfigKeys, k) {
+				add(k, value)
+			}
+		}
+		if empty && (key == "" || key == "experimental") {
+			add("experimental", layer.Raw)
+		}
+	}
+	if effective {
+		seen := map[string]bool{}
+		selected := entries[:0]
+		for _, entry := range entries {
+			if seen[entry.Key] {
+				continue
+			}
+			seen[entry.Key] = true
+			if e, ok := resolved[entry.Key]; ok {
+				entry = e
+			}
+			selected = append(selected, entry)
+		}
+		entries = selected
+		for _, k := range experimentalConfigKeys {
+			if (key == "experimental" || key == k) && !seen[k] {
+				entries = append(entries, configEntry{Key: k, Value: false, Origin: "default"})
+			}
+		}
+	}
+	return entries, nil
+}
+
 func configCommand(root string, args []string, out io.Writer) error {
 	var words []string
 	var positional bool
@@ -46,7 +130,28 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: experimental.sandbox_execution, sandbox_team, sandbox_project, credential_source, auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
+			_, err := fmt.Fprintln(out, `gx config
+
+Show and change gx settings
+
+Usage:
+  `+configUsage+`
+
+Commands:
+  list               List values from settings files (default)
+  get <key>          Show the effective value of a setting
+  set <key> <value>  Save a preference
+  unset <key>        Remove a preference
+  schema             Print the profile settings JSON Schema
+
+Options:
+  --global       Show profile settings
+  --workspace    Show saved overrides for the current workspace
+  --show-origin  Start each output line with the source of the value
+  --json         Print machine-readable output
+  --project      With schema, print the project schema for .gx.json
+
+Keys are dotted, as in status_line.context. Use gx config get experimental to see the experimental switches. Set experimental.workspace_capture in the profile settings.json. Model, permission, and account settings have their own commands.`)
 			return err
 		default:
 			valueExpected := len(words) == 2 && words[0] == "set"
@@ -119,6 +224,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 	if op == "schema" {
 		return schemas.Write(out, project)
 	}
+	experimentalKey := len(words) > 1 && (words[1] == "experimental" || slices.Contains(experimentalConfigKeys, words[1]))
 	modelKey := len(words) > 1 && (slices.Contains([]string{"models", "model", "grok_model", "codex_model"}, words[1]) || strings.HasPrefix(words[1], "models."))
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
 	shortcutKey := len(words) > 1 && (words[1] == "shortcuts" || strings.HasPrefix(words[1], "shortcuts."))
@@ -152,7 +258,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.SandboxExecution && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -292,7 +398,14 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 			}
 		}
-		for _, name := range []string{profile.SandboxExecution, profile.HooksSetting, profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
+		if key == "" || experimentalKey {
+			flags, err := experimentalConfigEntries(root, key, op == "get" && !global && !workspace, global, workspace)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, flags...)
+		}
+		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
 			if workspace || key != "" && key != name {
 				continue
 			}
@@ -488,7 +601,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -532,7 +645,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -554,6 +667,13 @@ func configCommand(root string, args []string, out io.Writer) error {
 	file := filepath.Join(root, name)
 	if workspace && !placementKey {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
+	}
+	if key == "experimental" {
+		return fail("RefusedConfigSetting", "can't change experimental with gx config; set experimental.hooks, experimental.monitor, or experimental.sandbox_execution")
+	}
+	if key == profile.WorkspaceCaptureSetting {
+		file := configSettingsPath(root)
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; edit "+file)
 	}
 	if key == "provider_order" {
 		return fail("RefusedConfigSetting", "can't change provider_order with gx config; use --provider-order for one run, or edit "+filepath.Join(root, profile.SettingsFile))
@@ -712,12 +832,22 @@ func configCommand(root string, args []string, out io.Writer) error {
 		} else if statusKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
-		} else if key == "provider_strict" || key == profile.SandboxExecution || key == profile.HooksSetting || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
+		} else if key == "provider_strict" || experimentalKey || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {
 			changed, err = profile.SetBoolSetting(root, name, enabled)
 		}
+	}
+	if experimentalKey && errors.Is(err, profile.ErrInvalidSettingsFormat) {
+		msg := fmt.Sprintf("failed to save %s: it isn't valid JSON; fix it or move it aside", configSettingsPath(root))
+		if asJSON {
+			if err := json.NewEncoder(out).Encode(map[string]string{"kind": "config", "error": msg, "code": "InvalidSettingsFormat"}); err != nil {
+				return err
+			}
+			return errReported
+		}
+		return errors.New(msg)
 	}
 	if err != nil {
 		return err

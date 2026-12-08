@@ -80,7 +80,7 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 	event, match := ev.Name, ev.Match
 	result := Outcome{Kind: "hook_test", Event: event, Decision: "proceed", Notices: []Notice{}}
 	if !sample {
-		enabled, err := ev.Activation.Enabled(root)
+		enabled, err := ev.Activation.Enabled(root, cwd)
 		if !enabled || err != nil {
 			return result, err
 		}

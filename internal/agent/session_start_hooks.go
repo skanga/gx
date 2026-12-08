@@ -25,7 +25,7 @@ func (a *Agent) sessionStart(ctx context.Context) string {
 	a.sessionStartMu.Lock()
 	defer a.sessionStartMu.Unlock()
 
-	enabled, err := a.HookActivation.Enabled(a.Profile)
+	enabled, err := a.HookActivation.Enabled(a.Profile, a.Workspace.LaunchDirectory)
 	if err != nil || !enabled {
 		return ""
 	}

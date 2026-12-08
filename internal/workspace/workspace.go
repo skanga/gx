@@ -99,7 +99,13 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
-	enabled, _, settingErr := profile.JSONBoolSetting(storage, profile.SandboxExecution)
+	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
+	w.LaunchDirectory = cwd
+	primary, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return nil, err
+	}
+	enabled, settingErr := profile.ExperimentalEnabled(storage, primary, profile.SandboxExecution)
 	if settingErr != nil {
 		w.sandboxErr = settingErr
 	} else if enabled {
@@ -109,12 +115,6 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		} else {
 			w.sandbox = &cfg
 		}
-	}
-	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
-	w.LaunchDirectory = cwd
-	primary, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return nil, err
 	}
 	dirs, err := profile.SavedDirectories(storage, primary)
 	if errors.Is(err, profile.ErrInvalidDirectories) {

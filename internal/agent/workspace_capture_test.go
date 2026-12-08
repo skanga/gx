@@ -46,7 +46,11 @@ func TestWorkspaceCaptureTurn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(profile, "captures")); !os.IsNotExist(err) {
 		t.Fatal("project opted into capture", err)
 	}
-	write(filepath.Join(profile, "settings.json"), settings)
+	local, err := json.Marshal(map[string]any{"experimental": map[string]bool{"workspace_capture": false}, "workspaces": map[string]any{root: map[string]json.RawMessage{"experimental": json.RawMessage(`{"workspace_capture":true}`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(profile, "settings.json"), local)
 	write(filepath.Join(root, "a.txt"), []byte("before"))
 	write(filepath.Join(root, ".env"), []byte("secret"))
 	a.Provider = scripted(t, []model.Call{toolCall("edit", "edit_file", map[string]string{"path": "a.txt", "old_string": "before", "new_string": "after"})}, nil)

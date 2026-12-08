@@ -146,15 +146,10 @@ func readHookFile(path string, private bool) ([]byte, error) {
 // reads when the caller has no override.
 type HookActivation struct{ Override *bool }
 
-func HooksEnabled(root string) (bool, error) {
-	return (HookActivation{}).Enabled(root)
-}
-
-func (h HookActivation) Enabled(root string) (bool, error) {
+func (h HookActivation) Enabled(root, workspace string) (bool, error) {
 	if h.Override != nil {
 		return *h.Override, nil
 	}
-	var settings struct{ Experimental struct{ Hooks bool } }
 	data, err := readHookFile(filepath.Join(root, SettingsFile), false)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -162,8 +157,8 @@ func (h HookActivation) Enabled(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	err = json.Unmarshal(data, &settings)
-	return settings.Experimental.Hooks, err
+	layers, err := decodeExperimentalLayers(data, workspace)
+	return experimentalEnabled(layers, HooksSetting), err
 }
 
 func (list *HookInventory) applyHookSource(path, layer, digest string, start int) {
@@ -265,7 +260,7 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 		return result, errors.New("missing profile root")
 	}
 	result.folderRefused = FolderTrustRefused(root, workspace)
-	result.Enabled, err = h.Enabled(root)
+	result.Enabled, err = h.Enabled(root, workspace)
 	if err != nil {
 		return result, err
 	}

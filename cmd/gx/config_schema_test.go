@@ -100,6 +100,35 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if readErr != nil || json.Unmarshal(savedSettings, &saved) != nil || len(saved.Experimental) != 1 || !saved.Experimental["mods"] {
 		t.Fatalf("unexpected settings: %s %v", savedSettings, readErr)
 	}
+	settings := filepath.Join(home, "settings.json")
+	original, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(0, "config", "set", "experimental.monitor", "on")
+	run(0, "config", "unset", "experimental.monitor")
+	if got := run(2, "config", "set", "experimental.workspace_capture", "on", "--json"); !strings.Contains(got, "RefusedConfigSetting") {
+		t.Fatal(got)
+	}
+	doc := fmt.Sprintf(`{"experimental":{"workspace_capture":"wrong","hooks":true},"workspaces":{%q:{"experimental":{"workspace_capture":true}}}}`, repo)
+	if err := os.WriteFile(settings, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental.workspace_capture", "--global")); got != "wrong" {
+		t.Fatal(got)
+	}
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental.hooks")); got != "false" {
+		t.Fatal(got)
+	}
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental.workspace_capture", "--workspace")); got != "true" {
+		t.Fatal(got)
+	}
+	if got := strings.TrimSpace(run(0, "config", "get", "experimental")); got != "experimental.workspace_capture=true\nexperimental.hooks=false\nexperimental.monitor=false\nexperimental.sandbox_execution=false" {
+		t.Fatal(got)
+	}
+	if err := os.WriteFile(settings, original, 0600); err != nil {
+		t.Fatal(err)
+	}
 	run(0, "config", "set", "shortcuts.Alt+Ctrl+K", "/model")
 	settingsPath := filepath.Join(home, "settings.json")
 	before, err := os.ReadFile(settingsPath)

@@ -97,11 +97,11 @@ func (t *Terminal) checkChange(event, match, label string, changed bool, run fun
 	if !changed || t.Agent.Profile == "" {
 		return apply()
 	}
-	enabled, err := profile.HooksEnabled(t.Agent.Profile)
+	enabled, err := t.Agent.HookActivation.Enabled(t.Agent.Profile, t.Agent.Workspace.LaunchDirectory)
 	if err != nil || !enabled {
 		return apply()
 	}
-	inventory, err := profile.LoadHooks(t.Agent.Profile, t.Agent.Workspace.LaunchDirectory)
+	inventory, err := t.Agent.HookActivation.Load(t.Agent.Profile, t.Agent.Workspace.LaunchDirectory)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func (t *Terminal) observeChildSwitch(child *agent.Agent, oldModel, newModel str
 	if !child.ModelSwitchTargetOpen() {
 		return
 	}
-	enabled, err := child.HookActivation.Enabled(child.Profile)
+	enabled, err := child.HookActivation.Enabled(child.Profile, child.Workspace.LaunchDirectory)
 	if !enabled || err != nil {
 		return
 	}
@@ -218,7 +218,7 @@ func (t *Terminal) checkChildModel(parent context.Context, child *agent.Agent, c
 		reply <- ""
 		return
 	}
-	enabled, err := child.HookActivation.Enabled(child.Profile)
+	enabled, err := child.HookActivation.Enabled(child.Profile, child.Workspace.LaunchDirectory)
 	if !enabled || err != nil {
 		reply <- "selected"
 		return

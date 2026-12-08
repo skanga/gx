@@ -118,7 +118,7 @@ var completionValues = map[string]string{
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 
-const configBoolKeys = "auto_upgrade collapse_tool_calls context experimental.hooks experimental.sandbox_execution fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
+const configBoolKeys = "auto_upgrade collapse_tool_calls context experimental.hooks experimental.monitor experimental.sandbox_execution fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
 
 func configKeys(writable bool) []string {
 	keys := strings.Fields(configBoolKeys)
@@ -127,7 +127,7 @@ func configKeys(writable bool) []string {
 		keys = append(keys, "tool_placement."+tool)
 	}
 	if !writable {
-		keys = append(keys, profile.CredentialSource, "context_limits", "model", "codex_model", "grok_model", "models", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
+		keys = append(keys, "experimental", profile.WorkspaceCaptureSetting, profile.CredentialSource, "context_limits", "model", "codex_model", "grok_model", "models", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
 		for _, name := range schemas.PropertyNames(false, "context_limits") {
 			keys = append(keys, "context_limits."+name)
 		}
