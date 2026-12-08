@@ -49,12 +49,15 @@ func TestRecoverLegacyJournal(t *testing.T) {
 			for name, body := range files {
 				requireOK(t, os.WriteFile(filepath.Join(dir, name), body, 0600))
 			}
+			var held *os.File
 			if tc.busy {
-				l, err := filelock.Try(filepath.Join(dir, "session.lock"))
+				held, err = filelock.Try(filepath.Join(dir, "session.lock"))
 				requireOK(t, err)
-				defer l.Close()
 			}
 			copy, err := Recover(home, repo, id)
+			if held != nil {
+				requireOK(t, held.Close())
+			}
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("recover = %+v, %v", copy, err)
 			}

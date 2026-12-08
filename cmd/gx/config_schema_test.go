@@ -110,7 +110,15 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if got := run(2, "config", "set", "experimental.workspace_capture", "on", "--json"); !strings.Contains(got, "RefusedConfigSetting") {
 		t.Fatal(got)
 	}
-	doc := fmt.Sprintf(`{"experimental":{"workspace_capture":"wrong","hooks":true},"workspaces":{%q:{"experimental":{"workspace_capture":true}}}}`, repo)
+	root, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaceKey, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := fmt.Sprintf(`{"experimental":{"workspace_capture":"wrong","hooks":true},"workspaces":{%s:{"experimental":{"workspace_capture":true}}}}`, workspaceKey)
 	if err := os.WriteFile(settings, []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -170,10 +178,6 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		return result.Session
 	}
 	id := ask("high")
-	root, err := filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
 	raw, err := json.Marshal(map[string]any{"effort": "high", "unrelated": "keep", "workspaces": map[string]any{root: map[string]string{"effort": "low"}}})
 	if err != nil {
 		t.Fatal(err)
