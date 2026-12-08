@@ -87,12 +87,18 @@ func (a *Action) executeMonitor(ctx context.Context) (string, error) {
 	case "list":
 		return m.List(), nil
 	case "stop":
-		return m.Stop(ctx, a.monitor.id)
+		text, err := m.Stop(ctx, a.monitor.id)
+		if err == nil {
+			_ = m.SaveRecord()
+		}
+		return text, err
 	default:
 		id, err := m.Start(ctx, a, a.monitor.label)
 		if err != nil {
 			return "", err
 		}
+		// Persist before returning the ID. Poll retries if storage is unavailable.
+		_ = m.SaveRecord()
 		return fmt.Sprintf("Monitor %s started. Its output arrives as messages. When a message names an output_file, use read_file for the full log. Stop it with action=stop and id=%s.", id, id), nil
 	}
 }

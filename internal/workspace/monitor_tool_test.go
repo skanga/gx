@@ -22,7 +22,8 @@ func TestMonitorToolLifecycle(t *testing.T) {
 	ctx := context.Background()
 	w := testWorkspace(t)
 	defer w.TerminateShellJobs()
-	w.Monitors = new(Monitors)
+	storage := t.TempDir()
+	w.Monitors = NewMonitors(storage, "s")
 	prepare := func(args map[string]string) *Action {
 		t.Helper()
 		raw, _ := json.Marshal(args)
@@ -59,6 +60,12 @@ func TestMonitorToolLifecycle(t *testing.T) {
 	refuse := func(string) error { return busy }
 	if err := w.Monitors.Poll(time.Now(), monitor.EventGap, refuse); !errors.Is(err, busy) {
 		t.Fatal(err)
+	}
+	if w.ShellJobsBlockRestart() {
+		t.Fatal("watcher blocked restart")
+	}
+	if note := w.Monitors.Logs.RestartNote(); !strings.Contains(note, command) {
+		t.Fatal(note)
 	}
 	if err := os.WriteFile(filepath.Join(w.Root, "finish"), nil, 0600); err != nil {
 		t.Fatal(err)

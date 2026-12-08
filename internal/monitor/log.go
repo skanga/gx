@@ -15,6 +15,14 @@ func NewLogDirectory(storage, session string) LogDirectory {
 	if storage == "" || !plainName(session) {
 		return LogDirectory{}
 	}
+	// The profile itself may live under a system alias such as /var on macOS.
+	// Resolve it before adding the monitor-owned components.
+	if resolved, err := filepath.EvalSymlinks(storage); err == nil {
+		storage = resolved
+	}
+	if abs, err := filepath.Abs(storage); err == nil {
+		storage = abs
+	}
 	return LogDirectory{filepath.Join(storage, "monitors"), session}
 }
 
@@ -53,6 +61,9 @@ func (d LogDirectory) folder(create bool) (string, error) {
 func (d LogDirectory) Remove() error {
 	if d.root == "" {
 		return nil
+	}
+	if err := d.Save(nil); err != nil {
+		return err
 	}
 	dir, err := d.folder(false)
 	if errors.Is(err, os.ErrNotExist) {

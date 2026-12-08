@@ -925,7 +925,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 			next.Close()
 			return err
 		}
-		w.Monitors = &workspace.Monitors{Logs: commandmonitor.NewLogDirectory(t.Storage, next.ID())}
+		w.Monitors = workspace.NewMonitors(t.Storage, next.ID())
 	}
 	_ = commandmonitor.NewLogDirectory(t.Storage, previous.ID()).Remove()
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
@@ -1347,7 +1347,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.Agent.Workspace != nil {
 		enabled, err := profile.ExperimentalEnabled(t.Storage, t.Agent.Workspace.LaunchDirectory, profile.MonitorSetting)
 		if err == nil && enabled {
-			t.Agent.Workspace.Monitors = &workspace.Monitors{Logs: commandmonitor.NewLogDirectory(t.Storage, t.Agent.Session.ID())}
+			t.Agent.Workspace.Monitors = workspace.NewMonitors(t.Storage, t.Agent.Session.ID())
 			timer := time.NewTicker(time.Second)
 			defer timer.Stop()
 			watcherTick = timer.C
@@ -1386,6 +1386,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.Agent.Workspace.TerminateShellJobs()
 		}
 		if w := t.Agent.Workspace; w != nil && w.Monitors != nil {
+			if t.instance != nil && t.instance.host.relaunching.Load() {
+				if err := w.Monitors.SaveRecord(); err != nil {
+					runErr = errors.Join(runErr, err)
+				}
+			}
 			if err := w.Monitors.StopAll(context.Background()); err != nil {
 				runErr = errors.Join(runErr, err)
 			}
@@ -2498,7 +2503,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			// Pending prompts are durable and follow the resumed turn.
 			return true
 		}
-		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.RunningShellJobs()
+		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.ShellJobsBlockRestart()
 	}
 	for {
 		if draftSession != t.Agent.Session {

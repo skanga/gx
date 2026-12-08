@@ -126,3 +126,71 @@ func TestTerminalDeliversMonitorOutputAfterTurnEnds(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
+func TestTerminalResumesWithMonitorRestartNotice(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, profile.SettingsFile), []byte(`{"experimental":{"monitor":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "user", Content: "earlier turn"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "assistant", Content: "watching"}); err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	command := "touch should-not-restart"
+	if err := monitor.NewLogDirectory(root, id).Save([]monitor.Entry{{Label: "ci", Command: command}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = session.Open(root, repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.Open(repo, filepath.Join(root, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := monitorProvider{make(chan string, 2)}
+	a := &agent.Agent{Session: s, Workspace: w, Provider: p, Mode: "full-access", Profile: root, HookSurface: "interactive", ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return p, "" }}
+	term := Terminal{Agent: a, Storage: root, Repo: repo, Out: io.Discard}
+	r, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- term.Run(r, true) }()
+	defer func() {
+		writer.Close()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("terminal did not exit")
+		}
+	}()
+	select {
+	case frame := <-p.received:
+		var event struct {
+			Agent, Message string
+			ChildID        string `json:"child_id"`
+		}
+		if json.Unmarshal([]byte(strings.TrimPrefix(frame, monitor.Header)), &event) != nil || event.Agent != "gx" || event.ChildID != "restart" || !strings.Contains(event.Message, command) {
+			t.Fatal(frame)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("restart notice missing")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "should-not-restart")); !os.IsNotExist(err) {
+		t.Fatalf("resumed command executed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "monitors", id+".json")); !os.IsNotExist(err) {
+		t.Fatalf("already reported record still present: %v", err)
+	}
+}

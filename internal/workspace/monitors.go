@@ -18,7 +18,37 @@ type Monitors struct {
 	Logs     monitor.LogDirectory
 	mu       sync.Mutex
 	active   []*watcher
+	dirty    bool
+	restart  monitor.Events
 	starting int
+}
+
+func NewMonitors(storage, session string) *Monitors {
+	m := &Monitors{Logs: monitor.NewLogDirectory(storage, session)}
+	if note := m.Logs.RestartNote(); note != "" {
+		m.restart.Hold(note, time.Now())
+		_ = m.Logs.Save(nil)
+	}
+	return m
+}
+
+// SaveRecord retries failed writes on the next poll. It also runs immediately
+// before an update relaunch, which can fall between two polls.
+func (m *Monitors) SaveRecord() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.dirty {
+		return nil
+	}
+	entries := make([]monitor.Entry, 0, len(m.active))
+	for _, w := range m.active {
+		entries = append(entries, monitor.Entry{Label: w.label, Command: w.command})
+	}
+	if err := m.Logs.Save(entries); err != nil {
+		return err
+	}
+	m.dirty = false
+	return nil
 }
 
 type watcher struct {
@@ -53,6 +83,7 @@ func (m *Monitors) Start(ctx context.Context, action *Action, label string) (str
 		label = command
 	}
 	m.active = append(m.active, &watcher{process: p, log: m.Logs.Output(p.ID()), command: command, label: monitor.CommandLabel(label)})
+	m.dirty = true
 	return p.ID(), nil
 }
 
@@ -82,6 +113,7 @@ func (m *Monitors) remove(w *watcher) {
 	defer m.mu.Unlock()
 	if i := slices.Index(m.active, w); i >= 0 {
 		m.active = slices.Delete(m.active, i, i+1)
+		m.dirty = true
 	}
 }
 
@@ -111,6 +143,12 @@ func (m *Monitors) Stop(ctx context.Context, id string) (string, error) {
 // stays queued. An ended watcher retires only after its final event is accepted.
 func (m *Monitors) Poll(now time.Time, gap time.Duration, post func(string) error) error {
 	var errs []error
+	if err := m.SaveRecord(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := m.restart.Deliver("gx", "restart", "", now, post); err != nil {
+		errs = append(errs, err)
+	}
 	for _, w := range m.snapshot() {
 		w.mu.Lock()
 		if !w.removed {

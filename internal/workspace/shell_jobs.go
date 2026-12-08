@@ -373,6 +373,22 @@ func (w *Workspace) RunningShellJobs() bool {
 	return len(w.jobs.entries) != 0
 }
 
+// ShellJobsBlockRestart allows an update to stop monitors. Their session
+// record lets the resumed agent decide which commands it still needs.
+func (w *Workspace) ShellJobsBlockRestart() bool {
+	if w == nil || w.jobs == nil {
+		return false
+	}
+	w.jobs.mu.Lock()
+	defer w.jobs.mu.Unlock()
+	for _, j := range w.jobs.entries {
+		if !j.monitoring {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Workspace) HasShellJob(id string) bool {
 	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
 }
