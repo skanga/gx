@@ -168,7 +168,10 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 	var empty int
 	var end string
 	resume := func(r fxRecord) error {
-		if closing || yielded || cleanRecord || r.Reason == "closed" {
+		if yielded {
+			return apply(r, "fx_resume_yielded", json.RawMessage(strconv.Itoa(int(crashes))))
+		}
+		if closing || cleanRecord || r.Reason == "closed" {
 			return apply(r, "fx_resume_closed", json.RawMessage(strconv.Itoa(int(crashes))))
 		}
 		return apply(r, "fx_resume_turn", json.RawMessage(strconv.Itoa(int(crashes))))

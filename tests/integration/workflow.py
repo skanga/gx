@@ -105,6 +105,7 @@ copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
+resume_note = "Resuming from unexpected session interruption."
 parent_question_received = threading.Event()
 release_parent_question = threading.Event()
 child_answer_received = threading.Event()
@@ -750,6 +751,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             prompt = prompt.partition("\n\n<fx-context-update>")[0]
         if request.get("tools") and any("reviewer output" in str(m.get("content")) for m in request.get("messages", [])):
             requests.append(request)
+            if prompt == resume_note:
+                message = request["messages"][-2]
+                prompt = message.get("content", "").partition("\n\n<fx-context-update>")[0]
             index = len(steps)
             if prompt == "Ask about the reviewer output.":
                 index = 0
@@ -992,8 +996,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             release_markdown.wait(15)
             self.wfile.write(final)
             return
-        if isinstance(prompt, str) and prompt in suspended_requests:
-            held, release = suspended_requests[prompt]
+        held_prompt = prompt
+        if prompt == resume_note:
+            held_prompt = next((m["content"] for m in reversed(request["messages"])
+                                if m["role"] == "user" and isinstance(m["content"], str) and m["content"] in suspended_requests), None)
+        if isinstance(held_prompt, str) and held_prompt in suspended_requests:
+            held, release = suspended_requests[held_prompt]
             if not held.is_set():
                 held.set()
                 release.wait(15)
@@ -2536,7 +2544,10 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     results = [m.get("content", m.get("output")) for m in history
                if m.get("role") == "tool" or m.get("type") == "function_call_output"]
     assert len(results) == 5, results
+    assert json.dumps(history).count(resume_note) == int(crash)
     if crash:
+        resumed = requests[-2].get("messages") or requests[-2]["input"]
+        assert resume_note in json.dumps(resumed[-1])
         assert "may have partly run" in results[-1] and "Check its effects" in results[-1], results
     assert "want 5" in results[0] and "ok" in results[3], results
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
@@ -4829,7 +4840,8 @@ def check_interrupted_question():
     assert t.output.index(b"Couldn't ask you") < t.output.index(b"gx stopped before this turn finished")
     t.expect(b"Session continued.")
     assert len(requests) == 2
-    assert "may have partly run" in requests[1]["messages"][-1]["content"]
+    assert requests[1]["messages"][-1]["content"] == resume_note
+    assert "may have partly run" in requests[1]["messages"][-2]["content"]
     t.close()
     requests.clear()
 
@@ -6934,9 +6946,9 @@ for close_signal in (signal.SIGTERM, signal.SIGHUP):
     t.expect(b"gx> ")
     assert len(requests) == 1, requests
     history = requests[0]["messages"]
-    replayed, = [m["content"] for m in history if m["role"] == "user"]
-    text, _, update = replayed.partition("\n\n<fx-context-update>")
-    assert text == prompt and "verify with focused checks" in update
+    replayed, notice = [m["content"] for m in history if m["role"] == "user"]
+    text, _, update = notice.partition("\n\n<fx-context-update>")
+    assert replayed == prompt and text == resume_note and "verify with focused checks" in update
     assert "no question UI" in history[0]["content"]
     assert "Keep this system instruction" in history[0]["content"], history
     t.status(1, True)
@@ -6975,7 +6987,7 @@ for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
     assert len(requests) == 1, requests
-    assert [m["content"] for m in requests[0]["messages"] if m["role"] == "user"] == [prompt]
+    assert [m["content"] for m in requests[0]["messages"] if m["role"] == "user"] == [prompt, resume_note]
     t.status(1, True)
     t.close()
     del suspended_requests[prompt]
@@ -7047,9 +7059,9 @@ def crash_during_workspace_capture(fresh_prompt):
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
         assert t.status(1, True) == sid
-        t.close()
+        assert t.output.count(b"gx stopped before this turn finished") == 1
+        assert resume_note.encode() not in t.output
         completed, = history()
-        assert completed["user"]["text"] == prompt, completed
     assert completed["assistant"] == "Session continued.", completed
     records = completed["execution"]["workspace_captures"]
     assert [(r["phase"], r["status"]) for r in records] == [("start", "complete"), ("end", "complete")], records
@@ -7060,6 +7072,15 @@ def crash_during_workspace_capture(fresh_prompt):
     assert stored("rev-parse", last["commit"] + "^") == first["commit"].encode()
     for record in records:
         assert stored("show", record["tree"] + ":draft") == b"after the kill"
+    if not fresh_prompt:
+        t.send(b"Verify the recovered history.")
+        t.expect(b"Session continued.")
+        t.close()
+        assert len(requests) == 2
+        for request, expected in zip(requests, ([prompt, resume_note], [prompt, resume_note, "Verify the recovered history."])):
+            user_text = [m["content"] for m in request["messages"] if m["role"] == "user"]
+            assert user_text == expected, user_text
+        assert completed["user"]["text"] == prompt, completed
 
 
 for fresh_prompt in (False, True):
@@ -7096,7 +7117,7 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert len(requests) == 1, requests
 assert [m["content"].partition("\n\n<fx-context-update>")[0] for m in requests[0]["messages"] if m["role"] == "user"] == [
-    prompt, "Continue after the guard."]
+    prompt, resume_note, "Continue after the guard."]
 t.status(2, True)
 t.close()
 

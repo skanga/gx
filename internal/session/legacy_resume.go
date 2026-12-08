@@ -334,7 +334,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {
-		case "assistant", "tool_result", "legacy_recovery_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
+		case "assistant", "tool_result", "legacy_recovery_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
 			if pendingReplay != nil {
 				if kind != "interrupted" || len(step.Calls) == 0 {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
@@ -390,7 +390,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			checkpoints++
 		case "fx_compacted":
 			checkpoints++
-		case "fx_resume_turn", "fx_resume_closed":
+		case "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded":
 			if prompt == nil {
 				return ErrInvalidSessionFormat
 			}
@@ -398,6 +398,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return err
 			}
 			resumeFXTurn(state, prompt, reply, messages, step, running, seenCalls, kind == "fx_resume_turn")
+			state.TurnYielded = kind == "fx_resume_yielded"
 			prompt, reply, messages = nil, nil, nil
 			step = InspectStep{}
 

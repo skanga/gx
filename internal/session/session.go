@@ -123,6 +123,7 @@ type snapshot struct {
 	PendingEditorInputs []string        `json:",omitempty"`
 	DeferredFeedback    []model.Message `json:",omitempty"`
 	PendingSteering     []model.Message `json:",omitempty"`
+	TurnYielded         bool            `json:",omitempty"`
 	TurnRunning         bool            `json:",omitempty"`
 	TurnCrashes         uint8           `json:",omitempty"`
 	RestoredDraft       *RestoredDraft  `json:",omitempty"`
@@ -1171,6 +1172,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	}
 	if m.EndsTurn() || m.Role == "user" {
 		next.SuspendedSystem = system
+		next.TurnYielded = false
 		next.TurnRunning = system != nil
 		next.TurnCrashes = 0
 	}
@@ -1211,6 +1213,18 @@ func (s *Session) HasPendingTurn() bool {
 	return s.state.SuspendedSystem != nil
 }
 
+func (snap *snapshot) stoppedBeforeFinish() bool {
+	return snap.SuspendedSystem != nil && snap.UpdateTurn == nil && !snap.TurnYielded
+}
+
+func (s *Session) StoppedBeforeFinish() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.stoppedBeforeFinish()
+}
+
+const resumeNotice = "Resuming from unexpected session interruption."
+
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
 func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, stopped bool, err error) {
@@ -1230,8 +1244,7 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 		}
 		next.TurnCrashes++
 	}
-	if editor {
-		const notice = "Resuming from unexpected session interruption."
+	if (editor || interactive) && next.stoppedBeforeFinish() {
 		// A notice is model context within the open turn, including after a second crash.
 		seen := false
 		for i := len(next.Messages) - 1; i >= 0; i-- {
@@ -1239,15 +1252,16 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 			if m.Role == "user" {
 				break
 			}
-			if m.Role == model.HookContextRole && m.Content == notice {
+			if m.Role == model.HookContextRole && m.Content == resumeNotice {
 				seen = true
 				break
 			}
 		}
 		if !seen {
-			next.Messages = append(slices.Clip(next.Messages), model.Message{Role: model.HookContextRole, Content: notice})
+			next.Messages = append(slices.Clip(next.Messages), model.Message{Role: model.HookContextRole, Content: resumeNotice})
 		}
 	}
+	next.TurnYielded = false
 	next.TurnRunning = true
 	if interactive {
 		next.InteractiveAt = time.Now().UnixNano()
@@ -1326,6 +1340,7 @@ type InterruptedTurn struct {
 	progress             *model.TurnSummary
 	retry                *RequestRetry
 	running, interrupted bool
+	yielded              bool
 	crashes              uint8
 	language             string
 }
@@ -1340,7 +1355,7 @@ func (s *Session) InterruptedTurn() *InterruptedTurn {
 	return &InterruptedTurn{
 		messages: len(state.Messages), seals: state.TurnSeals, checkpoints: state.Checkpoints,
 		system: state.SuspendedSystem, update: state.UpdateTurn, progress: state.PendingProgress, retry: state.RequestRetry,
-		running: state.TurnRunning, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
+		running: state.TurnRunning, yielded: state.TurnYielded, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
 	}
 }
 
@@ -1385,6 +1400,7 @@ func (s *Session) discardUnansweredTurn(previous *InterruptedTurn, workID string
 		next.Checkpoints = previous.checkpoints
 		next.SuspendedSystem = previous.system
 		next.TurnRunning, next.TurnCrashes = previous.running, previous.crashes
+		next.TurnYielded = previous.yielded
 		next.Interrupted, next.Language = previous.interrupted, previous.language
 		next.UpdateTurn = previous.update
 		next.PendingProgress, next.RequestRetry = previous.progress, previous.retry

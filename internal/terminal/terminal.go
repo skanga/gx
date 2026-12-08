@@ -686,7 +686,7 @@ func (t *Terminal) transcript() {
 		}
 	}
 	var recap turnRecap
-	pendingWarning := false
+	pendingWarning, warned := false, false
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
 		if m.Role == "tool" && known && op.DisplayError != "" {
@@ -696,6 +696,7 @@ func (t *Terminal) transcript() {
 			recap.observe(op)
 		}
 		if m.Role == "user" {
+			warned = false
 			recap = turnRecap{}
 		}
 		if m.Role == "tool" && op.InterruptedBeforeResult() {
@@ -773,7 +774,7 @@ func (t *Terminal) transcript() {
 		if pendingWarning && (i+1 == len(messages) || messages[i+1].Role != "tool") {
 			t.flushGroup()
 			t.print("⚠ gx stopped before this turn finished\n")
-			pendingWarning = false
+			pendingWarning, warned = false, true
 		}
 		if m.InterruptedReply != "" {
 			t.flushGroup()
@@ -790,6 +791,9 @@ func (t *Terminal) transcript() {
 		}
 	}
 	t.flushGroup()
+	if !warned && t.Agent.Session.StoppedBeforeFinish() {
+		t.print("⚠ gx stopped before this turn finished\n")
+	}
 	for _, id := range t.Agent.EndedTerminals() {
 		t.print("[terminal " + id + " ended with its gx session]\n")
 	}

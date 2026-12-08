@@ -165,6 +165,7 @@ func TestFXCrashBoundaries(t *testing.T) {
 		{"crash before prompt", []string{repaired}, false, 0, 0},
 		{"after prompt", []string{user}, true, 1, 0},
 		{"already repaired", []string{user, repaired}, true, 1, 0},
+		{"host yield", []string{user, `"kind":"item","turn":1,"type":"turn_yielded","data":{}`}, true, 0, 0},
 		{"orderly close", []string{user, closed}, true, 0, 0},
 		{"clean record", []string{user, recovery}, true, 0, 0},
 		{"damaged recovery record", []string{user, damaged}, true, 1, 0},
@@ -194,8 +195,16 @@ func TestFXCrashBoundaries(t *testing.T) {
 				t.Fatalf("pending %v, seals %d", s.HasPendingTurn(), len(s.state.TurnSeals))
 			}
 			if tc.pending {
+				wantNotice := tc.name != "host yield"
+				if s.StoppedBeforeFinish() != wantNotice {
+					t.Fatalf("expected stopped-turn warning: %v", wantNotice)
+				}
 				_, stopped, err := s.ClaimPendingTurn(true, false)
 				requireOK(t, err)
+				messages := s.Messages()
+				if (messages[len(messages)-1].Content == resumeNotice) != wantNotice {
+					t.Fatalf("unexpected resume context: %+v", messages)
+				}
 				if stopped || s.state.TurnCrashes != tc.crashes {
 					t.Fatalf("stopped %v, crashes %d", stopped, s.state.TurnCrashes)
 				}
