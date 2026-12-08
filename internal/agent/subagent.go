@@ -489,9 +489,18 @@ func (a *Agent) nextMail(ctx context.Context, steering, update <-chan struct{}) 
 			h.pending--
 		}
 		h.mu.Unlock()
-		if report.err == nil && a.ChildReportDelivered != nil {
-			if id := a.Session.ChildReportCallID(report.text); id != "" {
-				a.ChildReportDelivered(id, report.text)
+		if report.err == nil && (a.ChildReportDelivered != nil || a.Observer != nil) {
+			if id, delivered := a.Session.ResolveChildReport(report.text); id != "" {
+				if a.ChildReportDelivered != nil {
+					a.ChildReportDelivered(id, report.text)
+				}
+				if a.Observer != nil {
+					phase := delivered.Outcome
+					if phase != "completed" && phase != "cancelled" {
+						phase = "failed"
+					}
+					a.Observer.Delegation(id, delivered.ChildID, delivered.WorkID, "", phase)
+				}
 			}
 		}
 		return report.text, report.err
@@ -624,6 +633,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 			return err
 		}
 		if delivery != "" {
+			if a.Observer != nil {
+				a.Observer.Delegation(call.ID, lastTask.ChildID, lastTask.WorkID, call.ID, "feedback_"+delivery)
+			}
 			receipt := "Sent into the subagent's running turn. Its report arrives on its own when its work ends."
 			if delivery == "applied" {
 				receipt = "The subagent took the message into its running turn."
@@ -667,6 +679,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	text, err := lifecycle.finish(ctx, call, "completed", session.ToolResultRecord{Text: text, ChildTask: &task, SubagentStarted: created})
 	if err != nil {
 		return err
+	}
+	if a.Observer != nil {
+		a.Observer.Delegation(call.ID, task.ChildID, task.WorkID, "", "dispatched")
 	}
 	a.scheduleChild(child, task, message)
 	if a.ToolEvent != nil {
@@ -1909,6 +1924,22 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 	start := len(child.Session.Messages())
 	_, checkpointed := child.Session.PendingUpdateTurn()
 	continuing := prompt == "" && checkpointed
+	var err error
+	if factory := a.rootAgent().ObserveChild; factory != nil && (prompt != "" || continuing) {
+		child.Observer = factory(a.Session.ID(), task.ChildID, task.WorkID, prompt, continuing)
+		if child.Observer != nil {
+			defer func() {
+				outcome := "completed"
+				if ctx.Err() != nil {
+					outcome = "cancelled"
+				} else if err != nil {
+					outcome = "failed"
+				}
+				child.Observer.End(outcome)
+				child.Observer = nil
+			}()
+		}
+	}
 	run := func() error {
 		if continuing {
 			return child.ResumeRequest(ctx)
@@ -1919,7 +1950,6 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 		}
 		return child.Run(ctx, prompt)
 	}
-	var err error
 	if continuing && task.UserStarted {
 		err = a.runTypedTurn(child, a.rootAgent().Confirm, run)
 	} else {

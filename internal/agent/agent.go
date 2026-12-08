@@ -61,6 +61,15 @@ type UpdateRestart interface {
 	Pause(context.Context, string, <-chan struct{}, func() error) error
 }
 
+// TurnObserver receives events on the goroutine running one agent turn.
+type TurnObserver interface {
+	BeginStep(uint64)
+	BeginModel(name, purpose string, history []model.Message, tools []model.Tool) uint64
+	EndModel(id uint64, record model.CallRecord, reply model.Message)
+	Delegation(callID, childID, workID, operationID, phase string)
+	End(outcome string)
+}
+
 type Agent struct {
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
@@ -94,7 +103,8 @@ type Agent struct {
 	HookNotice              func(severity, text string)
 	DiscardUnansweredPrompt bool
 	ReportModelUsage        func(*model.Usage)
-	ObserveStep             func(uint64)
+	Observer                TurnObserver
+	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
 	RetryStatus             func(model.RetryStatus)
 	ContinueFiltered        func(context.Context) error
@@ -981,8 +991,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		if a.ObserveStep != nil {
-			a.ObserveStep(step + 1)
+		if a.Observer != nil {
+			a.Observer.BeginStep(step + 1)
 		}
 		reportStart := step == 0 && !resume && a.children != nil && a.children.delivering
 		if (step > checkpoint.Step || reportStart) && a.UpdateRestart != nil && a.UpdateRestart.Pending() && !a.Workspace.RunningShellJobs() {

@@ -136,6 +136,10 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			emit(text)
 		}
 	}
+	var observedID uint64
+	if a.Observer != nil {
+		observedID = a.Observer.BeginModel(name, purpose, history, tools)
+	}
 	var reply model.Message
 	var err error
 	if p, ok := a.Provider.(rebuiltTurnProvider); rebuilt && ok {
@@ -194,6 +198,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 		} else if errors.Is(err, model.ErrContextOverflow) {
 			r.Failure = "request_too_large"
 		}
+	}
+	if a.Observer != nil {
+		a.Observer.EndModel(observedID, r, reply)
 	}
 	if observeRequest && ctx.Err() == nil {
 		var input, output *int64

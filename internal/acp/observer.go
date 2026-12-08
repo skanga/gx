@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"time"
-	"unicode/utf8"
+
+	"gx/internal/agent"
 )
 
 type observerHooks struct{ capture bool }
@@ -34,52 +35,65 @@ func parseObserverHooks(top, nested json.RawMessage) (*observerHooks, *rpcError)
 
 type observedTurn struct {
 	server                         *server
+	rootID                         string
+	parentID, workID               *string
 	sessionID, executionID, turnID string
 	capture                        bool
-	step                           uint64
+	step, nextModel                uint64
 }
 
 var observerTurnID = regexp.MustCompile("^[a-zA-Z0-9._-]{1,128}$")
 
 func (s *server) beginObservedTurn(v *active, rawID json.RawMessage, prompt string, resumed bool) *observedTurn {
-	if v.hooks == nil {
+	var turnID string
+	if json.Unmarshal(rawID, &turnID) != nil || !observerTurnID.MatchString(turnID) {
+		turnID = ""
+	}
+	id := v.a.Session.ID()
+	return s.startObservedTurn(v.hooks.Load(), id, id, nil, nil, turnID, prompt, resumed)
+}
+
+func (s *server) childObserver(v *active) func(string, string, string, string, bool) agent.TurnObserver {
+	rootID := v.a.Session.ID()
+	return func(parentID, childID, workID, prompt string, resumed bool) agent.TurnObserver {
+		t := s.startObservedTurn(v.hooks.Load(), rootID, childID, &parentID, &workID, workID, prompt, resumed)
+		if t == nil {
+			return nil
+		}
+		return t
+	}
+}
+
+func (s *server) startObservedTurn(hooks *observerHooks, rootID, sessionID string, parentID, workID *string, turnID, prompt string, resumed bool) *observedTurn {
+	if hooks == nil {
 		return nil
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil
 	}
-	t := &observedTurn{server: s, sessionID: v.a.Session.ID(), executionID: hex.EncodeToString(nonce[:]), capture: v.hooks.capture}
-	if json.Unmarshal(rawID, &t.turnID) != nil || !observerTurnID.MatchString(t.turnID) {
+	t := &observedTurn{server: s, rootID: rootID, sessionID: sessionID, parentID: parentID, workID: workID, executionID: hex.EncodeToString(nonce[:]), turnID: turnID, capture: hooks.capture}
+	if t.turnID == "" {
 		t.turnID = t.executionID
 	}
 	data := object{"resumed": resumed}
-	truncated := false
+	budget := captureBudget{remaining: observerContentLimit}
 	if t.capture {
-		const limit = 64 * 1024
-		if len(prompt) > limit {
-			n := limit
-			for !utf8.RuneStart(prompt[n]) {
-				n--
-			}
-			prompt = prompt[:n]
-			truncated = true
-		}
-		data["input"] = prompt
+		data["input"] = budget.text(prompt)
 	}
-	t.emit("turn.start", data, truncated)
+	t.emit("turn.start", data, budget.truncated)
 	return t
 }
 
 func (t *observedTurn) emit(kind string, data object, truncated bool) {
 	_ = t.server.send(object{"method": "libfx/hook", "params": object{
-		"version": 1, "sessionId": t.sessionID, "rootSessionId": t.sessionID, "sourceSessionId": nil, "parentSessionId": nil, "workId": nil,
+		"version": 1, "sessionId": t.sessionID, "rootSessionId": t.rootID, "sourceSessionId": t.parentID, "parentSessionId": t.parentID, "workId": t.workID,
 		"turnId": t.turnID, "executionId": t.executionID, "stepIndex": t.step, "timestamp": time.Now().UnixMilli(),
 		"type": kind, "data": data, "contentCaptured": t.capture, "contentTruncated": truncated,
 	}})
 }
 
-func (t *observedTurn) beginStep(step uint64) {
+func (t *observedTurn) BeginStep(step uint64) {
 	if t.step == step {
 		return
 	}
@@ -90,10 +104,18 @@ func (t *observedTurn) beginStep(step uint64) {
 	t.emit("step.start", object{}, false)
 }
 
-func (t *observedTurn) end(outcome string) {
+func (t *observedTurn) End(outcome string) {
 	if t.step != 0 {
 		t.emit("step.end", object{}, false)
 	}
 	t.step = 0
 	t.emit("turn.end", object{"outcome": outcome, "error": nil}, false)
+}
+
+func (t *observedTurn) Delegation(callID, childID, workID, operationID, phase string) {
+	var operation *string
+	if operationID != "" {
+		operation = &operationID
+	}
+	t.emit("delegation", object{"callId": callID, "childSessionId": childID, "workId": workID, "operationId": operation, "phase": phase}, false)
 }

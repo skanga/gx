@@ -85,7 +85,7 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 }
 
 type active struct {
-	hooks           *observerHooks
+	hooks           atomic.Pointer[observerHooks]
 	contextNotices  sync.Map
 	steering        *editorSteering
 	compacting      bool
@@ -525,6 +525,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			id = run.Session.ID()
 			v = &active{a: run}
+			run.ObserveChild = s.childObserver(v)
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
 		}
@@ -572,7 +573,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		modes, options := s.configOptions(ctx, v)
 		result := object{"modes": modes, "configOptions": options}
-		v.hooks = hooks
+		v.hooks.Store(hooks)
 		if hooks != nil {
 			result["_meta"] = object{"fx": object{"hooksVersion": 1}}
 		}
@@ -743,7 +744,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var issue *rpcError
 		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)
 		if observer != nil {
-			v.a.ObserveStep = observer.beginStep
+			v.a.Observer = observer
 		}
 		if compact {
 			issue = s.compact(turn, v)
@@ -752,7 +753,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		v.a.ReportModelUsage = nil
 		if observer != nil {
-			v.a.ObserveStep = nil
+			v.a.Observer = nil
 			outcome := "completed"
 			switch {
 			case turn.Err() != nil:
@@ -760,7 +761,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			case err != nil || issue != nil:
 				outcome = "failed"
 			}
-			observer.end(outcome)
+			observer.End(outcome)
 		}
 		reason := "end_turn"
 		switch {
