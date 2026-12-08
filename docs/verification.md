@@ -48,6 +48,8 @@ The development host is Linux amd64 under WSL2 with Go 1.26.1. The sandbox prohi
 
 The hosted CI workflow runs vet and native tests on Linux, macOS and Windows. It includes a separate Linux race job and six cgo-free build targets. Cross-compilation does not exercise the target operating system's terminal and process APIs. Only Linux amd64 has been run locally. Account-backed tests are opt-in and exercise real tool calling through tests/live/provider_test.go. No live credentials were configured for this verification run.
 
+A hosted Windows amd64 run verified interactive shell input and output with redirected host streams, exit-code propagation, force stop, shared session leases, recovery of queued input, and fx journal crash boundaries. The same run reported failures in legacy snapshot cleanup. [Windows test log](https://github.com/skanga/gx/actions/runs/48124468952/job/147683626747)
+
 ## Live provider checks
 
 On 2026-12-05 the user ran the Linux gx binary in WSL with the Codex provider, model `gpt-6-astra`, and ask mode. The model requested `read_file` for `go.mod`, gx displayed the resolved path and waited for approval, and the model returned the correct module name, `gx`, after the read. This manually verifies an authenticated subscription turn.
