@@ -1,10 +1,10 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-
 	"strings"
 
 	"gx/internal/jsonwire"
@@ -14,6 +14,8 @@ type fxChild struct {
 	id, work, name string
 	seq            uint64
 	open, closed   bool
+	outcome        string
+	spawn, finish  json.RawMessage
 }
 
 // A child keeps its original position in listings when it starts new work.
@@ -22,11 +24,64 @@ type fxFamily struct {
 	children []fxChild
 	byID     map[string]int
 	forkSeq  uint64
+	parent   string
+	pending  map[fxWorkKey]bool
+}
+
+type fxWorkKey struct {
+	Child string `json:"child"`
+	Work  string `json:"work_id"`
+}
+
+// Completed work can still owe a report after another work has started.
+// fx records delivery separately from the child's finish.
+func (f *fxFamily) observeForImport(dir string, r fxRecord) error {
+	if err := f.observe(r); err != nil || r.Seq <= f.forkSeq {
+		return err
+	}
+	switch r.Kind {
+	case "child_spawned":
+		var spawn struct{ Replaces string }
+		if json.Unmarshal(r.Data, &spawn) == nil {
+			delete(f.pending, fxWorkKey{r.Child, spawn.Replaces})
+		}
+	case "child_finished":
+		var finish struct{ Report *bool }
+		if len(r.Data) > 0 && json.Unmarshal(r.Data, &finish) != nil {
+			return ErrInvalidSessionFormat
+		}
+		var owed bool
+		if finish.Report != nil {
+			owed = *finish.Report
+		} else if i, ok := f.byID[r.Child]; ok && f.children[i].work == r.WorkID && (r.Outcome == "interrupted" || r.Outcome == "lost") {
+			var spawn struct{ Report *string }
+			owed = json.Unmarshal(f.children[i].spawn, &spawn) == nil && spawn.Report != nil
+		}
+		if owed {
+			if f.pending == nil {
+				f.pending = make(map[fxWorkKey]bool)
+			}
+			f.pending[fxWorkKey{r.Child, r.WorkID}] = true
+		}
+	case "item":
+		if r.Type == "child_report" {
+			raw, err := fxPiece(dir, r.Data)
+			if err != nil {
+				return err
+			}
+			var key fxWorkKey
+			if jsonwire.Valid(raw) && decodeFXFields(raw, map[string]any{"child": &key.Child, "work_id": &key.Work}) {
+				delete(f.pending, key)
+			}
+		}
+	}
+	return nil
 }
 
 func (f *fxFamily) observe(r fxRecord) error {
 	switch r.Kind {
 	case "session_created":
+		f.parent = r.Parent
 		if r.ForkedFrom != nil {
 			f.forkSeq = r.ForkedFrom.Seq
 		}
@@ -49,6 +104,7 @@ func (f *fxFamily) observe(r fxRecord) error {
 				var closed bool
 				c.closed = jsonwire.Valid(r.Data) && decodeFXFields(r.Data, map[string]any{"closed": &closed}) && closed
 				c.open, c.seq = false, r.Seq
+				c.outcome, c.finish = r.Outcome, r.Data
 			}
 			return nil
 		}
@@ -56,7 +112,7 @@ func (f *fxFamily) observe(r fxRecord) error {
 		if !jsonwire.Valid(r.Data) || !decodeFXFields(r.Data, map[string]any{"agent": &name}) || !agentNamePattern.MatchString(name) {
 			name = ""
 		}
-		c := fxChild{id: r.Child, work: r.WorkID, name: name, open: true, seq: r.Seq}
+		c := fxChild{id: r.Child, work: r.WorkID, name: name, open: true, seq: r.Seq, spawn: r.Data}
 		if exists {
 			f.children[i] = c
 		} else {
@@ -128,4 +184,118 @@ func inspectFXAddress(root string, parts []string, tail int) (Detail, error) {
 	detail, err := inspectFXJournalRole(dir, id, tail, false)
 	detail.Address = strings.Join(parts, "/")
 	return detail, err
+}
+
+func (c fxChild) savedWork(instructions string) (ChildWork, error) {
+	var saved struct {
+		Purpose         json.RawMessage
+		Report, Profile string
+		StartedWith     *struct{ From string } `json:"started_with"`
+	}
+	if err := json.Unmarshal(c.spawn, &saved); err != nil {
+		return ChildWork{}, err
+	}
+	if saved.Profile != "" && (saved.Profile != "main" || saved.StartedWith != nil && saved.StartedWith.From != "builtin") {
+		return ChildWork{}, fmt.Errorf("gx cannot yet restore fx subagent profile %q", saved.Profile)
+	}
+	purpose, err := fxSnapshotBytes(saved.Purpose)
+	if err != nil {
+		return ChildWork{}, err
+	}
+	work := ChildWork{Instructions: instructions, Outcome: c.outcome}
+	if p := string(purpose); p != "" && childPurpose(p) == p {
+		work.Purpose = p
+	}
+	if work.Purpose == "" {
+		work.Purpose = childPurpose(instructions)
+	}
+	if work.Outcome == "ok" {
+		work.Outcome = "completed"
+	}
+	switch saved.Report {
+	case "never", "every_turn", "final":
+		work.Report = saved.Report
+	default:
+		work.Report = "final"
+	}
+	return work, nil
+}
+
+// Use the roster at each journal boundary when sealing a turn. Forking an
+// earlier turn must include only the children that existed at that point.
+func (f fxFamily) setRoster(state *snapshot) {
+	state.Children = nil
+	state.ChildOrder = nil
+	state.ChildTasks = nil
+	for _, c := range f.children {
+		if c.name == "" || c.closed {
+			continue
+		}
+		if state.Children == nil {
+			state.Children = make(map[string]string)
+		}
+		if _, exists := state.Children[c.name]; !exists {
+			state.ChildOrder = append(state.ChildOrder, c.name)
+		}
+		state.Children[c.name] = c.id
+		if c.open {
+			state.ChildTasks = append(state.ChildTasks, ChildTask{Agent: c.name, ChildID: c.id, WorkID: c.work})
+		}
+	}
+}
+
+func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source string) error {
+	// Materialize descendants while the source and destination parent leases
+	// are held. Only publishing the parent's snapshot makes the copies visible.
+	if len(f.pending) > 0 {
+		return fmt.Errorf("gx cannot yet restore %d undelivered fx subagent reports", len(f.pending))
+	}
+	newest := make(map[string]fxChild)
+	for _, c := range f.children {
+		if c.seq > newest[c.name].seq {
+			newest[c.name] = c
+		}
+	}
+	for _, c := range f.children {
+		var finish struct {
+			Cause string
+		}
+		if len(c.finish) > 0 && json.Unmarshal(c.finish, &finish) != nil {
+			return ErrInvalidSessionFormat
+		}
+		if c.open {
+			return fmt.Errorf("gx cannot yet resume outstanding fx subagent work %q", c.work)
+		}
+		if c.name == "" {
+			continue
+		}
+		// fx addresses resolve to the newest child now known by each name.
+		if newest[c.name].id != c.id && !c.closed {
+			return fmt.Errorf("gx cannot yet restore overlapping fx subagents named %q", c.name)
+		}
+		if !validID(c.id) || parent.childDepth >= maxChildDepth {
+			return ErrInvalidSessionFormat
+		}
+		dest, err := childProfile(parent.canonicalProfile, parent.id, true)
+		if err != nil {
+			return err
+		}
+		s, err := openFXFamilyMember(dest, state.workspace(), c.id, filepath.Join(source, c.id), true, parent, &c)
+		if err != nil {
+			return fmt.Errorf("restore fx subagent %s: %w", c.name, err)
+		}
+		if err := s.Close(); err != nil {
+			return err
+		}
+		if c.closed && newest[c.name].id == c.id {
+			if state.ClosedChildren == nil {
+				state.ClosedChildren = map[string]string{}
+			}
+			state.ClosedChildren[c.name] = c.id
+			if finish.Cause == "user_close" {
+				state.UserClosedChildren = append(state.UserClosedChildren, c.name)
+			}
+		}
+	}
+	return nil
 }

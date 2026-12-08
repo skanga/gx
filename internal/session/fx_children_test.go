@@ -3,19 +3,21 @@ package session
 import (
 	"errors"
 	"fmt"
+	"gx/internal/model"
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestInspectFXChildAddress(t *testing.T) {
-	root, repo := t.TempDir(), t.TempDir()
-	write := func(id, role, header string, records ...string) {
+func fxFamilyFixture(t *testing.T, root, repo string) func(string, string, string, ...string) {
+	return func(id, role, header string, records ...string) {
 		t.Helper()
 		dir := filepath.Join(root, "sessions", "v2", id)
 		requireOK(t, os.MkdirAll(dir, 0700))
+		requireOK(t, os.WriteFile(filepath.Join(dir, "lock"), nil, 0600))
 		var log strings.Builder
 		header = fmt.Sprintf(`"kind":"session_created","id":%q,"role":%q,"host":"app","workspace":%q`, id, role, repo) + header
 		for i, r := range append([]string{header, `"kind":"set","key":"prefs","value":{"model":"openai/gpt-5","effort":"auto","fast_mode":false}`}, records...) {
@@ -24,6 +26,11 @@ func TestInspectFXChildAddress(t *testing.T) {
 		}
 		requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(log.String()), 0600))
 	}
+}
+
+func TestInspectFXChildAddress(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
 	spawn := func(id, work, name string) string {
 		return fmt.Sprintf(`"kind":"child_spawned","child":%q,"work_id":%q,"data":{"agent":%q}`, id, work, name)
 	}
@@ -50,5 +57,87 @@ func TestInspectFXChildAddress(t *testing.T) {
 		if _, err := Inspect(root, repo, addr, 0); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s: %v", addr, err)
 		}
+	}
+}
+
+func TestResumeSettledFXFamily(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	const parent, reviewer, archived = "FamilyRoot01", "ReviewKid001", "ClosedKid001"
+	spawn := func(id, name string) string {
+		return fmt.Sprintf(`"kind":"child_spawned","child":%q,"work_id":"w","data":{"agent":%q,"fingerprint":"0123456789abcdef","purpose":"Check parser","profile":"main","report":"every_turn"}`, id, name)
+	}
+	write(parent, "root", "", spawn(reviewer, "reviewer"), `"kind":"child_finished","child":"ReviewKid001","work_id":"w","outcome":"ok","data":{"report":true}`,
+		spawn(archived, "old"), `"kind":"child_finished","child":"ClosedKid001","work_id":"w","outcome":"cancelled","data":{"closed":true,"cause":"user_close"}`,
+		`"kind":"turn_started","turn":1`, `"kind":"item","turn":1,"type":"user","data":{"text":"finished review","images":[]}`, `"kind":"item","turn":1,"type":"author","data":{"by":"child"}`, `"kind":"item","turn":1,"type":"child_report","data":{"child":"ReviewKid001","work_id":"w"}`, `"kind":"item","turn":1,"type":"assistant","data":{"text":"acknowledged"}`, `"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`, `"kind":"turn_committed","turn":1`)
+	child := func(id, answer string) {
+		write(id, "child", `,"parent":"FamilyRoot01"`, `"kind":"set","key":"prefs","value":{"model":"openai/gpt-5","effort":"high","fast_mode":false,"instructions":"Only review parser changes."}`,
+			`"kind":"turn_started","turn":1`, `"kind":"item","turn":1,"type":"user","data":{"text":"review","images":[]}`, `"kind":"item","turn":1,"type":"author","data":{"by":"parent"}`, fmt.Sprintf(`"kind":"item","turn":1,"type":"assistant","data":{"text":%q}`, answer), `"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`, `"kind":"turn_committed","turn":1`)
+	}
+	child(reviewer, "first answer")
+	if s, err := OpenStoredID(root, repo, parent); err == nil {
+		s.Close()
+		t.Fatal("published incomplete family")
+	}
+	if _, err := readSnapshot(root, repo, parent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial parent: %v", err)
+	}
+	child(reviewer, "updated before retry")
+	child(archived, "archived answer")
+	s, err := OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(filepath.Join(root, "sessions", "v2")))
+	s, err = OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	defer s.Close()
+	if !slices.Equal(s.OpenChildNames(), []string{"reviewer"}) || !slices.Equal(s.UserClosedChildNames(), []string{"old"}) || !s.Messages()[0].ChildMail || len(s.PendingChildReports()) != 0 {
+		t.Fatalf("incorrect parent state: %+v", s.state)
+	}
+	c, err := s.OpenChild("reviewer")
+	requireOK(t, err)
+	work := c.CurrentChildWork()
+	if c.ID() != reviewer || work.Purpose != "Check parser" || work.Instructions != "Only review parser changes." || work.Reporting() != "every_turn" || work.Outcome != "completed" || c.AgentProfile().Effort != "high" || c.Messages()[1].Content != "updated before retry" || c.Messages()[0].ChildMail {
+		t.Fatalf("incorrect child state: %+v %+v", work, c.Messages())
+	}
+	requireOK(t, c.Append(model.Message{Role: "user", Content: "check again"}))
+	requireOK(t, c.Append(model.Message{Role: "assistant", Content: "second answer"}))
+	requireOK(t, c.Close())
+	fork, err := ForkID(root, repo, parent)
+	requireOK(t, err)
+	detail, err := Inspect(root, repo, fork.ForkID+"/reviewer", 0)
+	requireOK(t, err)
+	if len(detail.History) != 1 || detail.History[0].Assistant == nil || *detail.History[0].Assistant != "updated before retry" {
+		t.Fatalf("fork crossed the parent turn boundary: %+v", detail)
+	}
+	for name, want := range map[string]string{"old": "archived answer", "reviewer": "second answer"} {
+		d, err := Inspect(root, repo, parent+"/"+name, 1)
+		requireOK(t, err)
+		if len(d.History) != 1 || d.History[0].Assistant == nil || *d.History[0].Assistant != want {
+			t.Fatal(d)
+		}
+	}
+}
+
+func TestFXFamilyPendingReportAcrossWork(t *testing.T) {
+	var family fxFamily
+	dir := t.TempDir()
+	observe := func(r fxRecord) { t.Helper(); requireOK(t, family.observeForImport(dir, r)) }
+	spawn := func(work, data string) {
+		observe(fxRecord{Seq: 2, Kind: "child_spawned", Child: "kid", WorkID: work, Data: []byte(data)})
+	}
+	end := func(work, outcome string) {
+		observe(fxRecord{Seq: 3, Kind: "child_finished", Child: "kid", WorkID: work, Outcome: outcome})
+	}
+	spawn("a", `{"agent":"reader","report":"every_turn"}`)
+	end("a", "interrupted")
+	spawn("b", `{"agent":"reader","report":"never"}`)
+	end("b", "ok")
+	if !family.pending[fxWorkKey{"kid", "a"}] {
+		t.Fatal("a newer work hid an undelivered crash report")
+	}
+	spawn("c", `{"agent":"reader","replaces":"a"}`)
+	if len(family.pending) != 0 {
+		t.Fatal("replacement left a duplicate report")
 	}
 }

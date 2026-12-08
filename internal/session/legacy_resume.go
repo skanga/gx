@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -232,6 +233,20 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		}
 
 		switch kind {
+		case "author":
+			if prompt == nil {
+				return ErrInvalidSessionFormat
+			}
+			var by string
+			known := jsonwire.Valid(data) && decodeFXFields(data, map[string]any{"by": &by})
+			prompt.ChildMail = !known || (by != "parent" && by != "user")
+		case "child_report":
+			if n := len(messages); n > 0 && messages[n-1].Role == "steering" {
+				var key fxWorkKey
+				if jsonwire.Valid(data) && decodeFXFields(data, map[string]any{"child": &key.Child, "work_id": &key.Work}) && key.Child != "" && key.Work != "" {
+					messages[n-1].ChildMail = true
+				}
+			}
 		case "fx_compacted":
 			checkpoints++
 		case "fx_resume_turn", "fx_resume_closed":

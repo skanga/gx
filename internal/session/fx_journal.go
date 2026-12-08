@@ -188,7 +188,7 @@ type fxRecord struct {
 	Turn                                     uint64
 	Type                                     string
 	ID, Data, Value                          json.RawMessage
-	Child, Outcome                           string
+	Child, Outcome, Parent                   string
 	WorkID                                   string                `json:"work_id"`
 	ForkedFrom                               *struct{ Seq uint64 } `json:"forked_from"`
 	Text                                     string

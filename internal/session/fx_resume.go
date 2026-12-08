@@ -15,10 +15,15 @@ import (
 
 	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 // A shared lease pins the source while gx creates its independently writable copy.
 func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, error) {
+	return openFXFamilyMember(root, repo, id, dir, rebind, nil, nil)
+}
+
+func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session, child *fxChild) (*Session, error) {
 	if err := checkStoreDirectory(dir); err != nil {
 		return nil, err
 	}
@@ -50,11 +55,12 @@ func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, erro
 	if err = filelock.TryShared(lock); err != nil {
 		return nil, err
 	}
-	summary, isRoot, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, nil)
+	var family fxFamily
+	summary, isRoot, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error { return family.observeForImport(dir, r) })
 	if err != nil {
 		return nil, err
 	}
-	if !isRoot || (!rebind && summary.Workspace != repo) {
+	if isRoot != (parent == nil) || parent != nil && family.parent != parent.id || !rebind && summary.Workspace != repo {
 		return nil, os.ErrNotExist
 	}
 	if !filepath.IsAbs(summary.Workspace) {
@@ -71,9 +77,14 @@ func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
-	if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
+	if parent != nil {
+		s.childDepth = parent.childDepth + 1
+		// This parent's snapshot has not been published. A previous failed
+		// import may have left a private child copy from an older source turn.
+		err = s.importFXJournal(repo, dir, summary, family, child)
+	} else if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			err = s.importFXJournal(repo, dir, summary)
+			err = s.importFXJournal(repo, dir, summary, family, nil)
 		}
 	}
 	if err != nil {
@@ -83,8 +94,10 @@ func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, erro
 	return s, nil
 }
 
-func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
+func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFamily, child *fxChild) error {
 	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: summary.Language}
+	roster := fxFamily{forkSeq: family.forkSeq}
+	var instructions string
 	var recordMap string
 	var cuts []fxCut
 	var starts []fxTurnStart
@@ -92,6 +105,12 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	settled := make(map[uint64]bool)
 	observe := func(r fxRecord) error {
 		switch r.Kind {
+		case "child_spawned", "child_finished":
+			if err := roster.observe(r); err != nil {
+				return err
+			}
+			roster.setRoster(&state)
+			return nil
 		case "compacted":
 			return nil
 		case "set":
@@ -111,7 +130,10 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 					state.SavedPermissions, err = decodeSavedPermissions(value)
 					return err
 				}
-				var prefs legacyHeader
+				var prefs struct {
+					legacyHeader
+					Instructions string
+				}
 				if json.Unmarshal(value, &prefs) != nil || !model.ValidModelID(prefs.Model) {
 					return ErrInvalidSessionFormat
 				}
@@ -119,6 +141,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 				if connection == "" {
 					connection = "gateway"
 				}
+				instructions = prefs.Instructions
 				state.Model = &modelPreference{Connection: connection, ID: prefs.Model}
 				state.Effort, state.Fast, state.Ultrafast = prefs.Effort, prefs.Fast, prefs.Ultrafast
 			case "client_prompt":
@@ -136,7 +159,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 		case "item":
 			switch r.Type {
 			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
-				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started", "opened_record", "tool_display_output", "file_review":
+				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started", "opened_record", "tool_display_output", "file_review", "author", "child_report":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
 			}
@@ -168,7 +191,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 				} // Optional transcript notes can be lost independently of the turn.
 				return emit(*r.TS, r.Type, data)
 			}
-			if r.Kind == "item" && (r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
+			if r.Kind == "item" && (r.Type == "author" || r.Type == "child_report" || r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err
@@ -221,6 +244,23 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	}
 	if state.SavedPermissions != nil {
 		state.SavedPermissions.AfterMessages = len(state.Messages)
+	}
+	if child != nil {
+		if state.Model == nil {
+			return ErrInvalidSessionFormat
+		}
+		work, err := child.savedWork(instructions)
+		if err != nil {
+			return err
+		}
+		if work.Purpose == "" {
+			work.Purpose = state.childWork().Purpose
+		}
+		state.ChildWork = &work
+		state.AgentProfile = &profile.AgentProfile{Name: "main", Provider: state.Model.Connection, Model: state.Model.ID, Effort: state.Effort}
+	}
+	if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
+		return err
 	}
 	title := summary.Title
 	if title == "" {
