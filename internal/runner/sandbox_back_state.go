@@ -18,7 +18,8 @@ var errBackManifest = errors.New("invalid workspace manifest")
 
 type backManifest struct {
 	fields         map[string]json.RawMessage
-	files, brought map[string]syncRecord
+	files          map[string]syncRecord
+	brought        *broughtHistory
 	spent, skipped []string
 }
 
@@ -35,8 +36,8 @@ func (s persistentSandbox) readBackManifest() (backManifest, error) {
 		return m, err
 	}
 	m.files = map[string]syncRecord{}
-	m.brought = map[string]syncRecord{}
-	for k, v := range map[string]any{"files": &m.files, "brought": &m.brought, "spent_stamps": &m.spent, "skipped": &m.skipped} {
+	m.brought = &broughtHistory{}
+	for k, v := range map[string]any{"files": &m.files, "brought": m.brought, "spent_stamps": &m.spent, "skipped": &m.skipped} {
 		if raw := m.fields[k]; raw != nil {
 			if err := json.Unmarshal(raw, v); err != nil {
 				return m, err
@@ -47,11 +48,11 @@ func (s persistentSandbox) readBackManifest() (backManifest, error) {
 }
 
 func (m backManifest) save(dir *os.File) error {
-	if len(m.files) > 100000 || len(m.brought) > 100000 {
+	if len(m.files) > 100000 || m.brought.order.Len() > 100000 {
 		return errors.New("workspace record exceeds 100000 files")
 	}
 	var err error
-	for k, v := range map[string]map[string]syncRecord{"files": m.files, "brought": m.brought} {
+	for k, v := range map[string]any{"files": m.files, "brought": m.brought} {
 		m.fields[k], err = json.Marshal(v)
 		if err != nil {
 			return err
@@ -108,11 +109,12 @@ func (s persistentSandbox) foldBackJournal() (bool, error) {
 		if !jsonwire.Valid(line) || json.Unmarshal(line, &e) != nil || (e.Kind != "f" && e.Kind != "b") || !validBackName(e.Name) || e.Size == nil || *e.Size < 0 || e.Mtime == nil || !lowerHex(e.Hash, 64) {
 			return setAside()
 		}
-		dst := m.files
+		file := syncRecord{Size: *e.Size, Mtime: *e.Mtime, Hash: e.Hash}
 		if e.Kind == "b" {
-			dst = m.brought
+			m.brought.returned(e.Name, file)
+		} else {
+			m.files[e.Name] = file
 		}
-		dst[e.Name] = syncRecord{Size: *e.Size, Mtime: *e.Mtime, Hash: e.Hash}
 	}
 	if err := m.save(s.dir); err != nil {
 		return false, err

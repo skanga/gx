@@ -196,7 +196,7 @@ func (s persistentSandbox) isolatedOutput(ctx context.Context, session sandboxSe
 		return "", report, err
 	}
 	defer dir.Close()
-	a := backArchive{root: dir.Name(), brought: map[string]syncRecord{}}
+	a := backArchive{root: dir.Name(), brought: &broughtHistory{}}
 	report, notes, err := s.fetchBack(ctx, session, run.flags["--root"], id, nil, nil, nil, a)
 	report.Big += len(backNames(notes.Skipped))
 	report.OverLimit = len(report.Overflow) + len(notes.Deferred)

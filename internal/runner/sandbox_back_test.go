@@ -143,7 +143,7 @@ func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
 			t.Fatal(name, err)
 		}
 	}
-	if len(m.brought) != 2 || m.files["test.go"].Hash != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed"))) {
+	if m.brought.order.Len() != 2 || m.files["test.go"].Hash != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed"))) {
 		t.Fatal("incorrect returned records")
 	}
 }
@@ -186,7 +186,7 @@ func TestBackArchivePathsAndDuplicates(t *testing.T) {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (backArchive{root: root, brought: map[string]syncRecord{}}).apply(context.Background(), &b)
+	rep, err := (backArchive{root: root, brought: &broughtHistory{}}).apply(context.Background(), &b)
 	if err != nil || rep.Written != 1 || rep.Kind != 1 || rep.Git != 2 || rep.Path != 1 || runtime.GOOS != "windows" && rep.Folder != 1 {
 		t.Fatal(rep, err)
 	}
@@ -233,7 +233,7 @@ func TestBackJournalRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := s.readBackManifest()
-	if err != nil || m.brought["new"].Mtime != mtime || string(m.fields["extra"]) != "3" {
+	if err != nil || m.brought.lookup("new").Mtime != mtime || string(m.fields["extra"]) != "3" {
 		t.Fatal(m, err)
 	}
 	if _, err := os.Stat(filepath.Join(state.Name(), backJournalName)); !os.IsNotExist(err) {
@@ -272,5 +272,80 @@ func TestBackReportDeferredFiles(t *testing.T) {
 			strings.Contains(out.String(), "the isolated sandbox is discarded") != isolated {
 			t.Fatal(out.String())
 		}
+	}
+}
+
+func TestBroughtHistoryAfterJournalReplay(t *testing.T) {
+	state, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	s := persistentSandbox{dir: state}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+	rec := syncRecord{Size: 8, Mtime: 7, Hash: hash}
+	encoded, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the existing on-disk format. The two oldest names sort after the
+	// numbered paths, and every timestamp is identical.
+	var manifest strings.Builder
+	fmt.Fprintf(&manifest, `{"generation":"gen","brought":{"refreshed":%s,"evicted":%s`, encoded, encoded)
+	for i := 2; i < maxBroughtRecords; i++ {
+		fmt.Fprintf(&manifest, `,"file-%d":%s`, i, encoded)
+	}
+	manifest.WriteString("}}")
+	backPut(t, state.Name(), "manifest.json", manifest.String())
+	var journal bytes.Buffer
+	for _, name := range []string{"refreshed", "new"} {
+		if err := json.NewEncoder(&journal).Encode(backJournalEntry{"b", name, &rec.Size, &rec.Mtime, hash}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backPut(t, state.Name(), backJournalName, journal.String())
+	if aside, err := s.foldBackJournal(); err != nil || aside {
+		t.Fatalf("fold: set aside=%v, err=%v", aside, err)
+	}
+	m, err := s.readBackManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.brought.order.Len() != maxBroughtRecords || m.brought.lookup("evicted").Hash != "" || m.brought.lookup("new") != rec {
+		t.Fatal("restored history did not retain the expected files")
+	}
+	root := t.TempDir()
+	a := backArchive{root: root, brought: m.brought}
+	var report backReport
+	for _, name := range []string{"refreshed", "evicted"} {
+		backPut(t, root, name, "original")
+		h := tar.Header{Name: name, Size: 7, Mode: 0600}
+		if err := a.applyFile(context.Background(), name, &h, strings.NewReader("updated"), &report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"refreshed": "updated", "evicted": "original"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(data) != want {
+			t.Fatalf("%s: got %q, want %q, err=%v", name, data, want, err)
+		}
+	}
+	if report.Written != 1 || report.Kept != 1 {
+		t.Fatal(report)
+	}
+	a.brought.returned("another", rec)
+	if a.brought.lookup("file-2").Hash != "" || a.brought.lookup("file-10").Hash == "" {
+		t.Fatal("manifest save reordered the next eviction")
+	}
+}
+
+func TestManifestRecordLimitCountsRepeatedMembers(t *testing.T) {
+	field := `"repeated":{"size":1,"mtime_ns":2,"sha256":"` + strings.Repeat("1", 64) + `"}`
+	atLimit := "{" + strings.Repeat(field+",", 99999) + field
+	if !validManifestRecords(json.RawMessage(atLimit + "}")) {
+		t.Fatal("refused a manifest at the 100,000 member limit")
+	}
+	if validManifestRecords(json.RawMessage(atLimit + "," + field + "}")) {
+		t.Fatal("accepted a manifest with 100,001 members")
 	}
 }

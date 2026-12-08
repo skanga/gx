@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -62,11 +63,21 @@ func decodeGeneration(b []byte) (string, bool) {
 }
 
 func validManifestRecords(raw json.RawMessage) bool {
-	var records map[string]map[string]json.RawMessage
-	if json.Unmarshal(raw, &records) != nil || records == nil || len(records) > 100000 {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
 		return false
 	}
-	for _, r := range records {
+	for count := 0; dec.More(); count++ {
+		if count >= 100000 {
+			return false
+		}
+		if _, err := dec.Token(); err != nil {
+			return false
+		}
+		var r map[string]json.RawMessage
+		if err := dec.Decode(&r); err != nil {
+			return false
+		}
 		var size *uint64
 		var mtime *int64
 		var digest string
@@ -74,5 +85,6 @@ func validManifestRecords(raw json.RawMessage) bool {
 			return false
 		}
 	}
-	return true
+	token, err := dec.Token()
+	return err == nil && token == json.Delim('}')
 }

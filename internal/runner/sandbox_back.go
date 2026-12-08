@@ -90,10 +90,11 @@ func (s *backSkips) rejects(rel string) bool {
 }
 
 type backArchive struct {
-	root             string
-	tracked, brought map[string]syncRecord
-	baseline         map[string]backFile
-	record           func(string, syncRecord, bool) error
+	root     string
+	tracked  map[string]syncRecord
+	brought  *broughtHistory
+	baseline map[string]backFile
+	record   func(string, syncRecord, bool) error
 }
 
 func validBackName(rel string) bool {
@@ -298,7 +299,7 @@ func (a backArchive) applyFile(ctx context.Context, rel string, h *tar.Header, r
 		}
 		match := local == old.Hash
 		if !tracked {
-			match = (hadBaseline && target.Size() == start.Size && target.ModTime().UnixNano() == start.Mtime) || local == a.brought[rel].Hash
+			match = (hadBaseline && target.Size() == start.Size && target.ModTime().UnixNano() == start.Mtime) || local == a.brought.lookup(rel).Hash
 		}
 		if !match {
 			rep.Kept++
@@ -341,7 +342,7 @@ func (a backArchive) applyFile(ctx context.Context, rel string, h *tar.Header, r
 	if tracked {
 		a.tracked[rel] = rec
 	} else {
-		a.brought[rel] = rec
+		a.brought.returned(rel, rec)
 	}
 	rep.Written++
 	rep.Bytes += h.Size
