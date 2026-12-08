@@ -19,13 +19,17 @@ func TestSingleUseExchange(t *testing.T) {
 	for _, status := range []int{200, 400, 307} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			const code = "4/encoded+code"
+			flow, err := prepareBrowser("client", "secret", 1234)
+			if err != nil {
+				t.Fatal(err)
+			}
 			count := 0
 			var public ecdsa.PublicKey
 			const endpoint = "http://127.0.0.1:1455/token"
 			listener := testutil.NewPipeListener()
 			srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				count++
-				if r.Method != "POST" || r.FormValue("code") != code || r.FormValue("code_verifier") != "proof" || r.FormValue("redirect_uri") != "http://127.0.0.1:1234/oauth2callback" || r.FormValue("client_id") != "client" || r.FormValue("client_secret") != "secret" || r.FormValue("grant_type") != "authorization_code" {
+				if r.Method != "POST" || r.FormValue("code") != code || r.FormValue("code_verifier") != flow.grant.Verifier || r.FormValue("redirect_uri") != "http://127.0.0.1:1234/oauth2callback" || r.FormValue("client_id") != "client" || r.FormValue("client_secret") != "secret" || r.FormValue("grant_type") != "authorization_code" {
 					t.Error("invalid exchange form")
 				}
 				parts := strings.Split(r.Header.Get("DPoP"), ".")
@@ -62,13 +66,21 @@ func TestSingleUseExchange(t *testing.T) {
 				w.Header().Set("DPoP-Nonce", "next")
 				w.Header().Set("Location", endpoint+"/redirect")
 				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"error":"use_dpop_nonce"}`))
+				if status == 200 {
+					_, _ = w.Write(tokenResponse(t, func(token, claims map[string]any) { claims["nonce"] = flow.grant.Nonce }))
+				} else {
+					_, _ = w.Write([]byte(`{"error":"use_dpop_nonce"}`))
+				}
 			})}
 			go srv.Serve(listener)
 			defer srv.Close()
 			client := &http.Client{Transport: &http.Transport{DialContext: listener.Dial}}
 			defer client.CloseIdleConnections()
-			result, err := exchangeCode(context.Background(), client, endpoint, codeExchange{Code: code, Verifier: "proof", Redirect: "http://127.0.0.1:1234/oauth2callback", ClientID: "client", ClientSecret: "secret"}, time.Unix(125, 0))
+			callback := flow.grant.Redirect + "?state=" + flow.state + "&code=4%2Fencoded%2Bcode"
+			result, err := flow.exchangeCallback(context.Background(), client, endpoint, callback, time.Unix(125, 0))
+			if _, duplicate := flow.exchangeCallback(context.Background(), client, endpoint, callback, time.Unix(125, 0)); duplicate == nil {
+				t.Fatal("replayed callback")
+			}
 			if count != 1 {
 				t.Fatalf("sent %d requests", count)
 			}
@@ -78,7 +90,7 @@ func TestSingleUseExchange(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || result.Nonce != "next" || string(result.Body) != `{"error":"use_dpop_nonce"}` || !result.Key.PublicKey.Equal(&public) {
+			if err != nil || result.Nonce != "next" || result.Account.Subject != "account:123" || !result.Key.PublicKey.Equal(&public) {
 				t.Fatal("lost exchange result")
 			}
 		})

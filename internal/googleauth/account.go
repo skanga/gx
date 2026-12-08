@@ -1,0 +1,112 @@
+package googleauth
+
+import (
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"unicode/utf8"
+)
+
+const requiredScope = "https://www.googleapis.com/auth/generative-language.peruserquota"
+
+type account struct {
+	Subject, Email, ClientID      string
+	AccessToken, RefreshToken     string
+	AccessExpires, RefreshExpires int64
+	Scopes                        []string
+}
+
+var errInvalidResponse = errors.New("invalid Google token response")
+var errInvalidIdentity = errors.New("invalid Google ID token")
+
+func textField(fields map[string]json.RawMessage, name string) string {
+	var value string
+	if json.Unmarshal(fields[name], &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func expiresAt(raw json.RawMessage, now int64) (int64, error) {
+	var ttl int64
+	if json.Unmarshal(raw, &ttl) != nil || ttl <= 0 || now > math.MaxInt64-ttl {
+		return 0, errInvalidResponse
+	}
+	return now + ttl, nil
+}
+
+// Only call for the direct response to gx's code exchange at Google's token
+// endpoint. The browser supplies the code, never the ID token or claims.
+func parseAccount(body []byte, clientID, nonce string, now int64) (*account, error) {
+	var token map[string]json.RawMessage
+	if !utf8.Valid(body) || json.Unmarshal(body, &token) != nil || !strings.EqualFold(textField(token, "token_type"), "bearer") {
+		return nil, errInvalidResponse
+	}
+	permitted := false
+	var scopes []string
+	for _, scope := range strings.Split(textField(token, "scope"), " ") {
+		if scope == "" {
+			continue
+		}
+		if scope == requiredScope {
+			permitted = true
+		}
+		if len(scopes) < 32 {
+			scopes = append(scopes, scope)
+		}
+	}
+	if !permitted {
+		return nil, errors.New("Google did not grant permission to run Gemini models on your Google AI Ultra plan")
+	}
+	parts := strings.Split(textField(token, "id_token"), ".")
+	if len(parts) != 3 {
+		return nil, errInvalidIdentity
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, errInvalidIdentity
+	}
+	defer clear(payload)
+	var claims map[string]json.RawMessage
+	if !utf8.Valid(payload) || json.Unmarshal(payload, &claims) != nil {
+		return nil, errInvalidIdentity
+	}
+	issuer := textField(claims, "iss")
+	if issuer != "accounts.google.com" && issuer != "https://accounts.google.com" {
+		return nil, errInvalidIdentity
+	}
+	if clientID == "" || textField(claims, "aud") != clientID || nonce == "" || subtle.ConstantTimeCompare([]byte(textField(claims, "nonce")), []byte(nonce)) != 1 {
+		return nil, errInvalidIdentity
+	}
+	var expires *int64
+	if json.Unmarshal(claims["exp"], &expires) != nil || expires == nil || (*expires <= math.MaxInt64-60 && *expires+60 <= now) {
+		return nil, errInvalidIdentity
+	}
+	subject, email := textField(claims, "sub"), textField(claims, "email")
+	if subject == "" || len(subject) > 1024 || strings.IndexFunc(subject, func(r rune) bool { return r < '!' || r > '~' }) >= 0 || email == "" {
+		return nil, errInvalidIdentity
+	}
+	access, refresh := textField(token, "access_token"), textField(token, "refresh_token")
+	if access == "" {
+		return nil, errInvalidResponse
+	}
+	if refresh == "" {
+		return nil, errors.New("Google did not issue a refresh token")
+	}
+	accessExpires, err := expiresAt(token["expires_in"], now)
+	if err != nil {
+		return nil, err
+	}
+	refreshTTL, ok := token["refresh_token_expires_in"]
+	if !ok {
+		refreshTTL = json.RawMessage("604800")
+	}
+	refreshExpires, err := expiresAt(refreshTTL, now)
+	if err != nil {
+		return nil, err
+	}
+	return &account{ClientID: clientID, Subject: subject, Email: email, AccessToken: access, RefreshToken: refresh, AccessExpires: accessExpires, RefreshExpires: refreshExpires, Scopes: scopes}, nil
+}

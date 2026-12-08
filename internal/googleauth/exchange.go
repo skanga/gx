@@ -19,13 +19,13 @@ import (
 )
 
 type codeExchange struct {
-	Code, Verifier, Redirect, ClientID, ClientSecret string
+	Code, Verifier, Redirect, ClientID, ClientSecret, Nonce string
 }
 
 type exchangeResult struct {
-	Key   *ecdsa.PrivateKey
-	Nonce string
-	Body  []byte
+	Key     *ecdsa.PrivateKey
+	Nonce   string
+	Account *account
 }
 
 func signedProof(key *ecdsa.PrivateKey, endpoint, jti, nonce string, now time.Time) (string, error) {
@@ -93,8 +93,13 @@ func exchangeCode(ctx context.Context, client *http.Client, endpoint string, gra
 	if err != nil {
 		return nil, err
 	}
+	defer clear(body)
 	if len(body) > limit {
 		return nil, errors.New("Google token response exceeds size limit")
 	}
-	return &exchangeResult{Key: key, Body: body, Nonce: resp.Header.Get("DPoP-Nonce")}, nil
+	account, err := parseAccount(body, grant.ClientID, grant.Nonce, now.Unix())
+	if err != nil {
+		return nil, err
+	}
+	return &exchangeResult{Key: key, Account: account, Nonce: resp.Header.Get("DPoP-Nonce")}, nil
 }
