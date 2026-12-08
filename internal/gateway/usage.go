@@ -50,7 +50,7 @@ type UsageReport struct {
 	Totals  UsageTotals  `json:"totals"`
 	Models  []ModelUsage `json:"models"`
 	Codex   *CodexUsage  `json:"codex"`
-	Grok    any          `json:"grok"`
+	Grok    *GrokUsage   `json:"grok"`
 }
 
 type UsageBudget struct {
@@ -202,10 +202,10 @@ func sortUsage(rows []ModelUsage) {
 }
 
 func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, string) {
-	return accountUsageGet(ctx, endpoint, auth, "", 1<<20)
+	return accountUsageGet(ctx, endpoint, auth, "", "", 1<<20)
 }
 
-func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, account string, limit int64) ([]byte, string) {
+func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, accountHeader, account string, limit int64) ([]byte, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "network"
@@ -216,7 +216,11 @@ func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, acc
 		req.Header.Set("x-vercel-ai-gateway-team", auth.Team)
 	}
 	if account != "" {
-		req.Header.Set("ChatGPT-Account-ID", account)
+		req.Header.Set(accountHeader, account)
+		if accountHeader == "x-userid" {
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+			req.Header.Set("x-grok-client-identifier", "gx")
+		}
 	}
 	resp, err := gatewayHTTPClient().Do(req)
 	if err != nil {
@@ -326,7 +330,7 @@ func (publish UsageProgress) snapshot(r UsageReport) {
 
 func (r UsageReport) HasPeriod(period string) bool {
 	if r.days == nil {
-		return r.Codex != nil
+		return r.Codex != nil || r.Grok != nil
 	}
 	_, ok := r.days.Ranges[period]
 	return ok && !r.days.stale[period]
@@ -516,6 +520,9 @@ func fetchUsageBudget(ctx context.Context, origin string, auth RequestAuth, toda
 }
 
 func (r UsageReport) Text() string {
+	if r.Source == "grok" {
+		return r.grokText()
+	}
 	if r.Source == "chatgpt" {
 		return r.codexText()
 	}

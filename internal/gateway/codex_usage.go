@@ -174,7 +174,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 		r.Fetched = &at
 		progress.snapshot(r)
 	}
-	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, account, 256<<10)
+	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, "ChatGPT-Account-ID", account, 256<<10)
 	if reason != "" {
 		return r.problem("failed", reason)
 	}
@@ -189,7 +189,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 	r.Codex, r.Fetched = u, &now
 	progress.snapshot(r)
 	get := func(path string) ([]byte, string) {
-		return accountUsageGet(ctx, whamOrigin+path, RequestAuth{Key: token}, account, 1<<20)
+		return accountUsageGet(ctx, whamOrigin+path, RequestAuth{Key: token}, "ChatGPT-Account-ID", account, 1<<20)
 	}
 	if body, reason := get("/profiles/me"); reason == "" {
 		if p := parseCodexProfile(body); p != nil {

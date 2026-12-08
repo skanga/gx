@@ -68,6 +68,8 @@ func usageCommand(ctx context.Context, storage, selected string, args []string, 
 	if selected == "codex" {
 		c := provider.Client{Protocol: "codex", AuthPath: filepath.Join(storage, "codex-auth.json")}
 		report = c.SubscriptionUsage(ctx, period, nil)
+	} else if selected == "grok" {
+		report = gateway.FetchGrokUsage(ctx, storage, period, nil)
 	} else {
 		report = gateway.FetchUsage(ctx, period, selected, nil)
 	}
