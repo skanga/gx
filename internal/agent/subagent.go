@@ -58,8 +58,12 @@ type askChild struct {
 	lastTask    session.ChildTask // Last scheduled task; current when outstanding == 1.
 }
 
-func (c *askChild) close() error {
-	c.agent.Workspace.CloseShellJobs()
+func (c *askChild) close(force bool) error {
+	if force {
+		c.agent.Workspace.TerminateShellJobs()
+	} else {
+		c.agent.Workspace.CloseShellJobs()
+	}
 	c.agent.MCP.Close()
 	return c.agent.Session.Close()
 }
@@ -277,7 +281,7 @@ func (a *Agent) closeChildHost(cause error) error {
 			switching.stopped.Add(1)
 			result = errors.Join(result, c.cancelSavedWork(h.parent))
 		}
-		result = errors.Join(result, c.close())
+		result = errors.Join(result, c.close(switching == nil && cause != nil))
 	}
 	a.children = nil
 	return result
@@ -1304,7 +1308,7 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 	}
 	if child != nil {
 		delete(h.named, name)
-		if err := child.close(); err != nil {
+		if err := child.close(false); err != nil {
 			result += " " + err.Error()
 		}
 	}
@@ -1656,7 +1660,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		if err != nil {
 			return err
 		}
-		defer parent.close()
+		defer parent.close(false)
 		row.Address = parent.agent.Session.ID() + "/" + childName
 		err = parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
 		if parent.agent.Session.HasPendingForegroundWork() {
@@ -1672,7 +1676,7 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 		return err
 	}
 	c := child.agent
-	defer child.close()
+	defer child.close(false)
 	if c.Session.ID() != row.ID {
 		return errors.New("this child conversation has been replaced")
 	}

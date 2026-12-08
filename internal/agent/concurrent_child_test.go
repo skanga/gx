@@ -374,7 +374,7 @@ func TestChildToolUsesCurrentPermissionMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := child.close(); err != nil {
+			if err := child.close(false); err != nil {
 				t.Fatal(err)
 			}
 			asked := 0

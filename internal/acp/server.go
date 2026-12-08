@@ -163,7 +163,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		s.closing.Store(true)
 		cancel()
 		s.workers.Wait()
-		s.endSession("exit", nil)
+		s.endSession("exit", context.Canceled)
 		s.sessionHooks.Close()
 	}()
 	lines := bufio.NewReader(in)
@@ -235,7 +235,11 @@ func (s *server) endSession(reason string, cause error) error {
 	s.stopPrompt(cause)
 	childErr := v.a.CloseEditorChildren(cause)
 	s.sessionHooks.End(v.a, reason)
-	v.a.Workspace.CloseShellJobs()
+	if reason == "exit" {
+		v.a.Workspace.TerminateShellJobs()
+	} else {
+		v.a.Workspace.CloseShellJobs()
+	}
 	v.a.MCP.Close()
 	s.active = nil
 	return errors.Join(childErr, v.a.Session.Close())

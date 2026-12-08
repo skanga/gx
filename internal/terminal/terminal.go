@@ -1352,7 +1352,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer t.sessionHooks.Close()
 	defer t.sessionHooks.End(t.Agent, "exit")
 	defer t.settingCheck.stop()
-	defer t.Agent.Workspace.CloseShellJobs()
+	defer func() {
+		if t.instance != nil && t.instance.removed.Load() {
+			t.Agent.Workspace.CloseShellJobs()
+		} else {
+			t.Agent.Workspace.TerminateShellJobs()
+		}
+	}()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
 		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage)

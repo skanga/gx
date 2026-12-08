@@ -63,6 +63,7 @@ type instanceHost struct {
 }
 
 type terminalInstance struct {
+	removed       atomic.Bool
 	rendered      *renderCounters
 	heldForUpdate sync.Map // session ID to the restart request which paused it
 	host          *instanceHost
@@ -585,6 +586,7 @@ func (h *instanceHost) remove(row *terminalInstance) *terminalInstance {
 	}
 	h.number, h.total = slices.Index(h.rows, h.active)+1, len(h.rows)
 	h.mu.Unlock()
+	row.removed.Store(true)
 	close(row.stop)
 	h.syncGroup()
 	return next

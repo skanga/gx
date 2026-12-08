@@ -94,6 +94,7 @@ func (s *ShellSteering) StopDetached() {
 
 // Jobs belong to the active conversation. Closing it reaps all captured commands.
 type shellJobs struct {
+	closing  chan struct{}
 	mu       sync.Mutex
 	entries  map[string]*shellJob
 	finished []*shellJob
@@ -293,10 +294,14 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	}
 	j.quietLimit = quietLimit()
 	s.mu.Lock()
-	if len(s.entries) >= 64 {
+	if s.closing != nil || len(s.entries) >= 64 {
+		closing := s.closing != nil
 		s.mu.Unlock()
 		cancel()
 		j.bridge.Close()
+		if closing {
+			return "", errors.New("the shell session is closing")
+		}
 		return "", errors.New("shell session limit reached; collect or stop a previous command")
 	}
 	if s.entries == nil {
@@ -681,23 +686,51 @@ func (w *Workspace) RebindShellReplays(create func() (*os.File, error)) {
 	}
 }
 
-func (w *Workspace) CloseShellJobs() {
+// CloseShellJobs gives each command a chance to stop before releasing its session.
+func (w *Workspace) CloseShellJobs() { w.closeShellJobs(false) }
+
+// TerminateShellJobs reaps commands immediately when the host process exits.
+func (w *Workspace) TerminateShellJobs() { w.closeShellJobs(true) }
+
+func (w *Workspace) closeShellJobs(force bool) {
 	if w == nil || w.jobs == nil {
 		return
 	}
 	s := w.jobs
 	s.mu.Lock()
+	if s.closing != nil {
+		done := s.closing
+		s.mu.Unlock()
+		<-done
+		return
+	}
+	s.closing = make(chan struct{})
+	defer close(s.closing)
 	jobs := s.entries
 	s.entries = nil
 	s.finished = nil
 	s.mu.Unlock()
+	var stopped sync.WaitGroup
 	for _, j := range jobs {
-		j.cancel()
+		stopped.Add(1)
+		go func() {
+			defer stopped.Done()
+			if !force {
+				select {
+				case <-j.started:
+					_ = j.stop(context.Background(), false)
+				default:
+					// Cancel startup work before it launches a process.
+					j.cancel()
+				}
+			} else {
+				j.cancel()
+			}
+			<-j.done
+			j.discardReplay()
+		}()
 	}
-	for _, j := range jobs {
-		<-j.done
-		j.discardReplay()
-	}
+	stopped.Wait()
 }
 
 func (j *shellJob) writeInput(ctx context.Context, chars string) (int, error) {

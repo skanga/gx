@@ -240,7 +240,7 @@ func (a *Agent) withIdleChildPath(path, id string, foreground bool, visit func(*
 			if err != nil {
 				return err
 			}
-			defer child.close()
+			defer child.close(false)
 		}
 		if nested {
 			return child.agent.withIdleChildPath(rest, id, busy, visit)
