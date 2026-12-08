@@ -53,6 +53,15 @@ func (o gatewayObject) code() string {
 	}
 }
 
+func namesOutOfCredits(raw []byte) bool {
+	var root gatewayObject
+	if json.Unmarshal(raw, &root) != nil {
+		return false
+	}
+	code := root.object("error").code()
+	return code == "credit_card_required" || code == "insufficient_quota"
+}
+
 func gatewayTimeout() gatewayFailure {
 	return gatewayFailure{gatewayTimedOut, &model.RetryFailure{Cause: "gateway_stream_timeout", Label: "Gateway stream timed out", Err: errors.New("gateway stream timed out")}}
 }

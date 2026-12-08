@@ -2,8 +2,11 @@ package model
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+var ErrOutOfCredits = errors.New("Out of credits")
 
 // RetryFailure carries only a local diagnostic suitable for displaying in a
 // retry notice. Provider bodies and URLs can contain credentials.

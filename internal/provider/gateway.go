@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -479,7 +480,7 @@ func gatewayServedBy(data json.RawMessage) string {
 }
 
 // Gateway reports both account denials and scoped key restrictions as HTTP 403.
-func gatewayForbidden(raw []byte, credential string) (detail string, noPass bool) {
+func gatewayAccessDiagnostic(status int, raw []byte, credential string) (detail string, noPass bool) {
 	var payload struct {
 		Error struct {
 			Code, Type, Message, Provider string
@@ -493,7 +494,11 @@ func gatewayForbidden(raw []byte, credential string) (detail string, noPass bool
 	var param struct{ Name, Message string }
 	_ = json.Unmarshal(e.Param, &param)
 	code, msg := cmp.Or(e.Code, e.Type, param.Name), cmp.Or(e.Message, param.Message)
-	detail = "API access denied · HTTP 403"
+	title := "API request failed"
+	if status == 401 || status == 403 {
+		title = "API access denied"
+	}
+	detail = fmt.Sprintf("%s · HTTP %d", title, status)
 	if e.Provider != "" {
 		detail += " · Provider: " + e.Provider
 	}

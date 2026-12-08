@@ -991,25 +991,18 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			quota := false
 			var googleFailure error
 			var updatesRefused bool
-			var forbidden string
-			var noPass bool
-			readDetail := func() []byte {
-				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			var detail []byte
+			if c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
+				detail, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				if trace != nil {
 					trace.call.ResponseBytes = len(detail)
 				}
-				return detail
-			}
-			if c.Protocol == "gateway" && resp.StatusCode == http.StatusForbidden {
-				raw := readDetail()
-				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
 			}
 			if c.google() {
-				googleFailure = googleResponseFailure(resp, readDetail(), name, cred.AccessToken, googlePlan)
+				googleFailure = googleResponseFailure(resp, detail, name, cred.AccessToken, googlePlan)
 			} else if resp.StatusCode == http.StatusTooManyRequests {
-				quota = quotaExceeded(readDetail())
+				quota = quotaExceeded(detail)
 			} else if resp.StatusCode == http.StatusBadRequest {
-				detail := readDetail()
 				updatesRefused = c.Protocol == "gateway" && refusesGatewayEffortUpdates(detail)
 				overflow = isContextOverflow(string(detail))
 				msg := strings.ToLower(string(detail))
@@ -1035,11 +1028,21 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if updatesRefused {
 				return nil, errGatewayUpdatesRefused
 			}
-			if forbidden != "" {
-				if noPass {
-					c.observeGatewayPass(requestTeam, false)
+			if c.Protocol == "gateway" {
+				credits := namesOutOfCredits(detail) || quota
+				if credits || resp.StatusCode == http.StatusForbidden {
+					message, noPass := gatewayAccessDiagnostic(resp.StatusCode, detail, cred.AccessToken)
+					if noPass {
+						c.observeGatewayPass(requestTeam, false)
+					}
+					failure := httpFailure{status: resp.StatusCode, detail: message}
+					if credits {
+						return nil, gatewayCreditFailure{failure}
+					}
+					if message != "" {
+						return nil, failure
+					}
 				}
-				return nil, httpFailure{status: 403, detail: forbidden}
 			}
 			if tooLarge {
 				return nil, errRequestTooLarge

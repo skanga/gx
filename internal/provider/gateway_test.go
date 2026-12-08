@@ -161,9 +161,27 @@ func TestRememberedGatewayPassStartsWhileCreditsPending(t *testing.T) {
 	}
 }
 
+func TestGatewayCreditCodes(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"error":{"code":"credit_card_required"}}`, true},
+		{`{"error":{"type":"insufficient_quota"}}`, true},
+		{`{"error":{"code":"invalid_api_key","type":"insufficient_quota"}}`, false},
+		{`{"error":{"message":"credit_card_required"}}`, false},
+		{`{"error":{"code":"rate_limit_exceeded"}}`, false},
+		{`credit_card_required`, false},
+	} {
+		if got := namesOutOfCredits([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: got %v", tc.body, got)
+		}
+	}
+}
+
 func TestGatewayForbiddenMasksAndBoundsDetail(t *testing.T) {
 	raw := []byte(`{"error":{"param":{"name":"AccessError","message":"secret-value AI_GATEWAY_API_KEY=example-private-key Authorization: Bearer another-secret\u001b[31m"}}}`)
-	detail, noPass := gatewayForbidden(raw, "secret-value")
+	detail, noPass := gatewayAccessDiagnostic(403, raw, "secret-value")
 	if noPass || !strings.Contains(detail, "AccessError") || strings.Contains(detail, "secret-value") || strings.Contains(detail, "example-private-key") || strings.Contains(detail, "another-secret") || strings.ContainsRune(detail, 27) {
 		t.Fatal(detail, noPass)
 	}

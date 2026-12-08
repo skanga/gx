@@ -11,6 +11,11 @@ import (
 	"gx/internal/session"
 )
 
+// SwitchModelRequest returns a failed interactive prompt to its composer.
+type SwitchModelRequest struct{ Prompt model.Message }
+
+func (*SwitchModelRequest) Error() string { return "switch to another model" }
+
 func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, budgetCost time.Duration) {
 	if failure.Cause == "offline" {
 		steps := [...]time.Duration{time.Second, 2 * time.Second, 5 * time.Second}
@@ -51,6 +56,22 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		r.AwaitFilterChoice = false
 		return nil
 	}
+	awaitCredits := func() error {
+		if a.ContinueAfterCredits == nil {
+			return model.ErrOutOfCredits
+		}
+		a.Print(r.CreditsNotice + "\n")
+		if err := a.ContinueAfterCredits(ctx); err != nil {
+			return err
+		}
+		r.CreditsNotice = ""
+		return nil
+	}
+	if r.CreditsNotice != "" {
+		if err := awaitCredits(); err != nil {
+			return model.Message{}, err
+		}
+	}
 	if r.AwaitFilterChoice {
 		if err := awaitFilterChoice(); err != nil {
 			return model.Message{}, err
@@ -80,6 +101,19 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
+		}
+		if errors.Is(err, model.ErrOutOfCredits) && a.ContinueAfterCredits != nil {
+			r.Cause, r.CreditsNotice = "quota_exhausted", err.Error()
+			if err := a.Session.SaveRequestRetry(r, false); err != nil {
+				return model.Message{}, err
+			}
+			if err := awaitCredits(); err != nil {
+				return model.Message{}, err
+			}
+			r.Attempt++
+			automatic = false
+			show("retrying", fmt.Sprintf("Retrying (try %d)", r.Attempt))
+			continue
 		}
 		var failure *model.RetryFailure
 		if !errors.As(err, &failure) {

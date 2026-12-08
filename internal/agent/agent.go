@@ -126,6 +126,7 @@ type Agent struct {
 	Notice                  func(string)
 	RetryStatus             func(model.RetryStatus)
 	ContinueFiltered        func(context.Context) error
+	ContinueAfterCredits    func(context.Context) error
 	RetryBudget             time.Duration
 	ShowQuestionResult      func(status, result string) bool
 	AskQuestions            func(context.Context, []Question) ([]string, error)
@@ -1083,6 +1084,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			err = nil
 		}
 		if err != nil {
+			var change *SwitchModelRequest
+			if !resume && errors.As(err, &change) {
+				change.Prompt = model.Message{Role: "user", Content: prompt, Images: images, SkillSpans: spans}
+			}
 			if a.Profile != "" && progress.providerFailure != nil && errors.Is(err, progress.providerFailure) {
 				a.stopFailure(ctx, err)
 			}

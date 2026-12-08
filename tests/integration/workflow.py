@@ -142,6 +142,7 @@ codex_recovery_endings = {
 revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
+credit_turns = []
 checkpoint_requests = []
 hosted_search_requests = []
 preview_target = threading.Event()
@@ -247,6 +248,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer recover-credit-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
+                return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]},{"id":"anthropic/claude-fable-5.2","tags":["tool-use","reasoning"],"context_window":400000}]}')
                 return
@@ -272,7 +276,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -700,6 +704,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if "Check downgrade" not in json.dumps(request["prompt"][-1]):
                     reply[-1]["providerMetadata"] = {"gateway":{"serviceTier":"ultrafast"}}
                 self.mcp_reply(200,"".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(),"text/event-stream")
+                return
+            if self.headers.get("Authorization") == "Bearer recover-credit-fixture":
+                active_model = self.headers.get("ai-language-model-id")
+                credit_turns.append((active_model, request["prompt"]))
+                if len(credit_turns) == 2 or active_model == "alternate":
+                    self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Credit recovery succeeded."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
+                else:
+                    status = {1: 402, 3: 403}.get(len(credit_turns), 429)
+                    code = "insufficient_quota" if status == 429 else "credit_card_required"
+                    self.mcp_reply(status, json.dumps({"error":{"code":code}}).encode())
                 return
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"
@@ -8031,6 +8045,52 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+def check_gateway_credit_recovery():
+    env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(tmp / "credit-wait"),
+               AI_GATEWAY_API_KEY="recover-credit-fixture")
+    Path(env["GX_HOME"]).mkdir()
+    (Path(env["GX_HOME"]) / "settings.json").write_text(json.dumps({"session_titles": False}))
+    card = b"Out of credits. What should gx do?"
+    t = Terminal(model="native-model", extra_env=env)
+    t.send(b"Retry the credit fixture.")
+    t.expect(card)
+    t.expect(b"I added credits, retry")
+    t.close(terminate=True)
+    t = Terminal(True, model="native-model", extra_env=env)
+    t.expect(card)
+    assert len(credit_turns) == 1
+    os.write(t.fd, b"\r")
+    t.expect(b"Credit recovery succeeded.")
+    t.expect(b"gx> ")
+    assert len(credit_turns) == 2
+    t.send(b"Cancel the credit fixture.")
+    t.expect(card)
+    os.write(t.fd, b"3")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    assert len(credit_turns) == 3
+    t.close()
+    t = Terminal(True, model="native-model", extra_env=env)
+    prompt = b"Switch the credit fixture."
+    t.send(prompt)
+    t.expect(card)
+    assert b"Resuming the interrupted request" not in t.output
+    assert len(credit_turns) == 4 and prompt.decode() in json.dumps(credit_turns[-1][1][-1])
+    os.write(t.fd, b"2")
+    t.expect(b"Choose a model.")
+    t.expect(b"Model [")
+    t.send(b"alternate")
+    t.expect(prompt)
+    assert len(credit_turns) == 4
+    t.send(b"")
+    t.expect(b"Credit recovery succeeded.")
+    assert len(credit_turns) == 5 and credit_turns[-1][0] == "alternate"
+    assert prompt.decode() in json.dumps(credit_turns[-1][1][-1])
+    t.close()
+
+
+check_gateway_credit_recovery()
+
 def check_scheduled_checkpoint():
     state = tmp / "scheduled-checkpoint"
     state.mkdir()

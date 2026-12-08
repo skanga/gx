@@ -8,6 +8,7 @@ type RequestRetry struct {
 	ServerStreak      int
 	FilterResends     int
 	AwaitFilterChoice bool
+	CreditsNotice     string `json:",omitempty"`
 	NoFast            bool
 	Attempt           int
 	Backoff, Offline  int

@@ -27,6 +27,28 @@ type questionBatch struct {
 	options                     [][]questionOptionRow
 }
 
+func (t *Terminal) askOutOfCredits(ctx context.Context) error {
+	entry := agent.Question{Text: "Out of credits. What should gx do?", Options: []agent.QuestionOption{
+		{Label: "I added credits, retry", Description: "Send the request again."},
+		{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."},
+		{Label: "Cancel this turn", Description: "Stop this request."},
+	}}
+	b := &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{0}, drafts: make([]composer, 1), answers: make([]string, 1)}
+	answer, err := t.awaitQuestion(question{ctx: ctx, batch: b, response: make(chan string, 1)})
+	if err != nil {
+		return err
+	}
+	if answer != "" {
+		switch b.selected[0] {
+		case 0:
+			return nil
+		case 1:
+			return &agent.SwitchModelRequest{}
+		}
+	}
+	return context.Canceled
+}
+
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
 	b := &questionBatch{entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
 	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), batch: b, response: make(chan string, 1)})

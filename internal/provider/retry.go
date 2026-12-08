@@ -90,6 +90,11 @@ type httpFailure struct {
 	detail         string
 }
 
+type gatewayCreditFailure struct{ httpFailure }
+
+func (gatewayCreditFailure) Unwrap() error       { return model.ErrOutOfCredits }
+func (gatewayCreditFailure) FailureKind() string { return "quota_exhausted" }
+
 func (e httpFailure) HTTPStatus() int { return e.status }
 
 func (e httpFailure) Error() string {

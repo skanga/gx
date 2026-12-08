@@ -1312,6 +1312,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
 		return err
 	}
+	t.Agent.ContinueAfterCredits = t.askOutOfCredits
 	t.Agent.AskQuestions = t.askQuestions
 	t.Agent.ShowQuestionResult = t.showQuestionResult
 	defer func() { runErr = errors.Join(runErr, t.Agent.Session.Close()) }()
@@ -3094,6 +3095,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				teamAction = ""
 				prefix = "gx> "
 				startSwitch("gateway", false, "")
+				continue
+			}
+			var change *agent.SwitchModelRequest
+			if errors.As(err, &change) && client != nil {
+				closePager()
+				workspacePicker, picker, settingsMenu, helpMenu, browser = nil, nil, nil, nil, nil
+				statusOffset = -1
+				usage.close()
+				input.files = nil
+				if change.Prompt.Content != "" || len(change.Prompt.Images) != 0 {
+					input.appendRecoveredPrompt(change.Prompt)
+				}
+				prefix = "gx> "
+				if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
+					loadCatalog("/model")
+				} else {
+					applyCatalog("/model")
+				}
 				continue
 			}
 			message := ""
