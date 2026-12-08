@@ -4043,10 +4043,7 @@ steer_home = {"GX_HOME": str(tmp / "steering-state"), "NO_COLOR": "1"}
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the held command.")
 t.expect(b"Running touch")
-deadline = time.monotonic() + 10
-while not (repo / "steer-start").exists() and time.monotonic() < deadline:
-    time.sleep(0.02)
-assert (repo / "steer-start").exists()
+t.wait_for((repo / "steer-start").exists, "steer-start shell marker")
 pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
 (repo / "steer.png").write_bytes(base64.b64decode(pixel))
 t.send(b"/image steer.png")
@@ -4084,10 +4081,7 @@ steps = [("shell", {"command": "touch long-steer-start; sleep 60", "yield_time_m
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Start a long command.")
 t.expect(b"Running touch")
-deadline = time.monotonic() + 10
-while not (repo / "long-steer-start").exists() and time.monotonic() < deadline:
-    time.sleep(0.02)
-assert (repo / "long-steer-start").exists()
+t.wait_for((repo / "long-steer-start").exists, "long-steer-start shell marker")
 t.send(b"Read this before waiting again.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -4112,10 +4106,7 @@ steps = [("shell", {"command": "sleep 60", "yield_time_ms": 0}),
 t = Terminal(extra_env=steer_home, flags=("-mode", "full-access"))
 t.send(b"Run the jobs.")
 for marker in ("before-steer", "after-steer"):
-    deadline = time.monotonic() + 10
-    while not (repo / marker).exists():
-        assert time.monotonic() < deadline, marker
-        time.sleep(0.02)
+    t.wait_for((repo / marker).exists, marker)
     if marker == "before-steer":
         t.send(b"Continue with the next command.")
 os.write(t.fd, b"\x03")
