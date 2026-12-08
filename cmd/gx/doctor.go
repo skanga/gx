@@ -138,6 +138,12 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		} else {
 			d.add("Auth and model", "auth", "ok", "Gateway uses "+auth.Source, "")
 		}
+	case c.Protocol == "google" && c.Connection == nil:
+		if c.APIKey == "" {
+			d.add("Auth and model", "auth", "fail", "Gemini API key is missing", "set GEMINI_API_KEY")
+		} else {
+			d.add("Auth and model", "auth", "ok", "Google uses a Gemini API key", "")
+		}
 	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
 		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")
 	case c.Protocol == "chat":

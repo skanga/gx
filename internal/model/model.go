@@ -76,6 +76,16 @@ func (s SkillSpan) Matches(text string) bool {
 	return s.Start >= 0 && s.Start < len(text) && s.Name != "" && strings.HasPrefix(text[s.Start:], "$"+s.Name)
 }
 
+type GeminiThought struct {
+	Signature, Summary string
+}
+
+type GeminiReplay struct {
+	Checkpoints int `json:",omitempty"`
+	Model       string
+	Thoughts    []GeminiThought
+}
+
 type GatewayReplay struct {
 	Checkpoints     int               `json:"checkpoints,omitempty"`
 	ReasoningAnchor string            `json:"reasoning_anchor,omitempty"`
@@ -99,6 +109,7 @@ type Message struct {
 	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.
 
 	CompactionHandoff    bool              `json:"-"` // Checkpoint projected into the active conversation.
+	Gemini               *GeminiReplay     `json:",omitempty"`
 	Gateway              *GatewayReplay    `json:",omitempty"`
 	ParentFeedbackID     string            `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string            `json:",omitempty"` // Parent tool call that started this child turn.
@@ -172,6 +183,11 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.Gemini != nil {
+		r := *m.Gemini
+		r.Thoughts = slices.Clone(r.Thoughts)
+		m.Gemini = &r
+	}
 	if m.Gateway != nil {
 		g := *m.Gateway
 		g.Parts = slices.Clone(g.Parts)

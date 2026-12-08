@@ -591,7 +591,7 @@ func run() error {
 			configured[c.Name] = c
 		}
 	}
-	if verb == "models" && !slices.Contains(names, "google") {
+	if !slices.Contains(names, "google") {
 		names = append(names, "google")
 	}
 	explicitProvider := *protocol

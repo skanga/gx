@@ -1090,6 +1090,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	if m.Chat != nil {
 		m.Chat.Checkpoints = len(s.state.Checkpoints)
 	}
+	if m.Gemini != nil {
+		m.Gemini.Checkpoints = len(s.state.Checkpoints)
+	}
 	if m.Anthropic != nil {
 		m.Anthropic.Checkpoints = len(s.state.Checkpoints)
 	}

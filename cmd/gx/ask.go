@@ -423,6 +423,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			persistModel = true
 		}
 	}
+	if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
+		client.Model = provider.GoogleDefaultModel
+	}
 	var speed *bool
 	if client.Protocol == "gateway" {
 		var paid bool

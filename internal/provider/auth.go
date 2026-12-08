@@ -82,7 +82,7 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 		}
 		return nil
 	}
-	if c.Protocol == "gateway" {
+	if c.Protocol == "gateway" || c.google() {
 		if status := c.LocalAuth(); status.Help != "" {
 			return errors.New(status.Help)
 		}
@@ -134,6 +134,9 @@ func (c *Client) LocalAuth() AuthStatus {
 	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}
+	}
+	if c.google() {
+		return AuthStatus{Source: "missing", Help: "set GEMINI_API_KEY"}
 	}
 	if c.Protocol != "codex" {
 		return AuthStatus{Source: "none"}

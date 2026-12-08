@@ -214,6 +214,9 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 	}
 	history = carryContextNotes(history)
 	var body object
+	if c.google() {
+		return googleBody(name, effort, history, tools)
+	}
 	if c.Protocol == "gateway" {
 		return gatewayBody(name, history, tools, effortLevels), nil
 	}
@@ -375,14 +378,16 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
 		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
 	}
-	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" && c.Protocol != "gateway" {
+	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" && c.Protocol != "gateway" && !c.google() {
 		return zero, errors.New("unknown provider protocol")
 	}
 	if name == "" {
 		return zero, errors.New("select a provider model with -model or GX_MODEL")
 	}
 	suffix := "/chat/completions"
-	if c.Protocol == "gateway" {
+	if c.google() {
+		suffix = "/interactions"
+	} else if c.Protocol == "gateway" {
 		suffix = "/v4/ai/language-model"
 	} else if codex {
 		suffix = "/responses"
@@ -540,7 +545,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if effort != "auto" {
 			options["reasoning"] = object{"effort": effort, "summary": "auto"}
 		}
-	} else if c.Connection == nil && !codex && hasEffort {
+	} else if c.Connection == nil && !codex && !c.google() && hasEffort {
 		options["reasoning_effort"] = effort
 	}
 	var sentEffort string
@@ -571,6 +576,16 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			request[field] = 128
 		}
 		maps.Copy(request, options)
+		if c.google() {
+			config := request["generation_config"].(object)
+			if limit, ok := request["max_tokens"]; ok {
+				config["max_output_tokens"] = limit
+				delete(request, "max_tokens")
+			}
+			if len(tools) > 0 && model.VisionRequired(ctx) {
+				config["tool_choice"] = "any"
+			}
+		}
 		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {
 			if c.anthropic() {
 				request["tool_choice"] = object{"type": "any"}
@@ -674,7 +689,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 	}
 	var msg model.Message
-	if c.Protocol == "gateway" {
+	if c.google() {
+		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0)
+	} else if c.Protocol == "gateway" {
 		var hostedSearch string
 		for _, tool := range tools {
 			if tool.GatewayID != "" {
@@ -838,7 +855,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Accept", accept)
-		if cred.AccessToken != "" {
+		if c.google() {
+			if cred.AccessToken == "" {
+				return nil, errors.New("set GEMINI_API_KEY to use Google")
+			}
+			req.Header.Set("x-goog-api-key", cred.AccessToken)
+		} else if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		}
 		if c.Protocol == "gateway" {
@@ -884,6 +906,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
+			var dailyLimit error
 			var updatesRefused bool
 			var forbidden string
 			var noPass bool
@@ -901,6 +924,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if resp.StatusCode == http.StatusTooManyRequests {
 				detail := readDetail()
 				quota = quotaExceeded(detail)
+				if c.google() {
+					dailyLimit = googleDailyLimit(detail, name, resp.Header.Get("Retry-After"))
+				}
 			}
 			if resp.StatusCode == http.StatusBadRequest {
 				detail := readDetail()
@@ -913,6 +939,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			resp.Body.Close()
 			if cause != nil {
 				return nil, cause
+			}
+			if dailyLimit != nil {
+				return nil, dailyLimit
 			}
 			if updatesRefused {
 				return nil, errGatewayUpdatesRefused
@@ -962,6 +991,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				c.rejectHelper(lease)
 			}
 			if resp.StatusCode == 401 {
+				if c.google() {
+					return nil, httpFailure{status: 401, detail: "Google rejected the Gemini API key"}
+				}
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
@@ -988,6 +1020,8 @@ func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, t
 	name := c.Model
 	if c.Protocol == "codex" {
 		name = codexReviewer
+	} else if c.google() {
+		name = "gemini-3.8-flash"
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}

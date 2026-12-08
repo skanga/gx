@@ -509,7 +509,7 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 
 func (t *Terminal) providerNames() []string {
 	if len(t.ProviderNames) == 0 {
-		return []string{"chat", "codex", "gateway"}
+		return []string{"chat", "codex", "gateway", "google"}
 	}
 	return t.ProviderNames
 }

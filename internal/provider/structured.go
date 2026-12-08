@@ -27,6 +27,10 @@ func (c *Client) StructuredTurn(ctx context.Context, name string, history []mode
 }
 
 func (c *Client) applyResponseFormat(body object, format ResponseFormat) {
+	if c.google() {
+		body["response_format"] = object{"type": "text", "mime_type": "application/json", "schema": format.Schema}
+		return
+	}
 	spec := object{"name": format.Name}
 	if format.Description != "" {
 		spec["description"] = format.Description

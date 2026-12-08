@@ -269,6 +269,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 				if m.Codex != nil && m.Codex.Checkpoints != n {
 					m.Codex = nil
 				}
+				if m.Gemini != nil && m.Gemini.Checkpoints != n {
+					m.Gemini = nil
+				}
 				if m.Anthropic != nil && m.Anthropic.Checkpoints != n {
 					m.Anthropic = nil
 				}
@@ -286,7 +289,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		m.SentAtMS = 0
 		m.TurnSummary = nil
 		if m.Role == model.SummaryRequestRole {
-			if m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
+			if m.Gemini != nil || m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
 				replay := m.Clone()
 				replay.Role, replay.InterruptedReply = "assistant", ""
 				history = append(history, replay)
@@ -507,6 +510,9 @@ func boundReplayCheckpoint(m model.Message) (int, bool) {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}
 	if r := m.Chat; r != nil {
+		return r.Checkpoints, model.BindsReasoning(r.Model)
+	}
+	if r := m.Gemini; r != nil && len(r.Thoughts) > 0 {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}
 	if r := m.Anthropic; r != nil && len(r.Blocks) > 0 {

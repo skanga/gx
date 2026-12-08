@@ -62,6 +62,9 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if client.Model == "" {
 			client.Model, err = profile.Model(storage, client.ConnectionID())
 		}
+		if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
+			client.Model = provider.GoogleDefaultModel
+		}
 		if err == nil && client.Protocol == "gateway" && client.Model == "" {
 			client.Model = provider.GatewayDefaultModel
 		}

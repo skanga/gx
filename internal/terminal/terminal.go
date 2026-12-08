@@ -1314,6 +1314,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		c.Model = t.Model
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
+		if t.Model == "" && c.Protocol == "google" && c.Connection == nil {
+			t.Model = provider.GoogleDefaultModel
+			c.Model = t.Model
+		}
 		var speed *bool
 		if c.Protocol == "gateway" {
 			var paid bool

@@ -142,6 +142,9 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, s
 		if m.Chat != nil && model.BindsReasoning(m.Chat.Model) {
 			older[i].Chat = nil
 		}
+		if m.Gemini != nil && model.BindsReasoning(m.Gemini.Model) {
+			older[i].Gemini = nil
+		}
 		if m.Anthropic != nil && model.BindsReasoning(m.Anthropic.Model) {
 			older[i].Anthropic = nil
 		}
