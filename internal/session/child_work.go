@@ -227,15 +227,48 @@ func (s *Session) HasPendingForegroundWork() bool {
 
 // ChildMessageReceipt returns the first accepted operation for this
 // Gateway call, including one that succeeded after an earlier attempt failed.
-func (s *Session) ChildMessageReceipt(id string) (model.Call, string, bool) {
+func (s *Session) ChildMessageReceipt(id string) (Operation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, op := range s.state.Operations {
 		if op.Status == "completed" && op.Call.Name == "subagent" && (op.Call.ID == id || op.Call.GatewayRepeatOf == id) {
-			return op.Call, op.Result, true
+			return op, true
 		}
 	}
-	return model.Call{}, "", false
+	return Operation{}, false
+}
+
+// ReplayChildID recovers the original worker for receipts saved before the
+// parent journal recorded the child session ID on the operation.
+func (s *Session) ReplayChildID(name string, op Operation) string {
+	if op.ChildSessionID != "" {
+		return op.ChildSessionID
+	}
+	s.mu.Lock()
+	ids := []string{s.state.Children[name], s.state.ClosedChildren[name]}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
+	repo := s.state.workspace()
+	memory := s.memory
+	s.mu.Unlock()
+	if memory {
+		return ""
+	}
+	dir, err := childProfile(root, s.id, false)
+	if err != nil {
+		return ""
+	}
+	for _, id := range ids {
+		if !validID(id) {
+			continue
+		}
+		child, err := readSnapshot(dir, repo, id)
+		if err == nil && slices.ContainsFunc(child.Messages, func(m model.Message) bool {
+			return m.Role == "user" && m.ChildWorkID == op.Call.ID
+		}) {
+			return id
+		}
+	}
+	return ""
 }
 
 // FeedbackDelivery reports whether the child has taken a previously sent message.

@@ -24,6 +24,7 @@ import (
 )
 
 type Operation struct {
+	ChildSessionID           string               `json:",omitempty"`
 	OpenedRecord             *OpenedRecord        `json:",omitempty"`
 	SubagentStarted          bool                 `json:",omitempty"`
 	CommandResult            *model.CommandResult `json:",omitempty"`
@@ -1535,6 +1536,9 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		}
 		op.OpenedRecord = r.OpenedRecord
 		op.SubagentStarted = r.SubagentStarted
+		if r.ChildTask != nil {
+			op.ChildSessionID = r.ChildTask.ChildID
+		}
 		op.CommandResult = r.CommandResult
 		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {

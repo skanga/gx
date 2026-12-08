@@ -107,6 +107,9 @@ func TestEditorObservesDelegatedTurn(t *testing.T) {
 	}
 	const callID = "delegate_1"
 	parent := reconnectModel(func(h []model.Message, _ []model.Tool) model.Message {
+		if h[len(h)-1].Content == "retry" {
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "retry_2", GatewayRepeatOf: callID, Name: "subagent", Arguments: `{"request":{"action":"message","agent":"reader","message":"inspect checkout"}}`}}}
+		}
 		if h[len(h)-1].Content == "delegate" {
 			return model.Message{Role: "assistant", Calls: []model.Call{{ID: callID, Name: "subagent", Arguments: `{"request":{"action":"message","agent":"reader","message":"inspect checkout"}}`}}}
 		}
@@ -116,7 +119,13 @@ func TestEditorObservesDelegatedTurn(t *testing.T) {
 		return model.Message{Role: "assistant", Content: "inspection complete"}
 	})
 	var wire bytes.Buffer
-	s := server{initialized: true, out: json.NewEncoder(&wire), opts: Options{Storage: storage, Open: func(context.Context, string, string) (*agent.Agent, error) {
+	s := server{initialized: true, out: json.NewEncoder(&wire), opts: Options{Storage: storage, Open: func(_ context.Context, cwd, id string) (*agent.Agent, error) {
+		if id != "" {
+			ss, err = session.OpenWorkspaceID(storage, cwd, id)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return &agent.Agent{Profile: storage, HookSurface: "acp", Session: ss, Workspace: w, Provider: parent, Mode: "full-access", ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
 	}}}
 	defer s.endSession("exit", nil)
@@ -168,6 +177,46 @@ func TestEditorObservesDelegatedTurn(t *testing.T) {
 	want := "dispatched turn.start step.start model.start model.end step.end turn.end completed"
 	if strings.Join(phases, " ") != want {
 		t.Fatalf("got %v, want %s", phases, want)
+	}
+
+	id := ss.ID()
+	for _, method := range []string{"session/close", "session/resume"} {
+		raw, _ := json.Marshal(object{"sessionId": id, "cwd": root, "hooks": object{}})
+		if _, issue := s.dispatch(context.Background(), packet{Method: method, Params: raw}); issue != nil {
+			t.Fatal(issue)
+		}
+	}
+	if result, issue := editorTestPrompt(t, &s, &wire, "retry"); issue != nil || result.StopReason != "end_turn" {
+		t.Fatal(result, issue)
+	}
+	count := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(wire.Bytes()), []byte("\n")) {
+		var frame struct {
+			Method string
+			Params struct {
+				Type, SessionID string
+				Data            object
+			}
+		}
+		if err := json.Unmarshal(line, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Method != "libfx/hook" {
+			continue
+		}
+		if frame.Params.SessionID == childID {
+			t.Fatal("retry activated child")
+		}
+		if frame.Params.Type == "delegation" {
+			d := frame.Params.Data
+			if frame.Params.SessionID != id || d["phase"] != "replayed" || d["callId"] != "retry_2" || d["childSessionId"] != childID || d["workId"] != callID {
+				t.Fatal(d)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d replay events", count)
 	}
 }
 

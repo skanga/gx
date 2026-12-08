@@ -551,8 +551,8 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": code, "result": reason}, "")
 	}
 	if call.GatewayRepeatOf != "" {
-		if prior, receipt, ok := a.Session.ChildMessageReceipt(call.GatewayRepeatOf); ok {
-			return a.replayChildMessage(ctx, call, lifecycle, req, child, prior, receipt)
+		if prior, ok := a.Session.ChildMessageReceipt(call.GatewayRepeatOf); ok {
+			return a.replayChildMessage(ctx, call, lifecycle, req, child, prior)
 		}
 	}
 	const restartReason = "gx asked its agents to stop for an upgrade restart, so the message was not sent. Send it again later."
@@ -693,8 +693,9 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	return nil
 }
 
-func (a *Agent) replayChildMessage(ctx context.Context, call model.Call, lifecycle *toolHooks, req childRequest, child *askChild, prior model.Call, receipt string) error {
+func (a *Agent) replayChildMessage(ctx context.Context, call model.Call, lifecycle *toolHooks, req childRequest, child *askChild, op session.Operation) error {
 	name := req.agent
+	prior, receipt := op.Call, op.Result
 	original, problem := decodeChildRequest(prior.Arguments)
 	if problem != nil || !reflect.DeepEqual(req, original) {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "operation_conflict", "result": "This call reuses the id of an earlier call that carried different content, so nothing was sent. Send the message again."}, "")
@@ -723,6 +724,11 @@ func (a *Agent) replayChildMessage(ctx context.Context, call model.Call, lifecyc
 			result["delivery"], result["result"] = delivery, "The subagent took the message into its running turn."
 		}
 	} else if result["delivery"] == nil && !slices.ContainsFunc(a.Session.PendingChildTasks(), func(task session.ChildTask) bool { return task.WorkID == prior.ID }) {
+		if a.Observer != nil {
+			if id := a.Session.ReplayChildID(name, op); id != "" {
+				a.Observer.Delegation(call.ID, id, prior.ID, "", "replayed")
+			}
+		}
 		result = map[string]any{"ok": true, "result": "This message was sent earlier, and the subagent's work on it has ended. Its report went to you then."}
 	}
 	return a.finishChildAction(ctx, call, lifecycle, name, "completed", result, "")

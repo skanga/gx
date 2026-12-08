@@ -261,3 +261,29 @@ func TestFeedbackDeliverySurvivesResume(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayChildIDFromLegacyReceipt(t *testing.T) {
+	parent, err := Open(t.TempDir(), t.TempDir(), false)
+	requireOK(t, err)
+	defer parent.Close()
+	child, err := parent.OpenChild("reader")
+	requireOK(t, err)
+	op := Operation{Call: model.Call{ID: "inspect"}}
+	requireOK(t, child.BeginTurn(model.Message{Role: "user", Content: "Inspect", ChildWorkID: op.Call.ID}, "system", false))
+	requireOK(t, child.Append(model.Message{Role: "assistant", Content: "Done"}))
+	requireOK(t, child.Close())
+	requireOK(t, parent.ArchiveChild("reader"))
+	if got := parent.ReplayChildID("reader", op); got != child.ID() {
+		t.Fatalf("archived child = %q, want %q", got, child.ID())
+	}
+	replacement, err := parent.OpenChild("reader")
+	requireOK(t, err)
+	requireOK(t, replacement.Close())
+	if got := parent.ReplayChildID("reader", op); got != "" {
+		t.Fatalf("attributed old receipt to %q", got)
+	}
+	op.ChildSessionID = child.ID()
+	if got := parent.ReplayChildID("reader", op); got != child.ID() {
+		t.Fatalf("recorded child = %q, want %q", got, child.ID())
+	}
+}
