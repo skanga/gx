@@ -13,7 +13,7 @@ import (
 const replayPrefix = "gx-replay-"
 
 func IsShellReplay(handle string) bool {
-	if legacyReplayName.MatchString(handle) {
+	if legacyReplayName.MatchString(handle) || fxBlobReplay.MatchString(handle) {
 		return true
 	}
 	id, ok := strings.CutPrefix(handle, replayPrefix)
@@ -70,7 +70,7 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 	if IsShellReplay(handle) {
 		for i := len(s.state.Operations) - 1; i >= 0; i-- {
 			op := s.state.Operations[i]
-			if op.Call.Name != "shell" {
+			if op.Legacy == nil && op.Call.Name != "shell" {
 				continue
 			}
 			var result struct {

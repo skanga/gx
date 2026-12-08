@@ -127,6 +127,7 @@ type Message struct {
 	UltrafastServed      bool              `json:"-"`
 	ServedBy             string            `json:",omitempty"`
 	ServedModel          string            `json:",omitempty"`
+	InterruptedTool      bool              `json:",omitempty"` // Call or synthetic failure at the end of an interrupted fx turn.
 	StandaloneResponse   bool              `json:",omitempty"` // An assistant step before the final reply in the same turn.
 	OutputCut            *OutputCut        `json:",omitempty"`
 	ToolFailed           bool              `json:",omitempty"`

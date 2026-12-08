@@ -47,11 +47,14 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 	}
 	switch f.requests {
 	case 0:
-		var original, call, result, uncertain bool
+		var original, call, result, uncertain, cancelled, abortNote bool
 		shellResults := 0
 		for _, m := range body.Messages {
 			switch m.Role {
 			case "user":
+				if strings.Contains(m.Content, "<turn_aborted>") {
+					abortNote = true
+				}
 				if m.Content == "Fix the failing test" {
 					original = true
 				}
@@ -63,13 +66,16 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 				if m.CallID == "unfinished" && strings.Contains(m.Content, "may have partly run") {
 					uncertain = true
 				}
+				if m.CallID == "unfinished" && m.Content == "aborted by user" {
+					cancelled = true
+				}
 				if m.CallID == alias && strings.Contains(m.Content, "want 5") {
 					shellResults++
 					result = call
 				}
 			}
 		}
-		if shellResults != 1 || !result || (os.Getenv("GX_CRASH_REPAIR") == "1" && !uncertain) {
+		if shellResults != 1 || !result || (os.Getenv("GX_CRASH_REPAIR") == "1" && !uncertain) || (os.Getenv("GX_CRASH_REPAIR") != "1" && !(cancelled && abortNote)) {
 			return nil, fmt.Errorf("resumed provider request lost the fx test failure")
 		}
 		delta = tool("read_file", `{"path":"add.go"}`)
@@ -153,6 +159,7 @@ func repairFXJournal(t *testing.T, crashed bool) {
 		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo repeated > duplicate\"}"}`)
 		journal.WriteString(`{"v":1,`)
 	} else {
+		line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo repeated > duplicate\"}"}`)
 		line(`"kind":"item","turn":1,"type":"interruption","data":{"reason":"cancelled","files":[]}`)
 		line(`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`)
 	}
@@ -196,9 +203,7 @@ func repairFXJournal(t *testing.T, crashed bool) {
 		if err := cmd.Wait(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(repo, "duplicate")); !os.IsNotExist(err) {
-			t.Fatal("uncertain shell call ran again")
-		}
+
 		detail, err := session.Inspect(profile, repo, id, 0)
 		if err != nil || len(detail.History) != 1 || detail.History[0].Assistant == nil || *detail.History[0].Assistant != "Fixed Add." {
 			t.Fatalf("recovered turn: %+v %v", detail, err)
@@ -212,6 +217,9 @@ func repairFXJournal(t *testing.T, crashed bool) {
 	detail, err := session.Inspect(profile, repo, id, 0)
 	if err != nil || len(detail.History) == 0 || detail.History[0].Execution.Steps[0].Calls[0].ID != "functions.read:0" {
 		t.Fatalf("stored shell ID changed: %v %v", detail, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "duplicate")); !os.IsNotExist(err) {
+		t.Fatal("interrupted shell call ran again")
 	}
 	if out, err := runTest(); err != nil {
 		t.Fatalf("after resume: %s (%v)", out, err)

@@ -174,9 +174,15 @@ func (e *TurnExecution) recordFile(op Operation) {
 
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	t.Kind = "interrupted"
-	t.InterruptedTools = &InterruptedTools{Completed: []string{}}
-	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 && len(t.Execution.WorkspaceCaptures) == 0 {
+	explicit := t.InterruptedTools != nil
+	if !explicit {
+		t.InterruptedTools = &InterruptedTools{Completed: []string{}}
+	}
+	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 && len(t.Execution.WorkspaceCaptures) == 0 && len(t.Execution.Files) == 0 {
 		t.Execution = nil
+		return
+	}
+	if explicit {
 		return
 	}
 	for i, step := range t.Execution.Steps {
@@ -350,6 +356,17 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			}
 		case "assistant":
 			if turn == nil {
+				continue
+			}
+			if m.InterruptedTool && len(m.Calls) == 1 {
+				c := m.Calls[0]
+				turn.InterruptedTools = &InterruptedTools{Completed: []string{}, Call: &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}}
+				if op := operations[c.ID]; op.Legacy != nil {
+					turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
+				}
+				if m.Content != "" {
+					turn.Assistant = &m.Content
+				}
 				continue
 			}
 			if len(m.Calls) == 0 && !m.StandaloneResponse {

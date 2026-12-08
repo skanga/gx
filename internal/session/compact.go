@@ -255,6 +255,9 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 	return history
 }
 
+const fxAbortedTurnContext = "<turn_aborted>\nThe previous turn ended before completion. Any tools or commands may have partially executed. Do not continue this request unless the user explicitly asks to continue.\n</turn_aborted>"
+const fxResumedRequestPrompt = "<session_resumed>\nfx stopped before the previous turn finished, because it crashed or its window was closed. A tool that was running may have partly run. Check what finished, rerun only what is safe to repeat, and continue the previous request.\n</session_resumed>"
+
 // The saved turn keeps its interruption boundary. The provider also needs the
 // assistant text already shown to the user when it receives a follow-up.
 func appendContext(history, messages []model.Message, checkpoints []Checkpoint) []model.Message {
@@ -264,7 +267,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	var note string
 	left := 0
 	var turn uint64
-	for _, m := range messages {
+	for i, m := range messages {
 		runtimeUpdate := m.RuntimeUpdate
 		m.RuntimeBase, m.RuntimeUpdate = "", ""
 		if n := len(checkpoints); n > 0 && checkpoints[n-1].Gateway != nil {
@@ -358,6 +361,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		if note != "" && left == 0 {
 			history = append(history, model.Message{Role: "user", Content: note})
 			note = ""
+		}
+		if m.Role == "tool" && m.InterruptedTool && (i+1 == len(messages) || messages[i+1].Content != fxResumedRequestPrompt) {
+			history = append(history, model.Message{Role: "user", Content: fxAbortedTurnContext})
 		}
 		if runtimeUpdate != "" {
 			history = append(history, runtimeUpdateMessage(runtimeUpdate))

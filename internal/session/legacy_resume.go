@@ -211,8 +211,10 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		switch kind {
 		case "assistant", "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
 			if pendingReplay != nil {
-				if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
-					return err
+				if kind != "interrupted" || len(step.Calls) == 0 {
+					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
+						return err
+					}
 				}
 				pendingReplay = nil
 			}
@@ -423,9 +425,12 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			}
 		case "turn_completed", "interrupted":
 			var end struct {
-				Files   []FileEvidence
-				Partial string `json:"partial_text"`
-				Summary *struct {
+				Files       []FileEvidence
+				Partial     string  `json:"partial_text"`
+				Replay      *string `json:"command_replay_ref"`
+				ReplayBytes *uint64 `json:"command_replay_bytes"`
+				Origin      string  `json:"cancellation_origin"`
+				Summary     *struct {
 					Completed int64 `json:"completed_at_ms"`
 					Duration  int64 `json:"turn_duration_ms"`
 					Tokens    struct {
@@ -434,8 +439,26 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 					} `json:"token_progress"`
 				} `json:"turn_summary"`
 			}
-			if prompt == nil || len(step.Calls) > 0 || json.Unmarshal(data, &end) != nil {
+			if prompt == nil || json.Unmarshal(data, &end) != nil {
 				return ErrInvalidSessionFormat
+			}
+			if (end.Replay == nil) != (end.ReplayBytes == nil) || end.Replay != nil && *end.Replay == "" {
+				return ErrInvalidSessionFormat
+			}
+			if len(step.Calls) > 0 {
+				if kind != "interrupted" || len(step.Calls) != 1 || len(step.Results) != 0 {
+					return ErrInvalidSessionFormat
+				}
+				c := step.Calls[0]
+				call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+				op, result, err := s.importInterruptedTool(dir, call, end.Replay)
+				if err != nil {
+					return err
+				}
+				state.Operations = append(state.Operations, op)
+				messages = append(messages, model.Message{Role: "assistant", Content: end.Partial, Calls: []model.Call{call}, InterruptedTool: true}, result)
+				end.Partial = ""
+				step = InspectStep{}
 			}
 			if len(end.Files) > 0 {
 				if turnOps == len(state.Operations) {
@@ -453,6 +476,12 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			var summary *model.TurnSummary
 			if v := end.Summary; v != nil {
 				summary = &model.TurnSummary{CompletedMS: v.Completed, DurationMS: v.Duration, Input: v.Tokens.Input, Output: v.Tokens.Output}
+			}
+			if end.Origin != "" {
+				if summary == nil {
+					summary = &model.TurnSummary{}
+				}
+				summary.CancellationOrigin = end.Origin
 			}
 			state.Messages = append(state.Messages, *prompt)
 			state.Messages = append(state.Messages, messages...)

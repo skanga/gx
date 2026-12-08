@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,5 +231,60 @@ func TestFXQueuedPromptBlobAndSnapshots(t *testing.T) {
 	requireOK(t, err)
 	if draft.Unreadable != 1 || draft.MissingImages != 2 || len(draft.Prompts) != 2 || draft.Prompts[0].Content != string(raw) || draft.Prompts[1].Content != ref || len(draft.Prompts[0].Images) != 1 || draft.Prompts[0].Images[0].ID != 9 {
 		t.Fatalf("unreadable %d, missing images %d, prompts %d", draft.Unreadable, draft.MissingImages, len(draft.Prompts))
+	}
+}
+
+func TestFXResumeExplicitlyInterruptedCall(t *testing.T) {
+	profile, repo := t.TempDir(), t.TempDir()
+	const id = "interrupt123"
+	dir := filepath.Join(profile, "sessions", "v2", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "lock"), nil, 0600))
+	// The content-addressed blob contains one stdout frame captured before cancellation.
+	frame := append([]byte("FXRPLY01"), 0)
+	frame = binary.LittleEndian.AppendUint64(frame, uint64(len("saved\n")))
+	frame = append(frame, "saved\n"...)
+	digest := fmt.Sprintf("%x", sha256.Sum256(frame))
+	handle := "fx-command-replay-" + digest + ".bin"
+	requireOK(t, os.Mkdir(filepath.Join(dir, "blobs"), 0700))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "blobs", digest), frame, 0600))
+	var journal strings.Builder
+	for i, record := range []string{
+		fmt.Sprintf(`"kind":"session_created","id":%q,"workspace":%q,"role":"root","host":"app"`, id, repo),
+		`"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"update the file","images":[]}`,
+		`"kind":"item","turn":1,"type":"assistant","data":{"text":"old pending text"}`,
+		`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"active","tool_name":"run_command","arguments_json":"{\"command\":\"slow\"}"}`,
+		fmt.Sprintf(`"kind":"item","turn":1,"type":"interruption","data":{"partial_text":"stopping","reason":"cancelled","files":[],"command_replay_ref":%q,"command_replay_bytes":%d}`, handle, len(frame)),
+		`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`,
+	} {
+		line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, record)
+		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
+	}
+	requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(journal.String()), 0600))
+	for range 2 {
+		s, err := OpenID(profile, repo, dir)
+		requireOK(t, err)
+		h := s.ContextMessages()
+		if len(h) != 4 || h[3].Content != fxAbortedTurnContext || h[1].Content != "stopping" || len(h[1].Calls) != 1 || h[1].Calls[0].ID != "active" || h[2].ToolCallID != "active" || !strings.Contains(h[2].Content, "<command_output_handle>"+handle+"</command_output_handle>") || !h[2].ToolFailed || s.HasPendingTurn() {
+			t.Fatalf("resume history %+v", h)
+		}
+		f, err := s.OpenShellReplay(handle)
+		requireOK(t, err)
+		data, err := io.ReadAll(f)
+		requireOK(t, err)
+		requireOK(t, f.Close())
+		if string(data) != "saved\n" {
+			t.Fatalf("captured command output %q", data)
+		}
+		if !recoveryLedger(&s.state) {
+			t.Fatal("imported ledger cannot recover this turn")
+		}
+		requireOK(t, s.Close())
+		d, err := Inspect(profile, repo, id, 0)
+		requireOK(t, err)
+		if len(d.History) != 1 || d.History[0].Kind != "interrupted" || d.History[0].Call == nil || d.History[0].Call.Arguments != `{"command":"slow"}` || d.History[0].Execution != nil || d.History[0].Assistant == nil || *d.History[0].Assistant != "stopping" {
+			t.Fatalf("inspected history %+v", d.History)
+		}
 	}
 }

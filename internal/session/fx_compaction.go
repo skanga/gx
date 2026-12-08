@@ -172,12 +172,12 @@ func (cut fxCheckpoint) retained(messages []model.Message) []model.Message {
 		keep := true
 		switch m.Role {
 		case "assistant":
-			if m.StandaloneResponse || len(m.Calls) > 0 {
+			if m.StandaloneResponse || len(m.Calls) > 0 && !m.InterruptedTool {
 				steps++
 				keep = steps > cut.Steps
 			}
 		case "tool":
-			keep = steps > cut.Steps
+			keep = m.InterruptedTool || steps > cut.Steps
 		case "steering":
 			steering++
 			keep = steering > cut.Steering

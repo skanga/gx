@@ -20,7 +20,7 @@ func (s *Session) RecordModelCall(r model.CallRecord, progress *model.TurnSummar
 		m := next.Messages[i]
 		switch m.Role {
 		case "assistant":
-			if m.StandaloneResponse || len(m.Calls) > 0 {
+			if m.StandaloneResponse || len(m.Calls) > 0 && !m.InterruptedTool {
 				r.AfterSteps++
 			}
 		case "steering":

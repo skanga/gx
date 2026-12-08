@@ -78,6 +78,25 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 	return op, msg, nil
 }
 
+// A cancelled fx call ends the turn without a tool_result event. Both provider
+// protocols and ledger recovery need the same failure text on later requests.
+func (s *Session) importInterruptedTool(dir string, call model.Call, replay *string) (Operation, model.Message, error) {
+	r := &legacyToolResult{}
+	output := "aborted by user"
+	if replay != nil {
+		r.Replay = *replay
+		if err := s.importLegacyReplay(dir, r); err != nil {
+			return Operation{}, model.Message{}, err
+		}
+		if r.ReplayFile != "" {
+			output += "\n<command_output_handle>" + r.Replay + "</command_output_handle>\nFull captured command output is available through read_tool_result with this handle."
+		}
+	}
+	r.InspectResult = InspectResult{ResultMetadata: &ResultMetadata{}, ID: call.ID, Name: call.Name, Status: "failure", Output: output, StoredBytes: len(output), OutputBytes: len(output)}
+	op := Operation{Call: call, Status: "cancelled", Result: output, Legacy: r}
+	return op, model.Message{Role: "tool", ToolCallID: call.ID, Content: output, ToolFailed: true, InterruptedTool: true}, nil
+}
+
 func (op Operation) modelOutput() string {
 	r := op.Legacy
 	if r == nil {
