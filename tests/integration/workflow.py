@@ -7371,7 +7371,7 @@ for folder, marker in [(finder, "HOME_FINDER"), (project_finder, "PROJECT_FINDER
 requests.clear()
 steps = [("write_file", {"path": "forbidden-profile.txt", "content": "unexpected"}),
          ("toolbox", {"run": "shell", "arguments": {"command": "touch forbidden-profile.txt"}})]
-t = Terminal(flags=("--profile", "finder", "--tool-placement", "read_file=toolbox"), extra_env=agent_env)
+t = Terminal(flags=("--profile", "finder", "--tool-placement", "read_file=toolbox"), model="", extra_env=agent_env)
 t.send(b"Find the file.")
 t.expect(b"Session continued.")
 t.close()
@@ -8875,6 +8875,31 @@ assert host.status(1, True) == first
 exchange(host, "Continue reading.")
 assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "low"
 host.close(resume_id=first)
+
+# Process model selection applies to the first instance and its siblings.
+(group_state / "settings.json").write_text(json.dumps({"models": {"chat": "provider-model"}}))
+for env_model, model_flags, expected in [
+    ("environment-model", (), "environment-model"),
+    ("environment-model", ("--model", "flag-model"), "flag-model"),
+    ("", ("--provider", "chat"), "provider-model"),
+]:
+    host = Terminal(flags=("--profile", "reader", *model_flags), model=env_model, extra_env=group_env)
+    exchange(host, "Check the reader model override.")
+    assert requests[-1]["model"] == expected, requests[-1]["model"]
+    os.write(host.fd, b"/launch wr")
+    host.expect("❯ writer".encode())
+    host.expect(expected.encode() + b"  high  all tools")
+    os.write(host.fd, b"\r")
+    host.expect(b"gx 2/2")
+    host.expect(b"gx> ")
+    exchange(host, "Check the writer model override.")
+    assert requests[-1]["model"] == expected, requests[-1]["model"]
+    host.send(b"/new")
+    host.expect(b"Started a new session.")
+    host.expect(b"gx> ")
+    exchange(host, "Check the new session model.")
+    assert requests[-1]["model"] == expected, requests[-1]["model"]
+    host.close(terminate=True)
 
 t = Terminal()
 exchange(t, "First turn on chat.")

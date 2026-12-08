@@ -550,11 +550,13 @@ func run() error {
 		return sessionCommand(storage, command[1:], os.Stdout)
 	}
 	var configErr error
-	var modeFlag, modelFlag bool
+	var modeFlag, modelFlag, providerFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "model":
 			modelFlag = true
+		case "provider":
+			providerFlag = true
 		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
 			modeFlag = true
 		}
@@ -774,9 +776,16 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag, Effort: effort, Connection: client.ConnectionID()}
+	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || providerFlag || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
+	if providerFlag && launchDefaults.Model == "" {
+		launchDefaults.Model, err = profile.Model(storage, launchDefaults.Connection)
+		if err != nil {
+			return err
+		}
+	}
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
+		client.Model = launchDefaults.Model
 		instanceEffort := effort
 		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 		if err != nil {
@@ -855,7 +864,7 @@ func run() error {
 			}
 		}
 		if ap.Name != "main" {
-			if ap.Model != "" && !modelFlag {
+			if ap.Model != "" && !launchDefaults.ModelOverride {
 				id := client.SavedModel(s)
 				if id == "" || agentName != "" {
 					id = ap.Model
