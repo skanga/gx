@@ -122,6 +122,7 @@ type shellJob struct {
 	started                   chan struct{}
 	process                   *os.Process
 	stopped                   bool
+	forceStopped              bool
 	yielded                   bool
 	tty                       bool
 	input                     shellInput
@@ -371,7 +372,8 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 		default:
 		}
 		j.mu.Lock()
-		if !j.stopped && force && j.stopGrace > 0 {
+		if force && !j.forceStopped && j.stopGrace > 0 {
+			j.forceStopped = true
 			j.endNotice = "gx: force stop: the remote command may still run in the sandbox"
 		}
 		j.stopped = true

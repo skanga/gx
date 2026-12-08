@@ -52,6 +52,8 @@ A hosted Windows amd64 run verified interactive shell input and output with redi
 
 A subsequent Windows amd64 run passed the full Go suite, vet, and the native console test after gx acquired the snapshot lease through a hard link outside the directory being moved. The Go suite covers cleanup after an earlier import, recovery checkpoints, and hosted terminal copies. [Windows verification run](https://github.com/skanga/gx/actions/runs/48126762791/job/147691755537)
 
+A Windows console fixture started a provider in its own process group, sent a control-break event, and observed its acknowledgement and clean exit. The hosted job also passed vet, the full Go suite, and the native console test. Live Vercel cancellation still needs verification. [Windows provider interruption run](https://github.com/skanga/gx/actions/runs/48127031259/job/147692707138)
+
 ## Live provider checks
 
 On 2026-12-05 the user ran the Linux gx binary in WSL with the Codex provider, model `gpt-6-astra`, and ask mode. The model requested `read_file` for `go.mod`, gx displayed the resolved path and waited for approval, and the model returned the correct module name, `gx`, after the read. This manually verifies an authenticated subscription turn.

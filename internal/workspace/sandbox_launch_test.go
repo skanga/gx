@@ -114,3 +114,70 @@ func TestInterruptForegroundSandbox(t *testing.T) {
 		t.Fatalf("provider did not acknowledge interrupt: %v", err)
 	}
 }
+
+func TestEscalateSandboxStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("provider fixture uses POSIX signal traps")
+	}
+	w := testWorkspace(t)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(w.hookTrustPath), "sandbox"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.sandbox = &runner.Config{GraceMS: 10000, Provider: []string{"/bin/sh", "-c",
+		`trap 'echo received > stopping' TERM
+		echo ready > ready
+		while :; do sleep 0.1; done`}}
+	action, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"wait","runner":"remote","yield_time_ms":1}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := action.Execute(context.Background())
+	var result struct {
+		ID string `json:"session_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.ID == "" {
+		t.Fatalf("start returned %q, %v", out, err)
+	}
+	job := w.jobs.get(result.ID)
+	defer job.stop(context.Background(), true)
+	waitMarker := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(w.Root, name)); err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("provider did not create %s", name)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitMarker("ready")
+	cooperative := make(chan error, 1)
+	go func() { cooperative <- job.stop(context.Background(), false) }()
+	waitMarker("stopping")
+	stop := func() string {
+		t.Helper()
+		args, _ := json.Marshal(map[string]any{"action": "stop", "session_id": result.ID, "force": true})
+		a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: string(args)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := a.Execute(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const notice = "the remote command may still run in the sandbox"
+	if out := stop(); !strings.Contains(out, notice) {
+		t.Fatalf("missing force stop notice: %s", out)
+	}
+	if err := <-cooperative; err != nil {
+		t.Fatal(err)
+	}
+	if out := stop(); strings.Contains(out, notice) {
+		t.Fatalf("repeated force stop notice: %s", out)
+	}
+}
