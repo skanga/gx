@@ -55,15 +55,16 @@ type hookTrust struct {
 	Approved []HookApproval    `json:"approved"`
 }
 type HookInventory struct {
-	Enabled       bool     `json:"enabled"`
-	Workspace     string   `json:"workspace"`
-	Refused       bool     `json:"trust_refused"`
-	Hooks         []Hook   `json:"hooks"`
-	Problems      []string `json:"problems"`
-	folderRefused bool
-	FolderTrusted bool `json:"-"`
-	files         []HookApproval
-	trust         hookTrust
+	Enabled        bool     `json:"enabled"`
+	Workspace      string   `json:"workspace"`
+	Refused        bool     `json:"trust_refused"`
+	Hooks          []Hook   `json:"hooks"`
+	Problems       []string `json:"problems"`
+	claudeSettings bool
+	folderRefused  bool
+	FolderTrusted  bool `json:"-"`
+	files          []HookApproval
+	trust          hookTrust
 }
 
 var hookID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -228,7 +229,10 @@ func (h HookActivation) Enabled(root string) (bool, error) {
 }
 
 func (list *HookInventory) readFile(path, layer string) error {
-	var doc struct{ Hooks json.RawMessage }
+	var doc struct {
+		Hooks          json.RawMessage
+		ClaudeSettings json.RawMessage `json:"claude_settings"`
+	}
 	data, err := readHookFile(path, layer == "profile")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -238,6 +242,20 @@ func (list *HookInventory) readFile(path, layer string) error {
 	}
 	if err = json.Unmarshal(data, &doc); err != nil {
 		return err
+	}
+	if len(doc.ClaudeSettings) != 0 {
+		switch layer {
+		case "profile":
+			switch string(doc.ClaudeSettings) {
+			case "true":
+				list.claudeSettings = true
+			case "false":
+			default:
+				list.Problems = append(list.Problems, path+": claude_settings must be true or false")
+			}
+		case "project":
+			list.Problems = append(list.Problems, path+": claude_settings is read only from the profile hook file")
+		}
 	}
 	if len(doc.Hooks) == 0 {
 		return nil
@@ -325,6 +343,20 @@ func FolderTrustRefused(root, workspace string) bool {
 	return filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != "" && home != workspace && inside(workspace, home)
 }
 
+func sameHookPath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	realA, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	realB, err := filepath.EvalSymlinks(b)
+	return err == nil && realA == realB
+}
+
+func projectHookLayer(layer string) bool { return layer == "project" || layer == "claude_project" }
+
 func LoadHooks(root, workspace string) (HookInventory, error) {
 	return (HookActivation{}).Load(root, workspace)
 }
@@ -358,27 +390,20 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 		result.trust = hookTrust{}
 	}
 	result.FolderTrusted = slices.Contains(result.trust.Folders, workspace)
-	seenPaths := map[string]bool{}
-	for _, source := range []struct{ path, layer string }{{filepath.Join(root, "hooks.json"), "profile"}, {filepath.Join(workspace, ".gx", "hooks.json"), "project"}} {
-		if real, e := filepath.EvalSymlinks(source.path); e == nil {
-			if seenPaths[real] {
-				continue
-			}
-			seenPaths[real] = true
-		}
+	loadSource := func(path, layer string) {
 		start := len(result.Hooks)
-		if e := result.readFile(source.path, source.layer); e != nil {
-			result.Problems = append(result.Problems, source.path+": "+e.Error())
+		if e := result.readFile(path, layer); e != nil {
+			result.Problems = append(result.Problems, path+": "+e.Error())
 			result.Hooks = result.Hooks[:start]
-			continue
+			return
 		}
 		if len(result.Hooks) == start {
-			continue
+			return
 		}
 		state := "waiting"
-		if source.layer == "profile" || !result.folderRefused && slices.Contains(result.trust.Folders, workspace) {
+		if !projectHookLayer(layer) || !result.folderRefused && slices.Contains(result.trust.Folders, workspace) {
 			for _, a := range result.trust.Approved {
-				if a.Path == source.path {
+				if a.Path == path {
 					state = "changed"
 					if a == result.files[len(result.files)-1] {
 						state = "trusted"
@@ -395,6 +420,25 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 			}
 		}
 	}
+	profilePath := filepath.Join(root, "hooks.json")
+	projectPath := filepath.Join(workspace, ".gx", "hooks.json")
+	loadSource(profilePath, "profile")
+	if !sameHookPath(profilePath, projectPath) {
+		loadSource(projectPath, "project")
+	}
+	if result.claudeSettings {
+		if home, err := os.UserHomeDir(); err == nil {
+			userPath := filepath.Join(home, ".claude", "settings.json")
+			loadSource(userPath, "claude_user")
+			for _, name := range []string{"settings.json", "settings.local.json"} {
+				path := filepath.Join(workspace, ".claude", name)
+				if !sameHookPath(path, userPath) {
+					loadSource(path, "claude_project")
+				}
+			}
+		}
+	}
+
 	return result, nil
 }
 
@@ -494,7 +538,7 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 		}
 		store := &list.trust
 		if approve {
-			if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return h.Layer == "project" }) && !list.FolderTrusted {
+			if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return projectHookLayer(h.Layer) }) && !list.FolderTrusted {
 				store.Folders = append(store.Folders, list.Workspace)
 			}
 			for _, a := range list.files {
@@ -503,7 +547,11 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 			}
 		} else {
 			store.Folders = slices.DeleteFunc(store.Folders, func(p string) bool { return p == list.Workspace })
-			store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool { return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") })
+			store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool {
+				return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") ||
+					a.Path == filepath.Join(list.Workspace, ".claude", "settings.json") ||
+					a.Path == filepath.Join(list.Workspace, ".claude", "settings.local.json")
+			})
 		}
 		return true, nil
 	})
@@ -524,7 +572,7 @@ func (list HookInventory) FolderReview() FolderHookReview {
 			continue
 		}
 		review.Hooks = append(review.Hooks, hook)
-		if hook.Layer == "project" && !list.FolderTrusted {
+		if projectHookLayer(hook.Layer) && !list.FolderTrusted {
 			review.trustFolder = true
 		}
 	}

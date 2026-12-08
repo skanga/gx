@@ -160,3 +160,76 @@ func TestFolderReviewApprovesOnlyShownHookFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeHookDiscoveryAndTrust(t *testing.T) {
+	home, root, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AI_AGENT", "")
+	write := func(path, doc string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := `{"hooks":{"Stop":[{"hooks":[{"id":"done","type":"command","command":"echo done"}]}]}}`
+	local := filepath.Join(repo, ".claude", "settings.local.json")
+	for _, path := range []string{filepath.Join(home, ".claude", "settings.json"), filepath.Join(repo, ".claude", "settings.json"), local} {
+		write(path, settings)
+	}
+	optIn := `{"claude_settings":true}`
+	write(filepath.Join(repo, ".gx", "hooks.json"), optIn)
+	load := func() HookInventory {
+		t.Helper()
+		list, err := LoadHooks(root, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	if list := load(); len(list.Hooks) != 0 || len(list.Problems) != 1 {
+		t.Fatal(list)
+	}
+	write(filepath.Join(root, "hooks.json"), optIn)
+	list := load()
+	if len(list.Hooks) != 3 {
+		t.Fatal(list)
+	}
+	for i, layer := range []string{"claude_user", "claude_project", "claude_project"} {
+		if h := list.Hooks[i]; h.Layer != layer || h.Status != "waiting" {
+			t.Fatal(h)
+		}
+	}
+	review := list.FolderReview()
+	write(local, strings.ReplaceAll(settings, "echo done", "echo changed"))
+	if err := review.Confirm(context.Background(), root); err == nil {
+		t.Fatal("approved changed Claude hook")
+	}
+	if err := load().FolderReview().Confirm(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range load().Hooks {
+		if h.Status != "trusted" {
+			t.Fatal(h)
+		}
+	}
+	write(local, `{"model":"different",`+strings.ReplaceAll(settings[1:], "echo done", "echo changed"))
+	if h := load().Hooks[2]; h.Status != "trusted" {
+		t.Fatal(h)
+	}
+	if _, err := ChangeHookTrust(context.Background(), root, repo, false); err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range load().Hooks {
+		if i == 0 && h.Status != "trusted" || i > 0 && h.Status != "waiting" {
+			t.Fatal(h)
+		}
+	}
+	list, err := LoadHooks(root, home)
+	if err != nil || len(list.Hooks) != 1 || list.Hooks[0].Layer != "claude_user" {
+		t.Fatal(list, err)
+	}
+}
