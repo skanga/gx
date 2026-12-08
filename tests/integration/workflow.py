@@ -7035,7 +7035,8 @@ t.send(b"Y")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests[-1]["model"] == "gpt-5.6-luna"
-assert requests[-1]["input"][-1]["content"][0]["text"] == "check drXYaft"
+draft, sep, update = requests[-1]["input"][-1]["content"][0]["text"].partition("\n\n<fx-context-update>")
+assert draft == "check drXYaft" and sep and "model: gpt-5.6-luna" in update
 t.close(terminate=True)
 t = Terminal(model="")
 assert b"gpt-5.6-luna  gx> " in t.output
@@ -7653,9 +7654,9 @@ t.expect(b"Provider: chat")
 t.expect(b"gx> ")
 exchange(t, "Back on chat.")
 assert requests[-1]["model"] == "local-chat"
-assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] == [
-    "First turn on chat.", "Second turn on Codex.", "Still on Codex.", "Back on chat."
-]
+turns = [m["content"].partition("\n\n<fx-context-update>") for m in requests[-1]["messages"] if m["role"] == "user"]
+assert [text for text, _, _ in turns] == ["First turn on chat.", "Second turn on Codex.", "Still on Codex.", "Back on chat."]
+assert not turns[0][1] and "provider: codex" in turns[1][2] and not turns[2][1] and "provider: chat" in turns[3][2]
 assert configure("get", "provider")["entries"][0]["value"] == "chat"
 t.close(terminate=True)
 
@@ -8691,7 +8692,7 @@ t.close(terminate=True)
 
 # A small known window triggers a checkpoint between complete tool batches,
 # including when there is only one user prompt in the session.
-chat_catalog[:] = [{"id": "fixture", "context_window": 5000}]
+chat_catalog[:] = [{"id": "fixture", "context_window": 5300}]
 requests.clear()
 steps = [("read_file", {"path": "large.txt"}), ("read_file", {"path": "AGENTS.md"})]
 t = Terminal()
@@ -8857,7 +8858,7 @@ finally:
 t.close(terminate=True)
 t = Terminal(True)
 exchange(t, "Resume after the cancelled summary.")
-assert [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"] == [
+assert [m["content"].partition("\n\n<fx-context-update>")[0] for m in requests[-1]["messages"] if m["role"] == "user"] == [
     "First uncompacted turn.", "Second uncompacted turn.", "Resume after the cancelled summary."]
 t.close(terminate=True)
 
