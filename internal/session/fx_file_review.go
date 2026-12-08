@@ -1,0 +1,163 @@
+package session
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"gx/internal/jsonwire"
+	"gx/internal/model"
+)
+
+type fxReviewLine struct {
+	Kind string  `json:"kind"`
+	Old  *uint32 `json:"old_line"`
+	New  *uint32 `json:"new_line"`
+	Text *string `json:"text"`
+}
+
+type fxFileReview struct {
+	CallID    string `json:"call_id"`
+	Lifecycle struct {
+		Turn *uint64 `json:"turn_id"`
+		Call string  `json:"call_id"`
+	} `json:"lifecycle_id"`
+	Rows []fxReviewLine `json:"rows"`
+}
+
+// Decode known fields once, using fx's case-sensitive wire names. Future
+// writers can add fields without changing the meaning of an existing review.
+func decodeReviewFields(data json.RawMessage, fields map[string]any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, _ := d.Token(); start != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return false
+		}
+		name, ok := key.(string)
+		if !ok {
+			return false
+		}
+		target, known := fields[name]
+		var ignored json.RawMessage
+		if !known {
+			target = &ignored
+		}
+		if target == nil || d.Decode(target) != nil {
+			return false
+		}
+		if known {
+			fields[name] = nil
+		}
+	}
+	return true
+}
+
+func readFXFileReview(data json.RawMessage) *fxFileReview {
+	var review fxFileReview
+	var lifecycle json.RawMessage
+	var rows []json.RawMessage
+	if !jsonwire.Valid(data) || !decodeReviewFields(data, map[string]any{
+		"call_id": &review.CallID, "lifecycle_id": &lifecycle, "rows": &rows,
+	}) || rows == nil || !decodeReviewFields(lifecycle, map[string]any{
+		"turn_id": &review.Lifecycle.Turn, "call_id": &review.Lifecycle.Call,
+	}) {
+		return nil
+	}
+	if len(review.CallID) == 0 || len(review.CallID) > 256 || review.Lifecycle.Turn == nil || len(review.Lifecycle.Call) == 0 || len(review.Lifecycle.Call) > 256 {
+		return nil
+	}
+	review.Rows = make([]fxReviewLine, len(rows))
+	for i, raw := range rows {
+		line := &review.Rows[i]
+		if !decodeReviewFields(raw, map[string]any{"kind": &line.Kind, "old_line": &line.Old, "new_line": &line.New, "text": &line.Text}) || line.Text == nil || len(*line.Text) > 64<<20 {
+			return nil
+		}
+		switch line.Kind {
+		case "addition", "deletion", "context", "elision", "notice":
+		default:
+			return nil
+		}
+	}
+	return &review
+}
+
+// The stream may provide a second review or an edit whose full contents were
+// already saved. fx attaches only the first review with no competing source.
+func (review *fxFileReview) attach(result *InspectResult) {
+	if result.ResultMetadata == nil || len(result.Presentation) == 0 {
+		return
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(result.Presentation, &p) != nil || p == nil {
+		return
+	}
+	for _, key := range []string{"review_lines", "lifecycle_id", "previous_content", "after_content", "content_handle"} {
+		if value := p[key]; value != nil && string(value) != "null" {
+			return
+		}
+	}
+	p["review_lines"], _ = json.Marshal(review.Rows)
+	p["lifecycle_id"], _ = json.Marshal(review.Lifecycle)
+	result.Presentation, _ = json.Marshal(p)
+}
+
+// ImportedFileReview renders saved presentation data without treating the
+// displayed context as a complete file that gx could restore with undo.
+func (op Operation) ImportedFileReview() (string, string) {
+	if op.Legacy == nil || op.Legacy.ResultMetadata == nil || len(op.Legacy.Presentation) == 0 {
+		return "", ""
+	}
+	var p struct {
+		Path, Kind string
+		Lines      []fxReviewLine
+		Full       []fxReviewLine `json:"review_lines"`
+		Before     *string        `json:"previous_content"`
+		After      *string        `json:"after_content"`
+		Truncated  bool
+	}
+	if json.Unmarshal(op.Legacy.Presentation, &p) != nil || p.Path == "" {
+		return "", ""
+	}
+	if p.After != nil && (p.Before != nil || p.Kind == "added") {
+		e := model.Edit{Path: p.Path, After: *p.After, Created: p.Kind == "added"}
+		if p.Before != nil {
+			e.Before = *p.Before
+		}
+		return p.Path, FormatEdit(e)
+	}
+	lines := p.Full
+	if lines == nil {
+		lines = p.Lines
+	}
+	if lines == nil {
+		return "", ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", p.Path)
+	for _, line := range lines {
+		if line.Text == nil {
+			continue
+		}
+		prefix := " "
+		switch line.Kind {
+		case "addition":
+			prefix = "+"
+		case "deletion":
+			prefix = "-"
+		case "elision", "notice":
+			prefix = ""
+		}
+		b.WriteString(prefix)
+		b.WriteString(*line.Text)
+		b.WriteByte('\n')
+	}
+	if p.Full == nil && p.Truncated {
+		b.WriteString("[truncated edit preview]\n")
+	}
+	return p.Path, b.String()
+}

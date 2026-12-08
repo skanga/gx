@@ -206,6 +206,11 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 				}
 			case "turn_closing":
 				closing = true
+			case "file_review":
+				if data, err := fxPiece(dir, r.Data); err == nil {
+					return apply(r, r.Type, data)
+				}
+				return nil
 			case "user", "assistant", "tool_call", "tool_result", "steering", "tool_running", "assistant_running":
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {

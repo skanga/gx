@@ -199,6 +199,27 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			checkpoint = *saved.Covers
 			return nil
 		}
+		if name == "file_review" {
+			if review := readFXFileReview(data); review != nil && turn != nil {
+				attach := func(results []InspectResult) bool {
+					for i := range results {
+						if results[i].ID == review.CallID {
+							review.attach(&results[i])
+							return true
+						}
+					}
+					return false
+				}
+				if !attach(step.Results) {
+					for i := len(turn.Execution.Steps) - 1; i >= 0; i-- {
+						if attach(turn.Execution.Steps[i].Results) {
+							break
+						}
+					}
+				}
+			}
+			return nil
+		}
 		if name != "user" && turn == nil {
 			return badFrame()
 		}

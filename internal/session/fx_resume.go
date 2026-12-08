@@ -136,7 +136,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 		case "item":
 			switch r.Type {
 			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
-				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started", "opened_record", "tool_display_output":
+				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started", "opened_record", "tool_display_output", "file_review":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
 			}

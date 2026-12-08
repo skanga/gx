@@ -15,7 +15,7 @@ import (
 	"gx/internal/session"
 )
 
-func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
+func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	const id = "cancelFx1234"
 	dir := filepath.Join(root, "sessions", "v2", id)
@@ -107,6 +107,15 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 	}
 	item("tool_display_output", fmt.Sprintf(`{"$blob":%q}`, displayDigest))
 	item("tool_display_output", `{"call_id":"failed","display_output":"overwrite"}`)
+	// A later file change must never alter what the original edit showed.
+	if err := os.WriteFile(filepath.Join(repo, "note.txt"), []byte("changed elsewhere"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item("tool_call", `{"call_id":"edit","tool_name":"edit_file","arguments_json":"{}"}`)
+	item("tool_result", fmt.Sprintf(`{"call_id":"edit","tool_name":"edit_file","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete","committed_file_presentation":{"path":"note.txt","kind":"edited","lines":[{"kind":"notice","text":"preview only"}],"additions":1,"deletions":1,"truncated":true}}`, digest, len(body)))
+	item("file_review", `{"$blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	item("file_review", `{"call_id":"edit","lifecycle_id":{"turn_id":7,"call_id":"edit"},"rows":[{"kind":"deletion","old_line":4,"text":"old line"},{"kind":"addition","new_line":4,"text":"saved change"}]}`)
+	item("file_review", `{"call_id":"edit","lifecycle_id":{"turn_id":7,"call_id":"edit"},"rows":[]}`)
 	item("assistant", `{"text":"done"}`)
 	item("turn_end", `{"files":[]}`)
 	write(`"kind":"turn_committed","turn":7`)
@@ -115,6 +124,14 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 	}
 	check := func(key string) {
 		t.Helper()
+		detail, err := session.Inspect(root, repo, filepath.Base(key), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := json.Marshal(detail)
+		if err != nil || !strings.Contains(string(saved), `"review_lines":[{"kind":"deletion","old_line":4`) {
+			t.Fatalf("inspect %s lost saved review coordinates: %v", key, err)
+		}
 		s, err := session.OpenID(root, repo, key)
 		if err != nil {
 			t.Fatal(err)
@@ -136,6 +153,17 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 				t.Fatal(text)
 			}
 		}
+		var diff strings.Builder
+		term.Out = &diff
+		term.command("/diff")
+		for _, output := range []string{diff.String(), full.String()} {
+			if !strings.Contains(output, "-old line") || !strings.Contains(output, "+saved change") || strings.Contains(output, "changed elsewhere") || strings.Contains(output, "preview only") {
+				t.Fatalf("saved file review missing or replaced: %s", output)
+			}
+		}
+		if _, _, ok := s.PopUndo(); ok {
+			t.Fatal("imported rows became an undo snapshot")
+		}
 		receipts := 0
 		originalFailure, originalPage := false, false
 		for _, m := range s.ContextMessages() {
@@ -145,7 +173,7 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 			if m.ToolCallID == "reopen" {
 				originalPage = m.Content == archivedPage
 			}
-			if m.Role == "tool" && m.Content == string(body) {
+			if m.Role == "tool" && m.ToolCallID != "edit" && m.Content == string(body) {
 				receipts++
 			}
 			if strings.Contains(m.Content, "lander") {

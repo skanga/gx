@@ -265,6 +265,16 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			state.TurnRunning = false
 			state.TurnCrashes = 0
 			running = InspectStep{}
+		case "file_review":
+			if review := readFXFileReview(data); review != nil && prompt != nil {
+				for i := len(state.Operations) - 1; i >= turnOps; i-- {
+					op := &state.Operations[i]
+					if op.Call.ID == review.CallID && op.Legacy != nil {
+						review.attach(&op.Legacy.InspectResult)
+						break
+					}
+				}
+			}
 		case "subagent_started", "opened_record", "tool_display_output":
 			note, ok := readFXCallNote(kind, data)
 			if ok && prompt != nil {
