@@ -46,20 +46,20 @@ func TestGoogleConsentRetry(t *testing.T) {
 	for _, answer := range []bool{false, true} {
 		confirmations, calls := 0, 0
 		ui := LoginUI{ConfirmConsent: func(context.Context) (bool, error) { confirmations++; return answer, nil }}
-		err := loginWithConsent(context.Background(), ui, func(force bool) error {
+		_, err := loginWithConsent(context.Background(), ui, func(force bool) (string, error) {
 			calls++
 			f, err := prepareBrowser("client", "secret", 5432)
 			if err != nil {
-				return err
+				return "", err
 			}
 			u, err := url.Parse(f.authorizationURL(force))
 			if err != nil {
-				return err
+				return "", err
 			}
 			if (u.Query().Get("prompt") == "consent") != (calls == 2) {
 				t.Fatal("wrong consent prompt")
 			}
-			return errScopeMissing
+			return "", errScopeMissing
 		})
 		expected := 1
 		if answer {

@@ -151,7 +151,7 @@ func (c *Client) LocalAuth() AuthStatus {
 			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}
 		if source == "missing" {
-			return AuthStatus{Source: source, Help: googleKeyHelp}
+			return AuthStatus{Source: source, Help: googleAuthHelp}
 		}
 		return AuthStatus{Source: source}
 	}

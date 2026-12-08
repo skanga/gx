@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 
 	"gx/internal/gateway"
 )
@@ -22,18 +24,29 @@ type LoginUI struct {
 	ReadLine       func(context.Context) (string, error)
 }
 
-func Login(ctx context.Context, ui LoginUI) error {
+// ConnectedNotice identifies the granted account on a single terminal line.
+func ConnectedNotice(email string) string {
+	email = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, email)
+	return fmt.Sprintf("Google AI Ultra plan connected (%s).\nRequests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services", email)
+}
+
+func Login(ctx context.Context, ui LoginUI) (string, error) {
 	if desktopClientID == "" || desktopClientSecret == "" {
-		return errClientUnavailable
+		return "", errClientUnavailable
 	}
 	path, err := gateway.ProfileKeyPath(SessionFile)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return loginWithConsent(ctx, ui, func(force bool) error {
+	return loginWithConsent(ctx, ui, func(force bool) (string, error) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
-			return err
+			return "", err
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
@@ -41,37 +54,44 @@ func Login(ctx context.Context, ui LoginUI) error {
 	})
 }
 
-func loginWithConsent(ctx context.Context, ui LoginUI, attempt func(bool) error) error {
-	err := attempt(false)
+func loginWithConsent(ctx context.Context, ui LoginUI, attempt func(bool) (string, error)) (string, error) {
+	email, err := attempt(false)
 	if !errors.Is(err, errScopeMissing) || ui.ConfirmConsent == nil {
-		return err
+		return email, err
 	}
 	retry, confirmErr := ui.ConfirmConsent(ctx)
 	if confirmErr != nil {
-		return confirmErr
+		return "", confirmErr
 	}
 	if !retry {
-		return err
+		return "", err
 	}
 	return attempt(true)
 }
 
-func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, ui LoginUI, forceConsent bool) error {
+func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, ui LoginUI, forceConsent bool) (string, error) {
 	defer listener.Close()
 	addr := listener.Addr().(*net.TCPAddr)
 	flow, err := prepareBrowser(id, secret, addr.Port)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ctx, stopExchange := context.WithCancel(ctx)
-	complete := func(callback string) error {
+	complete := func(callback string) (string, error) {
 		result, err := flow.exchangeCallback(ctx, client, endpoint, callback, time.Now())
 		if err != nil {
-			return err
+			return "", err
 		}
-		return saveExchange(ctx, path, result)
+		if err := saveExchange(ctx, path, result); err != nil {
+			return "", err
+		}
+		return result.Account.Email, nil
 	}
-	completed := make(chan error, 1)
+	type outcome struct {
+		email string
+		err   error
+	}
+	completed := make(chan outcome, 1)
 	srv := http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.Host != addr.String() || r.URL.EscapedPath() != "/oauth2callback" {
@@ -79,7 +99,7 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 			return
 		}
 		callback := flow.grant.Redirect + "?" + r.URL.RawQuery
-		err := complete(callback)
+		email, err := complete(callback)
 		if errors.Is(err, errCallbackState) || errors.Is(err, errCallbackReplay) || errors.Is(err, errCallback) {
 			http.NotFound(w, r)
 			return
@@ -91,7 +111,7 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 			fmt.Fprintln(w, "Signed in to Google. Return to gx.")
 		}
 		select {
-		case completed <- err:
+		case completed <- outcome{email, err}:
 		default:
 		}
 	})
@@ -141,15 +161,15 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 				continue
 			}
 			if line.err != nil && !errors.Is(line.err, io.EOF) {
-				return line.err
+				return "", line.err
 			}
 			if len(line.text) > 4096 {
-				return errors.New("Google callback URL exceeds 4096 bytes")
+				return "", errors.New("Google callback URL exceeds 4096 bytes")
 			}
 			if line.text == "" {
 				continue
 			}
-			err := complete(line.text)
+			email, err := complete(line.text)
 			switch {
 			case errors.Is(err, errCallbackReplay):
 				continue
@@ -158,15 +178,15 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 			case errors.Is(err, errCallbackState):
 				ui.Notice("Ignored callback URL for a different sign-in attempt. Paste the current callback URL or finish in the browser.")
 			default:
-				return err
+				return email, err
 			}
 
-		case err := <-completed:
-			return err
+		case result := <-completed:
+			return result.email, result.err
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		case err := <-stopped:
-			return err
+			return "", err
 		}
 	}
 }

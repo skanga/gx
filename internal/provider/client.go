@@ -828,7 +828,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, err
 		}
 		if key == "" {
-			return nil, errors.New(googleKeyHelp)
+			return nil, errors.New(googleAuthHelp)
 		}
 		cred.AccessToken = key
 	}

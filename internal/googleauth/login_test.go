@@ -75,7 +75,11 @@ func testLoginSavesValidatedAccount(t *testing.T, manual bool) {
 		}
 	}}
 	go func() {
-		done <- serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, ui, false)
+		email, err := serveLogin(ctx, listener, "client", "secret", tokens, "http://token.test/token", path, ui, false)
+		if err == nil && email != "user@example.test" {
+			err = fmt.Errorf("unexpected connected email %q", email)
+		}
+		done <- err
 	}()
 	var raw string
 	select {
@@ -164,5 +168,13 @@ func testLoginSavesValidatedAccount(t *testing.T, manual bool) {
 	}
 	if access, err := PlanAccess(ctx, Access{}); err != nil || access.Token != "" {
 		t.Fatal("logout retained access", err)
+	}
+}
+
+func TestConnectedNotice(t *testing.T) {
+	notice := ConnectedNotice("Zoë\u202etest@a\x1b.example")
+	want := "Google AI Ultra plan connected (Zoë test@a .example).\nRequests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services"
+	if notice != want {
+		t.Fatalf("unexpected notice %q", notice)
 	}
 }

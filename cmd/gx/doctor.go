@@ -140,9 +140,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		}
 	case c.Protocol == "google" && c.Connection == nil:
 		if auth.Help != "" {
-			d.add("Auth and model", "auth", "fail", "Gemini API key is "+auth.Source, auth.Help)
+			d.add("Auth and model", "auth", "fail", "Google credentials are "+auth.Source, auth.Help)
 		} else {
-			d.add("Auth and model", "auth", "ok", "Google uses a Gemini API key", "")
+			d.add("Auth and model", "auth", "ok", "Google credential source: "+auth.Source, "")
 		}
 	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
 		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")

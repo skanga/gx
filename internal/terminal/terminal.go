@@ -1907,10 +1907,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		go func(result chan error) {
 			if ui.Present != nil {
-				if err := googleauth.Login(ctx, ui); err != nil {
+				email, err := googleauth.Login(ctx, ui)
+				if err != nil {
 					result <- err
 					return
 				}
+				t.print(googleauth.ConnectedNotice(email) + "\n")
 				_ = googleauth.RetryDisconnect(ctx)
 			}
 			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })

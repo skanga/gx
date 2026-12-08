@@ -9,7 +9,7 @@ import (
 	"gx/internal/model"
 )
 
-const googleKeyHelp = "run gx login google --api-key or set GEMINI_API_KEY"
+const googleAuthHelp = "run gx login google for a Google AI Ultra plan, run gx login google --api-key, or set GEMINI_API_KEY"
 
 const GoogleDefaultModel = "gemini-4-neon"
 

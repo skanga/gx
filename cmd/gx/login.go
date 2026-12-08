@@ -72,12 +72,12 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 					return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), err
 				}
 			}
-			err := googleauth.Login(ctx, ui)
+			email, err := googleauth.Login(ctx, ui)
 			if err == nil {
 				err = activate(ctx, "google")
 			}
 			if err == nil {
-				fmt.Println("Signed in to Google.")
+				fmt.Println(googleauth.ConnectedNotice(email))
 				_ = googleauth.RetryDisconnect(ctx)
 			}
 			return true, err
