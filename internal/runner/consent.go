@@ -96,7 +96,7 @@ func (cfg Config) saveConsent(ctx context.Context, storage, root string, loaded 
 		return err
 	}
 	defer dir.Close()
-	lock, err := lockConfig(ctx, dir)
+	lock, err := lockRunnerFile(ctx, dir, "config.lock")
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func effectiveFingerprint(c Config) [32]byte {
 }
 
 // fx and gx serialize writers with the same advisory lock next to config.json.
-func lockConfig(ctx context.Context, dir *os.File) (*os.File, error) {
+func lockRunnerFile(ctx context.Context, dir *os.File, name string) (*os.File, error) {
 	wait, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	tick := time.NewTicker(15 * time.Millisecond)
@@ -183,7 +183,7 @@ func lockConfig(ctx context.Context, dir *os.File) (*os.File, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		f, err := tryConfigLock(dir)
+		f, err := tryRunnerLock(dir, name)
 		if !errors.Is(err, filelock.ErrBusy) {
 			return f, err
 		}
@@ -192,7 +192,10 @@ func lockConfig(ctx context.Context, dir *os.File) (*os.File, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, setupFailure("write", "config lock busy")
+			if name == "config.lock" {
+				return nil, setupFailure("write", "config lock busy")
+			}
+			return nil, errors.New("another remote run in this repository did not finish its file sync within 60 s")
 		case <-tick.C:
 		}
 	}

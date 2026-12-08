@@ -33,8 +33,8 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 	return os.Rename(f.Name(), filepath.Join(dir.Name(), name))
 }
 
-func tryConfigLock(dir *os.File) (*os.File, error) {
-	path := filepath.Join(dir.Name(), "config.lock")
+func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
+	path := filepath.Join(dir.Name(), name)
 	info, err := os.Lstat(path)
 	if err == nil && !info.Mode().IsRegular() {
 		return nil, errors.New("invalid sandbox config lock")

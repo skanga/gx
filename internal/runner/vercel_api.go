@@ -23,7 +23,7 @@ func (l vercelLogin) get(ctx context.Context, step, path string, out any) error 
 	return l.request(ctx, step, http.MethodGet, path, nil, out)
 }
 
-func (l vercelLogin) request(ctx context.Context, step, method, path string, body io.Reader, out any) error {
+func (l vercelLogin) send(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
 	origin, token := "https://api.vercel.com", l.token
 	override := os.Getenv("GX_TEST_VERCEL_API_URL")
 	if match := loopback.FindStringSubmatch(override); match != nil {
@@ -33,7 +33,7 @@ func (l vercelLogin) request(ctx context.Context, step, method, path string, bod
 	}
 	req, err := http.NewRequestWithContext(ctx, method, origin+path, body)
 	if err != nil {
-		return setupFailure(step, "the request failed")
+		return nil, errors.New("the request failed")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -43,12 +43,23 @@ func (l vercelLogin) request(ctx context.Context, step, method, path string, bod
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return setupFailure(step, "timed out")
+			return nil, errors.New("timed out")
 		}
-		return setupFailure(step, "the request failed")
+		return nil, errors.New("the request failed")
+	}
+	return resp, nil
+}
+
+func (l vercelLogin) request(ctx context.Context, step, method, path string, body io.Reader, out any) error {
+	resp, err := l.send(ctx, method, path, body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return setupFailure(step, err.Error())
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

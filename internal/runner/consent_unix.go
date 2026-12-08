@@ -52,12 +52,12 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 	return dir.Sync()
 }
 
-func tryConfigLock(dir *os.File) (*os.File, error) {
-	fd, err := unix.Openat(int(dir.Fd()), "config.lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), "config.lock")
+	f := os.NewFile(uintptr(fd), name)
 	info, err := f.Stat()
 	if err == nil && !info.Mode().IsRegular() {
 		err = errors.New("invalid sandbox config lock")
