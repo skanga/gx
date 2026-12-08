@@ -125,6 +125,9 @@ func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxS
 	gen := hex.EncodeToString(nonce[:])
 	// Invalidate the old baseline first. A partial reset must be retried before
 	// any old pending work or file hashes can be applied to this generation.
+	if err := removeStateFile(s.dir, backJournalName); err != nil {
+		return "", err
+	}
 	if err := removeStateFile(s.dir, "manifest.json"); err != nil {
 		return "", err
 	}

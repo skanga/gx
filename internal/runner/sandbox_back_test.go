@@ -1,0 +1,249 @@
+package runner
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func backPut(t *testing.T, dir, name, text string) {
+	t.Helper()
+	dest := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the sandbox collector uses GNU find and tar")
+	}
+	ctx := context.Background()
+	root, remote := t.TempDir(), t.TempDir()
+	for _, repo := range []string{root, remote} {
+		if b, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+		for name, data := range map[string]string{".gitignore": "outputs/\ncache\n", "test.go": "old", "edited": "old", "deleted": "old", "outputs/log": "initial", "outputs/changed": "initial"} {
+			backPut(t, repo, name, data)
+		}
+	}
+	const id = "0123456789abcdef"
+	const stamp = "fx-stamp-" + id
+	backPut(t, remote, ".git/"+stamp, "")
+	backPut(t, remote, ".git/fx-bring-back", "outputs\x00")
+	backPut(t, remote, ".git/fx-pushed", "test.go\x00edited\x00deleted\x00")
+	time.Sleep(60 * time.Millisecond)
+	baseline, err := backBaseline(ctx, root, []string{"outputs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"test.go": "fixed", "edited": "remote", "deleted": "remote", "created": "new", "outputs/log": "remote log", "outputs/changed": "remote conflict", "cache": "ignore"} {
+		backPut(t, remote, name, data)
+	}
+	backPut(t, root, "edited", "local")
+	backPut(t, root, "outputs/changed", "local update")
+	if err := os.Remove(filepath.Join(root, "deleted")); err != nil {
+		t.Fatal(err)
+	}
+	tracked := map[string]syncRecord{}
+	for _, name := range []string{"test.go", "edited", "deleted"} {
+		tracked[name] = syncRecord{Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("old")))}
+	}
+	state, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	client := persistentSandbox{team: "t", dir: state}
+	raw, err := json.Marshal(map[string]any{"generation": "gen", "files": tracked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backPut(t, state.Name(), "manifest.json", string(raw))
+	if err := client.savePendingBack("0000000000000001", 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	prev := http.DefaultTransport
+	defer func() { http.DefaultTransport = prev }()
+	http.DefaultTransport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.RequestURI() != "/v2/sandboxes/sessions/s/cmd?teamId=t" {
+			t.Fatal(r.URL)
+		}
+		var body struct {
+			Command, Cwd string
+			Args         []string
+			Wait, Logs   bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		if body.Command != "bash" || body.Cwd != root || !body.Wait || !body.Logs {
+			t.Fatal("invalid collector request")
+		}
+		cmd := exec.CommandContext(ctx, body.Command, body.Args...)
+		cmd.Dir = remote
+		var out, log bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &log
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("collector: %s: %v", log.String(), err)
+		}
+		var events bytes.Buffer
+		e := json.NewEncoder(&events)
+		for _, s := range []struct {
+			name string
+			b    *bytes.Buffer
+		}{{"stdout", &out}, {"stderr", &log}} {
+			for s.b.Len() > 0 {
+				e.Encode(map[string]string{"stream": s.name, "data": string(s.b.Next(17))})
+			}
+		}
+		events.WriteString(`{"command":{"id":"return","exitCode":0}}`)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(&events)}, nil
+	})
+	rep, err := client.returnWorkspace(ctx, sandboxSession{ID: "s"}, root, id, []string{"outputs"}, baseline)
+	if err != nil || rep.Written != 3 || rep.Kept != 3 {
+		t.Fatalf("report=%+v err=%v", rep, err)
+	}
+	m, err := client.readBackManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.spent) != 1 || m.spent[0] != stamp {
+		t.Fatal(m.spent)
+	}
+	if pending, err := client.pendingBackRuns(); err != nil || len(pending) != 0 {
+		t.Fatal(pending, err)
+	}
+	for name, want := range map[string]string{"test.go": "fixed", "created": "new", "outputs/log": "remote log", "edited": "local", "outputs/changed": "local update"} {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(b) != want {
+			t.Fatalf("%s=%q: %v", name, b, err)
+		}
+	}
+	for _, name := range []string{"deleted", "cache"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatal(name, err)
+		}
+	}
+	if len(m.brought) != 2 || m.files["test.go"].Hash != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed"))) {
+		t.Fatal("incorrect returned records")
+	}
+}
+
+func TestBackArchivePathsAndDuplicates(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	tw := tar.NewWriter(z)
+	add := func(name, text string, kind byte) {
+		h := &tar.Header{Name: name, Mode: 0755, Typeflag: kind, Size: int64(len(text))}
+		if kind == tar.TypeSymlink {
+			h.Linkname = outside
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("../escape", "x", tar.TypeReg)
+	add(".g\u200cit/config", "x", tar.TypeReg)
+	add("sub/.gıt/config", "x", tar.TypeReg)
+	add("sym", "", tar.TypeSymlink)
+	if runtime.GOOS != "windows" {
+		add("linked/file", "x", tar.TypeReg)
+	}
+	add("./tool", "first", tar.TypeReg)
+	add("tool", "second", tar.TypeReg)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := (backArchive{root: root, brought: map[string]syncRecord{}}).apply(context.Background(), &b)
+	if err != nil || rep.Written != 1 || rep.Skipped < 4 {
+		t.Fatal(rep, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "tool"))
+	if err != nil || string(raw) != "first" {
+		t.Fatal(string(raw), err)
+	}
+	got, _ := os.ReadDir(outside)
+	if len(got) != 0 {
+		t.Fatal("link parent followed")
+	}
+	info, err := os.Stat(filepath.Join(root, "tool"))
+	if err != nil || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+		t.Fatal("executable bit was lost")
+	}
+}
+
+func TestBackNotesAndStampInputs(t *testing.T) {
+	const id = "0123456789abcdef"
+	if _, err := backArgs(id, nil, []string{"../../file"}); err == nil {
+		t.Fatal("accepted invalid spent stamp")
+	}
+	notes := parseBackNotes("gone ../bad\ndeferred dir/a\\nb\\\\c\ncovered bad\ndropped 3\nlinked -1")
+	if len(notes.Gone) != 0 || strings.Join(notes.Deferred, "") != "dir/a\nb\\c" || len(notes.Covered) != 0 || notes.Dropped != 3 || notes.Linked != 0 {
+		t.Fatal(notes)
+	}
+}
+
+func TestBackJournalRecovery(t *testing.T) {
+	state, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	s := persistentSandbox{dir: state}
+	backPut(t, state.Name(), "manifest.json", `{"generation":"gen","extra":3}`)
+	size, mtime := int64(3), int64(55)
+	line, err := json.Marshal(backJournalEntry{"b", "new", &size, &mtime, strings.Repeat("1", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backPut(t, state.Name(), backJournalName, string(line)+"\n{\"k\":")
+	if err := s.foldBackJournal(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.readBackManifest()
+	if err != nil || m.brought["new"].Mtime != mtime || string(m.fields["extra"]) != "3" {
+		t.Fatal(m, err)
+	}
+	if _, err := os.Stat(filepath.Join(state.Name(), backJournalName)); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	backPut(t, state.Name(), backJournalName, "bad\n")
+	if err := s.foldBackJournal(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(state.Name(), backJournalName+".damaged")); err != nil || string(b) != "bad\n" {
+		t.Fatal(err)
+	}
+}

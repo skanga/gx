@@ -42,11 +42,24 @@ func validSyncName(rel string) bool {
 		return false
 	}
 	for _, part := range strings.Split(rel, "/") {
-		if strings.EqualFold(part, ".git") {
+		if gitPathComponent(part) {
 			return false
 		}
 	}
 	return filepath.ToSlash(filepath.FromSlash(rel)) == rel
+}
+
+// Git ignores these format characters when comparing names on HFS+.
+func gitPathComponent(part string) bool {
+	return strings.EqualFold(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0x200c && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x206a && r <= 0x206f, r == 0xfeff:
+			return -1
+		case r == 0x131:
+			return 'i'
+		}
+		return r
+	}, part), ".git")
 }
 
 func listSyncFiles(ctx context.Context, root string, includes []string) (syncListing, error) {
@@ -96,6 +109,11 @@ func listSyncFiles(ctx context.Context, root string, includes []string) (syncLis
 		}
 	}
 	l.complete = l.complete && !report.Unreadable && report.Overlong == 0
+	err := l.addRoots(ctx, root, includes)
+	return l, err
+}
+
+func (l *syncListing) addRoots(ctx context.Context, root string, includes []string) error {
 	deadline := time.Now().Add(5 * time.Second)
 	remaining := 10000
 	var visit func(string) error
@@ -139,7 +157,7 @@ func listSyncFiles(ctx context.Context, root string, includes []string) (syncLis
 					return nil
 				}
 				remaining--
-				if strings.EqualFold(e.Name(), ".git") {
+				if gitPathComponent(e.Name()) {
 					continue
 				}
 				if !e.IsDir() && !e.Type().IsRegular() && e.Type()&os.ModeSymlink == 0 {
@@ -160,16 +178,16 @@ func listSyncFiles(ctx context.Context, root string, includes []string) (syncLis
 	for _, rel := range includes {
 		if err := visit(rel); err != nil {
 			if ctx.Err() != nil {
-				return l, ctx.Err()
+				return ctx.Err()
 			}
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrInvalid) || hasLinkParent(root, rel) {
 				l.missing = append(l.missing, rel)
 				continue
 			}
-			return l, err
+			return err
 		}
 	}
-	return l, nil
+	return nil
 }
 
 func hasLinkParent(root, rel string) bool {

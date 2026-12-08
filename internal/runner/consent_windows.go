@@ -65,3 +65,14 @@ func syncLink(path string) (string, error) {
 	defer parent.Close()
 	return os.Readlink(path)
 }
+
+func newBackTemp(parent *os.File, name string, mode os.FileMode) (*os.File, error) {
+	return os.OpenFile(filepath.Join(parent.Name(), name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+}
+func installBackTemp(parent *os.File, tmp, base string, existing bool) error {
+	src, dst := filepath.Join(parent.Name(), tmp), filepath.Join(parent.Name(), base)
+	if existing {
+		return os.Rename(src, dst)
+	}
+	return os.Link(src, dst)
+}

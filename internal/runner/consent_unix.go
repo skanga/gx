@@ -137,3 +137,18 @@ func syncLink(path string) (string, error) {
 	}
 	return "", errors.New("symlink target too long")
 }
+
+func newBackTemp(parent *os.File, name string, mode os.FileMode) (*os.File, error) {
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, uint32(mode))
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+func installBackTemp(parent *os.File, tmp, base string, existing bool) error {
+	fd := int(parent.Fd())
+	if existing {
+		return unix.Renameat(fd, tmp, fd, base)
+	}
+	return unix.Linkat(fd, tmp, fd, base, 0)
+}

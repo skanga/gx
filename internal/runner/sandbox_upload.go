@@ -45,6 +45,9 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 		return sandboxSession{}, report, errors.New("invalid run ID")
 	}
 	state, err := s.withWorkspace(ctx, root, func(session sandboxSession, gen string) error {
+		if err := s.foldBackJournal(); err != nil {
+			return err
+		}
 		raw, err := readBounded(filepath.Join(s.dir.Name(), "manifest.json"), 64<<20)
 		if err != nil {
 			return err
