@@ -666,3 +666,70 @@ func TestEditorCodexSwitchAndRefresh(t *testing.T) {
 		t.Fatal(requests)
 	}
 }
+
+func TestEditorWithoutProfileDirectory(t *testing.T) {
+	for _, key := range []string{"HOME", "GX_HOME", "XDG_CONFIG_HOME", "AppData", "USERPROFILE", "GX_PROVIDER", "VERCEL_OIDC_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	if _, err := os.UserConfigDir(); err == nil {
+		t.Skip("platform supplies a configuration directory without the environment")
+	}
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	root := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "acp", "--provider", "gateway")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1")
+	var in, out, diag strings.Builder
+	methods := []string{"initialize", "session/list", "session/new", "session/load", "session/resume", "session/list"}
+	for i, method := range methods {
+		params := map[string]any{}
+		switch method {
+		case "initialize":
+			params["protocolVersion"] = 1
+		case "session/load", "session/resume":
+			params["sessionId"] = "missing"
+		}
+		if err := json.NewEncoder(&in).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "id": i, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(in.String()), &out, &diag
+	if err := cmd.Run(); err != nil || diag.Len() != 0 {
+		t.Fatalf("gx acp: %v, stderr %q", err, diag.String())
+	}
+	dec := json.NewDecoder(strings.NewReader(out.String()))
+	for i, method := range methods {
+		var msg struct {
+			ID     int
+			Result struct {
+				ProtocolVersion int
+				Sessions        []any
+			}
+			Error *struct {
+				Code    int
+				Message string
+			}
+		}
+		if err := dec.Decode(&msg); err != nil || msg.ID != i {
+			t.Fatalf("response %d: %+v, %v", i, msg, err)
+		}
+		switch method {
+		case "initialize":
+			if msg.Error != nil || msg.Result.ProtocolVersion != 1 {
+				t.Fatal(msg)
+			}
+		case "session/list":
+			if msg.Error != nil || msg.Result.Sessions == nil || len(msg.Result.Sessions) != 0 {
+				t.Fatal(msg)
+			}
+		default:
+			if msg.Error == nil || msg.Error.Code != -32603 || msg.Error.Message != "Session store not available" {
+				t.Fatal(msg)
+			}
+		}
+	}
+	files, err := os.ReadDir(root)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("files in workspace after failed session: %v, %v", files, err)
+	}
+}

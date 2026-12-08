@@ -432,10 +432,11 @@ func run() error {
 	}
 	if storage == "" {
 		config, err := os.UserConfigDir()
-		if err != nil {
+		if err == nil {
+			storage = filepath.Join(config, "gx")
+		} else if verb != "acp" {
 			return err
 		}
-		storage = filepath.Join(config, "gx")
 	}
 	if verb == "upgrade" || verb == "update" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -564,7 +565,7 @@ func run() error {
 	modeOverride := *mode != ""
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if workflow || verb == "" || verb == "acp" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+		if workflow || verb == "" || verb == "acp" && storage != "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
 			saved, err := profile.PermissionMode(storage)
 			if err != nil && verb == "doctor" {
 				configErr = err
@@ -581,10 +582,15 @@ func run() error {
 	if verb == "permissions" {
 		return showPermissions(command[1:], *mode, storage, os.Stdout)
 	}
-	connections, notes, release := profile.ProviderConnections(storage)
-	defer release()
-	for _, note := range notes {
-		fmt.Fprintln(os.Stderr, "gx:", tableText(note))
+	var connections []profile.ModProvider
+	if storage != "" {
+		var notes []string
+		var release func()
+		connections, notes, release = profile.ProviderConnections(storage)
+		defer release()
+		for _, note := range notes {
+			fmt.Fprintln(os.Stderr, "gx:", tableText(note))
+		}
 	}
 	names := []string{"chat", "codex", "gateway"}
 	configured := make(map[string]*profile.ModProvider)
@@ -606,7 +612,7 @@ func run() error {
 			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
 		}
 		*protocol = subcommand
-	} else if *protocol == "" {
+	} else if *protocol == "" && storage != "" {
 		saved, err := profile.SelectedProvider(storage)
 		if err != nil && verb == "doctor" {
 			configErr = errors.Join(configErr, err)
@@ -614,16 +620,19 @@ func run() error {
 			return err
 		}
 		*protocol = saved
-		if *protocol == "" {
-			*protocol = "chat"
-		}
+	}
+	if *protocol == "" {
+		*protocol = "chat"
 	}
 	if !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 
 	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base}
+		if storage != "" {
+			client.AuthPath = filepath.Join(storage, "codex-auth.json")
+		}
 		if connection := configured[protocol]; connection != nil {
 			client.Connection = connection
 			client.BaseURL = connection.BaseURL

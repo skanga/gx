@@ -505,6 +505,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Session not found"}
 			}
 		}
+		if s.opts.Storage == "" {
+			return nil, &rpcError{-32603, "Session store not available"}
+		}
 		reloadInPlace := false
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
