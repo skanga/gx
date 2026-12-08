@@ -67,7 +67,10 @@ func TestFXCompactedResume(t *testing.T) {
 	}
 	const download = "artifact-123-0123456789abcdef.pdf"
 	const document = "%PDF-1.7\x00saved document"
-	movedMap := blob(fmt.Sprintf(`{"tool-results/%s":"%s","artifacts/web-fetch/%s":"%s"}`, movedHandle, movedDigest, download, blob(document)))
+	const oldBody = "output from the replaced open turn"
+	oldHash := blob(oldBody)
+	oldHandle := "result-shell-0123456789abcdef-" + oldHash[:16] + ".txt"
+	movedMap := blob(fmt.Sprintf(`{"tool-results/%s":"%s","tool-results/compacted-M1.txt":"%s","tool-results/compacted-T1.txt":"%s","tool-results/%s":"%s","artifacts/web-fetch/%s":"%s"}`, movedHandle, movedDigest, blob("M1 earlier prompt"), blob("T1 superseded record"), oldHandle, oldHash, download, blob(document)))
 	record(fmt.Sprintf(`"kind":"set","key":"moved_files","value":{"map":"%s"}`, movedMap))
 	requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(lines.String()), 0600))
 	for pass := range 2 {
@@ -87,6 +90,13 @@ func TestFXCompactedResume(t *testing.T) {
 		requireOK(t, err)
 		if result != "tool result 2" {
 			t.Fatalf("moved result: %q", result)
+		}
+		for handle, want := range map[string]string{"compacted-M1.txt": "M1 earlier prompt", oldHandle: oldBody} {
+			got, err := s.ToolResult(handle)
+			requireOK(t, err)
+			if got != want {
+				t.Fatalf("%s returned %q", handle, got)
+			}
 		}
 		messages := s.ContextMessages()
 		body, err := s.ToolResult("T1")

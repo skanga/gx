@@ -183,6 +183,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if err = s.readLegacyTurns(&state, dir, journal); err != nil {
 		return err
 	}
+	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
+		return err
+	}
 	if family.root != "" {
 		if err := family.checkResultFiles(dir, id, state.Operations); err != nil {
 			return err
@@ -357,6 +360,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if prompt == nil {
 				return ErrInvalidSessionFormat
 			}
+			state.keepRecoveredOutputs(state.Operations[turnOps:])
 			for _, op := range state.Operations[turnOps:] {
 				delete(seenCalls, op.Call.ID)
 			}

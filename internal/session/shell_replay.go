@@ -86,28 +86,38 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 				continue
 			}
 
-			dir := s.replayDir()
-			info, err := os.Lstat(dir)
-			if err != nil {
-				return nil, err
+			return s.openReplayFile(filename)
+		}
+		if out := s.state.RecoveredOutputs; out != nil {
+			filename := out.Replays[handle]
+			if strings.HasPrefix(filename, replayPrefix) && IsShellReplay(filename) {
+				return s.openReplayFile(filename)
 			}
-			if !info.IsDir() {
-				return nil, errors.New("invalid shell replay directory")
-			}
-			path := filepath.Join(dir, filename)
-			f, err := openSnapshotFile(path)
-			if err != nil {
-				return nil, err
-			}
-			opened, statErr := f.Stat()
-			entry, entryErr := os.Lstat(path)
-			parent, dirErr := os.Lstat(dir)
-			if statErr != nil || entryErr != nil || dirErr != nil || !entry.Mode().IsRegular() || !os.SameFile(entry, opened) || !os.SameFile(info, parent) {
-				f.Close()
-				return nil, ErrUnsafeRecoveryPath
-			}
-			return f, nil
 		}
 	}
 	return nil, errors.New("ResultHandleNotFound: use a shell output handle from this conversation")
+}
+
+func (s *Session) openReplayFile(filename string) (*os.File, error) {
+	dir := s.replayDir()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("invalid shell replay directory")
+	}
+	path := filepath.Join(dir, filename)
+	f, err := openSnapshotFile(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, statErr := f.Stat()
+	entry, entryErr := os.Lstat(path)
+	parent, dirErr := os.Lstat(dir)
+	if statErr != nil || entryErr != nil || dirErr != nil || !entry.Mode().IsRegular() || !os.SameFile(entry, opened) || !os.SameFile(info, parent) {
+		f.Close()
+		return nil, ErrUnsafeRecoveryPath
+	}
+	return f, nil
 }

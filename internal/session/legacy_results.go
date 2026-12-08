@@ -245,9 +245,9 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 
 // Verify both saved files against the digest of the original framed replay.
 // An older import may have only the decoded output, in which case v1 stays.
-func savedLegacyReplay(profile string, r *legacyToolResult, original [sha256.Size]byte) bool {
+func savedLegacyReplay(profile string, filename string, original [sha256.Size]byte) bool {
 	name := replayPrefix + hex.EncodeToString(original[:16]) + ".bin"
-	if r.ReplayFile != name {
+	if filename != name {
 		return false
 	}
 	dir := filepath.Join(profile, "shell-replays")
@@ -287,4 +287,37 @@ func savedLegacyReplay(profile string, r *legacyToolResult, original [sha256.Siz
 		return false
 	}
 	return [sha256.Size]byte(h.Sum(nil)) == original
+}
+
+// Recovery can replace an open turn while fx keeps its result files available
+// by handle. Keep only those files' lookup information outside the turn ledger.
+type legacyRecoveredOutputs struct {
+	PromptIndex int
+	Results     map[string]string `json:",omitempty"`
+	Replays     map[string]string `json:",omitempty"`
+}
+
+func (state *snapshot) keepRecoveredOutputs(ops []Operation) {
+	out := legacyRecoveredOutputs{PromptIndex: len(state.Messages)}
+	for _, op := range ops {
+		r := op.Legacy
+		if r == nil {
+			continue
+		}
+		if r.HasBody && r.ResultMetadata != nil && r.Handle != "" {
+			if out.Results == nil {
+				out.Results = make(map[string]string)
+			}
+			out.Results[r.Handle] = op.Result
+		}
+		if r.Replay != "" && r.ReplayFile != "" {
+			if out.Replays == nil {
+				out.Replays = make(map[string]string)
+			}
+			out.Replays[r.Replay] = r.ReplayFile
+		}
+	}
+	if len(out.Results)+len(out.Replays) > 0 {
+		state.RecoveredOutputs = &out
+	}
 }

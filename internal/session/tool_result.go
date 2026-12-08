@@ -55,6 +55,11 @@ func (s *Session) ToolResult(handle string) (string, error) {
 			return op.Result, nil
 		}
 	}
+	if recovered := s.state.RecoveredOutputs; recovered != nil {
+		if text, found := recovered.Results[handle]; found {
+			return text, nil
+		}
+	}
 	if len(handle) != len("result-")+sha256.Size*2+len(".txt") || !strings.HasPrefix(handle, "result-") || !strings.HasSuffix(handle, ".txt") {
 		return "", errors.New(missing)
 	}

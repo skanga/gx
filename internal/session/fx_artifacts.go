@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/jsonwire"
 )
@@ -109,6 +110,76 @@ func (a fxArtifacts) copyWebArtifacts(s *Session, state *snapshot) error {
 			}
 			state.MovedWebArtifacts[handle] = hash
 		}
+	}
+	return nil
+}
+
+// fx can replace an unfinished turn from recovery.json and still publish
+// its old command and result handles in moved_files.
+func (a fxArtifacts) restoreMovedOutputs(s *Session, state *snapshot) error {
+	if len(a.moved) == 0 {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, op := range state.Operations {
+		r := op.Legacy
+		if r == nil {
+			continue
+		}
+		if r.HasBody && r.ResultMetadata != nil {
+			known["tool-results/"+r.Handle] = true
+		}
+		if r.ReplayFile != "" {
+			known["logs/commands/"+r.Replay] = true
+		}
+	}
+	out := legacyRecoveredOutputs{}
+	for key, digest := range a.moved {
+		if known[key] {
+			continue
+		}
+		if name, ok := strings.CutPrefix(key, "tool-results/"); ok {
+			match := legacyResultName.FindStringSubmatch(name)
+			if match == nil || !strings.HasPrefix(digest, match[1]) {
+				continue
+			}
+			data, err := readFXBlob(a.dir, digest, 8<<20)
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrInvalidSessionFormat) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !utf8.Valid(data) {
+				continue
+			}
+			if out.Results == nil {
+				out.Results = make(map[string]string)
+			}
+			out.Results[name] = string(data)
+		} else if name, ok := strings.CutPrefix(key, "logs/commands/"); ok && legacyReplayName.MatchString(name) {
+			r := legacyToolResult{Replay: name}
+			if err := s.importLegacyReplay(a, &r); err != nil {
+				return err
+			}
+			if r.ReplayFile == "" {
+				continue
+			}
+			if out.Replays == nil {
+				out.Replays = make(map[string]string)
+			}
+			out.Replays[name] = r.ReplayFile
+		}
+	}
+	if len(out.Results)+len(out.Replays) > 0 {
+		// The map is published at conversion. Earlier forks see their own ledger.
+		for i := len(state.Messages) - 1; i >= 0; i-- {
+			if state.Messages[i].Role == "user" {
+				out.PromptIndex = i
+				break
+			}
+		}
+		state.RecoveredOutputs = &out
 	}
 	return nil
 }

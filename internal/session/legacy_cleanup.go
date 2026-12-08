@@ -49,7 +49,7 @@ func inspectLegacyCleanupSource(dir string) legacyCleanupSource {
 		switch name {
 		case "session.lock", "owner.live", "history-cache.bin":
 			continue
-		case "session.json", "permissions.json", "events.jsonl":
+		case "session.json", "permissions.json", "events.jsonl", "recovery.json":
 		default:
 			return legacyCleanupSource{}
 		}
@@ -132,6 +132,12 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 	if state == nil {
 		return false
 	}
+	for id, body := range fxArchiveRecords(*state) {
+		name := "tool-results/compacted-" + id + ".txt"
+		if original, ok := source.sideFiles[name]; ok && original == sha256.Sum256([]byte(body)) {
+			delete(source.sideFiles, name)
+		}
+	}
 	const prompt = "client/system-prompt.txt"
 	if original, ok := source.sideFiles[prompt]; ok && sha256.Sum256([]byte(state.ClientPrompt)) == original {
 		delete(source.sideFiles, prompt)
@@ -167,7 +173,7 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 			continue
 		}
 		replay := "logs/commands/" + r.Replay
-		if original, ok := source.sideFiles[replay]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), r, original) {
+		if original, ok := source.sideFiles[replay]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), r.ReplayFile, original) {
 			delete(source.sideFiles, replay)
 		}
 		if r.ResultMetadata == nil || !r.HasBody {
@@ -176,6 +182,20 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 		name := "tool-results/" + r.Handle
 		if original, ok := source.sideFiles[name]; ok && original == sha256.Sum256([]byte(op.Result)) {
 			delete(source.sideFiles, name)
+		}
+	}
+	if out := state.RecoveredOutputs; out != nil {
+		for handle, body := range out.Results {
+			path := "tool-results/" + handle
+			if original, ok := source.sideFiles[path]; ok && original == sha256.Sum256([]byte(body)) {
+				delete(source.sideFiles, path)
+			}
+		}
+		for handle, filename := range out.Replays {
+			path := "logs/commands/" + handle
+			if original, ok := source.sideFiles[path]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), filename, original) {
+				delete(source.sideFiles, path)
+			}
 		}
 	}
 	if len(source.terminalDirs) > 0 {

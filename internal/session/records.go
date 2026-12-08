@@ -16,6 +16,9 @@ import (
 // Deriving them from transcript order preserves the IDs on reopen and fork.
 func archiveRecord(state snapshot, handle string) (string, bool) {
 	id := strings.ToUpper(handle)
+	if saved := compactedFilenameID(handle); saved != "" {
+		id = saved
+	}
 	if len(id) < 2 {
 		return "", false
 	}

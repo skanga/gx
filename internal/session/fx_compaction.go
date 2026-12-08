@@ -2,9 +2,14 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/model"
 )
@@ -95,6 +100,95 @@ func validFXRecordID(id string) bool {
 	return err == nil && n > 0 && strconv.Itoa(n) == id[1:]
 }
 
+func compactedFilenameID(name string) string {
+	id, ok := strings.CutPrefix(name, "compacted-")
+	id, ext := strings.CutSuffix(id, ".txt")
+	if !ok || !ext || !validFXRecordID(id) {
+		return ""
+	}
+	return id
+}
+
+// Session conversion leaves older compactor records in tool-results. fx v2
+// moves the same named files to blobs. Newer checkpoint records take priority.
+func (a fxArtifacts) restoreMovedRecords(state *snapshot) error {
+	if len(state.Checkpoints) == 0 {
+		return nil
+	}
+	latest := state.Checkpoints[len(state.Checkpoints)-1].FX
+	if latest == nil {
+		return nil
+	}
+	existing := fxArchiveRecords(*state)
+	add := func(id string, data []byte) {
+		if !utf8.Valid(data) {
+			return
+		}
+		if latest.Records == nil {
+			latest.Records = map[string]string{}
+		}
+		latest.Records[id] = string(data)
+	}
+	const limit = 512 << 20
+	if a.moved != nil {
+		for key, digest := range a.moved {
+			name, ok := strings.CutPrefix(key, "tool-results/")
+			id := compactedFilenameID(name)
+			if _, found := existing[id]; !ok || id == "" || found {
+				continue
+			}
+			data, err := readFXBlob(a.dir, digest, limit)
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrInvalidSessionFormat) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			add(id, data)
+		}
+		return nil
+	}
+	dir := filepath.Join(a.dir, "tool-results")
+	if err := checkStoreDirectory(dir); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		id := compactedFilenameID(entry.Name())
+		if id == "" || !entry.Type().IsRegular() {
+			continue
+		}
+		f, err := openSnapshotFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return err
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return err
+		}
+		if info.Size() > limit {
+			f.Close()
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
+		f.Close()
+		if err != nil {
+			return err
+		}
+		if int64(len(data)) == info.Size() {
+			add(id, data)
+		}
+	}
+	return nil
+}
+
 func (saved *fxCheckpoint) loadRecords(dir, digest string, recorded map[string]string) error {
 	raw, err := readFXBlob(dir, digest, 512<<20)
 	if err != nil {
@@ -105,9 +199,8 @@ func (saved *fxCheckpoint) loadRecords(dir, digest string, recorded map[string]s
 		return ErrInvalidSessionFormat
 	}
 	for name, digest := range files {
-		id, ok := strings.CutPrefix(name, "compacted-")
-		id, ext := strings.CutSuffix(id, ".txt")
-		if !ok || !ext || !validFXRecordID(id) {
+		id := compactedFilenameID(name)
+		if id == "" {
 			continue
 		}
 		if recorded[id] == digest && digest != "" {

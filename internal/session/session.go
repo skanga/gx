@@ -56,7 +56,8 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
-	LegacyCleanupFingerprint string `json:",omitempty"`
+	RecoveredOutputs         *legacyRecoveredOutputs `json:",omitempty"`
+	LegacyCleanupFingerprint string                  `json:",omitempty"`
 	// A named fx child can exist before its first journal entry.
 	FXMissingChildLog bool `json:",omitempty"`
 

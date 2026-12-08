@@ -244,6 +244,11 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 	if err := restoreFXCheckpoints(&state, dir, summary.ID, cuts, starts); err != nil {
 		return err
 	}
+	if artifacts.moved != nil {
+		if err := artifacts.restoreMovedRecords(&state); err != nil {
+			return err
+		}
+	}
 	turns := len(state.TurnSeals)
 	if state.SuspendedSystem != nil {
 		turns++
@@ -288,6 +293,9 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 			return err
 		}
 		state.AgentProfile.Provider, state.AgentProfile.Model, state.AgentProfile.Effort = state.Model.Connection, state.Model.ID, state.Effort
+	}
+	if err := artifacts.restoreMovedOutputs(s, &state); err != nil {
+		return err
 	}
 	if err := artifacts.copyWebArtifacts(s, &state); err != nil {
 		return err

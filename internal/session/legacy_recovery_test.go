@@ -87,7 +87,14 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 			if !bytes.Equal(before, after) {
 				t.Fatal("source checkpoint changed")
 			}
-			requireOK(t, os.RemoveAll(dir))
+			report, err := ConvertLegacySessions(home)
+			requireOK(t, err)
+			if len(report.Skipped) != 0 {
+				t.Fatal(report)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("expected verified recovery source cleanup", err)
+			}
 			s, err = OpenStoredID(home, repo, id)
 			requireOK(t, err)
 			defer s.Close()
