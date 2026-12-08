@@ -40,6 +40,9 @@ func startConsoleCommand(cmd *exec.Cmd, console, group windows.Handle) (*os.Proc
 	}
 	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(si))
+	// Explicit null handles let the console supply stdin, stdout, and stderr
+	// even when gx itself was launched with redirected standard streams.
+	si.Flags = windows.STARTF_USESTDHANDLES
 	app, err := windows.UTF16PtrFromString(cmd.Path)
 	if err != nil {
 		return nil, err
