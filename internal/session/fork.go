@@ -41,6 +41,9 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 		return result, ErrInvalidSessionID
 	}
 	state, err := readSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return forkFXJournal(root, id)
+	}
 	if err != nil {
 		return result, err
 	}

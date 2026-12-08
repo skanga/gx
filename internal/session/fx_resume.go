@@ -301,7 +301,12 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	if err := artifacts.copyWebArtifacts(s, &state); err != nil {
 		return err
 	}
-	if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
+	if view.fork {
+		if err := view.finishFork(s, &state, family, summary.ID, child == nil); err != nil {
+			return err
+		}
+		return s.save(state)
+	} else if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
 		return err
 	}
 	title := summary.Title

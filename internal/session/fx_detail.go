@@ -285,6 +285,10 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			if previous == "interruption" {
 				return nil
 			}
+			if v.cancelTurn != 0 && r.Turn == v.cancelTurn && !hasUser {
+				empty++
+				return nil
+			}
 			if r.Reason == "crash" || r.Reason == "closed" {
 				if !hasUser {
 					empty++

@@ -189,12 +189,15 @@ type fxRecord struct {
 	Type                                     string
 	ID, Data, Value                          json.RawMessage
 	Child, Outcome, Parent                   string
-	WorkID                                   string                `json:"work_id"`
-	ForkedFrom                               *struct{ Seq uint64 } `json:"forked_from"`
-	Text                                     string
-	Blobs                                    []string
-	Images                                   []legacyPromptImage
-	State                                    *struct {
+	WorkID                                   string `json:"work_id"`
+	ForkedFrom                               *struct {
+		Seq uint64
+		ID  string
+	} `json:"forked_from"`
+	Text   string
+	Blobs  []string
+	Images []legacyPromptImage
+	State  *struct {
 		Title, Language, Workspace string
 		Committed, Interrupted     *int
 	}

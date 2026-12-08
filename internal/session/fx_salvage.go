@@ -39,15 +39,7 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 			}
 			workspace = r.Workspace
 		case "item", "set":
-			for _, hash := range r.Blobs {
-				if verified[hash] {
-					continue
-				}
-				if err := verifyRecoveryBlob(dir, hash); err != nil {
-					return err
-				}
-				verified[hash] = true
-			}
+			return verifyFXRecordBlobs(dir, r, verified)
 		case "turn_committed", "turn_interrupted":
 			end, forkSeq = offset, r.Seq
 		}
@@ -86,6 +78,18 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 		status = RecoveryWithUnverifiedArtifacts
 	}
 	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Turns: dst.state.Summary.Turns, Status: status}, nil
+}
+
+func verifyFXRecordBlobs(dir string, r fxRecord, verified map[string]bool) error {
+	for _, digest := range r.Blobs {
+		if !verified[digest] {
+			if err := verifyRecoveryBlob(dir, digest); err != nil {
+				return err
+			}
+			verified[digest] = true
+		}
+	}
+	return nil
 }
 
 func verifyRecoveryBlob(dir, hash string) error {

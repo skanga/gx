@@ -29,8 +29,12 @@ type fxJournalView struct {
 	dir string
 	// Recovery pins the source descriptor and its last finished turn. Every
 	// pass, including compaction inspection, must replay the same prefix.
-	file   *os.File
-	length int64
+	file        *os.File
+	length      int64
+	fork        bool
+	cutTime     int64
+	cancelTurn  uint64
+	childCopies map[string]string
 }
 
 func (v fxJournalView) readConversation(id string, writable bool, visit func(fxRecord, *fxLogTurn) error) (Summary, bool, error) {
@@ -49,11 +53,20 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 		}
 		size = info.Size()
 	}
+	scan := func(length int64, count *int64, visit func(fxRecord) error) (Summary, bool, error) {
+		s, root, err := scanFXJournal(io.NewSectionReader(f, 0, length), length, id, count, visit)
+		if err == nil && v.cancelTurn != 0 {
+			// A fork closes a child turn that was open at the parent cut.
+			s.Turns++
+			err = visit(fxRecord{Kind: "turn_interrupted", Turn: v.cancelTurn, Reason: "cancel", TS: &v.cutTime})
+		}
+		return s, root, err
+	}
 	var goodBytes int64
 	var turns []*fxLogTurn
 	var current *fxLogTurn
 	var last uint64
-	_, _, err := scanFXJournal(io.NewSectionReader(f, 0, size), size, id, &goodBytes, func(r fxRecord) error {
+	_, _, err := scan(size, &goodBytes, func(r fxRecord) error {
 		switch r.Kind {
 		case "turn_started":
 			if current != nil || r.Turn <= last {
@@ -165,7 +178,7 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 	}
 	n := 0
 	var turn *fxLogTurn
-	summary, root, err := scanFXJournal(io.NewSectionReader(f, 0, goodBytes), goodBytes, id, nil, func(r fxRecord) error {
+	summary, root, err := scan(goodBytes, nil, func(r fxRecord) error {
 		switch r.Kind {
 		case "turn_started":
 			if n >= len(turns) || r.Turn != turns[n].number {
