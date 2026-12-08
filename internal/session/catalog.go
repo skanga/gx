@@ -409,7 +409,7 @@ func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, e
 	}
 	for _, entry := range entries {
 		id := entry.Name()
-		if !entry.IsDir() || skip[id] || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
+		if !entry.IsDir() || skip[id] || isWorkspaceBucket(id) || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
 			continue
 		}
 		path := filepath.Join(base, id)
@@ -438,6 +438,14 @@ func catalogDirs(dir string) ([]string, error) {
 	return catalogBuckets(filepath.Dir(dir))
 }
 
+func isWorkspaceBucket(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(name)
+	return err == nil
+}
+
 func catalogBuckets(base string) ([]string, error) {
 	var dirs []string
 	entries, err := os.ReadDir(base)
@@ -448,12 +456,10 @@ func catalogBuckets(base string) ([]string, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		if !e.IsDir() || len(e.Name()) != 64 {
+		if !e.IsDir() || !isWorkspaceBucket(e.Name()) {
 			continue
 		}
-		if _, err := hex.DecodeString(e.Name()); err == nil {
-			dirs = append(dirs, filepath.Join(base, e.Name()))
-		}
+		dirs = append(dirs, filepath.Join(base, e.Name()))
 	}
 	return dirs, nil
 }

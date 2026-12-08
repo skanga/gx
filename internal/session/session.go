@@ -288,14 +288,9 @@ func ensureDir(path string) error {
 }
 
 func validID(id string) bool {
-	if len(id) == 12 {
-		return filepath.IsLocal(id) && legacyGeneratedID.MatchString(id)
-	}
-	if len(id) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
+	// Legacy sessions can have literal names, including "last". Keep names
+	// distinct from storage suffixes, the journal directory and workspace buckets.
+	return filepath.IsLocal(id) && legacySessionName.MatchString(id) && !strings.EqualFold(id, "v2") && !isWorkspaceBucket(id)
 }
 
 // List orders sessions for this repository by the most recent saved activity.

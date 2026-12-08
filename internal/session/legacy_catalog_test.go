@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +136,43 @@ func TestLegacyResumeRefusesUnsupportedRulesBeforePublishing(t *testing.T) {
 	defer s.Close()
 	if s.SavedModel("gateway:fixture") != meta["model"] {
 		t.Fatalf("lost model: %s", s.SavedModel("gateway:fixture"))
+	}
+}
+
+func TestInlineLegacyHistory(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	id := "legacy-conversation"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header := map[string]any{"schema_version": 1, "id": id, "workspace_root": repo, "conversation_language": "en", "created_at_ms": 1, "updated_at_ms": 2, "total_input_tokens": 20, "total_output_tokens": 5, "history_len": 1}
+	turn := map[string]any{"kind": "assistant", "user": map[string]any{"text": "question", "images": []any{}}, "assistant": "reply"}
+	header["history"] = []any{turn}
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(header)
+		requireOK(t, err)
+		requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	}
+	turn["execution"] = map[string]any{"tool_steps": []any{map[string]any{"calls": []any{"original call"}}}}
+	save()
+	if _, err := OpenStoredID(root, repo, id); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatal(err)
+	}
+	if _, err := openSnapshot(root, repo, id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial import committed: %v", err)
+	}
+	delete(turn, "execution")
+	save()
+	detail, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	if len(detail.History) != 1 || detail.History[0].User.Text != "question" || detail.History[0].Assistant == nil || *detail.History[0].Assistant != "reply" {
+		t.Fatal(detail)
+	}
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	u := s.state.ImportedUsage
+	if u == nil || u.Input == nil || *u.Input != 20 || u.Output == nil || *u.Output != 5 || len(s.state.TurnSeals) != 1 {
+		t.Fatal(u, s.state.TurnSeals)
 	}
 }

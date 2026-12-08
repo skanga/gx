@@ -18,7 +18,7 @@ import (
 	"gx/internal/model"
 )
 
-var legacyGeneratedID = regexp.MustCompile(`^[A-Za-z0-9_-]{12}$`)
+var legacySessionName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error) {
 	base, err := sessionCatalogDir(root)
@@ -117,7 +117,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
-	state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
+	if m.Version == 4 {
+		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
+	}
 	var hasTerminal bool
 	var children []legacyChild
 	var savedRules *savedPermissionState
@@ -140,7 +142,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		switch e.Name() {
 		case "terminal":
 			hasTerminal = info.IsDir()
-		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images", "artifacts":
+		case "events.jsonl", "recovery.json":
+			if m.Version < 4 {
+				return ErrUnsupportedVersion
+			}
+		case "history-cache.bin", "session.json", "session.lock", "owner.live", "tool-results", "logs", "images", "artifacts":
 		case "subagent":
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
 			if err != nil {
@@ -159,15 +165,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			return fmt.Errorf("legacy session contains %s, which gx cannot import yet", e.Name())
 		}
 	}
-	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
-	if err != nil && !(child != nil && errors.Is(err, os.ErrNotExist)) {
-		return err
-	}
-	var journal io.Reader = strings.NewReader("")
-	if f != nil {
-		defer f.Close()
-		journal = f
-	}
 	if m.Model != "" {
 		connection := string(m.Provider)
 		if connection == "" {
@@ -175,8 +172,25 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		}
 		state.Model = &modelPreference{Connection: connection, ID: m.Model}
 	}
-	if err = s.readLegacyTurns(&state, dir, journal); err != nil {
-		return err
+	if m.Version < 4 {
+		state.ImportedUsage = &model.Usage{Input: m.TotalInput, Output: m.TotalOutput}
+		if err := s.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, m.readInlineTurns); err != nil {
+			return err
+		}
+	} else {
+		f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
+		if err != nil && !(child != nil && errors.Is(err, os.ErrNotExist)) {
+			return err
+		}
+		var journal io.Reader = strings.NewReader("")
+		if f != nil {
+			defer f.Close()
+			journal = f
+		}
+
+		if err := s.readLegacyTurns(&state, dir, journal); err != nil {
+			return err
+		}
 	}
 	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
 		return err

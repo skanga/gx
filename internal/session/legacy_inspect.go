@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,20 +17,24 @@ import (
 )
 
 type legacyHeader struct {
-	Ultrafast *bool          `json:"ultrafast_mode"`
-	Provider  legacyProvider `json:"provider,omitempty"`
-	Model     string         `json:"model"`
-	Effort    string         `json:"effort"`
-	Fast      *bool          `json:"fast_mode"`
-	Version   int            `json:"schema_version"`
-	ID        string         `json:"id"`
-	Child     bool           `json:"subagent_child"`
-	Created   int64          `json:"created_at_ms"`
-	Updated   int64          `json:"updated_at_ms"`
-	Language  string         `json:"conversation_language"`
-	Workspace string         `json:"workspace_root"`
-	Origin    string         `json:"origin_workspace_root"`
-	Title     string         `json:"title"`
+	History     []json.RawMessage `json:"history,omitempty"`
+	HistoryLen  *int              `json:"history_len,omitempty"`
+	TotalInput  *int64            `json:"total_input_tokens,omitempty"`
+	TotalOutput *int64            `json:"total_output_tokens,omitempty"`
+	Ultrafast   *bool             `json:"ultrafast_mode"`
+	Provider    legacyProvider    `json:"provider,omitempty"`
+	Model       string            `json:"model"`
+	Effort      string            `json:"effort"`
+	Fast        *bool             `json:"fast_mode"`
+	Version     int               `json:"schema_version"`
+	ID          string            `json:"id"`
+	Child       bool              `json:"subagent_child"`
+	Created     int64             `json:"created_at_ms"`
+	Updated     int64             `json:"updated_at_ms"`
+	Language    string            `json:"conversation_language"`
+	Workspace   string            `json:"workspace_root"`
+	Origin      string            `json:"origin_workspace_root"`
+	Title       string            `json:"title"`
 }
 
 type legacyProvider string
@@ -85,10 +90,52 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	if meta.Provider != "" && !model.ValidModelID(meta.Model) {
 		return meta, ErrInvalidSessionFormat
 	}
-	if meta.Version != 4 {
+	if meta.Version == 1 || meta.Version == 2 {
+		if meta.History == nil || meta.HistoryLen == nil || *meta.HistoryLen != len(meta.History) {
+			return meta, ErrInvalidSessionFormat
+		}
+		if meta.Origin == "" {
+			meta.Origin = meta.Workspace
+		}
+	} else if meta.Version != 4 {
 		return meta, ErrUnsupportedVersion
 	}
 	return meta, nil
+}
+
+// readInlineTurns feeds summary-only history through the same replay path as
+// journal events. Refuse richer records until their fields can be preserved.
+func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
+	for _, raw := range m.History {
+		var turn struct {
+			Kind string
+			User struct {
+				Text   *string
+				Images []json.RawMessage
+			}
+			Assistant *string
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&turn); err != nil || turn.Kind != "assistant" || len(turn.User.Images) > 0 {
+			return ErrUnsupportedVersion
+		}
+		if turn.User.Text == nil || turn.Assistant == nil {
+			return ErrInvalidSessionFormat
+		}
+		user, _ := json.Marshal(map[string]any{"text": *turn.User.Text, "images": []any{}})
+		answer, _ := json.Marshal(map[string]string{"text": *turn.Assistant})
+		if err := emit(0, "user", user); err != nil {
+			return err
+		}
+		if err := emit(0, "assistant", answer); err != nil {
+			return err
+		}
+		if err := emit(0, "turn_completed", json.RawMessage(`{"files":[]}`)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // inspectLegacy reads the v1 event log without modifying the old session.
@@ -130,6 +177,14 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 	if meta.Child != child {
 		return result, os.ErrNotExist
 	}
+	result = Detail{ID: id, Kind: "session_detail", Created: meta.Created, Updated: meta.Updated, Language: meta.Language, History: []InspectTurn{}}
+	if meta.Version < 4 {
+		apply := fxDetailEvents(&result, "session.json")
+		seq := 0
+		err := meta.readInlineTurns(func(_ int64, kind string, payload json.RawMessage) error { seq++; return apply(seq, kind, payload) })
+		result.trimHistory(tail)
+		return result, err
+	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return result, fmt.Errorf("session %s is corrupt; run `gx session recover %s`", id, id)
@@ -138,7 +193,6 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 		return result, err
 	}
 	defer f.Close()
-	result = Detail{ID: id, Kind: "session_detail", Created: meta.Created, Updated: meta.Updated, Language: meta.Language, History: []InspectTurn{}}
 	lines := bufio.NewReader(f)
 	apply := fxDetailEvents(&result, "events.jsonl")
 	for seq := 1; ; seq++ {
@@ -324,6 +378,14 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 	if m.Workspace == "" || m.Origin == "" || m.Language == "" {
 		return s, ErrInvalidSessionFormat
 	}
+	s = Summary{ID: id, Workspace: m.Workspace, Origin: m.Origin, Language: m.Language, Updated: m.Updated, displaySummary: displaySummary{Created: m.Created, Title: m.Title}}
+	if s.Title == "" {
+		s.Title = "Untitled session"
+	}
+	if m.Version < 4 {
+		s.Turns = len(m.History)
+		return s, nil
+	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
 	if err != nil {
 		return s, err
@@ -332,10 +394,6 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return s, err
-	}
-	s = Summary{ID: id, Workspace: m.Workspace, Origin: m.Origin, Language: m.Language, Updated: m.Updated, displaySummary: displaySummary{Created: m.Created, Title: m.Title}}
-	if s.Title == "" {
-		s.Title = "Untitled session"
 	}
 	lines := bufio.NewReader(io.LimitReader(f, info.Size()))
 	for {

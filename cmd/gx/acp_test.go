@@ -733,3 +733,55 @@ func TestEditorWithoutProfileDirectory(t *testing.T) {
 		t.Fatalf("files in workspace after failed session: %v, %v", files, err)
 	}
 }
+
+func TestEditorLoadsLiteralLegacySessionID(t *testing.T) {
+	type obj = map[string]any
+	storage, repo := t.TempDir(), testutil.Workspace(t)
+	write := func(id string, updated int, history []obj) {
+		t.Helper()
+		dir := filepath.Join(storage, "sessions", id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(obj{"schema_version": 2, "id": id, "workspace_root": repo, "created_at_ms": 1, "updated_at_ms": updated, "conversation_language": "en", "history_len": len(history), "history": history, "total_input_tokens": 7, "total_output_tokens": 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("last", 2, []obj{{"kind": "assistant", "user": obj{"text": "older question", "images": []any{}}, "assistant": "saved answer"}})
+	write("more-recent", 4, []obj{})
+	factory := func(name string) *provider.Client {
+		return &provider.Client{Protocol: name, Model: "fixture", Connection: &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://local.invalid"}}
+	}
+	opts := editorOptions(storage, "auto", true, "", nil, nil, "local", "", []string{"local"}, factory, editorLaunch{})
+	for attempt := range 2 {
+		func() {
+			var replay []string
+			call, stop := openEditorTest(t, opts, &replay)
+			defer stop()
+			call("initialize", obj{"protocolVersion": 1})
+			list := call("session/list", obj{"cwd": repo})["result"].(obj)["sessions"].([]any)
+			if len(list) != 2 || list[0].(obj)["sessionId"] != "more-recent" || list[1].(obj)["sessionId"] != "last" {
+				t.Fatal(list)
+			}
+			loaded := call("session/load", obj{"sessionId": "last", "cwd": repo})
+			if loaded["error"] != nil || !slices.Equal(replay, []string{"older question", "saved answer"}) {
+				t.Fatal(loaded, replay)
+			}
+			if attempt == 0 {
+				empty := call("session/load", obj{"sessionId": "more-recent", "cwd": repo})
+				if empty["error"] != nil {
+					t.Fatal(empty)
+				}
+			}
+		}()
+		if attempt == 0 {
+			if err := os.RemoveAll(filepath.Join(storage, "sessions", "last")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
