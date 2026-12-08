@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/model"
 	"gx/internal/runner"
@@ -61,5 +63,54 @@ func TestSandboxPermissionCommand(t *testing.T) {
 	}
 	if _, err := call("remote", storage); err == nil || !strings.Contains(err.Error(), "cwd inside the workspace") {
 		t.Fatalf("outside cwd: %v", err)
+	}
+}
+
+func TestInterruptForegroundSandbox(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("provider fixture uses POSIX signal traps")
+	}
+	w := testWorkspace(t)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(w.hookTrustPath), "sandbox"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.sandbox = &runner.Config{GraceMS: 1000, Provider: []string{"/bin/sh", "-c",
+		`trap 'echo stopped > acknowledged; exit 0' TERM
+        echo ready > ready
+        while :; do sleep 1; done`}}
+	action, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"wait","runner":"remote","yield_time_ms":10000}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := action.Execute(ctx); done <- err }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(w.Root, "ready")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("provider exited before readiness: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("provider did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("interrupt returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider did not stop")
+	}
+	if _, err := os.Stat(filepath.Join(w.Root, "acknowledged")); err != nil {
+		t.Fatalf("provider did not acknowledge interrupt: %v", err)
 	}
 }

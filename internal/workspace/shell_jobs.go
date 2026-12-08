@@ -513,8 +513,13 @@ waiting:
 		if !started {
 			return "", cancelErr
 		}
-		j.cancel()
-		<-j.done
+		if cancelErr == context.Canceled && j.stopGrace > 0 {
+			// Give the provider time to stop its remote command after an interrupt.
+			_ = j.stop(context.WithoutCancel(ctx), false)
+		} else {
+			j.cancel()
+			<-j.done
+		}
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
