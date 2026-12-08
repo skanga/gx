@@ -213,3 +213,31 @@ func TestConcurrentRejectedToken(t *testing.T) {
 		t.Errorf("rotated %d times", exchanges.Load())
 	}
 }
+
+func TestCodexSessionFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	c := Client{AuthPath: filepath.Join(dir, "auth.json")}
+	if err := c.save(credentials{AccessToken: "fixture", RefreshToken: "refresh", AccountID: "account"}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "linked")
+	if err := os.Link(c.AuthPath, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if _, err := c.load(); err == nil {
+		t.Fatal("accepted hard-linked Codex credentials")
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(c.AuthPath, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	c.AuthPath = alias
+	if _, err := c.load(); err == nil {
+		t.Fatal("followed Codex credential symlink")
+	}
+}

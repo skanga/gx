@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/safepath"
 )
 
 // The pinned fx checkout uses this public client ID for the Codex browser flow.
@@ -184,21 +185,43 @@ func (a AuthStatus) String() string {
 
 func (c *Client) load() (credentials, error) {
 	var cred credentials
-	info, err := os.Lstat(c.AuthPath)
+	if c.AuthPath == "" {
+		return cred, ErrLoginRequired
+	}
+	// Accept profile directory aliases, including the standard macOS temp path.
+	// Resolve the directory only, then pin the credential file for the whole read.
+	abs, err := filepath.Abs(c.AuthPath)
+	if err != nil {
+		return cred, err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
 	if errors.Is(err, os.ErrNotExist) {
 		return cred, ErrLoginRequired
 	}
 	if err != nil {
 		return cred, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return cred, errors.New("credential file must be a private regular file")
+	f, err := safepath.OpenSessionFile(filepath.Join(dir, filepath.Base(abs)))
+	if errors.Is(err, os.ErrNotExist) {
+		return cred, ErrLoginRequired
 	}
-	data, err := os.ReadFile(c.AuthPath)
 	if err != nil {
 		return cred, err
 	}
-	if json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return cred, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return cred, errors.New("credential file must be a private regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	defer clear(data)
+	if err != nil {
+		return cred, err
+	}
+	if len(data) > 1<<20 || json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
 		return credentials{}, errors.New("invalid Codex credential file")
 	}
 	return cred, nil

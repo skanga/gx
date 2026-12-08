@@ -244,6 +244,20 @@ func ReadPrivateFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return readPrivateHandle(f, limit)
+}
+
+// ReadSessionFile also checks that the opened credential record has a single live link.
+func ReadSessionFile(path string, limit int64) ([]byte, error) {
+	f, err := safepath.OpenSessionFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readPrivateHandle(f, limit)
+}
+
+func readPrivateHandle(f *os.File, limit int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err

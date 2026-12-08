@@ -84,7 +84,7 @@ func readLogin(path string) (s deviceSession, err error) {
 	if _, err = os.Lstat(path); err != nil {
 		return
 	}
-	data, err := ReadPrivateFile(path, 64<<10)
+	data, err := ReadSessionFile(path, 64<<10)
 	if err != nil {
 		return s, err
 	}

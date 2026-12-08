@@ -31,7 +31,10 @@ func readRevocations(path string) ([]pendingRevocation, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	raw, err := ReadPrivateFile(path, 256<<10)
+	raw, err := ReadSessionFile(path, 256<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

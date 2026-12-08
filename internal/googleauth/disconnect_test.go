@@ -121,3 +121,23 @@ func TestMalformedGrantPreservesPendingRevocations(t *testing.T) {
 		t.Fatal("pending grant lost", err)
 	}
 }
+
+func TestGoogleRecordsRejectAdditionalHardLinks(t *testing.T) {
+	path := refreshFixture(t)
+	dir := filepath.Dir(path)
+	queue := filepath.Join(dir, RevocationsFile)
+	if err := savePending(queue, []pendingToken{{Token: "fixture", Saved: time.Now().UnixMilli()}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{path, queue} {
+		if err := os.Link(p, p+".link"); err != nil {
+			t.Skipf("filesystem cannot hard-link fixtures: %v", err)
+		}
+	}
+	if _, err := loadRecord(path); err == nil {
+		t.Fatal("accepted linked Google session")
+	}
+	if _, err := loadPending(queue); err == nil {
+		t.Fatal("accepted linked revocation queue")
+	}
+}

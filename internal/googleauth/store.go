@@ -78,7 +78,7 @@ func loadRecord(path string) (sessionRecord, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return r, err
 	}
-	data, err := gateway.ReadPrivateFile(path, recordLimit+8192)
+	data, err := gateway.ReadSessionFile(path, recordLimit+8192)
 	if err != nil {
 		return r, err
 	}

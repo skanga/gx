@@ -35,7 +35,10 @@ func loadPending(path string) ([]pendingToken, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	raw, err := gateway.ReadPrivateFile(path, recordLimit+8192)
+	raw, err := gateway.ReadSessionFile(path, recordLimit+8192)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
