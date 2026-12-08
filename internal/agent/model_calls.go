@@ -138,11 +138,11 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	}
 	var observedID uint64
 	if observer := a.Observer; observer != nil {
-		observedID = observer.BeginModel(name, purpose, history, tools)
-		ctx = model.WithModelEvents(ctx, model.ModelEvents{
-			Admitted:      func() { observer.ModelAdmitted(observedID) },
-			OutputStarted: func() { observer.ModelOutputStarted(observedID) },
-		})
+		choice := "auto"
+		if model.VisionRequired(ctx) {
+			choice = "required"
+		}
+		ctx, observedID = beginObservedModel(ctx, observer, ObservedModelRequest{Model: name, Purpose: purpose, ToolChoice: choice, History: history, Tools: tools})
 	}
 	var reply model.Message
 	var err error
@@ -173,35 +173,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	if attempt.automatic {
 		r.ResentAs = attempt.number
 	}
-	switch {
-	case ctx.Err() != nil || errors.Is(err, context.Canceled):
-		r.Outcome = "cancelled"
-	case err == nil || errors.Is(err, model.ErrOutputLimit):
-		r.Outcome = "completed"
-		switch {
-		case reply.OutputCut != nil || errors.Is(err, model.ErrOutputLimit):
-			r.Finish = "length"
-		case len(reply.Calls) > 0:
-			r.Finish = "tool_calls"
-		default:
-			r.Finish = "stop"
-		}
-		if attempt.number > 1 {
-			r.RecoveredOn = attempt.number
-		}
-	default:
-		r.Outcome, r.Failure = "failed", "provider_error"
-		var retry *model.RetryFailure
-		var classified interface{ FailureKind() string }
-		if errors.As(err, &retry) {
-			r.Failure = retry.Cause
-			r.RetryAfter = int64(retry.After / time.Second)
-		}
-		if errors.As(err, &classified) {
-			r.Failure = classified.FailureKind()
-		} else if errors.Is(err, model.ErrContextOverflow) {
-			r.Failure = "request_too_large"
-		}
+	setModelOutcome(&r, ctx, reply, err)
+	if r.Outcome == "completed" && attempt.number > 1 {
+		r.RecoveredOn = attempt.number
 	}
 	if a.Observer != nil {
 		a.Observer.EndModel(observedID, r, reply)
@@ -232,6 +206,55 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 		err = SummaryError{err}
 	}
 	return reply, err
+}
+
+func beginObservedModel(ctx context.Context, observer TurnObserver, request ObservedModelRequest) (context.Context, uint64) {
+	id := observer.BeginModel(request)
+	return model.WithModelEvents(ctx, model.ModelEvents{
+		Admitted:      func() { observer.ModelAdmitted(id) },
+		OutputStarted: func() { observer.ModelOutputStarted(id) },
+	}), id
+}
+
+func observeVisionRequest(observer TurnObserver, parentID string) model.VisionRequestObserver {
+	return func(ctx context.Context, name string, history []model.Message) (context.Context, func(model.Message, error)) {
+		ctx, id := beginObservedModel(ctx, observer, ObservedModelRequest{Model: name, Purpose: "vision", ParentCallID: parentID, ToolChoice: "none", History: history})
+		return ctx, func(reply model.Message, err error) {
+			var record model.CallRecord
+			setModelOutcome(&record, ctx, reply, err)
+			observer.EndModel(id, record, reply)
+		}
+	}
+}
+
+func setModelOutcome(r *model.CallRecord, ctx context.Context, reply model.Message, err error) {
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		r.Outcome = "cancelled"
+	case err == nil || errors.Is(err, model.ErrOutputLimit):
+		r.Outcome = "completed"
+		switch {
+		case reply.OutputCut != nil || errors.Is(err, model.ErrOutputLimit):
+			r.Finish = "length"
+		case len(reply.Calls) > 0:
+			r.Finish = "tool_calls"
+		default:
+			r.Finish = "stop"
+		}
+	default:
+		r.Outcome, r.Failure = "failed", "provider_error"
+		var retry *model.RetryFailure
+		var classified interface{ FailureKind() string }
+		if errors.As(err, &retry) {
+			r.Failure = retry.Cause
+			r.RetryAfter = int64(retry.After / time.Second)
+		}
+		if errors.As(err, &classified) {
+			r.Failure = classified.FailureKind()
+		} else if errors.Is(err, model.ErrContextOverflow) {
+			r.Failure = "request_too_large"
+		}
+	}
 }
 
 // ProviderTurnError distinguishes a failed editor model request from a failed

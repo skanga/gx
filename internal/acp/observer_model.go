@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"unicode/utf8"
 
+	"gx/internal/agent"
 	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
@@ -83,7 +84,9 @@ func (b *captureBudget) messages(messages []model.Message, newestFirst bool) []o
 	return result
 }
 
-func (t *observedTurn) BeginModel(name, purpose string, history []model.Message, tools []model.Tool) uint64 {
+func (t *observedTurn) BeginModel(request agent.ObservedModelRequest) uint64 {
+	history, tools := request.History, request.Tools
+	purpose := request.Purpose
 	t.nextModel++
 	if purpose == "turn" {
 		purpose = "agent"
@@ -92,7 +95,10 @@ func (t *observedTurn) BeginModel(name, purpose string, history []model.Message,
 	for system < len(history) && history[system].Role == "system" {
 		system++
 	}
-	data := object{"modelCallId": t.nextModel, "parentCallId": nil, "purpose": purpose, "model": name, "toolChoice": "auto", "maxOutputTokens": nil, "messageCount": len(history) - system}
+	data := object{"modelCallId": t.nextModel, "parentCallId": nil, "purpose": purpose, "model": request.Model, "toolChoice": request.ToolChoice, "maxOutputTokens": nil, "messageCount": len(history) - system}
+	if request.ParentCallID != "" {
+		data["parentCallId"] = request.ParentCallID
+	}
 	b := captureBudget{enabled: t.capture, remaining: observerContentLimit}
 	if t.capture {
 		data["messages"] = b.messages(history[system:], true)

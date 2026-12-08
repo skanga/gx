@@ -21,3 +21,15 @@ type VisionResult struct {
 	Success             bool
 	Usage               *Usage
 }
+
+// VisionRequestObserver follows one submitted batch, including an independently retried batch.
+type VisionRequestObserver func(context.Context, string, []Message) (context.Context, func(Message, error))
+type visionObserverKey struct{}
+
+func WithVisionRequestObserver(ctx context.Context, observe VisionRequestObserver) context.Context {
+	return context.WithValue(ctx, visionObserverKey{}, observe)
+}
+func VisionRequestObserverFrom(ctx context.Context) VisionRequestObserver {
+	observe, _ := ctx.Value(visionObserverKey{}).(VisionRequestObserver)
+	return observe
+}

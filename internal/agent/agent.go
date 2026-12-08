@@ -62,6 +62,13 @@ type UpdateRestart interface {
 	Pause(context.Context, string, <-chan struct{}, func() error) error
 }
 
+// ObservedModelRequest describes the request before the provider serializes it.
+type ObservedModelRequest struct {
+	Model, Purpose, ParentCallID, ToolChoice string
+	History                                  []model.Message
+	Tools                                    []model.Tool
+}
+
 // TurnObserver receives events on the goroutine running one agent turn.
 type TurnObserver interface {
 	BeginStep(uint64)
@@ -73,7 +80,7 @@ type TurnObserver interface {
 	EndPermission(model.Call, string, error)
 	BeginApproval(callID, label string, externalID uint64) uint64
 	EndApproval(id uint64, outcome string, err error)
-	BeginModel(name, purpose string, history []model.Message, tools []model.Tool) uint64
+	BeginModel(ObservedModelRequest) uint64
 	ModelAdmitted(id uint64)
 	ModelOutputStarted(id uint64)
 	EndModel(id uint64, record model.CallRecord, reply model.Message)
@@ -1536,6 +1543,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if a.Observer != nil {
 		a.Observer.BeginTool(call)
+		if call.Name == "vision" {
+			execCtx = model.WithVisionRequestObserver(execCtx, observeVisionRequest(a.Observer, call.ID))
+		}
 	}
 	output, runErr := action.Execute(execCtx)
 	// Keep a filesystem diagnostic valid JSON. Deliver any new project instructions

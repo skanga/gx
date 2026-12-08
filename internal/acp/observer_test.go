@@ -179,7 +179,7 @@ func TestObserverModelCapture(t *testing.T) {
 	for _, capture := range []bool{true, false} {
 		turn.capture = capture
 		wire.Reset()
-		turn.BeginModel("fixture", "turn", history, tools)
+		turn.BeginModel(agent.ObservedModelRequest{Model: "fixture", Purpose: "turn", ToolChoice: "auto", History: history, Tools: tools})
 		var frame struct {
 			Params struct {
 				ContentTruncated bool
