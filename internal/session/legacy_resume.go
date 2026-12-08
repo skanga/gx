@@ -70,7 +70,9 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 	if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		// A racing conversion can publish the snapshot before we take its lock.
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			err = s.importLegacy(source, repo, id, rebind)
+			var family legacyFamilyImport
+			defer family.close()
+			err = s.importLegacy(source, repo, id, rebind, nil, &family)
 		}
 	}
 	if err != nil {
@@ -80,7 +82,7 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 	return s, nil
 }
 
-func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
+func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyChild, family *legacyFamilyImport) error {
 	lockPath := filepath.Join(dir, "session.lock")
 	info, err := os.Lstat(lockPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -93,12 +95,12 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	family.locks = append(family.locks, lock)
 	m, err := readLegacyHeader(dir, id)
 	if err != nil {
 		return err
 	}
-	if m.Child || (!rebind && repo != m.Workspace) {
+	if m.Child != (child != nil) || (!rebind && repo != m.Workspace) {
 		return os.ErrNotExist
 	}
 	if filepath.Base(filepath.Dir(s.path)) != repositoryKey(m.Origin) {
@@ -106,6 +108,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 	}
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	var children []legacyChild
 	var savedRules *savedPermissionState
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -121,6 +124,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		}
 		switch e.Name() {
 		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images":
+		case "subagent":
+			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
+			if err != nil {
+				return err
+			}
 		case "client":
 			if err := restoreLegacyClient(filepath.Join(dir, e.Name()), &state); err != nil {
 				return err
@@ -135,10 +143,14 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		}
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
-	if err != nil {
+	if err != nil && !(child != nil && errors.Is(err, os.ErrNotExist)) {
 		return err
 	}
-	defer f.Close()
+	var journal io.Reader = strings.NewReader("")
+	if f != nil {
+		defer f.Close()
+		journal = f
+	}
 	if m.Model != "" {
 		connection := string(m.Provider)
 		if connection == "" {
@@ -146,12 +158,20 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 		}
 		state.Model = &modelPreference{Connection: connection, ID: m.Model}
 	}
-	if err = s.readLegacyTurns(&state, dir, f); err != nil {
+	if err = s.readLegacyTurns(&state, dir, journal); err != nil {
 		return err
 	}
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
 		state.SavedPermissions = savedRules
+	}
+	if child != nil {
+		if err := child.setChildWork(&state); err != nil {
+			return err
+		}
+	}
+	if err := s.restoreLegacyChildren(dir, &state, children, family); err != nil {
+		return err
 	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
 	title := m.Title

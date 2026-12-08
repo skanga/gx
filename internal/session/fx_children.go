@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -168,10 +169,16 @@ func inspectFXAddress(root string, parts []string, tail int) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	base = filepath.Join(base, "v2")
-	if err := checkStoreDirectory(base); err != nil {
+	v2 := filepath.Join(base, "v2")
+	if err := checkStoreDirectory(v2); err != nil {
 		return Detail{}, err
 	}
+	if _, err := os.Lstat(filepath.Join(v2, parts[0])); errors.Is(err, os.ErrNotExist) {
+		return inspectLegacyAddress(base, parts, tail)
+	} else if err != nil {
+		return Detail{}, err
+	}
+	base = v2
 	id := parts[0]
 	for i, name := range parts[1:] {
 		dir := filepath.Join(base, id)

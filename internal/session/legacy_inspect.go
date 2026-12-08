@@ -115,7 +115,11 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	dir := filepath.Join(base, id)
+	return inspectLegacyMember(filepath.Join(base, id), id, tail, false)
+}
+
+func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
+	var result Detail
 	if err := checkStoreDirectory(dir); err != nil {
 		return result, err
 	}
@@ -123,7 +127,7 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	if err != nil {
 		return result, err
 	}
-	if meta.Child {
+	if meta.Child != child {
 		return result, os.ErrNotExist
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
