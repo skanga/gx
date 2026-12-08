@@ -73,6 +73,8 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 	if err != nil {
 		r["status"], r["reason"] = "unavailable", "not_git"
 		switch {
+		case errors.Is(err, filelock.ErrBusy):
+			r["reason"] = "capture_locked"
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 			r["reason"] = "timeout"
 		case errors.Is(err, context.Canceled) || ctx.Err() != nil:
@@ -87,8 +89,6 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 			r["reason"] = "private_root"
 		case errors.Is(err, errForeignDir):
 			r["reason"] = "foreign_git_dir"
-		case errors.Is(err, filelock.ErrBusy):
-			r["reason"] = "capture_locked"
 		case !errors.Is(err, errNotGit):
 			r["status"], r["reason"] = "failed", "io_error"
 		}

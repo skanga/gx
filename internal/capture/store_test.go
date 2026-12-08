@@ -412,3 +412,78 @@ exec "$GX_FIXTURE_GIT" "$@"
 		}
 	}
 }
+
+func TestCaptureSkipsBusyMaintenance(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	repoGit(t, root, "init", "-q")
+	ctx := context.Background()
+	if _, err := save(ctx, root, profile, "one", "start"); err != nil {
+		t.Fatal(err)
+	}
+	stores, err := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
+	if err != nil || len(stores) != 1 {
+		t.Fatal(stores, err)
+	}
+	base := filepath.Dir(stores[0])
+	release, err := lockForMaintenance(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer release()
+		// The caller's deadline distinguishes a quick maintenance skip from
+		// a regular capture waiting out the whole budget.
+		ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		raw := Record(ctx, root, profile, "one", "end", "")
+		var got struct{ Status, Reason string }
+		if err := json.Unmarshal(raw, &got); err != nil || got.Status != "unavailable" || got.Reason != "capture_locked" || ctx.Err() != nil {
+			t.Fatalf("%s (%v)", raw, err)
+		}
+	}()
+	if fifo, err := exec.LookPath("mkfifo"); err == nil && runtime.GOOS != "windows" {
+		marker := filepath.Join(base, "maintenance.lock")
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec.Command(fifo, marker).Run(); err != nil {
+			t.Fatal(err)
+		}
+		hold, err := lockStore(ctx, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Opening the probe on a pipe must return even without a writer.
+		probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		unblock := time.AfterFunc(time.Second, func() {
+			if f, err := os.OpenFile(marker, os.O_RDWR, 0); err == nil {
+				f.Close()
+			}
+		})
+		probe, err := lockStore(probeCtx, base)
+		unblock.Stop()
+		cancel()
+		hold.Close()
+		if err == nil {
+			probe.Close()
+			t.Fatal("accepted a nonregular lock")
+		}
+		if !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("lock probe: %v", err)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An ordinary capture can hold the lock longer than maintenance's
+	// grace period and the next turn should still be able to acquire it.
+	hold, err := lockStore(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(450*time.Millisecond, func() { hold.Close() })
+	defer timer.Stop()
+	if _, err := save(ctx, root, profile, "two", "start"); err != nil {
+		t.Fatal(err)
+	}
+}

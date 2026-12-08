@@ -34,11 +34,19 @@ func SyncDir(path string) error {
 // Held observes an existing lease without creating a file. Readers share
 // their probe so they cannot make another observer report a live owner.
 func Held(path string) (bool, error) {
-	f, err := os.Open(path)
+	// Opening a replaced lock file must not wait for a FIFO writer.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, &os.PathError{Op: "lock", Path: path, Err: syscall.EINVAL}
+	}
 	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if err == syscall.EWOULDBLOCK {
 		return true, nil

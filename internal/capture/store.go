@@ -51,7 +51,7 @@ func save(parentCtx context.Context, folder, profile, session, phase string) (_ 
 	defer cancel()
 	setupComplete := false
 	defer func() {
-		if !setupComplete && err != nil && ctx.Err() != nil {
+		if !setupComplete && err != nil && !errors.Is(err, filelock.ErrBusy) && ctx.Err() != nil {
 			err = ctx.Err()
 		}
 	}()
@@ -396,16 +396,31 @@ func privateSubdir(path string) error {
 // its child's start capture frequently overlap in the same Git repository.
 func lockStore(ctx context.Context, base string) (*os.File, error) {
 	path := filepath.Join(base, "capture.lock")
+	var maintenanceSince time.Time
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		lock, err := filelock.Try(path)
 		if !errors.Is(err, filelock.ErrBusy) {
 			return lock, err
 		}
+		held, err := filelock.Held(filepath.Join(base, "maintenance.lock"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if !held {
+			maintenanceSince = time.Time{}
+		} else if maintenanceSince.IsZero() {
+			maintenanceSince = time.Now()
+		} else if time.Since(maintenanceSince) >= 250*time.Millisecond {
+			return nil, filelock.ErrBusy
+		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, filelock.ErrBusy
+			}
 			return nil, ctx.Err()
 		case <-time.After(15 * time.Millisecond):
 		}

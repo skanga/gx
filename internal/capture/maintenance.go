@@ -219,16 +219,31 @@ func verifyPruneStore(ctx context.Context, store string) error {
 	return nil
 }
 
+// While maintenance holds the capture lock, identify its owner so a turn
+// can stop waiting promptly even if repacking takes minutes.
+func lockForMaintenance(base string) (func(), error) {
+	capture, err := filelock.Try(filepath.Join(base, "capture.lock"))
+	if err != nil {
+		return nil, err
+	}
+	owner, err := filelock.Try(filepath.Join(base, "maintenance.lock"))
+	if err != nil {
+		capture.Close()
+		return nil, err
+	}
+	return func() { owner.Close(); capture.Close() }, nil
+}
+
 func prepareStore(ctx context.Context, store string) error {
 	base := filepath.Dir(store)
-	lock, err := filelock.Try(filepath.Join(base, "capture.lock"))
+	release, err := lockForMaintenance(base)
 	if errors.Is(err, filelock.ErrBusy) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer release()
 	if err := os.RemoveAll(filepath.Join(base, conversionScratch)); err != nil {
 		return err
 	}
@@ -304,11 +319,11 @@ func evict(ctx context.Context, root string, v *victim) error {
 		if slices.Contains(stores, r.store) {
 			continue
 		}
-		lock, err := filelock.Try(filepath.Join(filepath.Dir(r.store), "capture.lock"))
+		release, err := lockForMaintenance(filepath.Dir(r.store))
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer release()
 		if err := verifyPruneStore(ctx, r.store); err != nil {
 			return err
 		}
