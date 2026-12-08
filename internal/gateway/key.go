@@ -270,6 +270,56 @@ func StoreKey(prompt func() ([]byte, error)) (string, error) {
 func StoreGeminiKey(prompt func() ([]byte, error)) (string, error) {
 	return storeProfileKey(GeminiKeyFile, prompt)
 }
+
+// SaveGeminiKey stores a key supplied by the terminal's hidden input field.
+func SaveGeminiKey(ctx context.Context, key []byte) error {
+	key = bytes.Trim(key, " \t\r\n")
+	if !validKey(key) {
+		return errors.New("invalid Gemini API key")
+	}
+	path, err := ProfileKeyPath(GeminiKeyFile)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !useKeychain(GeminiKeyFile) {
+		return WritePrivateFile(path, key)
+	}
+
+	// Pass the secret on stdin. The service and account match the CLI keychain item.
+	const script = `ObjC.import("Security");
+ObjC.import("Foundation");
+function run(args) {
+    const ref = value => ObjC.castRefToObject(value);
+    const query = $.NSMutableDictionary.alloc.init;
+    query.setObjectForKey(ref($.kSecClassGenericPassword), ref($.kSecClass));
+    query.setObjectForKey($(args[0]), ref($.kSecAttrService));
+    query.setObjectForKey($("gx"), ref($.kSecAttrAccount));
+    const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+    const update = $.NSMutableDictionary.alloc.init;
+    update.setObjectForKey(data, ref($.kSecValueData));
+    let status = $.SecItemUpdate(query, update);
+    if (status === -25300) {
+        query.setObjectForKey(data, ref($.kSecValueData));
+        status = $.SecItemAdd(query, null);
+    }
+    if (status !== 0) throw new Error("Keychain write failed");
+}`
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script, keyService(path))
+	cmd.Stdin = bytes.NewReader(key)
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("could not save the Gemini API key to macOS Keychain")
+	}
+	return nil
+}
+
 func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, error) {
 	if filename == KeyFile && storedDisabled() {
 		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")

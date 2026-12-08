@@ -1718,7 +1718,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	acceptLoginInput := func(ev inputEvent) {
 		loginPaste.input(ev)
 		if ev.pasted && len(loginPaste.draft) > 0 && !loginPaste.tooLong {
-			t.print("Callback pasted. Press Enter to submit.\n")
+			if loginPaste.apiKey {
+				t.print("Key pasted. Press Enter to save.\n")
+			} else {
+				t.print("Callback pasted. Press Enter to submit.\n")
+			}
 		}
 	}
 	var pendingQuestions []question
@@ -1874,6 +1878,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	var switching *provider.Client
+	var restoreEcho func()
+	defer func() {
+		if restoreEcho != nil {
+			restoreEcho()
+		}
+	}()
 	var switchCtx context.Context
 	startSwitch := func(protocol string, login bool, source string) {
 		target := t.NewProvider(protocol)
@@ -1883,7 +1893,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		done = make(chan error, 1)
 		t.print("Connecting to " + protocol + "…\n")
 		var ui googleauth.LoginUI
-		if login && target.Protocol == "google" && target.Connection == nil {
+		var keyInput *loginInput
+		if login && source == profile.GeminiAPIKey {
+			if !t.raw && inputOK && term.IsTerminal(inputFile.Fd()) {
+				var err error
+				restoreEcho, err = hideInputEcho(inputFile)
+				if err != nil {
+					done <- fmt.Errorf("cannot hide key input: %w", err)
+					return
+				}
+			}
+			keyInput = &loginInput{apiKey: true, lines: make(chan string, 1)}
+			loginPaste = keyInput
+			wireClipboard.abandon()
+			prefix = "Gemini API key (hidden)> "
+			t.draw(prefix, &input)
+		} else if login && target.Protocol == "google" && target.Connection == nil {
 			loginPaste = &loginInput{lines: make(chan string, 4)}
 			prefix = "Callback URL> "
 			if t.raw {
@@ -1907,6 +1932,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 
 		}
 		go func(result chan error) {
+			if keyInput != nil {
+				line, err := keyInput.read(ctx)
+				if err == nil {
+					key := []byte(line)
+					err = gateway.SaveGeminiKey(ctx, key)
+					clear(key)
+				}
+				if err != nil {
+					result <- err
+					return
+				}
+				t.print("Gemini API key saved.\n")
+			}
 			if ui.Present != nil {
 				email, err := googleauth.Login(ctx, ui)
 				if err != nil {
@@ -2787,6 +2825,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			childFinished = nil
 		case err := <-done:
+			if restoreEcho != nil {
+				restoreEcho()
+				restoreEcho = nil
+			}
 			if loginPaste != nil {
 				wireClipboard.abandon()
 				clear(loginPaste.draft)
@@ -3824,7 +3866,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					source := picker.items[picker.selected].id
 					picker = nil
 					prefix = "gx> "
-					startSwitch("google", false, source)
+					switch source {
+					case "google_login":
+						startSwitch("google", true, "")
+					case "gemini_setup":
+						startSwitch("google", true, profile.GeminiAPIKey)
+					default:
+						startSwitch("google", false, source)
+					}
 					continue
 				}
 				if picker.label == "Provider" {
@@ -3836,11 +3885,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						client := t.NewProvider(target)
 						if client.Connection == nil {
 							picker = t.googleCredentialPicker(client)
-							if picker != nil {
-								prefix = picker.prefix()
-								t.drawPicker(picker, prefix)
-								continue
-							}
+							prefix = picker.prefix()
+							t.drawPicker(picker, prefix)
+							continue
 						}
 					}
 					if login && target == "gateway" {

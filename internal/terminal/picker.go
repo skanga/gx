@@ -546,13 +546,14 @@ func (t *Terminal) googleCredentialPicker(target *provider.Client) *sessionPicke
 	if key {
 		p.all = append(p.all, pickerItem{id: profile.GeminiAPIKey, text: "Gemini API key", search: "gemini api key"})
 	}
-	if len(p.all) == 0 {
-		return nil
-	}
 	selected := target.LocalAuth().Source
 	if key && selected != "Google AI Ultra plan" {
 		p.selected = len(p.all) - 1
 	}
+	p.all = append(p.all,
+		pickerItem{id: "google_login", text: "Sign in with Google", search: "sign in with google plan"},
+		pickerItem{id: "gemini_setup", text: "Paste Gemini API key", search: "paste gemini api key"},
+	)
 	p.items = p.all
 	p.showRows(t)
 	return p

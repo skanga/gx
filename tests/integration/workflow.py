@@ -8195,6 +8195,23 @@ if sys.platform.startswith("linux"):
     gemini_key = gemini_home / "gemini-api-key"
     assert b"gemini-paste-fixture" not in login.output
     assert gemini_key.read_bytes() == b"gemini-paste-fixture" and gemini_key.stat().st_mode & 0o777 == 0o600
+    picker = Terminal(extra_env=gemini_env)
+    for action in ("cancel", "invalid"):
+        picker.send(b"/provider")
+        picker.expect(b"Choose a provider")
+        picker.send(b"google")
+        picker.expect(b"Paste Gemini API key")
+        picker.send(b"paste")
+        picker.expect(b"Gemini API key (hidden)> ")
+        if action == "cancel":
+            os.write(picker.fd, b"cancel-fixture-key\x03")
+        else:
+            picker.send(b"invalid fixture key")
+            picker.expect(b"invalid Gemini API key")
+        picker.expect(b"gx> ")
+        assert gemini_key.read_bytes() == b"gemini-paste-fixture"
+    picker.close()
+    assert b"cancel-fixture-key" not in picker.output and b"invalid fixture key" not in picker.output
     for expected in (b"Signed out of Google.", b"No Google API key found."):
         logout = subprocess.run([binary, "logout", "google"], cwd=repo, env=dict(os.environ, **gemini_env),
                                 check=True, capture_output=True)

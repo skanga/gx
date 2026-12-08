@@ -71,3 +71,17 @@ func terminalPromptReader(file *os.File, buffered []byte, limit int) func(contex
 		}
 	}
 }
+
+func hideInputEcho(file *os.File) (func(), error) {
+	fd := int(file.Fd())
+	state, err := unix.IoctlGetTermios(fd, getPromptMode)
+	if err != nil {
+		return nil, err
+	}
+	hidden := *state
+	hidden.Lflag &^= unix.ECHO | unix.ECHONL
+	if err := unix.IoctlSetTermios(fd, setPromptMode, &hidden); err != nil {
+		return nil, err
+	}
+	return func() { _ = unix.IoctlSetTermios(fd, setPromptMode, state) }, nil
+}
