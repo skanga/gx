@@ -32,9 +32,11 @@ type syncEntry struct {
 }
 
 type syncListing struct {
-	nodes    map[string]os.FileInfo
-	missing  []string
-	complete bool
+	excludes            string
+	excludesUnavailable bool
+	nodes               map[string]os.FileInfo
+	missing             []string
+	complete            bool
 }
 
 func validSyncName(rel string) bool {
@@ -107,6 +109,12 @@ func listSyncFiles(ctx context.Context, root string, includes []string) (syncLis
 		if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
 			return l, errors.New("could not read repository ignore rules")
 		}
+	}
+	if report.Repository {
+		var available bool
+		l.excludes, available = filetree.SandboxExcludes(ctx, root, func(rel string) bool { return l.nodes[rel] != nil })
+		l.excludesUnavailable = !available
+		l.complete = l.complete && available
 	}
 	l.complete = l.complete && !report.Unreadable && report.Overlong == 0
 	err := l.addRoots(ctx, root, includes)

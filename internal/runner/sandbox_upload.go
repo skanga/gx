@@ -78,6 +78,9 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 			return err
 		}
 		meta := map[string]string{}
+		if !listing.excludesUnavailable {
+			updateSyncMetadata(manifest, meta, "excludes", ".git/info/exclude", listing.excludes)
+		}
 		if len(plan.removed) > 0 {
 			meta[".git/fx-delete-"+runID] = nulList(plan.removed)
 		}
@@ -135,29 +138,8 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 		if len(next) > 64<<20 {
 			return errors.New("sync record exceeds 64 MiB")
 		}
-		for first := 0; ; {
-			last := first
-			var size int64
-			for last < len(plan.changed) {
-				n := plan.changed[last].record.Size
-				if last > first && size+n > 32<<20 {
-					break
-				}
-				size += n
-				last++
-			}
-			final := last == len(plan.changed)
-			var metadata map[string]string
-			if final {
-				metadata = meta
-			}
-			if err := s.uploadChunk(ctx, root, session.ID, plan.changed[first:last], metadata); err != nil {
-				return err
-			}
-			if final {
-				break
-			}
-			first = last
+		if err := s.uploadChunks(ctx, root, session.ID, plan.changed, meta); err != nil {
+			return err
 		}
 		if err := replaceRecord(s.dir, "manifest.json", next); err != nil {
 			return err
@@ -167,6 +149,34 @@ func (s persistentSandbox) uploadWorkspace(ctx context.Context, root, runID stri
 		return nil
 	})
 	return state, report, err
+}
+
+func (s persistentSandbox) uploadChunks(ctx context.Context, root, id string, changes []syncEntry, meta map[string]string) error {
+	for first := 0; ; {
+		last := first
+		var size int64
+		for last < len(changes) {
+			n := changes[last].record.Size
+			if last > first && size+n > 32<<20 {
+				break
+			}
+			size += n
+			last++
+		}
+		final := last == len(changes)
+		var metadata map[string]string
+		if final {
+			metadata = meta
+		}
+		if err := s.uploadChunk(ctx, root, id, changes[first:last], metadata); err != nil {
+			return err
+		}
+		if final {
+			break
+		}
+		first = last
+	}
+	return nil
 }
 
 func pendingOnDisk(dir *os.File) bool {
@@ -194,6 +204,8 @@ func updateSyncMetadata(manifest map[string]json.RawMessage, meta map[string]str
 	manifest[key], _ = json.Marshal(digest)
 }
 
+var errUploadFolderMissing = errors.New("the sandbox upload folder is missing")
+
 func (s persistentSandbox) uploadChunk(ctx context.Context, root, session string, entries []syncEntry, metadata map[string]string) error {
 	f, err := os.CreateTemp(s.dir.Name(), ".fx-chunk-*")
 	if err != nil {
@@ -219,6 +231,13 @@ func (s persistentSandbox) uploadChunk(ctx context.Context, root, session string
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 400 {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, (256<<10)+1))
+		var problem struct{ Error struct{ Stderr string } }
+		if err == nil && len(raw) <= 256<<10 && json.Unmarshal(raw, &problem) == nil && strings.Contains(problem.Error.Stderr, "Cannot open") {
+			return errUploadFolderMissing
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == 404 || resp.StatusCode == 410 || resp.StatusCode == 401 || resp.StatusCode == 403 {
 			return &sandboxStatus{code: resp.StatusCode, detail: "the workspace upload was refused"}

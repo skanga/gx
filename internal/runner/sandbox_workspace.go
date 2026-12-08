@@ -44,18 +44,24 @@ func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push 
 	var prepared sandboxSession
 	_, err := s.withSession(ctx, func(session sandboxSession, created bool) error {
 		root := sandboxPath(root)
-		for attempt := 0; ; attempt++ {
+		repaired, recovered := false, false
+		for {
 			sizeNote, err := s.applySize(ctx, &session)
 			if err == nil {
 				var gen string
 				gen, err = s.prepareWorkspace(ctx, session, root, created)
 				if err == nil {
-					err = push(session, gen, sizeNote, attempt > 0)
+					err = push(session, gen, sizeNote, recovered)
 				}
 			}
 			if err == nil {
 				prepared = session
 				return nil
+			}
+			if errors.Is(err, errUploadFolderMissing) && !repaired {
+				repaired = true
+				created = true // Recreate the folder and invalidate the old file baseline.
+				continue
 			}
 			if !isSandboxStatus(err, 404) && !isSandboxStatus(err, 410) {
 				return err
@@ -67,9 +73,10 @@ func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push 
 			if saveErr := s.saveSession(session); saveErr != nil {
 				return saveErr
 			}
-			if attempt > 0 {
+			if recovered {
 				return err
 			}
+			recovered = true
 			session, created, err = s.establish(ctx, time.Now())
 			if err != nil {
 				return err

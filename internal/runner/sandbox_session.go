@@ -136,21 +136,28 @@ func (s persistentSandbox) resumeOrCreate(ctx context.Context, name string) (san
 func (s persistentSandbox) call(ctx context.Context, name string, create bool) (sandboxSession, error) {
 	team := url.QueryEscape(s.team)
 	path := "/v2/sandboxes/" + url.PathEscape(name) + "?projectId=" + url.QueryEscape(s.project) + "&resume=true&teamId=" + team
-	method, step := http.MethodGet, "resume"
-	var body io.Reader
 	if create {
-		method, step = http.MethodPost, "create"
-		path = "/v3/sandboxes?teamId=" + team
-		request := map[string]any{"name": name, "projectId": s.project, "persistent": true, "timeout": 2700000}
-		if s.vcpus != 0 {
-			request["resources"] = map[string]int{"vcpus": s.vcpus}
-		}
-		data, err := json.Marshal(request)
-		if err != nil {
-			return sandboxSession{}, err
-		}
-		body = bytes.NewReader(data)
+		return s.createSandbox(ctx, name, nil)
 	}
+	return s.sessionRequest(ctx, name, "resume", http.MethodGet, path, nil)
+}
+
+func (s persistentSandbox) createSandbox(ctx context.Context, name string, network *sandboxNetwork) (sandboxSession, error) {
+	request := map[string]any{"name": name, "projectId": s.project, "persistent": network == nil, "timeout": 2700000}
+	if network != nil {
+		request["networkPolicy"] = network
+	}
+	if s.vcpus != 0 {
+		request["resources"] = map[string]int{"vcpus": s.vcpus}
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return sandboxSession{}, err
+	}
+	return s.sessionRequest(ctx, name, "create", http.MethodPost, "/v3/sandboxes?teamId="+url.QueryEscape(s.team), bytes.NewReader(data))
+}
+
+func (s persistentSandbox) sessionRequest(ctx context.Context, name, step, method, path string, body io.Reader) (sandboxSession, error) {
 	resp, err := s.login.send(ctx, method, path, body)
 	if err != nil {
 		return sandboxSession{}, fmt.Errorf("the Vercel sandbox could not start: %w", err)

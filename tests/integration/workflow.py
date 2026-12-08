@@ -246,6 +246,9 @@ credits_release = threading.Event()
 
 mcp_reject_saved_access = False
 
+isolated_names = []
+isolated_deleted = []
+
 class Fixture(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -253,6 +256,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/v2/sandboxes?") and "namePrefix=" in self.path:
+            self.mcp_reply(200, b'{"sandboxes":[]}')
+            return
         remote = {
             "/v2/user": {"user": {"id": "usr_test", "defaultTeamId": "team_default"}},
             "/v2/teams/new-team": {"id": "team_test", "slug": "new-team", "name": "Fixture Team"},
@@ -437,6 +443,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_DELETE(self):
+        if self.path.startswith("/v2/sandboxes/fx-iso-"):
+            isolated_deleted.append(urlsplit(self.path).path.rsplit("/", 1)[-1])
+            self.mcp_reply(200, b"{}")
+            return
         assert self.path == "/mcp/legacy" or self.path.startswith("/mcp/direct-")
         assert self.headers.get("Mcp-Session-Id") == ("legacy-2" if self.path == "/mcp/direct-expire" else "legacy-session")
         mcp_http_methods.append("DELETE")
@@ -586,19 +596,39 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/v3/sandboxes?teamId=team_test":
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.mcp_reply(503, b'{"error":{"message":"fixture provisioning refused"}}')
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if request["persistent"]:
+                self.mcp_reply(503, b'{"error":{"message":"fixture provisioning refused"}}')
+                return
+            assert request["networkPolicy"] == {"mode": "deny-all"}
+            isolated_names.append(request["name"])
+            reply = {"sandbox": {"vcpus": 2, "expiresAt": int(time.time()*1000) + 3600000},
+                     "session": {"id": "iso-fixture"}}
+            self.mcp_reply(201, json.dumps(reply).encode())
             return
-        if self.path == "/v2/sandboxes/sessions/cli-fixture/cmd?teamId=cli-team":
+        if self.path == "/v2/sandboxes/sessions/iso-fixture/fs/write?teamId=team_test":
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                assert ".git/fx-pushed" in archive.getnames()
+            self.mcp_reply(200, b"{}")
+            return
+        if self.path in ("/v2/sandboxes/sessions/cli-fixture/cmd?teamId=cli-team",
+                         "/v2/sandboxes/sessions/iso-fixture/cmd?teamId=team_test"):
+            isolated = "iso-fixture" in self.path
             assert self.headers["Authorization"] == "Bearer fx-test-token"
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             code, output, stderr = 0, "", ""
-            if body["command"] == "cat":
+            if isolated and not body.get("cwd"):
+                output = "user" if body["command"] == "id" else ""
+            elif isolated and body["args"][-1] == "touch misplaced-sandbox-command":
+                assert not body["env"]
+                output = "isolated fixture ran\n"
+            elif body["command"] == "cat":
                 output = "generation"
             elif body["args"][-1] == "exit 7":
                 code, output = 7, "command output\n"
             else:
-                assert body["command"] == "bash" and body["cwd"] == str(cli_workspace)
+                assert body["command"] == "bash" and body["cwd"] == str(repo if isolated else cli_workspace)
                 stamp = body["args"][3]
                 assert re.fullmatch("fx-stamp-[0-9a-f]{16}", stamp)
                 data = io.BytesIO()
@@ -4606,6 +4636,25 @@ assert (record["version"], record["team_id"], record["project_id"]) == (1, "team
 saved_config = json.loads((sandbox_dir / "config.json").read_text())
 assert saved_config["rules"] == [{"command": "touch *", "runner": "remote"}]
 assert saved_config["remote"]["user_id"] == "usr_test"
+
+# Run an isolated shell tool through the terminal and shared consent flow.
+saved_config["rules"][0]["runner"] = "isolated"
+(sandbox_dir / "config.json").write_text(json.dumps(saved_config))
+t = Terminal(extra_env={**sandbox_env, "HOME": str(login_home), "XDG_DATA_HOME": str(login_home),
+                        "VERCEL_TOKEN": "test-env-secret", "GX_FIXTURE_RUNNER_PIPE": "1",
+                        "GX_TEST_VERCEL_API_URL": f"http://127.0.0.1:{server.server_port if server else 80}"},
+             flags=("-mode", "full-access"), second_http=True)
+t.send(b"Run the isolated test.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+result = requests[-1]["messages"][-1]["content"]
+assert "isolated fixture ran" in result and "1 file saved in " in result, result
+outputs = list((sandbox_dir / "state" / repo_key / "runs").glob("*/returned.txt"))
+assert len(outputs) == 1 and outputs[0].read_bytes() == b"hello"
+assert isolated_names == isolated_deleted and len(isolated_names) == 1
+assert not (repo / "returned.txt").exists() and not (repo / "misplaced-sandbox-command").exists()
+t.close()
+requests.clear()
 
 # Exercise the compiled child directly. The restricted fixture passes its HTTP
 # connection on inherited pipes, which are available to this child.

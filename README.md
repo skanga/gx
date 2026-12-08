@@ -203,6 +203,17 @@ Run `gx config set experimental.sandbox_execution true`, then create `sandbox/co
 
 Start a new interactive session and confirm the team and project when gx asks. gx uploads the repository files selected by Git and any configured includes, streams the command output, and brings changed files back for review. A failed test keeps its exit status. If the file transfer back fails after the test finishes, the next remote command retries the transfer.
 
+Use `isolated` for a fresh sandbox per command. Its default network policy is `deny-all`. To allow a domain, define a profile and select it in the rule.
+
+```json
+{
+  "profiles": {"go-test": ["--allow-domain", "proxy.golang.org"]},
+  "rules": [{"command": "go test*", "runner": "isolated:go-test"}]
+}
+```
+
+Isolated runs upload tracked and unignored workspace files. After a command exits, gx prints the local run directory containing its changed files and deletes the sandbox. You can review those files before copying any into your checkout.
+
 To use an installed provider executable, add its path and fixed arguments to `provider`.
 
 ```json

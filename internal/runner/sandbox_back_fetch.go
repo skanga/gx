@@ -158,14 +158,14 @@ func parseBackNotes(raw string) backNotes {
 
 // Stage the bounded reply privately before changing the checkout. This also
 // allows root notes on stderr to arrive after the archive on stdout.
-func (s persistentSandbox) fetchBack(ctx context.Context, session sandboxSession, runID string, pending []backStamp, spent []string, baselines map[string]map[string]backFile, a backArchive) (backReport, backNotes, error) {
+func (s persistentSandbox) fetchBack(ctx context.Context, session sandboxSession, root, runID string, pending []backStamp, spent []string, baselines map[string]map[string]backFile, a backArchive) (backReport, backNotes, error) {
 	var report backReport
 	var notes backNotes
 	args, err := backArgs(runID, pending, spent)
 	if err != nil {
 		return report, notes, err
 	}
-	body, err := json.Marshal(map[string]any{"command": "bash", "args": args, "cwd": sandboxPath(a.root), "wait": true, "logs": true, "env": map[string]string{}})
+	body, err := json.Marshal(map[string]any{"command": "bash", "args": args, "cwd": sandboxPath(root), "wait": true, "logs": true, "env": map[string]string{}})
 	if err != nil {
 		return report, notes, err
 	}

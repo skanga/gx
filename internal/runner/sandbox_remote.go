@@ -67,17 +67,10 @@ func (s persistentSandbox) expireSession(ctx context.Context, id string) error {
 }
 
 func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout, stderr io.Writer) int {
-	before := func(err error) int {
-		if ctx.Err() != nil {
-			fmt.Fprintln(stderr, "gx: stopped before the command was sent")
-			return 143
-		}
-		fmt.Fprintln(stderr, "gx: did not run:", gateway.SafeLine(err.Error()))
-		return 125
-	}
+
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return before(err)
+		return refuseRemote(ctx, stderr, err)
 	}
 	id := hex.EncodeToString(nonce[:])
 	root := run.flags["--root"]
@@ -92,7 +85,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 		var report syncReport
 		state, report, err = s.uploadWorkspace(ctx, root, id, run.include, run.bringBack)
 		if err != nil {
-			return before(err)
+			return refuseRemote(ctx, stderr, err)
 		}
 		if report.SizeNote != "" {
 			fmt.Fprintln(stderr, "gx:", report.SizeNote)
@@ -107,7 +100,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 			result = commandResult{Code: 125}
 		} else {
 			if ctx.Err() != nil {
-				return before(ctx.Err())
+				return refuseRemote(ctx, stderr, ctx.Err())
 			}
 			result, err = s.executeCommand(ctx, state, run, id, stdout, stderr)
 		}
@@ -117,7 +110,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 			break
 		}
 		if expireErr := s.expireSession(ctx, state.ID); expireErr != nil {
-			return before(expireErr)
+			return refuseRemote(ctx, stderr, expireErr)
 		}
 		if attempt > 0 || report.Recovered {
 			break
@@ -129,29 +122,10 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 		}
 	}
 	if err != nil {
-		if errors.Is(err, errStoppedBeforeSend) {
-			return before(err)
+		if result.Code != 125 && !errors.Is(err, errStoppedBeforeSend) {
+			pending(nil)
 		}
-		if errors.Is(err, errCwdRefused) {
-			return 125
-		}
-		if result.Code == 125 {
-			return before(err)
-		}
-		pending(nil)
-		switch {
-		case result.Code == 143 && result.Confirmed:
-			fmt.Fprintln(stderr, "gx: stopped; the remote command was killed")
-		case result.Code == 143:
-			fmt.Fprintln(stderr, "gx: stopped; the remote command may still be running")
-		case isSandboxStatus(err, 404) || isSandboxStatus(err, 410):
-			fmt.Fprintln(stderr, "gx: the sandbox session ended")
-		case result.ID != "":
-			fmt.Fprintf(stderr, "gx: lost contact with remote command %s; its result is unknown\n", gateway.SafeLine(result.ID))
-		default:
-			fmt.Fprintln(stderr, "gx: result unknown; the remote command may have run")
-		}
-		return result.Code
+		return reportCommandError(ctx, result, err, stderr)
 	}
 	report, err := s.returnWorkspace(ctx, state, root, id, run.bringBack, baseline)
 	if err != nil {
@@ -176,4 +150,37 @@ func fileNoun(n int) string {
 		return "file"
 	}
 	return "files"
+}
+
+func refuseRemote(ctx context.Context, stderr io.Writer, err error) int {
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "gx: stopped before the command was sent")
+		return 143
+	}
+	fmt.Fprintln(stderr, "gx: did not run:", gateway.SafeLine(err.Error()))
+	return 125
+}
+func reportCommandError(ctx context.Context, result commandResult, err error, stderr io.Writer) int {
+	if errors.Is(err, errStoppedBeforeSend) {
+		return refuseRemote(ctx, stderr, err)
+	}
+	if errors.Is(err, errCwdRefused) {
+		return 125
+	}
+	if result.Code == 125 {
+		return refuseRemote(ctx, stderr, err)
+	}
+	switch {
+	case result.Code == 143 && result.Confirmed:
+		fmt.Fprintln(stderr, "gx: stopped; the remote command was killed")
+	case result.Code == 143:
+		fmt.Fprintln(stderr, "gx: stopped; the remote command may still be running")
+	case isSandboxStatus(err, 404) || isSandboxStatus(err, 410):
+		fmt.Fprintln(stderr, "gx: the sandbox session ended")
+	case result.ID != "":
+		fmt.Fprintf(stderr, "gx: lost contact with remote command %s; its result is unknown\n", gateway.SafeLine(result.ID))
+	default:
+		fmt.Fprintln(stderr, "gx: result unknown; the remote command may have run")
+	}
+	return result.Code
 }

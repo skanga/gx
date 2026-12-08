@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"gx/internal/gateway"
 	"gx/internal/safepath"
 )
 
@@ -225,7 +224,7 @@ func runBuiltin(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			if run.flags["--mode"] == "remote" {
 				return client.runRemote(ctx, run, stdout, stderr)
 			}
-			err = errors.New("the command requires the isolated runner, which is unavailable")
+			return client.runIsolated(ctx, run, stdout, stderr)
 		}
 	}
 	fmt.Fprintln(stderr, "gx: did not run:", err)
@@ -238,11 +237,6 @@ func (r builtinRun) openSandbox() (persistentSandbox, error) {
 	actual := sha256.Sum256([]byte(login.token))
 	if err != nil || subtle.ConstantTimeCompare(actual[:], expected) != 1 {
 		return persistentSandbox{}, errors.New("the Vercel login changed during the call")
-	}
-	if r.flags["--mode"] == "isolated" {
-		if argument, ok := unknownNetworkArgument(r.profileArgs); ok {
-			return persistentSandbox{}, fmt.Errorf("profile %s has an unknown argument %s", gateway.SafeLine(r.flags["--profile"]), gateway.SafeLine(argument))
-		}
 	}
 	state := r.flags["--state"]
 	var dir *os.File
@@ -260,35 +254,4 @@ func (r builtinRun) openSandbox() (persistentSandbox, error) {
 	}
 	cpus, _ := strconv.Atoi(strings.ReplaceAll(r.flags["--vcpus"], "_", ""))
 	return persistentSandbox{login: login, team: r.flags["--team"], project: r.flags["--project"], vcpus: cpus, dir: dir}, nil
-}
-
-// Isolated profiles either select a network mode or list allowed domains.
-func unknownNetworkArgument(args []string) (string, bool) {
-	var mode, domains bool
-	for len(args) > 0 {
-		flag := args[0]
-		if len(args) < 2 {
-			return flag, true
-		}
-		value := args[1]
-		switch flag {
-		case "--network":
-			if mode || domains {
-				return flag, true
-			}
-			if value != "deny-all" && value != "allow-all" {
-				return value, true
-			}
-			mode = true
-		case "--allow-domain":
-			if mode || value == "" {
-				return flag, true
-			}
-			domains = true
-		default:
-			return flag, true
-		}
-		args = args[2:]
-	}
-	return "", false
 }

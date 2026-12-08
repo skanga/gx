@@ -255,7 +255,7 @@ func (s persistentSandbox) returnWorkspace(ctx context.Context, session sandboxS
 		}
 		return journal.Sync()
 	}}
-	report, notes, err := s.fetchBack(ctx, session, runID, stamps, m.spent, baselines, a)
+	report, notes, err := s.fetchBack(ctx, session, root, runID, stamps, m.spent, baselines, a)
 	if err != nil {
 		return report, err
 	}
