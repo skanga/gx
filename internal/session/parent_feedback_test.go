@@ -59,3 +59,28 @@ func TestParentFeedbackCapacityAndReplay(t *testing.T) {
 		t.Fatal("applied feedback still counts against capacity")
 	}
 }
+
+func TestParentRetryEligibilityBelongsToDelegatedWork(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	credit := RequestRetry{CreditsNotice: "Out of credits"}
+	rejected := RequestRetry{RejectedNotice: "Rejected"}
+	if err := s.BeginRecoveryWait(&credit, "first"); err != nil {
+		t.Fatal(err)
+	}
+	// A provider reply clears request-level retry metadata between tool steps.
+	if err := s.Append(model.Message{Role: "assistant", Calls: []model.Call{{ID: "read", Name: "read_file", Arguments: "{}"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginRecoveryWait(&rejected, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if rejected.ParentMayRetry() {
+		t.Fatal("a rejection after an earlier credit wait allowed a parent retry")
+	}
+	if err := s.BeginRecoveryWait(&rejected, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if !rejected.ParentMayRetry() {
+		t.Fatal("earlier work consumed the next task's parent retry")
+	}
+}

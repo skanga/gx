@@ -152,7 +152,8 @@ func (s *Session) StartRequest(parent context.Context, partial string) (context.
 		return nil, nil, err
 	}
 	next := s.state
-	if len(next.PendingSteering) > 0 {
+	held := next.RequestRetry != nil && next.RequestRetry.WaitingForChoice() && !next.RequestRetry.ParentMayRetry()
+	if len(next.PendingSteering) > 0 && (!held || slices.ContainsFunc(next.PendingSteering, func(m model.Message) bool { return m.ParentFeedbackID == "" })) {
 		next.RequestRetry = nil
 		next.Messages = slices.Clone(next.Messages)
 		if partial != "" {
@@ -270,7 +271,7 @@ func (s *Session) PostParentFeedback(workID, callID, text, rule string) (string,
 	if err := s.save(next); err != nil {
 		return "", err
 	}
-	if next.RequestRetry != nil && next.RequestRetry.RejectedNotice != "" && s.cancelRequest != nil {
+	if next.RequestRetry != nil && next.RequestRetry.ParentMayRetry() && s.cancelRequest != nil {
 		s.cancelRequest(ErrSteered)
 	}
 	if s.steeringQueued != nil {

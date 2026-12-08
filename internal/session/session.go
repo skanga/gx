@@ -89,6 +89,7 @@ type snapshot struct {
 	ChildWork         *ChildWork                 `json:",omitempty"`
 	ClosedChildren    map[string]string          `json:",omitempty"`
 	PendingProgress   *model.TurnSummary         `json:",omitempty"`
+	ChildWaitWorkID   string                     `json:",omitempty"` // Work whose first recovery prompt has already been shown.
 	RequestRetry      *RequestRetry              `json:",omitempty"`
 	AgentProfile      *profile.AgentProfile      `json:",omitempty"`
 	// An unanswered task removed during crash recovery still counts as started.
@@ -1233,6 +1234,15 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 	next := s.state
 	if next.SuspendedSystem == nil {
 		return "", false, errors.New("no pending turn")
+	}
+	// Older sessions recorded the open wait without its work ID.
+	if next.ChildWaitWorkID == "" && next.RequestRetry != nil && next.RequestRetry.WaitingForChoice() {
+		for i := len(next.Messages) - 1; i >= 0; i-- {
+			if next.Messages[i].Role == "user" {
+				next.ChildWaitWorkID = next.Messages[i].ChildWorkID
+				break
+			}
+		}
 	}
 	if next.TurnRunning {
 		if next.TurnCrashes >= 2 {

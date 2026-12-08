@@ -12,6 +12,7 @@ type RequestRetry struct {
 	ServerStreak        int
 	FilterResends       int
 	AwaitFilterChoice   bool
+	RepeatedChildWait   bool   `json:",omitempty"`
 	RejectedNotice      string `json:",omitempty"`
 	AwaitShorterRequest bool   `json:",omitempty"`
 	DailyLimitModel     string `json:",omitempty"`
@@ -25,6 +26,46 @@ type RequestRetry struct {
 
 func (r RequestRetry) WaitingForChoice() bool {
 	return r.CreditsNotice != "" || r.RejectedNotice != "" || r.AwaitShorterRequest || r.AwaitFilterChoice
+}
+
+func (r RequestRetry) ParentMayRetry() bool {
+	return r.RejectedNotice != "" && !r.RepeatedChildWait
+}
+
+// BeginRecoveryWait records the work and the prompt together. A later model
+// step can start a fresh retry sequence within the same delegated work.
+func (s *Session) BeginRecoveryWait(r *RequestRetry, workID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	saved := *r
+	saved.RepeatedChildWait = workID != "" && next.ChildWaitWorkID == workID
+	next.ChildWaitWorkID = workID
+	next.RequestRetry = &saved
+	if err := s.saveMetadata(next); err != nil {
+		return err
+	}
+	*r = saved
+	if saved.ParentMayRetry() && len(next.PendingSteering) > 0 && s.cancelRequest != nil {
+		s.cancelRequest(ErrSteered)
+	}
+	return nil
+}
+
+// A person continuing a held request also releases queued parent feedback.
+// Rebuild the request with that feedback before sending it.
+func (s *Session) ContinueWithQueuedFeedback(r RequestRetry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if len(next.PendingSteering) == 0 {
+		return nil
+	}
+	next.RequestRetry = &r
+	if err := s.saveMetadata(next); err != nil {
+		return err
+	}
+	return ErrSteered
 }
 
 func (s *Session) RequestRetry() RequestRetry {
@@ -55,13 +96,7 @@ func (s *Session) SaveRequestRetry(r RequestRetry, automaticResend bool) error {
 		}
 	}
 	next.RequestRetry = &r
-	if err := s.saveMetadata(next); err != nil {
-		return err
-	}
-	if r.RejectedNotice != "" && len(next.PendingSteering) > 0 && s.cancelRequest != nil {
-		s.cancelRequest(ErrSteered)
-	}
-	return nil
+	return s.saveMetadata(next)
 }
 
 // ContinueChildOnModel saves the picker choice with the pending resend.

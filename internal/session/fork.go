@@ -258,6 +258,7 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	state.trimPermissionHistory(end)
 	state.ChildTasks = nil
 	state.InterruptedChildWorkID = ""
+	state.ChildWaitWorkID = ""
 	state.ChildReports = nil
 	state.PendingEditorInputs = nil
 	state.RestoredDraft = nil

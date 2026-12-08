@@ -63,8 +63,11 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		parentNote = "gx: my last request failed and waits for the user (Still too long after compacting). Only the user can continue it from their view, so tell them."
 	} else if r.RejectedNotice != "" {
 		notice = r.RejectedNotice
-		state = "waiting"
-		parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
+		parentNote = "gx: my last request failed and waits for the user (The provider rejected this request). Only the user can continue it from their view, so tell them."
+		if r.ParentMayRetry() {
+			state = "waiting"
+			parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
+		}
 	}
 	if a.ContinueAfterFailure == nil {
 		if r.Cause == "daily_limit" {
@@ -122,7 +125,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		r.FilterResends = 0
 		r.AwaitFilterChoice = false
 	}
-	return nil
+	return a.Session.ContinueWithQueuedFeedback(*r)
 }
 
 // Select the model on the child writer so its profile and client agree before the next request.
@@ -356,7 +359,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			} else {
 				r.Cause, r.CreditsNotice = "quota_exhausted", err.Error()
 			}
-			if err := a.Session.SaveRequestRetry(r, false); err != nil {
+			if err := a.Session.BeginRecoveryWait(&r, a.childWorkID); err != nil {
 				return model.Message{}, err
 			}
 			if err := a.awaitRequestChoice(ctx, &r); err != nil {
@@ -398,7 +401,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 					return reply, err
 				}
 				r.AwaitFilterChoice = true
-				if err := a.Session.SaveRequestRetry(r, false); err != nil {
+				if err := a.Session.BeginRecoveryWait(&r, a.childWorkID); err != nil {
 					return model.Message{}, err
 				}
 				if err := a.awaitRequestChoice(ctx, &r); err != nil {

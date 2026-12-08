@@ -193,6 +193,8 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
+repeat_wait_calls = []
+repeat_wait_feedback = threading.Event()
 rejected_root_calls = []
 oversized_child_requests = []
 google_daily_calls = []
@@ -338,7 +340,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                          "pricing":{"fast":{}, "service_tiers":{"ultrafast":{"input":"1","output":"2"}}}}]
                 self.mcp_reply(200,json.dumps({"data":rows}).encode())
                 return
-            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer rejected-fixture", "Bearer sibling-credit-fixture"):
+            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait", "Bearer sibling-credit-fixture"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
                 return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
@@ -366,7 +368,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -818,6 +820,34 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if not frames:
                     self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
                     return
+                reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
+                frames.append({"type":"finish","finishReason":{"unified":reason}})
+                self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
+                return
+            if self.headers.get("Authorization") == "Bearer repeat-wait":
+                prompt = request["prompt"]
+                last = json.dumps(prompt[-1])
+                if "You are the subagent" in json.dumps(prompt[0]):
+                    repeat_wait_calls.append(prompt)
+                    if len(repeat_wait_calls) <= 2:
+                        self.mcp_reply(400, b'{"error":{"message":"unsupported parameter"}}')
+                        return
+                    frames = [{"type":"text-delta","delta":"Repeated rejection recovered."}]
+                else:
+                    msg = ""
+                    if "Start repeat reviewer" in last:
+                        msg = "Check the repeat rejection"
+                    elif "waits for a follow-up" in last:
+                        msg = "First parent retry note"
+                    elif "waits for the user (The provider rejected this request)" in last and not repeat_wait_feedback.is_set():
+                        msg = "Second parent retry note"
+                    if msg:
+                        frames = [{"type":"tool-call","toolCallId":"feedback-"+msg.split()[0],
+                                   "toolName":"subagent","input":{"request":{"action":"message","agent":"reviewer","message":msg}}}]
+                    else:
+                        if prompt[-1]["role"] == "tool" and "feedback-Second" in last:
+                            repeat_wait_feedback.set()
+                        frames = [{"type":"text-delta","delta":"Parent finished."}]
                 reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
                 frames.append({"type":"finish","finishReason":{"unified":reason}})
                 self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
@@ -8853,6 +8883,32 @@ def check_rejected_child():
         rejection_login.clear()
 
 check_rejected_child()
+
+def check_repeated_child_rejection():
+    state = tmp / "repeated-child-rejection"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="repeat-wait")
+    def launch(resume=False):
+        return Terminal(resume, model="native-model", extra_env=env, second_http=True)
+    t = launch()
+    t.send(b"Start repeat reviewer")
+    t.wait_for(repeat_wait_feedback.is_set, "parent queued a message after the second rejection")
+    assert len(repeat_wait_calls) == 2
+    assert "First parent retry note" in json.dumps(repeat_wait_calls[1][-1])
+    t.close(terminate=True)
+    t = launch(True)
+    t.expect(b"reviewer: The provider rejected this request")
+    assert len(repeat_wait_calls) == 2
+    os.write(t.fd, b"4")
+    t.expect(b"Enter to retry")
+    os.write(t.fd, b"\r")
+    t.expect(b"Repeated rejection recovered.")
+    assert len(repeat_wait_calls) == 3
+    assert "Second parent retry note" in json.dumps(repeat_wait_calls[2][-1])
+    t.close(terminate=True)
+
+check_repeated_child_rejection()
 
 def check_scheduled_checkpoint():
     state = tmp / "scheduled-checkpoint"
