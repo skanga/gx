@@ -56,6 +56,9 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
+	// A named fx child can exist before its first journal entry.
+	FXMissingChildLog bool `json:",omitempty"`
+
 	ImportedUsage   *model.Usage          `json:",omitempty"` // Cumulative provider counts recorded by fx before import.
 	ReportPrefix    *UpdateTurn           `json:",omitempty"`
 	UpdateTurn      *UpdateTurn           `json:",omitempty"`
@@ -1151,6 +1154,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		next.FXMissingChildLog = false
 		if m.ChildWorkID != "" {
 			next.InterruptedChildWorkID = ""
 		}

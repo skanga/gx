@@ -347,6 +347,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 	if err != nil {
 		return result, err
 	}
+	if s.FXMissingChildLog && len(s.Messages) == 0 {
+		return result, os.ErrNotExist
+	}
 	updated := time.Unix(0, s.ActiveAt).UnixMilli()
 	result = Detail{Kind: "session_detail", ID: id, Created: updated, Updated: updated, Language: s.conversationLanguage(), History: []InspectTurn{}}
 	if s.Summary != nil {

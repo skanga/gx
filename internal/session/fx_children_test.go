@@ -195,3 +195,62 @@ func TestResumeFXUndeliveredReports(t *testing.T) {
 		t.Fatal("report delivered more than once")
 	}
 }
+
+func TestResumeFXUnfinishedChildren(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	const parent, reviewer, lost = "FamilyRoot01", "ReviewKid001", "NotRunKid001"
+	write(parent, "root", "",
+		`"kind":"child_spawned","child":"ReviewKid001","work_id":"w1","data":{"agent":"reviewer","report":"never"}`,
+		`"kind":"child_spawned","child":"NotRunKid001","work_id":"w2","data":{"agent":"helper","report":"final"}`,
+		`"kind":"child_spawned","child":"QuietWork001","work_id":"legacy","data":{}`)
+	write(reviewer, "child", `,"parent":"FamilyRoot01"`, `"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"check","images":[],"work_id":"w1"}`,
+		`"kind":"item","turn":1,"type":"assistant_running","data":{"text":"partial"}`)
+	s, err := OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	reports := s.PendingChildReports()
+	if len(reports) != 2 || !strings.Contains(reports[0], "interrupted") || !strings.Contains(reports[1], "lost") || len(s.state.ChildTasks) != 0 {
+		t.Fatalf("unexpected repair: reports %q, tasks %+v", reports, s.state.ChildTasks)
+	}
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(filepath.Join(root, "sessions", "v2")))
+	if _, err := Inspect(root, repo, parent+"/helper", 0); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost work has a transcript: %v", err)
+	}
+	s, err = OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	for _, name := range []string{"reviewer", "helper"} {
+		c, err := s.OpenChild(name)
+		requireOK(t, err)
+		if c.state.SuspendedSystem != nil || c.state.TurnRunning {
+			t.Fatal("child task resumed", name)
+		}
+		if name == "helper" {
+			if c.ID() != lost || c.CurrentChildWork().Outcome != "lost" || len(c.Messages()) != 0 {
+				t.Fatalf("lost child: %+v", c.state)
+			}
+			requireOK(t, c.Append(model.Message{Role: "user", Content: "try again"}))
+			requireOK(t, c.Append(model.Message{Role: "assistant", Content: "done"}))
+		} else if c.ID() != reviewer || c.CurrentChildWork().Outcome != "interrupted" || len(c.state.TurnSeals) != 1 || !c.state.TurnSeals[0].Interrupted {
+			t.Fatalf("interrupted child: %+v", c.state)
+		}
+		requireOK(t, c.Close())
+	}
+	d, err := Inspect(root, repo, parent+"/helper", 0)
+	requireOK(t, err)
+	if len(d.History) != 1 || d.History[0].User.Text != "try again" {
+		t.Fatal(d)
+	}
+	for _, report := range reports {
+		requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: report, ChildMail: true}, "test", false))
+		requireOK(t, s.Append(model.Message{Role: "assistant", Content: "received"}))
+	}
+	requireOK(t, s.Close())
+	s, err = OpenStoredID(root, repo, parent)
+	requireOK(t, err)
+	defer s.Close()
+	if len(s.PendingChildReports()) != 0 || len(s.state.ChildTasks) != 0 {
+		t.Fatal("repeated after reopen")
+	}
+}

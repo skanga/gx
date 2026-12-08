@@ -23,6 +23,7 @@ type fxChild struct {
 type fxFamily struct {
 	children []fxChild
 	byID     map[string]int
+	lastSeq  uint64
 	forkSeq  uint64
 	parent   string
 	pending  map[fxWorkKey]fxPendingReport
@@ -36,6 +37,7 @@ type fxWorkKey struct {
 // Completed work can still owe a report after another work has started.
 // fx records delivery separately from the child's finish.
 func (f *fxFamily) observeForImport(dir string, r fxRecord) error {
+	f.lastSeq = r.Seq
 	if err := f.observe(r); err != nil || r.Seq <= f.forkSeq {
 		return err
 	}
@@ -255,10 +257,74 @@ func (f fxFamily) setRoster(state *snapshot) {
 	}
 }
 
+func fxChildHasLog(source, id string) (bool, error) {
+	dir := filepath.Join(source, id)
+	if err := checkStoreDirectory(dir); err != nil {
+		return false, err
+	}
+	info, err := os.Lstat(filepath.Join(dir, "log.jsonl"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, ErrUnsafeRecoveryPath
+	}
+	return true, nil
+}
+
+// A lost child still owns its name and ID. Save its work metadata so an
+// explicit follow-up can reach it even after the fx source is removed.
+func openLostFXChild(root, repo string, child fxChild) (*Session, error) {
+	work, err := child.savedWork("")
+	if err != nil {
+		return nil, err
+	}
+	dir, err := sessionDir(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureDir(dir); err != nil {
+		return nil, err
+	}
+	s, err := lockSession(dir, repo, child.id)
+	if err != nil {
+		return nil, err
+	}
+	state := s.state
+	state.ChildWork = &work
+	state.FXMissingChildLog = true
+	if err := s.saveMetadata(state); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
 func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source string) error {
 	// Materialize descendants while the source and destination parent leases
 	// are held. Only publishing the parent's snapshot makes the copies visible.
 
+	// fx repairs unfinished work in child creation order after replay.
+	for _, c := range f.children {
+		if !c.open {
+			continue
+		}
+		hasLog, err := fxChildHasLog(source, c.id)
+		if err != nil {
+			return err
+		}
+		outcome := "lost"
+		if hasLog {
+			outcome = "interrupted"
+		}
+		if err := f.observeForImport(source, fxRecord{Seq: f.lastSeq + 1, Kind: "child_finished", Child: c.id, WorkID: c.work, Outcome: outcome}); err != nil {
+			return err
+		}
+	}
+	f.setRoster(state)
 	newest := make(map[string]fxChild)
 	for _, c := range f.children {
 		if c.seq > newest[c.name].seq {
@@ -271,9 +337,6 @@ func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source strin
 		}
 		if len(c.finish) > 0 && json.Unmarshal(c.finish, &finish) != nil {
 			return ErrInvalidSessionFormat
-		}
-		if c.open {
-			return fmt.Errorf("gx cannot yet resume outstanding fx subagent work %q", c.work)
 		}
 		if c.name == "" {
 			continue
@@ -289,7 +352,16 @@ func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source strin
 		if err != nil {
 			return err
 		}
-		s, err := openFXFamilyMember(dest, state.workspace(), c.id, filepath.Join(source, c.id), true, parent, &c)
+		hasLog, err := fxChildHasLog(source, c.id)
+		if err != nil {
+			return err
+		}
+		var s *Session
+		if !hasLog && c.outcome == "lost" {
+			s, err = openLostFXChild(dest, state.workspace(), c)
+		} else {
+			s, err = openFXFamilyMember(dest, state.workspace(), c.id, filepath.Join(source, c.id), true, parent, &c)
+		}
 		if err != nil {
 			return fmt.Errorf("restore fx subagent %s: %w", c.name, err)
 		}

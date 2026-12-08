@@ -256,6 +256,19 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 		if work.Purpose == "" {
 			work.Purpose = state.childWork().Purpose
 		}
+		if work.Outcome == "interrupted" && state.SuspendedSystem != nil {
+			start := 0
+			if n := len(state.TurnSeals); n > 0 {
+				start = state.TurnSeals[n-1].End
+			}
+			if start < len(state.Messages) {
+				prompt := state.Messages[start]
+				if prompt.Role == "user" && (prompt.ChildWorkID == child.work || prompt.ChildWorkID == "") {
+					state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
+					state.Interrupted = true
+				}
+			}
+		}
 		state.ChildWork = &work
 		state.AgentProfile = &profile.AgentProfile{Name: "main", Provider: state.Model.Connection, Model: state.Model.ID, Effort: state.Effort}
 	}
