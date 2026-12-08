@@ -111,11 +111,16 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	var instructions string
 	var recordMap string
 	var cuts []fxCut
+	var betweenTurns bool
 	var starts []fxTurnStart
 	var accepted []fxRecord
 	settled := make(map[uint64]bool)
 	observe := func(r fxRecord) error {
 		switch r.Kind {
+		case "turn_started":
+			betweenTurns = false
+		case "turn_committed", "turn_interrupted":
+			betweenTurns = true
 		case "child_spawned", "child_finished":
 			if err := roster.observe(r); err != nil {
 				return err
@@ -187,7 +192,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			} else {
 				settled[id] = true
 			}
-		case "turn_started", "turn_committed", "turn_interrupted", "closed", "snapshot":
+		case "closed", "snapshot":
 		default:
 			return fmt.Errorf("gx cannot import fx journal record %s yet", r.Kind)
 		}
@@ -230,6 +235,9 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 				if json.Unmarshal(data, &cut) != nil {
 					return ErrInvalidSessionFormat
 				}
+				if n := len(state.TurnSeals); betweenTurns && n > 0 {
+					cut.afterFinishedMessages = state.TurnSeals[n-1].End
+				}
 				cut.seq = r.Seq
 				cut.recordMap = recordMap
 				cuts = append(cuts, cut)
@@ -242,7 +250,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	if err != nil {
 		return err
 	}
-	if err := view.restoreCheckpoints(&state, summary.ID, cuts, starts); err != nil {
+	if err := view.restoreCheckpoints(&state, summary.ID, child == nil, cuts, starts); err != nil {
 		return err
 	}
 	if artifacts.moved != nil {

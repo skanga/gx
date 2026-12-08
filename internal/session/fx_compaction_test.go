@@ -120,3 +120,72 @@ func TestFXCompactedResume(t *testing.T) {
 		}
 	}
 }
+
+func TestFXCompactedCopyHistoryCount(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "compactedFork"
+	var records []string
+	for i := 1; i <= 4; i++ {
+		records = append(records, fmt.Sprintf(`"kind":"turn_started","turn":%d`, i), fmt.Sprintf(`"kind":"item","turn":%d,"type":"user","data":{"text":"prompt %d","images":[]}`, i, i), fmt.Sprintf(`"kind":"item","turn":%d,"type":"assistant","data":{"text":"done"}`, i), fmt.Sprintf(`"kind":"item","turn":%d,"type":"turn_end","data":{"files":[]}`, i), fmt.Sprintf(`"kind":"turn_committed","turn":%d`, i))
+		if i == 3 {
+			records = append(records, `"kind":"compacted","data":{"summary":"earlier work","removed_turn_count":3,"compaction_count":1}`)
+		}
+	}
+	// This newer summary is outside the last finished turn.
+	records = append(records, `"kind":"compacted","data":{"summary":"after the fork point","removed_turn_count":4,"compaction_count":2}`)
+	fxFamilyFixture(t, root, repo)(id, "root", "", records...)
+	for _, imported := range []bool{false, true} {
+		if imported {
+			s, err := OpenStoredID(root, repo, id)
+			requireOK(t, err)
+			requireOK(t, s.Close())
+		}
+		fork, err := ForkID(root, repo, id)
+		requireOK(t, err)
+		copy, err := Recover(root, repo, id)
+		requireOK(t, err)
+		if fork.Turns != 2 || copy.Turns != 2 {
+			t.Fatalf("imported=%t: fork %+v, recovery %+v", imported, fork, copy)
+		}
+		for _, dest := range []string{fork.ForkID, copy.RecoveredID} {
+			d, err := Inspect(root, repo, dest, 0)
+			requireOK(t, err)
+			if len(d.History) != 5 || d.History[3].CompactedSummary == nil {
+				t.Fatal(d)
+			}
+		}
+	}
+}
+
+func TestFXCompactedChildFork(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	write("parentRoot", "root", "",
+		`"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"delegate","images":[]}`,
+		`"kind":"child_spawned","child":"childLog","work_id":"w","data":{"agent":"helper"}`,
+		`"kind":"child_finished","child":"childLog","work_id":"w","outcome":"ok","data":{"report":false}`,
+		`"kind":"item","turn":1,"type":"assistant","data":{"text":"done"}`,
+		`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
+		`"kind":"turn_committed","turn":1`)
+	write("childLog", "child", `,"parent":"parentRoot"`,
+		`"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"review","images":[]}`,
+		`"kind":"item","turn":1,"type":"assistant","data":{"text":"reviewed"}`,
+		`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
+		`"kind":"turn_committed","turn":1`,
+		`"kind":"compacted","data":{"summary":"review done","removed_turn_count":1,"compaction_count":1}`)
+	fork, err := ForkID(root, repo, "parentRoot")
+	requireOK(t, err)
+	s, err := OpenStoredID(root, repo, "parentRoot")
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(filepath.Join(root, "sessions", "v2")))
+	for _, id := range []string{"parentRoot", fork.ForkID} {
+		d, err := Inspect(root, repo, id+"/helper", 0)
+		requireOK(t, err)
+		if len(d.History) != 2 || d.History[1].CompactedSummary == nil || d.History[1].CompactedSummary.Summary != "review done" {
+			t.Fatal(d)
+		}
+	}
+}

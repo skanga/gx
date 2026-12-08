@@ -58,7 +58,7 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 		return result, err
 	}
 	defer fork.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: turns, CopiedAgents: len(fork.state.Children), FilesComplete: complete}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: fork.ID(), Repository: state.workspace(), Turns: fork.state.restoredHistoryLen(), CopiedAgents: len(fork.state.Children), FilesComplete: complete}, nil
 }
 
 // ForkBefore copies the history preceding the selected user message. The
@@ -131,6 +131,9 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	state.LegacyCleanupFingerprint = ""
 	state.LegacyIndexedChildren = nil
 	state.LegacyOmittedFiles = nil
+	if kind != forkChildCopy {
+		state.trimFinishedCheckpoints(end)
+	}
 	state.trimForkHistory(sourceID, end)
 	fork, err := newSavedCopy(dstRoot, state.workspace())
 	if err != nil {

@@ -37,7 +37,7 @@ func forkFXJournal(root, id string) (ForkResult, error) {
 		return ForkResult{}, err
 	}
 	defer dst.Close()
-	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: dst.ID(), Repository: dst.state.workspace(), Turns: len(dst.state.TurnSeals), CopiedAgents: len(dst.state.Children), FilesComplete: dst.copyRecoverySideFiles(id)}, nil
+	return ForkResult{Kind: "session_fork", SourceID: id, ForkID: dst.ID(), Repository: dst.state.workspace(), Turns: dst.state.restoredHistoryLen(), CopiedAgents: len(dst.state.Children), FilesComplete: dst.copyRecoverySideFiles(id)}, nil
 }
 
 func copyFXForkMember(root, dir, id, parent, workspace string, child *fxChild, cutTime int64) (*Session, error) {

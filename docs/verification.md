@@ -28,6 +28,8 @@ The terminal fixture copies a one-line bug into a temporary Git repository, stag
 
 A side-by-side check of fx v2 session forks stopped a child at three points. After a partial reply, both CLIs showed the reply in the interrupted turn’s execution steps. After the child wrote its final reply and turn-end item, both showed the completed answer even when its commit marker came after the parent cutoff. With a tool marked running, both showed its arguments and the warning that it may have partly run. The Go regression also reopens the fork and checks that it has no request queued for retry.
 
+For a four-turn fx v2 journal compacted after turn three, both CLIs returned `history_turns: 2` from fork and recovery. Inspecting the copy showed all four turns and the compaction summary. The comparison also covered a retained turn range, multiple checkpoints, and a compacted child transcript.
+
 ## Environment and limits
 
 A side-by-side terminal check on Linux used isolated repositories and profiles for the pinned fx executable and a fresh gx build. A pre-model hook recorded each request and held the first one long enough to press Ctrl-C. For both binaries, `session last --tail 1 --json` reported one interrupted turn containing the original prompt, with no assistant reply or completed tools. After restarting each binary with `--resume last`, the prompt appeared in the terminal and the hook count stayed at one. This comparison covers interruption before the first provider reply. The edit, test rerun and diff checks above run against gx.

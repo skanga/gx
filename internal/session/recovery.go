@@ -90,9 +90,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		last := state.TurnSeals[len(state.TurnSeals)-1]
 		end := last.End
 		state.Messages = state.Messages[:end]
-		for len(state.Checkpoints) > 0 && !state.Checkpoints[len(state.Checkpoints)-1].existsAt(state, end) {
-			state.Checkpoints = state.Checkpoints[:len(state.Checkpoints)-1]
-		}
+		state.trimFinishedCheckpoints(end)
 		if validateCheckpoints(state) == nil && recoveryLedger(&state) {
 			state.Interrupted = last.Interrupted
 			break
@@ -132,7 +130,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if !filesComplete {
 		status = RecoveryWithUnverifiedArtifacts
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: turns}, nil
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: dst.state.restoredHistoryLen()}, nil
 }
 
 // Decode finished array entries independently. A cut through the next entry

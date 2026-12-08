@@ -17,21 +17,25 @@ import (
 // ArchiveAfter is the number of visible turns preceding the summary.
 // End on the enclosing checkpoint can point further back, to a retained turn.
 type fxCheckpoint struct {
-	blockText    string
-	keptTurns    uint64
-	ArchiveAfter int
-	Records      map[string]string `json:",omitempty"`
-	Steps        uint64            `json:",omitempty"`
-	Steering     uint64            `json:",omitempty"`
+	blockText string
+	keptTurns uint64
+	// Set when the journal wrote this checkpoint between two turns.
+	// A fork ending at this message boundary predates the checkpoint.
+	AfterFinishedMessages int `json:",omitempty"`
+	ArchiveAfter          int
+	Records               map[string]string `json:",omitempty"`
+	Steps                 uint64            `json:",omitempty"`
+	Steering              uint64            `json:",omitempty"`
 }
 
 type fxCut struct {
-	Summary   string
-	From      *uint64 `json:"keep_from_turn"`
-	Steps     uint64  `json:"keep_tool_steps"`
-	Steering  uint64  `json:"keep_steering"`
-	recordMap string
-	seq       uint64
+	Summary               string
+	From                  *uint64 `json:"keep_from_turn"`
+	Steps                 uint64  `json:"keep_tool_steps"`
+	Steering              uint64  `json:"keep_steering"`
+	afterFinishedMessages int
+	recordMap             string
+	seq                   uint64
 }
 
 type fxTurnStart struct {
@@ -39,11 +43,11 @@ type fxTurnStart struct {
 	index       int
 }
 
-func (view fxJournalView) restoreCheckpoints(state *snapshot, id string, cuts []fxCut, starts []fxTurnStart) error {
+func (view fxJournalView) restoreCheckpoints(state *snapshot, id string, root bool, cuts []fxCut, starts []fxTurnStart) error {
 	if len(cuts) == 0 {
 		return nil
 	}
-	detail, err := view.inspect(id, 0, true)
+	detail, err := view.inspect(id, 0, root)
 	if err != nil {
 		return err
 	}
@@ -58,7 +62,7 @@ func (view fxJournalView) restoreCheckpoints(state *snapshot, id string, cuts []
 			return ErrInvalidSessionFormat
 		}
 		cut := cuts[i]
-		saved := &fxCheckpoint{ArchiveAfter: turn.Removed}
+		saved := &fxCheckpoint{ArchiveAfter: turn.Removed, AfterFinishedMessages: cut.afterFinishedMessages}
 		end := len(state.Messages)
 		j := sort.Search(len(starts), func(j int) bool {
 			if cut.From != nil {
@@ -322,6 +326,17 @@ func (c Checkpoint) existsAt(state snapshot, end int) bool {
 	}
 	n := c.FX.ArchiveAfter
 	return n > 0 && n <= len(state.TurnSeals) && state.TurnSeals[n-1].End <= end
+}
+
+// A finished-turn fork stops at the commit record. Several later metadata
+// records, including a compaction, can share the same message offset.
+func (state *snapshot) trimFinishedCheckpoints(end int) {
+	for i, c := range state.Checkpoints {
+		if !c.existsAt(*state, end) || (c.FX != nil && c.FX.AfterFinishedMessages > 0 && end <= c.FX.AfterFinishedMessages) {
+			state.Checkpoints = state.Checkpoints[:i]
+			break
+		}
+	}
 }
 
 func (state snapshot) includeFXSummaries(d *Detail) {

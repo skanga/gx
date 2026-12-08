@@ -25,6 +25,22 @@ type Checkpoint struct {
 	Notes         string
 }
 
+// A fork or recovery reports the history restored for the next request.
+// The latest compaction replaces the covered turns with one summary entry.
+func (state snapshot) restoredHistoryLen() int {
+	if len(state.Checkpoints) == 0 {
+		return len(state.TurnSeals)
+	}
+	end := state.Checkpoints[len(state.Checkpoints)-1].End
+	count := 1
+	for _, turn := range state.TurnSeals {
+		if turn.End > end {
+			count++
+		}
+	}
+	return count
+}
+
 func validateCheckpoints(state snapshot) error {
 	prior := 0
 	for i, c := range state.Checkpoints {

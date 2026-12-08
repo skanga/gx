@@ -77,7 +77,7 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 	if !dst.copyRecoverySideFiles(id) {
 		status = RecoveryWithUnverifiedArtifacts
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Turns: dst.state.Summary.Turns, Status: status}, nil
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Turns: dst.state.restoredHistoryLen(), Status: status}, nil
 }
 
 func verifyFXRecordBlobs(dir string, r fxRecord, verified map[string]bool) error {
