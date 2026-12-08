@@ -19,7 +19,7 @@ import (
 
 const conversionScratch = "conversion.tmp"
 
-// Stage the screened bytes with Git's built-in conversion rules. The private
+// Stage the screened bytes with Git's content conversion rules. The private
 // index needs the old blob IDs because automatic line-ending conversion
 // preserves existing CRLF text in the index. Source objects are read-only.
 type conversionIndex struct {
@@ -28,6 +28,7 @@ type conversionIndex struct {
 	dir, work, gitDir, sourceObjects, autocrlf, eol string
 	seed, paths                                     bytes.Buffer
 	modes                                           map[string]string
+	filterEnv                                       []string
 }
 
 func newConversionIndex(ctx context.Context, base, format string, r repository) (*conversionIndex, error) {
@@ -50,6 +51,10 @@ func newConversionIndex(ctx context.Context, base, format string, r repository) 
 		return nil, err
 	}
 	if _, err := git(ctx, dir, "init", "--quiet", "--bare", "--template=", "--object-format="+format, x.gitDir); err != nil {
+		return nil, err
+	}
+	x.filterEnv, err = trustedFilters(ctx, filepath.Join(base, "store.git"))
+	if err != nil {
 		return nil, err
 	}
 	for _, name := range r.ignoredAttributes {
@@ -160,6 +165,12 @@ func (x *conversionIndex) command(ctx context.Context, args ...string) *exec.Cmd
 		"-c", "core.fileMode=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0",
 	}
 	cmd := gitCmd(ctx, x.work, append(flags, args...)...)
+	if len(x.filterEnv) > 0 && args[0] == "add" {
+		flags = append([]string{"--no-pager", "--no-optional-locks", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}, flags...)
+		cmd = filterGit(ctx, x.work, append(flags, args...)...)
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		cmd.Env = append(cmd.Env, x.filterEnv...)
+	}
 	cmd.Env = append(cmd.Env,
 		"GIT_INDEX_FILE="+filepath.Join(x.dir, "index"),
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+quotedPath(x.sourceObjects),

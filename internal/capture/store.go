@@ -153,7 +153,7 @@ func saveObjects(ctx context.Context, r repository, base, store, session, phase 
 		byPath[entry.path] = entry
 	}
 	s.excluded = sel.excluded
-	// Built-in conversions run in the private index. Repository-configured
+	// Content conversions run in the private index. Repository-configured
 	// filters and info/attributes are intentionally absent there.
 	convert, match, err := r.conversionSettings(ctx, byPath, sel.read)
 	if err != nil {
