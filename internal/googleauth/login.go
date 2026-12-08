@@ -63,6 +63,7 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 	if err != nil {
 		return err
 	}
+	ctx, stopExchange := context.WithCancel(ctx)
 	complete := func(callback string) error {
 		result, err := flow.exchangeCallback(ctx, client, endpoint, callback, time.Now())
 		if err != nil {
@@ -96,7 +97,15 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 	})
 	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Serve(listener) }()
-	defer srv.Close()
+	defer func() {
+		stopExchange()
+		// A browser handler may still be recording a grant for revocation.
+		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdown); err != nil {
+			srv.Close()
+		}
+	}()
 	ui.Present(flow.authorizationURL(forceConsent))
 	type inputLine struct {
 		text string
@@ -153,9 +162,6 @@ func serveLogin(ctx context.Context, listener net.Listener, id, secret string, c
 			}
 
 		case err := <-completed:
-			shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			srv.Shutdown(shutdown)
 			return err
 		case <-ctx.Done():
 			return ctx.Err()

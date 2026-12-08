@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const SessionFile = "google-auth.json"
@@ -88,11 +89,31 @@ func loadRecord(path string) (sessionRecord, error) {
 }
 
 func saveExchange(ctx context.Context, path string, result *exchangeResult) error {
+	// A grant already exists at Google. Finish recording its disposition even
+	// when the caller cancelled while the exchange response was arriving.
 	lock, err := filelock.ForPath(ctx, path)
+	if err != nil && ctx.Err() != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		lock, err = filelock.ForPath(cleanup, path)
+	}
 	if err != nil {
-		return err
+		return errors.Join(ctx.Err(), err)
 	}
 	defer lock.Close()
+	err = storeAccount(ctx, path, result)
+	if err == nil {
+		return nil
+	}
+	queue := filepath.Join(filepath.Dir(path), RevocationsFile)
+	_, queueErr := enqueueRevocation(queue, result.Account.RefreshToken)
+	return errors.Join(err, queueErr)
+}
+
+func storeAccount(ctx context.Context, path string, result *exchangeResult) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r, err := loadRecord(path)
 	if errors.Is(err, os.ErrNotExist) {
 		r = sessionRecord{Version: 1, Accounts: make(map[string]account)}

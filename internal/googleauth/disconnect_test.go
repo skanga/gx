@@ -70,3 +70,40 @@ func TestRetryDisconnectSkipsLiveAndExpiredGrants(t *testing.T) {
 		t.Fatal("lost active login")
 	}
 }
+
+func TestCancelledExchangeRetainsOnlyUnusedGrantForRevocation(t *testing.T) {
+	for _, token := range []string{"new-refresh", "old-refresh"} {
+		t.Run(token, func(t *testing.T) {
+			path := refreshFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			result := &exchangeResult{Account: &account{RefreshToken: token}}
+			if err := saveExchange(ctx, path, result); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			queue := filepath.Join(filepath.Dir(path), RevocationsFile)
+			items, err := loadPending(queue)
+			if err != nil || len(items) != 1 || items[0].Token != token {
+				t.Fatal("discarded grant missing from queue", err)
+			}
+			calls := 0
+			client := &http.Client{Transport: refreshTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.FormValue("token") != "new-refresh" {
+					t.Fatal("revoking a saved session")
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			})}
+			if err := retryDisconnect(context.Background(), path, client); err != nil {
+				t.Fatal(err)
+			}
+			if (calls == 1) != (token == "new-refresh") {
+				t.Fatal("incorrect revocation count", calls)
+			}
+			record, err := loadRecord(path)
+			if err != nil || record.Accounts[record.Active].RefreshToken != "old-refresh" {
+				t.Fatal("existing login changed", err)
+			}
+		})
+	}
+}

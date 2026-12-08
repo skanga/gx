@@ -71,6 +71,19 @@ func savePending(path string, items []pendingToken) error {
 	return gateway.WritePrivateFile(path, raw)
 }
 
+// enqueueRevocation is called under the session lock so sign-in and disconnect
+// cannot overwrite each other's pending tokens.
+func enqueueRevocation(queue, token string) ([]pendingToken, error) {
+	items, err := loadPending(queue)
+	if err != nil {
+		return nil, err
+	}
+	items = slices.DeleteFunc(items, func(i pendingToken) bool { return i.Token == token })
+	items = append(items, pendingToken{Token: token, Saved: time.Now().UnixMilli()})
+	items = items[max(0, len(items)-8):]
+	return items, savePending(queue, items)
+}
+
 func revoke(ctx context.Context, client *http.Client, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -138,13 +151,7 @@ func disconnect(ctx context.Context, path string, c *http.Client) (string, strin
 	if plan {
 		token := r.Accounts[r.Active].RefreshToken
 		queue := filepath.Join(filepath.Dir(path), RevocationsFile)
-		items, queueErr := loadPending(queue)
-		if queueErr == nil {
-			items = slices.DeleteFunc(items, func(i pendingToken) bool { return i.Token == token })
-			items = append(items, pendingToken{Token: token, Saved: time.Now().UnixMilli()})
-			items = items[max(0, len(items)-8):]
-			queueErr = savePending(queue, items)
-		}
+		items, queueErr := enqueueRevocation(queue, token)
 		if err := removeActive(ctx, path, r); err != nil {
 			return "", "", err
 		}
