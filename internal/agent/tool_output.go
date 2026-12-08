@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/session"
@@ -53,6 +54,12 @@ func projectToolOutput(history []model.Message, limit uint64) {
 			continue
 		}
 		name := names[m.ToolCallID]
+		if strings.HasPrefix(name, "mcp_") {
+			if reduced, ok := mcp.ModelResultWithoutCopies(m.Content, limit); ok {
+				m.Content = reduced
+				continue
+			}
+		}
 		if name == "shell" {
 			if preview, ok := shellPreview(m.Content, int(min(limit, 16<<10))); ok {
 				m.Content = preview

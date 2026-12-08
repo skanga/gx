@@ -279,7 +279,12 @@ for line in sys.stdin:
                 blob = "q" * (((16 << 20) - 4 - empty) // 2)
                 print(json.dumps(reply(blob), separators=(",",":")), flush=True)
                 continue
-            if args.get("oversized"):
+            if args.get("copies"):
+                record = {"rows":[{"amount":9007199254740993,"name":"example"}]}
+                result = {"structuredContent":record, "content":[
+                    {"type":"text","text":'{ "rows": [{"name":"example","amount":9007199254740993}] }'},
+                    {"type":"text","text":"See the matching row."}]}
+            elif args.get("oversized"):
                 result = {"content":[{"type":"text","text":"x" * (17 << 20)}]}
             elif args.get("fail"):
                 result = {"isError":True,"content":[{"type":"text","text":"bad input\nsecond\x1b[31m"}]}

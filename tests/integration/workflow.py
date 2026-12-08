@@ -11017,6 +11017,22 @@ t.close()
 t=Terminal(resume=True)
 assert b"fixture-detail-only" not in t.output
 t.close()
+# The model receives one copy of a structured result on the initial turn and on resume.
+requests.clear()
+steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"copies":True}})]
+t=Terminal(flags=("--full-access",))
+exchange(t,"Read the structured record.")
+result = json.loads(requests[-1]["messages"][-1]["content"])["result"]
+assert result["content"] == [{"type":"text","text":"See the matching row."}]
+assert result["structuredContent"] == {"rows":[{"amount":9007199254740993,"name":"example"}]}
+t.close()
+requests.clear()
+steps=[]
+t=Terminal(resume=True)
+exchange(t,"Recall that record.")
+replayed = [m["content"] for m in requests[-1]["messages"] if m.get("role")=="tool"]
+assert any(json.loads(item)["result"] == result for item in replayed if item.startswith('{"server":'))
+t.close()
 # The stdio response fits under 16 MiB, but the tool envelope is larger.
 # Save the text copy byte-for-byte. A subsequent over-limit reply ends that
 # connection, and an explicit new call can use the server again.
