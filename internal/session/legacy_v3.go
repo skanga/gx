@@ -246,13 +246,21 @@ func (h *legacyHeader) applyV3Frame(e v3Frame) error {
 			return err
 		}
 		h.History = append(h.History, raw)
+		h.archivedRecovery = nil
 		h.Language, h.TotalInput, h.TotalOutput = p.Language, p.Input, p.Output
 	case "usage_checkpointed":
 		var p struct{ Usage json.RawMessage }
 		if v3Decode(e.Payload, &p) != nil || p.Usage == nil {
 			return ErrInvalidSessionFormat
 		}
+	case "recovery_checkpoint_set":
+		var p struct{ Checkpoint json.RawMessage }
+		if v3Decode(e.Payload, &p) != nil || p.Checkpoint == nil || string(p.Checkpoint) == "null" {
+			return ErrInvalidSessionFormat
+		}
+		return h.setV3Recovery(p.Checkpoint)
 	case "recovery_checkpoint_cleared":
+		h.archivedRecovery = nil
 		var p struct{}
 		return v3Decode(e.Payload, &p)
 	default:
@@ -296,4 +304,25 @@ func associateV3Work(turn, work json.RawMessage) (json.RawMessage, error) {
 	user["work_id"] = work
 	fields["user"], _ = json.Marshal(user)
 	return json.Marshal(fields)
+}
+
+// Schema 3 archives checkpoints with the retired route identity as interrupted
+// turns. Conversion drops continuable retry state, as fx does.
+func (h *legacyHeader) setV3Recovery(raw json.RawMessage) error {
+	h.archivedRecovery = nil
+	if raw == nil || string(raw) == "null" {
+		return nil
+	}
+	r, err := parseLegacyRecovery(raw)
+	if err != nil {
+		return err
+	}
+	if err := r.replay(0, "", func(int64, string, json.RawMessage) error { return nil }); err != nil {
+		return err
+	}
+	if r.historyOnly {
+		r.archivedV3 = true
+		h.archivedRecovery = r
+	}
+	return nil
 }

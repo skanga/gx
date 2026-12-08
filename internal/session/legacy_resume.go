@@ -378,7 +378,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {
-		case "assistant", "tool_result", "legacy_recovery_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
+		case "assistant", "tool_result", "legacy_recovery_result", "legacy_archived_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
 			if pendingReplay != nil {
 				if kind != "interrupted" || len(step.Calls) == 0 {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
@@ -625,7 +625,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return ErrInvalidSessionFormat
 			}
 			seenCalls[id] = true
-		case "tool_result", "legacy_recovery_result":
+		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {
 				return ErrInvalidSessionFormat
 			}
@@ -646,7 +646,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			var body *string
 			var images json.RawMessage
-			if kind == "legacy_recovery_result" {
+			if kind == "legacy_recovery_result" || kind == "legacy_archived_result" {
 				var saved struct {
 					Body   *string
 					Images json.RawMessage
@@ -659,6 +659,14 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			op, msg, err := importLegacyResult(artifacts, call, result, len(step.Results)-1, extra.Replay, body)
 			if err != nil {
 				return err
+			}
+			if kind == "legacy_archived_result" {
+				if body != nil {
+					op.Legacy.Handle = legacyInlineHandle(call.ID, call.Name, *body)
+					op.Legacy.Truncated = true
+				}
+				msg.Content = op.modelOutput()
+				op.Legacy.Output = msg.Content
 			}
 			if images != nil {
 				if _, err := decodeToolImages("", images); err != nil {

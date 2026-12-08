@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,88 @@ func TestV3CommittedHistory(t *testing.T) {
 			context := s.ContextMessages()
 			if len(context) != 2 || context[1].Content != want {
 				t.Fatal(context)
+			}
+		})
+	}
+}
+
+func TestV3RecoveryCheckpointLifecycle(t *testing.T) {
+	type obj = map[string]any
+	encode := func(v any) json.RawMessage { t.Helper(); b, err := json.Marshal(v); requireOK(t, err); return b }
+	checkpoint := obj{"version": 2, "turn_id": 1, "user": obj{"text": "resume question", "images": []any{}}, "assistant_source": "saved partial", "execution": obj{"schema_version": 3, "tool_steps": []any{}, "files": []any{}}, "cause": "response_interrupted", "action": "continuing_response", "tool_state": "uncertain", "requested_fast_mode": false, "fast_mode": false, "max_provider_attempts": 3, "consumed_provider_attempts": 0, "outstanding_reservation": false, "route_identity": obj{"connection_id": "vercel", "adapter_kind": "vercel_ai_gateway", "permission_review_model_id": "review"}, "route_model": "test/model", "delivery": "possibly_sent"}
+	step := obj{"assistant": "checking", "tool_calls": []obj{{"id": "a", "name": "read_file", "arguments_json": "{}", "provider_result": nil}}, "tool_results": []obj{{"tool_call_id": "a", "tool_name": "read_file", "status": "success", "output": "body", "output_handle": nil, "preview": nil, "output_bytes": 4, "stored_output_bytes": 4, "truncated": false, "provider_native": false, "created_at_ms": 1, "permission_feedback": []any{}, "committed_file_presentation": nil, "command_output_replay": nil, "command_process_presentation": nil}}}
+	checkpoint["execution"].(obj)["tool_steps"] = []obj{step}
+	for _, last := range []string{"archived", "empty partial", "continuable", "cleared", "committed", "exhausted reservation", "malformed"} {
+		t.Run(last, func(t *testing.T) {
+			h := legacyHeader{Version: 3, ID: "recovery", Origin: "/workspace", Workspace: "/workspace"}
+			if err := h.setV3Recovery(encode(checkpoint)); err != nil {
+				t.Fatal(err)
+			}
+			switch last {
+			case "empty partial":
+				c := maps.Clone(checkpoint)
+				c["assistant_source"] = ""
+				requireOK(t, h.setV3Recovery(encode(c)))
+			case "continuable":
+				c := maps.Clone(checkpoint)
+				for _, name := range []string{"route_identity", "route_model", "delivery"} {
+					delete(c, name)
+				}
+				c["authority"] = obj{"provider": "gateway", "model": "test/model", "credential_source": nil, "credential_identity": nil}
+				requireOK(t, h.setV3Recovery(encode(c)))
+			case "cleared":
+				requireOK(t, h.applyV3Frame(v3Frame{Kind: "recovery_checkpoint_cleared", Payload: encode(obj{})}))
+			case "committed":
+				requireOK(t, h.applyV3Frame(v3Frame{Kind: "history_turn_committed", Payload: encode(obj{"turn": obj{"kind": "assistant", "user": obj{"text": "finished", "images": []any{}}, "assistant": "done"}, "conversation_language": "en", "total_input_tokens": 1, "total_output_tokens": 1})}))
+			case "exhausted reservation":
+				c := maps.Clone(checkpoint)
+				c["consumed_provider_attempts"] = 3
+				c["outstanding_reservation"] = true
+				if h.setV3Recovery(encode(c)) == nil {
+					t.Fatal("accepted reservation beyond retry limit")
+				}
+				return
+			case "malformed":
+				c := maps.Clone(checkpoint)
+				c["user"] = nil
+				if h.setV3Recovery(encode(c)) == nil {
+					t.Fatal("accepted malformed checkpoint")
+				}
+				return
+			}
+			archived := last == "archived" || last == "empty partial"
+			if (h.archivedRecovery != nil) != archived {
+				t.Fatal(h.archivedRecovery)
+			}
+			if !archived {
+				return
+			}
+			var detail Detail
+			inspect := fxDetailEvents(&detail, "events.jsonl")
+			requireOK(t, h.readInlineTurns(func(_ int64, k string, v json.RawMessage) error { return inspect(0, k, v) }))
+			if len(detail.History) != 1 {
+				t.Fatal(detail.History)
+			}
+			turn := detail.History[0]
+			if turn.Kind != "interrupted" || turn.User.Text != "resume question" || (turn.Assistant == nil) != (last == "empty partial") {
+				t.Fatal(turn)
+			}
+			result := turn.Execution.Steps[0].Results[0]
+			if result.Handle != "" || result.Preview != nil || result.Output != "body" {
+				t.Fatal(result)
+			}
+			state := snapshot{}
+			s := &Session{}
+			requireOK(t, s.replayLegacyTurns(&state, fxArtifacts{}, restoreLegacyImages, h.readInlineTurns))
+			if !state.Interrupted || len(state.Operations) != 1 {
+				t.Fatal(state)
+			}
+			s.state = state
+			const handle = "result-read_file-ca978112ca1bbdca-230d8358dc8e8890.txt"
+			body, err := s.ToolResult(handle)
+			requireOK(t, err)
+			if body != "body" || !strings.Contains(state.Operations[0].Legacy.Output, handle) {
+				t.Fatal(state.Operations[0])
 			}
 		})
 	}

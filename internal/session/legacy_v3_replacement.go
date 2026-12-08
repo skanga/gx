@@ -94,8 +94,8 @@ func (r *v3Replacement) commit(h *legacyHeader, e v3Frame) error {
 	if p.ID != h.ID || p.Origin != h.Origin || p.Workspace != h.Workspace || p.Created == nil || *p.Created != h.Created || p.Updated == nil || *p.Updated != *e.Time || !v3Language(p.Language) || p.History == nil || p.Input == nil || *p.Input < 0 || p.Output == nil || *p.Output < 0 || p.Start < 0 || p.Start > len(p.History) {
 		return ErrInvalidSessionFormat
 	}
-	if p.Recovery != nil && string(p.Recovery) != "null" {
-		return ErrUnsupportedVersion
+	if err := h.setV3Recovery(p.Recovery); err != nil {
+		return err
 	}
 	// Inline replay derives the context boundary from the last summary.
 	lastSummary := 0

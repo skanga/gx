@@ -17,25 +17,26 @@ import (
 )
 
 type legacyHeader struct {
-	generation  string
-	History     []json.RawMessage `json:"history,omitempty"`
-	HistoryLen  *int              `json:"history_len,omitempty"`
-	TotalInput  *int64            `json:"total_input_tokens,omitempty"`
-	TotalOutput *int64            `json:"total_output_tokens,omitempty"`
-	Ultrafast   *bool             `json:"ultrafast_mode"`
-	Provider    legacyProvider    `json:"provider,omitempty"`
-	Model       string            `json:"model"`
-	Effort      string            `json:"effort"`
-	Fast        *bool             `json:"fast_mode"`
-	Version     int               `json:"schema_version"`
-	ID          string            `json:"id"`
-	Child       bool              `json:"subagent_child"`
-	Created     int64             `json:"created_at_ms"`
-	Updated     int64             `json:"updated_at_ms"`
-	Language    string            `json:"conversation_language"`
-	Workspace   string            `json:"workspace_root"`
-	Origin      string            `json:"origin_workspace_root"`
-	Title       string            `json:"title"`
+	archivedRecovery *legacyRecovery
+	generation       string
+	History          []json.RawMessage `json:"history,omitempty"`
+	HistoryLen       *int              `json:"history_len,omitempty"`
+	TotalInput       *int64            `json:"total_input_tokens,omitempty"`
+	TotalOutput      *int64            `json:"total_output_tokens,omitempty"`
+	Ultrafast        *bool             `json:"ultrafast_mode"`
+	Provider         legacyProvider    `json:"provider,omitempty"`
+	Model            string            `json:"model"`
+	Effort           string            `json:"effort"`
+	Fast             *bool             `json:"fast_mode"`
+	Version          int               `json:"schema_version"`
+	ID               string            `json:"id"`
+	Child            bool              `json:"subagent_child"`
+	Created          int64             `json:"created_at_ms"`
+	Updated          int64             `json:"updated_at_ms"`
+	Language         string            `json:"conversation_language"`
+	Workspace        string            `json:"workspace_root"`
+	Origin           string            `json:"origin_workspace_root"`
+	Title            string            `json:"title"`
 }
 
 type legacyProvider string
@@ -324,6 +325,9 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			return ErrUnsupportedVersion
 		}
 	}
+	if m.archivedRecovery != nil {
+		return m.archivedRecovery.replay(0, "", emit)
+	}
 	return nil
 }
 
@@ -504,9 +508,34 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if !step.addLegacyCall(data) {
 				return badFrame()
 			}
-		case "tool_result", "legacy_recovery_result":
+		case "runtime_context", "context_note", "turn_effort":
+			return nil
+		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {
 				return badFrame()
+			}
+			if name == "legacy_archived_result" {
+				var src struct {
+					Body    *string
+					Preview json.RawMessage `json:"original_preview"`
+					Output  string          `json:"original_output"`
+				}
+				if json.Unmarshal(data, &src) != nil {
+					return badFrame()
+				}
+				r := &step.Results[len(step.Results)-1]
+				r.Output = src.Output
+				if src.Body != nil {
+					r.Handle = ""
+				}
+				r.Preview = nil
+				if src.Preview != nil && string(src.Preview) != "null" {
+					p, err := recoveryText(src.Preview)
+					if err != nil {
+						return err
+					}
+					r.Preview = &p
+				}
 			}
 			if len(step.Results) == len(step.Calls) {
 				turn.finishLegacyStep(&step)
@@ -601,6 +630,9 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 	}
 	if m.Version < 4 {
 		s.Turns = len(m.History)
+		if m.archivedRecovery != nil {
+			s.Turns++
+		}
 		return s, nil
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))

@@ -119,7 +119,7 @@ func (step inlineExecutionStep) replay(version int, send func(string, any) error
 		if err != nil {
 			return err
 		}
-		_, v, err := recoveryResult(raw, 2)
+		_, v, err := recoveryResult(raw, 2, false)
 		if err != nil {
 			return err
 		}

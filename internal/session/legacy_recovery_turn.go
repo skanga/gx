@@ -145,7 +145,7 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 			}
 		}
 		for _, raw := range step.Results {
-			kind, result, err := recoveryResult(raw, x.Version)
+			kind, result, err := recoveryResult(raw, x.Version, r.archivedV3)
 			if err != nil {
 				return err
 			}
@@ -154,12 +154,16 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 			}
 		}
 	}
-	return emit("interrupted", map[string]any{"reason": "failed", "partial_text": r.partial, "files": x.Files, "turn_summary": x.Summary})
+	var partial *string
+	if r.partial != "" || !r.archivedV3 {
+		partial = &r.partial
+	}
+	return emit("interrupted", map[string]any{"reason": "failed", "partial_text": partial, "files": x.Files, "turn_summary": x.Summary})
 }
 
 // A result that v1 stored inside its checkpoint becomes a content-addressed
 // result on conversion. A result already on disk keeps its original handle.
-func recoveryResult(raw json.RawMessage, version int) (string, map[string]any, error) {
+func recoveryResult(raw json.RawMessage, version int, archived bool) (string, map[string]any, error) {
 	var r struct {
 		ID           json.RawMessage `json:"tool_call_id"`
 		Name         json.RawMessage `json:"tool_name"`
@@ -287,6 +291,10 @@ func recoveryResult(raw json.RawMessage, version int) (string, map[string]any, e
 		v["artifact_ref"] = *r.Handle
 	} else {
 		v["artifact_ref"], v["stored_bytes"], v["body"] = ResultHandle(body), len(body), body
+	}
+	if archived {
+		v["original_preview"], v["original_output"] = r.Preview, body
+		return "legacy_archived_result", v, nil
 	}
 	return "legacy_recovery_result", v, nil
 }

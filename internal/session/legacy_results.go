@@ -42,6 +42,21 @@ var legacyResultName = regexp.MustCompile(`^result-[a-zA-Z0-9_-]{1,48}-[0-9a-f]{
 var fxBlobResult = regexp.MustCompile(`^result-([0-9a-f]{64})\.txt$`)
 var fxBlobReplay = regexp.MustCompile(`^fx-command-replay-([0-9a-f]{64})\.bin$`)
 
+// fx's older result handles identify both the original call and its content.
+func legacyInlineHandle(id, name, body string) string {
+	part := []byte(name[:min(len(name), 48)])
+	for i, c := range part {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			part[i] = '-'
+		}
+	}
+	if len(part) == 0 {
+		part = []byte("call")
+	}
+	call, digest := sha256.Sum256([]byte(id)), sha256.Sum256([]byte(body))
+	return fmt.Sprintf("result-%s-%x-%x.txt", part, call[:8], digest[:8])
+}
+
 func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
 	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
