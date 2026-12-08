@@ -160,7 +160,8 @@ func TestTerminalResumesWithMonitorRestartNotice(t *testing.T) {
 	}
 	p := monitorProvider{make(chan string, 2)}
 	a := &agent.Agent{Session: s, Workspace: w, Provider: p, Mode: "full-access", Profile: root, HookSurface: "interactive", ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return p, "" }}
-	term := Terminal{Agent: a, Storage: root, Repo: repo, Out: io.Discard}
+	var screen strings.Builder
+	term := Terminal{Agent: a, Storage: root, Repo: repo, Out: &screen}
 	r, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() { done <- term.Run(r, true) }()
@@ -168,6 +169,9 @@ func TestTerminalResumesWithMonitorRestartNotice(t *testing.T) {
 		writer.Close()
 		select {
 		case err := <-done:
+			if !strings.Contains(screen.String(), "monitors ended when gx restarted") {
+				t.Error("restart notice missing from terminal")
+			}
 			if err != nil {
 				t.Error(err)
 			}
@@ -192,5 +196,78 @@ func TestTerminalResumesWithMonitorRestartNotice(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "monitors", id+".json")); !os.IsNotExist(err) {
 		t.Fatalf("already reported record still present: %v", err)
+	}
+}
+
+// Port of fx's buildHintLine monitor counts, through the raw composer.
+func TestComposerShowsMonitorCount(t *testing.T) {
+	s := session.NewEphemeral(t.TempDir())
+	if _, _, err := s.Rename("fix the build"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		count int
+		title bool
+		want  string
+	}{
+		{1, false, "1 monitor"}, {3, true, "3 monitors · fix the build"}, {0, true, "fix the build"}, {0, false, ""},
+	} {
+		var out strings.Builder
+		term := Terminal{Agent: &agent.Agent{Session: s}, raw: true, fd: ^uintptr(0), Out: &out, monitorCount: tc.count}
+		if tc.title {
+			term.statusItems = map[string]bool{"session": true}
+		}
+		term.draw("gx> ", &composer{})
+		if got := term.statusSegments(80); got != tc.want || !strings.Contains(out.String(), tc.want) || tc.count == 0 && strings.Contains(out.String(), "monitor") {
+			t.Fatalf("count %d: status %q, composer %q", tc.count, got, out.String())
+		}
+	}
+}
+
+func TestNewSessionReportsStoppedMonitor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX watcher command")
+	}
+	root, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, profile.SettingsFile), []byte(`{"experimental":{"monitor":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.Open(repo, filepath.Join(root, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := monitorProvider{make(chan string, 2)}
+	a := &agent.Agent{Session: s, Workspace: w, Provider: p, Mode: "full-access", Profile: root, HookSurface: "interactive", ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return p, "" }}
+	var screen strings.Builder
+	term := Terminal{Agent: a, Storage: root, Repo: repo, Out: &screen, InitialPrompt: "start watcher"}
+	r, writer := io.Pipe()
+	defer writer.Close()
+	done := make(chan error, 1)
+	go func() { done <- term.Run(r, false) }()
+	select {
+	case msg := <-p.received:
+		if !strings.Contains(msg, "started") {
+			t.Fatal(msg)
+		}
+	case <-time.After(12 * time.Second):
+		t.Fatal("watcher did not start")
+	}
+	if _, err := io.WriteString(writer, "/new\n/quit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("terminal did not exit")
+	}
+	if got := screen.String(); !strings.Contains(got, "monitors of the earlier conversation were stopped") || a.Session == s || w.RunningShellJobs() {
+		t.Fatal(got)
 	}
 }

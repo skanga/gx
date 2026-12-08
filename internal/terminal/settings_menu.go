@@ -315,6 +315,11 @@ func (t *Terminal) statusSegments(width int) string {
 	if attention := t.mcpStatuses.Attention(); attention != "" {
 		parts = append(parts, attention)
 	}
+	if t.monitorCount == 1 {
+		parts = append(parts, "1 monitor")
+	} else if t.monitorCount > 1 {
+		parts = append(parts, fmt.Sprintf("%d monitors", t.monitorCount))
+	}
 	if t.contextLabel != "" {
 		parts = append(parts, t.contextLabel)
 	}

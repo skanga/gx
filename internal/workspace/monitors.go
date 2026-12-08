@@ -87,6 +87,12 @@ func (m *Monitors) Start(ctx context.Context, action *Action, label string) (str
 	return p.ID(), nil
 }
 
+func (m *Monitors) Count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.active)
+}
+
 func (m *Monitors) List() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

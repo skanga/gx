@@ -703,6 +703,26 @@ func monitorMessage(m model.Message) (label, body string, ok bool) {
 	return label, body, true
 }
 
+// The polling loop supplies only frames that gx generated. A restart frame
+// keeps its full command list for the model and gets a short terminal notice.
+func liveMonitorRow(frame string) string {
+	var item struct {
+		Agent, Message string
+		ID             string `json:"child_id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, monitor.Header)), &item); err != nil {
+		return "monitor event"
+	}
+	if item.ID == "restart" {
+		return "monitors ended when gx restarted; the agent can start them again"
+	}
+	row := "from " + monitor.Label(item.Agent)
+	if preview := statusLine(item.Message, 120); preview != "" {
+		row += " · " + preview
+	}
+	return row
+}
+
 func transcriptInputEntry(m model.Message) transcriptEntry {
 	if label, body, ok := monitorMessage(m); ok {
 		return transcriptEntry{text: "from " + label + "\n" + body}

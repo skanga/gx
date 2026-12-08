@@ -180,6 +180,8 @@ type Terminal struct {
 	collapseTools       bool
 	group               toolGroup
 	rexSessionRename    bool
+	monitorCount        int
+	monitorsStopped     bool
 	statusItems         map[string]bool
 	workspaceLabel      string
 	contextLabel        string
@@ -569,7 +571,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 			feedback = append(feedback, palette.Paint("statusline", label))
 			spare--
 		}
-		if spare > 0 && (len(t.statusItems) > 0 || t.mcpStatuses.Attention() != "") {
+		if spare > 0 && (t.monitorCount > 0 || len(t.statusItems) > 0 || t.mcpStatuses.Attention() != "") {
 			if line := t.statusSegments(width); line != "" {
 				segments := []string{line}
 				clipPanelLines(segments, width-1)
@@ -921,11 +923,14 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	previous := t.Agent.Session
 	t.sessionHooks.End(t.Agent, "other")
 	if w := t.Agent.Workspace; w != nil && w.Monitors != nil {
+		hadMonitors := w.Monitors.Count() > 0
 		if err := w.Monitors.StopAll(context.Background()); err != nil {
 			next.Close()
 			return err
 		}
+		t.monitorsStopped = t.monitorsStopped || hadMonitors
 		w.Monitors = workspace.NewMonitors(t.Storage, next.ID())
+		t.monitorCount = 0
 	}
 	_ = commandmonitor.NewLogDirectory(t.Storage, previous.ID()).Remove()
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
@@ -2851,6 +2856,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				retryTick = time.After(time.Until(next))
 			}
 		}
+		if t.monitorsStopped {
+			t.monitorsStopped = false
+			t.hide()
+			t.print("monitors of the earlier conversation were stopped\n")
+			redraw()
+		}
 		var serverMenuTick <-chan time.Time
 		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 			serverMenuTick = time.After(time.Until(input.slash.loaded.Add(serverCompletionInterval)))
@@ -2879,13 +2890,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if queued {
 						checkedSession = nil
 					}
-					label, body, _ := monitorMessage(model.Message{ChildMail: true, Content: frame})
 					t.hide()
-					t.print("from " + label + " · " + statusLine(body, 120) + "\n")
+					t.print(liveMonitorRow(frame) + "\n")
 					redraw()
 				}
 				return err
 			})
+			if n := t.Agent.Workspace.Monitors.Count(); n != t.monitorCount {
+				t.monitorCount = n
+				if t.raw {
+					redraw()
+				}
+			}
 		case <-retryTick:
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
 			redraw()
