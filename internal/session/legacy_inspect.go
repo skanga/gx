@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -124,7 +126,7 @@ type legacyInlineTurn struct {
 	Execution          json.RawMessage
 	Kind               string
 	User               struct {
-		Text   *string
+		Text   *jsonwire.DurableText
 		Images []legacyPromptImage
 		Work   *string `json:"work_id"`
 	}
@@ -194,7 +196,7 @@ func readInlineSummary(raw json.RawMessage) (*CompactedSummary, error) {
 }
 
 // readInlineTurns translates saved turns into the events used for journal replay.
-func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
+func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) error {
 	turns := make([]legacyInlineTurn, len(m.History))
 	for i, raw := range m.History {
 		turn := &turns[i]
@@ -222,7 +224,7 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		} else if turn.LogPath != nil || turn.URL != nil || turn.ExpectURL != nil || turn.BackgroundRecordID != nil {
 			return ErrInvalidSessionFormat
 		}
-		if turn.User.Text == nil || turn.Assistant == nil {
+		if turn.User.Text == nil || turn.Assistant == nil || m.Version != 3 && !utf8.ValidString(string(*turn.User.Text)) {
 			return ErrInvalidSessionFormat
 		}
 		for _, im := range turn.User.Images {
@@ -235,7 +237,7 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		}
 	}
 	repairInlineImageIDs(turns)
-	for _, turn := range turns {
+	for i, turn := range turns {
 		if turn.compacted != nil {
 			data, _ := json.Marshal(turn.compacted)
 			if err := emit(0, "legacy_inline_compaction", data); err != nil {
@@ -249,6 +251,9 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		}
 		if turn.User.Images == nil {
 			turn.User.Images = []legacyPromptImage{}
+		}
+		if importing && !utf8.ValidString(string(*turn.User.Text)) {
+			return invalidPromptError(i + 1)
 		}
 		payload := map[string]any{"text": *turn.User.Text, "images": turn.User.Images}
 		if work := turn.User.Work; work != nil {
@@ -342,6 +347,9 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 		}
 	}
 	if m.archivedRecovery != nil {
+		if importing && m.archivedRecovery.user["text"][0] == '{' {
+			return invalidPromptError(len(turns) + 1)
+		}
 		return m.archivedRecovery.replay(0, "", emit)
 	}
 	return nil
@@ -390,7 +398,7 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 	if meta.Version < 4 {
 		apply := fxDetailEvents(&result, "session.json")
 		seq := 0
-		err := meta.readInlineTurns(func(_ int64, kind string, payload json.RawMessage) error { seq++; return apply(seq, kind, payload) })
+		err := meta.readInlineTurns(false, func(_ int64, kind string, payload json.RawMessage) error { seq++; return apply(seq, kind, payload) })
 		result.trimHistory(tail)
 		return result, err
 	}

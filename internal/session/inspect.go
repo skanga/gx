@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -35,12 +36,14 @@ func (u *TurnUser) UnmarshalJSON(raw []byte) error {
 	type plain TurnUser
 	var saved struct {
 		plain
-		Work *string `json:"work_id"`
+		Text jsonwire.DurableText `json:"text"`
+		Work *string              `json:"work_id"`
 	}
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return err
 	}
 	*u = TurnUser(saved.plain)
+	u.Text = string(saved.Text)
 	if saved.Work != nil {
 		if *saved.Work == "" || !validFXWorkID(*saved.Work) {
 			return ErrInvalidSessionFormat

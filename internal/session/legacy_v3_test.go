@@ -16,7 +16,7 @@ import (
 func TestV3CommittedHistory(t *testing.T) {
 	const id = "schema-three"
 	const gen = "104d7c7df0b17c8b17be1b8c1e072cbf"
-	for _, scenario := range []string{"trailing data", "committed execution", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
+	for _, scenario := range []string{"trailing data", "committed execution", "non-UTF-8 prompt", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
 		t.Run(scenario, func(t *testing.T) {
 			home, repo := t.TempDir(), t.TempDir()
 			dir := filepath.Join(home, "sessions", id)
@@ -53,6 +53,9 @@ func TestV3CommittedHistory(t *testing.T) {
 			}
 			event("history_turn_committed", obj{"conversation_language": "en", "total_input_tokens": 4, "total_output_tokens": 3, "turn": turn})
 			switch scenario {
+			case "non-UTF-8 prompt":
+				turn["user"] = obj{"text": json.RawMessage(`{"encoding":"base64","data":"YmFk/3RhaWw="}`), "images": []any{}}
+				event("history_turn_committed", obj{"conversation_language": "en", "total_input_tokens": 8, "total_output_tokens": 5, "turn": turn})
 			case "replacement", "bad chunk", "incomplete replacement":
 				turn["assistant"] = "replacement answer"
 				state := encode(obj{"id": id, "workspace_root": repo, "origin_workspace_root": repo, "created_at_ms": 1, "updated_at_ms": 7, "conversation_language": "en", "preferences": pref, "history": []obj{turn}, "total_input_tokens": 6, "total_output_tokens": 5, "context_history_start": 0})
@@ -86,6 +89,34 @@ func TestV3CommittedHistory(t *testing.T) {
 			journal.WriteString("{incomplete tail")
 			put("events.jsonl", journal.Bytes())
 			d, err := Inspect(home, repo, id, 0)
+			if scenario == "non-UTF-8 prompt" {
+				requireOK(t, err)
+				if len(d.History) != 2 || d.History[1].User.Text != "bad\xfftail" {
+					t.Fatalf("lost original prompt in %#v", d.History)
+				}
+				rendered, err := json.Marshal(d)
+				requireOK(t, err)
+				if !bytes.Contains(rendered, []byte(`"text":"`+"bad\xfftail"+`"`)) {
+					t.Fatalf("lost original bytes in %q", rendered)
+				}
+				report, err := ConvertLegacySessions(home)
+				requireOK(t, err)
+				if report.Converted != 0 || report.Unreadable != 1 || len(report.Skipped) != 1 || report.Skipped[0].Reason != "events.jsonl turn 2 has a prompt that is not valid UTF-8, which the current format can't keep" {
+					t.Fatal(report)
+				}
+				if _, err := OpenStoredID(home, repo, id); !errors.Is(err, ErrInvalidSessionFormat) {
+					t.Fatal(err)
+				}
+				if _, err := openSnapshot(home, repo, id); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				body, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+				requireOK(t, err)
+				if !bytes.Equal(body, journal.Bytes()) {
+					t.Fatal("source journal changed")
+				}
+				return
+			}
 			if scenario != "trailing data" && scenario != "replacement" && scenario != "committed execution" {
 				if err == nil {
 					t.Fatal("inspected invalid history")
@@ -191,7 +222,7 @@ func TestV3RecoveryCheckpointLifecycle(t *testing.T) {
 			}
 			var detail Detail
 			inspect := fxDetailEvents(&detail, "events.jsonl")
-			requireOK(t, h.readInlineTurns(func(_ int64, k string, v json.RawMessage) error { return inspect(0, k, v) }))
+			requireOK(t, h.readInlineTurns(false, func(_ int64, k string, v json.RawMessage) error { return inspect(0, k, v) }))
 			if len(detail.History) != 1 {
 				t.Fatal(detail.History)
 			}
@@ -205,7 +236,7 @@ func TestV3RecoveryCheckpointLifecycle(t *testing.T) {
 			}
 			state := snapshot{}
 			s := &Session{}
-			requireOK(t, s.replayLegacyTurns(&state, fxArtifacts{}, restoreLegacyImages, h.readInlineTurns))
+			requireOK(t, s.replayLegacyTurns(&state, fxArtifacts{}, restoreLegacyImages, func(emit legacyEventSink) error { return h.readInlineTurns(true, emit) }))
 			if !state.Interrupted || len(state.Operations) != 1 {
 				t.Fatal(state)
 			}

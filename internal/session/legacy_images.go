@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"gx/internal/attachment"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -224,7 +225,7 @@ func repairInlineImageIDs(turns []legacyInlineTurn) {
 		if turn.compacted != nil {
 			continue
 		}
-		text := *turn.User.Text
+		text := string(*turn.User.Text)
 		for offset := 0; offset < len(text); {
 			pos := strings.Index(text[offset:], prefix)
 			if pos < 0 {
@@ -260,7 +261,7 @@ func repairInlineImageIDs(turns []legacyInlineTurn) {
 		if turn.compacted != nil {
 			continue
 		}
-		text := *turn.User.Text
+		text := string(*turn.User.Text)
 		var b strings.Builder
 		cursor := 0
 		for j := range turn.User.Images {
@@ -284,7 +285,7 @@ func repairInlineImageIDs(turns []legacyInlineTurn) {
 		}
 		if cursor > 0 {
 			b.WriteString(text[cursor:])
-			*turn.User.Text = b.String()
+			*turn.User.Text = jsonwire.DurableText(b.String())
 		}
 	}
 }

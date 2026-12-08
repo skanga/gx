@@ -184,7 +184,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		// events at creation when converting them into a journal.
 		created := max(m.Created, 0)
 		read := func(emit legacyEventSink) error {
-			return m.readInlineTurns(func(_ int64, kind string, data json.RawMessage) error { return emit(created, kind, data) })
+			return m.readInlineTurns(true, func(_ int64, kind string, data json.RawMessage) error { return emit(created, kind, data) })
 		}
 		m.Created, m.Updated = created, created
 		if err := s.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, read); err != nil {

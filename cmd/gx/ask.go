@@ -373,6 +373,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		if o.resume != "" {
 			switch {
+			case errors.Is(err, session.ErrInvalidSessionFormat):
+				return fail(1, "InvalidSessionFormat", err)
 			case errors.Is(err, session.ErrNoSavedSessions):
 				return o.inputFailure(1, "NoSavedSessions", err.Error())
 			case errors.Is(err, session.ErrInvalidSessionID):

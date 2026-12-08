@@ -217,11 +217,10 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 	if !recoveryFields(r.user, userKeys) {
 		return nil, ErrInvalidSessionFormat
 	}
-	text, err := recoveryText(r.user["text"])
-	if err != nil {
-		return nil, err
+	var prompt jsonwire.DurableText
+	if json.Unmarshal(r.user["text"], &prompt) != nil {
+		return nil, ErrInvalidSessionFormat
 	}
-	r.user["text"], _ = json.Marshal(text)
 	if images := r.user["images"]; len(images) == 0 || images[0] != '[' {
 		return nil, ErrInvalidSessionFormat
 	}
