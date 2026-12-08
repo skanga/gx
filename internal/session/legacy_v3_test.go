@@ -104,6 +104,9 @@ func TestV3CommittedHistory(t *testing.T) {
 				if report.Converted != 0 || report.Unreadable != 1 || len(report.Skipped) != 1 || report.Skipped[0].Reason != "events.jsonl turn 2 has a prompt that is not valid UTF-8, which the current format can't keep" {
 					t.Fatal(report)
 				}
+				if _, err := Recover(home, repo, id); !errors.Is(err, ErrInvalidSessionFormat) {
+					t.Fatalf("recover: %v", err)
+				}
 				if _, err := OpenStoredID(home, repo, id); !errors.Is(err, ErrInvalidSessionFormat) {
 					t.Fatal(err)
 				}

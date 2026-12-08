@@ -41,15 +41,8 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 
 func openV1Conversation(root, repo, id, source string, rebind bool, report *ConversionReport) (*Session, bool, error) {
 	fresh := false
-	if err := checkStoreDirectory(source); err != nil {
+	if err := checkLegacyMemberDir(source); err != nil {
 		return nil, false, err
-	}
-	info, err := os.Lstat(source)
-	if err != nil {
-		return nil, false, err
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
-		return nil, false, ErrUnsafeRecoveryPath
 	}
 	meta, err := readLegacyHeader(source, id)
 	if err != nil {
@@ -91,7 +84,7 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 	return s, fresh, nil
 }
 
-func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyChild, family *legacyFamilyImport) error {
+func (family *legacyFamilyImport) lockMember(dir string) error {
 	lockPath := filepath.Join(dir, "session.lock")
 	info, err := os.Lstat(lockPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -105,6 +98,28 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		return err
 	}
 	family.locks = append(family.locks, lock)
+	return nil
+}
+
+func (m legacyHeader) initialSnapshot(repo string) snapshot {
+	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	if m.Model != "" {
+		connection := string(m.Provider)
+		if connection == "" {
+			connection = "gateway"
+		}
+		state.Model = &modelPreference{Connection: connection, ID: m.Model}
+	}
+	if m.Version < 4 {
+		state.ImportedUsage = &model.Usage{Input: m.TotalInput, Output: m.TotalOutput}
+	}
+	return state
+}
+
+func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyChild, family *legacyFamilyImport) error {
+	if err := family.lockMember(dir); err != nil {
+		return err
+	}
 	m, err := readLegacyHeader(dir, id)
 	if err != nil {
 		return err
@@ -116,7 +131,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		return ErrInvalidSessionFormat
 	}
 
-	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	state := m.initialSnapshot(repo)
 	if m.Version == 4 {
 		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
 	}
@@ -171,15 +186,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			return fmt.Errorf("legacy session contains %s, which gx cannot import yet", e.Name())
 		}
 	}
-	if m.Model != "" {
-		connection := string(m.Provider)
-		if connection == "" {
-			connection = "gateway"
-		}
-		state.Model = &modelPreference{Connection: connection, ID: m.Model}
-	}
 	if m.Version < 4 {
-		state.ImportedUsage = &model.Usage{Input: m.TotalInput, Output: m.TotalOutput}
 		// Inline history has no per-turn completion times. fx timestamps these
 		// events at creation when converting them into a journal.
 		created := max(m.Created, 0)
@@ -265,10 +272,16 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 }
 
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
+	return s.replayLegacyJournal(state, dir, f, nil, false)
+}
+
+// A salvage scan records a boundary only after the frame and its effects have
+// been validated. Replaying a cut must ignore checkpoints from the damaged suffix.
+func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, boundary *int64, cut bool) error {
 	return s.replayLegacyTurns(state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
 		reader := bufio.NewReader(f)
 		var open bool
-		var lastStamp int64
+		var lastStamp, offset int64
 		var firstCut int
 		var workID string
 		var coverage legacyFrameCoverage
@@ -277,7 +290,11 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 			if err == io.EOF {
 				// v1 only commits newline-terminated frames. Its converter
 				// closes the last complete open turn with a failed interruption.
-				recovery, err := readLegacyRecovery(dir, uint64(seq-1))
+				var recovery *legacyRecovery
+				var err error
+				if !cut {
+					recovery, err = readLegacyRecovery(dir, uint64(seq-1))
+				}
 				if err != nil {
 					return err
 				}
@@ -343,6 +360,10 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 					return err
 				}
 				coverage.observe(kind, data)
+				offset += int64(len(line))
+				if boundary != nil && (!open || kind == "context_checkpoint") {
+					*boundary = offset
+				}
 			}
 		}
 	})

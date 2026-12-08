@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/session"
 )
@@ -353,6 +354,13 @@ func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) erro
 	}
 	if errors.Is(err, session.ErrNoReadableSessions) {
 		code = "NoReadableSessions"
+	}
+	if errors.Is(err, session.ErrRecoveryNotNeeded) {
+		code = "SessionRecoveryNotNeeded"
+	}
+	if errors.Is(err, filelock.ErrBusy) {
+		code = "SessionBusy"
+		err = errors.New("session is busy or the filesystem cannot provide the required lock")
 	}
 	if errors.Is(err, session.ErrRecoveryBoundary) {
 		code = "SessionRecoveryBoundaryInvalid"

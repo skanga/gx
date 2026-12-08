@@ -14,6 +14,7 @@ import (
 
 var (
 	ErrInvalidSessionFormat = errors.New("record is corrupt; run `gx doctor` for recovery guidance")
+	ErrRecoveryNotNeeded    = errors.New("recovery was refused because the session has a valid commit boundary; resume it normally")
 	ErrRecoveryBoundary     = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
 	ErrUnsafeRecoveryPath   = errors.New("durable session storage is unsafe or does not support required private permissions")
 )
@@ -34,6 +35,9 @@ type RecoveryResult struct {
 func Recover(root, repo, id string) (RecoveryResult, error) {
 	var result RecoveryResult
 	f, err := openSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) && validID(id) {
+		return recoverLegacy(root, id)
+	}
 	if err != nil {
 		return result, err
 	}
