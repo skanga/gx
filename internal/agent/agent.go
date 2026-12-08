@@ -45,6 +45,7 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type ApprovalPrompt struct {
+	Observer     TurnObserver `json:"-"`
 	AgentName    string
 	Call         model.Call
 	Explanation  string
@@ -64,6 +65,13 @@ type UpdateRestart interface {
 // TurnObserver receives events on the goroutine running one agent turn.
 type TurnObserver interface {
 	BeginStep(uint64)
+	BeginTool(model.Call)
+	EndTool(model.Call, string, string, *model.Usage)
+	ToolResult(model.Call, string, string)
+	BeginPermission(model.Call)
+	EndPermission(model.Call, string, error)
+	BeginApproval(callID, label string, externalID uint64) uint64
+	EndApproval(id uint64, outcome string, err error)
 	BeginModel(name, purpose string, history []model.Message, tools []model.Tool) uint64
 	EndModel(id uint64, record model.CallRecord, reply model.Message)
 	Delegation(callID, childID, workID, operationID, phase string)
@@ -120,6 +128,7 @@ type Agent struct {
 	NewShellOutput          func() workspace.ShellOutputObserver
 	ChildReportDelivered    func(callID, text string)
 	ToolPreview             model.ToolPreview
+	ToolExecuting           func(model.Call)
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider                Provider
 	Workspace               *workspace.Workspace
@@ -330,12 +339,15 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 	return *decision.Allow, decision.Reason, nil
 }
 
+type observedDecisionKey struct{}
+
 func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason string, remember bool) (bool, error) {
 	label := action.Target
 	if action.Call.Name == "shell" {
 		label = action.ShellCommand()
 	}
 	prompt := ApprovalPrompt{
+		Observer:    a.Observer,
 		Call:        action.Call,
 		Explanation: reason,
 		Label:       action.Call.Name + " " + label,
@@ -375,6 +387,9 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		return false, err
 	}
 	if remember && strings.EqualFold(answer, "session") {
+		if decision, ok := ctx.Value(observedDecisionKey{}).(*string); ok {
+			*decision = "always"
+		}
 		a.rememberGrant(offers...)
 		return true, nil
 	}
@@ -1448,7 +1463,28 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		mode = "ask"
 		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
 	}
-	allowed, reason, err := a.authorize(ctx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn, true)
+	permissionCtx := ctx
+	var decision string
+	if a.Observer != nil {
+		a.Observer.BeginPermission(call)
+		permissionCtx = context.WithValue(ctx, observedDecisionKey{}, &decision)
+	}
+	allowed, reason, err := a.authorize(permissionCtx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn, true)
+	if a.Observer != nil {
+		switch {
+		case errors.Is(err, ErrApprovalUnavailable):
+			decision = "permission_required"
+		case err != nil:
+			decision = ""
+		case !allowed && reason == permissions.PolicyDenied(call.Name):
+			decision = "policy_denied"
+		case !allowed:
+			decision = "deny"
+		case decision == "":
+			decision = "once"
+		}
+		a.Observer.EndPermission(call, decision, err)
+	}
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
 	}
@@ -1481,6 +1517,12 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if strings.HasPrefix(call.Name, "mcp_") || call.Name == "toolbox" {
 		execCtx = mcp.WithToolCallID(execCtx, call.ID)
+	}
+	if a.ToolExecuting != nil {
+		a.ToolExecuting(call)
+	}
+	if a.Observer != nil {
+		a.Observer.BeginTool(call)
 	}
 	output, runErr := action.Execute(execCtx)
 	// Keep a filesystem diagnostic valid JSON. Deliver any new project instructions
@@ -1522,6 +1564,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		record = visionRecord(*action.VisionResult)
 	} else if protocol != nil {
 		record.Text, record.DisplayError = modelOutput, output
+	}
+	if a.Observer != nil {
+		a.Observer.EndTool(call, status, record.Text, record.Usage)
 	}
 	output, err = lifecycle.finish(ctx, call, status, record)
 	if err == nil && action.VisionResult != nil && status != "cancelled" {
@@ -1596,6 +1641,9 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 	}
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err
+	}
+	if a.Observer != nil {
+		a.Observer.ToolResult(call, status, reason)
 	}
 	if a.ToolEvent != nil {
 		a.ToolEvent(call, "", status, reason, nil)

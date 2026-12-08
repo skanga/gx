@@ -234,7 +234,11 @@ func (h *toolHooks) finish(ctx context.Context, call model.Call, status string, 
 	if record.DisplayError != "" {
 		display = record.DisplayError
 	}
-	return display, h.agent.Session.FinishTool(call.ID, status, record)
+	err := h.agent.Session.FinishTool(call.ID, status, record)
+	if err == nil && h.agent.Observer != nil {
+		h.agent.Observer.ToolResult(call, status, record.Text)
+	}
+	return display, err
 }
 
 func (h *toolHooks) replacement(name, text string) string {

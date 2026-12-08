@@ -39,7 +39,7 @@ type observedTurn struct {
 	parentID, workID               *string
 	sessionID, executionID, turnID string
 	capture                        bool
-	step, nextModel                uint64
+	step, nextModel, nextOperation uint64
 }
 
 var observerTurnID = regexp.MustCompile("^[a-zA-Z0-9._-]{1,128}$")

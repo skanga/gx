@@ -40,18 +40,21 @@ func (b *captureBudget) entries(n int) int {
 func (b *captureBudget) calls(calls []model.Call) []object {
 	result := make([]object, b.entries(len(calls)))
 	for i := range result {
-		c := calls[i]
-		provenance := "fx_local"
-		if c.HostedName != "" {
-			provenance = "provider_executed"
-		}
-		item := object{"callId": c.ID, "name": c.Name, "provenance": provenance}
-		if b.enabled {
-			item["argumentsJson"] = b.text(c.Arguments)
-		}
-		result[i] = item
+		result[i] = b.call(calls[i])
 	}
 	return result
+}
+
+func (b *captureBudget) call(c model.Call) object {
+	provenance := "fx_local"
+	if c.HostedName != "" {
+		provenance = "provider_executed"
+	}
+	item := object{"callId": c.ID, "name": c.Name, "provenance": provenance}
+	if b.enabled {
+		item["argumentsJson"] = b.text(c.Arguments)
+	}
+	return item
 }
 
 func (b *captureBudget) messages(messages []model.Message, newestFirst bool) []object {

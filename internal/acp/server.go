@@ -924,6 +924,9 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		update(object{"sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "completed",
 			"content": []object{{"type": "content", "content": object{"type": "text", "text": text}}}})
 	}
+	a.ToolExecuting = func(c model.Call) {
+		update(object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": "in_progress"})
+	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		card := toolUpdate(c, status, result)
 		if c.Name == "web_search" && target == "Searching web" {
@@ -971,6 +974,21 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			card["content"] = []object{{"type": "content", "content": object{"type": "text", "text": explanation}}}
 		}
 		options = append(options, object{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"})
+		if observer := p.Observer; observer != nil {
+			wait := observer.BeginApproval(p.Call.ID, p.Label, seq)
+			defer func() {
+				outcome := "denied"
+				switch {
+				case ctx.Err() != nil:
+					outcome = "cancelled"
+				case err != nil:
+					outcome = "failed"
+				case answer == "yes" || answer == "session":
+					outcome = "accepted"
+				}
+				observer.EndApproval(wait, outcome, err)
+			}()
+		}
 		err = s.send(object{"id": seq, "method": "session/request_permission", "params": object{"sessionId": id, "toolCall": card, "options": options}})
 		if err != nil {
 			return "", err
