@@ -287,7 +287,31 @@ func cleanLegacyRoot(dir, profile, parent, fingerprint string, state *snapshot) 
 	if err != nil {
 		return
 	}
-	lock, err := filelock.Try(path)
+	base := filepath.Dir(dir)
+	trash, err := ensureFilesDir(filepath.Join(base, "trash+v1"))
+	if err != nil {
+		return
+	}
+	trashInfo, err := os.Lstat(trash)
+	if err != nil || !trashInfo.IsDir() || (runtime.GOOS != "windows" && trashInfo.Mode().Perm()&0077 != 0) {
+		return
+	}
+	stage, err := os.MkdirTemp(trash, "gx-")
+	if err != nil {
+		return
+	}
+	defer os.Remove(stage)
+	leasePath := path
+	if runtime.GOOS == "windows" {
+		// Windows refuses to move a directory with open descendants. Acquire
+		// the same file's byte-range lock through a link outside the source.
+		leasePath = filepath.Join(stage, "lease")
+		if err := os.Link(path, leasePath); err != nil {
+			return
+		}
+		defer os.Remove(leasePath)
+	}
+	lock, err := filelock.Try(leasePath)
 	if err != nil {
 		return
 	}
@@ -304,28 +328,14 @@ func cleanLegacyRoot(dir, profile, parent, fingerprint string, state *snapshot) 
 	if err != nil || !os.SameFile(info, current) {
 		return
 	}
-	base := filepath.Dir(dir)
-	trash, err := ensureFilesDir(filepath.Join(base, "trash+v1"))
-	if err != nil {
-		return
-	}
-	trashInfo, err := os.Lstat(trash)
-	if err != nil || !trashInfo.IsDir() || (runtime.GOOS != "windows" && trashInfo.Mode().Perm()&0077 != 0) {
-		return
-	}
-	stage, err := os.MkdirTemp(trash, "gx-")
-	if err != nil {
-		return
-	}
 	dest := filepath.Join(stage, filepath.Base(dir))
 	if err := os.Rename(dir, dest); err != nil {
-		os.Remove(stage)
 		return
 	}
 	if filelock.SyncDir(base) != nil || filelock.SyncDir(stage) != nil {
 		return
 	}
-	os.RemoveAll(stage)
+	os.RemoveAll(dest)
 }
 
 func legacySnapshotFromBuckets(buckets []string, id string) (snapshot, error) {
