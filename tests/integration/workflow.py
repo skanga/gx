@@ -1316,7 +1316,7 @@ def editor_shell_results():
         send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Run the command."}]}, "prompt")
         reply, updates = receive("prompt")
         assert reply["result"]["stopReason"] == "end_turn", reply
-        card = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update" and "status" in u)
+        card = next(u for u in updates if u.get("toolCallId") == "call0" and u.get("status") in ("completed", "failed"))
         meta = card["command_result"].copy()
         assert meta.pop("duration_ms") >= 0
         assert meta == dict(kind="command", command=command, cwd=str(workspace), exit_code=7, signal=None,
@@ -1324,7 +1324,7 @@ def editor_shell_results():
                             output_file=None, stdout_file=None, stderr_file=None), meta
         model_result = json.loads(next(m["content"] for m in requests[-1]["messages"] if m.get("tool_call_id") == "call0"))
         assert model_result["output_delta"] in ("abcxy", "xyabc"), model_result
-        launch, finish = [next(u for u in updates if u.get("toolCallId") == cid and u["sessionUpdate"] == "tool_call_update" and "status" in u)
+        launch, finish = [next(u for u in updates if u.get("toolCallId") == cid and u.get("status") in ("completed", "failed"))
                           for cid in ("call1", "call2")]
         progress = [u for u in updates if u.get("toolCallId") == "call1" and "status" not in u]
         assert "".join(u["content"][0]["content"]["text"] for u in progress) == "firstЯlast", progress
@@ -1337,7 +1337,7 @@ def editor_shell_results():
         send("session/load", {"cwd": str(workspace), "sessionId": sid}, "load")
         reply, updates = receive("load")
         assert "result" in reply, reply
-        replay = next(u for u in updates if u.get("toolCallId") == "call0" and u["sessionUpdate"] == "tool_call_update" and "status" in u)
+        replay = next(u for u in updates if u.get("toolCallId") == "call0" and u.get("status") in ("completed", "failed"))
         assert replay["content"] == card["content"] and replay["status"] == card["status"], replay
 
 
@@ -1921,7 +1921,7 @@ def editor_mcp_progress(transport):
         send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
         assert "result" in receive(3)[0]
         def observe(u):
-            if u.get("status") != "in_progress":
+            if u.get("toolCallId") != "call1" or u.get("status") != "in_progress" or not u.get("content"):
                 return
             text = u["content"][0]["content"]["text"]
             if text == "MCP progress 0.00/2.00":
@@ -1934,8 +1934,8 @@ def editor_mcp_progress(transport):
         reply, updates = receive(4, on_update=observe)
         assert reply["result"]["stopReason"] == "end_turn" and mcp_progress_seen.is_set(), (reply, updates)
         cards = [u for u in updates if u.get("toolCallId") == "call1"]
-        assert [u.get("status") for u in cards] == ["pending", "in_progress", "in_progress", "completed"], cards
-        assert [u["content"][0]["content"]["text"] for u in cards[1:3]] == ["MCP progress 0.00/2.00", "Checked?files"]
+        assert [u.get("status") for u in cards] == ["pending", "in_progress", "in_progress", "in_progress", "completed"], cards
+        assert [u["content"][0]["content"]["text"] for u in cards[2:4]] == ["MCP progress 0.00/2.00", "Checked?files"]
         assert "Checked?files" not in str(requests[-1]["messages"])
 
 
@@ -2368,6 +2368,7 @@ editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("codex", True)]:
+    ask = protocol == "codex" and not crash
     requests, reviews = [], []
     repo = tmp / (protocol + ("-crash" if crash else "")) / "repo"
     shutil.copytree(root / "testdata/failing-test", repo)
@@ -2394,7 +2395,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         assert credits_queries == ["Bearer credits-fixture"]
         os.write(t.fd, b"\x15")
     else:
-        t = Terminal()
+        t = Terminal(flags=("-mode", "ask") if ask else ())
     if protocol == "chat" and not crash:
         # Edit in the middle of a command, resize, then recall it from history.
         os.write(t.fd, b"/mde")
@@ -2449,9 +2450,27 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     t.expect(b"Reasoning effort: minimal")
     initial_id = t.status(0, False)
     t.send(b"Fix the failing test and verify the change.")
+    def approve_tool(name):
+        t.expect(name.encode() + b" {")
+        if name == "edit_file":
+            t.expect(b"+\treturn a + b")
+        t.expect(b"Allow? [y/N]")
+        if name == "edit_file":
+            assert "return a - b" in (repo / "add.go").read_text()
+        t.send(b"y")
+
+    if ask:
+        approve_tool("shell")
     t.expect(b"want 5")
+    if ask:
+        approve_tool("read_file")
+        approve_tool("edit_file")
     t.expect(b"Edited add.go +1/-1")
-    t.expect(b"Running echo")
+    if ask:
+        approve_tool("shell")
+        approve_tool("shell")
+    else:
+        t.expect(b"Running echo")
     deadline = time.monotonic() + 5
     while not (repo / "count").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -2506,7 +2525,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         assert all(body.get("reasoning") == {"effort": "low", "summary": "auto"} for body in requests)
     assert all("service_tier" not in body for body in reviews)
     assert all("reasoning" not in body and "reasoning_effort" not in body for body in reviews)
-    assert reviews, "auto mode must review the nonroutine shell command"
+    assert bool(reviews) == (not ask), "auto mode reviews the nonroutine command and ask mode prompts the user"
     assert len(requests) == (7 if crash else 6)
     history = requests[-1].get("messages") or requests[-1]["input"]
     results = [m.get("content", m.get("output")) for m in history
