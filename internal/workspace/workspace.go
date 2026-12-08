@@ -22,6 +22,7 @@ import (
 )
 
 type Workspace struct {
+	Monitors              *Monitors
 	sandbox               *runner.Config
 	sandboxErr            error
 	SandboxSetup          *runner.Setup
@@ -61,6 +62,7 @@ type Workspace struct {
 // background shell jobs. Job handles belong to the agent that started them.
 func (w *Workspace) ChildWorkspace() *Workspace {
 	child := *w
+	child.Monitors = nil
 	child.jobs = new(shellJobs)
 	child.fetchCache = new(webfetch.Cache)
 	child.WebArtifacts = nil
@@ -388,6 +390,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 }
 
 type Action struct {
+	monitor         *monitorInput
 	placementNotice string
 	providerLaunch  *runner.Launch
 	fetchURL        *webfetch.Target
@@ -518,6 +521,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		call.Arguments = args
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
+	}
+	if call.Name == "monitor" {
+		return w.prepareMonitor(ctx, call)
 	}
 	if call.Name == "web_search" {
 		if err := validateSearchArguments(call.Arguments); err != nil {
@@ -789,6 +795,9 @@ func (a *Action) checkTarget() error {
 func (a *Action) Execute(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if a.monitor != nil {
+		return a.executeMonitor(ctx)
 	}
 	if a.fetchURL != nil {
 		return a.workspace.fetchCache.Run(ctx, a.fetchURL, a.workspace.WebArtifacts, a.workspace.WebEvents, a.Call.ID)

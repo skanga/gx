@@ -154,3 +154,25 @@ func EarlyExit(delta string, result model.CommandResult) string {
 	}
 	return prefix + " and printed nothing; it " + how + ". Fix the command, or run it with the shell tool to see why."
 }
+
+// CommandLabel flattens ASCII whitespace in a tool-supplied label and
+// reserves room for the truncation marker at a complete character boundary.
+func CommandLabel(raw string) string {
+	// Split by bytes so invalid UTF-8 is preserved for safeLine to escape.
+	var flat strings.Builder
+	space := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == ' ' || c >= '\t' && c <= '\r' {
+			space = flat.Len() > 0
+			continue
+		}
+		if space {
+			flat.WriteByte(' ')
+			space = false
+		}
+		flat.WriteByte(c)
+	}
+	label, _ := safeLine(flat.String(), 48)
+	return label
+}

@@ -33,7 +33,7 @@ func (p *ToolPlacement) Set(raw string) error {
 }
 
 func movableTool(name string) bool {
-	return name == "web_search" || name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+	return name == "monitor" || name == "web_search" || name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
 }
 
 func (p ToolPlacement) behind(name string) bool {
@@ -56,6 +56,9 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	case "skill", "mcp_select_tool", "capability_search":
 		return rules.Allows("toolbox")
 	case "toolbox":
+		if w.Monitors != nil && w.Placement.behind("monitor") && rules.Allows("monitor") {
+			return true
+		}
 		if w.Placement.behind("web_search") && rules.Allows("web_search") {
 			return true
 		}
@@ -93,6 +96,9 @@ var toolboxWebSearch = model.Tool{
 
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 	definitions := tools(w.sandbox != nil || w.sandboxErr != nil)
+	if w.Monitors != nil {
+		definitions = append(definitions, monitorTool)
+	}
 	if w.Placement.behind("web_search") {
 		definitions = append(definitions, toolboxWebSearch)
 	}

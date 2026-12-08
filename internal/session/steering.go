@@ -337,9 +337,22 @@ func isQueuedAgentMessage(text string) bool {
 // PostChildMessage delivers mail as steering during an active turn or saves
 // it for the next parent turn. The return value identifies queued idle mail.
 func (s *Session) PostChildMessage(text string) (bool, error) {
+	return s.postChildMessage(text, false)
+}
+
+// PostMonitorEvent leaves the event with the watcher while a foreground
+// invocation is starting or settling and cannot consume steering.
+func (s *Session) PostMonitorEvent(text string, foreground bool) (bool, error) {
+	return s.postChildMessage(text, foreground)
+}
+
+func (s *Session) postChildMessage(text string, needsRunning bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
+	if needsRunning && (!next.TurnRunning || next.SuspendedSystem == nil) {
+		return false, ErrMonitorQueueBusy
+	}
 	unread := 0
 	for _, m := range next.PendingSteering {
 		if m.ChildMail && isQueuedAgentMessage(m.Content) {

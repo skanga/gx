@@ -1504,7 +1504,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	newInstructions := !seen[action.Instructions]
 	if newInstructions {
-		if action.Edit != nil || call.Name == "shell" {
+		if action.Edit != nil || action.Call.Name == "shell" {
 			learned[action.Instructions] = true
 			return a.recordSkipped(call, "cancelled", "Read the applicable project instructions below and revise or resubmit the edit.\n"+action.Instructions)
 		}
@@ -1563,7 +1563,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		return err
 	}
 	execCtx := ctx
-	if call.Name == "shell" && a.ShellTimeout > 0 {
+	if action.Call.Name == "shell" && a.ShellTimeout > 0 {
 		var stop context.CancelFunc
 		execCtx, stop = context.WithTimeout(ctx, a.ShellTimeout)
 		defer stop()

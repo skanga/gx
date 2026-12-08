@@ -27,6 +27,7 @@ import (
 	"gx/internal/googleauth"
 	"gx/internal/mcp"
 	"gx/internal/model"
+	commandmonitor "gx/internal/monitor"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/rex"
@@ -919,6 +920,12 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.settingCheck.stop()
 	previous := t.Agent.Session
 	t.sessionHooks.End(t.Agent, "other")
+	if w := t.Agent.Workspace; w != nil && w.Monitors != nil {
+		if err := w.Monitors.StopAll(context.Background()); err != nil {
+			next.Close()
+			return err
+		}
+	}
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
 	t.Agent.MCP.Close()
 	t.Agent.ClearChildScreenModes()
@@ -1334,6 +1341,16 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 }
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
+	var watcherTick <-chan time.Time
+	if t.Agent.Workspace != nil {
+		enabled, err := profile.ExperimentalEnabled(t.Storage, t.Agent.Workspace.LaunchDirectory, profile.MonitorSetting)
+		if err == nil && enabled {
+			t.Agent.Workspace.Monitors = new(workspace.Monitors)
+			timer := time.NewTicker(time.Second)
+			defer timer.Stop()
+			watcherTick = timer.C
+		}
+	}
 	t.Agent.MCP = &mcp.Runtime{Completions: &t.mcpStatuses, AgentServers: t.Agent.Session.AgentProfile().Servers}
 	defer func() { t.Agent.MCP.Close(); t.Agent.MCP = nil }()
 	t.questions = make(chan question)
@@ -2834,6 +2851,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			continue
 		}
 		select {
+		case now := <-watcherTick:
+			if t.Agent.UpdateRestart != nil && t.Agent.UpdateRestart.Pending() {
+				continue
+			}
+			_ = t.Agent.Workspace.Monitors.Poll(now, commandmonitor.EventGap, func(frame string) error {
+				if waiting != nil || picker != nil || (done == nil && t.Agent.Session.HasPendingTurn()) {
+					return session.ErrMonitorQueueBusy
+				}
+				queued, err := t.Agent.Session.PostMonitorEvent(frame, done != nil)
+				if err == nil {
+					if queued {
+						checkedSession = nil
+					}
+					label, body, _ := monitorMessage(model.Message{ChildMail: true, Content: frame})
+					t.hide()
+					t.print("from " + label + " · " + statusLine(body, 120) + "\n")
+					redraw()
+				}
+				return err
+			})
 		case <-retryTick:
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
 			redraw()
