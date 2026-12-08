@@ -2,30 +2,72 @@ package session
 
 import (
 	"bufio"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+
+	"gx/internal/model"
 )
 
 type legacyHeader struct {
-	Ultrafast *bool  `json:"ultrafast_mode"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	Effort    string `json:"effort"`
-	Fast      *bool  `json:"fast_mode"`
-	Version   int    `json:"schema_version"`
-	ID        string `json:"id"`
-	Child     bool   `json:"subagent_child"`
-	Created   int64  `json:"created_at_ms"`
-	Updated   int64  `json:"updated_at_ms"`
-	Language  string `json:"conversation_language"`
-	Workspace string `json:"workspace_root"`
-	Origin    string `json:"origin_workspace_root"`
-	Title     string `json:"title"`
+	Ultrafast *bool          `json:"ultrafast_mode"`
+	Provider  legacyProvider `json:"provider,omitempty"`
+	Model     string         `json:"model"`
+	Effort    string         `json:"effort"`
+	Fast      *bool          `json:"fast_mode"`
+	Version   int            `json:"schema_version"`
+	ID        string         `json:"id"`
+	Child     bool           `json:"subagent_child"`
+	Created   int64          `json:"created_at_ms"`
+	Updated   int64          `json:"updated_at_ms"`
+	Language  string         `json:"conversation_language"`
+	Workspace string         `json:"workspace_root"`
+	Origin    string         `json:"origin_workspace_root"`
+	Title     string         `json:"title"`
+}
+
+type legacyProvider string
+
+var legacyProviderName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+
+// fx saves built-ins by name and configured providers by name and binding.
+// Validate the wire shape before converting it to a gx connection key.
+func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		switch name = strings.ToLower(name); name {
+		case "gateway", "google", "codex", "grok", "chat":
+			*p = legacyProvider(name)
+			return nil
+		}
+		return ErrInvalidSessionFormat
+	}
+	var fields map[string]json.RawMessage
+	var digest string
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 2 {
+		return ErrInvalidSessionFormat
+	}
+	if json.Unmarshal(fields["name"], &name) != nil || !legacyProviderName.MatchString(name) {
+		return ErrInvalidSessionFormat
+	}
+	if json.Unmarshal(fields["binding"], &digest) != nil || len(digest) != 64 {
+		return ErrInvalidSessionFormat
+	}
+	switch strings.ToLower(name) {
+	case "gateway", "codex", "grok":
+		return ErrInvalidSessionFormat
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return ErrInvalidSessionFormat
+	}
+	*p = legacyProvider(name + ":fx-v1:" + strings.ToLower(digest))
+	return nil
 }
 
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
@@ -38,6 +80,9 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 
 	decoder := json.NewDecoder(header)
 	if decoder.Decode(&meta) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
+		return meta, ErrInvalidSessionFormat
+	}
+	if meta.Provider != "" && !model.ValidModelID(meta.Model) {
 		return meta, ErrInvalidSessionFormat
 	}
 	if meta.Version != 4 {

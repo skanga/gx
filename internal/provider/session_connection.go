@@ -2,6 +2,7 @@ package provider
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,23 +24,68 @@ func (c *Client) SessionConnectionID() string {
 		return key
 	}
 	// Hash the credential source, never the resolved token or helper output.
-	var bearer string
-	for _, send := range d.Sends {
-		if strings.EqualFold(send.Header, "Authorization") {
-			bearer = send.Env
-			break
-		}
-	}
 	definition, _ := json.Marshal(struct {
 		Protocol, WorkingDir, BearerEnv string
 		Command                         []string
-	}{d.Protocol, d.WorkingDir, bearer, d.Command})
+	}{d.Protocol, d.WorkingDir, c.bearerEnvironment(), d.Command})
 	return fmt.Sprintf("%s:v1:%x", key, sha256.Sum256(definition))
 }
 
+func (c *Client) bearerEnvironment() string {
+	for _, send := range c.Connection.Sends {
+		if strings.EqualFold(send.Header, "Authorization") {
+			return send.Env
+		}
+	}
+	return ""
+}
+
+// fx hashes the length-prefixed definition, including a mod's working directory.
+func (c *Client) fxSessionConnectionID() string {
+	d := c.Connection
+	if d == nil {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("fx-configured-provider-v1"))
+	part := func(s string) {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(s))))
+		h.Write([]byte(s))
+	}
+	part(d.Name)
+	part(d.Protocol)
+	part(d.BaseURL)
+	bearer := c.bearerEnvironment()
+	switch {
+	case len(d.Command) > 0:
+		part("command")
+		h.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(d.Command))))
+		for _, arg := range d.Command {
+			part(arg)
+		}
+	case bearer != "":
+		part("bearer")
+		part(bearer)
+	default:
+		part("none")
+	}
+	if d.WorkingDir != "" {
+		part(d.WorkingDir)
+	}
+	return fmt.Sprintf("%s:fx-v1:%x", d.Name, h.Sum(nil))
+}
+
+func (c *Client) SavedModel(s interface{ SavedModel(string) string }) string {
+	id := s.SavedModel(c.SessionConnectionID())
+	if id == "" && c.Connection != nil {
+		return s.SavedModel(c.fxSessionConnectionID())
+	}
+	return id
+}
+
 func IsCustomSessionConnection(saved string) bool {
-	name, _, ok := strings.Cut(saved, ":")
-	return ok && name != "chat" && name != "codex" && name != "gateway"
+	name, binding, ok := strings.Cut(saved, ":")
+	return ok && (strings.HasPrefix(binding, "fx-v1:") || name != "chat" && name != "codex" && name != "gateway")
 }
 
 // Restore named built-ins from imported fx sessions as well as bound gx connections.
@@ -80,7 +126,7 @@ func RestoreSessionClient(saved string, current *Client, names []string, factory
 	if saved == candidate.Protocol && (saved == "gateway" || saved == "chat" || saved == "codex" || saved == "google" && candidate.google() || saved == "grok" && candidate.grok()) {
 		return candidate, nil
 	}
-	if saved == candidate.SessionConnectionID() || saved == candidate.ConnectionID() {
+	if saved == candidate.SessionConnectionID() || saved == candidate.ConnectionID() || saved == candidate.fxSessionConnectionID() {
 		return candidate, nil
 	}
 	if IsCustomSessionConnection(saved) {

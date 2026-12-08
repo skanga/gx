@@ -124,7 +124,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 	defer f.Close()
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
 	if m.Model != "" {
-		state.Model = &modelPreference{Connection: m.Provider, ID: m.Model}
+		connection := string(m.Provider)
+		if connection == "" {
+			connection = "gateway"
+		}
+		state.Model = &modelPreference{Connection: connection, ID: m.Model}
 	}
 	if err = s.readLegacyTurns(&state, dir, f); err != nil {
 		return err

@@ -115,3 +115,81 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestImportedConfiguredSession(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(storage, os.DirFS("../../testdata/legacy-session")); err != nil {
+		t.Fatal(err)
+	}
+	const id = "IerT7Kltrcr8"
+	path := filepath.Join(storage, "sessions", id, "session.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta["workspace_root"], meta["origin_workspace_root"] = cwd, cwd
+	meta["provider"] = map[string]string{"name": "local", "binding": "dacb2dc8f3f17863c3b8ca14bac6447f4c9391339ce7eba9bf767462a81e9246"}
+	meta["model"] = "saved-model"
+	raw, err = json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(storage, "settings.json")
+	write := func(url string) {
+		t.Helper()
+		doc := map[string]any{"provider": "chat", "models": map[string]string{"local": "profile-model"}}
+		if url != "" {
+			doc["providers"] = map[string]any{"local": map[string]any{"protocol": "openai-chat-completions", "base_url": url, "auth": map[string]string{"type": "none"}}}
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settings, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(offline bool) ([]byte, error) {
+		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--resume", id}
+		if !offline {
+			args = append(args, "--json")
+		}
+		cmd := exec.Command(os.Args[0], append(args, "What was the earlier answer?")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+storage, "GX_ASK_CHILD=1", "GX_PROVIDER=", "GX_MODEL=", "GX_TEST_PRIOR_ASSISTANT=CONV_FIRST_ANSWER", "GX_TEST_FINAL_REPLY=Earlier answer received.")
+		if offline {
+			cmd.Env = append(cmd.Env, "GX_TEST_NO_HTTP=1")
+		}
+		return cmd.CombinedOutput()
+	}
+	for _, tc := range []struct {
+		url  string
+		want error
+	}{{"", provider.ErrConnectionRemoved}, {"http://localhost:1/v1", provider.ErrConnectionChanged}} {
+		write(tc.url)
+		out, err := run(true)
+		if err == nil || !strings.Contains(string(out), tc.want.Error()) {
+			t.Fatalf("resume: %v %s", err, out)
+		}
+	}
+	write("http://127.0.0.1:1/v1/")
+	out, err := run(false)
+	var result askResult
+	if err != nil || json.Unmarshal(out, &result) != nil || result.Model != "saved-model" || result.Final != "Earlier answer received." || result.Session != id {
+		t.Fatalf("resume: %v %s", err, out)
+	}
+}

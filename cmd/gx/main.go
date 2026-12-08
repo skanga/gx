@@ -835,7 +835,7 @@ func run() error {
 		}
 		if ap.Name != "main" {
 			if ap.Model != "" && !modelFlag {
-				id := s.SavedModel(client.SessionConnectionID())
+				id := client.SavedModel(s)
 				if id == "" || agentName != "" {
 					id = ap.Model
 				}

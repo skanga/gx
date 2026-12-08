@@ -414,7 +414,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	defer func() { stop(); client.WaitGatewayCheck() }()
 	persistModel := client.Protocol == "gateway" || client.Protocol == "grok" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
 	if client.Model == "" {
-		client.Model = s.SavedModel(client.SessionConnectionID())
+		client.Model = client.SavedModel(s)
 		if client.Model == "" {
 			client.Model, err = profile.Model(storage, client.ConnectionID())
 			if err != nil {

@@ -204,3 +204,37 @@ func TestSessionBindingUsesCredentialSource(t *testing.T) {
 		t.Fatal("could not load legacy endpoint binding", err)
 	}
 }
+
+// Recorded from the local fx binary's saved prefs for the three auth forms.
+func TestFxConfiguredConnectionBindings(t *testing.T) {
+	for _, tc := range []struct {
+		auth    string
+		env     string
+		command []string
+		digest  string
+	}{
+		{"none", "", nil, "dacb2dc8f3f17863c3b8ca14bac6447f4c9391339ce7eba9bf767462a81e9246"},
+		{"bearer", "FIXTURE_TOKEN", nil, "66054926c74df843b5e5015788410c30d9fe4f3f5a7fe9aaf03c4ce0fb5cd777"},
+		{"command", "", []string{"false", "two words"}, "992bb5bbca658345bc0e450e5254cd46ee19cde75578aa71b9e4104583c57054"},
+	} {
+		t.Run(tc.auth, func(t *testing.T) {
+			d := profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://127.0.0.1:1/v1", Command: tc.command}
+			if tc.env != "" {
+				d.Sends = []profile.ModSend{{Header: "Authorization", Env: tc.env}}
+			}
+			c := Client{Protocol: "local", Connection: &d}
+			saved := "local:fx-v1:" + tc.digest
+			if got := c.fxSessionConnectionID(); got != saved {
+				t.Fatalf("binding %s, want %s", got, saved)
+			}
+			d.Models = []profile.ConnectionModel{{ID: "a-new-model"}}
+			if _, err := RestoreSessionClient(saved, &c, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			d.WorkingDir = "/a/different/mod"
+			if _, err := RestoreSessionClient(saved, &c, nil, nil); err != ErrConnectionChanged {
+				t.Fatalf("changed directory: %v", err)
+			}
+		})
+	}
+}

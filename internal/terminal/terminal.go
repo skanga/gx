@@ -790,7 +790,7 @@ func (t *Terminal) switchSession(next *session.Session) error {
 			next.Close()
 			return err
 		}
-		id := next.SavedModel(target.SessionConnectionID())
+		id := target.SavedModel(next)
 		return t.activateSessionWithProvider(next, id, target)
 	}
 	id := t.resumedModel(next)
@@ -808,7 +808,7 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 		return t.launchModel
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		if id := next.SavedModel(c.SessionConnectionID()); id != "" {
+		if id := c.SavedModel(next); id != "" {
 			return id
 		}
 		if t.profileModel == "" && c.Protocol == "gateway" {
@@ -1153,7 +1153,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if err == nil {
 			err = next.SetAgentProfile(t.Agent.Session.AgentProfile())
 			if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
-				if id := t.Agent.Session.SavedModel(c.SessionConnectionID()); id != "" || c.Connection != nil {
+				if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil {
 					err = next.SetModel(c.SessionConnectionID(), id)
 				}
 			}
