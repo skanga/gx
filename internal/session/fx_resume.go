@@ -136,7 +136,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 		case "item":
 			switch r.Type {
 			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
-				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort":
+				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
 			}
@@ -160,6 +160,13 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 		visit := func(r fxRecord) error {
 			if err := observe(r); err != nil {
 				return err
+			}
+			if r.Kind == "item" && (r.Type == "cancelled_command" || r.Type == "cancelled_wait") {
+				data, err := fxPiece(dir, r.Data)
+				if err != nil {
+					return nil
+				} // Optional transcript notes can be lost independently of the turn.
+				return emit(*r.TS, r.Type, data)
 			}
 			if r.Kind == "item" && (r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
 				data, err := fxPiece(dir, r.Data)

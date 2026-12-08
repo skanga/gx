@@ -198,6 +198,8 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	var messages []model.Message
 	seenCalls := make(map[string]bool)
 	var runtimeText string
+	var cancelledCommand string
+	var cancelledWait fxCancellationNote
 	turnOps := 0
 	finishStandalone := func() {
 		reply.StandaloneResponse = true
@@ -244,6 +246,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			step = InspectStep{}
 
 		case "fx_extend_user":
+			cancelledCommand, cancelledWait = "", fxCancellationNote{}
 			if state.SuspendedSystem == nil || prompt != nil {
 				return ErrInvalidSessionFormat
 			}
@@ -262,7 +265,17 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			state.TurnRunning = false
 			state.TurnCrashes = 0
 			running = InspectStep{}
+		case "cancelled_command", "cancelled_wait":
+			note, ok := readFXCancellationNote(kind, data)
+			if ok && prompt != nil {
+				if kind == "cancelled_command" {
+					cancelledCommand = note.CallID
+				} else {
+					cancelledWait = note
+				}
+			}
 		case "user":
+			cancelledCommand, cancelledWait = "", fxCancellationNote{}
 			state.TurnCrashes = 0
 			if state.SuspendedSystem != nil {
 				state.Interrupted = true
@@ -428,6 +441,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				Files       []FileEvidence
 				Partial     string  `json:"partial_text"`
 				Replay      *string `json:"command_replay_ref"`
+				Artifact    string  `json:"command_artifact_ref"`
 				ReplayBytes *uint64 `json:"command_replay_bytes"`
 				Origin      string  `json:"cancellation_origin"`
 				Summary     *struct {
@@ -454,6 +468,11 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				op, result, err := s.importInterruptedTool(dir, call, end.Replay)
 				if err != nil {
 					return err
+				}
+				op.Legacy.CancelledCommand = end.Replay != nil || end.Artifact != "" || cancelledCommand == c.ID
+				if cancelledWait.CallID == c.ID && call.Name == "subagent" {
+					op.Legacy.CancelledWait = true
+					op.Legacy.WaitedFor = cancelledWait.Subagents
 				}
 				state.Operations = append(state.Operations, op)
 				messages = append(messages, model.Message{Role: "assistant", Content: end.Partial, Calls: []model.Call{call}, InterruptedTool: true}, result)

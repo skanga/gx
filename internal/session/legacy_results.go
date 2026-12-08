@@ -22,7 +22,10 @@ import (
 // The preview and result order belong to the transcript. The authenticated
 // sidecar body in Operation.Result is available through the original handle.
 type legacyToolResult struct {
-	Files []FileEvidence `json:",omitempty"`
+	CancelledCommand bool           `json:",omitempty"`
+	CancelledWait    bool           `json:",omitempty"`
+	WaitedFor        string         `json:",omitempty"`
+	Files            []FileEvidence `json:",omitempty"`
 	InspectResult
 	ProviderResult json.RawMessage
 	Order          int

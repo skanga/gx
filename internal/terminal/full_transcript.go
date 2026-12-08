@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -177,6 +178,42 @@ func (e transcriptEntry) wrap(width int, complete bool) []string {
 	return rows
 }
 
+func cancelledFXRow(op session.Operation) string {
+	if op.Status != "cancelled" || op.Legacy == nil {
+		return ""
+	}
+	name, args := op.Call.Name, op.Call.Arguments
+	if name == "toolbox" {
+		var nested struct {
+			Run       string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal([]byte(args), &nested) == nil {
+			name, args = nested.Run, string(nested.Arguments)
+		}
+	}
+	if op.Legacy.CancelledCommand {
+		row := "Cancelled command"
+		if cmd := shellRunForDisplay(args).Command; cmd != "" {
+			row += ": " + cmd
+		}
+		if op.Legacy.ReplayFile != "" {
+			row += "\nCaptured output: " + op.Legacy.Replay
+		}
+		return row
+	}
+	if name == "shell" || name == "run_command" || name == "ask_user_question" {
+		return "[interrupted]"
+	}
+	if op.Legacy.CancelledWait {
+		if op.Legacy.WaitedFor != "" {
+			return "Cancelled wait for " + op.Legacy.WaitedFor
+		}
+		return "Cancelled wait"
+	}
+	return ""
+}
+
 func transcriptEntries(messages []model.Message, operations []session.Operation) []transcriptEntry {
 	var entries []transcriptEntry
 	add := func(s string) { entries = append(entries, transcriptEntry{text: s}) }
@@ -229,13 +266,19 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
-				add("[" + call.Name + "] " + call.Arguments)
+				if !m.InterruptedTool || cancelledFXRow(ops[call.ID]) == "" {
+					add("[" + call.Name + "] " + call.Arguments)
+				}
 			}
 			if len(m.Calls) > 0 {
 				steps++
 			}
 		case "tool":
 			op := ops[m.ToolCallID]
+			if row := cancelledFXRow(op); m.InterruptedTool && row != "" {
+				add(row)
+				break
+			}
 			label := op.Call.Name
 			if label == "" {
 				label = m.ToolCallID

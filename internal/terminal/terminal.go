@@ -697,7 +697,10 @@ func (t *Terminal) transcript() {
 		if m.Role == "user" {
 			recap = turnRecap{}
 		}
-		if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
+		if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
+			t.flushGroup()
+			t.print(row + "\n")
+		} else if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
 			var stats *session.EditSummary
 			if op.Edit != nil {
 				_, s := session.FormatEditWithSummary(*op.Edit)
@@ -733,6 +736,9 @@ func (t *Terminal) transcript() {
 			}
 		}
 		for _, call := range m.Calls {
+			if m.InterruptedTool && cancelledFXRow(byID[call.ID]) != "" {
+				continue
+			}
 			if _, ok := byID[call.ID]; !ok {
 				byID[call.ID] = session.Operation{Call: call}
 			}
