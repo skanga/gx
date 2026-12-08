@@ -244,3 +244,26 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 		t.Fatal("saved plan turn failed", err)
 	}
 }
+
+func TestGooglePlanHTTPNotices(t *testing.T) {
+	for _, tc := range []struct {
+		status                        int
+		reason, message, kind, notice string
+	}{
+		{429, "", "Reached today's plan limit", "quota_exhausted", "gx login google --api-key"},
+		{401, "", "", "unauthorized", "Sign in with Google again"},
+		{403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "", "forbidden", "Sign in with Google again"},
+		{403, "SERVICE_DISABLED", "", "forbidden", "disabled for this Google project"},
+		{403, "", "OAuth client is not authorized", "forbidden", "turned off sign-in for gx"},
+		{403, "", "serviceusage.services.use", "forbidden", "still setting up your plan"},
+		{402, "", "subscription required https://one.google.com/ai).", "forbidden", "https://one.google.com/ai."},
+		{400, "API_KEY_INVALID", "", "forbidden", "Google AI Ultra subscription"},
+	} {
+		raw, _ := json.Marshal(object{"error": object{"message": tc.message, "details": []object{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": tc.reason}}}})
+		err := googleResponseFailure(&http.Response{StatusCode: tc.status}, raw, "model", "private-token", true)
+		var kind interface{ FailureKind() string }
+		if !errors.As(err, &kind) || kind.FailureKind() != tc.kind || !strings.Contains(err.Error(), tc.notice) {
+			t.Errorf("HTTP %d %s: %v", tc.status, tc.reason, err)
+		}
+	}
+}

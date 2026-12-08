@@ -50,11 +50,15 @@ func googleResponseFailure(resp *http.Response, raw []byte, name, key string, pl
 	}
 	status := resp.StatusCode
 	failure := httpFailure{status: status}
+	invalidKey := reason == "API_KEY_INVALID" || strings.Contains(message, "api key not valid")
+	if plan && (status == 400 && invalidKey || status >= 401 && status <= 403) {
+		return googlePlanRefusal(status, reason, detail.Message, key)
+	}
 	switch status {
 	case 400:
 		rawMessage := strings.ToLower(string(raw))
 		switch {
-		case reason == "API_KEY_INVALID" || strings.Contains(message, "api key not valid"):
+		case invalidKey:
 			failure.detail = "Google refused this Gemini API key. Paste a valid key: gx login google --api-key."
 			return classifiedGoogleFailure{failure, "forbidden"}
 		case strings.Contains(message, "location is not supported"), strings.Contains(message, "not available in your current location"):
@@ -69,13 +73,6 @@ func googleResponseFailure(resp *http.Response, raw []byte, name, key string, pl
 			return errRequestTooLarge
 		}
 	case 401, 402, 403:
-		if plan {
-			failure.detail = fmt.Sprintf("Google refused the Google AI plan request (HTTP %d).", status)
-			if status == 401 {
-				failure.detail += " Run gx login google to sign in again."
-			}
-			return classifiedGoogleFailure{failure, "forbidden"}
-		}
 		if status == 403 && reason == "SERVICE_DISABLED" {
 			failure.detail = "Generative Language API is disabled for this Google project."
 			break
@@ -96,7 +93,7 @@ func googleResponseFailure(resp *http.Response, raw []byte, name, key string, pl
 	case 413:
 		return errRequestTooLarge
 	case 429:
-		return googleRateLimit(detail, name, resp.Header.Get("Retry-After"))
+		return googleRateLimit(detail, name, resp.Header.Get("Retry-After"), plan)
 	}
 	if status >= 500 && status < 600 {
 		failure.detail = fmt.Sprintf("Gemini service error (HTTP %d); please retry.", status)
@@ -109,6 +106,34 @@ func googleResponseFailure(resp *http.Response, raw []byte, name, key string, pl
 		failure.detail = fmt.Sprintf("Gemini request failed (HTTP %d).", status)
 	}
 	return failure
+}
+
+func googlePlanRefusal(status int, reason, message, token string) error {
+	failure := httpFailure{status: status}
+	lower := strings.ToLower(message)
+	switch {
+	case status == 401:
+		failure.detail = "Google authentication failed. Sign in with Google again."
+		return classifiedGoogleFailure{failure, "unauthorized"}
+	case status == 403 && (reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" || strings.Contains(lower, "insufficient authentication scopes")):
+		failure.detail = "Sign in with Google again."
+	case status == 403 && reason == "SERVICE_DISABLED":
+		failure.detail = "Generative Language API is disabled for this Google project."
+	case status == 403 && strings.Contains(lower, "oauth client is not authorized"):
+		failure.detail = "Google has turned off sign-in for gx. Use a Gemini API key, or update gx."
+	case status == 403 && strings.Contains(lower, "serviceusage.services.use"):
+		failure.detail = "Google is still setting up your plan for gx. Try again in a few minutes."
+	default:
+		link := "https://one.google.com/settings?expand=upgrade&g1_last_touchpoint=64&g1_landing_page=75&utm_source=ai_studio&utm_campaign=ais_gemini_api_upsell&utm_medium=web"
+		if i := strings.Index(message, "https://one.google.com/"); i >= 0 {
+			candidate := strings.TrimRight(strings.Fields(message[i:])[0], ".,);]")
+			if (token == "" || !strings.Contains(candidate, token)) && safeCallText(model.RedactDiagnostic(candidate), len(candidate)) == candidate {
+				link = candidate
+			}
+		}
+		failure.detail = "Your Google account needs an active Google AI Ultra subscription to use your plan in gx. Upgrade to Google AI Ultra: " + link + ". Or use a Gemini API key: gx login google --api-key."
+	}
+	return classifiedGoogleFailure{failure, "forbidden"}
 }
 
 var googlePlanLimit = regexp.MustCompile("(?i)reached today's .*? limit")
@@ -124,7 +149,7 @@ func geminiWaitSeconds(digits string) uint64 {
 	return seconds
 }
 
-func googleRateLimit(detail googleErrorDetail, name, header string) error {
+func googleRateLimit(detail googleErrorDetail, name, header string, plan bool) error {
 	var wait uint64
 	headerOK := googleHeaderSeconds.MatchString(strings.TrimSpace(header))
 	if headerOK {
@@ -185,5 +210,9 @@ func googleRateLimit(detail googleErrorDetail, name, header string) error {
 		}
 		notice += "; resets in " + strings.Join(parts, " ")
 	}
-	return httpFailure{status: 429, quota: true, detail: notice + ". Switch models or try again after reset."}
+	notice += ". Switch models or try again after reset."
+	if plan {
+		notice += " Or use a Gemini API key: gx login google --api-key."
+	}
+	return httpFailure{status: 429, quota: true, detail: notice}
 }
