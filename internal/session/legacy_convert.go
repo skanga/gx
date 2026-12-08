@@ -144,6 +144,9 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		return false, nil
 	}
 	meta, err := readLegacyHeader(source, id)
+	if errors.Is(err, errInvalidLegacyMetadata) {
+		return false, errors.New("session.json InvalidSessionMetadata")
+	}
 	if err != nil {
 		return false, fmt.Errorf("session.json can't be read in any format this fx knows (%s)", conversionHeaderError(err))
 	}

@@ -79,6 +79,8 @@ func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+var errInvalidLegacyMetadata = fmt.Errorf("InvalidSessionMetadata: %w", ErrInvalidSessionFormat)
+
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	var meta legacyHeader
 	if _, err := os.Lstat(filepath.Join(dir, "authority.pending.json")); err == nil {
@@ -113,6 +115,8 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 		}
 	} else if meta.Version != 4 {
 		return meta, ErrUnsupportedVersion
+	} else if meta.Created < 0 || meta.Updated < meta.Created {
+		return meta, errInvalidLegacyMetadata
 	}
 	return meta, nil
 }

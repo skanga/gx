@@ -141,3 +141,27 @@ func TestCleanupVerifiesHostedTerminalCopy(t *testing.T) {
 		t.Fatalf("terminal archive contains %x", got)
 	}
 }
+
+func TestConversionPreservesSourceWithInvalidTimestamps(t *testing.T) {
+	for _, times := range [][2]int64{{-1, 2}, {5, 4}} {
+		root, repo := t.TempDir(), t.TempDir()
+		const id = "LegacyClock1"
+		dir := filepath.Join(root, "sessions", id)
+		requireOK(t, os.MkdirAll(dir, 0700))
+		header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo, Created: times[0], Updated: times[1]})
+		requireOK(t, err)
+		path := filepath.Join(dir, "session.json")
+		requireOK(t, os.WriteFile(path, header, 0600))
+		requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
+		report, err := ConvertLegacySessions(root)
+		requireOK(t, err)
+		if report.Converted != 0 || report.Unreadable != 1 || len(report.Skipped) != 1 || report.Skipped[0].Reason != "session.json InvalidSessionMetadata" {
+			t.Fatal(times, report)
+		}
+		after, err := os.ReadFile(path)
+		requireOK(t, err)
+		if !bytes.Equal(after, header) {
+			t.Fatalf("conversion changed the source header for timestamps %v", times)
+		}
+	}
+}
