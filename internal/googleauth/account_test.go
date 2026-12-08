@@ -76,3 +76,38 @@ func TestGoogleSessionLifetimes(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedAccountExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        int64
+		valid       bool
+	}{
+		{"zero", "0", 0, true},
+		{"quoted", `"-100"`, -100, true},
+		{"integral exponent", `"1.5e3"`, 1500, true},
+		{"upper bound", `"9223372036854775807.0"`, math.MaxInt64, true},
+		{"lower bound", "-9223372036854775808", math.MinInt64, true},
+		{"quoted separator", `"1_000"`, 1000, true},
+		{"fraction", "1.5", 0, false},
+		{"overflow", "9223372036854775808", 0, false},
+		{"null", "null", 0, false},
+		{"missing", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := map[string]json.RawMessage{"access_token_expires_at_s": json.RawMessage("101")}
+			if tc.value != "" {
+				record["refresh_token_expires_at_s"] = json.RawMessage(tc.value)
+			}
+			raw, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var a account
+			err = json.Unmarshal(raw, &a)
+			if (err == nil) != tc.valid || err == nil && (a.RefreshExpires != tc.want || a.AccessExpires != 101) {
+				t.Fatalf("read expiry = %d, %v", a.RefreshExpires, err)
+			}
+		})
+	}
+}

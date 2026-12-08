@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const SessionFile = "google-auth.json"
@@ -136,7 +137,7 @@ func loadRecord(path string) (sessionRecord, error) {
 		return r, err
 	}
 	defer clear(data)
-	if len(data) > recordLimit || json.Unmarshal(data, &r) != nil {
+	if len(data) > recordLimit || !utf8.Valid(data) || json.Unmarshal(data, &r) != nil {
 		return r, ErrDamagedSession
 	}
 	return r, r.validate()

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,6 +25,67 @@ type account struct {
 	Scopes         []string `json:"granted_scopes"`
 	PrivateKey     string   `json:"dpop_private_key"`
 	DPoPNonce      string   `json:"dpop_nonce,omitempty"`
+}
+
+// The fx record decoder accepts integer seconds as a number or a quoted
+// number, including an integral decimal or exponent. A missing expiry and
+// an explicit zero have different meanings.
+type savedSeconds int64
+
+func (s *savedSeconds) UnmarshalJSON(data []byte) error {
+	value := string(data)
+	if len(data) != 0 && data[0] == '"' {
+		if err := json.Unmarshal(data, &value); err != nil {
+			return ErrDamagedSession
+		}
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '_' && (i == 0 || i+1 == len(value) || value[i-1] < '0' || value[i-1] > '9' || value[i+1] < '0' || value[i+1] > '9') {
+			return ErrDamagedSession
+		}
+	}
+	value = strings.ReplaceAll(value, "_", "")
+	if !strings.ContainsAny(value, ".eE") {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return ErrDamagedSession
+		}
+		*s = savedSeconds(n)
+		return nil
+	}
+	f, _, err := big.ParseFloat(value, 10, 113, big.ToNearestEven)
+	if err != nil {
+		return ErrDamagedSession
+	}
+	n, accuracy := f.Int64()
+	if accuracy != big.Exact {
+		return ErrDamagedSession
+	}
+	*s = savedSeconds(n)
+	return nil
+}
+
+func (a *account) UnmarshalJSON(data []byte) error {
+	type plainAccount account
+	var decoded struct {
+		plainAccount
+		Access  *savedSeconds `json:"access_token_expires_at_s"`
+		Refresh *savedSeconds `json:"refresh_token_expires_at_s"`
+		Nonce   *string       `json:"dpop_nonce"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil || decoded.Access == nil || decoded.Refresh == nil {
+		return ErrDamagedSession
+	}
+	*a = account(decoded.plainAccount)
+	a.AccessExpires = int64(*decoded.Access)
+	a.RefreshExpires = int64(*decoded.Refresh)
+	if decoded.Nonce != nil {
+		if !validStoredText(*decoded.Nonce) {
+			return ErrDamagedSession
+		}
+		a.DPoPNonce = *decoded.Nonce
+	}
+	return nil
 }
 
 var errInvalidResponse = errors.New("invalid Google token response")

@@ -23,7 +23,7 @@ import (
 
 const tokenEndpoint = "https://oauth2.googleapis.com/token"
 
-var errSignIn = errors.New("Google plan sign-in required. Run gx login google.")
+var errSignIn = errors.New("Sign in with Google again: run gx login google.")
 
 // Access identifies the account as well as the token so a rejected turn cannot
 // be replayed under an account selected by another gx process.
