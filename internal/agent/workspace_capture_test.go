@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -156,4 +157,68 @@ func TestWorkspaceCaptureTurn(t *testing.T) {
 		t.Fatal(d.History[3])
 	}
 
+}
+
+func TestOverBudgetTurnKeepsAnswer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX sparse file")
+	}
+	a, profile := newTestAgent(t, "full-access")
+	a.Profile = profile
+	root := a.Workspace.Root
+	cmd := exec.Command("git", "init", "-q", root)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"experimental":{"workspace_capture":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = scripted(t, nil, nil)
+	if err := a.Run(context.Background(), "with room"); err != nil {
+		t.Fatal(err)
+	}
+	src := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.Open(profile, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ballast, err := os.Create(filepath.Join(profile, "captures", "ballast"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(ballast.Truncate(6<<30), ballast.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Run(context.Background(), "over budget"); err != nil {
+		t.Fatal(err)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := session.Inspect(profile, root, id, 0)
+	if err != nil || len(d.History) != 1 || d.History[0].Assistant == nil || *d.History[0].Assistant != "done" {
+		t.Fatal(d, err)
+	}
+	got := d.History[0].Execution.WorkspaceCaptures
+	if len(got) != 2 {
+		t.Fatalf("%s", got)
+	}
+	for _, raw := range got {
+		var r struct{ Reason, Status string }
+		if err := json.Unmarshal(raw, &r); err != nil || r.Reason != "budget" || r.Status != "unavailable" {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(profile, "captures", "evictions.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"reason":"budget"`) || !strings.Contains(string(data), `"phase":"done"`) {
+		t.Fatalf("%s %v", data, err)
+	}
+	if _, err := session.Inspect(profile, root, src, 0); err != nil {
+		t.Fatal("source transcript lost", err)
+	}
 }

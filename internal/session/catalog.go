@@ -412,8 +412,11 @@ func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, e
 }
 
 func catalogDirs(dir string) ([]string, error) {
+	return catalogBuckets(filepath.Dir(dir))
+}
+
+func catalogBuckets(base string) ([]string, error) {
 	var dirs []string
-	base := filepath.Dir(dir)
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

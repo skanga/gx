@@ -113,6 +113,8 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	captureMaintenance *captureJob
+	forkCapture        *captureJob
 	webArtifactBytes   int
 	webArtifactCount   int
 	nestedWorkChecked  bool
@@ -924,6 +926,9 @@ func (s *Session) ID() string { return s.id }
 func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.captureMaintenance.finish()
+	s.forkCapture.finish()
+	s.captureMaintenance, s.forkCapture = nil, nil
 	if !s.memory && s.lock == nil {
 		return nil
 	}

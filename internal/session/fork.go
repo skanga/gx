@@ -1,11 +1,13 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"os"
 	"slices"
 	"strings"
 
+	"gx/internal/capture"
 	"gx/internal/model"
 )
 
@@ -183,6 +185,16 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	if err = fork.save(state); err != nil {
 		fork.Close()
 		return nil, false, err
+	}
+	if kind != forkChildCopy {
+		pairs := []capture.SessionCopy{{From: sourceID, To: fork.id}}
+		for _, child := range roster {
+			if id := remapped[child.ID]; id != "" {
+				pairs = append(pairs, capture.SessionCopy{From: child.ID, To: id})
+			}
+		}
+		fork.forkCapture = startCaptureJob(func(ctx context.Context) { capture.CopyForkRefs(ctx, sourceRoot, pairs) })
+
 	}
 	return fork, complete, nil
 }

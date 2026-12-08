@@ -53,6 +53,11 @@ func summarize(entries []exclusion) exclusions {
 // Record captures one turn boundary. Even a refused capture produces session
 // metadata so callers can distinguish a missing snapshot from a disabled one.
 func Record(ctx context.Context, folder, profile, session, phase, trigger string) json.RawMessage {
+	raw, _ := RecordWithMaintenance(ctx, folder, profile, session, phase, trigger)
+	return raw
+}
+
+func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase, trigger string) (json.RawMessage, bool) {
 	timeout := 2 * time.Second
 	if phase == "start" {
 		timeout = 10 * time.Second
@@ -72,6 +77,8 @@ func Record(ctx context.Context, folder, profile, session, phase, trigger string
 			r["reason"] = "timeout"
 		case ctx.Err() != nil:
 			r["reason"] = "cancelled"
+		case errors.Is(err, errBudget):
+			r["reason"] = "budget"
 		case errors.Is(err, errPrivateRoot):
 			r["reason"] = "private_root"
 		case errors.Is(err, errForeignDir):
@@ -103,5 +110,5 @@ func Record(ctx context.Context, folder, profile, session, phase, trigger string
 		}
 	}
 	b, _ := json.Marshal(r)
-	return b
+	return b, s.packDue || errors.Is(err, errBudget)
 }

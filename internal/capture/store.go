@@ -21,6 +21,7 @@ import (
 )
 
 type snapshot struct {
+	packDue                           bool
 	workTree, head, ref, commit, tree string
 	comparable                        bool
 	excluded                          []exclusion
@@ -46,6 +47,13 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if err != nil {
 		return snapshot{}, err
 	}
+	used, packDue, err := measureProfile(ctx, filepath.Join(profile, "captures"))
+	if err == nil && used > budgetBytes {
+		return snapshot{}, errBudget
+	}
+	if err != nil {
+		return snapshot{}, err
+	}
 	entries, err := r.candidates(ctx)
 	if err != nil {
 		return snapshot{}, err
@@ -62,7 +70,7 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if identity != filepath.Join(r.workTree, ".git") {
 		identity += "\x00" + r.workTree
 	}
-	s := snapshot{workTree: r.workTree, ref: "refs/gx/sessions/" + captureKey(session) + "/" + captureKey(identity), excluded: sel.excluded}
+	s := snapshot{packDue: packDue, workTree: r.workTree, ref: "refs/gx/sessions/" + captureKey(session) + "/" + captureKey(identity), excluded: sel.excluded}
 	// A raw snapshot can be compared to a source tree only when Git's
 	// conversion rules cannot transform the files during staging.
 	s.comparable = len(sel.excluded) == 0 && comparable(ctx, r, entries)
