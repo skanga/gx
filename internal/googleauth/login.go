@@ -28,7 +28,7 @@ func Login(ctx context.Context, present func(string)) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, "https://oauth2.googleapis.com/token", path, present)
+	return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, present)
 }
 
 func serveLogin(ctx context.Context, listener net.Listener, id, secret string, client *http.Client, endpoint, path string, present func(string)) error {

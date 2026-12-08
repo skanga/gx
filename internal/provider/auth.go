@@ -139,7 +139,7 @@ func (c *Client) LocalAuth() AuthStatus {
 			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}
 		if has {
-			return AuthStatus{Source: "Google AI Ultra plan"}
+			return AuthStatus{Source: "Google AI Ultra plan", Refreshable: true}
 		}
 	}
 	if c.APIKey != "" {

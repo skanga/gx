@@ -25,7 +25,11 @@ func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
 	nonce := make(chan string, 1)
 	tokenServer := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("DPoP-Nonce", "refresh-nonce")
-		w.Write(tokenResponse(t, func(token, claims map[string]any) { claims["nonce"] = <-nonce; claims["exp"] = time.Now().Unix() + 30 }))
+		w.Write(tokenResponse(t, func(token, claims map[string]any) {
+			token["expires_in"] = 3600
+			claims["nonce"] = <-nonce
+			claims["exp"] = time.Now().Unix() + 30
+		}))
 	})}
 	go tokenServer.Serve(tokenListener)
 	defer tokenServer.Close()
@@ -77,13 +81,13 @@ func TestBrowserLoginSavesValidatedAccount(t *testing.T) {
 	if saved.AccessToken != "secret-a" || saved.RefreshToken != "secret-r" || saved.Subject != "account:123" || saved.DPoPNonce != "refresh-nonce" || len(saved.PrivateKey) != 43 {
 		t.Fatal("incomplete stored account")
 	}
-	if access, err := PlanToken(); err != nil || access != "secret-a" {
+	if access, err := PlanAccess(ctx, Access{}); err != nil || access.Token != "secret-a" {
 		t.Fatal("cannot load account after login", err)
 	}
 	if notice, err := Logout(ctx); err != nil || notice != "Signed out of Google AI Ultra plan on this device." {
 		t.Fatal(notice, err)
 	}
-	if access, err := PlanToken(); err != nil || access != "" {
+	if access, err := PlanAccess(ctx, Access{}); err != nil || access.Token != "" {
 		t.Fatal("logout retained access", err)
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 const SessionFile = "google-auth.json"
@@ -147,18 +146,6 @@ func activeAccount() (*account, error) {
 // HasSession reports whether the profile has an active Google plan login.
 func HasSession() (bool, error) { a, err := activeAccount(); return a != nil, err }
 
-// PlanToken returns the active plan credential, or an empty string for API-key profiles.
-func PlanToken() (string, error) {
-	a, err := activeAccount()
-	if a == nil || err != nil {
-		return "", err
-	}
-	if a.AccessExpires <= time.Now().Unix() {
-		return "", errors.New("Google plan access expired. Run gx login google to sign in again.")
-	}
-	return a.AccessToken, nil
-}
-
 func Logout(ctx context.Context) (string, error) {
 	path, err := gateway.ProfileKeyPath(SessionFile)
 	if err != nil {
@@ -175,15 +162,7 @@ func Logout(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if plan {
-		delete(r.Accounts, r.Active)
-		if len(r.Accounts) == 0 {
-			if err = os.Remove(path); err == nil {
-				err = filelock.SyncDir(filepath.Dir(path))
-			}
-		} else {
-			r.Active = slices.Min(slices.Collect(maps.Keys(r.Accounts)))
-			err = writeRecord(ctx, path, r)
-		}
+		err = removeActive(ctx, path, r)
 		if err != nil {
 			return "", err
 		}
@@ -197,4 +176,16 @@ func Logout(ctx context.Context) (string, error) {
 		notice += "\n" + key
 	}
 	return notice, nil
+}
+
+func removeActive(ctx context.Context, path string, r sessionRecord) error {
+	delete(r.Accounts, r.Active)
+	if len(r.Accounts) == 0 {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return filelock.SyncDir(filepath.Dir(path))
+	}
+	r.Active = slices.Min(slices.Collect(maps.Keys(r.Accounts)))
+	return writeRecord(ctx, path, r)
 }

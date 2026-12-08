@@ -215,8 +215,20 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 	hits := 0
 	c := Client{Protocol: "google", Model: GoogleDefaultModel, APIKey: "also-configured", HTTP: &http.Client{Transport: googleTransport(func(r *http.Request) (*http.Response, error) {
 		hits++
-		if r.URL.String() != "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota" || r.Header.Get("Authorization") != "Bearer plan-access" || r.Header.Get("x-goog-api-key") != "" || r.Header.Get("DPoP") != "" {
+		expected := "Bearer plan-access"
+		if hits == 2 {
+			expected = "Bearer replaced-access"
+		}
+		if r.URL.String() != "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota" || r.Header.Get("Authorization") != expected || r.Header.Get("x-goog-api-key") != "" || r.Header.Get("DPoP") != "" {
 			t.Fatal("incorrect Google plan request")
+		}
+		if hits == 1 {
+			// A second gx process has already replaced the token rejected here.
+			rotated := strings.Replace(record, "plan-access", "replaced-access", 1)
+			if err := gateway.WritePrivateFile(filepath.Join(dir, googleauth.SessionFile), []byte(rotated)); err != nil {
+				t.Fatal(err)
+			}
+			return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 		}
 		f, err := os.Open("testdata/google-text.sse")
 		return &http.Response{StatusCode: 200, Body: f}, err
@@ -228,7 +240,7 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 		t.Fatal("plan model list used the wrong credential")
 	}
 	msg, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)
-	if err != nil || msg.Content == "" || hits != 1 {
+	if err != nil || msg.Content == "" || hits != 2 {
 		t.Fatal("saved plan turn failed", err)
 	}
 }

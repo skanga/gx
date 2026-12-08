@@ -71,16 +71,7 @@ func exchangeCode(ctx context.Context, client *http.Client, endpoint string, gra
 		return nil, err
 	}
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {grant.Code}, "code_verifier": {grant.Verifier}, "redirect_uri": {grant.Redirect}, "client_id": {grant.ClientID}, "client_secret": {grant.ClientSecret}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("DPoP", proof)
-	// An authorization code is single-use. A redirect must never replay the grant.
-	c := *client
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := postToken(ctx, client, endpoint, form, proof)
 	if err != nil {
 		return nil, err
 	}
@@ -102,4 +93,17 @@ func exchangeCode(ctx context.Context, client *http.Client, endpoint string, gra
 		return nil, err
 	}
 	return &exchangeResult{Key: key, Account: account, Nonce: resp.Header.Get("DPoP-Nonce")}, nil
+}
+
+func postToken(ctx context.Context, client *http.Client, endpoint string, form url.Values, proof string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", proof)
+	// An authorization code is single-use. A redirect must never replay the grant.
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c.Do(req)
 }

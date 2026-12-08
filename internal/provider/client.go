@@ -809,9 +809,12 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
+	var planAccess googleauth.Access
 	googlePlan := false
 	if c.google() {
-		key, err := googleauth.PlanToken()
+		var err error
+		planAccess, err = googleauth.PlanAccess(ctx, googleauth.Access{})
+		key := planAccess.Token
 		if err == nil && key != "" {
 			googlePlan = true
 			if suffix != "/interactions" {
@@ -954,6 +957,15 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			resp.Body.Close()
 			if cause != nil {
 				return nil, cause
+			}
+			if googlePlan && resp.StatusCode == http.StatusUnauthorized && attempt == 0 && !title {
+				trace.finish(model.Message{}, googleFailure)
+				next, err := googleauth.PlanAccess(ctx, planAccess)
+				if err != nil {
+					return nil, err
+				}
+				cred.AccessToken = next.Token
+				continue
 			}
 			if googleFailure != nil {
 				return nil, googleFailure
