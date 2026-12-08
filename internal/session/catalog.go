@@ -341,6 +341,21 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 			include(s)
 		}
 	}
+	// A native conversion wins over v2, and v2 wins over a v1 session with the same ID.
+	v2 := filepath.Join(filepath.Dir(dir), "v2")
+	index, err := fxCatalog(v2)
+	if err != nil {
+		return p, err
+	}
+	for id, entry := range index {
+		if native[id] {
+			continue
+		}
+		if summary, ok := fxCatalogSummary(v2, entry); ok {
+			native[id] = true
+			include(summary)
+		}
+	}
 	var rows []legacyCatalogRow
 	if legacy != nil {
 		rows = *legacy
