@@ -8845,6 +8845,9 @@ host = Terminal(flags=("--profile", "reader", "--effort", "medium"), model="", e
 exchange(host, "Use the reader profile.")
 first = host.status(1, True)
 assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "medium"
+host.send(b"/model reader-pick")
+host.expect(b"Model: reader-pick")
+host.expect(b"gx> ")
 os.write(host.fd, b"/laun\t")
 host.expect("❯ reader".encode())
 host.expect(b"reader-model")
@@ -8873,7 +8876,7 @@ host.expect(b"gx 2/2")
 host.expect(b"gx> ")
 assert host.status(1, True) == first
 exchange(host, "Continue reading.")
-assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "low"
+assert requests[-1]["model"] == "reader-pick" and requests[-1]["reasoning_effort"] == "low"
 host.close(resume_id=first)
 
 # Process model selection applies to the first instance and its siblings.

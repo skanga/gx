@@ -853,7 +853,8 @@ func run() error {
 		ap := s.AgentProfile()
 		// Restored siblings already carry their profile definition in the session.
 		storedGroupProfile := resumeID != "" && !launch.resume && ap.Name == agentName
-		if agentName != "" && !storedGroupProfile {
+		loadProfile := agentName != "" && !storedGroupProfile
+		if loadProfile {
 			ap, err = profile.LoadAgent(storage, repo, agentName)
 			if err == nil {
 				err = s.SetAgentProfile(ap)
@@ -866,7 +867,7 @@ func run() error {
 		if ap.Name != "main" {
 			if ap.Model != "" && !launchDefaults.ModelOverride {
 				id := client.SavedModel(s)
-				if id == "" || agentName != "" {
+				if id == "" || loadProfile {
 					id = ap.Model
 				}
 				client.Model = id
