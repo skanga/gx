@@ -44,3 +44,15 @@ func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
 	}
 	return filelock.Try(path)
 }
+
+func removeStateEntry(dir *os.File, name string) error {
+	return os.RemoveAll(filepath.Join(dir.Name(), name))
+}
+
+func removeStateFile(dir *os.File, name string) error {
+	err := os.Remove(filepath.Join(dir.Name(), name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}

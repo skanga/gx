@@ -1,0 +1,229 @@
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"gx/internal/jsonwire"
+)
+
+var sandboxUser = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// withWorkspace verifies the remote generation while holding the same repository
+// lock that protects the subsequent upload and local manifest commit.
+func (s persistentSandbox) withWorkspace(ctx context.Context, root string, push func(sandboxSession, string) error) (sandboxSession, error) {
+	if !filepath.IsAbs(root) {
+		return sandboxSession{}, errors.New("workspace root must be absolute")
+	}
+	var prepared sandboxSession
+	_, err := s.withSession(ctx, func(session sandboxSession, created bool) error {
+		root := filepath.ToSlash(root)
+		gen, err := s.prepareWorkspace(ctx, session, root, created)
+		if isSandboxStatus(err, 404) || isSandboxStatus(err, 410) {
+			// The server can end a session before its cached expiry. Mark it
+			// expired before recovery so a failed recovery is safe to retry.
+			expired := int64(0)
+			session.Expires = &expired
+			if err := s.saveSession(session); err != nil {
+				return err
+			}
+			session, created, err = s.establish(ctx, time.Now())
+			if err == nil {
+				gen, err = s.prepareWorkspace(ctx, session, root, created)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := push(session, gen); err != nil {
+			return err
+		}
+		prepared = session
+		return nil
+	})
+	return prepared, err
+}
+
+func (s persistentSandbox) prepareWorkspace(ctx context.Context, session sandboxSession, root string, created bool) (string, error) {
+	if created {
+		if err := s.ensureRoot(ctx, session, root); err != nil {
+			return "", err
+		}
+		if _, err := s.startGeneration(ctx, session, root); err != nil {
+			return "", err
+		}
+	}
+	marker, code, err := s.setupCommand(ctx, session, "cat", []string{path.Join(root, ".git/fx-generation")}, false)
+	if err != nil {
+		return "", err
+	}
+	marker = strings.Trim(marker, " \r\n\t")
+	if code == 0 && marker != "" && len(marker) <= 128 {
+		gen, err := s.manifestGeneration()
+		if err != nil {
+			return "", err
+		}
+		if marker == gen {
+			return marker, nil
+		}
+	}
+	gen, err := s.startGeneration(ctx, session, root)
+	if errors.Is(err, errWriteMarker) && !created {
+		// A previous first use may have been interrupted before mkdir.
+		if err := s.ensureRoot(ctx, session, root); err != nil {
+			return "", err
+		}
+		return s.startGeneration(ctx, session, root)
+	}
+	return gen, err
+}
+
+func (s persistentSandbox) ensureRoot(ctx context.Context, session sandboxSession, root string) error {
+	user, code, err := s.setupCommand(ctx, session, "id", []string{"-un"}, false)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return errors.New("id -un failed")
+	}
+	user = strings.Trim(user, " \r\n\t")
+	if !sandboxUser.MatchString(user) {
+		return errors.New("the user name is not valid")
+	}
+	_, code, err = s.setupCommand(ctx, session, "bash", []string{"-c", `mkdir -p -- "$1" && chown -- "$2" "$1"`, "gx", root, user}, true)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return errors.New("the sandbox folder could not be set up")
+	}
+	return nil
+}
+
+var errWriteMarker = errors.New("the marker could not be written")
+
+func (s persistentSandbox) startGeneration(ctx context.Context, session sandboxSession, root string) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	gen := hex.EncodeToString(nonce[:])
+	// Invalidate the old baseline first. A partial reset must be retried before
+	// any old pending work or file hashes can be applied to this generation.
+	if err := removeStateFile(s.dir, "manifest.json"); err != nil {
+		return "", err
+	}
+	if err := removeStateEntry(s.dir, "pending"); err != nil {
+		return "", err
+	}
+	_, code, err := s.setupCommand(ctx, session, "bash", []string{"-c", `cd "$1" && git init -q && printf %s "$2" > .git/fx-generation`, "gx", root, gen}, false)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", errWriteMarker
+	}
+	b := []byte(fmt.Sprintf(`{"generation":"%s","pending_back":[],"spent_stamps":[],"files":{},"brought":{},"skipped":[]}`, gen))
+	return gen, replaceRecord(s.dir, "manifest.json", b)
+}
+
+func (s persistentSandbox) manifestGeneration() (string, error) {
+	b, err := readBounded(filepath.Join(s.dir.Name(), "manifest.json"), 64<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	generation, ok := decodeGeneration(b)
+	if !ok {
+		return "", nil
+	}
+	return generation, nil
+}
+
+func (s persistentSandbox) setupCommand(ctx context.Context, session sandboxSession, command string, args []string, sudo bool) (string, int64, error) {
+	p := "/v2/sandboxes/sessions/" + url.PathEscape(session.ID) + "/cmd?teamId=" + url.QueryEscape(s.team)
+	body := struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+		Env     struct{} `json:"env"`
+		Wait    bool     `json:"wait"`
+		Logs    bool     `json:"logs"`
+		Sudo    bool     `json:"sudo,omitempty"`
+	}{command, args, struct{}{}, true, true, sudo}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return "", 0, err
+	}
+	resp, err := s.login.sendWithTimeout(ctx, http.MethodPost, p, bytes.NewReader(b), 0)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", 0, &sandboxStatus{code: resp.StatusCode, detail: "the command was refused"}
+	}
+	return setupOutput(resp.Body)
+}
+
+func setupOutput(r io.Reader) (string, int64, error) {
+	var stdout strings.Builder
+	var code *int64
+	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 4096), (256<<10)+1)
+	bad := errors.New("the command output is malformed")
+	for scan.Scan() {
+		raw := scan.Bytes()
+		var event map[string]json.RawMessage
+		if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 10000) || json.Unmarshal(raw, &event) != nil {
+			return "", 0, bad
+		}
+		if command, ok := event["command"]; ok {
+			var c map[string]json.RawMessage
+			if json.Unmarshal(command, &c) != nil || c["exitCode"] == nil {
+				return "", 0, bad
+			}
+			if string(c["exitCode"]) != "null" {
+				var exit int64
+				if json.Unmarshal(c["exitCode"], &exit) != nil {
+					return "", 0, bad
+				}
+				code = &exit
+			}
+			continue
+		}
+		var stream, data *string
+		if json.Unmarshal(event["stream"], &stream) != nil || json.Unmarshal(event["data"], &data) != nil || stream == nil || data == nil {
+			return "", 0, bad
+		}
+		if *stream == "stdout" {
+			if stdout.Len()+len(*data) > 4096 {
+				return "", 0, errors.New("the command output is too large")
+			}
+			stdout.WriteString(*data)
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return "", 0, err
+	}
+	if code == nil {
+		return "", 0, errors.New("the command did not finish")
+	}
+	return stdout.String(), *code, nil
+}

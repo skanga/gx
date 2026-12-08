@@ -87,11 +87,15 @@ func (s persistentSandbox) establish(ctx context.Context, now time.Time) (sandbo
 	if err != nil {
 		return sandboxSession{}, false, err
 	}
+	return state, created, s.saveSession(state)
+}
+
+func (s persistentSandbox) saveSession(state sandboxSession) error {
 	data, err := json.Marshal(state)
-	if err == nil {
-		err = replaceRecord(s.dir, "sandbox.json", data)
+	if err != nil {
+		return err
 	}
-	return state, created, err
+	return replaceRecord(s.dir, "sandbox.json", data)
 }
 
 // withSession serializes creation, recovery, and the file push for this
