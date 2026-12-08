@@ -123,3 +123,40 @@ func TestDisabledHookState(t *testing.T) {
 	write(doc)
 	state(first, "trusted")
 }
+
+func TestFolderReviewApprovesOnlyShownHookFiles(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	if err := os.Mkdir(filepath.Join(workspace, ".gx"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	doc := []byte(`{"hooks":{"Stop":[{"hooks":[{"id":"original","type":"command","command":"true"}]}]}}`)
+	local := filepath.Join(workspace, ".gx", "hooks.json")
+	if err := os.WriteFile(local, doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := LoadHooks(root, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := list.FolderReview()
+	if len(review.Hooks) != 1 || review.Hooks[0].File != local {
+		t.Fatal(review.Hooks)
+	}
+	// A profile file appeared while the person was reading the listing.
+	if err := os.WriteFile(filepath.Join(root, "hooks.json"), doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := review.Confirm(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	list, err = LoadHooks(root, workspace)
+	if err != nil || len(list.Hooks) != 2 {
+		t.Fatal(list, err)
+	}
+	for _, h := range list.Hooks {
+		if (h.Status == "trusted") != (h.File == local) {
+			t.Fatalf("unexpected decision for %s: %s", h.File, h.Status)
+		}
+	}
+}

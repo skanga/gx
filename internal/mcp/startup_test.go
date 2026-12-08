@@ -41,7 +41,7 @@ func TestHTTPStartupOwnership(t *testing.T) {
 			r := Runtime{Completions: new(CompletionStatuses)}
 			defer r.Close()
 			updated := make(chan struct{}, 1)
-			r.StartHTTP(ctx, storage, cwd, updated)
+			r.StartConfigured(ctx, storage, cwd, updated)
 			select {
 			case <-started:
 			case <-ctx.Done():
@@ -66,7 +66,7 @@ func TestHTTPStartupOwnership(t *testing.T) {
 				if _, err := r.Refresh(ctx, storage, cwd); err != nil {
 					t.Fatal(err)
 				}
-				r.CollectHTTP()
+				r.CollectStartup()
 				if got := r.Completions.Attention(); got != "" {
 					t.Fatal(got)
 				}

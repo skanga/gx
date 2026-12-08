@@ -580,3 +580,15 @@ func DecideMCP(root, repo string, names []string, approve bool) error {
 	})
 	return err
 }
+
+// TrustWorkspaceMCP keeps explicit per-server decisions when enabling folder trust.
+func TrustWorkspaceMCP(root, repo string) error {
+	_, err := editSettings(root, []string{"workspaces", repo}, true, func(node map[string]any) (bool, error) {
+		if node["enableAllProjectMcpServers"] == true {
+			return false, nil
+		}
+		node["enableAllProjectMcpServers"] = true
+		return true, nil
+	})
+	return err
+}

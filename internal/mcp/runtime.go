@@ -44,7 +44,7 @@ type Runtime struct {
 	servers         []Server
 	challenges      map[string]loginChallenge
 	refreshRetries  map[string]refreshRetry
-	starting        map[string]*httpStartup
+	starting        map[string]*serverStartup
 	connections     map[string]*connection
 	aliases         map[string]Match
 	reserved        map[string]toolIdentity

@@ -11018,6 +11018,77 @@ t.close()
 t=Terminal(resume=True)
 assert b"fixture-detail-only" not in t.output
 t.close()
+steps=[]
+# Folder trust reviews the current hook files and starts approved project servers.
+def check_folder_trust():
+    parent = tmp / "trust-work"
+    work = parent / "component"
+    config = tmp / "trust-profile"
+    work.mkdir(parents=True)
+    config.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=parent, check=True)
+    env = {"GX_HOME":str(config), "AI_AGENT":""}
+    settings = config / "settings.json"
+    settings.write_text(json.dumps({"experimental":{"hooks":True},
+                                   "workspaces":{str(work):{"disabledMcpjsonServers":["off"]}}}))
+    hookdir = work / ".gx"
+    hookdir.mkdir()
+    hook = hookdir / "hooks.json"
+    def save_hook(command):
+        hook.write_text(json.dumps({"hooks":{"UserPromptSubmit":[{"hooks":[
+            {"type":"command","id":"seen","command":command}]}]}}))
+    def server_def(name):
+        return {"command":sys.executable,"args":[str(root/"tests/integration/mcp_stdio.py")],
+                "shared":False,"env":{"EXPECTED_DIR":str(work),"WIRE":str(work/(name+".log")),"MODE":"shell-call"}}
+    servers = {name:server_def(name) for name in ("allowed","off")}
+    manifest = work / ".mcp.json"
+    manifest.write_text(json.dumps({"mcpServers":servers}))
+    save_hook("true")
+    def command(t, line, response):
+        t.send(line.encode())
+        t.expect(response.encode())
+        t.expect(b"gx> ")
+    t = Terminal(workdir=work, extra_env=env)
+    t.expect(b"Run /trust.")
+    command(t,"/trust yes","Run /trust first")
+    command(t,"/trust","Run /trust yes to trust this folder.")
+    assert b"UserPromptSubmit: true" in t.output and b"It also trusts the servers in .mcp.json." in t.output
+    assert not (config/"hooks-trust.json").exists() and not (work/"allowed.log").exists()
+    save_hook("echo reviewed >> hook-ran")
+    command(t,"/trust yes","The hooks changed since /trust listed them.")
+    assert not (config/"hooks-trust.json").exists()
+    command(t,"/trust","Run /trust yes to trust this folder.")
+    command(t,"/trust yes","Its hooks run from now on.")
+    t.wait_for(lambda: (work/"allowed.log").exists(), "approved server starts")
+    assert not (work/"off.log").exists()
+    assert json.loads(settings.read_text())["workspaces"][str(work)] == {
+        "disabledMcpjsonServers":["off"],"enableAllProjectMcpServers":True}
+    t.send(b"Check the reviewed hook.")
+    t.expect(b"Session continued.")
+    assert (work/"hook-ran").read_text()=="reviewed\n"
+    t.close()
+    servers["later"]=server_def("later")
+    manifest.write_text(json.dumps({"mcpServers":servers}))
+    t=Terminal(workdir=work,extra_env=env)
+    t.wait_for(lambda:(work/"later.log").exists(),"new project server starts on relaunch")
+    assert not (work/"off.log").exists()
+    t.close()
+    settings.unlink()
+    t=Terminal(workdir=work,extra_env=dict(env,AI_AGENT="gx"))
+    command(t,"/trust","/trust needs a person")
+    assert not settings.exists()
+    t.close()
+    t=Terminal(workdir=work,extra_env=env)
+    manifest.unlink()
+    command(t,"/trust","no servers to trust")
+    assert not settings.exists()
+    manifest.write_text(json.dumps({"mcpServers":{"after":server_def("after")}}))
+    command(t,"/trust","Trusted this folder.")
+    t.wait_for(lambda:(work/"after.log").exists(),"newly added manifest is read")
+    t.close()
+
+check_folder_trust()
+
 # An invalid result fails its tool call. The next call can use the same connection.
 wire.write_text("")
 requests.clear()

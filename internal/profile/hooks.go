@@ -308,18 +308,8 @@ func (list *HookInventory) readFile(path, layer string) error {
 	return nil
 }
 
-func LoadHooks(root, workspace string) (HookInventory, error) {
-	return (HookActivation{}).Load(root, workspace)
-}
-
-func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
-	result := HookInventory{Hooks: []Hook{}, Problems: []string{}, trust: hookTrust{Version: 1, Trusted: []json.RawMessage{}, Disabled: []disabledHook{}, Folders: []string{}, Approved: []HookApproval{}}}
-	var err error
-	workspace, err = filepath.EvalSymlinks(workspace)
-	if err != nil {
-		return result, err
-	}
-	result.Workspace = workspace
+// FolderTrustRefused checks a resolved workspace before granting whole-folder trust.
+func FolderTrustRefused(root, workspace string) bool {
 	home, _ := os.UserHomeDir()
 	if real, e := filepath.EvalSymlinks(home); e == nil {
 		home = real
@@ -332,10 +322,25 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 		rel, e := filepath.Rel(parent, child)
 		return e == nil && filepath.IsLocal(rel)
 	}
+	return filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != "" && home != workspace && inside(workspace, home)
+}
+
+func LoadHooks(root, workspace string) (HookInventory, error) {
+	return (HookActivation{}).Load(root, workspace)
+}
+
+func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
+	result := HookInventory{Hooks: []Hook{}, Problems: []string{}, trust: hookTrust{Version: 1, Trusted: []json.RawMessage{}, Disabled: []disabledHook{}, Folders: []string{}, Approved: []HookApproval{}}}
+	var err error
+	workspace, err = filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return result, err
+	}
+	result.Workspace = workspace
 	if root == "" {
 		return result, errors.New("missing profile root")
 	}
-	result.folderRefused = filepath.Dir(workspace) == workspace || inside(realRoot, workspace) || home != workspace && inside(workspace, home)
+	result.folderRefused = FolderTrustRefused(root, workspace)
 	result.Enabled, err = h.Enabled(root)
 	if err != nil {
 		return result, err
@@ -502,4 +507,62 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 		}
 		return true, nil
 	})
+}
+
+// FolderHookReview holds the file digests and commands shown by /trust.
+type FolderHookReview struct {
+	Workspace   string
+	Hooks       []Hook
+	files       []HookApproval
+	trustFolder bool
+}
+
+func (list HookInventory) FolderReview() FolderHookReview {
+	review := FolderHookReview{Workspace: list.Workspace}
+	for _, hook := range list.Hooks {
+		if !hook.NeedsApproval {
+			continue
+		}
+		review.Hooks = append(review.Hooks, hook)
+		if hook.Layer == "project" && !list.FolderTrusted {
+			review.trustFolder = true
+		}
+	}
+	for _, file := range list.files {
+		if slices.ContainsFunc(review.Hooks, func(h Hook) bool { return h.File == file.Path }) {
+			review.files = append(review.files, file)
+		}
+	}
+	return review
+}
+
+func (review FolderHookReview) Confirm(ctx context.Context, root string) error {
+	if err := requireHookPerson("trust"); err != nil {
+		return err
+	}
+	_, err := editHookTrust(ctx, root, review.Workspace, func(list *HookInventory) (bool, error) {
+		if list.folderRefused || list.Workspace != review.Workspace {
+			return false, errors.New("cannot trust this folder")
+		}
+		for _, file := range review.files {
+			if !slices.Contains(list.files, file) {
+				return false, errors.New("The hooks changed since /trust listed them. Run /trust to review them again.")
+			}
+		}
+		changed := false
+		if review.trustFolder && !list.FolderTrusted {
+			list.trust.Folders = append(list.trust.Folders, list.Workspace)
+			changed = true
+		}
+		for _, file := range review.files {
+			if slices.Contains(list.trust.Approved, file) {
+				continue
+			}
+			list.trust.Approved = slices.DeleteFunc(list.trust.Approved, func(old HookApproval) bool { return old.Path == file.Path })
+			list.trust.Approved = append(list.trust.Approved, file)
+			changed = true
+		}
+		return changed, nil
+	})
+	return err
 }

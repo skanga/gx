@@ -57,6 +57,7 @@ const help = `/help                 Show commands and keys
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
+/trust [yes]          Review and trust project hooks and MCP servers
 /hook <verb>          Inspect hooks and manage their workspace state
 /mcp list             List MCP servers and project approval status
 ` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
@@ -133,6 +134,7 @@ func (q question) visibleIn(pager *transcriptPager) bool {
 }
 
 type Terminal struct {
+	folderReview         *profile.FolderHookReview
 	instance             *terminalInstance
 	drawnActivity        agent.ActivityNote
 	joinForSessionSwitch func() (int, error)
@@ -2255,7 +2257,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
 					if err == nil && args[0] == "add" && t.raw && ctx.Err() == nil {
-						t.Agent.MCP.StartHTTP(turns, t.Agent.Profile, cwd, httpChanged)
+						t.Agent.MCP.StartConfigured(turns, t.Agent.Profile, cwd, httpChanged)
 					}
 				}
 			}
@@ -2783,7 +2785,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		}
 		if needsHTTPCollection && done == nil && !workingTurn {
-			t.Agent.MCP.CollectHTTP()
+			t.Agent.MCP.CollectStartup()
 			needsHTTPCollection = false
 			redraw()
 		}
@@ -2812,13 +2814,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
 			redraw()
 		case <-startupTick:
-			startupTick = nil
-			if done == nil && picker == nil && !workingTurn && !pendingProfile {
-				if cwd, err := os.Getwd(); err == nil {
-					t.Agent.MCP.StartHTTP(turns, t.Agent.Profile, cwd, httpChanged)
-					redraw()
-				}
+			if done != nil || picker != nil || workingTurn || pendingProfile {
+				startupTick = time.After(500 * time.Millisecond)
+				continue
 			}
+			startupTick = nil
+			t.Agent.MCP.StartConfigured(turns, t.Storage, t.Agent.Workspace.LaunchDirectory, httpChanged)
+			if t.Agent.MCP.ProjectTrustPending() {
+				t.print("This repo contains .mcp.json – it's ignored until you trust this folder. Run /trust.\n")
+			}
+			redraw()
 		case <-httpChanged:
 			needsHTTPCollection = true
 		case <-serverMenuTick:
@@ -5001,6 +5006,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					t.draw(prefix, &input)
 				}
+				continue
+			}
+			if len(fields) > 0 && fields[0] == "/trust" {
+				ctx, stop := context.WithCancel(turns)
+				cancel = stop
+				done = make(chan error, 1)
+				go func(result chan error, args []string) {
+					start, err := t.folderTrust(ctx, args)
+					if start && ctx.Err() == nil {
+						t.Agent.MCP.StartConfigured(turns, t.Storage, t.Agent.Workspace.LaunchDirectory, httpChanged)
+					}
+					result <- err
+				}(done, fields[1:])
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/hook" && fields[1] == "test" && t.HookCommand != nil {

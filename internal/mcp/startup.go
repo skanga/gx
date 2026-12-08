@@ -3,12 +3,13 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
+	"gx/internal/profile"
 	"time"
 )
 
-// An HTTP startup probe owns its connection until the foreground runtime
+// A startup probe owns its connection until the foreground runtime
 // takes it. Typing a prompt during discovery can reuse the same exchange.
-type httpStartup struct {
+type serverStartup struct {
 	definition Server
 	catalog    Server
 	connection *connection
@@ -63,20 +64,30 @@ func (r *Runtime) NextHTTPRetry() time.Time {
 	return next
 }
 
-func (r *Runtime) StartHTTP(ctx context.Context, storage, cwd string, changed chan<- struct{}) {
-	r.startHTTP(ctx, storage, cwd, changed, false)
+func (r *Runtime) StartConfigured(ctx context.Context, storage, cwd string, changed chan<- struct{}) {
+	r.startConfigured(ctx, storage, cwd, changed, false)
+}
+
+// ProjectTrustPending reports whether this workspace can use the folder-wide grant.
+func (r *Runtime) ProjectTrustPending() bool {
+	for _, s := range r.servers {
+		if s.Source == "project" && s.Status == "waiting_for_approval" {
+			return !profile.FolderTrustRefused(r.storage, r.cwd)
+		}
+	}
+	return false
 }
 
 func (r *Runtime) RetryHTTP(ctx context.Context, changed chan<- struct{}) {
-	r.startHTTP(ctx, r.storage, r.cwd, changed, true)
+	r.startConfigured(ctx, r.storage, r.cwd, changed, true)
 }
 
-func (r *Runtime) startHTTP(ctx context.Context, storage, cwd string, changed chan<- struct{}, retriesOnly bool) {
+func (r *Runtime) startConfigured(ctx context.Context, storage, cwd string, changed chan<- struct{}, retriesOnly bool) {
 	if _, err := r.Refresh(ctx, storage, cwd); err != nil {
 		return
 	}
 	if r.starting == nil {
-		r.starting = make(map[string]*httpStartup)
+		r.starting = make(map[string]*serverStartup)
 	}
 	for _, s := range r.servers {
 		retry, retrying := r.refreshRetries[s.Name]
@@ -86,11 +97,11 @@ func (r *Runtime) startHTTP(ctx context.Context, storage, cwd string, changed ch
 		if retrying {
 			r.dropServer(s.Name)
 		}
-		if s.Transport != "http" || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil || r.challenges[s.Name].err != nil {
+		if (s.Transport != "http" && !(s.folderTrusted && s.Transport == "stdio")) || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil || r.challenges[s.Name].err != nil {
 			continue
 		}
 		start, stop := context.WithCancel(ctx)
-		job := &httpStartup{definition: s, catalog: s, cancel: stop, done: make(chan struct{})}
+		job := &serverStartup{definition: s, catalog: s, cancel: stop, done: make(chan struct{})}
 		r.starting[s.Name] = job
 		forms, modes := r.Confirm != nil, r.EditorInput
 		go func() {
@@ -106,7 +117,7 @@ func (r *Runtime) startHTTP(ctx context.Context, storage, cwd string, changed ch
 	r.publishCompletions("")
 }
 
-func (r *Runtime) CollectHTTP() {
+func (r *Runtime) CollectStartup() {
 	for name, job := range r.starting {
 		select {
 		case <-job.done:

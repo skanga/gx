@@ -25,6 +25,7 @@ import (
 )
 
 type Server struct {
+	folderTrusted          bool
 	oauth                  oauthConfig
 	oauthSecret            string
 	alwaysLoaded           bool
@@ -496,6 +497,7 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			}
 			s := Server{Name: e.name, Source: src.origin, File: src.path, label: src.label}
 			project := src.origin == "project"
+			s.folderTrusted = project && trust.AllMCP
 			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name))
 			if err != nil {
 				why := err.Error()

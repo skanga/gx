@@ -102,7 +102,7 @@ func (a *Agent) noticeHeldHooks(id string, list profile.HookInventory) {
 	var notices [2]string
 	hint := ": run gx hook trust in " + gateway.SafeLine(list.Workspace) + "."
 	if a.HookSurface == "interactive" {
-		hint = ". Run /hook trust."
+		hint = ". Run /trust."
 	}
 	if count > 0 {
 		noun, action := "hooks", "They don't"
@@ -113,7 +113,7 @@ func (a *Agent) noticeHeldHooks(id string, list profile.HookInventory) {
 	}
 	if len(changed) > 0 {
 		if a.HookSurface == "interactive" {
-			hint = ". Run /hook trust to review them."
+			hint = ". Run /trust to review them."
 		}
 		notices[1] = "Hooks in " + strings.Join(changed, ", ") + " changed since you trusted this folder" + hint
 	}
