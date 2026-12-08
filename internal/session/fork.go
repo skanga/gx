@@ -110,6 +110,9 @@ func (s *Session) ForkBeforeWithChildren(root string, promptIndex int, includeCh
 		kind = forkWithChildren
 	}
 	dst, _, err := copyForkPrefix(root, root, s.id, state, i, kind)
+	if err == nil {
+		dst.SetLaunchEffort(s.launchEffort)
+	}
 	m := state.Messages[i].Clone()
 	m.WorkspaceCaptures = nil
 	m.ModelCalls = nil

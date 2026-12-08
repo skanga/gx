@@ -94,6 +94,30 @@ func TestForkBeforeRestoresImageDraftAndCutsLedger(t *testing.T) {
 	}
 }
 
+func TestInteractiveForkInheritsLaunchEffortUntilRestart(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	source, err := Open(root, repo, false)
+	requireOK(t, err)
+	defer source.Close()
+	requireOK(t, source.SetEffort("low"))
+	source.SetLaunchEffort("medium")
+	requireOK(t, source.Append(model.Message{Role: "user", Content: "fork here"}))
+
+	fork, _, err := source.ForkBefore(root, 0)
+	requireOK(t, err)
+	id := fork.ID()
+	if got := fork.ReasoningEffort(); got != "medium" {
+		t.Fatalf("fork effort = %q, want medium", got)
+	}
+	requireOK(t, fork.Close())
+	reopened, err := OpenID(root, repo, id)
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.ReasoningEffort(); got != "low" {
+		t.Fatalf("reopened fork effort = %q, want low", got)
+	}
+}
+
 func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
 	root, origin, moved, caller := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	source := newSession(t, root, origin)
