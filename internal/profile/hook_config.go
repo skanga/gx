@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -235,23 +234,18 @@ func (p *hookFileParser) group(value any, event, layer, where string) (Hook, []a
 				matcher = ""
 			}
 		}
-		if len(matcher) > 1024 {
-			p.problem(where, "matcher is longer than 1024 bytes")
+		pattern, err := compileHookPattern(matcher)
+		if err != nil {
+			if len(matcher) > 1024 {
+				p.problem(where, err.Error())
+			} else {
+				p.problem(where, fmt.Sprintf("matcher %q is not valid", matcher))
+			}
 			return h, nil
 		}
 		if matcher != "" {
 			h.Matcher = &matcher
-			if matcher != "*" && !hookNames.MatchString(matcher) {
-				pattern, err := regexp.Compile(matcher)
-				if err != nil {
-					p.problem(where, fmt.Sprintf("matcher %q is not valid", matcher))
-					return h, nil
-				}
-				h.pattern = pattern
-			} else if strings.Trim(matcher, "|") == "" {
-				p.problem(where, fmt.Sprintf("matcher %q is not valid", matcher))
-				return h, nil
-			}
+			h.pattern = pattern
 		}
 	}
 	handlers, ok := obj.fields["hooks"].([]any)

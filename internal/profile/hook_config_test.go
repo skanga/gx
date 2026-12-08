@@ -71,3 +71,23 @@ func TestHookConfigRejectsDuplicateKeysBeforeLoadingCommands(t *testing.T) {
 		t.Fatal(list, err)
 	}
 }
+
+func TestHookArgvReviewQuotesShellPunctuation(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	doc := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":["printf","%s","a:b","c'd","x=y","@u","1+2"]}]}]}}`
+	if err := os.WriteFile(filepath.Join(root, "hooks.json"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := LoadHooks(root, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := list.FolderReview()
+	if len(review.Hooks) != 1 {
+		t.Fatal(review.Hooks)
+	}
+	h := review.Hooks[0]
+	if h.Command != `printf '%s' 'a:b' 'c'\''d' 'x=y' '@u' '1+2'` || h.ID != "832ec4586846" {
+		t.Fatal(h)
+	}
+}

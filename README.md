@@ -201,6 +201,8 @@ Configure an Agent Client Protocol editor to launch `gx acp` over stdio. For a s
 
 Set `experimental.hooks` to `true` in `$GX_HOME/settings.json` to enable tool and compaction hooks. Define commands in `.gx/hooks.json` in the launch directory or in `$GX_HOME/hooks.json`. Run `gx hook list` to inspect the commands, then `gx hook trust` to approve their current definitions. If the launch directory contains a `.mcp.json`, this also approves its project MCP servers. `gx hook untrust` revokes folder-wide approval and keeps individual server decisions. Use `gx hook show ID` to inspect one hook and `gx hook disable ID` to stop it in the current workspace. `gx hook enable ID` restores its previous trust status. To run a sample against matching commands, use `gx hook test PreToolUse --match shell --input '{"tool_name":"shell"}' --json`. A manual test can execute a command before you trust it. The terminal accepts the same verbs under `/hook`. Use `gx hook untrust` to revoke the folder’s approval.
 
+Hook keys and event names are case-sensitive. A tool matcher such as `Read|Write` selects whole names. A pattern such as `^mcp__github__.*` searches the tool name. Run `gx hook list --json` to see the file and field for each configuration problem.
+
 For commands that apply to one launch directory, put its `hooks` object under `workspaces["/absolute/path/to/repository"]` in `$GX_HOME/hooks.json`. gx tracks approval for each directory separately from the profile’s shared hooks.
 
 To import Claude Code command hooks, set `"claude_settings": true` in `$GX_HOME/hooks.json`. gx reads `~/.claude/settings.json` and the launch directory’s `.claude/settings.json` and `.claude/settings.local.json`. Run `/trust` to review the commands and `/trust yes` to approve them.

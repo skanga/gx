@@ -104,40 +104,38 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 	if err != nil {
 		return result, err
 	}
-	for _, saved := range list.Hooks {
-		if !matches(saved, event, match) {
+	trustRequired := !sample || os.Getenv("AI_AGENT") == "gx"
+	for _, h := range list.Hooks {
+		if h.Status == "disabled" || !matches(h, event, match) {
 			continue
 		}
-		current, err := ev.Activation.Load(root, cwd)
-		if err != nil {
-			return result, err
-		}
-		if current.Refused {
-			result.Refused = true
-			break
-		}
-		if !sample && !current.Enabled {
-			break
-		}
-		idx := slices.IndexFunc(current.Hooks, func(h profile.Hook) bool { return h.File == saved.File && h.ID == saved.ID })
-		if idx < 0 {
-			continue
-		}
-		h := current.Hooks[idx]
-		if !matches(h, event, match) || h.Status == "disabled" {
-			continue
-		}
-		if (!sample || os.Getenv("AI_AGENT") == "gx") && h.Status != "trusted" {
+		if trustRequired {
 			if h.Status == "waiting" {
 				result.Skipped++
-			} else if h.Status == "changed" {
-				result.Notices = append(result.Notices, Notice{"changed", h.ID, h.ID + ": its hook file changed since you trusted this folder. Run gx hook trust to review it."})
+				continue
+			}
+			current, err := ev.Activation.Load(root, cwd)
+			if err != nil {
+				return result, err
+			}
+			if current.Refused {
+				result.Refused = true
+				break
+			}
+			if !sample && !current.Enabled {
+				break
+			}
+			state := current.StatusOfSnapshotHook(h)
+			if state == "changed" {
+				result.Notices = append(result.Notices, Notice{"changed", h.ID, h.ID + ": its hook file changed since you trusted this folder. Run /trust or gx hook trust to review it."})
 				if canDeny(event) {
-					reason := "hook " + h.ID + " changed since you trusted this folder. Run gx hook trust to review it."
+					reason := "hook " + h.ID + " changed since you trusted this folder. Run /trust or gx hook trust to review it."
 					result.vote(h.ID, "deny", &reason)
 				}
 			}
-			continue
+			if state != "trusted" {
+				continue
+			}
 		}
 		out, diag, err := run(ctx, h, list.Workspace, ev.SessionID, raw)
 		if ctx.Err() != nil {

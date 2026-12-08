@@ -32,6 +32,7 @@ type Hook struct {
 	TimeoutMS     int      `json:"-"`
 	OnFailure     string   `json:"-"`
 	NeedsApproval bool     `json:"-"`
+	sourceDigest  string
 	where         string
 	pattern       *regexp.Regexp
 }
@@ -84,7 +85,7 @@ type HookInventory struct {
 }
 
 var hookID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-var plainHookArg = regexp.MustCompile(`^[a-zA-Z0-9_./:=+@%-]+$`)
+var plainHookArg = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 
 var hookNames = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
 var hookEvents = strings.Fields("SessionStart SessionEnd UserPromptSubmit InstructionsLoaded PreModelRequest PostModelRequest PreToolUse PermissionRequest PermissionDenied PostToolUse PostToolUseFailure PostToolBatch Stop StopFailure Interrupt SubagentStart SubagentStop PreCompact PostCompact Notification ConfigChange PreModelSwitch PostModelSwitch")
@@ -96,7 +97,7 @@ func (h Hook) Matches(value string) bool {
 		return true
 	}
 	if h.pattern != nil {
-		return h.pattern.MatchString(value)
+		return h.pattern.MatchString(hookMatcherText(value))
 	}
 	return value != "" && slices.Contains(strings.Split(*h.Matcher, "|"), value)
 }
@@ -189,6 +190,7 @@ func (list *HookInventory) applyHookSource(path, layer, digest string, start int
 	}
 	for i := start; i < len(list.Hooks); i++ {
 		h := &list.Hooks[i]
+		h.sourceDigest = digest
 		h.NeedsApproval = state != "trusted"
 		h.Status = state
 		if slices.Contains(list.trust.Disabled, disabledHook{list.Workspace, h.ID}) {
@@ -318,6 +320,19 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 	}
 
 	return result, nil
+}
+
+// StatusOfSnapshotHook checks the original source before a selected command starts.
+func (list *HookInventory) StatusOfSnapshotHook(saved Hook) string {
+	for _, current := range list.sourceHooks {
+		if current.File == saved.File && current.Layer == saved.Layer && current.ID == saved.ID {
+			if current.sourceDigest != saved.sourceDigest {
+				return "changed"
+			}
+			return current.Status
+		}
+	}
+	return "changed"
 }
 
 // DecisionDigest changes when a hook file, trust decision, or enabled handler changes.
