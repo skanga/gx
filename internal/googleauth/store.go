@@ -74,11 +74,16 @@ func validStoredText(s string) bool {
 
 func loadRecord(path string) (sessionRecord, error) {
 	var r sessionRecord
-	// Allow for platform encryption overhead on disk.
-	if _, err := os.Lstat(path); err != nil {
-		return r, err
+	var data []byte
+	var err error
+	if sessionInKeychain(path) {
+		data, err = keychainRecord(context.Background(), path, "read", nil)
+	} else {
+		if _, err := os.Lstat(path); err != nil {
+			return r, err
+		}
+		data, err = gateway.ReadSessionFile(path, recordLimit+8192)
 	}
-	data, err := gateway.ReadSessionFile(path, recordLimit+8192)
 	if err != nil {
 		return r, err
 	}
@@ -146,6 +151,9 @@ func writeRecord(ctx context.Context, path string, r sessionRecord) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if sessionInKeychain(path) {
+		return writeKeychainRecord(ctx, path, data)
+	}
 	return gateway.WritePrivateFile(path, data)
 }
 
@@ -175,7 +183,17 @@ func ConnectedEmail() (string, error) {
 }
 
 // HasSession reports whether the profile has an active Google plan login.
-func HasSession() (bool, error) { a, err := activeAccount(); return a != nil, err }
+func HasSession() (bool, error) {
+	path, err := gateway.ProfileKeyPath(SessionFile)
+	if err != nil {
+		return false, err
+	}
+	if sessionInKeychain(path) {
+		return keychainPresence(path)
+	}
+	a, err := activeAccount()
+	return a != nil, err
+}
 
 // UsePlan resolves the profile's Google credential preference without refreshing it.
 func UsePlan(source string) (bool, error) {
@@ -234,6 +252,10 @@ func Logout(ctx context.Context) (string, error) {
 func removeActive(ctx context.Context, path string, r sessionRecord) error {
 	delete(r.Accounts, r.Active)
 	if len(r.Accounts) == 0 {
+		if sessionInKeychain(path) {
+			_, err := keychainRecord(ctx, path, "delete", nil)
+			return err
+		}
 		if err := os.Remove(path); err != nil {
 			return err
 		}

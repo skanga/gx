@@ -21,6 +21,7 @@ func (f refreshTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 func refreshFixture(t *testing.T) string {
 	t.Helper()
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

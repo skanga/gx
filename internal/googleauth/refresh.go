@@ -38,7 +38,7 @@ func PlanAccess(ctx context.Context, rejected Access) (Access, error) {
 }
 
 func planAccess(ctx context.Context, path string, client *http.Client, endpoint, secret string, rejected Access) (Access, error) {
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && rejected.Subject == "" {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && rejected.Subject == "" && !sessionInKeychain(path) {
 		return Access{}, nil
 	}
 	lock, err := filelock.ForPath(ctx, path)
