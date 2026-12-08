@@ -292,3 +292,134 @@ func TestLeavingSessionCancelsDelegatedWork(t *testing.T) {
 		})
 	}
 }
+
+type heldReport struct{ started, release chan struct{} }
+
+func (p heldReport) Turn(ctx context.Context, _ []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	close(p.started)
+	select {
+	case <-p.release:
+		return model.Message{Role: "assistant", Content: "late child completion"}, nil
+	case <-ctx.Done():
+		return model.Message{}, ctx.Err()
+	}
+}
+
+func openDelegationTestEditor(t *testing.T, mode string, parent, child agent.Provider, output *bytes.Buffer) (*server, func(string, object) any, string) {
+	t.Helper()
+	store, root := t.TempDir(), t.TempDir()
+	s := &server{initialized: true, out: json.NewEncoder(output), opts: Options{Storage: store}}
+	s.opts.Open = func(_ context.Context, cwd, id string) (*agent.Agent, error) {
+		w, err := workspace.Open(cwd, "")
+		if err != nil {
+			return nil, err
+		}
+		ss, err := session.Open(store, cwd, false)
+		if err != nil {
+			return nil, err
+		}
+		return &agent.Agent{Profile: store, HookSurface: "acp", Mode: mode, Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
+	}
+	t.Cleanup(func() { s.endSession("exit", nil) })
+	call := func(method string, params object) any {
+		t.Helper()
+		raw, _ := json.Marshal(params)
+		result, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage("1"), Method: method, Params: raw})
+		if issue != nil {
+			t.Fatal(method, issue)
+		}
+		return result
+	}
+	id := call("session/new", object{"cwd": root}).(object)["sessionId"].(string)
+	return s, call, id
+}
+
+func TestCancelledEditorPromptDeliversLateChildReport(t *testing.T) {
+	held := heldReport{make(chan struct{}), make(chan struct{})}
+	var prompts []string
+	parent := reconnectModel(func(h []model.Message, _ []model.Tool) model.Message {
+		last := h[len(h)-1]
+		if last.Role == "user" {
+			prompts = append(prompts, last.Content)
+		}
+		if last.Content == "delegate" {
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "work", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"wait and report"}}`}}}
+		}
+		return model.Message{Role: "assistant", Content: "done"}
+	})
+	var output bytes.Buffer
+	s, call, id := openDelegationTestEditor(t, "full-access", parent, held, &output)
+	prompt := func(text string) {
+		call("session/prompt", object{"sessionId": id, "prompt": []object{{"type": "text", "text": text}}})
+	}
+	prompt("delegate")
+	select {
+	case <-held.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not start")
+	}
+	call("session/cancel", object{"sessionId": id})
+	s.workers.Wait()
+	if !strings.Contains(output.String(), `"stopReason":"cancelled"`) || !s.active.a.EditorChildrenWorking() {
+		t.Fatal("cancelling the prompt also stopped the child")
+	}
+	call("session/cancel", object{"sessionId": id})
+	close(held.release)
+	prompt("follow up")
+	s.workers.Wait()
+	if len(prompts) != 3 || prompts[1] != "follow up" || !strings.Contains(prompts[2], "late child completion") {
+		t.Fatalf("unexpected parent prompts: %q", prompts)
+	}
+}
+
+type approvalNoteModel struct{ waiting chan struct{} }
+
+func (m approvalNoteModel) Turn(ctx context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	last := h[len(h)-1]
+	if last.Content == "delegate" {
+		return model.Message{Role: "assistant", Calls: []model.Call{{ID: "request", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"writer","message":"write a file"}}`}}}, nil
+	}
+	if last.Role == "user" && strings.Contains(last.Content, "I wait for your approval") {
+		close(m.waiting)
+		<-ctx.Done()
+		return model.Message{}, ctx.Err()
+	}
+	return model.Message{Role: "assistant", Content: "done"}, nil
+}
+
+func TestEditorReloadInterruptsChildApprovalAfterPromptCancellation(t *testing.T) {
+	path := "untouched"
+	args, _ := json.Marshal(object{"path": path, "content": "unexpected"})
+	child := reconnectModel(func(h []model.Message, _ []model.Tool) model.Message {
+		if h[len(h)-1].Role == "tool" {
+			return model.Message{Role: "assistant", Content: "done"}
+		}
+		return model.Message{Role: "assistant", Calls: []model.Call{{ID: "write", Name: "write_file", Arguments: string(args)}}}
+	})
+	parent := approvalNoteModel{make(chan struct{})}
+	var output, trace bytes.Buffer
+	s, call, id := openDelegationTestEditor(t, "ask", parent, child, &output)
+	s.trace = editorTrace{out: &trace}
+	call("session/prompt", object{"sessionId": id, "prompt": []object{{"type": "text", "text": "delegate"}}})
+	select {
+	case <-parent.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not request approval")
+	}
+	call("session/cancel", object{"sessionId": id})
+	s.workers.Wait()
+	if !s.active.a.EditorChildrenWorking() {
+		t.Fatal("approval lost on cancel")
+	}
+	call("session/load", object{"sessionId": id})
+	if s.active.a.EditorChildrenWorking() {
+		t.Fatal("approval survived reload")
+	}
+	reports := s.active.a.Session.PendingChildReports()
+	if len(reports) != 1 || !strings.Contains(reports[0], `"outcome":"interrupted"`) || !strings.Contains(trace.String(), "count=1") {
+		t.Fatalf("reports %q, trace %q", reports, trace.String())
+	}
+	if _, err := os.Stat(filepath.Join(s.active.a.Workspace.Root, path)); !os.IsNotExist(err) {
+		t.Fatalf("unapproved file: %v", err)
+	}
+}

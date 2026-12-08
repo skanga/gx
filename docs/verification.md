@@ -54,6 +54,8 @@ A subsequent Windows amd64 run passed the full Go suite, vet, and the native con
 
 A Windows console fixture started a provider in its own process group, sent a control-break event, and observed its acknowledgement and clean exit. The hosted job also passed vet, the full Go suite, and the native console test. Live Vercel cancellation still needs verification. [Windows provider interruption run](https://github.com/skanga/gx/actions/runs/48127031259/job/147692707138)
 
+The hosted Ubuntu suite passed the editor MCP input tests using a shared server process. It covered accepting, declining, and canceling editor input and continued processing the MCP exchange. [Ubuntu verification run](https://github.com/skanga/gx/actions/runs/48127031259/job/147692707170)
+
 ## Live provider checks
 
 On 2026-12-05 the user ran the Linux gx binary in WSL with the Codex provider, model `gpt-6-astra`, and ask mode. The model requested `read_file` for `go.mod`, gx displayed the resolved path and waited for approval, and the model returned the correct module name, `gx`, after the read. This manually verifies an authenticated subscription turn.

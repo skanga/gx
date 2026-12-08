@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"gx/internal/agent"
 	"slices"
 	"strings"
 	"sync"
@@ -162,7 +163,7 @@ func (s *server) cancelRequest(raw json.RawMessage) {
 	}
 	q := v.steering
 	if sameRequestID(q.promptID, p.RequestID) {
-		v.cancel(nil)
+		v.cancel(agent.ErrEditorPromptCancelled)
 		return
 	}
 	q.mu.Lock()

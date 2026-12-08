@@ -112,6 +112,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
+	trace          editorTrace
 	closing        atomic.Bool
 	listing        session.EditorListing
 	workspaceRoot  string
@@ -161,6 +162,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
 	trace := openTrace(opts)
+	s.trace = trace
 	defer trace.close()
 	trace.line("wiring", "action=StoreOpen session=- pid=%d", os.Getpid())
 	defer trace.line("wiring", "action=StoreClose session=- pid=%d", os.Getpid())
@@ -516,6 +518,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if v != nil && id == v.a.Session.ID() {
 			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
 				s.stopPrompt(agent.ErrEditorReconnect)
+				count, err := v.a.InterruptEditorApprovalWaits()
+				if err != nil {
+					return nil, &rpcError{-32603, err.Error()}
+				}
+				if count > 0 {
+					s.trace.line("acp", "event=reload_interrupted_approval_waits session=%s count=%d reason=approval_reaches_no_client", id, count)
+				}
 			} else {
 				s.stopPrompt(nil)
 				if err := v.a.CloseEditorChildren(nil); err != nil {
@@ -623,13 +632,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
 	if p.Method == "session/cancel" {
-		if v.cancel != nil {
-			v.cancel(nil)
-		}
-		if !v.busy() {
-			if err := v.a.CloseEditorChildren(nil); err != nil {
-				return nil, &rpcError{-32603, err.Error()}
-			}
+		if v.busy() && v.cancel != nil {
+			v.cancel(agent.ErrEditorPromptCancelled)
 		}
 		return json.RawMessage("null"), nil
 	}

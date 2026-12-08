@@ -157,15 +157,8 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 	}
 	defer a.interactiveHost.Store(nil)
 	defer func() {
-		if errors.Is(context.Cause(ctx), ErrEditorReconnect) && h.hasWork() {
-			for name, child := range h.named {
-				h.mu.Lock()
-				waiting := child.awaiting
-				h.mu.Unlock()
-				if waiting {
-					a.endOneChild(name, stopByParent)
-				}
-			}
+		cause := context.Cause(ctx)
+		if (errors.Is(cause, ErrEditorReconnect) || errors.Is(cause, ErrEditorPromptCancelled)) && h.hasWork() && a.HookSurface == "acp" && a.parentAgent == nil {
 			return
 		}
 		if err := a.closeChildHost(context.Cause(ctx)); err != nil {
@@ -245,6 +238,31 @@ func (a *Agent) withChildren(ctx context.Context, run func(context.Context) erro
 
 // ErrEditorReconnect stops the current ACP prompt while retaining session workers.
 var ErrEditorReconnect = errors.New("editor reconnected to session")
+
+// ErrEditorPromptCancelled ends the foreground turn while its delegated work continues.
+var ErrEditorPromptCancelled = errors.New("editor cancelled prompt")
+
+// InterruptEditorApprovalWaits runs after the previous foreground prompt has joined.
+// A reconnected client cannot answer approval requests from the old connection.
+func (a *Agent) InterruptEditorApprovalWaits() (int, error) {
+	h := a.children
+	if h == nil {
+		return 0, nil
+	}
+	count := 0
+	for name, child := range h.named {
+		h.mu.Lock()
+		waiting := child.awaiting
+		h.mu.Unlock()
+		if waiting {
+			if message, failure := a.endOneChild(name, interruptByReload); failure != "" {
+				return count, errors.New(message)
+			}
+			count++
+		}
+	}
+	return count, nil
+}
 
 // EditorChildrenWorking is called between foreground prompts, while child
 // goroutines may still be using the session's provider configuration.
@@ -1182,6 +1200,7 @@ const (
 	stopByUser
 	closeByParent
 	closeByUser
+	interruptByReload
 )
 
 func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
@@ -1251,7 +1270,7 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		return result + ".", ""
 	}
 	var err error
-	if end == closeByUser || end == stopByUser {
+	if end == closeByUser || end == stopByUser || end == interruptByReload {
 		// Serialize durable and live enqueue order with other children's reports.
 		var work session.ChildWork
 		if child != nil {
@@ -1263,6 +1282,9 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		if end == closeByUser {
 			reason = "The user closed it before it finished. A later message to its name starts a new one."
 		}
+		if end == interruptByReload {
+			reason = "gx stopped before it finished."
+		}
 		output := reason
 		if child != nil {
 			for _, task := range a.Session.PendingChildTasks() {
@@ -1273,7 +1295,11 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 				}
 			}
 		}
-		if end == stopByUser {
+		if end == interruptByReload {
+			if err = child.agent.Session.SetChildWork("", "interrupted"); err == nil {
+				report, err = a.Session.InterruptListedChild(name, work, output, unread)
+			}
+		} else if end == stopByUser {
 			report, err = a.Session.StopListedChild(name, work, output, unread)
 		} else {
 			report, err = a.Session.ArchiveListedChild(name, work, output, unread)
@@ -1287,12 +1313,12 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 		err = a.Session.ArchiveChild(name)
 	}
 	if err != nil {
-		if end == stopByUser {
+		if end == stopByUser || end == interruptByReload {
 			return err.Error(), "host_failure"
 		}
 		return fmt.Sprintf("The close of %s could not be saved: %v", name, err), "close_not_saved"
 	}
-	if end == stopByUser {
+	if end == stopByUser || end == interruptByReload {
 		return "Stopped " + name + ".", ""
 	}
 	result := "Closed " + name

@@ -86,22 +86,27 @@ func (s *Session) ChildID(name string) string {
 
 // ArchiveChild keeps the last transcript address readable after a close.
 func (s *Session) ArchiveChild(name string) error {
-	_, err := s.endListedWork(name, nil, true, "", 0)
+	_, err := s.endListedWork(name, nil, "user_close", "", 0)
 	return err
 }
 
 // ArchiveListedChild commits removal and the report owed for cancelled work
 // together, so recovery cannot restart the work or lose the close notice.
 func (s *Session) ArchiveListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
-	return s.endListedWork(name, &work, true, evidence, unread)
+	return s.endListedWork(name, &work, "user_close", evidence, unread)
 }
 
 // StopListedChild retires the pending work and saves its report while keeping the conversation.
 func (s *Session) StopListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
-	return s.endListedWork(name, &work, false, evidence, unread)
+	return s.endListedWork(name, &work, "user_stop", evidence, unread)
 }
 
-func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evidence string, unread int) (string, error) {
+// InterruptListedChild retires work whose approval can no longer reach the editor.
+func (s *Session) InterruptListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
+	return s.endListedWork(name, &work, "interrupted", evidence, unread)
+}
+
+func (s *Session) endListedWork(name string, work *ChildWork, cause, evidence string, unread int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.state.Children[name]
@@ -109,6 +114,7 @@ func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evid
 		return "", os.ErrNotExist
 	}
 	next := s.state
+	archive := cause == "user_close"
 	var report string
 	if work != nil {
 		var active ChildTask
@@ -123,14 +129,17 @@ func (s *Session) endListedWork(name string, work *ChildWork, archive bool, evid
 				dropped++
 			}
 		}
-		cause, verb := "user_close", "closed"
+		verb := "closed"
 		if !archive {
-			cause, verb = "user_stop", "stopped"
+			verb = "stopped"
 		}
 		if active.WorkID != "" {
 			ended := active.Report("cancelled", evidence)
 			ended.Cause, ended.Dropped = cause, dropped
-			if active.ReportedThrough == 0 && work.reportsSuccess(active) {
+			if cause == "interrupted" {
+				ended.Outcome, ended.Cause = "interrupted", ""
+				report = ended.Message(true)
+			} else if active.ReportedThrough == 0 && work.reportsSuccess(active) {
 				report = ended.Message(!archive)
 			} else if dropped > 0 {
 				ended.WorkID, ended.StartedBy = "", ""
