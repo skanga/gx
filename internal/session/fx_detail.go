@@ -211,6 +211,18 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 				if err != nil {
 					return err
 				}
+				if r.Type == "tool_result" {
+					// fx stores presentation in separate items. Inline fields bypass the
+					// item validation and make the result piece unreadable to fx.
+					var fields struct {
+						Started json.RawMessage `json:"subagent_started"`
+						Opened  json.RawMessage `json:"opened_record"`
+						Display json.RawMessage `json:"display_output"`
+					}
+					if json.Unmarshal(data, &fields) != nil || fields.Started != nil || fields.Opened != nil || fields.Display != nil {
+						return ErrInvalidSessionFormat
+					}
+				}
 				if r.Type == "user" {
 					hasUser = true
 					if turn.join {

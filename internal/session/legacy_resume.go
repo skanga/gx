@@ -265,18 +265,10 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			state.TurnRunning = false
 			state.TurnCrashes = 0
 			running = InspectStep{}
-		case "subagent_started":
+		case "subagent_started", "opened_record", "tool_display_output":
 			note, ok := readFXCallNote(kind, data)
 			if ok && prompt != nil {
-				for i := len(state.Operations) - 1; i >= turnOps; i-- {
-					op := &state.Operations[i]
-					if op.Call.ID == note.CallID {
-						if op.Call.Name == "subagent" && op.Legacy != nil {
-							op.SubagentStarted = true
-						}
-						break
-					}
-				}
+				note.attachResult(kind, state.Operations[turnOps:])
 			}
 		case "cancelled_command", "cancelled_wait":
 			note, ok := readFXCallNote(kind, data)

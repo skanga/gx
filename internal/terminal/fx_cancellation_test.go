@@ -81,6 +81,32 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 	item("subagent_started", `{"call_id":"start","future":1}`)
 	item("subagent_started", `{"call_id":"start","call_id":"again"}`)
 	item("subagent_started", `{"$blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	const encodedFailure = "Path not found: nowhere&quot;dir"
+	const displayFailure = "Path not found: nowhere\"dir"
+	const archivedPage = "page of earlier output"
+	for _, tc := range []struct{ id, name, args, status, output string }{
+		{"reopen", "read_tool_result", `{"handle":"T51","start_byte":4097}`, "success", archivedPage},
+		{"failed", "read_file", `{"path":"missing"}`, "failure", encodedFailure},
+	} {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(tc.output)))
+		if err := os.WriteFile(filepath.Join(dir, "blobs", digest), []byte(tc.output), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(tc.args)
+		item("tool_call", fmt.Sprintf(`{"call_id":%q,"tool_name":%q,"arguments_json":%s}`, tc.id, tc.name, args))
+		item("tool_result", fmt.Sprintf(`{"call_id":%q,"tool_name":%q,"status":%q,"artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, tc.id, tc.name, tc.status, digest, len(tc.output)))
+	}
+	item("opened_record", `{"call_id":"reopen","kind":"future","target":"ignored"}`)
+	item("opened_record", `{"call_id":"reopen","kind":"read","target":"src/client.rs","future":true}`)
+	item("opened_record", `{"call_id":"reopen","kind":"write","target":"overwrite"}`)
+	item("tool_display_output", `{"call_id":"reopen","display_output":"wrong status"}`)
+	display, _ := json.Marshal(map[string]string{"call_id": "failed", "display_output": displayFailure})
+	displayDigest := fmt.Sprintf("%x", sha256.Sum256(display))
+	if err := os.WriteFile(filepath.Join(dir, "blobs", displayDigest), display, 0600); err != nil {
+		t.Fatal(err)
+	}
+	item("tool_display_output", fmt.Sprintf(`{"$blob":%q}`, displayDigest))
+	item("tool_display_output", `{"call_id":"failed","display_output":"overwrite"}`)
 	item("assistant", `{"text":"done"}`)
 	item("turn_end", `{"files":[]}`)
 	write(`"kind":"turn_committed","turn":7`)
@@ -101,23 +127,33 @@ func TestFXCancellationTranscriptAfterImportAndFork(t *testing.T) {
 			fmt.Fprintln(&full, entry.text)
 		}
 		for _, text := range []string{short.String(), full.String()} {
-			for _, row := range []string{"Cancelled command: sleep 30", "Cancelled command: wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n"} {
+			for _, row := range []string{"Cancelled command: sleep 30", "Cancelled command: wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n", "Reopened earlier read of client.rs", displayFailure} {
 				if strings.Count(text, row) != 1 {
 					t.Fatalf("expected one %q in transcript:\n%s", row, text)
 				}
 			}
-			if strings.Contains(text, "wrong agent") || strings.Contains(text, "unmatched command") {
+			if strings.Contains(text, encodedFailure) || strings.Contains(text, "overwrite") || strings.Contains(text, "wrong status") || strings.Contains(text, "wrong agent") || strings.Contains(text, "unmatched command") {
 				t.Fatal(text)
 			}
 		}
 		receipts := 0
+		originalFailure, originalPage := false, false
 		for _, m := range s.ContextMessages() {
+			if m.ToolCallID == "failed" {
+				originalFailure = m.Content == encodedFailure
+			}
+			if m.ToolCallID == "reopen" {
+				originalPage = m.Content == archivedPage
+			}
 			if m.Role == "tool" && m.Content == string(body) {
 				receipts++
 			}
 			if strings.Contains(m.Content, "lander") {
 				t.Fatalf("presentation leaked into provider history: %q", m.Content)
 			}
+		}
+		if !originalFailure || !originalPage {
+			t.Fatal("provider history lost the original tool results")
 		}
 		if receipts != 2 {
 			t.Fatalf("expected both original receipts, got %d", receipts)

@@ -24,6 +24,7 @@ import (
 )
 
 type Operation struct {
+	OpenedRecord             *OpenedRecord        `json:",omitempty"`
 	SubagentStarted          bool                 `json:",omitempty"`
 	CommandResult            *model.CommandResult `json:",omitempty"`
 	Legacy                   *legacyToolResult    `json:",omitempty"`
@@ -1016,6 +1017,10 @@ func (s *Session) Operations() []Operation {
 func (s *Session) cloneOperations() []Operation {
 	ops := slices.Clone(s.state.Operations)
 	for i := range ops {
+		if ops[i].OpenedRecord != nil {
+			r := *ops[i].OpenedRecord
+			ops[i].OpenedRecord = &r
+		}
 		if ops[i].Edit != nil {
 			edit := *ops[i].Edit
 			ops[i].Edit = &edit
@@ -1482,6 +1487,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	OpenedRecord                                 *OpenedRecord
 	SubagentStarted                              bool
 	CommandResult                                *model.CommandResult
 	ChildTask                                    *ChildTask
@@ -1518,6 +1524,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		if handle != "" {
 			result = imageResultNotice(handle) + result
 		}
+		op.OpenedRecord = r.OpenedRecord
 		op.SubagentStarted = r.SubagentStarted
 		op.CommandResult = r.CommandResult
 		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError

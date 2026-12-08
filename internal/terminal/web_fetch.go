@@ -17,7 +17,11 @@ var fetchScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*://`)
 func fetchPage(arguments string) (host, page string) {
 	var a struct{ URL string }
 	_ = json.Unmarshal([]byte(arguments), &a)
-	raw := strings.TrimSpace(a.URL)
+	return fetchTarget(a.URL)
+}
+
+func fetchTarget(raw string) (host, page string) {
+	raw = strings.TrimSpace(raw)
 	prefix := fetchScheme.FindString(raw)
 	body := raw[len(prefix):]
 	authority, tail := body, ""

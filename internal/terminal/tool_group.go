@@ -378,6 +378,9 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	case "subagent":
 		return subagentMessageTarget(c) != ""
 	case "read_tool_result":
+		if reopenedID(c) != "" {
+			return true
+		}
 		_, q := t.savedWebQuery(c)
 		return q != ""
 	case "shell":
@@ -433,7 +436,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		if live && t.raw && !t.collapseTools {
 			var args struct{ Path string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
-			if query != "" {
+			if id := reopenedID(c); id != "" {
+				t.progress.phase = reopenedRow(id, status, nil)
+			} else if query != "" {
 				t.progress.phase = "Searching web results for " + query
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
@@ -449,6 +454,15 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			t.paintTurnProgressLocked()
 		}
 		return
+	}
+	if id := reopenedID(c); id != "" {
+		if row := reopenedRow(id, status, t.Agent.Session.OpenedToolRecord(c.ID)); row != "" {
+			t.printWithLayoutLocked(clean(row)+"\n", nil)
+			if status != "completed" {
+				t.printWithLayoutLocked(clean(result)+"\n", nil)
+			}
+			return
+		}
 	}
 	if name := subagentMessageTarget(c); name != "" && status == "completed" {
 		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)

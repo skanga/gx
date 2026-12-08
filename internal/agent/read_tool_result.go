@@ -30,6 +30,10 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call, lifecycle *
 	raw := []byte(call.Arguments)
 	if nested, ok := args["request"]; ok {
 		raw = nested
+		var encoded string
+		if json.Unmarshal(nested, &encoded) == nil {
+			raw = []byte(encoded)
+		}
 	}
 	var req resultSelector
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -74,6 +78,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call, lifecycle *
 	var text string
 	var err error
 	var imageHandle string
+	var opened *session.OpenedRecord
 	if phrases != nil {
 		text, err = a.Session.SearchArchive(phrases)
 	} else if strings.HasPrefix(req.Handle, "image-result-") {
@@ -93,6 +98,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call, lifecycle *
 	} else {
 		text, err = a.Session.ToolResult(req.Handle)
 		if err == nil {
+			opened = session.DescribeOpenedRecord(req.Handle, text)
 			text, err = req.render(text)
 		}
 	}
@@ -101,7 +107,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call, lifecycle *
 		status = "error"
 		text = err.Error()
 	}
-	text, err = lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: text, ImageHandle: imageHandle})
+	text, err = lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: text, ImageHandle: imageHandle, OpenedRecord: opened})
 	if err != nil {
 		return err
 	}

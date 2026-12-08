@@ -320,6 +320,14 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
 				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
 			}
+			if id := reopenedID(op.Call); id != "" {
+				if row := reopenedRow(id, op.Status, op.OpenedRecord); row != "" {
+					add(row + " (" + id + ")")
+				}
+			}
+			if op.DisplayError != "" {
+				m.Content = op.DisplayError
+			}
 			label := op.Call.Name
 			if label == "" {
 				label = m.ToolCallID
