@@ -139,8 +139,8 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 			d.add("Auth and model", "auth", "ok", "Gateway uses "+auth.Source, "")
 		}
 	case c.Protocol == "google" && c.Connection == nil:
-		if c.APIKey == "" {
-			d.add("Auth and model", "auth", "fail", "Gemini API key is missing", "set GEMINI_API_KEY")
+		if auth.Help != "" {
+			d.add("Auth and model", "auth", "fail", "Gemini API key is "+auth.Source, auth.Help)
 		} else {
 			d.add("Auth and model", "auth", "ok", "Google uses a Gemini API key", "")
 		}

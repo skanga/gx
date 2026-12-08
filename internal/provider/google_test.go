@@ -6,15 +6,26 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 )
 
 func TestGoogleToolRoundTrip(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	if _, err := gateway.StoreGeminiKey(func() ([]byte, error) { return []byte("fixture"), nil }); err != nil {
+		t.Fatal(err)
+	}
 	count := 0
-	c := Client{Protocol: "google", Model: "gemini-4-hydrogen", APIKey: "fixture", HTTP: &http.Client{Transport: googleTransport(func(r *http.Request) (*http.Response, error) {
+	c := Client{Protocol: "google", Model: "gemini-4-hydrogen", HTTP: &http.Client{Transport: googleTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://generativelanguage.googleapis.com/v1beta/interactions" || r.Method != "POST" || r.Header.Get("x-goog-api-key") != "fixture" || r.Header.Get("Authorization") != "" {
 			t.Fatalf("unexpected Google request: %s %s", r.Method, r.URL)
 		}
@@ -67,6 +78,8 @@ func TestGoogleToolRoundTrip(t *testing.T) {
 	}
 }
 func TestGoogleMissingKey(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	c := Client{Protocol: "google", Model: "gemini-4-hydrogen", HTTP: &http.Client{Transport: googleTransport(func(*http.Request) (*http.Response, error) {
 		t.Fatal("contacted Google without a key")
 		return nil, io.EOF

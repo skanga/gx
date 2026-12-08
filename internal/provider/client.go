@@ -808,6 +808,16 @@ func (c *Client) request(ctx context.Context, method, suffix, accept string, bod
 func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
+	if c.google() {
+		key, _, err := gateway.GeminiCredential(ctx, c.APIKey)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			return nil, errors.New(googleKeyHelp)
+		}
+		cred.AccessToken = key
+	}
 	subscription := codex && c.APIKey == ""
 	if subscription {
 		if c.baseURL() != codexBase && c.issuer == "" {
@@ -856,9 +866,6 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		req.Header.Set("Accept", accept)
 		if c.google() {
-			if cred.AccessToken == "" {
-				return nil, errors.New("set GEMINI_API_KEY to use Google")
-			}
 			req.Header.Set("x-goog-api-key", cred.AccessToken)
 		} else if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)

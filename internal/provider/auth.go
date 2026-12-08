@@ -136,7 +136,14 @@ func (c *Client) LocalAuth() AuthStatus {
 		return AuthStatus{Source: "API key"}
 	}
 	if c.google() {
-		return AuthStatus{Source: "missing", Help: "set GEMINI_API_KEY"}
+		source, err := gateway.GeminiKeyStatus(context.Background())
+		if err != nil {
+			return AuthStatus{Source: "unavailable", Help: err.Error()}
+		}
+		if source == "missing" {
+			return AuthStatus{Source: source, Help: googleKeyHelp}
+		}
+		return AuthStatus{Source: source}
 	}
 	if c.Protocol != "codex" {
 		return AuthStatus{Source: "none"}

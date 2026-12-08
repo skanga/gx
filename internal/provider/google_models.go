@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gx/internal/gateway"
 )
 
 var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"}
@@ -49,10 +51,14 @@ func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
 }
 
 func (c *Client) googleModels(ctx context.Context) ([]CatalogModel, error) {
-	if c.APIKey != "" {
+	key, _, err := gateway.GeminiCredential(ctx, c.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
 		timed, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if rows := c.googleLiveModels(timed); len(rows) > 0 {
+		if rows := c.googleLiveModels(timed, key); len(rows) > 0 {
 			return rows, nil
 		}
 	}
@@ -66,7 +72,7 @@ func (c *Client) googleModels(ctx context.Context) ([]CatalogModel, error) {
 	return rows, nil
 }
 
-func (c *Client) googleLiveModels(ctx context.Context) []CatalogModel {
+func (c *Client) googleLiveModels(ctx context.Context, key string) []CatalogModel {
 	query := url.Values{"pageSize": {"1000"}}
 	seen := map[string]bool{}
 	var rows []CatalogModel
@@ -76,7 +82,7 @@ func (c *Client) googleLiveModels(ctx context.Context) []CatalogModel {
 		if err != nil {
 			return nil
 		}
-		req.Header.Set("x-goog-api-key", c.APIKey)
+		req.Header.Set("x-goog-api-key", key)
 		resp, err := c.httpClient().Do(req)
 		if err != nil {
 			return nil

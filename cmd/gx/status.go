@@ -129,7 +129,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 		if protocol != client.Protocol {
 			state = newClient(protocol).LocalAuth()
 		}
-		if state.Source == "API key" || state.Source == "Vercel OIDC" || state.Refreshable {
+		if state.Source == "API key" || state.Source == "stored API key" || state.Source == "Vercel OIDC" || state.Refreshable {
 			connected = append(connected, protocol)
 		}
 	}

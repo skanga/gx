@@ -53,6 +53,8 @@ func TestGoogleCatalogPages(t *testing.T) {
 	}
 }
 func TestGoogleCatalogFallback(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	calls := 0
 	c := Client{Protocol: "google", HTTP: &http.Client{Transport: googleTransport(func(*http.Request) (*http.Response, error) { calls++; return nil, errors.New("offline") })}}
 	for _, key := range []string{"", "fixture"} {

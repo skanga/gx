@@ -8183,6 +8183,20 @@ t.expect(b"See ")
 t.close()
 assert len(hosted_search_requests) == 2
 if sys.platform.startswith("linux"):
+    gemini_home = tmp / "gemini-key-profile"
+    gemini_env = {"GX_HOME": str(gemini_home), "GX_DISABLE_KEYCHAIN": "1", "GEMINI_API_KEY": ""}
+    login = Terminal(extra_env=gemini_env, flags=("login", "google", "--api-key"),
+                     first_output=b"Paste Gemini API key (input hidden): ")
+    login.send(b"  gemini-paste-fixture  ")
+    login.expect(b"Saved Gemini API key to profile file.")
+    login.close(finished=True)
+    gemini_key = gemini_home / "gemini-api-key"
+    assert b"gemini-paste-fixture" not in login.output
+    assert gemini_key.read_bytes() == b"gemini-paste-fixture" and gemini_key.stat().st_mode & 0o777 == 0o600
+    for expected in (b"Signed out of Google.", b"No Google API key found."):
+        logout = subprocess.run([binary, "logout", "google"], cwd=repo, env=dict(os.environ, **gemini_env),
+                                check=True, capture_output=True)
+        assert logout.stdout.strip() == expected and not gemini_key.exists()
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),
                      first_output=b"Gateway API key (hidden): ")

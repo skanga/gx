@@ -60,3 +60,39 @@ func TestStoredKeyResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiKeyResolutionAndLogout(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	ctx := context.Background()
+	dest, err := StoreGeminiKey(func() ([]byte, error) { return []byte("  gemini-fixture  "), nil })
+	if err != nil || dest != "profile file" {
+		t.Fatalf("save: %s %v", dest, err)
+	}
+	check := func(envKey, want, source string) {
+		t.Helper()
+		key, got, err := GeminiCredential(ctx, envKey)
+		if err != nil || key != want || got != source {
+			t.Fatalf("credential source %q, error %v", got, err)
+		}
+	}
+	check("", "gemini-fixture", "stored API key")
+	check("env-fixture", "env-fixture", "API key")
+	if _, err := os.Stat(filepath.Join(root, KeyFile)); !os.IsNotExist(err) {
+		t.Fatal("unexpected Gateway key")
+	}
+	if source, err := GeminiKeyStatus(ctx); err != nil || source != "stored API key" {
+		t.Fatal(source, err)
+	}
+	for _, want := range []bool{true, false} {
+		deleted, err := DeleteGeminiKey(ctx)
+		if deleted != want || err != nil {
+			t.Fatal(deleted, err)
+		}
+	}
+	check("", "", "missing")
+}

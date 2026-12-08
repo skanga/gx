@@ -13,6 +13,8 @@ import (
 	"gx/internal/model"
 )
 
+const googleKeyHelp = "run gx login google --api-key or set GEMINI_API_KEY"
+
 const GoogleDefaultModel = "gemini-4-neon"
 
 func (c *Client) google() bool { return c.Connection == nil && c.Protocol == "google" }

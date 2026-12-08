@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -18,9 +19,12 @@ import (
 )
 
 const KeyFile = "api-key"
+const GeminiKeyFile = "gemini-api-key"
 const MaxKeyBytes = 8192
 
-func keyPath() (string, error) {
+func keyPath() (string, error) { return profileKeyPath(KeyFile) }
+
+func profileKeyPath(filename string) (string, error) {
 	root := os.Getenv("GX_HOME")
 	if root == "" {
 		dir, err := os.UserConfigDir()
@@ -29,7 +33,7 @@ func keyPath() (string, error) {
 		}
 		root = filepath.Join(dir, "gx")
 	}
-	return filepath.Abs(filepath.Join(root, KeyFile))
+	return filepath.Abs(filepath.Join(root, filename))
 }
 
 func storedDisabled() bool {
@@ -88,15 +92,19 @@ func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
 	return RequestAuth{Key: key, Source: source}, err
 }
 func storedKey(ctx context.Context) (key, source string, err error) {
-	if storedDisabled() {
+	return readProfileKey(ctx, KeyFile)
+}
+
+func readProfileKey(ctx context.Context, filename string) (key, source string, err error) {
+	if filename == KeyFile && storedDisabled() {
 		return "", "missing", nil
 	}
-	path, err := keyPath()
+	path, err := profileKeyPath(filename)
 	if err != nil {
 		return "", "unavailable", err
 	}
 	var raw []byte
-	if runtime.GOOS == "darwin" {
+	if useKeychain(filename) {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		raw, err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keyService(path), "-a", "gx", "-w").Output()
@@ -111,7 +119,7 @@ func storedKey(ctx context.Context) (key, source string, err error) {
 		}
 	}
 	if err != nil {
-		return "", "unavailable", errors.New("could not read the stored Gateway API key")
+		return "", "unavailable", fmt.Errorf("could not read the stored %s API key", keyProvider(filename))
 	}
 	defer clear(raw)
 	key = strings.Trim(string(raw), "\r\n")
@@ -119,12 +127,91 @@ func storedKey(ctx context.Context) (key, source string, err error) {
 		return "", "missing", nil
 	}
 	if !validKey([]byte(key)) {
-		return "", "unavailable", errors.New("invalid stored Gateway API key")
+		return "", "unavailable", fmt.Errorf("invalid stored %s API key", keyProvider(filename))
 	}
 	return key, "stored API key", nil
 }
 
-func keyService(path string) string { return fmt.Sprintf("gx.gateway.%x", sha256.Sum256([]byte(path))) }
+func keyProvider(filename string) string {
+	if filename == GeminiKeyFile {
+		return "Gemini"
+	}
+	return "Gateway"
+}
+func useKeychain(filename string) bool {
+	return runtime.GOOS == "darwin" && !(filename == GeminiKeyFile && storedDisabled())
+}
+func keyService(path string) string {
+	return fmt.Sprintf("gx.%s.%x", strings.ToLower(keyProvider(filepath.Base(path))), sha256.Sum256([]byte(path)))
+}
+func GeminiCredential(ctx context.Context, envKey string) (key, source string, err error) {
+	if envKey != "" {
+		return envKey, "API key", nil
+	}
+	return readProfileKey(ctx, GeminiKeyFile)
+}
+
+// GeminiKeyStatus checks Keychain metadata without asking to unlock the secret.
+func GeminiKeyStatus(ctx context.Context) (string, error) {
+	if !useKeychain(GeminiKeyFile) {
+		_, source, err := readProfileKey(ctx, GeminiKeyFile)
+		return source, err
+	}
+	path, err := profileKeyPath(GeminiKeyFile)
+	if err != nil {
+		return "unavailable", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err = exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keyService(path), "-a", "gx").Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 44 {
+		return "missing", nil
+	}
+	if err != nil {
+		return "unavailable", errors.New("could not check the stored Gemini API key")
+	}
+	return "stored API key", nil
+}
+
+func DeleteGeminiKey(ctx context.Context) (bool, error) {
+	path, err := profileKeyPath(GeminiKeyFile)
+	if err != nil {
+		return false, err
+	}
+	if useKeychain(GeminiKeyFile) {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		err = exec.CommandContext(ctx, "/usr/bin/security", "delete-generic-password", "-s", keyService(path), "-a", "gx").Run()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 44 {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	dir, err := safepath.Open(filepath.Dir(path), true)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("invalid Gemini API key file")
+	}
+	if err = os.Remove(path); err != nil {
+		return false, err
+	}
+	return true, filelock.SyncDir(filepath.Dir(path))
+}
 
 func readStoredKey(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); err != nil {
@@ -167,14 +254,20 @@ func validKey(key []byte) bool {
 
 // StoreKey delegates masked input to the native Keychain on macOS.
 func StoreKey(prompt func() ([]byte, error)) (string, error) {
-	if storedDisabled() {
+	return storeProfileKey(KeyFile, prompt)
+}
+func StoreGeminiKey(prompt func() ([]byte, error)) (string, error) {
+	return storeProfileKey(GeminiKeyFile, prompt)
+}
+func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, error) {
+	if filename == KeyFile && storedDisabled() {
 		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
 	}
-	path, err := keyPath()
+	path, err := profileKeyPath(filename)
 	if err != nil {
 		return "", err
 	}
-	if runtime.GOOS == "darwin" {
+	if useKeychain(filename) {
 		cmd := exec.Command("/usr/bin/security", "add-generic-password", "-a", "gx", "-s", keyService(path), "-U", "-w")
 		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 		if cmd.Run() != nil {
@@ -184,6 +277,9 @@ func StoreKey(prompt func() ([]byte, error)) (string, error) {
 	}
 	key, err := prompt()
 	defer clear(key)
+	if filename == GeminiKeyFile {
+		key = bytes.Trim(key, " \t\r\n")
+	}
 	if err != nil || !validKey(key) {
 		return "", errors.New("API key was not saved")
 	}

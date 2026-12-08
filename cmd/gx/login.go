@@ -15,9 +15,9 @@ import (
 // Bare login and logout keep their original Codex behavior.
 func gatewayLogin(command []string, activate func(context.Context) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [codex | vercel [--api-key]]"
+	usage := "gx login [codex | vercel [--api-key] | google --api-key]"
 	if verb == "logout" {
-		usage = "gx logout [codex|vercel]"
+		usage = "gx logout [codex|vercel|google]"
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
@@ -25,6 +25,32 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	}
 	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
 		return false, nil
+	}
+	if len(args) > 0 && args[0] == "google" {
+		switch {
+		case verb == "logout" && len(args) == 1:
+			deleted, err := gateway.DeleteGeminiKey(context.Background())
+			if err != nil {
+				return true, err
+			}
+			if deleted {
+				fmt.Println("Signed out of Google.")
+			} else {
+				fmt.Println("No Google API key found.")
+			}
+			return true, nil
+		case verb == "login" && len(args) == 2 && args[1] == "--api-key":
+			if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
+				return true, errors.New("an interactive terminal is required to paste an API key")
+			}
+			dest, err := gateway.StoreGeminiKey(func() ([]byte, error) { return promptKey("Paste Gemini API key (input hidden): ") })
+			if err == nil {
+				fmt.Printf("Saved Gemini API key to %s.\n", dest)
+			}
+			return true, err
+		default:
+			return true, fmt.Errorf("usage: %s", usage)
+		}
 	}
 	if verb == "logout" && len(args) == 1 && args[0] == "vercel" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -74,14 +100,14 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	if !term.IsTerminal(os.Stdin.Fd()) {
 		return true, errors.New("saving a Gateway API key requires an interactive terminal")
 	}
-	dest, err := gateway.StoreKey(promptGatewayKey)
+	dest, err := gateway.StoreKey(func() ([]byte, error) { return promptKey("Gateway API key (hidden): ") })
 	if err == nil {
 		fmt.Printf("Saved API key to %s.\n", dest)
 	}
 	return true, err
 }
 
-func promptGatewayKey() ([]byte, error) {
+func promptKey(prompt string) ([]byte, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
 	defer cancel()
 	fd := os.Stdin.Fd()
@@ -90,7 +116,7 @@ func promptGatewayKey() ([]byte, error) {
 		return nil, err
 	}
 	defer func() { term.Restore(fd, old); fmt.Fprintln(os.Stderr) }()
-	fmt.Fprint(os.Stderr, "Gateway API key (hidden): ")
+	fmt.Fprint(os.Stderr, prompt)
 	// This reader belongs to the login command, which exits on cancellation.
 	type result struct {
 		key []byte

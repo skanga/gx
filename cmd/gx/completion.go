@@ -87,7 +87,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 
 var completionCommands = map[string]string{
 	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
-	"login": "codex vercel", "logout": "codex vercel",
+	"login": "codex vercel google", "logout": "codex vercel google",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help",
@@ -101,7 +101,7 @@ var completionFlags = map[string]string{
 	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
 	"hook test": "--input --json --match", "hooks test": "--input --json --match",
 	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
-	"login": "--api-key --help", "login vercel": "--api-key --help", "logout": "--help",
+	"login": "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
 	"workspace": "--json --help", "workspace list": "--json", "workspace add": "--json", "workspace remove": "--json", "workspace clear": "--json", "config schema": "--project",
