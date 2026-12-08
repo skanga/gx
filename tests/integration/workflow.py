@@ -8543,6 +8543,59 @@ def check_rejected_child():
     assert all(model=="native-model" for model,_ in rejected_parent_calls)
     t.close()
 
+    # A change from the child's own screen survives a process restart. The
+    # following rejection and its retry use the newer choice on this child.
+    (state / "settings.json").write_text(json.dumps({"session_titles":False,"experimental":{"hooks":True}}))
+    (state / "hooks.json").write_text(json.dumps({"hooks":{"PreModelSwitch":[{"hooks":[{
+        "type":"command","command":'cat >> "$GX_HOME/child-model-events"; if test -f "$GX_HOME/block-switch"; then echo child-model-denied >&2; exit 2; fi'}]}]}}))
+    subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
+    t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/model")
+    t.expect(b"Choose a model for reviewer")
+    t.expect(b"Model [")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/model native-model invalid-effort")
+    t.expect(b"usage: /model")
+    assert len(rejected_child_calls)==5
+    child_state = next(state.glob("session-files/*/agents/sessions/*/*.json"))
+    (state / "block-switch").touch()
+    t.send(b"/model native-model")
+    t.wait_for(lambda:(state / "child-model-events").exists() and (state / "child-model-events").stat().st_size>0,
+               "run the child model hook")
+    # Wait for the refused command to hand back control of the child screen.
+    t.expect(b"child-model-denied")
+    assert json.loads(child_state.read_text())["AgentProfile"]["Model"]=="alternate"
+    (state / "block-switch").unlink()
+    t.send(b"/model native-model")
+    t.wait_for(lambda:json.loads(child_state.read_text())["AgentProfile"]["Model"]=="native-model",
+               "save the idle child's model")
+    assert len(rejected_child_calls)==5
+    os.write(t.fd,b"\x0f")
+    t.expect(b"gx> ")
+    t.close()
+    t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    t.send(b"Start reviewer after the model change")
+    t.expect(card)
+    os.write(t.fd,b"1")
+    t.wait_for(lambda:len(rejected_child_calls)==7,"retry keeps the child's saved model")
+    t.expect(card)
+    assert [m for m,_ in rejected_child_calls[5:7]]==["native-model","native-model"]
+    os.write(t.fd,b"4")
+    t.expect(b"Enter to retry")
+    t.send(b"/model alternate")
+    t.wait_for(lambda:len(rejected_child_calls)==8,"child screen changes model and continues its wait")
+    assert rejected_child_calls[-1][0]=="alternate"
+    assert all("/model " not in json.dumps(prompt) for _,prompt in rejected_child_calls)
+    assert all(model=="native-model" for model,_ in rejected_parent_calls)
+    os.write(t.fd,b"\x0f")
+    t.expect(b"gx> ")
+    t.close()
+
     env["GX_HOME"] = str(tmp / "rejected-close")
     Path(env["GX_HOME"]).mkdir()
     (Path(env["GX_HOME"]) / "settings.json").write_text('{"session_titles":false}')
@@ -8555,10 +8608,10 @@ def check_rejected_child():
     t.expect(b"Agents 1")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
-    assert len(rejected_child_calls)==6
+    assert len(rejected_child_calls)==9
     reply_to_rejection.set()
     t.send(b"Start reviewer with feedback")
-    t.wait_for(lambda:len(rejected_child_calls)==8,"parent feedback continues the waiting child")
+    t.wait_for(lambda:len(rejected_child_calls)==11,"parent feedback continues the waiting child")
     assert "revise the request" in json.dumps(rejected_child_calls[-1][1][-1])
     t.close()
 
@@ -8582,7 +8635,7 @@ def check_rejected_child():
         t.expect(b"verify code ABCD-EFGH")
         t.expect(b"Choose a Vercel team")
         os.write(t.fd,b"2")
-        t.wait_for(lambda:len(rejected_child_calls)==10,"fresh login continues the waiting child")
+        t.wait_for(lambda:len(rejected_child_calls)==13,"fresh login continues the waiting child")
         assert json.loads(login.read_text())["team_id"] == "team_two"
         t.close()
     finally:

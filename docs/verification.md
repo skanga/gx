@@ -8,7 +8,7 @@ The upstream paths below are relative to the fx checkout's tests/e2e directory. 
 
 | Behavior | fx reference | gx coverage |
 | --- | --- | --- |
-| Rejected root and child requests, draft preservation, resume, parent feedback, and child recovery choices | tui-host-switch and tui-gateway-stream-lifecycle | The compiled terminal test `check_rejected_child` records Gateway requests and drives the roster, child screen, model picker, and Vercel device login. |
+| Rejected root and child requests, draft preservation, resume, parent feedback, and child recovery choices | tui-host-switch and tui-gateway-stream-lifecycle | The compiled terminal test `check_rejected_child` records Gateway requests and drives the roster, child screen, model picker, and Vercel device login. It changes a reviewer’s model from its own screen, restarts, and checks the model on its next request and retry. |
 | Configured connection, streaming, failure, fragmented calls and cancellation | configured-providers, gateway-stream-lifecycle, tui-gateway-stream-lifecycle | internal/provider/stream_test.go and tests/integration/workflow.py |
 | Subscription login, authorization callback, refresh and rejection | auth-refresh and fx/src/core/auth | internal/provider/auth_test.go, including concurrent refresh and cancelled login |
 | File paths, editing, scope and approval | file-tool-paths, file-tool-permissions, tui-command-permissions, tui-decision-prompts | internal/workspace/workspace_test.go, internal/permissions/permissions_test.go and internal/agent/agent_test.go |

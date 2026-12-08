@@ -1794,6 +1794,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	childDrafts := map[string]*composer{}
 	var directChildID string
+	var modelCommandChild *session.LiveAgent
+	var modelCommandNotice string
 	var initialMainTurns int
 	var childFinished <-chan error
 	var directErr error
@@ -2375,6 +2377,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var pendingCloses []pendingClose
 	var closeTick <-chan time.Time
 	closeOrQueue := func(row session.LiveAgent, finish func(error)) (bool, error) {
+		if modelCommandChild != nil && (row.ID == modelCommandChild.ID || strings.HasPrefix(modelCommandChild.Address, row.Address+"/")) {
+			cancel()
+		}
 		err := t.Agent.CloseListedChild(row, done != nil)
 		if !errors.Is(err, agent.ErrParentBusy) {
 			return false, err
@@ -2636,6 +2641,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				waiting = &q
 				pager.agents.notice = rejectedChildHint
 				pager.render(t, 0)
+				continue
+			}
+			if q.submitModel != nil && q.modelPicker == nil {
+				q.submitModel(q.response)
+				if modelCommandChild != nil && t.settingCheck.childReply == q.response {
+					t.settingCheck.report = func(message string) {
+						modelCommandNotice = strings.TrimSpace(message)
+						t.print(message)
+					}
+				}
 				continue
 			}
 			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
@@ -3091,6 +3106,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				redraw()
 				continue
 			}
+			if modelCommandChild != nil {
+				cancel()
+				cancel, done, cancelTurn = nil, nil, nil
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.print(clean(err.Error()) + "\n")
+				}
+				if pager != nil && pager.agents != nil && pager.agents.selected == modelCommandChild.ID {
+					pager.agents.notice = modelCommandNotice
+					if modelCommandNotice == "" {
+						pager.agents.notice = "Model: " + clean(modelCommandChild.DisplayLabels(session.AgentDisplayLabels{}).Model)
+					}
+					if err != nil {
+						pager.agents.notice = clean(err.Error())
+					}
+				}
+				modelCommandChild = nil
+				modelCommandNotice = ""
+				redraw()
+				continue
+			}
 			mainRan := directChildID == "" || t.Agent.Session.TurnCount() != initialMainTurns
 			if directChildID != "" && err == nil && t.Agent.Session.HasPendingForegroundWork() {
 				checkedSession = nil
@@ -3458,7 +3493,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if t.settingCheck.report != nil && !list.browsing && !ev.pasted && (ev.key == 27 || ev.key == 3) {
+				if (t.settingCheck.report != nil || modelCommandChild != nil && t.settingCheck.childReply != nil) && !list.browsing && !ev.pasted && (ev.key == 27 || ev.key == 3) {
 					if ev.key == 3 || time.Now().Before(list.interruptDeadline) {
 						list.interruptDeadline = time.Time{}
 						t.settingCheck.cancel()
@@ -3517,6 +3552,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							continue
 						}
 						row := list.rows[list.index(list.selected)].agent
+						fields := strings.Fields(prompt)
+						if len(fields) > 0 && fields[0] == "/model" {
+							switch {
+							case len(fields) > 4:
+								list.notice = "Usage: /model [id [effort [normal|fast|ultrafast]]]"
+							case waiting.rejectedChild() && waiting.childID == row.ID:
+								list.draft().remember(prompt)
+								waiting.response <- prompt
+								dismissQuestion()
+								list.notice = ""
+							case done != nil:
+								list.notice = "A turn is active. Change the model after it finishes."
+							default:
+								query := strings.TrimSpace(strings.TrimPrefix(prompt, "/model"))
+								list.draft().remember(prompt)
+								ctx := startTurnContext()
+								modelCommandChild = &row
+								done = make(chan error, 1)
+								list.notice = "Loading models…"
+								go func(result chan error) { result <- t.Agent.SelectListedChildModel(ctx, row, query) }(done)
+							}
+							pager.render(t, 0)
+							continue
+						}
 						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
 							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: newApprovalMenu(p.SessionScope), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
 						}
@@ -3832,6 +3891,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					waiting.submitModel(waiting.response)
 				} else {
 					waiting.response <- ""
+				}
+				if modelCommandChild != nil && waiting.childID == modelCommandChild.ID {
+					initialEvent <- inputEvent{agentID: modelCommandChild.ID}
 				}
 				dismissQuestion()
 				t.draw(prefix, &input)

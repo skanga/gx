@@ -81,6 +81,9 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 		if answer == "" {
 			return context.Canceled
 		}
+		if query, ok := strings.CutPrefix(answer, "/model"); ok {
+			return &agent.SwitchModelRequest{Query: strings.TrimSpace(query)}
+		}
 		switch actions[b.selected[0]] {
 		case retryRequest:
 			return nil
@@ -120,9 +123,9 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 	}
 }
 
-func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
+func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
 	p := modelChoices(models, current.Model)
-	if len(p.items) == 0 {
+	if len(p.items) == 0 && query == "" {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
 	}
 	label := "Choose a model for " + name + "."
@@ -137,6 +140,18 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name 
 	}
 	submit := func(reply chan string) {
 		t.checkChildModel(ctx, child, current, picked, reply)
+	}
+	if query != "" {
+		id, effort, fast, ultra, err := typedModelChoice(child.Provider.(*provider.Client), models, strings.Fields(query))
+		if err != nil {
+			return model.TurnSelection{}, err
+		}
+		picked = current
+		picked.Model, picked.Effort = id, effort
+		if fast != nil {
+			picked.Fast, picked.Ultrafast = *fast, ultra
+		}
+		p = nil
 	}
 	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, advanceModel: advance, submitModel: submit, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
 	if err != nil || answer == "" {

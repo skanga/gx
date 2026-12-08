@@ -128,7 +128,7 @@ type Agent struct {
 	ContinueFiltered        func(context.Context) error
 	ContinueAfterFailure    func(context.Context, string, string) error
 	ObserveChildSwitch      func(context.Context, *Agent, string, string)
-	PickChildModel          func(context.Context, *Agent, string, model.TurnSelection, []provider.CatalogModel) (model.TurnSelection, error)
+	PickChildModel          func(context.Context, *Agent, string, string, model.TurnSelection, []provider.CatalogModel) (model.TurnSelection, error)
 	RetryBudget             time.Duration
 	ShowQuestionResult      func(status, result string) bool
 	AskQuestions            func(context.Context, []Question) ([]string, error)

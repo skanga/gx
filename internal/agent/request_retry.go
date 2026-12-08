@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"gx/internal/model"
@@ -13,7 +14,10 @@ import (
 )
 
 // SwitchModelRequest returns a failed interactive prompt to its composer.
-type SwitchModelRequest struct{ Prompt model.Message }
+type SwitchModelRequest struct {
+	Prompt model.Message
+	Query  string
+}
 
 func (*SwitchModelRequest) Error() string { return "switch to another model" }
 
@@ -77,52 +81,98 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 			}
 			break
 		}
-		c, ok := a.Provider.(*provider.Client)
-		if !ok || a.PickChildModel == nil {
-			return err
-		}
-		catalog, err := c.Models(ctx)
+		changed, err := a.selectChildModel(ctx, change.Query, r)
 		if err != nil {
 			return err
 		}
-		selected, err := a.PickChildModel(ctx, a, a.agentName, c.TurnSelection(ctx), catalog)
-		if err != nil {
-			return err
-		}
-		if selected.Model == "" {
+		if !changed {
 			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		oldModel := c.Model
-		p := a.Session.AgentProfile()
-		p.Model, p.Speed = selected.Model, selected.Speed()
-		if selected.Effort != "" {
-			p.Effort = selected.Effort
-		}
-		if err := a.Session.ContinueChildOnModel(p, *r); err != nil {
-			return err
-		}
-		if err := a.Session.TrackLive(p.Model); err != nil {
-			return err
-		}
-		c.Model = p.Model
-		c.ReasoningEffort = func() string { return p.Effort }
-		c.FastMode = func() bool { return selected.Fast }
-		c.UltrafastMode = func() bool { return selected.Ultrafast }
-		effort := c.DisplayEffort(p.Model, p.Effort)
-		if effort == "" {
-			effort = "default"
-		}
-		a.rootAgent().Print(fmt.Sprintf("%s continues with %s (effort: %s, speed: %s)\n", a.agentName, p.Model, effort, p.Speed))
-		if oldModel != p.Model && a.ObserveChildSwitch != nil {
-			a.ObserveChildSwitch(ctx, a, oldModel, p.Model)
 		}
 		return errChildModelChanged
 	}
 	r.CreditsNotice, r.RejectedNotice = "", ""
 	return nil
+}
+
+// Select the model on the child writer so its profile and client agree before the next request.
+func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.RequestRetry) (bool, error) {
+	c, ok := a.Provider.(*provider.Client)
+	if !ok || a.PickChildModel == nil {
+		return false, errors.New("model selection unavailable")
+	}
+	catalog, err := c.Models(ctx)
+	if err != nil && (query == "" || ctx.Err() != nil) {
+		return false, err
+	}
+	selected, err := a.PickChildModel(ctx, a, a.agentName, query, c.TurnSelection(ctx), catalog)
+	if err != nil {
+		if r != nil && ctx.Err() == nil {
+			a.rootAgent().Print(err.Error() + "\n")
+			return false, nil
+		}
+		return false, err
+	}
+	if selected.Model == "" {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	oldModel := c.Model
+	p := a.Session.AgentProfile()
+	p.Model, p.Speed = selected.Model, selected.Speed()
+	if selected.Effort != "" {
+		p.Effort = selected.Effort
+	}
+	if r != nil {
+		err = a.Session.ContinueChildOnModel(p, *r)
+	} else {
+		err = a.Session.SetAgentProfile(p)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := a.Session.TrackLive(p.Model); err != nil {
+		return false, err
+	}
+	c.Model = p.Model
+	c.ReasoningEffort = func() string { return p.Effort }
+	c.FastMode = func() bool { return selected.Fast }
+	c.UltrafastMode = func() bool { return selected.Ultrafast }
+	effort := c.DisplayEffort(p.Model, p.Effort)
+	if effort == "" {
+		effort = "default"
+	}
+	a.rootAgent().Print(fmt.Sprintf("%s continues with %s (effort: %s, speed: %s)\n", a.agentName, p.Model, effort, p.Speed))
+	if oldModel != p.Model && a.ObserveChildSwitch != nil {
+		a.ObserveChildSwitch(ctx, a, oldModel, p.Model)
+	}
+	return true, nil
+}
+
+// Change an idle descendant's profile without creating a prompt or a delegation report.
+func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgent, query string) error {
+	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
+	if !ok || row.ID == "" {
+		return errors.New("this child belongs to another session")
+	}
+	owner := a
+	for _, name := range strings.Split(path, "/") {
+		if name == "" || owner.ChildProvider == nil || owner.Session.ChildID(name) == "" {
+			return errors.New("this child is no longer available")
+		}
+		child, err := owner.openProfiledChild(name, "")
+		if err != nil {
+			return err
+		}
+		defer child.close()
+		owner = child.agent
+	}
+	if owner.Session.ID() != row.ID {
+		return errors.New("this child is no longer available")
+	}
+	_, err := owner.selectChildModel(context.WithValue(ctx, questionSessionKey{}, row.ID), query, nil)
+	return err
 }
 
 func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {

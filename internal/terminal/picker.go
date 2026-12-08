@@ -484,11 +484,19 @@ func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogM
 }
 
 func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, args []string) {
-	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]\n"
+	id, effort, fast, ultra, err := typedModelChoice(client, catalog, args)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	t.applyModelSpeed(client, id, effort, fast, ultra)
+}
+
+func typedModelChoice(client *provider.Client, catalog []provider.CatalogModel, args []string) (string, string, *bool, bool, error) {
+	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]"
 	id := args[0]
 	if len(id) > 1024 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-		t.print("Invalid model ID.\n")
-		return
+		return "", "", nil, false, errors.New("Invalid model ID.")
 	}
 	if len(args) == 1 {
 		best := 0
@@ -498,8 +506,7 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 				id = entry.ID
 			}
 		}
-		t.applyModel(client, id, "", nil)
-		return
+		return id, "", nil, false, nil
 	}
 	var caps provider.Capabilities
 	if client.Connection != nil {
@@ -513,15 +520,13 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 	}
 	effort, err := model.ParseEffort(args[1])
 	if err != nil || (effort != "auto" && !slices.Contains(caps.Efforts, effort)) || len(args) > 3 {
-		t.print(usage)
-		return
+		return "", "", nil, false, errors.New(usage)
 	}
 	var enabled, ultra bool
 	if len(args) == 3 {
 		speed := strings.ToLower(args[2])
 		if !(speed == "ultrafast" && caps.Ultrafast || speed == "fast" && caps.Fast || speed == "normal" && (caps.Fast || caps.Ultrafast)) {
-			t.print(usage)
-			return
+			return "", "", nil, false, errors.New(usage)
 		}
 		enabled = speed == "fast"
 		ultra = speed == "ultrafast"
@@ -530,7 +535,7 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 	if caps.Fast || caps.Ultrafast {
 		fast = &enabled
 	}
-	t.applyModelSpeed(client, id, effort, fast, ultra)
+	return id, effort, fast, ultra, nil
 }
 
 func (t *Terminal) providerNames() []string {
