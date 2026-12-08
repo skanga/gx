@@ -64,6 +64,8 @@ type snapshot struct {
 	PendingProgress *model.TurnSummary    `json:",omitempty"`
 	RequestRetry    *RequestRetry         `json:",omitempty"`
 	AgentProfile    *profile.AgentProfile `json:",omitempty"`
+	// An unanswered task removed during crash recovery still counts as started.
+	InterruptedChildWorkID string `json:",omitempty"`
 	// Names remain visible to the parent until reused for a new child.
 	UserClosedChildren []string `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
@@ -1106,6 +1108,9 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.TurnCrashes = 0
 	}
 	if m.Role == "user" {
+		if m.ChildWorkID != "" {
+			next.InterruptedChildWorkID = ""
+		}
 		if len(next.DeferredFeedback) > 0 && m.ChildWorkID == next.DeferredFeedback[0].ParentFeedbackID {
 			next.DeferredFeedback = nil
 		}
@@ -1274,6 +1279,19 @@ func (s *Session) InterruptedTurn() *InterruptedTurn {
 // DiscardUnansweredTurn supersedes an open editor prompt only while it is
 // still the last message. Completed tool steps and steering stay in history.
 func (s *Session) DiscardUnansweredTurn(previous *InterruptedTurn) (bool, error) {
+	return s.discardUnansweredTurn(previous, "")
+}
+
+// DiscardUnansweredChildTurn retains the work ID so a second crash during
+// repair still reports the task as interrupted rather than never delivered.
+func (s *Session) DiscardUnansweredChildTurn(workID string) (bool, error) {
+	if workID == "" {
+		return false, nil
+	}
+	return s.discardUnansweredTurn(nil, workID)
+}
+
+func (s *Session) discardUnansweredTurn(previous *InterruptedTurn, workID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -1283,6 +1301,13 @@ func (s *Session) DiscardUnansweredTurn(previous *InterruptedTurn) (bool, error)
 	}
 	if next.Messages[end].ChildMail {
 		return false, nil
+	}
+	if workID != "" {
+		last := next.Messages[end]
+		if last.ChildWorkID != workID || last.InterruptedReply != "" || next.UpdateTurn != nil || len(next.DeferredFeedback) > 0 {
+			return false, nil
+		}
+		next.InterruptedChildWorkID = workID
 	}
 	next.Messages = next.Messages[:end]
 	if previous != nil && previous.messages == end {

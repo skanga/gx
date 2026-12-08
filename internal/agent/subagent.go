@@ -403,7 +403,13 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 							output += fmt.Sprintf(" It had %d unread parent messages.", n)
 						}
 					}
-					err = child.MarkInterrupted("")
+					var discarded bool
+					if !task.UserStarted && !task.RecoveredChildren {
+						discarded, err = child.DiscardUnansweredChildTurn(task.WorkID)
+					}
+					if err == nil && !discarded {
+						err = child.MarkInterrupted("")
+					}
 				}
 				if err == nil && !(task.RecoveredChildren && !evidence.Found) {
 					err = child.SetChildWork("", outcome)

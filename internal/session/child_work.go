@@ -484,7 +484,7 @@ func (s *Session) ChildTaskEvidence(id string) ChildTurnEvidence {
 		start--
 	}
 	if start < 0 {
-		return ChildTurnEvidence{}
+		return ChildTurnEvidence{Found: id != "" && id == s.state.InterruptedChildWorkID}
 	}
 	ids := map[string]bool{}
 	evidence := ChildTurnEvidence{Found: true, Reply: msgs[start].InterruptedReply}

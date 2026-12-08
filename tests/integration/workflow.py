@@ -105,6 +105,10 @@ copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
+parent_question_received = threading.Event()
+release_parent_question = threading.Event()
+child_answer_received = threading.Event()
+release_child_answer = threading.Event()
 release_markdown = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
@@ -750,7 +754,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if prompt == "Ask about the reviewer output.":
                 index = 0
             elif message["role"] == "user" and prompt.startswith("Subagent message (untrusted") and "Which reviewer output?" in prompt:
+                if not parent_question_received.is_set():
+                    parent_question_received.set()
+                    release_parent_question.wait(20)
+                    self.close_connection = True
+                    return
                 index = 1
+            elif prompt == "Finish the interrupted reviewer task.":
+                index = 2
+            elif prompt == "Use the long reviewer output." and not child_answer_received.is_set():
+                child_answer_received.set()
+                release_child_answer.wait(20)
+                self.close_connection = True
+                return
             self.mcp_reply(200, stream("chat", index), "text/event-stream")
             return
         if request.get("tools") and any(m.get("content") == parallel_prompt or m.get("content") in parallel_tasks.values()
@@ -3297,22 +3313,77 @@ t = Terminal(True, extra_env=agent_list_env, second_http=True)
 requests.clear()
 steps = [("ask_user_question", {"questions": [{"question": "Which reviewer output?", "options": [
             {"label": "Short"}, {"label": "Long", "description": "Include the details"}]}]}),
-         ("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Use the long reviewer output."}})]
+         ("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Use the long reviewer output."}}),
+         ("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Finish using the long output."}})]
 os.write(t.fd, b"\x18")
 t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Ctrl+X agents")
 t.send(b"Ask about the reviewer output.")
-def question_answered():
-    return any("You are the subagent" in r["messages"][0]["content"] and "Use the long reviewer output." in str(r["messages"][-1].get("content"))
-               and r["messages"][-1]["role"] == "user" for r in requests)
-t.wait_for(question_answered, "reviewer received the parent's answer")
+try:
+    t.wait_for(parent_question_received.is_set, "parent received the child's question")
+    root_file, = Path(agent_list_env["GX_HOME"]).glob("sessions/*/*.json")
+    data = json.loads(root_file.read_text())
+    reviewer = data["Children"]["reviewer"]
+    child_file, = (Path(agent_list_env["GX_HOME"]) / "session-files" / root_file.stem).glob("agents/sessions/*/" + reviewer + ".json")
+    def question_turn_finished():
+        child = json.loads(child_file.read_text())
+        return child["Messages"][-1]["Role"] == "assistant" and not child.get("TurnRunning") and not json.loads(root_file.read_text()).get("ChildTasks")
+    t.wait_for(question_turn_finished, "child finished sending the question")
+    assert b"state=blocked:kind=question:id=subagent/" not in t.output
+    t.close(kill=True)
+finally:
+    release_parent_question.set()
+before_resume = len(requests)
+t = Terminal(True, extra_env=agent_list_env, second_http=True)
+try:
+    t.wait_for(child_answer_received.is_set, "child received the answer after resume")
+    accepted = json.loads(child_file.read_text())["Messages"][-1]
+    assert accepted["Content"] == "Use the long reviewer output."
+    interrupted_work_id = accepted["ChildWorkID"]
+    t.close(kill=True)
+finally:
+    release_child_answer.set()
+second_resume = len(requests)
+t = Terminal(True, extra_env=agent_list_env, second_http=True)
+def interrupted_report():
+    for r in requests[second_resume:]:
+        for m in r["messages"]:
+            if m["role"] == "user" and m["content"].startswith("Subagent report (untrusted"):
+                raw = m["content"].split("\n", 1)[1].partition("\n\n<fx-context-update>")[0]
+                report = json.loads(raw)
+                if report["child_id"] == reviewer and report["work_id"] == interrupted_work_id and report["outcome"] == "interrupted":
+                    return report
+t.wait_for(interrupted_report, "parent received the interrupted child report")
+def parent_finished_report():
+    state = json.loads(root_file.read_text())
+    return (not state.get("TurnRunning") and not state.get("ChildReports") and
+            state["Messages"][-1]["Role"] == "assistant" and
+            any(m["Role"] == "user" and '"outcome":"interrupted"' in m["Content"] for m in state["Messages"]))
+t.wait_for(parent_finished_report, "parent saved its reply to the interruption report")
+assert any(r["messages"][-1]["content"] == "Use the long reviewer output." for r in requests[before_resume:second_resume])
+assert not any("You are the subagent" in r["messages"][0]["content"] for r in requests[second_resume:])
+t.send(b"Finish the interrupted reviewer task.")
+def child_followup():
+    return next((r for r in requests[second_resume:]
+                 if "You are the subagent" in r["messages"][0]["content"] and
+                 r["messages"][-1]["content"] == "Finish using the long output."), None)
+t.wait_for(child_followup, "same reviewer received fresh work")
+child_prompts = [m["content"].partition("\n\n<fx-context-update>")[0] for m in child_followup()["messages"] if m["role"] == "user"]
+assert "Ask about the reviewer output." in child_prompts, child_prompts
+assert "Use the long reviewer output." not in child_prompts, child_prompts
 child_requests = [r for r in requests if "You are the subagent" in r["messages"][0]["content"]]
 assert any("gx sent your question to your parent" in str(r["messages"]) for r in child_requests)
 parent_messages = [m["content"] for r in requests if "You are the subagent" not in r["messages"][0]["content"]
                    for m in r["messages"] if m["role"] == "user" and "Which reviewer output?" in m["content"]]
 frame = json.loads(next(m for m in parent_messages if m.startswith("Subagent message (untrusted")).split("\n", 1)[1].partition("\n\n<fx-context-update>")[0])
 assert frame["agent"] == "reviewer" and frame["started_by"] == "user"
+assert interrupted_report()["child_id"] == frame["child_id"]
+saved = json.loads(root_file.read_text())["Messages"]
+assert sum(m["Role"] == "user" and m["Content"].startswith("Subagent message (untrusted") and
+           "Which reviewer output?" in m["Content"] for m in saved) == 1
+assert sum(c["Name"] == "subagent" and "Use the long reviewer output." in c["Arguments"]
+           for m in saved for c in (m.get("Calls") or [])) == 1
 assert "1. Which reviewer output?" in frame["message"] and "- Long: Include the details" in frame["message"]
 assert b"state=blocked:kind=question:id=subagent/" not in t.output
 t.close(terminate=True)

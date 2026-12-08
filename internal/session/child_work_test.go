@@ -47,6 +47,48 @@ func TestChildWorkFromOlderTranscript(t *testing.T) {
 	}
 }
 
+func TestUnansweredChildRecoverySurvivesAnotherReopen(t *testing.T) {
+	parent, err := Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	child, err := parent.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.BeginTurn(model.Message{Role: "user", ChildWorkID: "accepted", Content: "Start the first job."}, "system", false); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := child.DiscardUnansweredChildTurn("unstarted"); removed || err != nil {
+		t.Fatal(removed, err)
+	}
+	if removed, err := child.DiscardUnansweredChildTurn("accepted"); !removed || err != nil {
+		t.Fatal(removed, err)
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	child, err = parent.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	evidence := child.ChildTaskEvidence("accepted")
+	if !evidence.Found || evidence.Completed || child.ChildTaskEvidence("unstarted").Found || len(child.Messages()) != 0 {
+		t.Fatal(evidence, child.Messages())
+	}
+	if err := child.BeginTurn(model.Message{Role: "user", ChildWorkID: "next", Content: "Start new work."}, "system", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Append(model.Message{Role: "assistant", Calls: []model.Call{{ID: "read", Name: "read_file", Arguments: "{}"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := child.DiscardUnansweredChildTurn("next"); removed || err != nil || len(child.Messages()) != 2 {
+		t.Fatal(removed, err, child.Messages())
+	}
+}
+
 func TestInterruptedChildReportEvidence(t *testing.T) {
 	s := NewEphemeral(t.TempDir())
 	s.state.Messages = []model.Message{
