@@ -56,24 +56,13 @@ func filterGit(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // Ask Git to resolve includes in the capture store's context. Only filter
 // settings from the system and global scopes enter the private staging repo.
 func trustedFilters(ctx context.Context, store string) ([]string, error) {
-	cmd := filterGit(ctx, store, "--git-dir=.", "config", "--includes", "--null", "--show-scope", "--get-regexp", `^filter\..*\.(clean|process|required)$`)
-	for _, key := range []string{"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
-		if v, ok := os.LookupEnv(key); ok {
-			cmd.Env = append(cmd.Env, key+"="+v)
-		}
-	}
-	var output gitOutput
-	cmd.Stdout = &output
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return nil, nil
-		}
+	raw, err := scopedConfig(ctx, store, `^filter\..*\.(clean|process|required)$`)
+	if err != nil {
 		return nil, err
 	}
 	var env []string
 	count := 0
-	fields := bytes.Split(output.data.Bytes(), []byte{0})
+	fields := bytes.Split(raw, []byte{0})
 	for i := 0; i+1 < len(fields); i += 2 {
 		scope := string(fields[i])
 		if scope != "global" && scope != "system" {
@@ -93,4 +82,25 @@ func trustedFilters(ctx context.Context, store string) ([]string, error) {
 		env = append(env, "GIT_CONFIG_KEY_"+n+"=lfs.storage", "GIT_CONFIG_VALUE_"+n+"="+filepath.Join(store, "lfs"), "GIT_CONFIG_COUNT="+strconv.Itoa(count+1))
 	}
 	return env, nil
+}
+
+// Read config as data. --show-scope preserves the origin of included files,
+// including when a repository defines a driver with the same name as a global one.
+func scopedConfig(ctx context.Context, dir, pattern string) ([]byte, error) {
+	cmd := filterGit(ctx, dir, "config", "--includes", "--null", "--show-scope", "--get-regexp", pattern)
+	for _, key := range []string{"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
+		if v, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+v)
+		}
+	}
+	var output gitOutput
+	cmd.Stdout = &output
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return output.data.Bytes(), nil
 }

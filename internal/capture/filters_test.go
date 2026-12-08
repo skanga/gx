@@ -175,3 +175,68 @@ func TestCaptureFilterCancellation(t *testing.T) {
 		t.Fatal("filter survived cancellation", err)
 	}
 }
+
+func TestCaptureGlobalLineEndings(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	repoGit(t, repo, "init", "-q")
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	if err := os.WriteFile(config, []byte("[core]\n autocrlf = input\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "file"), []byte("a\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []bool{false, true} {
+		if local {
+			repoGit(t, repo, "config", "core.autocrlf", "false")
+		}
+		s, err := save(context.Background(), repo, profile, "session", "start")
+		if err != nil || !s.comparable {
+			t.Fatal(s, err)
+		}
+		repoGit(t, repo, "add", "--renormalize", ".")
+		repoGit(t, repo, "add", "-A")
+		if want := strings.TrimSpace(repoGit(t, repo, "write-tree")); s.tree != want {
+			t.Fatalf("local override %t: capture %s, want %s", local, s.tree, want)
+		}
+	}
+}
+
+func TestCaptureUserAttributes(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
+			repo, profile, xdg := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			global := filepath.Join(t.TempDir(), "config")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			repoGit(t, repo, "init", "-q")
+			attrs := filepath.Join(xdg, "git", "attributes")
+			if configured {
+				// Git interprets this relative path from the worktree root.
+				attrs = filepath.Join(repo, "rules")
+				repoGit(t, repo, "config", "--global", "core.attributesFile", "rules")
+			}
+			if err := os.MkdirAll(filepath.Dir(attrs), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(attrs, []byte("*.txt text\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\r\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := save(context.Background(), repo, profile, "s", "start")
+			if err != nil || !s.comparable {
+				t.Fatal(s, err)
+			}
+			repoGit(t, repo, "add", "-A")
+			if want := strings.TrimSpace(repoGit(t, repo, "write-tree")); s.tree != want {
+				t.Fatalf("got %s, want %s", s.tree, want)
+			}
+			if got := repoGit(t, repo, "show", ":a.txt"); got != "hello\n" {
+				t.Fatal(got)
+			}
+		})
+	}
+}

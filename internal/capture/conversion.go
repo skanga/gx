@@ -25,6 +25,7 @@ const conversionScratch = "conversion.tmp"
 type conversionIndex struct {
 	ctx                                             context.Context
 	skippedAttributes                               bool
+	attributesFile                                  string
 	dir, work, gitDir, sourceObjects, autocrlf, eol string
 	seed, paths                                     bytes.Buffer
 	modes                                           map[string]string
@@ -43,7 +44,7 @@ func newConversionIndex(ctx context.Context, base, format string, r repository) 
 		return nil, err
 	}
 	x := &conversionIndex{
-		ctx: ctx, dir: dir, work: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
+		attributesFile: r.attributesFile, ctx: ctx, dir: dir, work: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
 		sourceObjects: filepath.Join(r.commonDir, "objects"),
 		autocrlf:      r.autocrlf, eol: r.eol, modes: make(map[string]string),
 	}
@@ -161,7 +162,7 @@ func (r *repository) readIgnoredAttributes(ctx context.Context, entries map[stri
 func (x *conversionIndex) command(ctx context.Context, args ...string) *exec.Cmd {
 	flags := []string{
 		"--git-dir=" + x.gitDir, "--work-tree=" + x.work,
-		"-c", "core.attributesFile=" + os.DevNull, "-c", "core.autocrlf=" + x.autocrlf, "-c", "core.eol=" + x.eol,
+		"-c", "core.attributesFile=" + x.attributesFile, "-c", "core.autocrlf=" + x.autocrlf, "-c", "core.eol=" + x.eol,
 		"-c", "core.fileMode=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0",
 	}
 	cmd := gitCmd(ctx, x.work, append(flags, args...)...)
@@ -265,18 +266,59 @@ func writeConvertedBlob(r *bufio.Reader, w *bufio.Writer, mode, path string) err
 	}
 	return w.WriteByte('\n')
 }
+
+// Resolve Git's optional per-user attributes file before staging. Relative
+// config paths refer to the real worktree, not the temporary staging tree.
+func globalAttributes(ctx context.Context, root string, configured *string) (string, error) {
+	var name string
+	if configured != nil {
+		data, err := git(ctx, root, "-c", "gx.attributesfile="+*configured, "config", "--null", "--type=path", "--get", "gx.attributesfile")
+		if err != nil {
+			return "", err
+		}
+		name = strings.TrimSuffix(string(data), "\x00")
+	} else {
+		dir := os.Getenv("XDG_CONFIG_HOME")
+		if dir == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return os.DevNull, nil
+			}
+			dir = filepath.Join(home, ".config")
+		}
+		name = filepath.Join(dir, "git", "attributes")
+	}
+	if name == "" || name == os.DevNull {
+		return os.DevNull, nil
+	}
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(root, name)
+	}
+	info, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.DevNull, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("invalid global Git attributes file")
+	}
+	return name, nil
+}
+
 func (r *repository) conversionSettings(ctx context.Context, entries map[string]candidate, paths []string) (convert, comparable bool, err error) {
 	r.autocrlf, r.eol = "false", "native"
 	comparable = true
-	raw, err := git(ctx, r.workTree, "config", "--null", "--get-regexp", `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
+	var configuredAttrs *string
+	raw, err := scopedConfig(ctx, r.workTree, `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
 	if err != nil {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return false, false, err
-		}
+		return false, false, err
 	}
-	for _, entry := range bytes.Split(raw, []byte{0}) {
-		key, v, hasValue := strings.Cut(string(entry), "\n")
+	fields := bytes.Split(raw, []byte{0})
+	for i := 0; i+1 < len(fields); i += 2 {
+		scope := string(fields[i])
+		key, v, hasValue := strings.Cut(string(fields[i+1]), "\n")
 		value := strings.ToLower(v)
 		switch key {
 		case "core.autocrlf":
@@ -293,14 +335,22 @@ func (r *repository) conversionSettings(ctx context.Context, entries map[string]
 				r.eol = value
 			}
 		case "core.attributesfile":
-			comparable = false
+			if scope == "global" || scope == "system" {
+				configuredAttrs = &v
+			} else {
+				comparable = false
+			}
 		default:
-			if strings.HasPrefix(key, "filter.") {
+			if scope != "global" && scope != "system" && strings.HasPrefix(key, "filter.") {
 				comparable = false
 			}
 		}
 	}
-	convert = r.autocrlf != "false"
+	r.attributesFile, err = globalAttributes(ctx, r.workTree, configuredAttrs)
+	if err != nil {
+		return false, false, err
+	}
+	convert = r.autocrlf != "false" || r.attributesFile != os.DevNull
 	for _, c := range entries {
 		if filepath.Base(c.path) == ".gitattributes" {
 			convert = true
