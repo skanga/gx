@@ -24,7 +24,10 @@ func TestResumeLegacyFamily(t *testing.T) {
 	for _, id := range []string{parent, child} {
 		dir := filepath.Join(base, id)
 		requireOK(t, os.MkdirAll(dir, 0700))
-		save(filepath.Join(dir, "session.json"), legacyHeader{ID: id, Origin: repo, Workspace: repo, Version: 4, Child: id == child, Provider: "gateway", Model: "saved", Effort: "low", Language: "en"})
+		h := legacyFixtureHeader(id, repo)
+		h.Child = id == child
+		h.Model, h.Effort = "saved", "low"
+		save(filepath.Join(dir, "session.json"), h)
 		data := `{"schema_version":3,"seq":1,"timestamp_ms":10,"event":{"user":{"text":"review the change","images":[]}}}
 {"schema_version":3,"seq":2,"timestamp_ms":11,"event":{"assistant":{"text":"review complete"}}}
 {"schema_version":3,"seq":3,"timestamp_ms":12,"event":{"turn_completed":{"files":[]}}}

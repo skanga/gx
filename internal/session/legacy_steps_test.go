@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +14,9 @@ func TestLegacyBatchAndInterruptedCall(t *testing.T) {
 	const id = "legacy-batch"
 	dir := filepath.Join(root, "sessions", id)
 	requireOK(t, os.MkdirAll(dir, 0700))
-	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(`{"schema_version":4,"created_at_ms":1,"updated_at_ms":2,"id":"legacy-batch"}`), 0600))
+	raw, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), raw, 0600))
 	call := func(id string) string {
 		return fmt.Sprintf(`{"tool_call":{"call_id":%q,"tool_name":"shell","arguments_json":"{}"}}`, id)
 	}

@@ -40,7 +40,9 @@ func TestRecoverLegacyJournal(t *testing.T) {
 			repo, home := t.TempDir(), t.TempDir()
 			dir := filepath.Join(home, "sessions", id)
 			requireOK(t, os.MkdirAll(dir, 0700))
-			meta, err := json.Marshal(legacyHeader{ID: id, Version: 4, Created: 10, Updated: 105, Language: "en", Origin: repo, Workspace: repo})
+			h := legacyFixtureHeader(id, repo)
+			h.Created, h.Updated = 10, 105
+			meta, err := json.Marshal(h)
 			requireOK(t, err)
 			files := map[string][]byte{"session.json": meta, "events.jsonl": []byte(tc.journal), "session.lock": {}}
 			if tc.rules {

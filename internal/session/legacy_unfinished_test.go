@@ -35,7 +35,7 @@ func TestResumeUnfinishedLegacyFrames(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()
 			dir := filepath.Join(root, "sessions", id)
 			requireOK(t, os.MkdirAll(dir, 0700))
-			meta := map[string]any{"schema_version": 4, "created_at_ms": 1, "updated_at_ms": 2, "id": id, "origin_workspace_root": repo, "workspace_root": repo, "model": "fixture", "conversation_language": "und-Latn"}
+			meta := legacyFixtureHeader(id, repo)
 			raw, err := json.Marshal(meta)
 			requireOK(t, err)
 			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), raw, 0600))

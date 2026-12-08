@@ -20,7 +20,7 @@ func TestResumeLegacyHostedTerminal(t *testing.T) {
 	for _, dir := range []string{filepath.Join(source, "proofs"), filepath.Join(source, "state"), target} {
 		requireOK(t, os.MkdirAll(dir, 0700))
 	}
-	header, err := json.Marshal(legacyHeader{ID: id, Origin: repo, Workspace: repo, Version: 4, Model: "fixture"})
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(session, "session.json"), header, 0600))
 	requireOK(t, os.WriteFile(filepath.Join(session, "events.jsonl"), nil, 0600))

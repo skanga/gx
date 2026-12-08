@@ -12,13 +12,22 @@ import (
 	"gx/internal/filelock"
 )
 
+func legacyFixtureHeader(id, repo string) legacyHeader {
+	return legacyHeader{
+		Version: 4, ID: id, Origin: repo, Workspace: repo, Created: 1, Updated: 2,
+		Provider: "gateway", Model: "fixture", Effort: "auto", Fast: new(bool), Language: "en", Title: "Session",
+	}
+}
+
 func TestConvertLegacySessions(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	const good, busy, bad, orphan = "LegacySaved1", "LegacyBusy01", "LegacyBad001", "LegacyOrphan"
 	for _, id := range []string{good, busy, bad, orphan} {
 		dir := filepath.Join(root, "sessions", id)
 		requireOK(t, os.MkdirAll(dir, 0700))
-		data, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo, Child: id == orphan})
+		h := legacyFixtureHeader(id, repo)
+		h.Child = id == orphan
+		data, err := json.Marshal(h)
 		requireOK(t, err)
 		if id == bad {
 			data = []byte("{}")
@@ -64,7 +73,7 @@ func TestCleanupAfterEarlierImport(t *testing.T) {
 	const id = "LegacyClean1"
 	dir := filepath.Join(root, "sessions", id)
 	requireOK(t, os.MkdirAll(dir, 0700))
-	header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo})
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
 	journal := filepath.Join(dir, "events.jsonl")
@@ -116,7 +125,7 @@ func TestCleanupVerifiesHostedTerminalCopy(t *testing.T) {
 	src := filepath.Join(dir, "terminal", "journal")
 	dst := filepath.Join(home, "terminal", id, "terminal", "journal")
 	requireOK(t, os.MkdirAll(filepath.Dir(src), 0700))
-	header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo})
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
 	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
@@ -149,7 +158,9 @@ func TestConversionPreservesSourceWithInvalidTimestamps(t *testing.T) {
 		const id = "LegacyClock1"
 		dir := filepath.Join(root, "sessions", id)
 		requireOK(t, os.MkdirAll(dir, 0700))
-		header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo, Created: times[0], Updated: times[1]})
+		h := legacyFixtureHeader(id, repo)
+		h.Created, h.Updated = times[0], times[1]
+		header, err := json.Marshal(h)
 		requireOK(t, err)
 		path := filepath.Join(dir, "session.json")
 		requireOK(t, os.WriteFile(path, header, 0600))
@@ -190,7 +201,7 @@ func TestConvertedJournalActivity(t *testing.T) {
 	const id = "LegacyClock2"
 	dir := filepath.Join(root, "sessions", id)
 	requireOK(t, os.MkdirAll(dir, 0700))
-	header := `{"schema_version":4,"id":"LegacyClock2","created_at_ms":"1e2","updated_at_ms":"9_000","origin_workspace_root":` + strconv.Quote(repo) + `,"workspace_root":` + strconv.Quote(repo) + `}`
+	header := `{"schema_version":4,"subagent_child":false,"provider":"gateway","model":"fixture","effort":"auto","fast_mode":false,"conversation_language":"en","id":"LegacyClock2","created_at_ms":"1e2","updated_at_ms":"9_000","origin_workspace_root":` + strconv.Quote(repo) + `,"workspace_root":` + strconv.Quote(repo) + `}`
 	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(header), 0600))
 	events := `{"schema_version":3,"seq":1,"timestamp_ms":301,"event":{"user":{"text":"read","images":[]}}}
 {"schema_version":3,"seq":2,"timestamp_ms":300,"event":{"assistant":{"text":"done"}}}
@@ -206,5 +217,54 @@ func TestConvertedJournalActivity(t *testing.T) {
 	requireOK(t, err)
 	if detail.Created != 100 || detail.Updated != 301 {
 		t.Fatalf("converted timestamps = %d, %d", detail.Created, detail.Updated)
+	}
+}
+
+func TestConversionRejectsMalformedV4Metadata(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	const metadataError = "session.json InvalidSessionMetadata"
+	for _, tc := range []struct {
+		name, key string
+		value     any
+		reason    string
+	}{
+		{"missing fast mode", "fast_mode", nil, metadataError},
+		{"null fast mode", "fast_mode", json.RawMessage("null"), metadataError},
+		{"empty effort", "effort", "", metadataError},
+		{"malformed effort", "effort", "a level", metadataError},
+		{"unknown provider", "provider", "chat", metadataError},
+		{"unknown field", "unexpected", true, metadataError},
+		{"invalid language", "conversation_language", " en", metadataError},
+		{"empty title", "title", "", metadataError},
+		{"missing marker", "subagent_child", nil, "its subagent marker can't be read (InvalidSessionFormat)"},
+		{"different session", "id", "another", "session.json names another session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
+			path := filepath.Join(root, "sessions", id, "session.json")
+			raw, err := os.ReadFile(path)
+			requireOK(t, err)
+			var header map[string]any
+			requireOK(t, json.Unmarshal(raw, &header))
+			if tc.value == nil {
+				delete(header, tc.key)
+			} else {
+				header[tc.key] = tc.value
+			}
+			raw, err = json.Marshal(header)
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(path, raw, 0600))
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Converted != 0 || report.Unreadable != 1 || len(report.Skipped) != 1 || report.Skipped[0].Reason != tc.reason {
+				t.Fatal(report)
+			}
+			after, err := os.ReadFile(path)
+			requireOK(t, err)
+			if !bytes.Equal(raw, after) {
+				t.Fatal("conversion changed the source header")
+			}
+		})
 	}
 }

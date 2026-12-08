@@ -24,7 +24,7 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 		t.Helper()
 		requireOK(t, os.WriteFile(filepath.Join(dir, path), data, 0600))
 	}
-	meta, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo, Created: 1, Updated: 2, Language: "en"})
+	meta, err := json.Marshal(legacyFixtureHeader(id, repo))
 	requireOK(t, err)
 	save("session.json", meta)
 

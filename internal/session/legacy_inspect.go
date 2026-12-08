@@ -81,7 +81,12 @@ func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-var errInvalidLegacyMetadata = fmt.Errorf("InvalidSessionMetadata: %w", ErrInvalidSessionFormat)
+type legacyHeaderError string
+
+func (e legacyHeaderError) Error() string { return string(e) }
+func (e legacyHeaderError) Unwrap() error { return ErrInvalidSessionFormat }
+
+const errInvalidLegacyMetadata = legacyHeaderError("session.json InvalidSessionMetadata")
 
 var legacyExponent = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
 
@@ -146,6 +151,10 @@ func legacyTimestamp(raw json.RawMessage) (int64, error) {
 }
 
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
+	return readLegacyMemberHeader(dir, id, false)
+}
+
+func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error) {
 	var meta legacyHeader
 	if _, err := os.Lstat(filepath.Join(dir, "authority.pending.json")); err == nil {
 		return meta, ErrUnsupportedVersion
@@ -163,32 +172,55 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	}
 	defer header.Close()
 
-	decoder := json.NewDecoder(header)
+	raw, err := io.ReadAll(header)
+	if err != nil {
+		return meta, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return meta, ErrInvalidSessionFormat
+	}
+	number, err := legacyTimestamp(fields["schema_version"])
+	if err != nil {
+		return meta, ErrInvalidSessionFormat
+	}
+	switch number {
+	case 1, 2, 4:
+		meta.Version = int(number)
+	case 3:
+		// v3 requires its authority file, handled above.
+		return meta, ErrInvalidSessionFormat
+	default:
+		return meta, legacyHeaderError("session.json can't be read in any format this fx knows (UnsupportedSessionSchema)")
+	}
 	wire := struct {
 		*legacyHeader
+		Version json.RawMessage `json:"schema_version"`
 		Created json.RawMessage `json:"created_at_ms"`
 		Updated json.RawMessage `json:"updated_at_ms"`
 	}{legacyHeader: &meta}
-	if decoder.Decode(&wire) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || meta.ID != id {
-		return meta, ErrInvalidSessionFormat
-	}
-	if meta.Provider != "" && !model.ValidModelID(meta.Model) {
-		return meta, ErrInvalidSessionFormat
-	}
-	if meta.Version == 1 || meta.Version == 2 {
-		if wire.Created != nil && json.Unmarshal(wire.Created, &meta.Created) != nil ||
-			wire.Updated != nil && json.Unmarshal(wire.Updated, &meta.Updated) != nil {
+	if meta.Version == 4 {
+		if len(raw) > 64*1024 {
 			return meta, ErrInvalidSessionFormat
 		}
-		if meta.History == nil || meta.HistoryLen == nil || *meta.HistoryLen != len(meta.History) {
-			return meta, ErrInvalidSessionFormat
+		marker := string(fields["subagent_child"])
+		if marker != "true" && marker != "false" {
+			return meta, legacyHeaderError("its subagent marker can't be read (InvalidSessionFormat)")
 		}
-		if meta.Origin == "" {
-			meta.Origin = meta.Workspace
+		if rootsOnly && marker == "true" {
+			// A child is imported and validated while processing its parent.
+			meta.Child = true
+			return meta, nil
 		}
-	} else if meta.Version != 4 {
-		return meta, ErrUnsupportedVersion
-	} else {
+		if json.Unmarshal(raw, &wire) != nil || !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 3) {
+			return meta, errInvalidLegacyMetadata
+		}
+		if err := validateV4Header(meta, fields); err != nil {
+			return meta, err
+		}
+		if meta.ID != id {
+			return meta, legacyHeaderError("session.json names another session")
+		}
 		meta.Created, err = legacyTimestamp(wire.Created)
 		if err != nil {
 			return meta, err
@@ -197,8 +229,47 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 		if err != nil || meta.Created < 0 || meta.Updated < meta.Created {
 			return meta, errInvalidLegacyMetadata
 		}
+		return meta, nil
+	}
+	if json.Unmarshal(raw, &wire) != nil || meta.ID != id || meta.Provider != "" && !model.ValidModelID(meta.Model) {
+		return meta, ErrInvalidSessionFormat
+	}
+	if wire.Created != nil && json.Unmarshal(wire.Created, &meta.Created) != nil ||
+		wire.Updated != nil && json.Unmarshal(wire.Updated, &meta.Updated) != nil {
+		return meta, ErrInvalidSessionFormat
+	}
+	if meta.History == nil || meta.HistoryLen == nil || *meta.HistoryLen != len(meta.History) {
+		return meta, ErrInvalidSessionFormat
+	}
+	if meta.Origin == "" {
+		meta.Origin = meta.Workspace
 	}
 	return meta, nil
+}
+
+func validateV4Header(meta legacyHeader, fields map[string]json.RawMessage) error {
+	for key := range fields {
+		switch key {
+		case "schema_version", "id", "origin_workspace_root", "workspace_root", "created_at_ms", "updated_at_ms",
+			"conversation_language", "provider", "model", "effort", "fast_mode", "ultrafast_mode", "subagent_child", "title":
+		default:
+			return errInvalidLegacyMetadata
+		}
+	}
+	if !sessionIDPattern.MatchString(meta.ID) || meta.ID == "." || meta.ID == ".." ||
+		!filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) || !v3Language(meta.Language) {
+		return errInvalidLegacyMetadata
+	}
+	if meta.Provider == "" || meta.Provider == "chat" || !model.ValidModelID(meta.Model) || meta.Fast == nil {
+		return errInvalidLegacyMetadata
+	}
+	if _, err := model.ParseEffort(meta.Effort); err != nil {
+		return errInvalidLegacyMetadata
+	}
+	if title := fields["title"]; title != nil && string(title) != "null" && (len(meta.Title) == 0 || len(meta.Title) > 240) {
+		return errInvalidLegacyMetadata
+	}
+	return nil
 }
 
 type legacyInlineTurn struct {

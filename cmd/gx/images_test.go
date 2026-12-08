@@ -192,7 +192,7 @@ func TestResumeLegacyImageRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	meta, err := json.Marshal(map[string]any{"schema_version": 4, "id": id, "workspace_root": repo, "origin_workspace_root": repo, "created_at_ms": 1, "updated_at_ms": 2, "conversation_language": "en"})
+	meta, err := json.Marshal(map[string]any{"schema_version": 4, "subagent_child": false, "provider": "gateway", "fast_mode": false, "effort": "auto", "model": "fixture", "id": id, "workspace_root": repo, "origin_workspace_root": repo, "created_at_ms": 1, "updated_at_ms": 2, "conversation_language": "en"})
 	if err != nil {
 		t.Fatal(err)
 	}

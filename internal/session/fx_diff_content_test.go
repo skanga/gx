@@ -16,7 +16,7 @@ func TestFXSavedDiffPack(t *testing.T) {
 	dir := filepath.Join(root, "sessions", id)
 	store := filepath.Join(dir, "tool-results")
 	requireOK(t, os.MkdirAll(store, 0700))
-	header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo, Created: 1, Updated: 2, Language: "en"})
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
 	requireOK(t, err)
 	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
 	digest := func(s string) string {
