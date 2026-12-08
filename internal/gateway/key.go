@@ -62,6 +62,33 @@ func (a RequestAuth) StoredReplacement() (RequestAuth, bool) {
 	return next, next.loginID == a.loginID && next.Team == a.Team && next.Key != "" && next.Key != a.Key
 }
 
+// RenewRejectedLogin reloads the selected team and token as a pair. Other
+// credential sources do not participate in saved-login recovery.
+func (a RequestAuth) RenewRejectedLogin(ctx context.Context) (RequestAuth, bool) {
+	current := LocalRequestAuth()
+	if a.Source != "Vercel login" || current.Source != a.Source {
+		return RequestAuth{}, false
+	}
+	if current.Fingerprint() != a.Fingerprint() {
+		return current, true
+	}
+	if _, ok, err := reloadLogin(ctx, true, &a); err != nil || !ok {
+		return RequestAuth{}, false
+	}
+	next := LocalRequestAuth()
+	return next, next.Source == a.Source && next.Key != ""
+}
+
+// StoredLoginChanged checks only the login file while an interactive turn
+// waits. An absent login must not trigger repeated keychain lookups.
+func StoredLoginChanged(ctx context.Context, previous string) bool {
+	s, ok, err := savedLoginCredential(ctx, false)
+	if err != nil || !ok || !s.Preferred && (os.Getenv("VERCEL_OIDC_TOKEN") != "" || os.Getenv("AI_GATEWAY_API_KEY") != "") {
+		return false
+	}
+	return fmt.Sprintf("%x", (RequestAuth{Key: s.Access, Team: s.TeamID}).Fingerprint()) != previous
+}
+
 func LocalRequestAuth() RequestAuth {
 	auth, _ := resolveCredential(context.Background(), false)
 	return auth

@@ -52,6 +52,38 @@ func choiceBatch(entry agent.Question, selected int) *questionBatch {
 
 func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry session.RequestRetry) error {
 	cause := retry.Cause
+	if cause == "sign_in" {
+		// Closing this question also releases the UI when a different process
+		// signs in, or the three-minute retry becomes due.
+		wait, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		renewed := errors.New("retry saved login")
+		go func() {
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for {
+				if time.Now().UnixMilli() >= retry.SignInRetryAt || gateway.StoredLoginChanged(wait, retry.SignInFingerprint) {
+					cancel(renewed)
+					return
+				}
+				select {
+				case <-wait.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+		err := t.requestRecoveryChoice(wait, child, retry)
+		if context.Cause(wait) == renewed && ctx.Err() == nil {
+			return nil
+		}
+		return err
+	}
+	return t.requestRecoveryChoice(ctx, child, retry)
+}
+
+func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retry session.RequestRetry) error {
+	cause := retry.Cause
 	if child == "" && cause == "content_filter" {
 		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
 		return err
@@ -66,19 +98,25 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry s
 		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
 	}
 	actions := []recoveryAction{retryRequest, changeRequestModel, cancelRequest}
-	if cause == "too_long" || cause == "invalid_request" || cause == "content_filter" {
+	if cause == "too_long" || cause == "invalid_request" || cause == "content_filter" || cause == "sign_in" {
 		reason, hint := model.ErrRequestRejected.Error(), "press Esc"
-		if cause == "too_long" {
+		if cause == "sign_in" {
+			reason, hint = "Sign-in expired", "waiting for Vercel sign-in · retries automatically in 3 minutes"
+		} else if cause == "too_long" {
 			reason, hint = "Still too long after compacting", "press Esc and shorten your message"
 		} else if cause == "content_filter" {
 			reason, hint = "Blocked by the content filter", "press Esc and rephrase"
 		}
 		entry = agent.Question{Text: reason + " · " + hint, Options: []agent.QuestionOption{{Label: "Retry", Description: "Press Enter to send the request again."}}}
 		actions = []recoveryAction{retryRequest}
+		if cause == "sign_in" && child == "" {
+			entry.Options = append(entry.Options, agent.QuestionOption{Label: "Sign in"}, agent.QuestionOption{Label: "Cancel this turn"})
+			actions = append(actions, signInForRequest, cancelRequest)
+		}
 		if child != "" {
 			entry.Text = child + ": " + reason
 			entry.Options[0].Description = ""
-			if cause == "invalid_request" {
+			if cause == "invalid_request" || cause == "sign_in" {
 				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Sign in"})
 				actions = append(actions, signInForRequest)
 			}
@@ -130,7 +168,7 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry s
 		case changeRequestModel:
 			return &agent.RecoveryPickerRequest{}
 		case signInForRequest:
-			if gateway.LocalRequestAuth().Source != "Vercel login" {
+			if cause != "sign_in" && gateway.LocalRequestAuth().Source != "Vercel login" {
 				continue
 			}
 			err := gateway.DeviceLogin(ctx, func(page, code string) {

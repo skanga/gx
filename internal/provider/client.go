@@ -911,6 +911,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		cred.AccessToken = gatewayAuth.Key
 		if err != nil {
+			if !title && suffix == "/v4/ai/language-model" && gateway.SignInRequired(err) {
+				if saved := gateway.LocalRequestAuth(); saved.Source == "Vercel login" {
+					return nil, &GatewaySignInExpired{httpFailure{status: 401, detail: err.Error()}, fmt.Sprintf("%x", saved.Fingerprint())}
+				}
+			}
 			return nil, err
 		}
 		requestTeam = gatewayTeam{c.ConnectionID(), gatewayAuth.Fingerprint()}
@@ -1059,6 +1064,25 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if resp.StatusCode == 401 {
 				trace.finish(model.Message{}, httpFailure{status: 401})
+			}
+			if resp.StatusCode == 401 && !title && c.Protocol == "gateway" && suffix == "/v4/ai/language-model" && gatewayAuth.Source == "Vercel login" {
+				if attempt > 0 {
+					return nil, &model.RetryFailure{Cause: "login_refused", Label: "Gateway refused the login", Err: httpFailure{status: 401}}
+				}
+				if next, ok := gatewayAuth.RenewRejectedLogin(ctx); ok {
+					gatewayAuth, cred.AccessToken = next, next.Key
+					requestTeam.credential = next.Fingerprint()
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				reason, _ := gatewayRejectionReason(detail, cred.AccessToken)
+				message := "Vercel sign-in expired; run gx login vercel"
+				if reason != "" {
+					message += " (" + reason + ")"
+				}
+				return nil, &GatewaySignInExpired{httpFailure{status: 401, detail: message}, fmt.Sprintf("%x", gatewayAuth.Fingerprint())}
 			}
 			if resp.StatusCode == 401 && title && attempt == 0 {
 				switch {

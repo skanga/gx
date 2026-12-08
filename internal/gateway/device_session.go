@@ -17,6 +17,12 @@ import (
 
 const LoginFile = "vercel-auth.json"
 
+var errLoginExpired = errors.New("Vercel session expired; run gx login vercel")
+
+func SignInRequired(err error) bool {
+	return errors.Is(err, errLoginExpired) || errors.Is(err, oauthFailure("invalid_grant")) || errors.Is(err, oauthFailure("expired_token"))
+}
+
 type deviceSession struct {
 	Preferred bool   `json:"prefer_login,omitempty"`
 	TeamID    string `json:"team_id,omitempty"`
@@ -95,6 +101,12 @@ func readLogin(path string) (s deviceSession, err error) {
 	return
 }
 func savedLoginCredential(ctx context.Context, refresh bool) (deviceSession, bool, error) {
+	return reloadLogin(ctx, refresh, nil)
+}
+
+// A refused access token needs a refresh even when its local expiry is in the
+// future. Recheck under the file lock before spending the refresh token.
+func reloadLogin(ctx context.Context, refresh bool, refused *RequestAuth) (deviceSession, bool, error) {
 	path, err := loginPath()
 	if err != nil {
 		return deviceSession{}, false, err
@@ -110,7 +122,10 @@ func savedLoginCredential(ctx context.Context, refresh bool) (deviceSession, boo
 	if err != nil || issuer != s.Issuer {
 		return deviceSession{}, false, errors.New("saved Vercel login belongs to a different issuer")
 	}
-	if !refresh || time.Now().Unix() < s.Expires {
+	needsRefresh := func(s deviceSession) bool {
+		return time.Now().Unix() >= s.Expires || refused != nil && s.Access == refused.Key && s.TeamID == refused.Team && s.ID == refused.loginID
+	}
+	if !refresh || !needsRefresh(s) {
 		return s, true, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -127,11 +142,11 @@ func savedLoginCredential(ctx context.Context, refresh bool) (deviceSession, boo
 	if err != nil || issuer != s.Issuer {
 		return deviceSession{}, false, errors.New("could not reload saved Vercel login")
 	}
-	if time.Now().Unix() < s.Expires {
+	if !needsRefresh(s) {
 		return s, true, nil
 	}
 	if s.Refresh == "" {
-		return deviceSession{}, false, errors.New("Vercel session expired; run gx login vercel")
+		return deviceSession{}, false, errLoginExpired
 	}
 	m, err := discoverIssuer(ctx, issuer)
 	if err != nil {

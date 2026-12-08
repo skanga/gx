@@ -28,6 +28,8 @@ With a saved shell call and no execution marker or result, both terminals showed
 
 With a prompt saved before the first model reply, both terminals showed the stopped-turn warning before announcing the resumed request. The gx terminal test kills the process while the provider holds that request, resumes it, and sends a follow-up. The recorded provider requests contain the original prompt and one recovery note. The note stays hidden in the terminal. Both binaries offered `/resume` on a fresh launch with the same open fx journal. The test checks that showing the hint leaves the saved session untouched, selecting it in the picker resumes the request, and opening another terminal while the owner is working suppresses the hint.
 
+The saved Gateway login fixture rejects a model request before its token expires. It checks a successful forced refresh, a refused refresh followed by terminal restart, and a replacement login saved with another team while the request waits.
+
 The repeated-rejection fixture sends parent feedback after each of two child waits, restarts with the second message queued, and verifies that only the user releases that request. The provider receives both messages in order.
 
 The Gemini daily-limit fixture checks both credential routes. It reopens a plan session at its recovery prompt, enters a key with the original draft preserved, and verifies that the key route offers the model picker. It also changes a waiting child’s model. All Gemini requests use a local HTTP fixture.

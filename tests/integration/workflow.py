@@ -193,6 +193,8 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
+signin_refreshes = []
+signin_requests = []
 repeat_wait_calls = []
 repeat_wait_feedback = threading.Event()
 rejected_root_calls = []
@@ -333,6 +335,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization", "").startswith("Bearer signin-"):
+                self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]}]}')
+                return
             if self.headers.get("Authorization") == "Bearer child-credit-fixture":
                 rows = [{"id":child_initial_model,"tags":["tool-use"]},
                         {"id":child_speed_model, "owned_by":"openai", "tags":["tool-use","reasoning"],
@@ -362,6 +367,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 return
             assert self.headers.get("Authorization") in ("Bearer native-fixture","Bearer search-fixture")
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
+            return
+        if self.path.startswith("/coding-agent/v1/credits") and self.headers.get("Authorization", "").startswith("Bearer signin-"):
+            self.mcp_reply(200, b'{"token_pass":null}')
             return
         if self.path in ("/coding-agent/v1/credits?teamId=team_two", "/coding-agent/v1/credits?teamId=team_one"):
             assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
@@ -690,6 +698,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                             verification_uri="http://"+self.headers["Host"]+"/verify")
             else:
                 if form["grant_type"] == ["refresh_token"]:
+                    if form["refresh_token"][0].startswith("signin-"):
+                        token = form["refresh_token"][0]
+                        signin_refreshes.append(token)
+                        if token == "signin-invalid":
+                            self.mcp_reply(400, b'{"error":"invalid_grant"}')
+                        else:
+                            self.mcp_reply(200, b'{"access_token":"signin-refreshed","token_type":"Bearer","expires_in":3600}')
+                        return
                     assert form["refresh_token"] == ["refresh-fixture"]
                 else:
                     assert form["device_code"] == ["device-fixture"]
@@ -823,6 +839,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
                 frames.append({"type":"finish","finishReason":{"unified":reason}})
                 self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
+                return
+            if self.headers.get("Authorization", "").startswith("Bearer signin-"):
+                token = self.headers["Authorization"].removeprefix("Bearer ")
+                signin_requests.append((token, self.headers.get("x-vercel-ai-gateway-team"), request["prompt"]))
+                if token in ("signin-refreshed","signin-another"):
+                    self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Answered after sign-in."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
+                else:
+                    self.mcp_reply(401, json.dumps({"error":{"message":"Expired token "+token}}).encode())
                 return
             if self.headers.get("Authorization") == "Bearer repeat-wait":
                 prompt = request["prompt"]
@@ -8883,6 +8907,45 @@ def check_rejected_child():
         rejection_login.clear()
 
 check_rejected_child()
+
+def check_gateway_signin_recovery():
+    for refresh in ("signin-valid", "signin-invalid"):
+        state = tmp / refresh
+        state.mkdir()
+        (state / "settings.json").write_text('{"session_titles":false}')
+        env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="", VERCEL_OIDC_TOKEN="",
+                   GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+        def save_login(token, team, login_id):
+            record = dict(login_id=login_id * 32, issuer=env["GX_TEST_OAUTH_ISSUER_URL"], client_id="gx-fixture",
+                          access_token=token, refresh_token=refresh, expires_at=int(time.time())+3600, team_id=team)
+            pending = state / "new-login"
+            pending.write_text(json.dumps(record))
+            pending.chmod(0o600)
+            pending.replace(state / "vercel-auth.json")
+        save_login("signin-refused","team_one","a")
+        signin_requests.clear()
+        signin_refreshes.clear()
+        t = Terminal(model="native-model", extra_env=env)
+        t.send(b"Recover this saved login.")
+        if refresh == "signin-invalid":
+            t.expect(b"Sign-in expired")
+            t.expect(b"[2] Sign in")
+            assert len(signin_requests) == 1 and signin_refreshes == [refresh]
+            assert b"signin-refused" not in t.output
+            t.close(terminate=True)
+            t = Terminal(True, model="native-model", extra_env=env)
+            t.expect(b"[2] Sign in")
+            assert len(signin_requests) == 1
+            save_login("signin-another","team_two","b")
+        t.expect(b"Answered after sign-in.")
+        t.close()
+        assert signin_refreshes == [refresh]
+        expected = ("signin-refreshed","team_one") if refresh == "signin-valid" else ("signin-another","team_two")
+        assert [(token,team) for token,team,_ in signin_requests] == [("signin-refused","team_one"), expected]
+        assert all(any(m["role"] == "user" and "Recover this saved login." in json.dumps(m["content"]) for m in prompt) for _,_,prompt in signin_requests)
+        assert b"signin-refused" not in t.output
+
+check_gateway_signin_recovery()
 
 def check_repeated_child_rejection():
     state = tmp / "repeated-child-rejection"
