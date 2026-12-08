@@ -79,10 +79,7 @@ func (m *Monitors) Start(ctx context.Context, action *Action, label string) (str
 	if err != nil {
 		return "", err
 	}
-	if label == "" {
-		label = command
-	}
-	m.active = append(m.active, &watcher{process: p, log: m.Logs.Output(p.ID()), command: command, label: monitor.CommandLabel(label)})
+	m.active = append(m.active, &watcher{process: p, log: m.Logs.Output(p.ID()), command: command, label: label})
 	m.dirty = true
 	return p.ID(), nil
 }

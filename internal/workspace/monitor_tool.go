@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gx/internal/model"
+	"gx/internal/monitor"
 )
 
 type monitorInput struct{ action, label, id string }
@@ -93,13 +95,18 @@ func (a *Action) executeMonitor(ctx context.Context) (string, error) {
 		}
 		return text, err
 	default:
-		id, err := m.Start(ctx, a, a.monitor.label)
+		label := a.monitor.label
+		if label == "" {
+			label = a.ShellCommand()
+		}
+		label = monitor.CommandLabel(label)
+		id, err := m.Start(ctx, a, label)
 		if err != nil {
 			return "", err
 		}
 		// Persist before returning the ID. Poll retries if storage is unavailable.
 		_ = m.SaveRecord()
-		return fmt.Sprintf("Monitor %s started. Its output arrives as messages. When a message names an output_file, use read_file for the full log. Stop it with action=stop and id=%s.", id, id), nil
+		return fmt.Sprintf("Monitor %s (%s) started. Output arrives at most once every %d seconds. While delivery is blocked, the newest %d messages wait and older ones are dropped. Use read_file on the output_file named in a message for the current log. The previous log has a .1 suffix. Together they retain the newest 4 to 8 MiB once rotation begins. Stop it with action=stop and id=%s.", id, label, monitor.EventGap/time.Second, monitor.MaxHeld, id), nil
 	}
 }
 

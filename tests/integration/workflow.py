@@ -4994,6 +4994,40 @@ assert "8002|REPLAY_END" in replayed, replayed
 t.close()
 requests.clear()
 
+# A monitor must survive the approved turn and end when its owning gx exits.
+monitor_home = tmp / "monitor-approval"
+monitor_home.mkdir()
+(monitor_home / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
+monitor_pid = repo / "monitor-approval.pid"
+watch_command = "echo $$ > monitor-approval.pid; exec sleep 60"
+steps = [("monitor", {"action": "start", "command": watch_command, "label": "job"})]
+t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(monitor_home)})
+for prompt, choice in [(b"Watch the job.", b"n"), (b"Try the job again.", b"y")]:
+    requests.clear()
+    t.send(prompt)
+    t.expect(watch_command.encode())
+    t.expect(b"Allow? [y/N] ")
+    assert not monitor_pid.exists()
+    t.send(choice)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    result = requests[-1]["messages"][-1]["content"]
+    if choice == b"n":
+        assert "user_denied" in result and not monitor_pid.exists(), result
+    else:
+        assert "(job) started" in result and "newest 20 messages" in result, result
+        assert monitor_pid.exists()
+pid = int(monitor_pid.read_text())
+os.kill(pid, 0)
+t.close()
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError(f"monitor {pid} survived gx exit")
+requests.clear()
+
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
 pid_file = repo / "terminal-owner.pid"
