@@ -174,3 +174,25 @@ export async function completeDeviceSignIn(device, { fetch, signal } = {}) {
 export function refreshCredentials(credentials, { fetch, signal } = {}) {
   return refreshChatgptCredentials(normalizeChatgptCredentials(credentials), { fetch, signal });
 }
+
+const codexOrigin = "https://chatgpt.com";
+const codexPaths = new Set(["/backend-api/codex/responses", "/backend-api/codex/models"]);
+
+/** True only for the exact Codex endpoints the engine calls. */
+export function isCodexRequest(url) {
+  let parsed;
+  try { parsed = new URL(String(url)); } catch { return false; }
+  return parsed.origin === codexOrigin && codexPaths.has(parsed.pathname);
+}
+
+export const codexSubscription = {
+  provider: "codex",
+  matches: isCodexRequest,
+  sessionId: (headers) => headers.get("session-id"),
+  normalize: normalizeChatgptCredentials,
+  refresh: refreshChatgptCredentials,
+  authorize(headers, _endpoint, credentials) {
+    headers.set("authorization", `Bearer ${credentials.accessToken}`);
+    headers.set("chatgpt-account-id", credentials.accountId);
+  },
+};

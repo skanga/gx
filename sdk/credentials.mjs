@@ -3,7 +3,7 @@ const maxTokenBytes = 64 * 1024;
 const encoder = new TextEncoder();
 
 /** A non-empty, bounded credential field, or undefined when optional and absent. */
-function tokenString(value, name, required, label) {
+export function tokenString(value, name, required, label) {
   if (value === undefined && !required) return undefined;
   if (typeof value !== "string" || value.length === 0) {
     throw new TypeError(`${label} credentials ${name} must be a non-empty string`);

@@ -64,3 +64,6 @@ export declare function completeDeviceSignIn(device: GrokDeviceSignIn, options?:
 
 /** Refreshes credentials. Grok agents refresh on their own; this is for hosts. */
 export declare function refreshCredentials(credentials: GrokCredentials, options?: GrokRequestOptions): Promise<GrokCredentials>;
+
+export declare function isGrokRequest(url: string | URL): boolean;
+export declare const grokSubscription: import("./subscription.mjs").ProviderSpec;

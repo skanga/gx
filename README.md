@@ -273,3 +273,21 @@ const adapter = await createMcpAdapter(client, {
 A host application can import the sign-in functions from `./sdk/chatgpt.mjs` for ChatGPT or `./sdk/grok.mjs` for Grok. For browser sign-in, call `startSignIn()`, keep the returned state and verifier on the server, and send the user to its `url`. Pass the saved object and the callback address the user pastes to `finishSignIn()`.
 
 For device sign-in, call `startDeviceSignIn()` and show the user its `verificationUrl` and `userCode`. Call `pollDeviceSignIn()` at the returned interval, or let `completeDeviceSignIn()` wait for you. Both flows return credentials to the host application. Use `refreshCredentials()` to refresh them. Network operations accept an optional `fetch` implementation and `AbortSignal`. For Grok, `completeDeviceSignIn()` increases the polling interval when xAI asks it to slow down. Refresh verifies that the new token belongs to the original xAI account.
+
+To authorize model requests from a JavaScript host, pass the provider specs to `createSubscriptionAuthorizer`. It accepts `codexSubscription` from `chatgpt.mjs`, `grokSubscription` from `grok.mjs`, and `googleApiKeySpec(() => sessionId)` from `google.mjs`. The Google spec takes a host credential of the form `{ apiKey }`.
+
+```js
+import { createSubscriptionAuthorizer } from "./sdk/subscription.mjs";
+import { codexSubscription } from "./sdk/chatgpt.mjs";
+
+const auth = createSubscriptionAuthorizer([codexSubscription], {
+  credentials: ({ sessionId }) => readCredentials(sessionId),
+  onCredentials: (updated, { sessionId }) => saveCredentials(sessionId, updated),
+});
+const url = "https://chatgpt.com/backend-api/codex/models";
+const response = await auth.fetch(codexSubscription, url, fetch, url, {
+  headers: { "session-id": sessionId },
+});
+```
+
+The host supplies `readCredentials`, `saveCredentials`, and the session ID. Hosts with multiple authorizers can share a `createCredentialMemory()` instance to coordinate refreshes. Hosts with multiple processes can supply `refreshLock(request, refresh)` and await `refresh()` while holding the account lock.

@@ -190,3 +190,38 @@ export async function completeDeviceSignIn(device, { fetch, signal } = {}) {
 export function refreshCredentials(credentials, { fetch, signal } = {}) {
   return refreshGrokCredentials(normalizeGrokCredentials(credentials), { fetch, signal });
 }
+
+const proxyOrigin = "https://cli-chat-proxy.grok.com";
+const responsesPath = "/v1/responses";
+const modelsPath = "/v1/models";
+const languageModelsEndpoint = "https://api.x.ai/v1/language-models";
+
+function endpointOf(url) {
+  try {
+    const parsed = new URL(String(url));
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+/** True only for the exact Grok endpoints the engine calls. */
+export function isGrokRequest(url) {
+  const endpoint = endpointOf(url);
+  return endpoint === `${proxyOrigin}${responsesPath}` ||
+    endpoint === `${proxyOrigin}${modelsPath}` ||
+    endpoint === languageModelsEndpoint;
+}
+
+export const grokSubscription = {
+  provider: "grok",
+  matches: isGrokRequest,
+  sessionId: (headers) => headers.get("x-grok-conv-id"),
+  normalize: normalizeGrokCredentials,
+  refresh: refreshGrokCredentials,
+  authorize(headers, endpoint, credentials) {
+    headers.set("authorization", `Bearer ${credentials.accessToken}`);
+    if (endpoint === `${proxyOrigin}${responsesPath}`) headers.set("x-grok-user-id", credentials.accountId);
+    if (endpoint === `${proxyOrigin}${modelsPath}`) headers.set("x-userid", credentials.accountId);
+  },
+};

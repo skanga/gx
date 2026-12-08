@@ -61,3 +61,6 @@ export declare function completeDeviceSignIn(device: ChatgptDeviceSignIn, option
 
 /** Refreshes credentials. Codex agents refresh on their own; this is for hosts. */
 export declare function refreshCredentials(credentials: ChatgptCredentials, options?: ChatgptRequestOptions): Promise<ChatgptCredentials>;
+
+export declare function isCodexRequest(url: string | URL): boolean;
+export declare const codexSubscription: import("./subscription.mjs").ProviderSpec;
