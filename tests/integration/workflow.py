@@ -2889,6 +2889,10 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         time.sleep(0.01)
     assert (repo / "count").read_text() == "invoked\n"
     assert t.status(1, True) == initial_id
+    t.send(b"/diff")
+    t.expect(b"-\treturn a - b")
+    t.expect(b"+\treturn a + b")
+    t.expect(b"gx> ")
     edited = repo / "add.go"
     edit_time = edited.stat().st_mtime_ns
     if crash:

@@ -4730,7 +4730,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
 			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating {
 				fields := fieldsForSwitch
-				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images") {
+				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images" || fields[0] == "/diff") {
 					t.hide()
 					t.command(strings.TrimSpace(line))
 					input.clear()
