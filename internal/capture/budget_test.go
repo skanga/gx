@@ -73,7 +73,10 @@ func TestReuseMeasuredStore(t *testing.T) {
 }
 
 func TestCaptureUsageAfterLFSWrite(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := filepath.Join(root, captureKey("lfs"))
 	objects := filepath.Join(base, "store.git", "objects")
 	if err := os.MkdirAll(objects, 0700); err != nil {

@@ -3217,10 +3217,8 @@ for allow in (False, True):
     t.expect(b"Approval for reviewer")
     assert not (repo / "direct-child-result").exists()
     os.write(t.fd, b"y\r" if allow else b"\x1b")
-    deadline = time.monotonic() + 10
-    while len(requests) < 2 and time.monotonic() < deadline:
-        time.sleep(.01)
-    assert len(requests) == 2
+    t.wait_for(lambda: len(requests) >= 2, "reviewer received the approval result")
+    assert len(requests) == 2, requests
     child_input = requests[0]["messages"][-1]
     assert child_input["role"] == "user" and child_input["content"].partition("\n\n<fx-context-update>")[0] == "Write the child result."
     assert any(m.get("content") == "Inspect child fixture." for m in requests[0]["messages"])

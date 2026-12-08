@@ -130,6 +130,7 @@ type Session struct {
 	memory             bool
 	mu                 sync.Mutex
 	id, path           string
+	canonicalProfile   string
 	tempReplays        string
 	lock               *os.File
 	state              snapshot
@@ -424,12 +425,12 @@ func lockSession(dir, repo, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir = filepath.Join(parent, filepath.Base(profile), filepath.Base(catalog), filepath.Base(abs))
+	canonicalProfile := filepath.Join(parent, filepath.Base(profile))
 	lock, err := filelock.Try(filepath.Join(dir, id+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock session %s: %w", id, err)
 	}
-	return &Session{path: filepath.Join(dir, id+".json"), id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}, nil
+	return &Session{path: filepath.Join(dir, id+".json"), canonicalProfile: canonicalProfile, id: id, lock: lock, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}, nil
 }
 
 // Close the reader before recovery can replace the snapshot. On Windows an
