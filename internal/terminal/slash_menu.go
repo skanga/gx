@@ -52,6 +52,7 @@ type slashMenu struct {
 	servers         []mcp.ServerCompletion
 	copySource      []string
 	copyLabels      []string
+	launchRows      []slashCommand
 	themeRows       []slashCommand
 	loaded          time.Time
 	watchServers    bool
@@ -63,6 +64,9 @@ func (m *slashMenu) update(c *composer) {
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	name, arg, hasArg := strings.Cut(query, " ")
+	if name != "/launch" || !hasArg {
+		m.launchRows = nil
+	}
 	if name != "/theme" || !hasArg {
 		m.themeRows = nil
 	}
@@ -90,7 +94,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound" || name == "/statusline")
+	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -100,7 +104,20 @@ func (m *slashMenu) update(c *composer) {
 	}
 	if argumentMenu {
 		m.command = name
-		if name == "/theme" && c.themeOptions != nil {
+		if name == "/launch" {
+			if c.launchOptions == nil {
+				return
+			}
+			if m.launchRows == nil {
+				m.launchRows = c.launchOptions()
+			}
+			filter := strings.ToLower(strings.TrimLeft(arg, " "))
+			for _, item := range m.launchRows {
+				if strings.HasPrefix(item.name, filter) {
+					m.items = append(m.items, item)
+				}
+			}
+		} else if name == "/theme" && c.themeOptions != nil {
 			filter := strings.ToLower(strings.TrimSpace(arg))
 			if m.themeRows == nil {
 				m.themeRows = c.themeOptions()
@@ -380,7 +397,7 @@ func (c *composer) slashKey(k key) bool {
 			command = m.command + " " + command
 		}
 		if k == '\t' {
-			if m.moreArguments || command == "/allowlist" {
+			if m.moreArguments || command == "/allowlist" || command == "/launch" {
 				command += " "
 			}
 			c.set(command)

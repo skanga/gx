@@ -774,6 +774,7 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
+	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag, Effort: effort, Connection: client.ConnectionID()}
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
 		instanceEffort := effort
@@ -873,6 +874,7 @@ func run() error {
 		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 		a.ChildProvider = childProvider(newClient)
 		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: instanceEffort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		term.LaunchDefaults = launchDefaults
 		if profile.ModsEnabled(storage) {
 			term.ModCommand = sessionMods
 		}

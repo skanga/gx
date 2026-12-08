@@ -159,6 +159,7 @@ type Terminal struct {
 	fastDefault         bool
 	defaultBinding      string
 	overrideModel       string
+	LaunchDefaults      LaunchDefaults
 	LaunchEffort        string
 	PickSession         bool
 	PickProfile         bool
@@ -1623,6 +1624,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var input composer
 	input.mods = t.ModCommand != nil
 	input.loadSkills = t.Agent.Workspace.SkillCatalog
+	input.launchOptions = t.launchOptions
 	input.themeOptions = t.themeOptions
 	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
 	input.loadServers = func() []mcp.ServerCompletion {

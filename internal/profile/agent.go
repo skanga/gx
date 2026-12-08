@@ -74,6 +74,23 @@ func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 	if err != nil {
 		return p, err
 	}
+	p, err = parseAgentSettings(name, data, within != "", fx)
+	if err != nil {
+		return p, err
+	}
+	prompt, err := agentFile(filepath.Join(dir, "prompt.md"), within, 256<<10)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return p, err
+	}
+	p.Prompt = string(prompt)
+	if !fx {
+		p.Prompt = strings.TrimSpace(p.Prompt)
+	}
+	return p, nil
+}
+
+func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfile, error) {
+	p := AgentProfile{Name: name}
 	var fields map[string]json.RawMessage
 	if !utf8.Valid(data) || fx && !jsonwire.ValidWithinDepth(string(data), 128) || json.Unmarshal(data, &fields) != nil || fields == nil {
 		return p, fmt.Errorf("profile %q: profile.json must be a JSON object", name)
@@ -87,7 +104,7 @@ func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 		case "model":
 			dst = &p.Model
 		case "permission_mode":
-			if within != "" {
+			if project {
 				continue
 			}
 			dst = &p.Mode
@@ -149,33 +166,11 @@ func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 		return p, fmt.Errorf("profile %q: prompt must be append or replace", name)
 	}
 	p.Replace = promptMode == "replace"
-	prompt, err := agentFile(filepath.Join(dir, "prompt.md"), within, 256<<10)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return p, err
-	}
-	p.Prompt = string(prompt)
-	if !fx {
-		p.Prompt = strings.TrimSpace(p.Prompt)
-	}
 	return p, nil
 }
 
 func agentFile(path, within string, limit int64) ([]byte, error) {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, err
-	}
-	if within != "" {
-		root, err := filepath.EvalSymlinks(within)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := filepath.Rel(root, real)
-		if err != nil || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("profile file %s links outside the repository", path)
-		}
-	}
-	real, err = filepath.Abs(real)
+	real, err := agentPath(path, within)
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +184,24 @@ func agentFile(path, within string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", path, limit)
 	}
 	return data, err
+}
+
+func agentPath(path, within string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if within != "" {
+		root, err := filepath.EvalSymlinks(within)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(root, real)
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("profile file %s links outside the repository", path)
+		}
+	}
+	return filepath.Abs(real)
 }
 
 func canonicalToolRule(name string) string {

@@ -77,6 +77,7 @@ type composer struct {
 	killed            killedText
 	slash             slashMenu
 	loadSkills        func() []workspace.Skill
+	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
 	copyReplies       func() []string
 	loadServers       func() []mcp.ServerCompletion

@@ -3,6 +3,7 @@ package profile
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,8 +71,27 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 		}
 	}
 	write(filepath.Join(repo, ".gx", "agents", "review", "profile.json"), `{"description":"project","model":"local"}`)
+	checkListing := func(want string) {
+		t.Helper()
+		rows, limited := AgentCompletions(home, repo)
+		if limited {
+			t.Fatal("unexpected scan limit")
+		}
+		for _, row := range rows {
+			if row.Name == "review" {
+				if want == "" || row.Model != want {
+					t.Fatalf("unexpected completion %+v, want %q", row, want)
+				}
+				return
+			}
+		}
+		if want != "" {
+			t.Fatalf("missing review completion for %q", want)
+		}
+	}
 	check := func(model string) {
 		t.Helper()
+		checkListing(model)
 		p, err := LoadAgent(home, repo, "review")
 		if err != nil || p.Model != model || p.Mode != "" {
 			t.Fatal(p, err)
@@ -85,6 +105,7 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 	if _, err := LoadAgent(home, repo, "review"); err == nil || !strings.Contains(err.Error(), "multiple mods (alpha, beta)") {
 		t.Fatal(err)
 	}
+	checkListing("")
 	path := filepath.Join(home, "agents", "review", "profile.json")
 	write(path, `{"description":"home","model":"home"}`)
 	check("home")
@@ -109,4 +130,33 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 	if _, err := LoadAgent(home, repo, "review"); err == nil {
 		t.Fatal("loaded an escaping prompt")
 	}
+	checkListing("beta") // Suggestions only need the settings file.
+}
+
+func TestAgentCompletionLimits(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, "agents")
+	if err := os.MkdirAll(filepath.Join(dir, "large"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "large", "profile.json"), make([]byte, (64<<10)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		rows, limited := AgentCompletions(home, repo)
+		if !limited || len(rows) != 2 || rows[0].Name != "agent" || rows[1].Name != "main" {
+			t.Fatalf("limited=%v rows=%v", limited, rows)
+		}
+	}
+	check()
+	if err := os.RemoveAll(filepath.Join(dir, "large")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 129; i++ {
+		if err := os.Mkdir(filepath.Join(dir, strconv.Itoa(i)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
 }
