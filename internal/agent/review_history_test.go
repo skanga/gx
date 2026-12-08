@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -138,6 +141,39 @@ func TestStoredAnswerClearRequiresReviewRead(t *testing.T) {
 		allow, _, err := a.review(context.Background(), action)
 		if allow != doRead || (!doRead && !errors.Is(err, permissions.ErrStoredAnswersUnread)) || (doRead && err != nil) {
 			t.Fatal(allow, err)
+		}
+	}
+}
+
+func TestJevReviewUsesPendingSessionAction(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	t.Setenv("TYPESAFE_API_KEY", "fixture")
+	t.Setenv("TYPESAFE_BASE_URL", "http://example.test/evaluate")
+	call := model.Call{ID: "pending", Name: "shell", Arguments: `{ "command": "go test" }`}
+	for _, msg := range []model.Message{{Role: "user", Content: "fix the test"}, {Role: "assistant", Calls: []model.Call{call}}} {
+		if err := a.Session.Append(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	action, err := a.Workspace.Prepare(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = &provider.Client{Protocol: "gateway", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		var packet struct{ State map[string]string }
+		if err := json.NewDecoder(r.Body).Decode(&packet); err != nil {
+			return nil, err
+		}
+		if r.URL.Path != "/evaluate" || packet.State["pending_action_arguments"] != call.Arguments || !strings.Contains(packet.State["review_context"], "fix the test") {
+			t.Error("missing pending request in evaluation")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"answers":{"decision":{"choice":"caution"}}}`))}, nil
+	})}}
+	for _, alias := range []string{"typesafe-ai/jev", "typesafeai/jev"} {
+		a.Workspace.ReviewModel = alias
+		allow, why, err := a.review(context.Background(), action)
+		if allow || err != nil || !strings.Contains(why, "choice=caution") {
+			t.Fatal(allow, why, err)
 		}
 	}
 }
