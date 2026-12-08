@@ -16,7 +16,7 @@ import (
 // Bare login and logout keep their original Codex behavior.
 func gatewayLogin(command []string, activate func(context.Context) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [codex | vercel [--api-key] | google --api-key]"
+	usage := "gx login [codex | vercel [--api-key] | google [--api-key]]"
 	if verb == "logout" {
 		usage = "gx logout [codex|vercel|google]"
 	}
@@ -29,6 +29,8 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	}
 	if slices.Contains(args, "google") {
 		switch {
+		case verb == "login" && len(args) == 1:
+			return true, errors.New("this build has no Google client secret, so it cannot sign in with Google. Use gx login google --api-key.")
 		case verb == "logout" && len(args) == 1:
 			message, err := gateway.GeminiLogout(context.Background())
 			if err == nil {
