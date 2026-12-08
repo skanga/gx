@@ -6942,6 +6942,94 @@ for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
     t.close()
     del suspended_requests[prompt]
 
+# A capture can still be listing the worktree when the provider receives
+# the prompt. Kill the actual CLI there and reopen the durable session.
+def crash_during_workspace_capture(fresh_prompt):
+    case = tmp / ("capture-new-prompt" if fresh_prompt else "capture-replay")
+    workspace, profile = case / "repo", case / "profile"
+    workspace.mkdir(parents=True)
+    profile.mkdir()
+    settings = {"experimental": {"workspace_capture": True}}
+    (profile / "settings.json").write_text(json.dumps(settings))
+    subprocess.run(["git", "init", "-q", workspace], check=True)
+    draft = workspace / "draft"
+    draft.write_text("before the kill")
+    started = case / "inventory-started"
+    shim = case / "bin"
+    shim.mkdir()
+    real_git = shlex.quote(shutil.which("git"))
+    git = shim / "git"
+    # Observe capture's Git inventory without adding a hook to gx.
+    git.write_text("#!/bin/sh\ncase \" $* \" in *' ls-files -t --stage -z '*) : > "
+                   + shlex.quote(str(started)) + ";; esac\nexec " + real_git + " \"$@\"\n")
+    git.chmod(0o755)
+    opts = {"workdir": workspace, "extra_env": {"GX_HOME": str(profile),
+            "PATH": str(shim) + os.pathsep + os.environ["PATH"]}}
+    env = dict(os.environ, GX_HOME=str(profile))
+    store_key = hashlib.sha256(os.fsencode(workspace.resolve() / ".git")).hexdigest()[:32]
+    store = profile / "captures" / store_key
+    store.mkdir(parents=True)
+    prompt = "Hold the first workspace capture."
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = held, release
+    with (store / "capture.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        t = Terminal(**opts)
+        try:
+            t.send(prompt.encode())
+            assert held.wait(8), t.output
+            deadline = time.monotonic() + 5
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert started.exists(), t.output
+        finally:
+            t.close(kill=True, expected_signal=signal.SIGKILL)
+            release.set()
+            del suspended_requests[prompt]
+    saved, = (profile / "sessions").glob("*/*.json")
+    sid = saved.stem
+    def history():
+        result = subprocess.check_output([binary, "session", sid, "--json"], cwd=workspace, env=env)
+        return json.loads(result)["history"]
+    user, = json.loads(saved.read_text())["Messages"]
+    assert user["Role"] == "user" and user["Content"] == prompt, user
+    assert not user.get("WorkspaceCaptures"), user
+    assert not (store / "store.git").exists()
+    draft.write_text("after the kill")
+    requests.clear()
+    if fresh_prompt:
+        next_prompt = "Continue after the capture crash."
+        t = Terminal(flags=("ask", "--resume", sid, "--stream-events", next_prompt),
+                     first_output=b'"turn_start"', **opts)
+        t.expect(b'"result"')
+        t.close(finished=True)
+        prior, completed = history()
+        assert prior["kind"] == "interrupted" and prior["user"]["text"] == prompt, prior
+        assert not (prior.get("execution") or {}).get("workspace_captures"), prior
+        assert completed["user"]["text"] == next_prompt, completed
+    else:
+        t = Terminal(resume=True, **opts)
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        assert t.status(1, True) == sid
+        t.close()
+        completed, = history()
+        assert completed["user"]["text"] == prompt, completed
+    assert completed["assistant"] == "Session continued.", completed
+    records = completed["execution"]["workspace_captures"]
+    assert [(r["phase"], r["status"]) for r in records] == [("start", "complete"), ("end", "complete")], records
+    first, last = records
+    def stored(*args):
+        return subprocess.check_output(["git", "--git-dir", store / "store.git", *args]).strip()
+    assert stored("rev-parse", last["ref"]) == last["commit"].encode()
+    assert stored("rev-parse", last["commit"] + "^") == first["commit"].encode()
+    for record in records:
+        assert stored("show", record["tree"] + ":draft") == b"after the kill"
+
+
+for fresh_prompt in (False, True):
+    crash_during_workspace_capture(fresh_prompt)
+
 # A closed terminal between crashes preserves the count without adding a death.
 prompt = "Check the repeated crash guard."
 for attempt, sig in enumerate((signal.SIGKILL, signal.SIGHUP, signal.SIGKILL, signal.SIGKILL)):

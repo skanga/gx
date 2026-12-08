@@ -22,8 +22,9 @@ var (
 )
 
 type repository struct {
-	workTree, gitDir, commonDir string
-	profilePath                 string // Git-relative path of a profile inside the worktree.
+	workTree, gitDir, commonDir     string
+	ignoreFileMode, emulateSymlinks bool
+	profilePath                     string // Git-relative path of a profile inside the worktree.
 }
 
 type gitOutput struct{ data bytes.Buffer }
@@ -55,6 +56,35 @@ func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	return output.data.Bytes(), nil
+}
+
+// Read only Git's Boolean index and file-mode settings. --get-regexp emits
+// the canonical Boolean after the key and returns exit status 1 for no match.
+func (r *repository) readIndexSettings(ctx context.Context) error {
+	data, err := git(ctx, r.workTree, "config", "--bool", "--get-regexp", `^(index\.sparse|core\.(filemode|symlinks))$`)
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		return err
+	}
+	var sparse bool
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, _ := strings.Cut(line, " ")
+		switch key {
+		case "index.sparse":
+			sparse = value == "true"
+		case "core.filemode":
+			r.ignoreFileMode = value == "false"
+		case "core.symlinks":
+			r.emulateSymlinks = value == "false"
+		}
+	}
+	if sparse {
+		return errSparseIndex
+	}
+	return nil
 }
 
 func gitPath(ctx context.Context, dir, flag string) (string, error) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,11 +21,21 @@ import (
 	"gx/internal/safepath"
 )
 
+var (
+	errInvalidRequest = errors.New("invalid capture request")
+	errSparseIndex    = errors.New("sparse Git index")
+	sessionName       = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$`)
+)
+
+func validSessionName(name string) bool {
+	return name != "index.jsonl" && name != "index.lock" && sessionName.MatchString(name)
+}
+
 type snapshot struct {
-	packDue                           bool
-	workTree, head, ref, commit, tree string
-	comparable                        bool
-	excluded                          []exclusion
+	packDue                                   bool
+	workTree, head, ref, commit, tree, format string
+	comparable                                bool
+	excluded                                  []exclusion
 }
 
 func captureKey(s string) string {
@@ -36,8 +47,8 @@ func captureKey(s string) string {
 // fast-import process streams blobs directly into a pack and publishes the
 // session ref only after every file and the required final "done" command.
 func save(ctx context.Context, folder, profile, session, phase string) (snapshot, error) {
-	if session == "" || (phase != "start" && phase != "end") || !filepath.IsAbs(profile) {
-		return snapshot{}, errors.New("invalid capture request")
+	if !validSessionName(session) || !filepath.IsAbs(folder) || (phase != "start" && phase != "end") || !filepath.IsAbs(profile) {
+		return snapshot{}, errInvalidRequest
 	}
 	profile, err := filepath.EvalSymlinks(profile)
 	if err != nil {
@@ -54,26 +65,11 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if err != nil {
 		return snapshot{}, err
 	}
-	entries, err := r.candidates(ctx)
-	if err != nil {
-		return snapshot{}, err
-	}
-	sel, err := selectPaths(entries, nil, maxUntrackedBytes, maxUntrackedFiles)
-	if err != nil {
-		return snapshot{}, err
-	}
-	byPath := make(map[string]candidate, len(entries))
-	for _, entry := range entries {
-		byPath[entry.path] = entry
-	}
 	identity := r.gitDir
 	if identity != filepath.Join(r.workTree, ".git") {
 		identity += "\x00" + r.workTree
 	}
-	s := snapshot{packDue: packDue, workTree: r.workTree, ref: "refs/gx/sessions/" + captureKey(session) + "/" + captureKey(identity), excluded: sel.excluded}
-	// A raw snapshot can be compared to a source tree only when Git's
-	// conversion rules cannot transform the files during staging.
-	s.comparable = len(sel.excluded) == 0 && comparable(ctx, r, entries)
+	s := snapshot{packDue: packDue, workTree: r.workTree, ref: "refs/gx/sessions/" + captureKey(session) + "/" + captureKey(identity)}
 	// Use a verified commit ID as metadata; it is never a parent in the store.
 	if head, err := git(ctx, r.workTree, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
 		s.head = strings.TrimSuffix(string(head), "\n")
@@ -86,6 +82,26 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if algo != "sha1" && algo != "sha256" {
 		return snapshot{}, errors.New("unknown Git object format")
 	}
+	s.format = algo
+	if err := r.readIndexSettings(ctx); err != nil {
+		return s, err
+	}
+	entries, err := r.candidates(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	sel, err := selectPaths(entries, nil, maxUntrackedBytes, maxUntrackedFiles)
+	if err != nil {
+		return snapshot{}, err
+	}
+	byPath := make(map[string]candidate, len(entries))
+	for _, entry := range entries {
+		byPath[entry.path] = entry
+	}
+	s.excluded = sel.excluded
+	// A raw snapshot can be compared to a source tree only when Git's
+	// conversion rules cannot transform the files during staging.
+	s.comparable = len(sel.excluded) == 0 && comparable(ctx, r, entries)
 	// The profile itself may be reached through a symlink. Once inside it,
 	// require actual directories for each part we own before opening Git.
 	base := profile
@@ -189,7 +205,7 @@ func quotedPath(path string) string {
 }
 
 func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate, sparse bool) error {
-	local, err := filepath.Localize(c.path)
+	local, err := localGitPath(c.path)
 	if err != nil {
 		return err
 	}
@@ -268,7 +284,14 @@ func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate
 		src = bytes.NewReader(data)
 	}
 	mode := "100644"
-	if actual.Mode()&0100 != 0 {
+	switch {
+	case r.emulateSymlinks && c.mode == "120000":
+		mode = "120000"
+	case r.ignoreFileMode:
+		if c.mode == "100755" {
+			mode = "100755"
+		}
+	case actual.Mode()&0100 != 0:
 		mode = "100755"
 	}
 	fmt.Fprintf(w, "M %s inline %s\ndata %d\n", mode, quoted, size)

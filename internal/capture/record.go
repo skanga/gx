@@ -70,6 +70,13 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 	if trigger != "" {
 		r["trigger_tool"] = trigger
 	}
+	if s.workTree != "" {
+		r["work_tree"], r["ref"], r["object_format"] = s.workTree, s.ref, s.format
+		r["head_state"] = "unborn"
+		if s.head != "" {
+			r["head_state"], r["head"] = "commit", s.head
+		}
+	}
 	if err != nil {
 		r["status"], r["reason"] = "unavailable", "not_git"
 		switch {
@@ -77,6 +84,10 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 			r["reason"] = "timeout"
 		case ctx.Err() != nil:
 			r["reason"] = "cancelled"
+		case errors.Is(err, errInvalidRequest):
+			r["status"], r["reason"] = "failed", "invalid_request"
+		case errors.Is(err, errSparseIndex):
+			r["reason"] = "index_sparse"
 		case errors.Is(err, errBudget):
 			r["reason"] = "budget"
 		case errors.Is(err, errPrivateRoot):
@@ -89,15 +100,8 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 			r["status"], r["reason"] = "failed", "io_error"
 		}
 	} else {
-		r["work_tree"], r["ref"], r["commit"], r["tree"] = s.workTree, s.ref, s.commit, s.tree
-		r["listing"], r["index"], r["object_format"] = "git", "rebuilt", "sha1"
-		if len(s.commit) == 64 {
-			r["object_format"] = "sha256"
-		}
-		r["head_state"] = "unborn"
-		if s.head != "" {
-			r["head_state"], r["head"] = "commit", s.head
-		}
+		r["commit"], r["tree"] = s.commit, s.tree
+		r["listing"], r["index"] = "git", "rebuilt"
 		r["comparable"] = s.comparable
 		for _, reason := range []string{"missing", "too_large", "file_limit", "sensitive", "submodule"} {
 			if e.ByReason[reason] > 0 {

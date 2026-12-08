@@ -98,7 +98,7 @@ func (r repository) candidates(ctx context.Context) ([]candidate, error) {
 }
 
 func (r repository) statCandidate(c *candidate) error {
-	local, err := filepath.Localize(c.path)
+	local, err := localGitPath(c.path)
 	if err != nil {
 		return err
 	}

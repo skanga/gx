@@ -27,7 +27,7 @@ func CopyForkRefs(parent context.Context, profile string, copies []SessionCopy) 
 		if parent.Err() != nil {
 			return
 		}
-		if pair.From == "" || pair.To == "" || pair.From == pair.To {
+		if !validSessionName(pair.From) || !validSessionName(pair.To) || pair.From == pair.To {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(parent, 2*time.Second)

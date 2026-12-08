@@ -4,6 +4,7 @@ package capture
 import (
 	"cmp"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -28,6 +29,18 @@ type exclusion struct {
 type selection struct {
 	read, keepIndex, remove []string
 	excluded                []exclusion
+}
+
+// Unix path components are arbitrary bytes. filepath.Localize requires
+// Unicode and also enforces the native path rules that Windows needs.
+func localGitPath(path string) (string, error) {
+	if !validPath(path) {
+		return "", errors.New("invalid Git path")
+	}
+	if filepath.Separator == '/' {
+		return path, nil
+	}
+	return filepath.Localize(path)
 }
 
 func validPath(path string) bool {
