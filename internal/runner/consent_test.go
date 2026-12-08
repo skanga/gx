@@ -139,7 +139,7 @@ func TestCreateMissingDefaultProjectAfterConsent(t *testing.T) {
 			if !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
-			if err = setup.discover(context.Background(), storage, root, login, cfg); err != nil {
+			if _, err = setup.discover(context.Background(), storage, root, login, cfg); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{"GET /v2/user", "GET /v2/teams/team", "GET /v9/projects/fx-sandbox?teamId=team", "POST /v11/projects?teamId=team"}
@@ -150,17 +150,17 @@ func TestCreateMissingDefaultProjectAfterConsent(t *testing.T) {
 				t.Fatal(methods)
 			}
 			headless := Setup{Child: true}
-			if err = headless.discover(context.Background(), storage, root, login, cfg); err != nil {
+			if _, err = headless.discover(context.Background(), storage, root, login, cfg); err != nil {
 				t.Fatal("same process", err)
 			}
 			fresh, err := ReadConfig(storage)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = headless.discover(context.Background(), storage, root, login, fresh); err != nil {
+			if _, err = headless.discover(context.Background(), storage, root, login, fresh); err != nil {
 				t.Fatal("reopened", err)
 			}
-			if err = headless.discover(context.Background(), storage, t.TempDir(), login, fresh); err != errChild {
+			if _, err = headless.discover(context.Background(), storage, t.TempDir(), login, fresh); err != errChild {
 				t.Fatal("other repository", err)
 			}
 		})

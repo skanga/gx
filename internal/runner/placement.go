@@ -8,13 +8,10 @@ import (
 // Placement chooses the first matching command rule. An isolated folder may
 // select another isolated profile but never relax isolation for a command.
 func (c Config) Placement(root, command, request string) (target, notice string) {
-	folderTarget := "local"
-	bestFolder := ""
-	for folder, target := range c.Workspaces {
-		rel, err := filepath.Rel(folder, root)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(folder) > len(bestFolder) {
-			folderTarget, bestFolder = target, folder
-		}
+	bestFolder := coveringFolder(c.Workspaces, root)
+	folderTarget := c.Workspaces[bestFolder]
+	if folderTarget == "" {
+		folderTarget = "local"
 	}
 	isolated := strings.HasPrefix(folderTarget, "isolated")
 	if isolated && request != "" {
@@ -55,4 +52,16 @@ func matches(pattern, command string) bool {
 		}
 	}
 	return strings.Trim(pattern[p:], "*") == ""
+}
+
+// Folder settings apply to nested repositories. The closest ancestor wins.
+func coveringFolder[T any](entries map[string]T, root string) string {
+	best := ""
+	for folder := range entries {
+		rel, err := filepath.Rel(folder, root)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(folder) > len(best) {
+			best = folder
+		}
+	}
+	return best
 }

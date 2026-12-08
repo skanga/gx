@@ -4549,7 +4549,8 @@ cli_auth = login_home / "com.vercel.cli" / "auth.json"
 cli_auth.parent.mkdir(parents=True)
 for source, expected in [("missing", "no Vercel login"), ("expired", "login has expired"),
                          ("environment", "declined copying this repository"),
-                         ("approve", "requires the remote runner"), ("reopen", "requires the remote runner")]:
+                         ("approve", "gx: did not run: the command requires the remote runner"),
+                         ("reopen", "gx: did not run: the command requires the remote runner")]:
     if source == "expired":
         cli_auth.write_text(json.dumps({"token": "test-file-secret", "expiresAt": 1}))
     token = "test-env-secret" if source in ("environment", "approve", "reopen") else ""

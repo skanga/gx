@@ -28,6 +28,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/runner"
 	"gx/internal/session"
 	"gx/internal/slack"
 	"gx/internal/terminal"
@@ -922,6 +923,9 @@ func run() error {
 var errLoginHangup = errors.New("MCP login terminal disconnected")
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == runner.BuiltinSubcommand {
+		os.Exit(runner.RunBuiltin(os.Args[2:], os.Stderr))
+	}
 	if err := run(); err != nil {
 		var restart *upgradeRestart
 		if errors.As(err, &restart) {

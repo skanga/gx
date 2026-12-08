@@ -646,7 +646,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 				if _, insideRoot := w.relative(target); !insideRoot {
 					return nil, fmt.Errorf("gx did not run this command: a remote run needs a cwd inside the workspace %s.", w.Root)
 				}
-				a.providerLaunch, err = w.sandbox.Launch(ctx, w.SandboxSetup, filepath.Dir(w.hookTrustPath), w.Root, target, placement, run.Command)
+				a.providerLaunch, err = w.sandbox.Launch(ctx, w.SandboxSetup, filepath.Dir(w.hookTrustPath), w.Root, target, placement, run.Command, run.Timeout)
 				if err != nil {
 					return nil, err
 				}

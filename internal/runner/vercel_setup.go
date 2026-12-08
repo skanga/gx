@@ -73,7 +73,7 @@ func (t teamInfo) valid() bool {
 	return boundedName(t.ID, 128) && boundedName(t.Slug, 256) && boundedName(t.Name, 256)
 }
 
-func (s *Setup) discover(ctx context.Context, storage, root string, login vercelLogin, cfg Config) error {
+func (s *Setup) discover(ctx context.Context, storage, root string, login vercelLogin, cfg Config) (*Destination, error) {
 	if s == nil {
 		s = &Setup{}
 	}
@@ -82,10 +82,10 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	saved := cfg.Remote
 	if cfg.current != nil {
@@ -93,31 +93,31 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 	}
 	if saved == nil {
 		if s.Child {
-			return errChild
+			return nil, errChild
 		}
 		if s.Confirm == nil {
-			return errHeadless
+			return nil, errHeadless
 		}
 	}
 	if s.mark != nil {
-		return s.mark
+		return nil, s.mark
 	}
 	var identity struct {
 		User struct{ ID, DefaultTeamID string }
 	}
 	if err := login.get(ctx, "user", "/v2/user", &identity); err != nil {
 		if errors.Is(err, errAbsent) {
-			return setupFailure("user", "unexpected reply")
+			return nil, setupFailure("user", "unexpected reply")
 		}
-		return err
+		return nil, err
 	}
 	user := identity.User
 	if !boundedName(user.ID, 128) || user.DefaultTeamID != "" && !boundedName(user.DefaultTeamID, 128) {
-		return setupFailure("user", "unexpected reply")
+		return nil, setupFailure("user", "unexpected reply")
 	}
 	setting, project, err := profile.SandboxDestination(storage)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ref := setting
 	if ref == "" {
@@ -132,21 +132,21 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 	}
 	if saved != nil && user.ID == saved.UserID && (ref == saved.TeamSlug || ref == saved.TeamID) && project == saved.ProjectName {
 		if hasConsent(storage, root, *saved) {
-			return nil
+			return saved, nil
 		}
 		ref = saved.TeamID
 	}
 	if s.Child {
-		return errChild
+		return nil, errChild
 	}
 	if s.Confirm == nil {
-		return errHeadless
+		return nil, errHeadless
 	}
 	var team teamInfo
 	err = errAbsent
 	if ref != "" {
 		if ref == "." || ref == ".." {
-			return setupFailure("team", "unexpected reply")
+			return nil, setupFailure("team", "unexpected reply")
 		}
 		err = login.get(ctx, "team", "/v2/teams/"+url.PathEscape(ref), &team)
 	}
@@ -154,15 +154,15 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 		var page struct{ Teams []teamInfo }
 		err = login.get(ctx, "teams", "/v2/teams?limit=10", &page)
 		if err != nil && !errors.Is(err, errAbsent) {
-			return err
+			return nil, err
 		}
 		if err == nil && page.Teams == nil {
-			return setupFailure("teams", "unexpected reply")
+			return nil, setupFailure("teams", "unexpected reply")
 		}
 		var names []string
 		for _, item := range page.Teams {
 			if !item.valid() {
-				return setupFailure("teams", "unexpected reply")
+				return nil, setupFailure("teams", "unexpected reply")
 			}
 			if len(names) < 10 {
 				names = append(names, item.Slug)
@@ -175,30 +175,30 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 		if len(names) > 0 {
 			reason += " Available teams: " + strings.Join(names, ", ") + "."
 		}
-		return fmt.Errorf("gx did not run this command: %s Ask the person which team to use and run `gx config set sandbox_team <slug>`.", reason)
+		return nil, fmt.Errorf("gx did not run this command: %s Ask the person which team to use and run `gx config set sandbox_team <slug>`.", reason)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !team.valid() || team.ID == "." || team.ID == ".." {
-		return setupFailure("team", "unexpected reply")
+		return nil, setupFailure("team", "unexpected reply")
 	}
 	var found struct{ ID, Name string }
 	err = login.get(ctx, "project", "/v9/projects/"+url.PathEscape(project)+"?teamId="+url.QueryEscape(team.ID), &found)
 	if errors.Is(err, errAbsent) {
 		if explicit {
-			return fmt.Errorf("gx did not run this command: Vercel project %q (from sandbox_project) was not found on team %q. Ask the person for a project name and run `gx config set sandbox_project <name>`.", project, team.Slug)
+			return nil, fmt.Errorf("gx did not run this command: Vercel project %q (from sandbox_project) was not found on team %q. Ask the person for a project name and run `gx config set sandbox_project <name>`.", project, team.Slug)
 		}
 	} else if err != nil {
-		return err
+		return nil, err
 	} else {
 		if !boundedName(found.ID, 128) || !boundedName(found.Name, 256) {
-			return setupFailure("project", "unexpected reply")
+			return nil, setupFailure("project", "unexpected reply")
 		}
 		project = found.Name
 	}
 	if err := s.askCopy(ctx, team.Name, project); err != nil {
-		return err
+		return nil, err
 	}
 	if found.ID == "" {
 		createPath := "/v11/projects?teamId=" + url.QueryEscape(team.ID)
@@ -207,13 +207,17 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 			err = login.get(ctx, "project", "/v9/projects/fx-sandbox?teamId="+url.QueryEscape(team.ID), &found)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !boundedName(found.ID, 128) || found.Name != "fx-sandbox" {
-			return setupFailure("create project", "unexpected reply")
+			return nil, setupFailure("create project", "unexpected reply")
 		}
 	}
-	return cfg.saveConsent(ctx, storage, root, saved, Destination{Backend: "vercel", TeamID: team.ID, TeamSlug: team.Slug, ProjectID: found.ID, ProjectName: found.Name, UserID: user.ID, ConfirmedAt: time.Now().UTC().Format(time.RFC3339)})
+	chosen := Destination{Backend: "vercel", TeamID: team.ID, TeamSlug: team.Slug, ProjectID: found.ID, ProjectName: found.Name, UserID: user.ID, ConfirmedAt: time.Now().UTC().Format(time.RFC3339)}
+	if err := cfg.saveConsent(ctx, storage, root, saved, chosen); err != nil {
+		return nil, err
+	}
+	return &chosen, nil
 }
 
 func (s *Setup) askCopy(ctx context.Context, team, project string) error {

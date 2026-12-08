@@ -271,13 +271,8 @@ func parseLists(key string, raw any, home string) (map[string][]string, error) {
 				return nil, errors.New("too many paths")
 			}
 			for _, path := range values {
-				if len(path) > 1024 {
-					return nil, errors.New("path exceeds 1024 bytes")
-				}
-				for _, part := range strings.Split(path, "/") {
-					if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
-						return nil, errors.New("invalid repository path")
-					}
+				if err := validateRepoPath(path); err != nil {
+					return nil, err
 				}
 			}
 		}

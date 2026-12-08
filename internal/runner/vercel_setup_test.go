@@ -66,7 +66,7 @@ func TestDestinationDiscovery(t *testing.T) {
 				return mcp.FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"copy": json.RawMessage(`"No"`)}}, nil
 			}}
 			for range 2 {
-				if err := setup.discover(context.Background(), storage, storage, login, Config{}); err != errDeclined {
+				if _, err := setup.discover(context.Background(), storage, storage, login, Config{}); err != errDeclined {
 					t.Fatal(err)
 				}
 			}
@@ -95,14 +95,14 @@ func TestDestinationGuards(t *testing.T) {
 		s    *Setup
 		want error
 	}{{nil, errHeadless}, {&Setup{Child: true}, errChild}} {
-		if got := tc.s.discover(context.Background(), t.TempDir(), t.TempDir(), login, Config{}); got != tc.want {
+		if _, got := tc.s.discover(context.Background(), t.TempDir(), t.TempDir(), login, Config{}); got != tc.want {
 			t.Fatal(got)
 		}
 	}
 	if calls != 0 {
 		t.Fatal("setup contacted Vercel without a form channel")
 	}
-	if err := new(Setup).discover(context.Background(), t.TempDir(), t.TempDir(), login, Config{Remote: &Destination{}}); err != errExpiredLogin || calls != 1 {
+	if _, err := new(Setup).discover(context.Background(), t.TempDir(), t.TempDir(), login, Config{Remote: &Destination{}}); err != errExpiredLogin || calls != 1 {
 		t.Fatal("saved destination was not checked against the login")
 	}
 }
