@@ -114,6 +114,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		file = storyFileLink(file, target)
 	}
 	row := toolRowLabel(c.Name, file, args.Pattern, args.Query, e)
+	if c.Name == "monitor" {
+		row = monitorRow(c.Arguments, status)
+	}
 	g.lastKey = ""
 	g.repeats = 0
 	if c.Name == "web_search" {
@@ -125,7 +128,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	} else if c.Name == "read_file" && status == "interrupted" {
 		row = "Couldn't read " + file + " ✗"
 	} else if failed {
-		row = "Failed: " + row
+		if c.Name != "monitor" {
+			row = "Failed: " + row
+		}
 		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
 			result = workspace.FileFailureSummary(c.Name, result, args.Path)
 		}
@@ -334,6 +339,30 @@ func commandDiagnostic(output string) string {
 	return fallback
 }
 
+func monitorRow(arguments, status string) string {
+	var args struct{ Action, Command, ID string }
+	_ = json.Unmarshal([]byte(arguments), &args)
+	var active, completed, failed, subject string
+	switch args.Action {
+	case "start":
+		active, completed, failed, subject = "Starting monitor", "Started monitor", "Couldn't start monitor", args.Command
+	case "stop":
+		active, completed, failed, subject = "Stopping monitor", "Stopped monitor", "Couldn't stop monitor", args.ID
+	case "list":
+		active, completed, failed = "Listing monitors", "Listed monitors", "Couldn't list monitors"
+	default:
+		active, completed, failed = "Running monitor", "Used monitor", "Couldn't run monitor"
+	}
+	label := failed
+	switch status {
+	case "started":
+		label = active
+	case "completed":
+		label = completed
+	}
+	return strings.TrimSpace(label + " " + statusLine(subject, 100))
+}
+
 func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) string {
 	switch name {
 	case "read_file":
@@ -385,7 +414,7 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 		}
 		_, q := t.savedWebQuery(c)
 		return q != ""
-	case "shell":
+	case "shell", "monitor":
 		return true
 	case "web_fetch", "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
@@ -445,6 +474,8 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
+			} else if c.Name == "monitor" {
+				t.progress.phase = monitorRow(c.Arguments, status)
 			} else if c.Name == "web_search" {
 				_, t.progress.phase = webSearchLabel(c, status)
 			} else if c.Name == "web_fetch" {
