@@ -1427,7 +1427,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 		}
 	}
 	p.Effort = cmp.Or(p.Effort, "auto")
-	childProvider, childModel := a.ChildProvider(p)
+	childProvider, childModel := a.ChildProvider(a.Provider, p)
 	p.Model = cmp.Or(p.Model, childModel)
 	err := s.SetAgentProfile(p)
 	if err == nil {

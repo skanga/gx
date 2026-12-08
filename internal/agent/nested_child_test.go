@@ -48,7 +48,7 @@ func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 		}
 		return answer("Main finished."), nil
 	})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
 			system, last := history[0].Content, history[len(history)-1].Content
 			canDelegate := slices.ContainsFunc(tools, func(tool model.Tool) bool { return tool.Name == "subagent" })

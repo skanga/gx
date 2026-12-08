@@ -262,7 +262,7 @@ func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgen
 	var original model.TurnSelection
 	err := access(func(child *Agent) error {
 		p := child.Session.AgentProfile()
-		c, _ := a.ChildProvider(p)
+		c, _ := a.ChildProvider(child.Provider, p)
 		var ok bool
 		client, ok = c.(*provider.Client)
 		if !ok || child.PickChildModel == nil {

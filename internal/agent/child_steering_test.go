@@ -14,7 +14,7 @@ func TestSteerDelegatedChild(t *testing.T) {
 	a, _ := newTestAgent(t, "full-access")
 	requested := make(chan struct{})
 	received := make(chan model.Message, 1)
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		first := true
 		return turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			if first {

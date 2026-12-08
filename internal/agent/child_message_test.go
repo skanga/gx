@@ -22,7 +22,10 @@ func TestSubagentMessageBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := newTestAgent(t, "full-access")
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) { t.Error("unexpected child creation"); return nil, "" }
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
+				t.Error("unexpected child creation")
+				return nil, ""
+			}
 			var receipt string
 			a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 				last := history[len(history)-1]
@@ -64,7 +67,7 @@ func TestChildMessageAtLimitDeliveredBothWays(t *testing.T) {
 		}
 		return model.Message{Role: "assistant", Content: "Received."}, nil
 	})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := history[len(history)-1]
 			if last.Role == "user" {

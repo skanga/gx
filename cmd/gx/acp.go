@@ -174,7 +174,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		a := &agent.Agent{HookSurface: "acp", Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}
 		a.EditorUltrafastOverride.Store(ultra)
 		client.UltrafastMode = a.EditorUltrafastMode
-		a.ChildProvider = childProvider(a, newClient)
+		a.ChildProvider = childProvider(newClient)
 		return a, nil
 	}
 	return opts

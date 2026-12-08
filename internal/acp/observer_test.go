@@ -126,7 +126,7 @@ func TestEditorObservesDelegatedTurn(t *testing.T) {
 				return nil, err
 			}
 		}
-		return &agent.Agent{Profile: storage, HookSurface: "acp", Session: ss, Workspace: w, Provider: parent, Mode: "full-access", ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
+		return &agent.Agent{Profile: storage, HookSurface: "acp", Session: ss, Workspace: w, Provider: parent, Mode: "full-access", ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
 	}}}
 	defer s.endSession("exit", nil)
 	params, _ := json.Marshal(object{"cwd": root, "hooks": object{}})

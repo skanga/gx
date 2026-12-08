@@ -636,7 +636,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return writeErr
 	}
 	if !o.noSave {
-		a.ChildProvider = childProvider(&a, newClient)
+		a.ChildProvider = childProvider(newClient)
 	}
 	err = a.RunWithImages(ctx, prompt, images)
 	reportShellNotice()

@@ -81,7 +81,10 @@ func TestAskChildRequestValidationBeforeClose(t *testing.T) {
 	if err := child.Close(); err != nil {
 		t.Fatal(err)
 	}
-	a.ChildProvider = func(_ profile.AgentProfile) (Provider, string) { t.Error("unexpected child turn"); return nil, "" }
+	a.ChildProvider = func(_ Provider, _ profile.AgentProfile) (Provider, string) {
+		t.Error("unexpected child turn")
+		return nil, ""
+	}
 	a.Provider = turnFunc(func(_ context.Context, h []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
 		last := h[len(h)-1]
 		if last.Role == "user" {

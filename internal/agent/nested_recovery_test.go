@@ -42,7 +42,7 @@ func TestNestedCrashRecovery(t *testing.T) {
 			return model.Message{Role: "assistant", Calls: []model.Call{{ID: target, Name: "subagent", Arguments: `{"request":{"action":"message","agent":"` + target + `","message":"Start ` + target + `."}}`}}}, nil
 		})
 		a.Provider = provider
-		a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return provider, "fixture" }
+		a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) { return provider, "fixture" }
 		if scenario == "delegated" {
 			t.Fatal("delegation returned before crash", a.Run(ctx, "Start main."))
 		}
@@ -72,7 +72,7 @@ func TestNestedCrashRecovery(t *testing.T) {
 			}
 			a := openRecoveryAgent(t, dir, true)
 			leadReports, mainReports := 0, 0
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 				return turnFunc(func(_ context.Context, messages []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 					report := messages[len(messages)-1].Content
 					if !strings.Contains(report, `"agent":"helper"`) || !strings.Contains(report, `"outcome":"interrupted"`) || strings.Contains(report, `"started_by":"user"`) != (scenario == "direct") {

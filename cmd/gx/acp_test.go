@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/acp"
 	"gx/internal/model"
@@ -320,5 +322,146 @@ func TestEditorLaunchWorkspaceOverrides(t *testing.T) {
 		if !slices.Equal(a.Workspace.AdditionalDirectories, []string{want}) || !a.Workspace.Placement["read_file"] {
 			t.Fatalf("workspace directories %q, placement %v", a.Workspace.AdditionalDirectories, a.Workspace.Placement)
 		}
+	}
+}
+
+func TestEditorSwitchWhileChildWorks(t *testing.T) {
+	type obj = map[string]any
+	storage, root := t.TempDir(), testutil.Workspace(t)
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("child tool result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_TEST_REMOTE_CREDENTIAL", "remote-test-token")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	type observation struct{ host, model, credential string }
+	observations := make(chan observation, 10)
+	factory := func(name string) *provider.Client {
+		conn := &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://" + name + ".invalid/v1"}
+		if name == "remote" {
+			conn.Sends = []profile.ModSend{{Env: "GX_TEST_REMOTE_CREDENTIAL", Header: "X-Test-Key"}}
+		}
+		client := &provider.Client{Protocol: name, Model: "initial", Connection: conn}
+		client.HTTP = &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
+			var body struct {
+				Model    string
+				Messages []struct {
+					Role, Content string
+					ToolCallID    string `json:"tool_call_id"`
+				}
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			last := body.Messages[len(body.Messages)-1]
+			t.Logf("request %s %s %.900q", name, last.Role, last.Content)
+			observed := observation{r.URL.Host, body.Model, r.Header.Get("X-Test-Key")}
+			delta := obj{"content": "finished"}
+			reason := "stop"
+			tool := func(id, name, args string) {
+				delta = obj{"tool_calls": []obj{{"index": 0, "id": id, "type": "function", "function": obj{"name": name, "arguments": args}}}}
+				reason = "tool_calls"
+			}
+			switch {
+			case last.Role == "user" && last.Content == "delegate":
+				tool("delegate-id", "subagent", `{"request":{"action":"message","agent":"worker","message":"hold the child" }}`)
+			case last.Role == "user" && strings.HasPrefix(last.Content, "hold the child"):
+				observations <- observed
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+				tool("read-id", "read_file", `{"path":"note.txt"}`)
+			case last.Role == "tool" && last.ToolCallID == "read-id":
+				if !strings.Contains(last.Content, "child tool result") {
+					return nil, fmt.Errorf("missing child tool result: %s", last.Content)
+				}
+				observations <- observed
+				delta = obj{"content": "child completed old route"}
+			case last.Role == "user" && (strings.HasPrefix(last.Content, "follow up") || strings.Contains(last.Content, "child completed old route")):
+				observations <- observed
+			}
+			data, _ := json.Marshal(obj{"choices": []obj{{"delta": delta, "finish_reason": reason}}})
+			stream := "data: " + string(data) + "\n\ndata: [DONE]\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}, nil
+		})}
+		return client
+	}
+	if err := profile.SaveModel(storage, "remote", "remote-default"); err != nil {
+		t.Fatal(err)
+	}
+	opts := editorOptions(storage, "full-access", true, "", nil, nil, "local", "", []string{"local", "remote"}, factory, editorLaunch{})
+	in, send := io.Pipe()
+	recv, out := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { err := acp.Serve(ctx, in, out, opts); out.Close(); ended <- err }()
+	defer func() { cancel(); send.Close(); recv.Close(); <-ended }()
+	replies := make(chan obj, 16)
+	go func() {
+		defer close(replies)
+		dec := json.NewDecoder(recv)
+		for {
+			var m obj
+			if dec.Decode(&m) != nil {
+				return
+			}
+			if m["id"] != nil {
+				replies <- m
+			}
+		}
+	}()
+	enc := json.NewEncoder(send)
+	request := func(id, method string, params obj) {
+		t.Helper()
+		if err := enc.Encode(obj{"id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func() obj {
+		t.Helper()
+		select {
+		case m := <-replies:
+			if m == nil || m["error"] != nil {
+				t.Fatal("unexpected reply", m)
+			}
+			return m
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return nil
+		}
+	}
+	request("init", "initialize", obj{"protocolVersion": 1})
+	reply()
+	request("new", "session/new", obj{"cwd": root})
+	id := reply()["result"].(obj)["sessionId"]
+	prompt := func(label, text string) {
+		request(label, "session/prompt", obj{"sessionId": id, "prompt": []obj{{"type": "text", "text": text}}})
+	}
+	prompt("first", "delegate")
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("child did not start")
+	}
+	request("cancel", "session/cancel", obj{"sessionId": id})
+	reply()
+	reply()
+	for _, cfg := range [][2]string{{"provider", "remote"}, {"model", "remodeled"}} {
+		request("set", "session/set_config_option", obj{"sessionId": id, "configId": cfg[0], "value": cfg[1]})
+		reply()
+	}
+	close(release)
+	prompt("next", "follow up")
+	reply()
+	close(observations)
+	counts := map[observation]int{}
+	for o := range observations {
+		counts[o]++
+	}
+	if len(counts) != 2 || counts[observation{"local.invalid", "initial", ""}] != 2 || counts[observation{"remote.invalid", "remodeled", "remote-test-token"}] != 2 {
+		t.Fatalf("provider requests: %v", counts)
 	}
 }

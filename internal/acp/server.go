@@ -652,9 +652,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	switch p.Method {
 	case "session/set_mode", "session/set_config_option":
-		if v.a.EditorChildrenWorking() {
-			return nil, &rpcError{-32600, "Session is busy"}
-		}
 		if p.Method == "session/set_config_option" {
 			if a.ConfigID != "mode" {
 				if issue := s.selectConfig(ctx, v, a.ConfigID, a.Value); issue != nil {

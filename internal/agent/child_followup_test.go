@@ -55,7 +55,7 @@ func TestResumeJoinedChildFeedback(t *testing.T) {
 			a.Session, err = session.OpenID(store, a.Workspace.Root, id)
 			check(err)
 			requests, reports := 0, 0
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 				return turnFunc(func(_ context.Context, h []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 					requests++
 					if got := h[len(h)-1].Content; got != "One\n\nTwo\n\nQueued" {

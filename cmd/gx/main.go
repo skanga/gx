@@ -856,7 +856,7 @@ func run() error {
 		}
 		a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-		a.ChildProvider = childProvider(a, newClient)
+		a.ChildProvider = childProvider(newClient)
 		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: instanceEffort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 		if profile.ModsEnabled(storage) {
 			term.ModCommand = sessionMods
@@ -968,14 +968,11 @@ func main() {
 	}
 }
 
-// Resolve against the current client so resumed sessions and provider switches
-// use the same connection and routing for newly opened children.
-func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func(profile.AgentProfile) (agent.Provider, string) {
-	return func(p profile.AgentProfile) (agent.Provider, string) {
-		client := a.Provider.(*provider.Client)
-		if p.Model == "" && p.Effort == "" {
-			return client, client.Model
-		}
+// Resolve a child against its immediate parent so a later switch at the root
+// cannot change the route used by a running child or its descendants.
+func childProvider(newClient func(string) *provider.Client) func(agent.Provider, profile.AgentProfile) (agent.Provider, string) {
+	return func(parent agent.Provider, p profile.AgentProfile) (agent.Provider, string) {
+		client := parent.(*provider.Client)
 		protocol := p.Provider
 		if protocol == "" {
 			protocol = client.Protocol
@@ -983,6 +980,7 @@ func childProvider(a *agent.Agent, newClient func(string) *provider.Client) func
 		child := newClient(protocol)
 		if protocol == client.Protocol {
 			child.HTTP, child.BaseURL, child.APIKey, child.AuthPath, child.Connection = client.HTTP, client.BaseURL, client.APIKey, client.AuthPath, client.Connection
+			child.GoogleCredentialSource = client.GoogleCredentialSource
 		}
 		child.Model = client.Model
 		if p.Model != "" {

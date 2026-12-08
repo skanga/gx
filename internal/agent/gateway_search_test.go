@@ -119,7 +119,7 @@ func testProviderResentChildMessage(t *testing.T, protocol string, compact bool)
 		t.Fatal(err)
 	}
 	var childTurns atomic.Int32
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
 			childTurns.Add(1)
 			return model.Message{Role: "assistant", Content: "Child finished."}, nil

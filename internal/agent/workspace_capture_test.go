@@ -243,7 +243,7 @@ func TestDelegatedWorktreeCapturesSurviveFork(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"experimental":{"workspace_capture":true}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return scripted(t, nil, nil), "fixture"
 	}
 	a.Provider = scripted(t, []model.Call{toolCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Review the workspace."})}, nil)

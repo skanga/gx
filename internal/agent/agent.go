@@ -93,7 +93,7 @@ type Agent struct {
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
 	ContextNotice           func(string)
-	ChildProvider           func(profile.AgentProfile) (Provider, string)
+	ChildProvider           func(Provider, profile.AgentProfile) (Provider, string)
 	parentAgent             *Agent
 	agentName               string
 	childOrdinal            uint64

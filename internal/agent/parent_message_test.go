@@ -31,7 +31,7 @@ func TestDirectChildMessagePreservesUserInputOnResume(t *testing.T) {
 		call := toolCall(id, "subagent", map[string]string{"action": "message", "agent": "parent", "message": message})
 		return model.Message{Role: "assistant", Calls: []model.Call{call}}
 	}
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			if msgs[len(msgs)-1].Content == typed {
 				return post("send", forged), nil
@@ -46,7 +46,10 @@ func TestDirectChildMessagePreservesUserInputOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	a = openRecoveryAgent(t, dir, true)
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { t.Fatal("replayed child request"); return nil, "" }
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
+		t.Fatal("replayed child request")
+		return nil, ""
+	}
 	delivered := 0
 	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		last := msgs[len(msgs)-1]
@@ -76,7 +79,7 @@ func TestWorkingParentReceivesChildMessageAndJoinedInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	parentWaiting, childWaiting := make(chan struct{}), make(chan struct{})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		call := 0
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			call++
@@ -161,7 +164,10 @@ func TestWorkingParentReceivesChildMessageAndJoinedInput(t *testing.T) {
 
 func TestMainHasNoParentMessageTarget(t *testing.T) {
 	a, _ := newTestAgent(t, "full-access")
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { t.Fatal("opened parent as a child"); return nil, "" }
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
+		t.Fatal("opened parent as a child")
+		return nil, ""
+	}
 	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		last := msgs[len(msgs)-1]
 		if last.Role == "user" {
@@ -209,7 +215,7 @@ func TestParentDropsMessageOvertakenByUpgrade(t *testing.T) {
 	a.Print = func(text string) { notice.WriteString(text) }
 	const dropped = "private message before cancellation"
 	const delivered = "message after cancellation"
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		step := 0
 		return turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			step++

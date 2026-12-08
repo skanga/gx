@@ -24,7 +24,7 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 	ready, release := make(chan struct{}), make(chan struct{})
 	draining, retried := make(chan struct{}), make(chan struct{})
 	count := 0
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := history[len(history)-1]
 			if last.Content == "Direct request." {
@@ -131,7 +131,7 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 
 func TestTerminalInputAfterTurnSettles(t *testing.T) {
 	a, _ := newTestAgent(t, "ask")
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { t.Fatal("unexpected child"); return nil, "" }
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) { t.Fatal("unexpected child"); return nil, "" }
 	var prompts []string
 	a.Provider = turnFunc(func(_ context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 		last := history[len(history)-1]

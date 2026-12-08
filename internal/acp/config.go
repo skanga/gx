@@ -34,7 +34,7 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		}
 		providers = append(providers, object{"value": id, "name": name})
 	}
-	if time.Since(v.catalogChecked) >= time.Minute {
+	if time.Since(v.catalogChecked) >= time.Minute && !v.a.EditorChildrenWorking() {
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rows, err := client.Models(bounded)
 		cancel()

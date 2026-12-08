@@ -74,7 +74,7 @@ func TestFXProfileOnResumedChildTurn(t *testing.T) {
 		a = openRecoveryAgent(t, dir, true)
 		a.Profile = store
 		seen := false
-		a.ChildProvider = func(p profile.AgentProfile) (Provider, string) {
+		a.ChildProvider = func(_ Provider, p profile.AgentProfile) (Provider, string) {
 			if p.Model != "openai/gpt-5" || p.Effort != "high" || p.Mode != "ask" || p.Servers.Allows("other") || p.Tools.Allows("shell") {
 				t.Errorf("effective profile %+v", p)
 			}

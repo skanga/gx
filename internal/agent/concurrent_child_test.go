@@ -41,7 +41,7 @@ func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
 				row = row.Agents[0]
 			}
 			waiting, answered, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 				return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 					if msgs[len(msgs)-1].Content != "Direct child request." {
 						return model.Message{}, errors.New("unexpected child input")
@@ -175,7 +175,7 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 		return model.Message{Role: "assistant", Content: "Done."}, nil
 	})
 	a.Provider = provider
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return provider, "fixture" }
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) { return provider, "fixture" }
 	rootPreparing := make(chan struct{})
 	finishPreparation := make(chan struct{})
 	releaseRoot := sync.OnceFunc(func() { close(finishPreparation) })
@@ -359,7 +359,7 @@ func TestChildToolUsesCurrentPermissionMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 				return turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 					if msgs[len(msgs)-1].Role == "user" {
 						if err := a.SetPermissionMode(tc.next); err != nil {

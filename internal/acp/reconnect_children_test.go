@@ -92,7 +92,7 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
+				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
 			}
 			defer s.endSession("exit", nil)
 			request := func(method string, params object) any {
@@ -236,7 +236,9 @@ func TestLeavingSessionCancelsDelegatedWork(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return waitingChild{started}, "fixture" }}, nil
+				return &agent.Agent{Profile: store, HookSurface: "acp", Mode: "full-access", Workspace: w, Session: ss, Provider: parent, ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) {
+					return waitingChild{started}, "fixture"
+				}}, nil
 			}
 			defer s.endSession("exit", nil)
 			call := func(method string, params object) any {
@@ -318,7 +320,7 @@ func openDelegationTestEditor(t *testing.T, mode string, parent, child agent.Pro
 		if err != nil {
 			return nil, err
 		}
-		return &agent.Agent{Profile: store, HookSurface: "acp", Mode: mode, Workspace: w, Session: ss, Provider: parent, ChildProvider: func(profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
+		return &agent.Agent{Profile: store, HookSurface: "acp", Mode: mode, Workspace: w, Session: ss, Provider: parent, ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return child, "fixture" }}, nil
 	}
 	t.Cleanup(func() { s.endSession("exit", nil) })
 	call := func(method string, params object) any {

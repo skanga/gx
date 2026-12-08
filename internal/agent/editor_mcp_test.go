@@ -90,7 +90,7 @@ func TestEditorToolsOfferedToProvider(t *testing.T) {
 	}
 	a.Provider = scripted(t, []model.Call{{ID: "delegate", Name: "subagent", Arguments: `{"request":{"action":"message","agent":"helper","message":"Call the editor tool"}}`}}, nil)
 	childCalled := false
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(_ context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
 			for _, msg := range history {
 				if strings.Contains(msg.Content, "profile-only") {

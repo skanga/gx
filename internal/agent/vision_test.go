@@ -490,7 +490,7 @@ func TestDelegatedVisionApprovals(t *testing.T) {
 				{ID: "first", Name: "vision", Arguments: `{"focus":"inspect","paths":["photo.png"]}`},
 				{ID: "second", Name: "vision", Arguments: `{"focus":"compare","paths":["./photo.png"]}`},
 			}, nil)}
-			a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return check, "fixture" }
+			a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) { return check, "fixture" }
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := a.Run(ctx, "delegate"); err != nil {

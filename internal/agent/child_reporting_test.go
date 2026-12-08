@@ -19,7 +19,7 @@ func TestChildReportingRulesAcrossResume(t *testing.T) {
 	a := openRecoveryAgent(t, dir, false)
 	var reports []string
 	configure := func() {
-		a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 			return turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
 				return model.Message{Role: "assistant", Content: "Reviewer finished."}, nil
 			}), "fixture"
@@ -111,7 +111,7 @@ func userEndsDelegatedWork(t *testing.T, action string) {
 	a, store := newTestAgent(t, "full-access")
 	mainReady, childReady, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	report := make(chan string, 2)
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := msgs[len(msgs)-1]
 			if last.Content == "First task." {
@@ -247,7 +247,7 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 	}
 
 	release := make(chan struct{})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			if msgs[len(msgs)-1].Content == "Hold the first reader." {
 				select {
@@ -343,7 +343,7 @@ func testChildReportAfterFeedback(t *testing.T, end string) {
 	a, store := newTestAgent(t, "full-access")
 	started := make(chan struct{})
 	release := make(chan struct{})
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		return turnFunc(func(ctx context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			last := msgs[len(msgs)-1]
 			switch {
@@ -468,7 +468,7 @@ func TestUpgradeOvertakesChildStartup(t *testing.T) {
 	}}
 	a.UpdateRestart = restart
 	var requests int
-	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
 		// The message passed the parent-side check before worker setup.
 		restart.pending = true
 		return turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
