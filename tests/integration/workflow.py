@@ -2495,6 +2495,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     if not crash:
         assert b"Cancelled echo" in t.output and b"What can gx do differently?" in t.output
     if crash:
+        assert t.output.index(b"Failed echo") < t.output.index(b"gx stopped before this turn finished")
         t.expect(b"Resuming the interrupted request")
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
@@ -4812,6 +4813,28 @@ t.expect(b"\x1b]7501;state=clear\x1b\\")
 t.close(finished=True)
 steps = []
 requests.clear()
+
+# A question that was on screen when the process died is replayed as unanswered.
+def check_interrupted_question():
+    global steps
+    requests.clear()
+    env = {"GX_HOME": str(tmp / "crashed-question"), "NO_COLOR": "1"}
+    steps = [("ask_user_question", {"questions": [{"question": "Choose a format?",
+              "options": [{"label": "Short"}, {"label": "Long"}]}]})]
+    t = Terminal(extra_env=env)
+    t.send(b"Ask before formatting.")
+    t.expect(b"state=blocked:kind=question")
+    t.close(kill=True)
+    t = Terminal(True, extra_env=env)
+    assert t.output.index(b"Couldn't ask you") < t.output.index(b"gx stopped before this turn finished")
+    t.expect(b"Session continued.")
+    assert len(requests) == 2
+    assert "may have partly run" in requests[1]["messages"][-1]["content"]
+    t.close()
+    requests.clear()
+
+
+check_interrupted_question()
 
 # A single tool call asks a batch, accepts a typed answer, and resumes the model.
 question_home = {"GX_HOME": str(tmp / "questions"), "NO_COLOR": "1"}

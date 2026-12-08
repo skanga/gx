@@ -122,6 +122,8 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			g.webRows = make(map[int]bool)
 		}
 		g.webRows[len(g.rows)] = true
+	} else if c.Name == "read_file" && status == "interrupted" {
+		row = "Couldn't read " + file + " ✗"
 	} else if failed {
 		row = "Failed: " + row
 		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {

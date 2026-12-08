@@ -10,7 +10,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/model"
 )
+
+func TestFXRunningMarkerAtInterruption(t *testing.T) {
+	recorded := InspectCall{ID: "recorded", Name: "shell", Arguments: "{}"}
+	pending := InspectCall{ID: "pending", Name: "shell", Arguments: "{}"}
+	step := InspectStep{Calls: []InspectCall{recorded}}
+	running := InspectStep{Calls: []InspectCall{recorded, pending}}
+	var state snapshot
+	resumeFXTurn(&state, &model.Message{Role: "user"}, nil, nil, step, running, map[string]bool{recorded.ID: true}, true)
+	if len(state.Operations) != 2 {
+		t.Fatalf("expected one receipt per call, got %d", len(state.Operations))
+	}
+	for i, want := range []InspectCall{recorded, pending} {
+		op := state.Operations[i]
+		if op.Call.ID != want.ID || op.Legacy == nil || op.Legacy.RunningAtInterruption != (want.ID == pending.ID) {
+			t.Fatalf("unexpected interruption receipt for %s: %+v", want.ID, op)
+		}
+	}
+}
 
 func TestFXContinuationHistory(t *testing.T) {
 	for _, format := range []string{"extends", "running tool", "copy", "superseded", "unrelated", "crash loop", "abandoned extension"} {

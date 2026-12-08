@@ -686,7 +686,7 @@ func (t *Terminal) transcript() {
 		}
 	}
 	var recap turnRecap
-	warnedUncertain := false
+	pendingWarning := false
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
 		if m.Role == "tool" && known && op.DisplayError != "" {
@@ -697,13 +697,17 @@ func (t *Terminal) transcript() {
 		}
 		if m.Role == "user" {
 			recap = turnRecap{}
-			warnedUncertain = false
 		}
 		if m.Role == "tool" && op.InterruptedBeforeResult() {
-			if !warnedUncertain {
-				t.flushGroup()
-				t.print("⚠ gx stopped before this turn finished\n")
-				warnedUncertain = true
+			pendingWarning = true
+			if op.Legacy == nil || op.Legacy.RunningAtInterruption {
+				call := workspace.CarriedTool(op.Call)
+				if call.Name == "ask_user_question" {
+					t.flushGroup()
+					t.print("● Couldn't ask you · gx stopped\n")
+				} else {
+					t.observeTool(call, op.Target, "interrupted", op.Result, nil, false)
+				}
 			}
 		} else if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
 			if op.Legacy.CancelledCommand {
@@ -765,6 +769,11 @@ func (t *Terminal) transcript() {
 			if _, question := questions[call.ID]; !question && !t.groupsTool(byID[call.ID].Call) {
 				t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
 			}
+		}
+		if pendingWarning && (i+1 == len(messages) || messages[i+1].Role != "tool") {
+			t.flushGroup()
+			t.print("⚠ gx stopped before this turn finished\n")
+			pendingWarning = false
 		}
 		if m.InterruptedReply != "" {
 			t.flushGroup()

@@ -337,15 +337,15 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 	for _, r := range step.Results {
 		answered[r.ID] = true
 	}
-	uncertain := func(c InspectCall) {
+	uncertain := func(c InspectCall, wasRunning bool) {
 		result := fxUnfinishedResult(c)
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
-		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{InspectResult: result, ProviderResult: c.ProviderResult}})
+		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{RunningAtInterruption: wasRunning, InspectResult: result, ProviderResult: c.ProviderResult}})
 		messages = append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: result.Output, ToolFailed: true})
 	}
 	for _, c := range step.Calls {
 		if !answered[c.ID] {
-			uncertain(c)
+			uncertain(c, false)
 		}
 	}
 	batch := model.Message{Role: "assistant"}
@@ -361,7 +361,7 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 		messages = append(messages, batch)
 		for _, c := range running.Calls {
 			if !seenCalls[c.ID] {
-				uncertain(c)
+				uncertain(c, true)
 			}
 		}
 	}

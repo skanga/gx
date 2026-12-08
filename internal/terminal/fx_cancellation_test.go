@@ -229,7 +229,7 @@ func TestUncertainBatchReplayWarnsInsideOriginalTurn(t *testing.T) {
 	s := session.NewEphemeral(t.TempDir())
 	calls := []model.Call{
 		{ID: "a", Name: "shell", Arguments: `{"command":"command-a"}`},
-		{ID: "b", Name: "shell", Arguments: `{"command":"command-b"}`},
+		{ID: "b", Name: "ask_user_question", Arguments: `{"questions":[]}`},
 	}
 	check := func(err error) {
 		t.Helper()
@@ -252,7 +252,7 @@ func TestUncertainBatchReplayWarnsInsideOriginalTurn(t *testing.T) {
 	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out}
 	term.transcript()
 	before, after, found := strings.Cut(out.String(), "gx stopped before this turn finished")
-	if !found || !strings.Contains(before, "First request") || !strings.Contains(after, "Next request") || !strings.Contains(after, "edit durability") || strings.Contains(after, "gx stopped") || strings.Contains(out.String(), "command-") {
+	if !found || !strings.Contains(before, "First request") || !strings.Contains(after, "Next request") || !strings.Contains(after, "edit durability") || strings.Contains(after, "gx stopped") || !strings.Contains(before, "Failed command-a") || !strings.Contains(before, "Couldn't ask you · gx stopped") {
 		t.Fatal(out.String())
 	}
 	full := fmt.Sprint(transcriptEntries(s.Messages(), s.Operations()))
