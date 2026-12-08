@@ -20,6 +20,7 @@ import (
 	"gx/internal/permissions"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/runner"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -573,6 +574,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		progress.input = model.TextTokens(prompt)
 	}
 	turnWorkspace := *a.Workspace
+	turnWorkspace.SandboxSetup = &runner.Setup{Child: turnWorkspace.WebEvents.Subagent}
+	if a.MCP != nil {
+		turnWorkspace.SandboxSetup.Confirm = a.MCP.Confirm
+	}
 	turnWorkspace.WebEvents.Progress = a.MCPProgress
 	turnWorkspace.ContextNotice = a.ContextNotice
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)

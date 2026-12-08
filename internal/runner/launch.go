@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -20,9 +21,13 @@ type Launch struct {
 	PermissionPrefix string
 }
 
-func (c Config) Launch(storage, root, cwd, target, command string) (*Launch, error) {
+func (c Config) Launch(ctx context.Context, setup *Setup, storage, root, cwd, target, command string) (*Launch, error) {
 	if len(c.Provider) == 0 {
-		if err := checkVercelLogin(time.Now()); err != nil {
+		login, err := loadVercelLogin(time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if err := setup.discover(ctx, storage, login, c.Remote); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("the command requires the %s runner, which is unavailable", target)

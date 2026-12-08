@@ -251,6 +251,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        remote = {
+            "/v2/user": {"user": {"id": "usr_test", "defaultTeamId": "team_default"}},
+            "/v2/teams/new-team": {"id": "team_test", "slug": "new-team", "name": "Fixture Team"},
+            "/v9/projects/web?teamId=team_test": {"id": "prj_test", "name": "web"},
+        }
+        if self.path in remote:
+            assert self.headers["Authorization"] == "Bearer fx-test-token"
+            self.mcp_reply(200, json.dumps(remote[self.path]).encode())
+            return
         if self.path == "/oauth2/userinfo":
             assert self.headers["Authorization"] == "Bearer refreshed-login"
             self.mcp_reply(200, b'{"sub":"first-account"}')
@@ -4539,13 +4548,18 @@ login_home = sandbox_home / "vercel-cli"
 cli_auth = login_home / "com.vercel.cli" / "auth.json"
 cli_auth.parent.mkdir(parents=True)
 for source, expected in [("missing", "no Vercel login"), ("expired", "login has expired"),
-                         ("environment", "requires the remote runner")]:
+                         ("environment", "declined copying this repository")]:
     if source == "expired":
         cli_auth.write_text(json.dumps({"token": "test-file-secret", "expiresAt": 1}))
     token = "test-env-secret" if source == "environment" else ""
     t = Terminal(extra_env={**sandbox_env, "HOME": str(login_home), "XDG_DATA_HOME": str(login_home),
-                            "VERCEL_TOKEN": token}, flags=("-mode", "full-access"))
+                            "VERCEL_TOKEN": token,
+                            "GX_TEST_VERCEL_API_URL": f"http://127.0.0.1:{server.server_port if server else 80}"},
+                 flags=("-mode", "full-access"))
     t.send(b"Run the remote test.")
+    if source == "environment":
+        t.expect(b"team Fixture Team, project web?")
+        os.write(t.fd, b"\x1b")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
     assert len(requests) == 2

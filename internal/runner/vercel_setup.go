@@ -1,0 +1,227 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"gx/internal/jsonwire"
+	"gx/internal/mcp"
+	"gx/internal/profile"
+	"gx/internal/safepath"
+)
+
+// Setup belongs to one agent turn. A decline suppresses repeated copy questions.
+type Setup struct {
+	Child   bool
+	Confirm mcp.Confirmation
+	once    sync.Once
+	gate    chan struct{}
+	mark    error
+}
+
+var errHeadless = errors.New("gx did not run this command: this repository needs remote consent, and gx cannot ask here. Run the first remote command in the gx TUI or `gx ask` in a terminal.")
+var errChild = errors.New("gx did not run this command: this repository is not set up for remote commands. Set it up from the main conversation first.")
+var errDeclined = errors.New("gx did not run this command: the person declined copying this repository to Vercel. Do not retry in this turn.")
+var errAbsent = errors.New("Vercel resource not found")
+
+func setupFailure(step, reason string) error {
+	return fmt.Errorf("gx did not run this command: remote setup failed: %s: %s", step, reason)
+}
+
+func boundedName(s string, limit int) bool {
+	return len(s) > 0 && len(s) <= limit && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func (l vercelLogin) cliTeam() string {
+	if l.dir == "" {
+		return ""
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(l.dir, "config.json"))
+	if err != nil {
+		return ""
+	}
+	f, err := safepath.Open(path, false)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(data) > limit || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 10000) {
+		return ""
+	}
+	var doc map[string]json.RawMessage
+	var team string
+	if json.Unmarshal(data, &doc) != nil || json.Unmarshal(doc["currentTeam"], &team) != nil || !boundedName(team, 256) {
+		return ""
+	}
+	return team
+}
+
+type teamInfo struct{ ID, Slug, Name string }
+
+func (t teamInfo) valid() bool {
+	return boundedName(t.ID, 128) && boundedName(t.Slug, 256) && boundedName(t.Name, 256)
+}
+
+func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin, saved *Destination) error {
+	if s == nil {
+		s = &Setup{}
+	}
+	s.once.Do(func() { s.gate = make(chan struct{}, 1) })
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if saved == nil {
+		if s.Child {
+			return errChild
+		}
+		if s.Confirm == nil {
+			return errHeadless
+		}
+	}
+	if s.mark != nil {
+		return s.mark
+	}
+	var identity struct {
+		User struct{ ID, DefaultTeamID string }
+	}
+	if err := login.get(ctx, "user", "/v2/user", &identity); err != nil {
+		if errors.Is(err, errAbsent) {
+			return setupFailure("user", "unexpected reply")
+		}
+		return err
+	}
+	user := identity.User
+	if !boundedName(user.ID, 128) || user.DefaultTeamID != "" && !boundedName(user.DefaultTeamID, 128) {
+		return setupFailure("user", "unexpected reply")
+	}
+	if s.Child {
+		return errChild
+	}
+	if s.Confirm == nil {
+		return errHeadless
+	}
+	setting, project, err := profile.SandboxDestination(storage)
+	if err != nil {
+		return err
+	}
+	ref := setting
+	if ref == "" {
+		ref = login.cliTeam()
+	}
+	if ref == "" {
+		ref = user.DefaultTeamID
+	}
+	explicit := project != ""
+	if !explicit {
+		project = "fx-sandbox"
+	}
+	if saved != nil && user.ID == saved.UserID && (ref == saved.TeamSlug || ref == saved.TeamID) && project == saved.ProjectName {
+		ref = saved.TeamID
+	}
+	var team teamInfo
+	err = errAbsent
+	if ref != "" {
+		if ref == "." || ref == ".." {
+			return setupFailure("team", "unexpected reply")
+		}
+		err = login.get(ctx, "team", "/v2/teams/"+url.PathEscape(ref), &team)
+	}
+	if errors.Is(err, errAbsent) {
+		var page struct{ Teams []teamInfo }
+		err = login.get(ctx, "teams", "/v2/teams?limit=10", &page)
+		if err != nil && !errors.Is(err, errAbsent) {
+			return err
+		}
+		if err == nil && page.Teams == nil {
+			return setupFailure("teams", "unexpected reply")
+		}
+		var names []string
+		for _, item := range page.Teams {
+			if !item.valid() {
+				return setupFailure("teams", "unexpected reply")
+			}
+			if len(names) < 10 {
+				names = append(names, item.Slug)
+			}
+		}
+		reason := "no Vercel team is selected."
+		if setting != "" {
+			reason = fmt.Sprintf("Vercel team %q (from sandbox_team) was not found.", setting)
+		}
+		if len(names) > 0 {
+			reason += " Available teams: " + strings.Join(names, ", ") + "."
+		}
+		return fmt.Errorf("gx did not run this command: %s Ask the person which team to use and run `gx config set sandbox_team <slug>`.", reason)
+	}
+	if err != nil {
+		return err
+	}
+	if !team.valid() || team.ID == "." || team.ID == ".." {
+		return setupFailure("team", "unexpected reply")
+	}
+	var found struct{ ID, Name string }
+	err = login.get(ctx, "project", "/v9/projects/"+url.PathEscape(project)+"?teamId="+url.QueryEscape(team.ID), &found)
+	if errors.Is(err, errAbsent) {
+		if explicit {
+			return fmt.Errorf("gx did not run this command: Vercel project %q (from sandbox_project) was not found on team %q. Ask the person for a project name and run `gx config set sandbox_project <name>`.", project, team.Slug)
+		}
+	} else if err != nil {
+		return err
+	} else {
+		if !boundedName(found.ID, 128) || !boundedName(found.Name, 256) {
+			return setupFailure("project", "unexpected reply")
+		}
+		project = found.Name
+	}
+	return s.askCopy(ctx, team.Name, project)
+}
+
+func (s *Setup) askCopy(ctx context.Context, team, project string) error {
+	form := mcp.Form{
+		Message:         fmt.Sprintf("Copy this repository to Vercel team %s, project %s? gx copies its tracked and unignored files to a sandbox there for remote commands.", team, project),
+		RequestedSchema: json.RawMessage(`{"type":"object","required":["copy"],"properties":{"copy":{"type":"string","enum":["Yes","No"]}}}`),
+		Fields: []mcp.FormField{{
+			Name: "copy", Kind: "string", Required: true,
+			Options: []mcp.FormOption{{Value: "Yes", Label: "Yes"}, {Value: "No", Label: "No"}},
+		}},
+	}
+	wait, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	answer, err := s.Confirm(wait, "Vercel sandbox", form)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if wait.Err() != nil {
+		s.mark = errors.New("gx did not run this command: the remote copy question was not answered in 15 minutes. Do not retry in this turn.")
+		return s.mark
+	}
+	if err != nil {
+		return setupFailure("copy", "the question could not be shown or answered")
+	}
+	switch {
+	case answer.Action == "accept" && string(answer.Content["copy"]) == `"Yes"`:
+		return nil
+	case answer.Action == "cancel" || answer.Action == "decline" || answer.Action == "accept" && string(answer.Content["copy"]) == `"No"`:
+		s.mark = errDeclined
+		return s.mark
+	default:
+		return setupFailure("copy", "the answer did not fit the question")
+	}
+}

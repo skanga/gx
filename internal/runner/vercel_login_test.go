@@ -26,7 +26,7 @@ func TestLoginFile(t *testing.T) {
 		{`{"token":"` + strings.Repeat("a", 4097) + `"}`, errNoLogin},
 		{`{"token":"test"}` + strings.Repeat(" ", 64<<10), errNoLogin},
 	} {
-		if got := checkLoginFile(strings.NewReader(tc.data), time.Unix(100, 0)); got != tc.want {
+		if _, got := readLoginFile(strings.NewReader(tc.data), time.Unix(100, 0)); got != tc.want {
 			t.Errorf("input length %d: got %v, want %v", len(tc.data), got, tc.want)
 		}
 	}
@@ -49,7 +49,7 @@ func TestVercelLoginSourcePriority(t *testing.T) {
 	}
 	check := func(want error) {
 		t.Helper()
-		if got := checkVercelLogin(time.Now()); got != want {
+		if _, got := loadVercelLogin(time.Now()); got != want {
 			t.Fatalf("got %v, want %v", got, want)
 		}
 	}
