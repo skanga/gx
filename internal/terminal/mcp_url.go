@@ -10,7 +10,7 @@ import (
 	"gx/internal/mcp"
 )
 
-func openMCPURL(ctx context.Context, destination string) bool {
+func openExternalURL(ctx context.Context, destination string) bool {
 	var name string
 	switch runtime.GOOS {
 	case "darwin":
@@ -56,7 +56,7 @@ func (p formPresenter) confirmURL(ctx context.Context, server string, target *mc
 		if err := ctx.Err(); err != nil {
 			return mcp.FormAnswer{}, err
 		}
-		if openMCPURL(ctx, target.URL) {
+		if openExternalURL(ctx, target.URL) {
 			return mcp.FormAnswer{Action: "accept"}, nil
 		}
 		if attempts == 4 {

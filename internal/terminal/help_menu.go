@@ -13,7 +13,7 @@ import (
 var helpGroups = []struct {
 	label, commands string
 }{
-	{"General", "/help /clear /status /trace /version /quit /exit"},
+	{"General", "/help /clear /status /feedback /trace /version /quit /exit"},
 	{"Session", "/new /reset /launch /agents /close /resume /rename /fork /undo /copy /diff /compact"},
 	{"Account", "/login /logout /provider /usage /credits /stats"},
 	{"Model", "/model /effort /fast /ultrafast"},

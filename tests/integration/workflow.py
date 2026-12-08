@@ -12687,6 +12687,26 @@ auth_result = menu_result["authentication_required"]
 assert auth_result["interactive"] and auth_result["server"] == "web"
 assert 'web refused the saved login (invalid_token: &quot;No authorization provided&quot;).' in auth_result["message"]
 assert "gx mcp login web" in auth_result["message"] and "menu-private-token" not in json.dumps(requests)
+# Feedback opens the project's issue form. It takes no session data and
+# creates no trace file, including when the browser launcher fails.
+feedback_dir = tmp / "feedback"
+feedback_dir.mkdir()
+url = "https://github.com/skanga/gx/issues/new"
+captured_url = feedback_dir / "url"
+launcher = feedback_dir / ("open" if sys.platform == "darwin" else "xdg-open")
+launcher.write_text('#!/bin/sh\n[ "$#" -eq 1 ] || exit 2\nprintf "%s" "$1" > "$CAPTURE_URL"\n')
+launcher.chmod(0o755)
+t = Terminal(extra_env={"GX_HOME": str(feedback_dir / "profile"), "TMPDIR": str(feedback_dir),
+                        "CAPTURE_URL": str(captured_url), "PATH": str(feedback_dir) + os.pathsep + os.environ["PATH"]})
+t.send(b"/feedback")
+t.expect(("Opened " + url + ".").encode())
+assert captured_url.read_text() == url
+launcher.write_text("#!/bin/sh\nexit 1\n")
+t.send(b"/feedback")
+t.expect(("Could not open " + url + ". Open it manually.").encode())
+assert not list(feedback_dir.glob("gx-trace-*"))
+t.close()
+
 trace_dir = tmp / "trace-reports"
 trace_dir.mkdir()
 t = Terminal(extra_env={"GX_HOME": str(login_home), "TMPDIR": str(trace_dir)})

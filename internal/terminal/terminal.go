@@ -48,6 +48,7 @@ const help = `/help                 Show commands and keys
 /sound [on|off|max]   Toggle sounds and terminal bells
 /theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
+/feedback             Open the gx feedback form
 /trace                Save a diagnostic report
 /version              Show the gx build version
 /stats                Show terminal rendering counters
@@ -1127,6 +1128,13 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	switch fields[0] {
 	case "/quit", "/exit":
 		return true, true
+	case "/feedback":
+		const url = "https://github.com/skanga/gx/issues/new"
+		if openExternalURL(context.Background(), url) {
+			t.print("Opened " + url + ".\n")
+		} else {
+			t.print("Could not open " + url + ". Open it manually.\n")
+		}
 	case "/stats":
 		t.showRenderStats()
 	case "/version":

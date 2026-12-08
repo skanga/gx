@@ -97,7 +97,8 @@ const rootExamples = `Examples:
   gx status --json
 
 Use gx <command> --help for command options.
-Use /help inside an interactive session for slash commands.`
+Use /help inside an interactive session for slash commands.
+To report a problem, run /feedback inside gx.`
 
 const askExamples = `Examples:
   gx ask --json "Summarize my changes"
