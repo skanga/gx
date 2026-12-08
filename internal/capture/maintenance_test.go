@@ -13,26 +13,24 @@ import (
 
 func TestEvictOnlyInactiveSessions(t *testing.T) {
 	profile, repo := t.TempDir(), t.TempDir()
-	repoGit(t, repo, "init", "-q")
+	key := captureKey(repo)
+	store := filepath.Join(profile, "captures", key, "store.git")
+	repoGit(t, repo, "init", "--bare", "--template=", "-q", store)
 	ctx := context.Background()
 	ids := []string{"gone", "closed", "open", "current"}
-	refs := map[string]snapshot{}
+	refs := map[string]string{}
 	for _, id := range ids {
 		if id == "open" {
-			CopyForkRefs(context.Background(), profile, []SessionCopy{{From: "closed", To: "open"}})
+			copyStoreRefs(ctx, store, SessionCopy{From: "closed", To: "open"})
 		}
 		if err := os.WriteFile(filepath.Join(repo, "file"), []byte(id), 0600); err != nil {
 			t.Fatal(err)
 		}
-		s, err := save(ctx, repo, profile, id, "start")
-		if err != nil {
-			t.Fatal(err)
-		}
-		refs[id] = s
-	}
-	stores, err := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
-	if err != nil || len(stores) != 1 {
-		t.Fatal(stores, err)
+		ref := "refs/gx/sessions/" + captureKey(id) + "/" + key
+		repoGit(t, store, "symbolic-ref", "HEAD", ref)
+		repoGit(t, store, "--work-tree="+repo, "add", "--", "file")
+		repoGit(t, store, "--work-tree="+repo, "commit", "-qm", id)
+		refs[id] = ref
 	}
 	lockPath := filepath.Join(t.TempDir(), "open.lock")
 	lock, err := filelock.Try(lockPath)
@@ -46,13 +44,13 @@ func TestEvictOnlyInactiveSessions(t *testing.T) {
 	if err := maintain(ctx, profile, "current", 1, 1, sessions); err != nil {
 		t.Fatal(err)
 	}
-	got := repoGit(t, stores[0], "for-each-ref", "--format=%(refname)")
+	got := repoGit(t, store, "for-each-ref", "--format=%(refname)")
 	for _, id := range ids {
-		if strings.Contains(got, refs[id].ref) != (id == "open" || id == "current") {
+		if strings.Contains(got, refs[id]) != (id == "open" || id == "current") {
 			t.Fatal(id, got)
 		}
 	}
-	if got := repoGit(t, stores[0], "show", refs["open"].ref+"^:file"); got != "closed" {
+	if got := repoGit(t, store, "show", refs["open"]+"^:file"); got != "closed" {
 		t.Fatal("fork lost inherited objects", got)
 	}
 	data, err := os.ReadFile(filepath.Join(profile, "captures", "evictions.jsonl"))
@@ -72,7 +70,7 @@ func TestEvictOnlyInactiveSessions(t *testing.T) {
 			t.Fatal(line, err)
 		}
 	}
-	if got := repoGit(t, stores[0], "show", refs["current"].ref+":file"); got != "current" {
+	if got := repoGit(t, store, "show", refs["current"]+":file"); got != "current" {
 		t.Fatal(got)
 	}
 }
