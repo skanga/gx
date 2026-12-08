@@ -8,6 +8,7 @@ import (
 	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,6 +81,29 @@ func TestNestedInstructions(t *testing.T) {
 		t.Fatal("repeated creation succeeded")
 	}
 }
+func TestInstructionsStayInPrimaryWorkspace(t *testing.T) {
+	w, extra := testWorkspace(t), testWorkspace(t)
+	w.AdditionalDirectories = []string{extra.Root}
+	put(t, w, "src/AGENTS.md", "primary rules")
+	put(t, extra, "src/AGENTS.md", "additional rules")
+
+	external := filepath.Join(extra.Root, "src", "example.go")
+	got, err := w.Instructions(external)
+	if err != nil || got != "" {
+		t.Fatalf("additional file rules = %q, %v", got, err)
+	}
+	var uris []string
+	for _, root := range []string{w.Root, extra.Root} {
+		path := filepath.ToSlash(filepath.Join(root, "src", "example.go"))
+		uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(path, "/")}
+		uris = append(uris, uri.String())
+	}
+	got, err = w.ResourceInstructions(uris)
+	if err != nil || !strings.Contains(got, "primary rules") || strings.Contains(got, "additional rules") {
+		t.Fatalf("editor attachment rules = %q, %v", got, err)
+	}
+}
+
 func TestRoutine(t *testing.T) {
 	w := testWorkspace(t)
 	for _, tc := range []struct {

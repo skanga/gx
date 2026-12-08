@@ -657,10 +657,6 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
 		contextWindow = p.ContextWindow()
 	}
-	if len(a.Workspace.AdditionalDirectories) > 0 {
-		dirs, _ := json.Marshal(a.Workspace.AdditionalDirectories)
-		basePrompt += "\nAdditional workspace directories (absolute paths): " + string(dirs)
-	}
 	basePrompt += a.Workspace.SkillInstructions(contextWindow, catalog)
 	emit := a.AssistantText
 	if emit == nil {
@@ -701,6 +697,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if fromUpdate {
 		system, startNote, teamNote = checkpoint.System, checkpoint.StartNote, checkpoint.TeamNote
 	}
+	selectRuntime, hasSelection := a.Provider.(interface {
+		TurnSelection(context.Context) model.TurnSelection
+	})
 	requestHistory := func(ctx context.Context) ([]model.Message, error) {
 		if gatewayEffort != "" {
 			listed, err := effortProvider.GatewayEffortLevels(ctx)
@@ -715,10 +714,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			teamNote = a.childTeamNote()
 		}
 		instructions := system
-		if p, ok := a.Provider.(interface {
-			TurnSelection(context.Context) model.TurnSelection
-		}); ok {
-			current := turnWorkspace.TurnContext(ctx, p.TurnSelection(ctx), a.PermissionMode())
+		if hasSelection {
+			current := turnWorkspace.TurnContext(ctx, selectRuntime.TurnSelection(ctx), a.PermissionMode())
+			if teamNote != "" {
+				current += "\n\n" + teamNote
+			}
 			base, err := a.Session.PrepareRuntimeContext(current)
 			if err != nil {
 				return nil, err
@@ -726,12 +726,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if base != "" {
 				instructions += "\n\n" + base
 			}
+		} else if access := turnWorkspace.AccessContext(); access != "" {
+			instructions += "\n\n" + access
 		}
 		history := []model.Message{{Role: "system", Content: instructions}}
 		if startNote != "" {
 			history = append(history, model.Message{Role: "system", Content: startNote})
 		}
-		if teamNote != "" {
+		if !hasSelection && teamNote != "" {
 			history = append(history, model.Message{Role: "system", Content: teamNote})
 		}
 		history = append(history, contextMessages()...)

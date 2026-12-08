@@ -42,11 +42,10 @@ func (w *Workspace) collectResourceFolders(uri string, distances map[string]int)
 	if err != nil {
 		return false
 	}
-	root := w.containingRoot(dir)
-	if root == "" {
+	if _, inside := w.relative(dir); !inside {
 		return true
 	}
-	for distance := 0; dir != root; distance++ {
+	for distance := 0; dir != w.Root; distance++ {
 		if old, ok := distances[dir]; ok && old <= distance {
 			break
 		}

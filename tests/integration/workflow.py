@@ -75,7 +75,7 @@ parallel_notices = []
 
 
 def parallel_approval_reply(last):
-    text = last["content"]
+    text = last["content"].partition("\n\n<fx-context-update>")[0]
     calls = []
     if text == parallel_prompt:
         calls = [(name, "subagent", {"request": {"action": "message", "agent": name, "message": task}})
@@ -3101,6 +3101,10 @@ t.send(b"Delegate the inspection.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
 t.close()
+report_request = next(r for r in requests if str(r["messages"][-1].get("content")).startswith("Subagent report"))
+assert report_request["messages"][0] == requests[0]["messages"][0]
+report_update = report_request["messages"][-1]["content"].partition("\n\n<fx-context-update>")[2]
+assert "Runtime context: your subagents." in report_update and "- reviewer: idle" in report_update
 # The main shell stays blocked while the reviewer handles a user-started turn.
 # Seeing the child's provider request first proves that gx scheduled it immediately.
 shell_started = repo / "main-shell-started"
@@ -4399,7 +4403,8 @@ t = Terminal(flags=("ask", "--auto", "--no-save", "Check the other project's ins
              first_output=b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 2 and str(extra) in requests[0]["messages"][0]["content"]
-assert "SECOND_PROJECT_RULE" in requests[1]["messages"][-1]["content"]
+assert "Contents of the second project." in requests[1]["messages"][-1]["content"]
+assert "SECOND_PROJECT_RULE" not in json.dumps(requests)
 requests.clear()
 steps = []
 launch_dir = repo.parent / "launch project"
@@ -4416,10 +4421,10 @@ for flags, expected in [
     t.close(finished=True)
     system = requests.pop()["messages"][0]["content"]
     if expected:
-        listed = system.split("Additional workspace directories (absolute paths): ", 1)[1].splitlines()[0]
-        assert json.loads(listed) == list(map(str, expected)), system
+        listed = system.split("These directories do not contribute AGENTS.md or other project instructions.\n", 1)[1].split("\n\n", 1)[0]
+        assert listed.splitlines() == ["- " + str(path) for path in expected], system
     else:
-        assert "Additional workspace directories" not in system, system
+        assert "additional directories are access-authorized" not in system, system
 # Git's own trace verifies startup discovery happened before any composer input.
 git_trace = tmp / "file-index-git-trace.jsonl"
 file_picker_env = {"NO_COLOR": "1"}
@@ -5984,7 +5989,8 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 sid = t.status(1, True)
 t.close()
-assert str(launch_dir) in requests.pop()["messages"][0]["content"]
+launch_header = requests.pop()["messages"][0]["content"]
+assert str(launch_dir) in launch_header
 session_folder = repo.parent / "state" / "session-files" / sid
 for flags in [("--resume", "  " + str(session_folder) + "/  "), ("session", "resume", " " + sid + " "), ("session", "resume", str(session_folder))]:
     t = Terminal(flags=flags)
@@ -6011,8 +6017,10 @@ t.send(b"Identify this resumed workspace.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 t.close()
-system = requests.pop()["messages"][0]["content"]
-assert str(extra) in system and str(launch_dir) not in system
+reopened = requests.pop()["messages"]
+assert reopened[0]["content"] == launch_header
+current = reopened[-1]["content"].partition("\n\n<fx-context-update>")[2]
+assert str(extra) in current and str(launch_dir) not in current
 assert workspace_cmd()["additional_directories"] == added["additional_directories"]
 
 # Change the running workspace, including a launch-only directory with a space.
@@ -6050,10 +6058,23 @@ assert str(extra) in system and str(launch_dir) not in system
 t.send(b"/workspace add ../launch project")
 t.expect(b"saved_changed=true runtime_changed=true")
 assert workspace_cmd()["additional_directories"][-1]["path"] == str(launch_dir)
+t.send(b"List the newly authorized directories.")
+t.expect(b"Session continued.")
+updated = requests.pop()["messages"]
+assert updated[0]["content"] == system
+assert "\n\n<fx-context-update>" in updated[-1]["content"] and str(launch_dir) in updated[-1]["content"]
 t.send(b"/workspace clear")
 t.expect(b"additional directories: (none)")
 t.close()
 assert not workspace_cmd()["additional_directories"]
+t = Terminal(True)
+t.send(b"Check the cleared directories after resume.")
+t.expect(b"Session continued.")
+resumed = requests.pop()["messages"]
+assert resumed[:len(updated)] == updated
+latest = resumed[-1]["content"].partition("\n\n<fx-context-update>")[2]
+assert "permission mode" in latest and "access-authorized" not in latest
+t.close()
 workspace_cmd("add", str(extra))
 
 def directory_failure(flags, error, code=1):

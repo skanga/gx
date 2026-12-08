@@ -33,6 +33,7 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	last := req.Messages[len(req.Messages)-1]
+	last.Content, _, _ = strings.Cut(last.Content, "\n\n<fx-context-update>")
 	parent := false
 	for _, tool := range req.Tools {
 		if tool.Function.Name == "subagent" {

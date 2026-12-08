@@ -349,8 +349,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root := w.containingRoot(target)
-	if root == "" {
+	if _, inside := w.relative(target); !inside {
 		return "", nil
 	}
 	info, err := os.Stat(target)
@@ -360,19 +359,17 @@ func (w *Workspace) Instructions(path string) (string, error) {
 	if info == nil || !info.IsDir() {
 		target = filepath.Dir(target)
 	}
-	relative, inside := relativeTo(root, target)
+	relative, inside := w.relative(target)
 	if !inside {
 		return "", fmt.Errorf("workspace root is unavailable: %s", w.Root)
 	}
-	dirs := []string{root}
+	dirs := []string{w.Root}
 	if relative != "." {
 		for _, part := range strings.Split(relative, "/") {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	local := *w
-	local.Root = root
-	return local.instructionBlocks(dirs)
+	return w.instructionBlocks(dirs)
 }
 
 type Action struct {

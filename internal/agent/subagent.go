@@ -1014,7 +1014,7 @@ func (a *Agent) childTeamNote() string {
 		}
 		note.WriteByte('.')
 		if work.Purpose != "" {
-			note.WriteString(" For: " + work.Purpose)
+			note.WriteString(" For: " + model.ContextScalar(work.Purpose))
 		}
 	}
 	if len(names) > 20 {

@@ -52,10 +52,27 @@ func (w *Workspace) TurnContext(ctx context.Context, selection model.TurnSelecti
 		field("repo_name", filepath.Base(repo))
 		field("github_host", "github.com")
 	}
-	b.WriteString("</fx-turn-context>\n\nRuntime context: permission mode is ")
+	b.WriteString("</fx-turn-context>")
+	if access := w.AccessContext(); access != "" {
+		b.WriteString("\n\n" + access)
+	}
+	b.WriteString("\n\nRuntime context: permission mode is ")
 	b.WriteString(model.ContextScalar(mode))
 	b.WriteByte('.')
 	return b.String()
+}
+
+// AccessContext describes the directories authorized in this workspace snapshot.
+func (w *Workspace) AccessContext() string {
+	if len(w.AdditionalDirectories) == 0 {
+		return ""
+	}
+	var note strings.Builder
+	note.WriteString("Runtime context: the following additional directories are access-authorized for this run. Relative paths still resolve from the primary workspace. These directories do not contribute AGENTS.md or other project instructions.")
+	for _, path := range w.AdditionalDirectories {
+		note.WriteString("\n- " + model.ContextScalar(path))
+	}
+	return note.String()
 }
 
 func gitMetadata(path string, limit int64) string {
