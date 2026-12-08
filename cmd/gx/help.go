@@ -79,7 +79,7 @@ Usage:
 
 Commands:
   ls                 List saved sessions (default)
-  convert            Import legacy sessions from every workspace; keep source files
+  convert            Import legacy sessions from every workspace
 
 Options:
   --all              Include every workspace in this profile

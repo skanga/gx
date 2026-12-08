@@ -125,6 +125,7 @@ const (
 
 func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end int, kind forkKind) (*Session, bool, error) {
 	whole := end == len(state.Messages)
+	state.LegacyCleanupFingerprint = ""
 	state.trimForkHistory(sourceID, end)
 	fork, err := newSavedCopy(dstRoot, state.workspace())
 	if err != nil {

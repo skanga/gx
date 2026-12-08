@@ -42,7 +42,7 @@ type ConversionReport struct {
 }
 
 // ConvertLegacySessions imports v1 families in their recorded workspaces.
-// Leave the source available to fx, including files gx cannot represent.
+// Remove a source only when its imported snapshot records a matching fingerprint.
 func ConvertLegacySessions(root string) (ConversionReport, error) {
 	report := ConversionReport{Kind: "sessions_convert", Skipped: []ConversionIssue{}, LeftOut: []ConversionFile{}, Kept: []KeptSession{}}
 	base, err := sessionCatalogDir(root)
@@ -59,12 +59,16 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 	if err := checkStoreDirectory(filepath.Join(base, "v2")); err != nil {
 		return report, err
 	}
+	buckets, err := catalogBuckets(base)
+	if err != nil {
+		return report, err
+	}
 	for _, entry := range entries {
 		id := entry.Name()
 		if !entry.IsDir() || !validID(id) {
 			continue
 		}
-		converted, err := convertLegacyRoot(root, base, id, &report)
+		converted, err := convertLegacyRoot(root, base, id, buckets, &report)
 		if err == nil {
 			if converted {
 				report.Converted++
@@ -87,18 +91,52 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 	return report, nil
 }
 
-func convertLegacyRoot(root, base, id string, report *ConversionReport) (bool, error) {
+func convertLegacyRoot(root, base, id string, buckets []string, report *ConversionReport) (bool, error) {
 	journal := filepath.Join(base, "v2", id)
 	if err := checkStoreDirectory(journal); err != nil {
 		return false, err
 	}
 	if _, err := os.Lstat(journal); err == nil {
-		_, _, err = projectFXTurns(journal, id, nil, func(fxRecord, string, json.RawMessage) error { return nil })
+		var fingerprint string
+		observe := func(r fxRecord) error {
+			if r.Kind == "set" && r.Key == "v1_source" {
+				fingerprint = ""
+				var source struct {
+					Fingerprint string
+					LeftOut     []json.RawMessage `json:"left_out"`
+					Total       uint64            `json:"left_out_total"`
+				}
+				if json.Unmarshal(r.Value, &source) == nil && source.Total == 0 && len(source.LeftOut) == 0 {
+					fingerprint = source.Fingerprint
+				}
+			}
+			return nil
+		}
+		_, _, err = projectFXTurns(journal, id, observe, func(fxRecord, string, json.RawMessage) error { return nil })
+		if err == nil {
+			cleanLegacyRoot(filepath.Join(base, id), fingerprint)
+		}
 		return false, err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
 	source := filepath.Join(base, id)
+	// Prefer an existing native session even if the v1 header changed.
+	for _, dir := range buckets {
+		f, err := openSnapshotFile(filepath.Join(dir, id+".json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		state, err := decodeSnapshot(f, id)
+		f.Close()
+		if err == nil {
+			cleanLegacyRoot(source, state.LegacyCleanupFingerprint)
+		}
+		return false, err
+	}
 	meta, err := readLegacyHeader(source, id)
 	if err != nil {
 		return false, fmt.Errorf("session.json can't be read in any format this fx knows (%s)", conversionHeaderError(err))
@@ -112,26 +150,16 @@ func convertLegacyRoot(root, base, id string, report *ConversionReport) (bool, e
 	if !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {
 		return false, ErrInvalidSessionFormat
 	}
-	// A published native snapshot may already be in use. Read it without
-	// taking the writer lease, just as the session inspector would.
-	dir, err := sessionDir(root, meta.Origin)
-	if err != nil {
-		return false, err
-	}
-	f, err := openSnapshotFile(filepath.Join(dir, id+".json"))
-	if err == nil {
-		defer f.Close()
-		_, err = decodeSnapshot(f, id)
-		return false, err
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
 	s, fresh, err := openV1Conversation(root, meta.Workspace, id, source, false, report)
 	if err != nil {
 		return false, err
 	}
-	return fresh, s.Close()
+	fingerprint := s.state.LegacyCleanupFingerprint
+	if err := s.Close(); err != nil {
+		return fresh, err
+	}
+	cleanLegacyRoot(source, fingerprint)
+	return fresh, nil
 }
 
 func conversionHeaderError(err error) string {

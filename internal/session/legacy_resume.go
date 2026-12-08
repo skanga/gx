@@ -120,6 +120,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	if child == nil {
+		state.LegacyCleanupFingerprint = legacyCleanupFingerprint(dir)
+	}
 	var hasTerminal bool
 	var children []legacyChild
 	var savedRules *savedPermissionState
@@ -184,6 +187,18 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		if err := family.checkResultFiles(dir, id, state.Operations); err != nil {
 			return err
 		}
+	}
+	if state.LegacyCleanupFingerprint != "" {
+		for _, op := range state.Operations {
+			r := op.Legacy
+			if r != nil && ((r.ResultMetadata != nil && r.Handle != "" && !r.HasBody) || (r.Replay != "" && r.ReplayFile == "")) {
+				state.LegacyCleanupFingerprint = ""
+				break
+			}
+		}
+	}
+	if len(family.leftOut) > 0 {
+		state.LegacyCleanupFingerprint = ""
 	}
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
