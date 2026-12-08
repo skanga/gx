@@ -115,16 +115,23 @@ func (r *chatReasoning) replay(calls []model.Call) (*model.ChatReplay, error) {
 }
 
 // A projected history may omit calls. Signed metadata travels only with the whole original batch.
-func replayChat(item object, m model.Message, binding, name string) ([]string, bool, error) {
+func chatReplayMatches(m model.Message, binding, name string) bool {
 	r := m.Chat
 	if r == nil || r.Binding != binding || r.Model != name || len(r.CallIDs) != len(m.Calls) {
-		return nil, false, nil
+		return false
 	}
 	for i, c := range m.Calls {
 		if c.ID != r.CallIDs[i] {
-			return nil, false, nil
+			return false
 		}
 	}
+	return true
+}
+func replayChat(item object, m model.Message, binding, name string) ([]string, bool, error) {
+	if !chatReplayMatches(m, binding, name) {
+		return nil, false, nil
+	}
+	r := m.Chat
 	invalid := errors.New("invalid saved chat reasoning")
 	if len(r.Parts) > maxChatReplay || !validJSONWithinDepth(r.Parts, 64) {
 		return nil, false, invalid

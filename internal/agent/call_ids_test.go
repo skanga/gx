@@ -10,7 +10,7 @@ import (
 	"gx/internal/session"
 )
 
-func TestPortableUniqueCallIDs(t *testing.T) {
+func TestStoredCallIDsKeepUsableProviderIdentities(t *testing.T) {
 	history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "call_0"}}}, {Role: "tool", ToolCallID: "gx_call_2"}}
 	reply := model.Message{Role: "assistant", Calls: []model.Call{{ID: "call_0"}, {ID: "gx_call_1"}, {ID: strings.Repeat("a", 65)}, {ID: "tool.read:7"}}}
 	for range 2 {
@@ -22,7 +22,7 @@ func TestPortableUniqueCallIDs(t *testing.T) {
 		for _, c := range message.Calls {
 			ids = append(ids, c.ID)
 		}
-		if !reflect.DeepEqual(ids, []string{"gx_call_3", "gx_call_1", "gx_call_4", "gx_call_5"}) {
+		if !reflect.DeepEqual(ids, []string{"gx_call_3", "gx_call_1", strings.Repeat("a", 65), "tool.read:7"}) {
 			t.Fatal(ids)
 		}
 	}

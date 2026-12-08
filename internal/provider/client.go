@@ -207,6 +207,10 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 }
 
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
+	return c.buildRequestWithIDs(name, endpointHash, effort, history, tools, effortLevels, nil)
+}
+
+func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string, requestIDs *map[string]string) (object, error) {
 	projected := false
 	for i, m := range history {
 		if m.CompactionHandoff && (m.Gateway == nil || c.Protocol != "gateway" || m.Gateway.Model != name) {
@@ -221,6 +225,21 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			history[i] = model.Message{Role: "user", Content: text}
 		}
 	}
+	if c.Connection != nil {
+		if c.responses() {
+			endpointHash = c.SessionConnectionID()
+		} else {
+			endpointHash = c.connectionBinding()
+		}
+	}
+	aliases, err := c.toolCallAliases(history, name, endpointHash)
+	if err != nil {
+		return nil, err
+	}
+	if requestIDs != nil {
+		*requestIDs = aliases
+	}
+	history = projectToolIDs(history, aliases)
 	history = carryContextNotes(history)
 	var body object
 	if c.google() {
@@ -230,24 +249,12 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 		return gatewayBody(name, history, tools, effortLevels), nil
 	}
 	if c.anthropic() {
-		var err error
 		body, err = c.anthropicBody(name, history, tools)
-		if err != nil {
-			return nil, err
-		}
 	} else {
-		if c.Connection != nil {
-			if c.responses() {
-				endpointHash = c.SessionConnectionID()
-			} else {
-				endpointHash = c.connectionBinding()
-			}
-		}
-		var err error
 		body, err = c.requestBody(name, endpointHash, history, tools)
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	if c.Connection == nil {
 		return body, nil
@@ -560,8 +567,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		options["reasoning_effort"] = effort
 	}
 	var sentEffort string
+	var requestIDs map[string]string
 	build := func(messages []model.Message) ([]byte, error) {
-		request, err := c.buildRequest(name, endpointHash, effort, messages, tools, effortLevels)
+		request, err := c.buildRequestWithIDs(name, endpointHash, effort, messages, tools, effortLevels, &requestIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -722,6 +730,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx))
 	}
 
+	reserveReplyAliases(&msg, view, requestIDs)
 	if cause := finishResponse(resp.Body); cause != nil {
 		var timeout *phaseTimeout
 		if errors.As(cause, &timeout) && ctx.Err() == nil {

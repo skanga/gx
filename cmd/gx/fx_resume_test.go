@@ -21,7 +21,7 @@ import (
 )
 
 // The offline provider only offers the edit after seeing the failed test
-// and its original tool-call ID in the resumed request.
+// paired with the shell call in the resumed request.
 type resumeRepairFixture struct{ requests int }
 
 func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -35,10 +35,15 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, err
 	}
+	const alias = "fx_c216cab2de2e56d547b4e6340edfc11a16bd7a07_0"
 	var delta any
 	finish := "tool_calls"
 	tool := func(name, args string) any {
-		return map[string]any{"tool_calls": []any{map[string]any{"id": fmt.Sprintf("repair%d", f.requests), "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}}
+		id := fmt.Sprintf("repair%d", f.requests)
+		if f.requests == 0 {
+			id = alias
+		}
+		return map[string]any{"tool_calls": []any{map[string]any{"id": id, "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}}
 	}
 	switch f.requests {
 	case 0:
@@ -51,14 +56,14 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 					original = true
 				}
 			case "assistant":
-				if len(m.Calls) == 1 && m.Calls[0].ID == "fx-shell" {
+				if len(m.Calls) == 1 && m.Calls[0].ID == alias {
 					call = original
 				}
 			case "tool":
 				if m.CallID == "unfinished" && strings.Contains(m.Content, "may have partly run") {
 					uncertain = true
 				}
-				if m.CallID == "fx-shell" && strings.Contains(m.Content, "want 5") {
+				if m.CallID == alias && strings.Contains(m.Content, "want 5") {
 					shellResults++
 					result = call
 				}
@@ -69,6 +74,10 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 		}
 		delta = tool("read_file", `{"path":"add.go"}`)
 	case 1:
+		latest := body.Messages[len(body.Messages)-1]
+		if latest.Role != "tool" || latest.CallID != "fx_call_1" {
+			return nil, fmt.Errorf("new result reused the earlier shell alias")
+		}
 		delta = tool("edit_file", `{"path":"add.go","old_string":"return a - b","new_string":"return a + b"}`)
 	case 2:
 		finish = "stop"
@@ -136,10 +145,10 @@ func repairFXJournal(t *testing.T, crashed bool) {
 	line(`"kind":"item","turn":1,"type":"user","data":{"text":"Fix the failing test","images":[]}`)
 	line(`"kind":"input_delivered","id":1`)
 	if crashed {
-		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"fx-shell","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
+		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"functions.read:0","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
 	}
-	line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"fx-shell","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
-	line(`"kind":"item","turn":1,"type":"tool_result","data":{"call_id":"fx-shell","tool_name":"shell","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, digest, len(failure))
+	line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"functions.read:0","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
+	line(`"kind":"item","turn":1,"type":"tool_result","data":{"call_id":"functions.read:0","tool_name":"shell","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, digest, len(failure))
 	if crashed {
 		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo repeated > duplicate\"}"}`)
 		journal.WriteString(`{"v":1,`)
@@ -199,6 +208,10 @@ func repairFXJournal(t *testing.T, crashed bool) {
 		if err != nil || !bytes.Contains(out, []byte("Fixed Add.")) {
 			t.Fatalf("continuation: %s (%v)", out, err)
 		}
+	}
+	detail, err := session.Inspect(profile, repo, id, 0)
+	if err != nil || len(detail.History) == 0 || detail.History[0].Execution.Steps[0].Calls[0].ID != "functions.read:0" {
+		t.Fatalf("stored shell ID changed: %v %v", detail, err)
 	}
 	if out, err := runTest(); err != nil {
 		t.Fatalf("after resume: %s (%v)", out, err)
