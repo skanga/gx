@@ -95,7 +95,7 @@ func (t *Terminal) folderTrust(ctx context.Context, args []string) (bool, error)
 
 func reviewHookListing(review profile.FolderHookReview, servers bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "/trust turns on these hooks in %s:\n", fetchSafeText(review.Workspace))
+	fmt.Fprintf(&b, "/trust turns on these hooks in %s:\n", terminalFieldText(review.Workspace))
 	last, lastLayer := "", ""
 	for _, h := range review.Hooks {
 		if last != h.File || lastLayer != h.Layer {
@@ -103,14 +103,14 @@ func reviewHookListing(review profile.FolderHookReview, servers bool) string {
 			if rel, err := filepath.Rel(review.Workspace, path); err == nil && filepath.IsLocal(rel) {
 				path = rel
 			}
-			fmt.Fprintf(&b, "  %s\n", fetchSafeText(path))
+			fmt.Fprintf(&b, "  %s\n", terminalFieldText(path))
 			last, lastLayer = h.File, h.Layer
 		}
 		fmt.Fprintf(&b, "    %s", h.Event)
 		if h.Matcher != nil {
-			fmt.Fprintf(&b, " %s", fetchSafeText(*h.Matcher))
+			fmt.Fprintf(&b, " %s", terminalFieldText(*h.Matcher))
 		}
-		fmt.Fprintf(&b, ": %s\n", fetchSafeText(h.Command))
+		fmt.Fprintf(&b, ": %s\n", terminalFieldText(h.Command))
 	}
 	if servers {
 		b.WriteString("It also trusts the servers in .mcp.json.\n")

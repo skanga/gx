@@ -33,7 +33,7 @@ func fetchTarget(raw string) (host, page string) {
 	if validScheme && err == nil && u.Hostname() != "" && !strings.HasSuffix(u.Host, ":") && !strings.Contains(authority, "\\") {
 		path, _, _ := strings.Cut(tail, "?")
 		path, _, _ = strings.Cut(path, "#")
-		return fetchSafeText(u.Host), fetchSafeText(strings.Trim(path, "/"))
+		return terminalFieldText(u.Host), terminalFieldText(strings.Trim(path, "/"))
 	}
 	if at := strings.LastIndexByte(body, '@'); at >= 0 {
 		body = "[redacted]@" + body[at+1:]
@@ -49,7 +49,7 @@ func fetchTarget(raw string) (host, page string) {
 			}
 		}
 	}
-	return "", fetchSafeText(prefix + redactFetchQuery(body))
+	return "", terminalFieldText(prefix + redactFetchQuery(body))
 }
 
 func redactFetchQuery(body string) string {
@@ -84,7 +84,7 @@ func redactFetchQuery(body string) string {
 
 var fetchSecretKeys = []string{"password", "passwd", "token", "api_key", "apikey", "secret", "authorization", "cookie", "signature", "credential", "access_key", "private_key"}
 
-func fetchSafeText(text string) string {
+func terminalFieldText(text string) string {
 	var b strings.Builder
 	for _, r := range text {
 		if unicode.IsControl(r) {

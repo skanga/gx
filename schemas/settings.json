@@ -23,6 +23,7 @@
     "experimental": {
       "type": "object",
       "properties": {
+        "sandbox_execution": {"type": "boolean", "default": false, "description": "Enable experimental sandbox execution settings."},
         "hooks": {"type": "boolean", "default": false, "description": "Run approved command hooks during compaction."}
       }
     },

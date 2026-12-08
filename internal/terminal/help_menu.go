@@ -19,7 +19,7 @@ var helpGroups = []struct {
 	{"Model", "/model /effort /fast /ultrafast"},
 	{"Appearance", "/settings /statusline /theme /sound"},
 	{"Security", "/permissions /allowlist /mode"},
-	{"Workspace", "/workspace /shell"},
+	{"Workspace", "/workspace /shell /sandbox"},
 	{"Media", "/image /images /paste"},
 	{"Extensions", "/mcp /mods /skills /hook /trust"},
 }

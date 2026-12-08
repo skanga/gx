@@ -31,7 +31,7 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"config", "set", "tool_placement.read_file", "t"}, "toolbox\n"},
 		{[]string{"config", "set", "theme", "ge"}, "geist\n"},
 		{[]string{"config", "set", "session_titles", "f"}, "false\n"},
-		{[]string{"config", "set", "exp"}, "experimental.hooks\n"},
+		{[]string{"config", "set", "exp"}, "experimental.hooks\nexperimental.sandbox_execution\n"},
 		{[]string{"config", "get", "theme", ""}, ""},
 		{[]string{"config", "schema", "--"}, "--help\n--project\n"},
 		{[]string{"--context-limit", "skill_file_bytes=0", "config", "set", "max_"}, "max_agent_steps\nmax_tool_result_bytes\n"},

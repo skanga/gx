@@ -4502,6 +4502,49 @@ assert [json.loads(r["messages"][-1]["content"])["state"] for r in requests[1:]]
 t.close()
 requests.clear()
 
+# Sandbox setup reads live profile choices, then submits one ordinary user turn.
+sandbox_home = tmp / "sandbox-setup"
+sandbox_env = {"GX_HOME": str(sandbox_home)}
+steps = []
+t = Terminal(extra_env=sandbox_env)
+t.send(b"/sandbox setup")
+t.expect(b"Remote commands are off.")
+t.expect(b"gx> ")
+assert not requests
+for k, v in [("experimental.sandbox_execution", "true"), ("sandbox_team", "new-team"), ("sandbox_project", "web")]:
+    subprocess.run([binary, "config", "set", k, v], env=dict(os.environ, **sandbox_env),
+                   cwd=repo, capture_output=True, check=True)
+sandbox_dir = sandbox_home / "sandbox"
+sandbox_dir.mkdir(exist_ok=True)
+(sandbox_dir / "config.json").write_text(json.dumps({"remote": {
+    "backend": "vercel", "team_id": "team_1", "team_slug": "old-team",
+    "project_id": "prj_1", "project_name": "old-project", "user_id": "usr_1",
+    "confirmed_at": "2026-11-28T10:00:00Z"}}))
+t.send(b"/sandbox setup")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert len(requests) == 1
+setup_message = requests[0]["messages"][-1]
+assert setup_message["role"] == "user"
+for snippet in ("sandbox_team: new-team", "sandbox_project: web", "Last destination used: old-team / old-project",
+                "vercel teams ls", "vercel project ls --scope <team>", str(binary) + " config set sandbox_team <slug>"):
+    assert snippet in setup_message["content"], setup_message
+t.close()
+requests.clear()
+
+# A command with nonlocal placement must never fall back to the host shell.
+(sandbox_dir / "config.json").write_text(json.dumps({"rules": [{"command": "touch *", "runner": "remote"}]}))
+steps = [("shell", {"command": "touch misplaced-sandbox-command"})]
+t = Terminal(extra_env=sandbox_env, flags=("-mode", "full-access"))
+t.send(b"Run the remote test.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert len(requests) == 2
+assert "requires the remote runner" in requests[-1]["messages"][-1]["content"]
+assert not (repo / "misplaced-sandbox-command").exists()
+t.close()
+requests.clear()
+
 # Reload is deferred until a captured shell runs. A tool call can request it too.
 requests.clear()
 steps = [("shell", {"profile": "user", "command": "printf snapshot-ready", "reload": True})]

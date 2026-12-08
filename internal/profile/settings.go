@@ -324,10 +324,12 @@ const CollapseToolCalls = "collapse_tool_calls"
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
+const SandboxExecution = "experimental.sandbox_execution"
+
 const HooksSetting = "experimental.hooks"
 
 func DefaultJSONBool(key string) bool {
-	return key != CollapseToolCalls && key != MessageBackground && key != HooksSetting
+	return key != CollapseToolCalls && key != MessageBackground && key != HooksSetting && key != SandboxExecution
 }
 
 func JSONBoolSetting(storage, key string) (bool, bool, error) {

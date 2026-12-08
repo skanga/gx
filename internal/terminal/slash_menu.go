@@ -90,7 +90,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
+	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -192,10 +192,12 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) {
-	if m.command == "/mods" || m.command == "/hook" || m.command == "/shell" {
+	if m.command == "/mods" || m.command == "/hook" || m.command == "/shell" || m.command == "/sandbox" {
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
 		if m.command == "/hook" {
 			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust", "test", "log"}
+		} else if m.command == "/sandbox" {
+			verbs = []string{"setup"}
 		} else if m.command == "/shell" {
 			verbs = []string{"reload"}
 		}

@@ -17,10 +17,13 @@ import (
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/runner"
 	"gx/internal/webfetch"
 )
 
 type Workspace struct {
+	sandbox               *runner.Config
+	sandboxErr            error
 	WebEvents             webfetch.Events
 	WebArtifacts          webfetch.ArtifactStore
 	fetchCache            *webfetch.Cache
@@ -94,6 +97,17 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	w, err := Open(root, authPath)
 	if err != nil {
 		return nil, err
+	}
+	enabled, _, settingErr := profile.JSONBoolSetting(storage, profile.SandboxExecution)
+	if settingErr != nil {
+		w.sandboxErr = settingErr
+	} else if enabled {
+		cfg, err := runner.ReadConfig(storage)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			w.sandboxErr = err
+		} else {
+			w.sandbox = &cfg
+		}
 	}
 	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
 	w.LaunchDirectory = cwd
@@ -604,6 +618,14 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		if !info.IsDir() {
 			return nil, fmt.Errorf("shell cwd must be a directory: %s", target)
+		}
+		if w.sandboxErr != nil {
+			return nil, fmt.Errorf("gx could not read the sandbox configuration: %w", w.sandboxErr)
+		}
+		if w.sandbox != nil {
+			if target := w.sandbox.Placement(w.Root, run.Command, ""); target != "local" {
+				return nil, fmt.Errorf("the command requires the %s runner, which is unavailable", target)
+			}
 		}
 		if run.TTY && !supportsShellTTY {
 			return nil, shellProblem("Interactive shell terminals are unavailable on this platform.", nil)

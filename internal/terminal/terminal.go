@@ -62,6 +62,7 @@ const help = `/help                 Show commands and keys
 /hook <verb>          Inspect hooks and manage their workspace state
 /mcp list             List MCP servers and project approval status
 ` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+/sandbox setup        Choose the Vercel team and project for remote commands
 /shell reload         Reload startup files for the next shell command
 /workspace [list|add PATH|remove PATH|clear]   Manage additional directories
 /copy [all|target]    Copy the latest reply or a named excerpt
@@ -5094,6 +5095,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					result <- err
 				}(done)
 				continue
+			}
+			if len(fields) > 0 && fields[0] == "/sandbox" {
+				prompt, notice := sandboxSetup(t.Storage, fields[1:])
+				if notice != "" {
+					t.print(notice + "\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				line = prompt
+				t.printUserMessage(prefix, line, nil)
 			}
 			if strings.HasPrefix(line, "/") {
 				priorID := t.Agent.Session.ID()
