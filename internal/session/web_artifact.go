@@ -21,7 +21,7 @@ func (s *Session) webArtifactDir() (string, error) {
 	if s.memory || s.lock == nil {
 		return "", os.ErrClosed
 	}
-	dir, err := s.filesDir(s.id)
+	dir, err := sessionFilesDir(s.canonicalProfile, s.id)
 	if err != nil {
 		return "", err
 	}
@@ -62,16 +62,15 @@ func (s *Session) WebArtifactPath(handle string) (string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.webArtifactDir(); err != nil {
-		return "", err
-	}
-	digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
-	// Return the same pinned path that was checked, even if a profile
-	// ancestor was reached through a filesystem alias.
-	canonical := filepath.Join(s.canonicalProfile, "session-files", s.id, "blobs", digest)
-	f, err := safepath.Open(canonical, false)
+	dir, err := s.webArtifactDir()
 	if err != nil {
 		return "", err
 	}
-	return canonical, f.Close()
+	digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
+	path := filepath.Join(dir, digest)
+	f, err := safepath.Open(path, false)
+	if err != nil {
+		return "", err
+	}
+	return path, f.Close()
 }

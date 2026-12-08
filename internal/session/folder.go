@@ -79,10 +79,14 @@ func ensureFilesDir(dir string) (string, error) {
 }
 
 func (s *Session) filesDir(id string) (string, error) {
+	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
+	return sessionFilesDir(root, id)
+}
+
+func sessionFilesDir(root, id string) (string, error) {
 	if !validID(id) {
 		return "", ErrUnsafeRecoveryPath
 	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
 	dir, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
