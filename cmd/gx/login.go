@@ -50,7 +50,7 @@ func loginGoogle(ctx context.Context, activate func(context.Context, string) err
 // Bare login and logout keep their original Codex behavior.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [codex | vercel [--api-key] | google [--api-key]]"
+	usage := "gx login [codex | grok | vercel [--api-key] | google [--api-key]]"
 	if verb == "logout" {
 		usage = "gx logout [codex | vercel | grok | google [--disconnect]]"
 	}
@@ -76,6 +76,31 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 		if warning != "" {
 			fmt.Fprintln(os.Stderr, warning)
+		}
+		return true, err
+	}
+	if verb == "login" && len(args) == 1 && args[0] == "grok" {
+		ctx, stop := askContext()
+		defer stop()
+		err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+			err := gateway.GrokLogin(ctx, func(link string) {
+				fmt.Fprintln(os.Stdout, "Open this URL to sign in with Grok:")
+				fmt.Fprintln(os.Stdout, link)
+				fmt.Fprintln(os.Stdout, "\nWaiting for browser authorization...")
+				fmt.Fprintln(os.Stdout, "Paste the code shown by xAI and press enter if the browser doesn't return.")
+				if os.Getenv("GX_NO_OPEN_BROWSER") == "" {
+					mcp.OpenBrowser(ctx, link)
+				}
+			}, terminal.NewLimitedPromptReader(os.Stdin, 4096))
+			if err == nil {
+				fmt.Println("Signed in to Grok.")
+				_ = gateway.RetryGrokSignOuts(ctx)
+			}
+			return err
+		})
+		var interrupted terminal.ExitSignal
+		if errors.As(context.Cause(ctx), &interrupted) {
+			return true, interrupted
 		}
 		return true, err
 	}

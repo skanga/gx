@@ -78,45 +78,12 @@ func validStoredText(s string) bool {
 // Check the same directory and file constraints used when saving, before the
 // browser can issue a grant. A first login may need to create the profile.
 func checkSignInStorage(ctx context.Context, path string) error {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		f, err := safepath.Open(dir, true)
-		if errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(dir) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		info, err := f.Stat()
-		f.Close()
-		if err != nil {
-			return err
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0300 != 0300 {
-			return errors.New("profile directory requires owner write and search permissions")
-		}
-		break
+	if err := safepath.CheckLoginFile(path); err != nil {
+		return err
 	}
 	if sessionInKeychain(path) {
 		_, err := keychainPresence(ctx, path)
 		return err
-	}
-	f, err := safepath.OpenSessionFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0200 == 0 {
-		return errors.New("Google session file is read-only")
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-		return errors.New("Google session file requires permissions 0600")
 	}
 	return nil
 }

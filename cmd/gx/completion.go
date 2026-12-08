@@ -87,7 +87,7 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 
 var completionCommands = map[string]string{
 	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
-	"login": "codex vercel google", "logout": "codex vercel google grok",
+	"login": "codex vercel google grok", "logout": "codex vercel google grok",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help",
