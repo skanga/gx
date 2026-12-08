@@ -104,6 +104,7 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 }
 
 type legacyInlineTurn struct {
+	compacted          *CompactedSummary
 	LogPath            *string `json:"log_path"`
 	ExpectURL          *bool   `json:"expect_url"`
 	URL                *string
@@ -158,11 +159,44 @@ func (t *legacyInlineTurn) restoreBackgroundRecord() error {
 	return nil
 }
 
+// The fx converter carries the summary and its two counters into a compaction
+// event. Archived root messages and permission feedback are not replayed.
+func readInlineSummary(raw json.RawMessage) (*CompactedSummary, error) {
+	var saved struct {
+		Kind             string
+		Summary          *string
+		Removed          *int     `json:"removed_turn_count"`
+		Count            *int     `json:"compaction_count"`
+		RootMessages     []string `json:"root_user_messages"`
+		RootComplete     *bool    `json:"root_user_messages_complete"`
+		Feedback         []string `json:"permission_feedback"`
+		FeedbackComplete *bool    `json:"permission_feedback_complete"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&saved) != nil || saved.Summary == nil || saved.Removed == nil || *saved.Removed < 0 || saved.Count == nil || *saved.Count < 0 {
+		return nil, ErrInvalidSessionFormat
+	}
+	return &CompactedSummary{Summary: *saved.Summary, Removed: *saved.Removed, Compactions: *saved.Count}, nil
+}
+
 // readInlineTurns translates saved turns into the events used for journal replay.
 func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 	turns := make([]legacyInlineTurn, len(m.History))
 	for i, raw := range m.History {
 		turn := &turns[i]
+		var tag struct{ Kind string }
+		if json.Unmarshal(raw, &tag) != nil {
+			return ErrInvalidSessionFormat
+		}
+		if tag.Kind == "compacted_summary" {
+			summary, err := readInlineSummary(raw)
+			if err != nil {
+				return err
+			}
+			turn.compacted = summary
+			continue
+		}
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(turn); err != nil {
@@ -189,6 +223,13 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 	}
 	repairInlineImageIDs(turns)
 	for _, turn := range turns {
+		if turn.compacted != nil {
+			data, _ := json.Marshal(turn.compacted)
+			if err := emit(0, "legacy_inline_compaction", data); err != nil {
+				return err
+			}
+			continue
+		}
 		var partial *string
 		if json.Unmarshal(turn.Assistant, &partial) != nil {
 			return ErrInvalidSessionFormat
@@ -366,6 +407,14 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 		badFrame := func() error {
 			return fmt.Errorf("session %s can't be read: %s line %d does not fit its turn (InvalidConversationFrame); run `gx doctor`", result.ID, file, seq)
 		}
+		if name == "legacy_inline_compaction" {
+			var summary CompactedSummary
+			if turn != nil || json.Unmarshal(data, &summary) != nil {
+				return badFrame()
+			}
+			result.History = append(result.History, InspectTurn{Kind: "compacted_summary", CompactedSummary: &summary})
+			return nil
+		}
 		if name == "context_checkpoint" {
 			var saved struct {
 				Covers  *int `json:"covers_through_seq"`
@@ -374,6 +423,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if json.Unmarshal(data, &saved) != nil || saved.Covers == nil || saved.Summary == "" || *saved.Covers < checkpoint || *saved.Covers >= seq {
 				return badFrame()
 			}
+			checkpoint = *saved.Covers
 			if len(step.Calls) != 0 {
 				return badFrame()
 			}
@@ -383,7 +433,6 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			removed := len(result.History) - compactions
 			compactions++
 			result.History = append(result.History, InspectTurn{Kind: "compacted_summary", CompactedSummary: &CompactedSummary{Summary: saved.Summary, Removed: removed, Compactions: compactions}})
-			checkpoint = *saved.Covers
 			return nil
 		}
 		if name == "file_review" {

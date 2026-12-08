@@ -221,6 +221,9 @@ func repairInlineImageIDs(turns []legacyInlineTurn) {
 				used[im.ID] = true
 			}
 		}
+		if turn.compacted != nil {
+			continue
+		}
 		text := *turn.User.Text
 		for offset := 0; offset < len(text); {
 			pos := strings.Index(text[offset:], prefix)
@@ -254,6 +257,9 @@ func repairInlineImageIDs(turns []legacyInlineTurn) {
 	}
 	next := 1
 	for i, turn := range turns {
+		if turn.compacted != nil {
+			continue
+		}
 		text := *turn.User.Text
 		var b strings.Builder
 		cursor := 0

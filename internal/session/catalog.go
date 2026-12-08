@@ -87,6 +87,9 @@ func summarize(s snapshot, created int64) *displaySummary {
 		preview := capped(strings.Join(lines, "\n"))
 		d.Preview = &preview
 	}
+	if d.Turns == 0 && len(s.Checkpoints) > 0 {
+		d.Turns = 1
+	}
 	if s.Title != "" {
 		d.Title = s.Title
 	}

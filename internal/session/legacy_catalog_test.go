@@ -331,3 +331,100 @@ func TestInlineBackgroundCommandRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineCompactionHistoryAndContext(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	id := "inline-cuts"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	type obj = map[string]any
+	cut := func(summary string, n int) obj {
+		return obj{"kind": "compacted_summary", "summary": summary, "removed_turn_count": n + 5, "compaction_count": n + 2, "root_user_messages": []string{"archived evidence"}, "permission_feedback_complete": false}
+	}
+	turn := func(prompt string) obj {
+		return obj{"kind": "assistant", "user": obj{"text": prompt}, "assistant": "answer"}
+	}
+	history := []obj{cut("first handoff", 0), turn("covered prompt"), cut("second handoff", 1), turn("retained prompt")}
+	data, err := json.Marshal(obj{"schema_version": 2, "created_at_ms": 1, "updated_at_ms": 2, "id": id, "workspace_root": repo, "history_len": len(history), "history": history})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	check := func(converted bool) {
+		t.Helper()
+		d, err := Inspect(root, repo, id, 0)
+		requireOK(t, err)
+		wantUpdated := int64(2)
+		if converted {
+			wantUpdated = 1
+		}
+		if d.Updated != wantUpdated {
+			t.Fatalf("updated %d, want %d", d.Updated, wantUpdated)
+		}
+		if len(d.History) != 4 {
+			t.Fatal(d.History)
+		}
+		for i, want := range []string{"first handoff", "second handoff"} {
+			summary := d.History[i*2].CompactedSummary
+			removed, count := i+5, i+2
+			if converted {
+				removed, count = i, i+1
+			}
+			if summary == nil || summary.Summary != want || summary.Removed != removed || summary.Compactions != count {
+				t.Fatal(summary)
+			}
+		}
+	}
+	check(false)
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(dir))
+	check(true)
+	s, err = OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	messages := s.ContextMessages()
+	if len(messages) != 3 || !strings.Contains(messages[0].Content, "second handoff") || messages[1].Content != "retained prompt" || messages[2].Content != "answer" {
+		t.Fatal(messages)
+	}
+}
+
+func TestInlineSummaryOnlySession(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "summary-only"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	type obj = map[string]any
+	cut := obj{"kind": "compacted_summary", "summary": "legacy", "removed_turn_count": 2, "compaction_count": 1}
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(obj{"schema_version": 1, "id": id, "workspace_root": repo, "conversation_language": "en", "created_at_ms": 1, "updated_at_ms": 2, "history_len": 1, "history": []obj{cut}})
+		requireOK(t, err)
+		requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	}
+	cut["summary"] = obj{"encoding": "base64", "data": "/w=="}
+	save()
+	if _, err := OpenStoredID(root, repo, id); !errors.Is(err, ErrInvalidSessionFormat) {
+		t.Fatal(err)
+	}
+	if _, err := openSnapshot(root, repo, id); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	cut["summary"] = "legacy"
+	save()
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(dir))
+	row, err := LatestSummary(root, repo)
+	requireOK(t, err)
+	if row.ID != id || row.Turns != 1 {
+		t.Fatal(row)
+	}
+	s, err = OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	m := s.ContextMessages()
+	if len(m) != 1 || !strings.Contains(m[0].Content, "legacy") {
+		t.Fatal(m)
+	}
+}

@@ -174,7 +174,14 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 	if m.Version < 4 {
 		state.ImportedUsage = &model.Usage{Input: m.TotalInput, Output: m.TotalOutput}
-		if err := s.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, m.readInlineTurns); err != nil {
+		// Inline history has no per-turn completion times. fx timestamps these
+		// events at creation when converting them into a journal.
+		created := max(m.Created, 0)
+		read := func(emit legacyEventSink) error {
+			return m.readInlineTurns(func(_ int64, kind string, data json.RawMessage) error { return emit(created, kind, data) })
+		}
+		m.Created, m.Updated = created, created
+		if err := s.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, read); err != nil {
 			return err
 		}
 	} else {
@@ -234,11 +241,18 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		}
 	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)
+	if m.Version < 4 && activity == 0 {
+		activity = 1
+	}
 	title := m.Title
 	if title == "" {
 		title = "Untitled session"
 	}
-	return s.saveWithSummary(state, activity, &displaySummary{Created: m.Created, Title: title, Turns: len(state.TurnSeals)})
+	turns := len(state.TurnSeals)
+	if turns == 0 && len(state.Checkpoints) > 0 {
+		turns = 1
+	}
+	return s.saveWithSummary(state, activity, &displaySummary{Created: m.Created, Title: title, Turns: turns})
 }
 
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
@@ -401,6 +415,17 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if len(step.Calls) != 0 {
 				return ErrInvalidSessionFormat
 			}
+			checkpoints++
+		case "legacy_inline_compaction":
+			var summary CompactedSummary
+			if prompt != nil || json.Unmarshal(data, &summary) != nil {
+				return ErrInvalidSessionFormat
+			}
+			cut := Checkpoint{End: len(state.Messages), Notes: summary.Summary, Folded: true, FX: &fxCheckpoint{ArchiveAfter: len(state.TurnSeals)}}
+			if err := cut.restoreFXReplay(); err != nil {
+				return err
+			}
+			state.Checkpoints = append(state.Checkpoints, cut)
 			checkpoints++
 		case "fx_compacted":
 			checkpoints++
