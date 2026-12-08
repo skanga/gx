@@ -202,6 +202,15 @@ func TestBuiltinRemoteRepair(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(state, backJournalName+".damaged")); err != nil || string(b) != "damaged journal\n" {
 		t.Fatalf("damaged journal: %q, %v", b, err)
 	}
+	// Simulate unavailable pending storage. Cleanup diagnostics must preserve
+	// the command's exit status and explain the effect on the next run.
+	if err := os.RemoveAll(filepath.Join(state, "pending")); err != nil {
+		t.Fatal(err)
+	}
+	backPut(t, state, "pending", "unavailable")
+	if log := invoke("exit 7", 7); !strings.Contains(log, "could not record the files this run left in the sandbox") || !strings.Contains(log, "the next run may not bring them back") {
+		t.Fatal(log)
+	}
 	c := exec.Command("go", "test", "./...")
 	c.Dir = root
 	if b, err := c.CombinedOutput(); err != nil {

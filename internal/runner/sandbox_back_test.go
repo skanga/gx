@@ -46,7 +46,14 @@ func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
 	}
 	const id = "0123456789abcdef"
 	const stamp = "fx-stamp-" + id
-	backPut(t, remote, ".git/"+stamp, "")
+	// The oldest stopped command starts the ordinary-file window. The first
+	// completed command whose download failed supplies the output baseline.
+	const interrupted = "0000000000000002"
+	const completed = "0000000000000003"
+	const damaged = "0000000000000004"
+	for _, run := range []string{id, interrupted, completed, damaged} {
+		backPut(t, remote, ".git/fx-stamp-"+run, "")
+	}
 	backPut(t, remote, ".git/fx-bring-back", "outputs\x00")
 	backPut(t, remote, ".git/fx-pushed", "test.go\x00edited\x00deleted\x00")
 	time.Sleep(60 * time.Millisecond)
@@ -80,6 +87,15 @@ func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
 	if err := client.savePendingBack("0000000000000001", 1, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := client.savePendingBack(interrupted, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.savePendingBack(completed, 3, baseline); err != nil {
+		t.Fatal(err)
+	}
+	// A missing start time must not cause this record to win the baseline
+	// selection with a fabricated start time of zero.
+	backPut(t, state.Name(), "pending/"+damaged, `{"stamp":"fx-stamp-`+damaged+`","baseline":[]}`)
 	prev := http.DefaultTransport
 	defer func() { http.DefaultTransport = prev }()
 	http.DefaultTransport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
@@ -118,7 +134,7 @@ func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
 		events.WriteString(`{"command":{"id":"return","exitCode":0}}`)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(&events)}, nil
 	})
-	rep, err := client.returnWorkspace(ctx, sandboxSession{ID: "s"}, root, id, []string{"outputs"}, baseline)
+	rep, err := client.returnWorkspace(ctx, sandboxSession{ID: "s"}, root, id, []string{"outputs"}, map[string]backFile{})
 	if err != nil || rep.Written != 3 || rep.Kept != 3 {
 		t.Fatalf("report=%+v err=%v", rep, err)
 	}
@@ -126,11 +142,14 @@ func TestBackTransferRespectsCheckoutEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.spent) != 1 || m.spent[0] != stamp {
+	if strings.Join(m.spent, ",") != strings.Join([]string{stamp, "fx-stamp-" + interrupted, "fx-stamp-" + completed}, ",") {
 		t.Fatal(m.spent)
 	}
 	if pending, err := client.pendingBackRuns(); err != nil || len(pending) != 0 {
 		t.Fatal(pending, err)
+	}
+	if _, err := os.Stat(filepath.Join(state.Name(), "pending", damaged)); err != nil {
+		t.Fatalf("invalid record should be left alone: %v", err)
 	}
 	for name, want := range map[string]string{"test.go": "fixed", "created": "new", "outputs/log": "remote log", "edited": "local", "outputs/changed": "local update"} {
 		b, err := os.ReadFile(filepath.Join(root, name))
@@ -347,5 +366,43 @@ func TestManifestRecordLimitCountsRepeatedMembers(t *testing.T) {
 	}
 	if validManifestRecords(json.RawMessage(atLimit + "," + field + "}")) {
 		t.Fatal("accepted a manifest with 100,001 members")
+	}
+}
+
+func TestPendingBackRunSelection(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	s := persistentSandbox{dir: dir}
+	put := func(id int, fields string) {
+		name := fmt.Sprintf("%016x", id)
+		backPut(t, dir.Name(), "pending/"+name, `{"stamp":"fx-stamp-`+name+`",`+fields+`}`)
+	}
+	put(1, `"started_ms":8,"baseline":[]`)
+	put(2, `"started_ms":-3`)
+	put(3, `"started_ms":4,"baseline":[{"rel":"out/result","mtime_ns":-1,"size":0}]`)
+	for i, fields := range []string{
+		`"baseline":[]`, `"started_ms":null`, `"STARTED_MS":0`, `"started_ms":0,"baseline":{}`,
+		`"started_ms":0,"baseline":[{"rel":"out","mtime_ns":0}]`,
+		`"started_ms":0,"baseline":[{"rel":"out","size":0}]`,
+		`"started_ms":0,"baseline":[{"rel":"out","size":-1,"mtime_ns":0}]`,
+		`"started_ms":0,"baseline":[{"rel":"","size":0,"mtime_ns":0}]`,
+		`"started_ms":0,"baseline":[{"rel":"` + strings.Repeat("x", 1025) + `","size":0,"mtime_ns":0}]`,
+	} {
+		put(i+4, fields)
+	}
+	runs, err := s.pendingBackRuns()
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("runs=%v err=%v", runs, err)
+	}
+	if runs[0].Started != -3 || runs[0].Baseline != nil || runs[1].Started != 4 || len(runs[1].Baseline) != 1 ||
+		runs[1].Baseline[0] != (backFile{"out/result", 0, -1}) || runs[2].Started != 8 || runs[2].Baseline == nil {
+		t.Fatalf("unexpected recovery order or baseline: %#v", runs)
+	}
+	put(4, `"started_ms":0,"other":"`+strings.Repeat("x", 4<<20)+`"`)
+	if _, err := s.pendingBackRuns(); err == nil {
+		t.Fatal("accepted pending record over 4 MiB")
 	}
 }

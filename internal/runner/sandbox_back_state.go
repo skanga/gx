@@ -152,6 +152,40 @@ func (s persistentSandbox) savePendingBack(runID string, started int64, baseline
 	return replaceRecord(dir, runID, b)
 }
 
+// An absent baseline belongs to an interrupted command. A present, empty one
+// belongs to a completed command and can select the output recovery window.
+func parsePendingBackRun(data []byte, id string) (pendingBackRun, bool) {
+	var fields map[string]json.RawMessage
+	var p pendingBackRun
+	var started *int64
+	if !jsonwire.Valid(data) || json.Unmarshal(data, &fields) != nil ||
+		json.Unmarshal(fields["stamp"], &p.Stamp) != nil || p.Stamp != "fx-stamp-"+id ||
+		json.Unmarshal(fields["started_ms"], &started) != nil || started == nil {
+		return p, false
+	}
+	p.Started = *started
+	raw := fields["baseline"]
+	if raw == nil || string(raw) == "null" {
+		return p, true
+	}
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || len(rows) > 10000 {
+		return p, false
+	}
+	p.Baseline = make([]backFile, 0, len(rows))
+	for _, row := range rows {
+		var rel string
+		var size, mtime *int64
+		if json.Unmarshal(row["rel"], &rel) != nil || rel == "" || len(rel) > 1024 ||
+			json.Unmarshal(row["size"], &size) != nil || size == nil || *size < 0 ||
+			json.Unmarshal(row["mtime_ns"], &mtime) != nil || mtime == nil {
+			return p, false
+		}
+		p.Baseline = append(p.Baseline, backFile{rel, *size, *mtime})
+	}
+	return p, true
+}
+
 func (s persistentSandbox) pendingBackRuns() ([]pendingBackRun, error) {
 	dir, err := safepath.Open(filepath.Join(s.dir.Name(), "pending"), true)
 	if errors.Is(err, os.ErrNotExist) {
@@ -170,15 +204,15 @@ func (s persistentSandbox) pendingBackRuns() ([]pendingBackRun, error) {
 		if !e.Type().IsRegular() || !lowerHex(e.Name(), 16) {
 			continue
 		}
-		b, err := readBounded(filepath.Join(dir.Name(), e.Name()), 16<<20)
+		b, err := readBounded(filepath.Join(dir.Name(), e.Name()), 4<<20)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		var p pendingBackRun
-		if !jsonwire.Valid(b) || json.Unmarshal(b, &p) != nil || p.Stamp != "fx-stamp-"+e.Name() || len(p.Baseline) > 10000 {
+		p, ok := parsePendingBackRun(b, e.Name())
+		if !ok {
 			continue
 		}
 		result = append(result, p)

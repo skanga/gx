@@ -135,7 +135,7 @@ func (s persistentSandbox) runRemote(ctx context.Context, run builtinRun, stdout
 	}
 	pending := func(files map[string]backFile) {
 		if e := s.savePendingBack(id, start, files); e != nil {
-			fmt.Fprintln(stderr, "gx: could not save the pending run:", gateway.SafeLine(e.Error()))
+			fmt.Fprintf(stderr, "gx: could not record the files this run left in the sandbox: %s; the next run may not bring them back\n", gateway.SafeLine(e.Error()))
 		}
 	}
 	if err != nil {
