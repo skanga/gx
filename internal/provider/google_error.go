@@ -149,6 +149,13 @@ func geminiWaitSeconds(digits string) uint64 {
 	return seconds
 }
 
+// GoogleDailyLimit identifies a daily quota separately from a transient rate limit.
+type GoogleDailyLimit struct {
+	httpFailure
+	Model string
+	Plan  bool
+}
+
 func googleRateLimit(detail googleErrorDetail, name, header string, plan bool) error {
 	var wait uint64
 	headerOK := googleHeaderSeconds.MatchString(strings.TrimSpace(header))
@@ -214,5 +221,5 @@ func googleRateLimit(detail googleErrorDetail, name, header string, plan bool) e
 	if plan {
 		notice += " Or use a Gemini API key: gx login google --api-key."
 	}
-	return httpFailure{status: 429, quota: true, detail: notice}
+	return &GoogleDailyLimit{httpFailure: httpFailure{status: 429, quota: true, detail: notice}, Model: name, Plan: plan}
 }

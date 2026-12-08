@@ -14,13 +14,19 @@ import (
 	"gx/internal/session"
 )
 
-// SwitchModelRequest returns a failed interactive prompt to its composer.
-type SwitchModelRequest struct {
-	Prompt model.Message
-	Query  string
+// RecoveryPickerRequest returns a failed interactive prompt to its composer.
+type RecoveryPickerRequest struct {
+	Prompt       model.Message
+	Query        string
+	UseGeminiKey bool
 }
 
-func (*SwitchModelRequest) Error() string { return "switch to another model" }
+func (r *RecoveryPickerRequest) Error() string {
+	if r.UseGeminiKey {
+		return "use a Gemini API key"
+	}
+	return "switch to another model"
+}
 
 func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, budgetCost time.Duration) {
 	if failure.Cause == "offline" {
@@ -47,7 +53,9 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 	notice := r.CreditsNotice
 	state := "has a question"
 	parentNote := "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them."
-	if r.AwaitFilterChoice {
+	if r.Cause == "daily_limit" {
+		parentNote = "gx: my last request failed and waits for the user (Daily limit reached). Only the user can continue it from their view, so tell them."
+	} else if r.AwaitFilterChoice {
 		notice = "Blocked by the content filter · press Esc and rephrase"
 		parentNote = "gx: my last request failed and waits for the user (Blocked by the content filter). Only the user can continue it from their view, so tell them."
 	} else if r.AwaitShorterRequest {
@@ -59,6 +67,9 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
 	}
 	if a.ContinueAfterFailure == nil {
+		if r.Cause == "daily_limit" {
+			return errors.New(notice)
+		}
 		if r.AwaitFilterChoice {
 			return errors.New("gateway output blocked by content filter")
 		}
@@ -88,8 +99,8 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		a.Print(notice + "\n")
 	}
 	for {
-		err := a.ContinueAfterFailure(ctx, a.agentName, r.Cause)
-		var change *SwitchModelRequest
+		err := a.ContinueAfterFailure(ctx, a.agentName, *r)
+		var change *RecoveryPickerRequest
 		if a.parentAgent == nil || !errors.As(err, &change) {
 			if err != nil {
 				return err
@@ -329,8 +340,12 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		}
 		rejected := errors.Is(err, model.ErrRequestRejected)
 		tooLong := afterOverflow && errors.Is(err, model.ErrContextOverflow)
-		if a.ContinueAfterFailure != nil && (tooLong || rejected || errors.Is(err, model.ErrOutOfCredits)) {
-			if tooLong {
+		var daily *provider.GoogleDailyLimit
+		if a.ContinueAfterFailure != nil && (errors.As(err, &daily) || tooLong || rejected || errors.Is(err, model.ErrOutOfCredits)) {
+			if daily != nil {
+				r.Cause, r.CreditsNotice = "daily_limit", daily.Error()
+				r.DailyLimitModel, r.OfferGeminiKey = daily.Model, daily.Plan
+			} else if tooLong {
 				r.Cause, r.AwaitShorterRequest = "too_long", true
 			} else if rejected {
 				r.Cause, r.RejectedNotice = "invalid_request", err.Error()

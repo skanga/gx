@@ -195,6 +195,7 @@ gateway_attempts = []
 credit_turns = []
 rejected_root_calls = []
 oversized_child_requests = []
+google_daily_calls = []
 oversized_root_requests = []
 filtered_child_requests = []
 rejected_child_calls = []
@@ -243,6 +244,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/v1beta/models?"):
+            assert self.headers.get("x-goog-api-key") == "fixture-daily-key"
+            self.mcp_reply(200, b'{"models":[{"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent"]}]}')
+            return
         if self.path == "/.well-known/oauth-protected-resource/hangup":
             self.mcp_reply(200, json.dumps({"resource": hangup_url, "authorization_servers": [hangup_origin + "/hangup-issuer"]}).encode())
             return
@@ -543,6 +548,24 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path in ("/v1beta/interactions:createPerUserQuota", "/v1beta/interactions"):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("createPerUserQuota"):
+                assert self.headers.get("Authorization") == "Bearer plan-access"
+            else:
+                assert self.headers.get("x-goog-api-key") == "fixture-daily-key"
+            google_daily_calls.append((self.path, body))
+            if "Delegate Gemini review" in json.dumps(body["input"][-1]):
+                tools = (root / "internal/provider/testdata/google-tool.sse").read_bytes()
+                call = b'"name":"subagent","arguments":{"request":{"action":"message","agent":"reviewer","message":"Review quota handling."}}'
+                self.mcp_reply(200, tools.replace(b'"name":"lookup","arguments":{"key":"alpha"}', call), "text/event-stream")
+                return
+            if body["input"][-1]["type"] != "user_input" or "Subagent " in json.dumps(body["input"][-1]) or body["model"] == "gemini-4-carbon":
+                text = (root / "internal/provider/testdata/google-text.sse").read_bytes()
+                self.mcp_reply(200, text.replace(b"alpha is beta", b"Gemini review finished."), "text/event-stream")
+                return
+            self.mcp_reply(429, json.dumps({"error":{"message":"Reached today's plan limit"}}).encode(), **{"Retry-After":"19104"})
+            return
         if self.path == "/hangup-token":
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             if form.get("grant_type") == ["refresh_token"]:
@@ -1310,6 +1333,7 @@ else:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 overlay = tmp / "overlay.json"
 mapping = {str(root / "cmd/gx/fixture_dns.go"): str(root / "tests/integration/testdata/fixture_dns.go")}
+mapping[str(root / "cmd/gx/fixture_google.go")] = str(root / "tests/integration/testdata/fixture_google.go")
 if server is None:
     mapping.update({
         str(root / "cmd/gx/fixture_dial.go"): str(root / "tests/integration/testdata/fixture_dial.go"),
@@ -8236,6 +8260,59 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+def check_google_daily_limit():
+    state = tmp / "google-daily-limit"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    account = dict(subject="123", email="user@example.test", client_id="gx-fixture",
+                   access_token="plan-access", access_token_expires_at_s=int(time.time()) + 3600,
+                   refresh_token="refresh", refresh_token_expires_at_s=int(time.time()) + 7200,
+                   dpop_private_key=base64.urlsafe_b64encode(bytes(31) + b"\x01").decode().rstrip("="),
+                   granted_scopes=[])
+    login = state / "google-auth.json"
+    login.write_text(json.dumps(dict(schema_version=1, active_account_sub="123", accounts={"123":account})))
+    login.chmod(0o600)
+    env = dict(GX_HOME=str(state), GX_PROVIDER="google", GX_FIXTURE_GOOGLE="1", GX_DISABLE_KEYCHAIN="1", GEMINI_API_KEY="")
+    def launch(resume=False):
+        return Terminal(resume=resume, model="gemini-4-neon", extra_env=env, second_http=True)
+    prompt = b"Continue the Gemini task."
+    t = launch()
+    t.send(prompt)
+    t.expect(b"resets in 5 h 18 min")
+    t.expect(b"[2] Use a Gemini API key")
+    t.close(terminate=True)
+    t = launch(resume=True)
+    t.expect(b"[2] Use a Gemini API key")
+    assert len(google_daily_calls) == 1
+    os.write(t.fd, b"2")
+    t.expect(b"Gemini API key (hidden)> ")
+    t.send(b"fixture-daily-key")
+    t.expect(b"Gemini API key saved.")
+    t.expect(b"gx> " + prompt)
+    assert b"fixture-daily-key" not in t.output and len(google_daily_calls) == 1
+    os.write(t.fd, b"\r")
+    t.expect(b"[1] Switch to another model")
+    t.expect(b"[2] Cancel this turn")
+    os.write(t.fd, b"1")
+    t.expect(b"Choose a model.")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> " + prompt)
+    assert [p for p, _ in google_daily_calls] == ["/v1beta/interactions:createPerUserQuota", "/v1beta/interactions"]
+    os.write(t.fd, b"\x15")
+    t.send(b"Delegate Gemini review")
+    t.expect(b"reviewer: Daily limit reached")
+    t.expect(b"[2] Open reviewer's screen")
+    t.expect(b"[3] Stop reviewer")
+    os.write(t.fd, b"2")
+    t.expect(b"Enter to change model")
+    t.send(b"/model gemini-4-carbon")
+    t.expect(b"Gemini review finished.")
+    child_models = [body["model"] for _,body in google_daily_calls if "You are the subagent" in body["system_instruction"]]
+    assert child_models == ["gemini-4-neon", "gemini-4-carbon"], child_models
+    t.close(terminate=True)
+
+check_google_daily_limit()
+
 def check_gateway_credit_recovery():
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(tmp / "credit-wait"),
                AI_GATEWAY_API_KEY="recover-credit-fixture")

@@ -118,6 +118,9 @@ func (q *question) childRecoveryCard() bool {
 
 func (q *question) childRecoveryHint() string {
 	_, reason, _ := strings.Cut(q.batch.entries[0].Text, ": ")
+	if q.batch.recoveryActions[0] == changeRequestModel {
+		return reason + " · Enter to change model · Esc to cancel"
+	}
 	return reason + " · Enter to retry · Esc to cancel"
 }
 
@@ -2005,6 +2008,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	var switching *provider.Client
+	var keySetupDraft *composer
 	var restoreEcho func()
 	defer func() {
 		if restoreEcho != nil {
@@ -3100,6 +3104,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				restoreEcho()
 				restoreEcho = nil
 			}
+			if keySetupDraft != nil {
+				input, keySetupDraft = *keySetupDraft, nil
+			}
 			if loginPaste != nil {
 				wireClipboard.abandon()
 				clear(loginPaste.draft)
@@ -3262,7 +3269,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				startSwitch("gateway", false, "")
 				continue
 			}
-			var change *agent.SwitchModelRequest
+			var change *agent.RecoveryPickerRequest
 			if errors.As(err, &change) && client != nil {
 				closePager()
 				workspacePicker, picker, settingsMenu, helpMenu, browser = nil, nil, nil, nil, nil
@@ -3273,10 +3280,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					input.appendRecoveredPrompt(change.Prompt)
 				}
 				prefix = "gx> "
+				if change.UseGeminiKey {
+					draft := input
+					keySetupDraft, input = &draft, composer{}
+					startSwitch("google", true, profile.GeminiAPIKey)
+					continue
+				}
+				shortcutModel = true
 				if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
-					loadCatalog("/model")
+					loadCatalog("Ctrl-P")
 				} else {
-					applyCatalog("/model")
+					applyCatalog("Ctrl-P")
 				}
 				continue
 			}

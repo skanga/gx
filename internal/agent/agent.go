@@ -125,7 +125,7 @@ type Agent struct {
 	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
 	RetryStatus             func(model.RetryStatus)
-	ContinueAfterFailure    func(context.Context, string, string) error
+	ContinueAfterFailure    func(context.Context, string, session.RequestRetry) error
 	ObserveChildSwitch      func(context.Context, *Agent, string, string)
 	PickChildModel          func(context.Context, *Agent, *provider.Client, string, string, model.TurnSelection, []provider.CatalogModel) (model.TurnSelection, error)
 	RetryBudget             time.Duration
@@ -1092,9 +1092,19 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			err = nil
 		}
 		if err != nil {
-			var change *SwitchModelRequest
-			if !resume && errors.As(err, &change) {
-				change.Prompt = model.Message{Role: "user", Content: prompt, Images: images, SkillSpans: spans}
+			var change *RecoveryPickerRequest
+			if errors.As(err, &change) {
+				if resume {
+					messages := a.Session.Messages()
+					for i := len(messages) - 1; i >= 0; i-- {
+						if messages[i].Role == "user" {
+							change.Prompt = messages[i]
+							break
+						}
+					}
+				} else {
+					change.Prompt = model.Message{Role: "user", Content: prompt, Images: images, SkillSpans: spans}
+				}
 			}
 			if a.Profile != "" && progress.providerFailure != nil && errors.Is(err, progress.providerFailure) {
 				a.stopFailure(ctx, err)

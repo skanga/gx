@@ -14,6 +14,8 @@ type RequestRetry struct {
 	AwaitFilterChoice   bool
 	RejectedNotice      string `json:",omitempty"`
 	AwaitShorterRequest bool   `json:",omitempty"`
+	DailyLimitModel     string `json:",omitempty"`
+	OfferGeminiKey      bool   `json:",omitempty"`
 	CreditsNotice       string `json:",omitempty"`
 	NoFast              bool
 	Attempt             int
@@ -72,6 +74,7 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 	next.AgentProfile = &p
 	retry.CreditsNotice, retry.RejectedNotice = "", ""
 	retry.AwaitShorterRequest = false
+	retry.DailyLimitModel, retry.OfferGeminiKey = "", false
 	next.RequestRetry = &retry
 	for i := len(next.Messages) - 1; i >= 0; i-- {
 		m := next.Messages[i]

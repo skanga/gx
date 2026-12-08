@@ -100,8 +100,8 @@ func TestGoogleDailyLimitStopsTurn(t *testing.T) {
 		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"19104"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"too_many_requests","message":"You've reached today's AI Ultra limit for gemini-4-hydrogen in third-party apps."}}`))}, nil
 	})}}
 	_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hi"}}, nil, nil)
-	f, ok := err.(httpFailure)
-	if !ok || f.FailureKind() != "quota_exhausted" || err.Error() != "Daily limit reached for gemini-4-hydrogen; resets in 5 h 18 min. Switch models or try again after reset." {
+	f, ok := err.(*GoogleDailyLimit)
+	if !ok || f.Model != c.Model || f.Plan || f.FailureKind() != "quota_exhausted" || err.Error() != "Daily limit reached for gemini-4-hydrogen; resets in 5 h 18 min. Switch models or try again after reset." {
 		t.Fatal(err)
 	}
 }

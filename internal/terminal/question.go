@@ -25,6 +25,7 @@ type recoveryAction uint8
 const (
 	retryRequest recoveryAction = iota
 	changeRequestModel
+	useGeminiKey
 	signInForRequest
 	openWaitingChild
 	stopWaitingChild
@@ -49,7 +50,8 @@ func choiceBatch(entry agent.Question, selected int) *questionBatch {
 	return &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{selected}, drafts: make([]composer, 1), answers: make([]string, 1)}
 }
 
-func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) error {
+func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry session.RequestRetry) error {
+	cause := retry.Cause
 	if child == "" && cause == "content_filter" {
 		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
 		return err
@@ -90,6 +92,23 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 			actions = append(actions, openWaitingChild, stopWaitingChild)
 		}
 	}
+	if cause == "daily_limit" {
+		entry.Text = "Daily limit reached for " + clean(retry.DailyLimitModel) + ". What should gx do?"
+		entry.Options = []agent.QuestionOption{{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."}}
+		actions = []recoveryAction{changeRequestModel}
+		if child != "" {
+			entry.Text = child + ": Daily limit reached"
+			entry.Options = []agent.QuestionOption{{Label: "Change model"}, {Label: "Open " + child + "'s screen"}, {Label: "Stop " + child}}
+			actions = append(actions, openWaitingChild, stopWaitingChild)
+		} else {
+			if retry.OfferGeminiKey {
+				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Use a Gemini API key", Description: "Enter an API key with your message kept in the composer."})
+				actions = append(actions, useGeminiKey)
+			}
+			entry.Options = append(entry.Options, agent.QuestionOption{Label: "Cancel this turn", Description: "Stop this request."})
+			actions = append(actions, cancelRequest)
+		}
+	}
 	for {
 		b := choiceBatch(entry, 0)
 		b.recoveryActions = actions
@@ -101,13 +120,15 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 			return context.Canceled
 		}
 		if query, ok := strings.CutPrefix(answer, "/model"); ok {
-			return &agent.SwitchModelRequest{Query: strings.TrimSpace(query)}
+			return &agent.RecoveryPickerRequest{Query: strings.TrimSpace(query)}
 		}
 		switch actions[b.selected[0]] {
 		case retryRequest:
 			return nil
+		case useGeminiKey:
+			return &agent.RecoveryPickerRequest{UseGeminiKey: true}
 		case changeRequestModel:
-			return &agent.SwitchModelRequest{}
+			return &agent.RecoveryPickerRequest{}
 		case signInForRequest:
 			if gateway.LocalRequestAuth().Source != "Vercel login" {
 				continue
