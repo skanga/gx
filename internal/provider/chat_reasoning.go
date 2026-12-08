@@ -133,49 +133,15 @@ func replayChat(item object, m model.Message, binding, name string) ([]string, b
 		return nil, false, nil
 	}
 	r := m.Chat
-	invalid := errors.New("invalid saved chat reasoning")
-	if len(r.Parts) > maxChatReplay || !jsonwire.ValidWithinDepth(r.Parts, 64) {
-		return nil, false, invalid
+	fields, ids, err := model.ChatReplayFields(r.Parts)
+	if err != nil {
+		return nil, false, err
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(r.Parts), &fields) != nil {
-		return nil, false, invalid
+	if len(ids) != len(m.Calls) {
+		return nil, false, errors.New("invalid saved chat reasoning")
 	}
-	var ids []string
-	if json.Unmarshal(fields["_tool_call_ids"], &ids) != nil || ids == nil || len(ids) != len(m.Calls) {
-		return nil, false, invalid
-	}
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if len(id) == 0 || len(id) > maxToolIDBytes || seen[id] {
-			return nil, false, invalid
-		}
-		seen[id] = true
-	}
-	delete(fields, "_tool_call_ids")
-	if len(fields) == 0 {
-		return nil, false, invalid
-	}
-	for key, v := range fields {
-		switch key {
-		case "reasoning", "reasoning_content":
-			if string(v) != "null" && v[0] != '"' {
-				return nil, false, invalid
-			}
-		case "reasoning_details":
-			var details []json.RawMessage
-			if json.Unmarshal(v, &details) != nil {
-				return nil, false, invalid
-			}
-			for _, detail := range details {
-				if detail[0] != '{' {
-					return nil, false, invalid
-				}
-			}
-		default:
-			return nil, false, invalid
-		}
-		item[key] = v
+	for key, value := range fields {
+		item[key] = value
 	}
 	return ids, true, nil
 }

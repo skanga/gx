@@ -334,7 +334,7 @@ func (a LiveAgent) DisplayLabels(previous AgentDisplayLabels) AgentDisplayLabels
 	labels := AgentDisplayLabels{Title: state.currentTitle(), Purpose: work.Purpose, Outcome: work.Outcome, Effort: state.Effort, info: info}
 	for i := len(state.Messages) - 1; i >= 0; i-- {
 		m := &state.Messages[i]
-		if m.Role == "assistant" && m.Content != "" && len(m.Calls) == 0 && m.OutputCut == nil && m.TurnSummary != nil && m.TurnSummary.CompletedMS > 0 {
+		if m.EndsTurn() && m.Content != "" && m.TurnSummary != nil && m.TurnSummary.CompletedMS > 0 {
 			labels.LastReplyMS = m.TurnSummary.CompletedMS
 			break
 		}

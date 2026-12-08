@@ -77,3 +77,64 @@ func TestGeminiReplayAcrossCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestFXChatReplayFollowsItsExactToolBatch(t *testing.T) {
+	var src fxReplay
+	src.Source.Provider = "local:fx-v1:archive"
+	src.Source.Model = "fixture"
+	src.Parts = `{"reasoning_details":[{"signature":"sealed"}],"_tool_call_ids":["read:0","edit:1"]}`
+	for _, tc := range []struct {
+		calls []InspectCall
+		match bool
+	}{
+		{[]InspectCall{{ID: "read:0"}, {ID: "edit:1"}}, true},
+		{[]InspectCall{{ID: "read:0"}}, false},
+		{[]InspectCall{{ID: "edit:1"}, {ID: "read:0"}}, false},
+	} {
+		var msg model.Message
+		if err := src.restore(&msg, tc.calls, 3); err != nil || (msg.Chat != nil) != tc.match {
+			t.Fatalf("%v: %+v, %v", tc.calls, msg.Chat, err)
+		}
+		if msg.Chat != nil && (msg.Chat.Checkpoints != 3 || !reflect.DeepEqual(msg.Chat.CallIDs, []string{"read:0", "edit:1"})) {
+			t.Fatal(msg.Chat)
+		}
+	}
+	for _, raw := range []string{
+		`{"reasoning":"ok","role":"system","_tool_call_ids":[]}`,
+		`{"reasoning":"ok","_tool_call_ids":["dup","dup"]}`,
+		`[{"type":"thinking","thinking":"ok","signature":null}]`,
+		`[{"type":"redacted_thinking","data":"sealed","extra":true}]`,
+		`[{"type":"thinking","thinking":"v","signature":"sig"},{"type":"reasoning"}]`,
+	} {
+		src.Parts = raw
+		if err := src.restore(&model.Message{}, nil, 0); !errors.Is(err, ErrInvalidSessionFormat) {
+			t.Errorf("accepted %s: %v", raw, err)
+		}
+	}
+}
+
+func TestFXInterruptedAfterStandaloneReplies(t *testing.T) {
+	var state snapshot
+	var s Session
+	err := s.replayLegacyTurns(&state, t.TempDir(), restoreFXImages, func(emit legacyEventSink) error {
+		for i, event := range []struct{ kind, data string }{
+			{"user", `{"text":"start"}`},
+			{"assistant", `{"text":"first","standalone_response":true}`},
+			{"assistant", `{"text":"second"}`},
+			{"interrupted", `{"partial_text":"third, unfinished"}`},
+		} {
+			if err := emit(int64(i+1), event.kind, json.RawMessage(event.data)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	requireOK(t, err)
+	if !state.Interrupted || len(state.Messages) != 3 {
+		t.Fatalf("imported interrupted history: %+v", state.Messages)
+	}
+	first, second := state.Messages[1], state.Messages[2]
+	if !first.StandaloneResponse || first.Content != "first" || !second.StandaloneResponse || second.Content != "second" || second.InterruptedReply != "third, unfinished" {
+		t.Fatalf("imported assistant steps: %+v", state.Messages[1:])
+	}
+}

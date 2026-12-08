@@ -87,6 +87,10 @@ func TestLegacyReplayWithCurrentUsageRecord(t *testing.T) {
 	if !s.NeedsReasoningRefold() {
 		t.Fatal("legacy replay of unknown age needs a new summary")
 	}
+	s.state.Messages[1].Codex = &model.CodexReplay{Model: "gpt-6", Parts: `[{"type":"reasoning","encrypted_content":"imported"}]`}
+	if !s.NeedsReasoningRefold() {
+		t.Fatal("imported Responses replay kept against a replaced prefix")
+	}
 }
 
 func TestAnthropicReplaySurvivesResume(t *testing.T) {

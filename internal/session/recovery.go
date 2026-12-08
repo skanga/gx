@@ -244,7 +244,7 @@ func recoveryLedger(s *snapshot) bool {
 				calls[c.ID] = true
 				pending[c.ID] = c
 			}
-			if len(m.Calls) == 0 && m.OutputCut == nil {
+			if m.EndsTurn() {
 				inTurn = false
 			}
 		case "tool":

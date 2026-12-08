@@ -122,7 +122,7 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 		} else {
 			item := object{"role": m.Role, "content": m.Content}
 			var protected []string
-			if m.Role == "assistant" && m.Chat != nil {
+			if m.Role == "assistant" && (m.Chat != nil || m.Codex != nil || m.Gemini != nil || m.Anthropic != nil || m.Gateway != nil) {
 				var retained bool
 				var err error
 				protected, retained, err = replayChat(item, m, endpointHash, name)
@@ -231,6 +231,7 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 		} else {
 			endpointHash = c.connectionBinding()
 		}
+		history = c.projectFXConnection(history, endpointHash)
 	}
 	if c.Protocol != "gateway" {
 		history = projectRepeatedCalls(history)

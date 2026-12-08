@@ -199,11 +199,17 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	seenCalls := make(map[string]bool)
 	var runtimeText string
 	turnOps := 0
+	finishStandalone := func() {
+		reply.StandaloneResponse = true
+		messages = append(messages, *reply)
+		reply = nil
+	}
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
 		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
+		hadReplay := pendingReplay != nil
 		switch kind {
-		case "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
+		case "assistant", "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
 			if pendingReplay != nil {
 				if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
 					return err
@@ -211,6 +217,16 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				pendingReplay = nil
 			}
 		}
+		// fx closes an unmarked assistant step when the next assistant arrives
+		// or the turn is interrupted. A signed reply also closes before steering.
+		if reply != nil && len(step.Calls) == 0 && (kind == "assistant" || kind == "interrupted" || kind == "steering" && hadReplay) {
+			if reply.Content != "" || hadReplay {
+				finishStandalone()
+			} else {
+				reply = nil
+			}
+		}
+
 		switch kind {
 		case "fx_compacted":
 			checkpoints++
@@ -325,11 +341,18 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			if prompt == nil || reply != nil || len(step.Calls) > 0 || json.Unmarshal(data, &answer) != nil || answer.Text == nil {
 				return ErrInvalidSessionFormat
 			}
-			if answer.Standalone {
-				return errors.New("gx cannot import this legacy assistant step yet")
-			}
 			pendingReplay, replyRevision = answer.Replay, checkpoints
 			reply = &model.Message{Role: "assistant", Content: *answer.Text}
+			if answer.Standalone {
+				if pendingReplay != nil {
+					if err := pendingReplay.restore(reply, nil, replyRevision); err != nil {
+						return err
+					}
+					pendingReplay = nil
+				}
+				finishStandalone()
+			}
+
 		case "tool_running":
 			if prompt == nil || !running.addLegacyCall(data) {
 				return ErrInvalidSessionFormat
@@ -436,9 +459,6 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			messages = nil
 			state.Interrupted = kind == "interrupted"
 			if state.Interrupted {
-				if reply != nil {
-					return errors.New("gx cannot import this interrupted assistant step yet")
-				}
 				last := &state.Messages[len(state.Messages)-1]
 				last.InterruptedReply = end.Partial
 				last.TurnSummary = summary

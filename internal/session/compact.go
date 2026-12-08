@@ -279,6 +279,12 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 					if m.Gateway != nil && m.Gateway.Model != writer {
 						m.Gateway = nil
 					}
+					if m.Chat != nil && m.Chat.Model != writer {
+						m.Chat = nil
+					}
+					if m.Anthropic != nil && m.Anthropic.Model != writer {
+						m.Anthropic = nil
+					}
 					if m.Gemini != nil && m.Gemini.Model != writer {
 						m.Gemini = nil
 					}
@@ -556,7 +562,7 @@ func boundReplayCheckpoint(m model.Message) (int, bool) {
 	if r := m.Anthropic; r != nil && len(r.Blocks) > 0 {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}
-	if r := m.Codex; r != nil && len(r.Items) > 0 {
+	if r := m.Codex; r != nil && (len(r.Items) > 0 || r.Parts != "") {
 		return r.Checkpoints, model.BindsReasoning(r.Model)
 	}
 	return 0, false
@@ -619,7 +625,7 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 		for end > start && (raw[end-1].Role == "steering" || raw[end-1].Role == model.HookContextRole) {
 			end--
 		}
-		if end > start && !(raw[end-1].Role == "assistant" && len(raw[end-1].Calls) == 0 && raw[end-1].OutputCut == nil) && !completedExchange(raw[:end]) {
+		if end > start && !raw[end-1].EndsTurn() && !completedExchange(raw[:end]) {
 			end = start
 			if len(turns) > 0 {
 				end = turns[len(turns)-1]

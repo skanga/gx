@@ -56,7 +56,7 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + response + "\n\n"))}, nil
 }
 
-func writeFXReplayJournal(t *testing.T, root, repo, id, protocol, name, replay string) {
+func writeFXReplayJournal(t *testing.T, root, repo, id string, protocol any, name, replay string, steps ...string) {
 	t.Helper()
 	dir := filepath.Join(root, "sessions", "v2", id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -67,16 +67,19 @@ func writeFXReplayJournal(t *testing.T, root, repo, id, protocol, name, replay s
 	}
 	ws, _ := json.Marshal(repo)
 	quoted, _ := json.Marshal(replay)
+	providerID, _ := json.Marshal(protocol)
 	var journal strings.Builder
-	for i, body := range []string{
+	records := []string{
 		fmt.Sprintf(`"kind":"session_created","id":%q,"role":"root","host":"ask","workspace":%s`, id, ws),
-		fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%q,"provider":%q}`, name, protocol),
+		fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%q,"provider":%s}`, name, providerID),
 		`"kind":"turn_started","turn":1`,
 		`"kind":"item","turn":1,"type":"user","data":{"text":"help","images":[]}`,
-		fmt.Sprintf(`"kind":"item","turn":1,"type":"assistant","data":{"text":"résumé\n\ndone","provider_replay":{"source":{"provider":%q,"model":%q},"parts_json":%s}}`, protocol, name, quoted),
+	}
+	records = append(records, steps...)
+	records = append(records, fmt.Sprintf(`"kind":"item","turn":1,"type":"assistant","data":{"text":"résumé\n\ndone","provider_replay":{"source":{"provider":%s,"model":%q},"parts_json":%s}}`, providerID, name, quoted),
 		`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
-		`"kind":"turn_committed","turn":1`,
-	} {
+		`"kind":"turn_committed","turn":1`)
+	for i, body := range records {
 		line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, body)
 		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), crc32.MakeTable(crc32.Castagnoli)))
 	}

@@ -238,3 +238,36 @@ func TestFxConfiguredConnectionBindings(t *testing.T) {
 		})
 	}
 }
+
+func TestImportedFXReplayChecksActiveConnectionEveryRequest(t *testing.T) {
+	d := profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "https://original.invalid/v1", Command: []string{"auth", "--token"}, WorkingDir: "/original"}
+	c := Client{Protocol: "local", Connection: &d}
+	saved := c.fxSessionConnectionID()
+	msg := model.Message{Role: "assistant", Content: "read it", Calls: []model.Call{{ID: "read:0", Name: "read_file", Arguments: "{}"}}, Chat: &model.ChatReplay{Binding: saved, Model: "m", Parts: `{"reasoning_details":[{"signature":"signed"}],"_tool_call_ids":["read:0"]}`, CallIDs: []string{"read:0"}}}
+	history := []model.Message{{Role: "user", Content: "begin"}, msg, {Role: "tool", ToolCallID: "read:0", Content: "done"}}
+	for _, tc := range []struct {
+		change string
+		want   bool
+	}{{"original", true}, {"url", false}, {"command", false}, {"directory", false}, {"name", false}, {"original", true}} {
+		active := d
+		switch tc.change {
+		case "url":
+			active.BaseURL += "2"
+		case "command":
+			active.Command = []string{"auth --token"}
+		case "directory":
+			active.WorkingDir += "/new"
+		case "name":
+			active.Name = "alias"
+		}
+		c.Connection = &active
+		body, err := c.buildRequest("m", "", "", history, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, _ := json.Marshal(body)
+		if strings.Contains(string(wire), `"signature":"signed"`) != tc.want || strings.Contains(string(wire), `"_tool_call_ids"`) || (strings.Count(string(wire), `"read:0"`) == 2) != tc.want || history[1].Chat.Binding != saved {
+			t.Fatalf("%s: %s", tc.change, wire)
+		}
+	}
+}

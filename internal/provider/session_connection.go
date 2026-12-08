@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"gx/internal/model"
 )
 
 var (
@@ -73,6 +75,37 @@ func (c *Client) fxSessionConnectionID() string {
 		part(d.WorkingDir)
 	}
 	return fmt.Sprintf("%s:fx-v1:%x", d.Name, h.Sum(nil))
+}
+
+// Use the native binding on a request-local copy only after the fx binding
+// matches. A session can contain turns from several models and connections.
+func (c *Client) projectFXConnection(history []model.Message, binding string) []model.Message {
+	fx := c.fxSessionConnectionID()
+	copied := false
+	for i, m := range history {
+		switch {
+		case m.Chat != nil && m.Chat.Binding == fx && c.Connection.Protocol == "openai-chat-completions":
+			replay := *m.Chat
+			replay.Binding = binding
+			m.Chat = &replay
+		case m.Codex != nil && m.Codex.EndpointHash == fx && c.responses():
+			replay := *m.Codex
+			replay.EndpointHash = binding
+			m.Codex = &replay
+		case m.Anthropic != nil && m.Anthropic.Connection == fx && c.anthropic():
+			replay := *m.Anthropic
+			replay.Connection = binding
+			m.Anthropic = &replay
+		default:
+			continue
+		}
+		if !copied {
+			history = slices.Clone(history)
+			copied = true
+		}
+		history[i] = m
+	}
+	return history
 }
 
 func (c *Client) SavedModel(s interface{ SavedModel(string) string }) string {

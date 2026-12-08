@@ -90,7 +90,7 @@ func (s *snapshot) sealFinishedTurns() {
 		if m.Role == "user" && i > start {
 			seal(i, true)
 		}
-		if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
+		if m.EndsTurn() {
 			seal(i+1, false)
 		}
 	}

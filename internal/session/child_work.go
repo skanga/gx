@@ -491,7 +491,7 @@ func (s *Session) ChildTaskEvidence(id string) ChildTurnEvidence {
 	for i := start + 1; i < len(msgs) && msgs[i].Role != "user"; i++ {
 		m := msgs[i]
 		if m.Role == "assistant" {
-			if len(m.Calls) == 0 && m.OutputCut == nil {
+			if m.EndsTurn() {
 				evidence.Completed = true
 				evidence.Reply = model.JoinedReply(msgs, i)
 				break

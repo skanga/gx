@@ -1115,7 +1115,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.RequestRetry = nil
 		next.UpdateTurn = nil
 	}
-	if len(next.PendingSteering) > 0 && m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
+	if len(next.PendingSteering) > 0 && m.EndsTurn() {
 		next.DeferredFeedback = slices.Clip(next.DeferredFeedback)
 		next.Messages = slices.Clip(next.Messages)
 		for _, input := range next.PendingSteering {
@@ -1127,7 +1127,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		}
 		next.PendingSteering = nil
 	}
-	if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil || m.Role == "user" {
+	if m.EndsTurn() || m.Role == "user" {
 		next.SuspendedSystem = system
 		next.TurnRunning = system != nil
 		next.TurnCrashes = 0

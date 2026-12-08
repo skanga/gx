@@ -12,11 +12,18 @@ import (
 )
 
 type fxReplay struct {
-	Source struct{ Provider, Model string }
-	Parts  string `json:"parts_json"`
+	Source struct {
+		Provider legacyProvider
+		Model    string
+	}
+	Parts string `json:"parts_json"`
 }
 
 func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision int) error {
+	binding := string(r.Source.Provider)
+	if strings.Contains(binding, ":fx-v1:") {
+		return r.restoreConfigured(reply, calls, revision)
+	}
 	if r.Source.Provider == "google" {
 		replay, err := r.gemini(revision)
 		if err == nil {
@@ -25,21 +32,90 @@ func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision in
 		return err
 	}
 	if r.Source.Provider == "codex" {
-		if !model.ValidModelID(r.Source.Model) || r.Parts == "" {
-			return ErrInvalidSessionFormat
-		}
-		replay := &model.CodexReplay{Model: r.Source.Model, Parts: r.Parts, Checkpoints: revision, EndpointHash: fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL)))}
-		if _, err := model.ResponsesAssistantInput(reply.Content, replay); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidSessionFormat, err)
-		}
-		reply.Codex = replay
-		return nil
+		return r.restoreResponses(reply, revision, fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL))))
 	}
 	replay, err := r.gateway(reply.Content, calls, revision)
 	if err == nil {
 		reply.Gateway = replay
 	}
 	return err
+}
+
+// fx records the connection fingerprint without its protocol. The three
+// configured protocols persist distinct replay shapes. Keep the original
+// fingerprint until a request to that exact connection projects its history.
+func (r fxReplay) restoreConfigured(reply *model.Message, calls []InspectCall, revision int) error {
+	raw := []byte(r.Parts)
+	if !model.ValidModelID(r.Source.Model) || len(raw) > 4<<20 || !jsonwire.Valid(raw) {
+		return ErrInvalidSessionFormat
+	}
+	binding := string(r.Source.Provider)
+	if strings.HasPrefix(strings.TrimSpace(r.Parts), "{") {
+		_, ids, err := model.ChatReplayFields(r.Parts)
+		if err != nil {
+			return ErrInvalidSessionFormat
+		}
+		if len(ids) != len(calls) {
+			return nil
+		}
+		for i, id := range ids {
+			if calls[i].ID != id {
+				return nil
+			}
+		}
+		reply.Chat = &model.ChatReplay{Binding: binding, Model: r.Source.Model, Parts: r.Parts, CallIDs: ids, Checkpoints: revision}
+		return nil
+	}
+	var blocks []map[string]json.RawMessage
+	if !jsonwire.ValidWithinDepth(r.Parts, 64) || json.Unmarshal(raw, &blocks) != nil || len(blocks) == 0 {
+		return ErrInvalidSessionFormat
+	}
+	var kind string
+	if json.Unmarshal(blocks[0]["type"], &kind) != nil {
+		return ErrInvalidSessionFormat
+	}
+	if kind == "thinking" || kind == "redacted_thinking" {
+		replay := &model.AnthropicReplay{Connection: binding, Model: r.Source.Model, Checkpoints: revision}
+		for _, block := range blocks {
+			var b model.ThinkingBlock
+			field := func(key string, dst *string) bool {
+				v := block[key]
+				return len(v) > 0 && v[0] == '"' && json.Unmarshal(v, dst) == nil
+			}
+			if !field("type", &kind) {
+				return ErrInvalidSessionFormat
+			}
+			switch kind {
+			case "thinking":
+				if len(block) != 3 || !field("thinking", &b.Text) || !field("signature", &b.Signature) {
+					return ErrInvalidSessionFormat
+				}
+			case "redacted_thinking":
+				if len(block) != 2 || !field("data", &b.Text) {
+					return ErrInvalidSessionFormat
+				}
+				b.Redacted = true
+			default:
+				return ErrInvalidSessionFormat
+			}
+			replay.Blocks = append(replay.Blocks, b)
+		}
+		reply.Anthropic = replay
+		return nil
+	}
+	return r.restoreResponses(reply, revision, binding)
+}
+
+func (r fxReplay) restoreResponses(reply *model.Message, revision int, binding string) error {
+	if !model.ValidModelID(r.Source.Model) || r.Parts == "" {
+		return ErrInvalidSessionFormat
+	}
+	replay := &model.CodexReplay{EndpointHash: binding, Model: r.Source.Model, Parts: r.Parts, Checkpoints: revision}
+	if _, err := model.ResponsesAssistantInput(reply.Content, replay); err != nil {
+		return ErrInvalidSessionFormat
+	}
+	reply.Codex = replay
+	return nil
 }
 
 // A signed thought may omit its summary or contain several text blocks.
@@ -189,7 +265,7 @@ func (c *Checkpoint) restoreFXReplay() error {
 		runtime = b.Runtime
 		if b.Provider == "gateway" {
 			var src fxReplay
-			src.Source.Provider, src.Source.Model, src.Parts = b.Provider, b.Model, b.Parts
+			src.Source.Provider, src.Source.Model, src.Parts = legacyProvider(b.Provider), b.Model, b.Parts
 			replay, err := src.gateway(b.Text, nil, 0)
 			if err != nil {
 				return err

@@ -142,6 +142,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_TEST_CUSTOM_REPLAY") != "" {
+		http.DefaultTransport = customReplayFixture{}
+	}
 	if os.Getenv("GX_TEST_GEMINI_REPLAY") != "" {
 		http.DefaultTransport = geminiResumeFixture{}
 	}

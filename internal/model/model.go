@@ -127,6 +127,7 @@ type Message struct {
 	UltrafastServed      bool              `json:"-"`
 	ServedBy             string            `json:",omitempty"`
 	ServedModel          string            `json:",omitempty"`
+	StandaloneResponse   bool              `json:",omitempty"` // An assistant step before the final reply in the same turn.
 	OutputCut            *OutputCut        `json:",omitempty"`
 	ToolFailed           bool              `json:",omitempty"`
 	Anthropic            *AnthropicReplay  `json:",omitempty"`
@@ -145,6 +146,10 @@ type Message struct {
 	Calls            []Call
 	Chat             *ChatReplay  `json:",omitempty"`
 	Codex            *CodexReplay `json:",omitempty"`
+}
+
+func (m Message) EndsTurn() bool {
+	return m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil && !m.StandaloneResponse
 }
 
 // IsForkPrompt indicates that a user or parent agent opened the turn.

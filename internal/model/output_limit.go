@@ -69,7 +69,7 @@ func JoinedReply(messages []Message, end int) string {
 	for i := end; i >= 0; {
 		m := messages[i]
 		if i != end && m.Role != StopContinuationRole {
-			if m.Role == "user" || m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
+			if m.Role == "user" || m.EndsTurn() {
 				break
 			}
 			i--

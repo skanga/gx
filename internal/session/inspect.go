@@ -352,7 +352,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			if turn == nil {
 				continue
 			}
-			if len(m.Calls) == 0 {
+			if len(m.Calls) == 0 && !m.StandaloneResponse {
 				if len(m.WorkspaceCaptures) > 0 {
 					turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
 				}
