@@ -4548,18 +4548,19 @@ login_home = sandbox_home / "vercel-cli"
 cli_auth = login_home / "com.vercel.cli" / "auth.json"
 cli_auth.parent.mkdir(parents=True)
 for source, expected in [("missing", "no Vercel login"), ("expired", "login has expired"),
-                         ("environment", "declined copying this repository")]:
+                         ("environment", "declined copying this repository"),
+                         ("approve", "requires the remote runner"), ("reopen", "requires the remote runner")]:
     if source == "expired":
         cli_auth.write_text(json.dumps({"token": "test-file-secret", "expiresAt": 1}))
-    token = "test-env-secret" if source == "environment" else ""
+    token = "test-env-secret" if source in ("environment", "approve", "reopen") else ""
     t = Terminal(extra_env={**sandbox_env, "HOME": str(login_home), "XDG_DATA_HOME": str(login_home),
                             "VERCEL_TOKEN": token,
                             "GX_TEST_VERCEL_API_URL": f"http://127.0.0.1:{server.server_port if server else 80}"},
                  flags=("-mode", "full-access"))
     t.send(b"Run the remote test.")
-    if source == "environment":
+    if source in ("environment", "approve"):
         t.expect(b"team Fixture Team, project web?")
-        os.write(t.fd, b"\x1b")
+        os.write(t.fd, b"\x1b" if source == "environment" else b"\r")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
     assert len(requests) == 2
@@ -4568,6 +4569,13 @@ for source, expected in [("missing", "no Vercel login"), ("expired", "login has 
     assert not (repo / "misplaced-sandbox-command").exists()
     t.close()
     requests.clear()
+
+repo_key = hashlib.sha256(("usr_test\n" + str(repo.resolve())).encode()).hexdigest()[:16]
+record = json.loads((sandbox_dir / "state" / repo_key / "consent.json").read_text())
+assert (record["version"], record["team_id"], record["project_id"]) == (1, "team_test", "prj_test")
+saved_config = json.loads((sandbox_dir / "config.json").read_text())
+assert saved_config["rules"] == [{"command": "touch *", "runner": "remote"}]
+assert saved_config["remote"]["user_id"] == "usr_test"
 
 # A configured provider receives the command as a single argv element.
 provider_log = sandbox_dir / "provider calls.jsonl"

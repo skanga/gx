@@ -1,0 +1,76 @@
+//go:build linux || darwin || freebsd || openbsd || netbsd || dragonfly
+
+package runner
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"golang.org/x/sys/unix"
+	"gx/internal/filelock"
+)
+
+func consentDir(parent *os.File, name string) (*os.File, error) {
+	fd := int(parent.Fd())
+	if err := unix.Mkdirat(fd, name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+		return nil, err
+	}
+	child, err := unix.Openat(fd, name, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(child), filepath.Join(parent.Name(), name)), nil
+}
+
+// Keep temp creation, rename and cleanup relative to the same open directory.
+func replaceRecord(dir *os.File, name string, b []byte) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf(".%s.tmp.%x", name, nonce)
+	fd := int(dir.Fd())
+	handle, err := unix.Openat(fd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer unix.Unlinkat(fd, tmp, 0)
+	f := os.NewFile(uintptr(handle), tmp)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = unix.Renameat(fd, tmp, fd, name); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+func tryConfigLock(dir *os.File) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), "config.lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "config.lock")
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("invalid sandbox config lock")
+	}
+	if err == nil {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+	}
+	if err != nil {
+		f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, filelock.ErrBusy
+		}
+		return nil, err
+	}
+	return f, nil
+}

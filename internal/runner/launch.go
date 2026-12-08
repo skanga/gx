@@ -27,7 +27,7 @@ func (c Config) Launch(ctx context.Context, setup *Setup, storage, root, cwd, ta
 		if err != nil {
 			return nil, err
 		}
-		if err := setup.discover(ctx, storage, login, c.Remote); err != nil {
+		if err := setup.discover(ctx, storage, root, login, c); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("the command requires the %s runner, which is unavailable", target)

@@ -73,7 +73,7 @@ func (t teamInfo) valid() bool {
 	return boundedName(t.ID, 128) && boundedName(t.Slug, 256) && boundedName(t.Name, 256)
 }
 
-func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin, saved *Destination) error {
+func (s *Setup) discover(ctx context.Context, storage, root string, login vercelLogin, cfg Config) error {
 	if s == nil {
 		s = &Setup{}
 	}
@@ -86,6 +86,10 @@ func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin,
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	saved := cfg.Remote
+	if cfg.current != nil {
+		saved = cfg.current.Load()
 	}
 	if saved == nil {
 		if s.Child {
@@ -111,12 +115,6 @@ func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin,
 	if !boundedName(user.ID, 128) || user.DefaultTeamID != "" && !boundedName(user.DefaultTeamID, 128) {
 		return setupFailure("user", "unexpected reply")
 	}
-	if s.Child {
-		return errChild
-	}
-	if s.Confirm == nil {
-		return errHeadless
-	}
 	setting, project, err := profile.SandboxDestination(storage)
 	if err != nil {
 		return err
@@ -133,7 +131,16 @@ func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin,
 		project = "fx-sandbox"
 	}
 	if saved != nil && user.ID == saved.UserID && (ref == saved.TeamSlug || ref == saved.TeamID) && project == saved.ProjectName {
+		if hasConsent(storage, root, *saved) {
+			return nil
+		}
 		ref = saved.TeamID
+	}
+	if s.Child {
+		return errChild
+	}
+	if s.Confirm == nil {
+		return errHeadless
 	}
 	var team teamInfo
 	err = errAbsent
@@ -190,7 +197,23 @@ func (s *Setup) discover(ctx context.Context, storage string, login vercelLogin,
 		}
 		project = found.Name
 	}
-	return s.askCopy(ctx, team.Name, project)
+	if err := s.askCopy(ctx, team.Name, project); err != nil {
+		return err
+	}
+	if found.ID == "" {
+		createPath := "/v11/projects?teamId=" + url.QueryEscape(team.ID)
+		err = login.request(ctx, "create project", "POST", createPath, strings.NewReader(`{"name":"fx-sandbox"}`), &found)
+		if errors.Is(err, errConflict) {
+			err = login.get(ctx, "project", "/v9/projects/fx-sandbox?teamId="+url.QueryEscape(team.ID), &found)
+		}
+		if err != nil {
+			return err
+		}
+		if !boundedName(found.ID, 128) || found.Name != "fx-sandbox" {
+			return setupFailure("create project", "unexpected reply")
+		}
+	}
+	return cfg.saveConsent(ctx, storage, root, saved, Destination{Backend: "vercel", TeamID: team.ID, TeamSlug: team.Slug, ProjectID: found.ID, ProjectName: found.Name, UserID: user.ID, ConfirmedAt: time.Now().UTC().Format(time.RFC3339)})
 }
 
 func (s *Setup) askCopy(ctx context.Context, team, project string) error {

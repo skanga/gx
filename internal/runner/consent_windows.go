@@ -1,0 +1,46 @@
+package runner
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+
+	"gx/internal/filelock"
+	"gx/internal/safepath"
+)
+
+func consentDir(dir *os.File, name string) (*os.File, error) {
+	path := filepath.Join(dir.Name(), name)
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	return safepath.Open(path, true)
+}
+
+func replaceRecord(dir *os.File, name string, b []byte) error {
+	f, err := os.CreateTemp(dir.Name(), "."+name+".tmp.")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir.Name(), name))
+}
+
+func tryConfigLock(dir *os.File) (*os.File, error) {
+	path := filepath.Join(dir.Name(), "config.lock")
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("invalid sandbox config lock")
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return filelock.Try(path)
+}

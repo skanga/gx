@@ -3,6 +3,7 @@ package runner
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"gx/internal/jsonwire"
 	"gx/internal/safepath"
@@ -33,6 +35,8 @@ type Destination struct {
 }
 
 type Config struct {
+	fingerprint                  [32]byte
+	current                      *atomic.Pointer[Destination]
 	Provider, ProviderArgs, Env  []string
 	GraceMS, VCPUs               int
 	Rules                        []Rule
@@ -54,7 +58,7 @@ func ReadConfig(root string) (Config, error) {
 	}
 	f, err := safepath.Open(path, false)
 	if err != nil {
-		return Config{}, err
+		return Config{current: new(atomic.Pointer[Destination])}, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
@@ -228,6 +232,14 @@ func parseConfig(data []byte, home string) (Config, error) {
 			cfg.Workspaces[path] = target
 		}
 	}
+	delete(obj, "remote")
+	canonical, err := json.Marshal(obj)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.fingerprint = sha256.Sum256(canonical)
+	cfg.current = new(atomic.Pointer[Destination])
+	cfg.current.Store(cfg.Remote)
 	return cfg, nil
 }
 

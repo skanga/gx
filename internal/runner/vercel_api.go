@@ -17,7 +17,13 @@ import (
 
 var loopback = regexp.MustCompile(`^http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})$`)
 
+var errConflict = errors.New("Vercel project already exists")
+
 func (l vercelLogin) get(ctx context.Context, step, path string, out any) error {
+	return l.request(ctx, step, http.MethodGet, path, nil, out)
+}
+
+func (l vercelLogin) request(ctx context.Context, step, method, path string, body io.Reader, out any) error {
 	origin, token := "https://api.vercel.com", l.token
 	override := os.Getenv("GX_TEST_VERCEL_API_URL")
 	if match := loopback.FindStringSubmatch(override); match != nil {
@@ -25,9 +31,12 @@ func (l vercelLogin) get(ctx context.Context, step, path string, out any) error 
 			origin, token = override, "fx-test-token"
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, origin+path, body)
 	if err != nil {
 		return setupFailure(step, "the request failed")
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -45,6 +54,11 @@ func (l vercelLogin) get(ctx context.Context, step, path string, out any) error 
 	switch resp.StatusCode {
 	case 401, 403:
 		return errExpiredLogin
+	case 409:
+		if method == http.MethodPost {
+			return errConflict
+		}
+		return setupFailure(step, "HTTP 409")
 	case 404:
 		return errAbsent
 	}
