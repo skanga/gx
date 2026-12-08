@@ -2601,6 +2601,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if err := t.Agent.Session.SetAgentProfile(launchProfile); err != nil {
 				return err
 			}
+			if client, ok := t.Agent.Provider.(*provider.Client); ok && launchProfile.Model != "" && !t.LaunchDefaults.ModelOverride {
+				id := launchProfile.Model
+				if err := t.Agent.Session.SetModel(client.SessionConnectionID(), id); err != nil {
+					return err
+				}
+				if err := t.Agent.Session.TrackLive(id); err != nil {
+					return err
+				}
+				t.Model, client.Model = id, id
+				t.refreshContextLabel()
+			}
 			if launchProfile.Effort != "" {
 				if err := t.Agent.Session.SetEffort(launchProfile.Effort); err != nil {
 					return err

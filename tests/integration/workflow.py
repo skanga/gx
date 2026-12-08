@@ -8970,6 +8970,22 @@ for protocol in ("chat", "codex", "local"):
         exchange(host, "Read with the resumed session model.")
         assert requests[-1]["model"] == expected, requests[-1]["model"]
         host.close(resume_id=sid)
+
+    # Naming a profile at startup applies it to the picked conversation.
+    for run_model, expected in [("run-pick", "run-pick"), ("", "reader-model")]:
+        host = Terminal(flags=("--profile", "reader", "-r"), model=run_model,
+                        first_output=b"Resume [", extra_env=model_env)
+        host.send(b"")
+        host.expect(b"Resumed " + sid.encode())
+        host.expect(b"gx> ")
+        exchange(host, "Read with the startup profile.")
+        assert requests[-1]["model"] == expected, requests[-1]["model"]
+        host.close(resume_id=sid)
+        host = Terminal(flags=("--resume", sid), model="", extra_env=model_env)
+        exchange(host, "Check the durable model after picking.")
+        durable = "original-default" if run_model else "reader-model"
+        assert requests[-1]["model"] == durable, requests[-1]["model"]
+        host.close(resume_id=sid)
 protocol = "chat"
 
 t = Terminal()
