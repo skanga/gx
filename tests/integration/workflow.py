@@ -2996,7 +2996,9 @@ for action in ("reload", "cancel", "crash", "wait", "failure"):
         ready_file.touch()
         t.expect(b"ctrl+g to reload")
         os.write(t.fd, b"\x07")
-        t.expect(b"restarts when the turn stops")
+        # The parent wait can already have returned. Both pending-restart
+        # states expose the same cancellation action while the child is held.
+        t.expect(b"ctrl+g cancel")
         os.write(t.fd, b"keep draft")
         t.expect(b"keep draft")
         release_child.set()
