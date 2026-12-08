@@ -113,26 +113,80 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 				Text   *string
 				Images []json.RawMessage
 			}
-			Assistant *string
+			Assistant json.RawMessage
+			Call      json.RawMessage `json:"tool_call"`
+			Completed []string        `json:"completed_tool_names"`
+			Reason    *string         `json:"terminal_reason"`
+			Origin    *string         `json:"cancellation_origin"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&turn); err != nil || turn.Kind != "assistant" || len(turn.User.Images) > 0 {
+		if err := dec.Decode(&turn); err != nil || len(turn.User.Images) > 0 {
 			return ErrUnsupportedVersion
 		}
 		if turn.User.Text == nil || turn.Assistant == nil {
 			return ErrInvalidSessionFormat
 		}
+		var partial *string
+		if json.Unmarshal(turn.Assistant, &partial) != nil {
+			return ErrInvalidSessionFormat
+		}
 		user, _ := json.Marshal(map[string]any{"text": *turn.User.Text, "images": []any{}})
-		answer, _ := json.Marshal(map[string]string{"text": *turn.Assistant})
 		if err := emit(0, "user", user); err != nil {
 			return err
 		}
-		if err := emit(0, "assistant", answer); err != nil {
-			return err
-		}
-		if err := emit(0, "turn_completed", json.RawMessage(`{"files":[]}`)); err != nil {
-			return err
+		switch turn.Kind {
+		case "assistant":
+			if partial == nil || turn.Call != nil || turn.Completed != nil || turn.Reason != nil || turn.Origin != nil {
+				return ErrInvalidSessionFormat
+			}
+			answer, _ := json.Marshal(map[string]string{"text": *partial})
+			if err := emit(0, "assistant", answer); err != nil {
+				return err
+			}
+			if err := emit(0, "turn_completed", json.RawMessage(`{"files":[]}`)); err != nil {
+				return err
+			}
+		case "interrupted":
+			if turn.Call == nil || turn.Completed == nil {
+				return ErrInvalidSessionFormat
+			}
+			if string(turn.Call) != "null" {
+				var call InspectCall
+				d := json.NewDecoder(bytes.NewReader(turn.Call))
+				d.DisallowUnknownFields()
+				if err := d.Decode(&call); err != nil || call.ID == "" || call.Name == "" || call.Arguments == "" {
+					return ErrInvalidSessionFormat
+				}
+				var result *string
+				if call.ProviderResult != nil && json.Unmarshal(call.ProviderResult, &result) != nil {
+					return ErrUnsupportedVersion
+				}
+				data, _ := json.Marshal(map[string]any{"call_id": call.ID, "tool_name": call.Name, "arguments_json": call.Arguments, "provider_result": result})
+				if err := emit(0, "tool_call", data); err != nil {
+					return err
+				}
+			}
+			reason := "cancelled"
+			if turn.Reason != nil {
+				reason = *turn.Reason
+			}
+			if reason != "cancelled" && reason != "failed" {
+				return ErrInvalidSessionFormat
+			}
+			end := map[string]any{"terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
+			if turn.Origin != nil {
+				if *turn.Origin != "compaction" && *turn.Origin != "turn" {
+					return ErrInvalidSessionFormat
+				}
+				end["cancellation_origin"] = *turn.Origin
+			}
+			data, _ := json.Marshal(end)
+			if err := emit(0, "interrupted", data); err != nil {
+				return err
+			}
+		default:
+			return ErrUnsupportedVersion
 		}
 	}
 	return nil
@@ -334,8 +388,11 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			turn = nil
 		case "interrupted":
 			var interrupted struct {
-				Partial *string `json:"partial_text"`
-				Files   []FileEvidence
+				Partial   *string  `json:"partial_text"`
+				Completed []string `json:"completed_tool_names"`
+				Reason    string   `json:"terminal_reason"`
+				Origin    string   `json:"cancellation_origin"`
+				Files     []FileEvidence
 			}
 			if len(step.Calls) > 1 || len(step.Results) != 0 {
 				return badFrame()
@@ -347,10 +404,13 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 				turn.finishLegacyStep(&step)
 			}
 			turn.Kind, turn.Assistant = "interrupted", interrupted.Partial
-			turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+			turn.TerminalReason, turn.CancellationOrigin = interrupted.Reason, interrupted.Origin
+			turn.InterruptedTools = &InterruptedTools{Completed: append([]string{}, interrupted.Completed...)}
 			if len(step.Calls) == 1 {
 				turn.Call = &step.Calls[0]
-				turn.Call.ProviderResult = nil
+				if string(turn.Call.ProviderResult) == "null" {
+					turn.Call.ProviderResult = nil
+				}
 			}
 			step = InspectStep{}
 			if interrupted.Files != nil {

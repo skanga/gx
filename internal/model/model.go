@@ -144,7 +144,8 @@ type Message struct {
 	Anthropic            *AnthropicReplay  `json:",omitempty"`
 	RequestEstimate      *RequestEstimate  `json:",omitempty"`
 	// ImportedInterruption preserves the completed-tool list from an fx interruption.
-	ImportedInterruption bool `json:",omitempty"`
+	ImportedInterruption bool                 `json:",omitempty"`
+	InterruptionDetails  *InterruptionDetails `json:",omitempty"`
 
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string      `json:",omitempty"`

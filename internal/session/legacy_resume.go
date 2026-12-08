@@ -656,11 +656,13 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		case "turn_completed", "interrupted":
 			var end struct {
 				Files       []FileEvidence
-				Partial     string  `json:"partial_text"`
-				Replay      *string `json:"command_replay_ref"`
-				Artifact    string  `json:"command_artifact_ref"`
-				ReplayBytes *uint64 `json:"command_replay_bytes"`
-				Origin      string  `json:"cancellation_origin"`
+				Partial     *string  `json:"partial_text"`
+				Reason      string   `json:"terminal_reason"`
+				Completed   []string `json:"completed_tool_names"`
+				Replay      *string  `json:"command_replay_ref"`
+				Artifact    string   `json:"command_artifact_ref"`
+				ReplayBytes *uint64  `json:"command_replay_bytes"`
+				Origin      string   `json:"cancellation_origin"`
 				Summary     *struct {
 					Completed int64 `json:"completed_at_ms"`
 					Duration  int64 `json:"turn_duration_ms"`
@@ -672,6 +674,13 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			if prompt == nil || json.Unmarshal(data, &end) != nil {
 				return ErrInvalidSessionFormat
+			}
+			var partial string
+			if end.Partial != nil {
+				partial = *end.Partial
+			}
+			if kind == "interrupted" && (end.Reason != "" || end.Completed != nil || end.Partial != nil && partial == "") {
+				prompt.InterruptionDetails = &model.InterruptionDetails{TerminalReason: end.Reason, CompletedTools: end.Completed, EmptyReply: end.Partial != nil && partial == ""}
 			}
 			if (end.Replay == nil) != (end.ReplayBytes == nil) || end.Replay != nil && *end.Replay == "" {
 				return ErrInvalidSessionFormat
@@ -686,14 +695,17 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				if err != nil {
 					return err
 				}
+				if string(c.ProviderResult) != "null" {
+					op.Legacy.ProviderResult = c.ProviderResult
+				}
 				op.Legacy.CancelledCommand = end.Replay != nil || end.Artifact != "" || cancelledCommand == c.ID
 				if cancelledWait.CallID == c.ID && call.Name == "subagent" {
 					op.Legacy.CancelledWait = true
 					op.Legacy.WaitedFor = cancelledWait.Subagents
 				}
 				state.Operations = append(state.Operations, op)
-				messages = append(messages, model.Message{Role: "assistant", Content: end.Partial, Calls: []model.Call{call}, InterruptedTool: true}, result)
-				end.Partial = ""
+				messages = append(messages, model.Message{Role: "assistant", Content: partial, Calls: []model.Call{call}, InterruptedTool: true}, result)
+				partial = ""
 				step = InspectStep{}
 			}
 			if len(end.Files) > 0 {
@@ -726,7 +738,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			state.Interrupted = kind == "interrupted"
 			if state.Interrupted {
 				last := &state.Messages[len(state.Messages)-1]
-				last.InterruptedReply = end.Partial
+				last.InterruptedReply = partial
 				last.TurnSummary = summary
 			} else {
 				if reply == nil {

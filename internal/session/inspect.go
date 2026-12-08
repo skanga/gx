@@ -117,6 +117,7 @@ type CompactedSummary struct {
 type InspectTurn struct {
 	*CompactedSummary
 	*InterruptedTools
+	TerminalReason     string         `json:"terminal_reason,omitempty"`
 	CancellationOrigin string         `json:"cancellation_origin,omitempty"`
 	Kind               string         `json:"kind"`
 	User               TurnUser       `json:"user"`
@@ -370,6 +371,13 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
 			if m.ImportedInterruption {
 				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+				if d := m.InterruptionDetails; d != nil {
+					turn.TerminalReason = d.TerminalReason
+					turn.Completed = append(turn.Completed, d.CompletedTools...)
+					if d.EmptyReply {
+						turn.Assistant = new(string)
+					}
+				}
 			}
 			if len(m.WorkspaceCaptures) > 0 {
 				turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
@@ -388,8 +396,12 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			}
 			if m.InterruptedTool && len(m.Calls) == 1 {
 				c := m.Calls[0]
-				turn.InterruptedTools = &InterruptedTools{Completed: []string{}, Call: &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}}
+				if turn.InterruptedTools == nil {
+					turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+				}
+				turn.Call = &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
 				if op := operations[c.ID]; op.Legacy != nil {
+					turn.Call.ProviderResult = op.Legacy.ProviderResult
 					turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
 				}
 				if m.Content != "" {

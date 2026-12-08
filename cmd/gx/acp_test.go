@@ -751,7 +751,10 @@ func TestEditorLoadsLiteralLegacySessionID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("last", 2, []obj{{"kind": "assistant", "user": obj{"text": "older question", "images": []any{}}, "assistant": "saved answer"}})
+	write("last", 2, []obj{
+		{"kind": "assistant", "user": obj{"text": "older question", "images": []any{}}, "assistant": "saved answer"},
+		{"kind": "interrupted", "user": obj{"text": "unfinished question", "images": []any{}}, "assistant": "partial reply", "tool_call": obj{"id": "pending", "name": "read_file", "arguments_json": `{"path":"note"}`, "provider_result": nil}, "completed_tool_names": []string{"list_files"}, "terminal_reason": "cancelled"},
+	})
 	write("more-recent", 4, []obj{})
 	factory := func(name string) *provider.Client {
 		return &provider.Client{Protocol: name, Model: "fixture", Connection: &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://local.invalid"}}
@@ -768,7 +771,7 @@ func TestEditorLoadsLiteralLegacySessionID(t *testing.T) {
 				t.Fatal(list)
 			}
 			loaded := call("session/load", obj{"sessionId": "last", "cwd": repo})
-			if loaded["error"] != nil || !slices.Equal(replay, []string{"older question", "saved answer"}) {
+			if loaded["error"] != nil || !slices.Equal(replay, []string{"older question", "saved answer", "unfinished question", "partial reply"}) {
 				t.Fatal(loaded, replay)
 			}
 			if attempt == 0 {

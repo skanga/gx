@@ -1,5 +1,12 @@
 package model
 
+// InterruptionDetails retains the summary fx saved even when it omitted execution steps.
+type InterruptionDetails struct {
+	TerminalReason string
+	CompletedTools []string
+	EmptyReply     bool
+}
+
 // TurnSummary is stored with the last message of a settled turn.
 type TurnSummary struct {
 	CancellationOrigin string `json:",omitempty"`

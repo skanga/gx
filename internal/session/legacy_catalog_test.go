@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,4 +176,48 @@ func TestInlineLegacyHistory(t *testing.T) {
 	if u == nil || u.Input == nil || *u.Input != 20 || u.Output == nil || *u.Output != 5 || len(s.state.TurnSeals) != 1 {
 		t.Fatal(u, s.state.TurnSeals)
 	}
+}
+
+func TestInlineInterruptionDetails(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "inline-interrupted"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	type obj = map[string]any
+	turn := func(text string, reply any) obj {
+		return obj{"kind": "interrupted", "user": obj{"text": text, "images": []any{}}, "assistant": reply, "tool_call": nil, "completed_tool_names": []string{}}
+	}
+	stopped := turn("stop", "partial")
+	stopped["tool_call"] = obj{"id": "waiting", "name": "read_file", "arguments_json": `{"path":"a"}`, "provider_result": "saved tool context"}
+	stopped["completed_tool_names"] = []string{"list_files", "list_files"}
+	stopped["cancellation_origin"] = "compaction"
+	failed := turn("failed", nil)
+	failed["terminal_reason"] = "failed"
+	data, err := json.Marshal(obj{"schema_version": 1, "id": id, "workspace_root": repo, "conversation_language": "en", "history_len": 3, "history": []obj{stopped, failed, turn("empty", "")}})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	check := func() {
+		t.Helper()
+		d, err := Inspect(root, repo, id, 0)
+		requireOK(t, err)
+		if len(d.History) != 3 {
+			t.Fatal(d.History)
+		}
+		first := d.History[0]
+		if first.Kind != "interrupted" || first.TerminalReason != "cancelled" || first.CancellationOrigin != "compaction" || first.Assistant == nil || *first.Assistant != "partial" || first.Call == nil || string(first.Call.ProviderResult) != `"saved tool context"` || first.Call.ID != "waiting" || first.Call.Arguments != `{"path":"a"}` || !slices.Equal(first.Completed, []string{"list_files", "list_files"}) {
+			t.Fatalf("incorrect interrupted turn: %+v", first)
+		}
+		if d.History[1].TerminalReason != "failed" || d.History[1].Assistant != nil || d.History[2].Assistant == nil || *d.History[2].Assistant != "" {
+			t.Fatal(d.History)
+		}
+	}
+	check()
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	if s.HasPendingTurn() || len(s.state.Operations) != 1 || s.state.Operations[0].Status != "cancelled" {
+		t.Fatal(s.state.Operations)
+	}
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(dir))
+	check()
 }
