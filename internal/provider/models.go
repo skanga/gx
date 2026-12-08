@@ -44,6 +44,9 @@ func (c *Client) catalogCredential() [sha256.Size]byte {
 	if c.Protocol == "gateway" {
 		return gateway.LocalRequestAuth().Fingerprint()
 	}
+	if c.grok() {
+		return c.UsageIdentity()
+	}
 	return [sha256.Size]byte{}
 }
 
@@ -63,7 +66,7 @@ func (c *Client) DisplayEffort(id, selected string) string {
 	}
 	if c.Connection != nil {
 		selected = model.EffectiveEffort(c.Connection.ModelMetadata(id).EffortNames(), selected)
-	} else if c.Protocol == "codex" || c.Protocol == "gateway" {
+	} else if c.Protocol == "codex" || c.Protocol == "gateway" || c.grok() {
 		if catalog := c.currentCatalog(); catalog != nil {
 			selected = model.EffectiveEffort(catalog.models[id].Efforts, selected)
 		}

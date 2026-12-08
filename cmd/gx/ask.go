@@ -412,7 +412,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	ctx, stop := askContext()
 	defer func() { stop(); client.WaitGatewayCheck() }()
-	persistModel := client.Protocol == "gateway" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
+	persistModel := client.Protocol == "gateway" || client.Protocol == "grok" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
 	if client.Model == "" {
 		client.Model = s.SavedModel(client.SessionConnectionID())
 		if client.Model == "" {

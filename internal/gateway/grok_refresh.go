@@ -100,3 +100,37 @@ func currentGrokSession(ctx context.Context, path string) (grokSession, error) {
 	}
 	return s, nil
 }
+
+// GrokAccess is the identity accepted by the subscription proxy.
+type GrokAccess struct {
+	Token, Account string
+	Expires        time.Time
+}
+
+func GrokCredential(ctx context.Context) (GrokAccess, error) {
+	path, err := ProfileKeyPath("grok-auth.json")
+	if err != nil {
+		return GrokAccess{}, err
+	}
+	s, err := currentGrokSession(ctx, path)
+	return grokAccess(s, err)
+}
+
+func LocalGrokCredential() (GrokAccess, error) {
+	path, err := ProfileKeyPath("grok-auth.json")
+	if err != nil {
+		return GrokAccess{}, err
+	}
+	s, err := readGrokSession(path)
+	return grokAccess(s, err)
+}
+
+func grokAccess(s grokSession, err error) (GrokAccess, error) {
+	if os.IsNotExist(err) {
+		return GrokAccess{}, errors.New("run gx login grok")
+	}
+	if err != nil {
+		return GrokAccess{}, err
+	}
+	return GrokAccess{s.Token, s.Account, time.UnixMilli(*s.Expires)}, nil
+}

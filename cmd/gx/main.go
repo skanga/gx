@@ -139,7 +139,7 @@ func run() error {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, or a configured connection name")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, grok, or a configured connection name")
 	var route profile.GatewayRouting
 	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
 		order, err := profile.ParseProviderOrder(raw)
@@ -591,8 +591,10 @@ func run() error {
 			configured[c.Name] = c
 		}
 	}
-	if !slices.Contains(names, "google") {
-		names = append(names, "google")
+	for _, builtin := range []string{"google", "grok"} {
+		if !slices.Contains(names, builtin) {
+			names = append(names, builtin)
+		}
 	}
 	explicitProvider := *protocol
 	if verb == "provider" {
@@ -612,7 +614,7 @@ func run() error {
 			*protocol = "chat"
 		}
 	}
-	if !slices.Contains(names, *protocol) && !(verb == "models" && *protocol == "grok") {
+	if !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 

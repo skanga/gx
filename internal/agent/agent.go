@@ -401,6 +401,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
+	ctx = model.WithConversationID(ctx, a.Session.ID())
 	turnID := hookTurnNumber.Add(1)
 	ctx = netdiag.WithPosition(ctx, turnID, 0, a.parentAgent != nil)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}

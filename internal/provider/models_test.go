@@ -110,7 +110,7 @@ func TestRebuiltRequestCapacity(t *testing.T) {
 			// pixels use transport bytes and do not enter the text estimate.
 			text := h[0].Clone()
 			text.Images[0].Base64 = ""
-			request, err := requestBody(protocol == "codex", c.Model, c.endpointHash(), []model.Message{text}, tools)
+			request, err := c.requestBody(c.Model, c.endpointHash(), []model.Message{text}, tools)
 			if err != nil {
 				t.Fatal(err)
 			}

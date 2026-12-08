@@ -84,7 +84,7 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 		}
 		return nil
 	}
-	if c.Protocol == "gateway" || c.google() {
+	if c.Protocol == "gateway" || c.google() || c.grok() {
 		if status := c.LocalAuth(); status.Help != "" {
 			return errors.New(status.Help)
 		}
@@ -123,6 +123,13 @@ func (c *Client) LocalAuth() AuthStatus {
 			return AuthStatus{Source: "API key"}
 		}
 		return AuthStatus{Source: "none"}
+	}
+	if c.grok() {
+		access, err := gateway.LocalGrokCredential()
+		if err != nil {
+			return AuthStatus{Source: "missing", Help: err.Error()}
+		}
+		return AuthStatus{Source: "Grok subscription", Refreshable: true, Expired: !access.Expires.After(time.Now())}
 	}
 	if c.Protocol == "gateway" {
 		_, source, err := gateway.LocalCredential()
@@ -504,6 +511,11 @@ func (c *Client) SubscriptionUsage(ctx context.Context, period string, progress 
 // UsageIdentity partitions terminal snapshots when a login or provider changes.
 func (c *Client) UsageIdentity() [32]byte {
 	id := c.Protocol
+	if c.grok() {
+		if a, err := gateway.LocalGrokCredential(); err == nil {
+			id += "\x00" + a.Account
+		}
+	}
 	switch c.Protocol {
 	case "codex":
 		if cred, err := c.load(); err == nil {
@@ -519,6 +531,11 @@ func (c *Client) UsageIdentity() [32]byte {
 func (c *Client) Usage(ctx context.Context, period string, progress gateway.UsageProgress) gateway.UsageReport {
 	if c.Protocol == "codex" {
 		return c.SubscriptionUsage(ctx, period, progress)
+	}
+	if c.grok() {
+		if path, err := gateway.ProfileKeyPath("grok-auth.json"); err == nil {
+			return gateway.FetchGrokUsage(ctx, filepath.Dir(path), period, progress)
+		}
 	}
 	return gateway.FetchUsage(ctx, period, c.Protocol, progress)
 }

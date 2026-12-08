@@ -155,7 +155,7 @@ func TestRequestErrorProtectsCredentials(t *testing.T) {
 
 func TestCodexRequestIncludesDeveloperInstructions(t *testing.T) {
 	history := []model.Message{{Role: "system", Content: "first"}, {Role: "system", Content: "second"}, {Role: "user", Content: "prompt"}, {Role: "assistant", Content: "answer"}}
-	got, err := requestBody(true, "fixture", "http://server", history, nil)
+	got, err := (&Client{Protocol: "codex"}).requestBody("fixture", "http://server", history, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 	im := model.Image{MediaType: "image/png", Base64: "cG5n", Width: 3420, Height: 2224}
 	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
 	h := []model.Message{{Role: "assistant", Calls: calls}, {Role: "tool", ToolCallID: "one", Content: "one", Images: []model.Image{im}}, {Role: "tool", ToolCallID: "two", Content: "two", Images: []model.Image{im}}}
-	body, err := requestBody(false, "m", "", h, nil)
+	body, err := (&Client{Protocol: "chat"}).requestBody("m", "", h, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

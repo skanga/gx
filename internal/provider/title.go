@@ -12,6 +12,8 @@ func (c *Client) TitleModel() string {
 		return c.Connection.TitleModel
 	}
 	switch c.Protocol {
+	case "grok":
+		return "grok-4.5"
 	case "google":
 		return "gemini-3.5-flash-lite"
 	case "gateway":

@@ -1334,7 +1334,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				speed = &standard
 			}
 		}
-		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway" || provider.OverridesSessionConnection(t.Agent.Session.SavedConnection(), t.ExplicitProvider)) {
+		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway" || c.Protocol == "grok" || provider.OverridesSessionConnection(t.Agent.Session.SavedConnection(), t.ExplicitProvider)) {
 			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), t.Model, "", speed, ""); err != nil {
 				return err
 			}
@@ -1903,6 +1903,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		done = make(chan error, 1)
 		t.print("Connecting to " + protocol + "…\n")
 		var ui googleauth.LoginUI
+		var grokInput *loginInput
 		var keyInput *geminiKeyInput
 		if login && source == profile.GeminiAPIKey {
 			if !t.raw && inputOK && term.IsTerminal(inputFile.Fd()) {
@@ -1917,6 +1918,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			loginPaste = &loginInput{key: keyInput}
 			wireClipboard.abandon()
 			prefix = "Gemini API key (hidden)> "
+			t.draw(prefix, &input)
+		} else if login && target.Protocol == "grok" && target.Connection == nil {
+			grokInput = &loginInput{lines: make(chan string, 4)}
+			loginPaste = grokInput
+			prefix = "Grok sign-in code> "
+			wireClipboard.abandon()
 			t.draw(prefix, &input)
 		} else if login && target.Protocol == "google" && target.Connection == nil {
 			loginPaste = &loginInput{lines: make(chan string, 4)}
@@ -1942,6 +1949,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 
 		}
 		go func(result chan error) {
+			if grokInput != nil {
+				err := gateway.GrokLogin(ctx, func(link string) {
+					t.print("Open this URL to sign in with Grok:\n" + link + "\nIf needed, paste the code shown by xAI.\n")
+					mcp.OpenBrowser(ctx, link)
+				}, grokInput.read)
+				if err != nil {
+					result <- err
+					return
+				}
+			}
 			if keyInput != nil {
 				if err := keyInput.save(ctx); err != nil {
 					result <- err
@@ -3792,7 +3809,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
 				t.hide()
-				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Connection != nil) && catalog == nil {
+				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Connection != nil) && catalog == nil {
 					loadCatalog("Ctrl-T")
 				} else {
 					applyCatalog("Ctrl-T")
@@ -4356,7 +4373,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if len(fields) > 0 && fields[0] == "/logout" && t.NewProvider != nil {
 				target := "vercel"
-				if client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "google") {
+				if client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "google" || client.Protocol == "grok") {
 					target = client.Protocol
 				}
 				wantsDisconnect := false
@@ -4365,7 +4382,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				for _, arg := range fields[1:] {
 					if arg == "--disconnect" && !wantsDisconnect {
 						wantsDisconnect = true
-					} else if !named && slices.Contains([]string{"codex", "vercel", "gateway", "google"}, arg) {
+					} else if !named && slices.Contains([]string{"codex", "vercel", "gateway", "google", "grok"}, arg) {
 						target = arg
 						named = true
 					} else {
@@ -4379,7 +4396,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if !valid {
-					t.print("usage: /logout [codex | vercel | google [--disconnect]]\n")
+					t.print("usage: /logout [codex | vercel | grok | google [--disconnect]]\n")
 					t.draw(prefix, &input)
 					continue
 				}
@@ -4397,6 +4414,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						if warning != "" {
 							t.print(warning + "\n")
+						}
+						ch <- err
+						return
+					}
+					if target == "grok" {
+						r, err := gateway.GrokLogout(ctx)
+						if r.Deleted {
+							t.print("Signed out of Grok.\n")
+						} else if err == nil {
+							t.print("No Grok login session found.\n")
+						}
+						if r.Unconfirmed {
+							t.print("Grok token revocation could not be confirmed.\n")
 						}
 						ch <- err
 						return
@@ -4493,7 +4523,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			catalogEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Connection != nil)
+			catalogEffort := len(fields) > 0 && fields[0] == "/effort" && len(fields) <= 2 && client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Connection != nil)
 			if catalogEffort && catalog != nil {
 				applyCatalog(line)
 				continue

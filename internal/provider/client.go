@@ -64,7 +64,8 @@ func (c *Client) httpClient() *http.Client {
 
 type object = map[string]any
 
-func requestBody(codex bool, name, endpointHash string, history []model.Message, tools []model.Tool) (object, error) {
+func (c *Client) requestBody(name, endpointHash string, history []model.Message, tools []model.Tool) (object, error) {
+	codex := c.responses()
 	result := object{"model": name, "stream": true}
 	if !codex {
 		result["stream_options"] = object{"include_usage": true}
@@ -189,7 +190,12 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 		if prompt == "" {
 			prompt = "You are a helpful assistant."
 		}
-		result["input"] = append([]object{{"role": "developer", "content": []object{{"type": "input_text", "text": prompt}}}}, items...)
+		if c.grok() {
+			result["instructions"] = prompt
+			result["input"] = items
+		} else {
+			result["input"] = append([]object{{"role": "developer", "content": []object{{"type": "input_text", "text": prompt}}}}, items...)
+		}
 		result["store"] = false
 		result["include"] = []string{"reasoning.encrypted_content"}
 		if len(schemas) > 0 {
@@ -237,7 +243,7 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 			}
 		}
 		var err error
-		body, err = requestBody(c.responses(), name, endpointHash, history, tools)
+		body, err = c.requestBody(name, endpointHash, history, tools)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +460,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				effort = "low"
 			}
 		}
-		if recovery.RaiseLimit && (c.Connection != nil || !codex) {
+		if recovery.RaiseLimit && (c.Connection != nil || !codex || c.grok()) {
 			if limit := recoveryOutputLimit(caps); limit != 0 {
 				field := "max_tokens"
 				if codex {
@@ -532,16 +538,18 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				opts[vendor] = object{"compaction": object{"type": "summarize"}}
 			}
 		}
+	} else if c.grok() && fast && !hasEffort {
+		options["service_tier"] = "priority"
 	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
 		}
-		if fast && caps.Fast {
+		if fast && (caps.Fast || c.grok()) {
 			options["service_tier"] = "priority"
 		}
 		effort = model.EffectiveEffort(caps.Efforts, effort)
-		if effort == "minimal" {
+		if effort == "minimal" && !c.grok() {
 			effort = "low"
 		}
 		if effort != "auto" {
@@ -780,8 +788,10 @@ func (c *Client) EndpointOrigin() string {
 	return u.Scheme + "://" + u.Host
 }
 
+func (c *Client) grok() bool { return c.Protocol == "grok" && c.Connection == nil }
+
 func (c *Client) responses() bool {
-	return c.Protocol == "codex" || c.Connection != nil && c.Connection.Protocol == "openai-responses"
+	return c.Protocol == "codex" || c.grok() || c.Connection != nil && c.Connection.Protocol == "openai-responses"
 }
 
 func (c *Client) baseURL() string {
@@ -794,6 +804,9 @@ func (c *Client) baseURL() string {
 	}
 	if c.Protocol == "google" {
 		return "https://generativelanguage.googleapis.com/v1beta"
+	}
+	if c.grok() {
+		return "https://cli-chat-proxy.grok.com/v1"
 	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base
@@ -839,6 +852,16 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, errors.New(googleAuthHelp)
 		}
 		cred.AccessToken = key
+	}
+	if c.grok() {
+		if !validModelID(name) || strings.Contains(name, " ") {
+			return nil, errors.New("invalid Grok model ID")
+		}
+		access, err := gateway.GrokCredential(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cred.AccessToken, cred.AccountID = access.Token, access.Account
 	}
 	subscription := codex && c.APIKey == ""
 	if subscription {
@@ -911,6 +934,17 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		if c.anthropic() && req.Header.Get("anthropic-version") == "" {
 			req.Header.Set("anthropic-version", "2023-06-01")
+		}
+		if c.grok() {
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+			req.Header.Set("x-authenticateresponse", "authenticate-response")
+			req.Header.Set("x-grok-client-version", "1.0.92")
+			req.Header.Set("x-grok-client-identifier", "gx")
+			req.Header.Set("x-grok-model-override", name)
+			req.Header.Set("x-grok-user-id", cred.AccountID)
+			if id := model.ConversationID(ctx); id != "" {
+				req.Header.Set("x-grok-conv-id", id)
+			}
 		}
 		if codex {
 			req.Header.Set("OpenAI-Beta", "responses=experimental")
@@ -1030,6 +1064,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
+				if c.grok() {
+					return nil, httpFailure{status: 401, detail: "Grok rejected the login; run gx login grok"}
+				}
 				if subscription {
 					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}
 				}
@@ -1053,6 +1090,8 @@ func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, t
 	name := c.Model
 	if c.Protocol == "codex" {
 		name = codexReviewer
+	} else if c.grok() {
+		name = "grok-4.5"
 	} else if c.google() {
 		name = "gemini-3.8-flash"
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {

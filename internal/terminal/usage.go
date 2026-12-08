@@ -161,6 +161,9 @@ func (p *usagePanel) lines(width, height int) []string {
 	tabs := usagePeriods
 	tabs[p.index] = "[" + period + "]"
 	label := gateway.SafeLine(r.Label)
+	if r.Source == "grok" {
+		label = "Grok (xAI)"
+	}
 	if r.Source == "chatgpt" {
 		label = "codex (ChatGPT)"
 		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
@@ -256,7 +259,7 @@ func clipPanelText(line string, width int) string {
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
-	if r.Source == "chatgpt" || r.Status == "failed" || r.Status == "unavailable" {
+	if r.Source == "chatgpt" || r.Source == "grok" || r.Status == "failed" || r.Status == "unavailable" {
 		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
 			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
 				break
