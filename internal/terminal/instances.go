@@ -264,6 +264,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			}
 		}()
 	}
+	first.checkInterrupted = !resumed && !first.PickSession && restored == nil && first.ProgramResume == nil
 	start(first, resumed, true)
 	startup := func(resumeID string) error {
 		var others []profile.HostMember

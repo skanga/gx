@@ -146,6 +146,7 @@ type Terminal struct {
 	Version             string
 	Updates             <-chan string
 	Relaunch            *RelaunchRequest
+	checkInterrupted    bool
 	continueUpdate      bool
 	updateLabel         string
 	sessionTitles       bool
@@ -1623,7 +1624,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		prefix = picker.prefix()
 		t.drawPicker(picker, prefix)
 	} else {
-		t.draw(prefix, &input)
+		// Paint the first frame before reading the saved-session catalog.
+		if t.raw {
+			t.draw(prefix, &input)
+		}
+		hint := t.checkInterrupted && session.HasInterruptedTurn(t.Storage, t.Repo)
+		if hint {
+			t.hide()
+			t.print("Interrupted turn · /resume to continue\n")
+		}
+		if !t.raw || hint {
+			t.draw(prefix, &input)
+		}
 	}
 	var catalog []provider.CatalogModel
 	var catalogLoaded time.Time

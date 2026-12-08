@@ -7019,6 +7019,7 @@ def crash_during_workspace_capture(fresh_prompt):
     store_key = hashlib.sha256(os.fsencode(workspace.resolve() / ".git")).hexdigest()[:32]
     store = profile / "captures" / store_key
     store.mkdir(parents=True)
+    hint = "Interrupted turn · /resume to continue".encode()
     prompt = "Hold the first workspace capture."
     held, release = threading.Event(), threading.Event()
     suspended_requests[prompt] = held, release
@@ -7029,6 +7030,11 @@ def crash_during_workspace_capture(fresh_prompt):
             t.send(prompt.encode())
             t.wait_for(held.is_set, "provider received the request during capture")
             t.wait_for(started.exists, "Git started the workspace capture")
+            if not fresh_prompt:
+                observer = Terminal(**opts)
+                observer.status(0, False)
+                assert hint not in observer.output
+                observer.close()
         finally:
             t.close(kill=True, expected_signal=signal.SIGKILL)
             release.set()
@@ -7055,7 +7061,14 @@ def crash_during_workspace_capture(fresh_prompt):
         assert not (prior.get("execution") or {}).get("workspace_captures"), prior
         assert completed["user"]["text"] == next_prompt, completed
     else:
-        t = Terminal(resume=True, **opts)
+        before = saved.read_bytes()
+        t = Terminal(**opts)
+        t.expect(hint)
+        assert not requests and saved.read_bytes() == before
+        t.send(b"/resume")
+        t.expect(b"Resume [1/1]> ")
+        t.send(b"")
+        t.expect(b"Resumed " + sid.encode())
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
         assert t.status(1, True) == sid

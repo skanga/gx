@@ -188,6 +188,14 @@ func TestFXCrashBoundaries(t *testing.T) {
 			}
 			log.WriteString(`{"v":1`)
 			requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(log.String()), 0600))
+			put := fmt.Sprintf(`{"op":"put","id":%q,"role":"root","host":"app","workspace":%s,"created":1,"updated":1,"turns":0,"opened":[1,0,0,0,0]`, id, ws)
+			frame := fmt.Sprintf("%s,\"crc\":\"%08x\"}\n", put, crc32.Checksum([]byte(put), fxCRC))
+			requireOK(t, os.WriteFile(filepath.Join(filepath.Dir(dir), "index.jsonl"), []byte(frame), 0600))
+			// The hint follows the journal's last turn boundary. Repair and
+			// resume can still find an empty prompt or a torn commit inside it.
+			if got := HasInterruptedTurn(profile, repo); got != (tc.name != "superseding prompt") {
+				t.Fatalf("unexpected startup hint: %v", got)
+			}
 			s, err := OpenID(profile, repo, id)
 			requireOK(t, err)
 			defer s.Close()

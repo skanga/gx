@@ -372,7 +372,13 @@ func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
 	expect(destination, destinationLatest)
 	requireOK(t, moved.BeginTurn(model.Message{Role: "user", Content: "follow up"}, "instructions", true))
 	expect(destination, latest)
+	if HasInterruptedTurn(root, destination) {
+		t.Fatal("a live owner should suppress the startup hint")
+	}
 	requireOK(t, moved.Close())
+	if !HasInterruptedTurn(root, destination) || HasInterruptedTurn(root, origin) {
+		t.Fatal("the startup hint should follow the moved session")
+	}
 	back, err := OpenID(root, origin, latest)
 	requireOK(t, err)
 	defer back.Close()
