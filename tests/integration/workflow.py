@@ -8156,12 +8156,24 @@ t.send(b"Use the launch effort.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests[-1]["reasoning_effort"] == "low"
+launch_session = t.status(1, True)
 t.send(b"/new")
 t.expect(b"Started a new session.")
 t.expect(b"gx> ")
 t.send(b"Use the saved effort.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
+assert requests[-1]["reasoning_effort"] == "high"
+t.send(("/resume " + launch_session).encode())
+t.expect(b"Resumed " + launch_session.encode())
+t.expect(b"gx> ")
+t.send(b"Check the resumed effort in this process.")
+t.expect(b"Session continued.")
+assert requests[-1]["reasoning_effort"] == "low"
+t.close()
+t = Terminal(flags=("--resume", launch_session))
+t.send(b"Check the original session effort after restart.")
+t.expect(b"Session continued.")
 assert requests[-1]["reasoning_effort"] == "high"
 t.close()
 assert configure("unset", "effort")["changed"]
@@ -8845,6 +8857,11 @@ host = Terminal(flags=("--profile", "reader", "--effort", "medium"), model="", e
 exchange(host, "Use the reader profile.")
 first = host.status(1, True)
 assert requests[-1]["model"] == "reader-model" and requests[-1]["reasoning_effort"] == "medium"
+reader_snapshot, = group_state.glob(f"sessions/*/{first}.json")
+assert json.loads(reader_snapshot.read_text())["Effort"] == "low"
+host.send(b"/effort high")
+host.expect(b"Reasoning effort: high")
+host.expect(b"gx> ")
 host.send(b"/model reader-pick")
 host.expect(b"Model: reader-pick")
 host.expect(b"gx> ")
@@ -8861,6 +8878,9 @@ host.expect(b"gx 2/2")
 host.expect(b"gx> ")
 exchange(host, "Use the writer profile.")
 second = host.status(1, True)
+assert requests[-1]["reasoning_effort"] == "medium"
+writer_snapshot, = group_state.glob(f"sessions/*/{second}.json")
+assert json.loads(writer_snapshot.read_text())["Effort"] == "high"
 host.close(resume_id=second)
 record, = group_state.glob("hosts/*.json")
 assert json.loads(record.read_bytes())["profiles"] == ["reader", "writer"]
@@ -8876,7 +8896,7 @@ host.expect(b"gx 2/2")
 host.expect(b"gx> ")
 assert host.status(1, True) == first
 exchange(host, "Continue reading.")
-assert requests[-1]["model"] == "reader-pick" and requests[-1]["reasoning_effort"] == "low"
+assert requests[-1]["model"] == "reader-pick" and requests[-1]["reasoning_effort"] == "high"
 host.close(resume_id=first)
 
 # Process model selection applies to the first instance and its siblings.

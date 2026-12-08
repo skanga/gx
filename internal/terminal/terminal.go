@@ -160,7 +160,6 @@ type Terminal struct {
 	defaultBinding      string
 	overrideModel       string
 	LaunchDefaults      LaunchDefaults
-	LaunchEffort        string
 	PickSession         bool
 	PickProfile         bool
 	Model               string
@@ -854,6 +853,7 @@ func (t *Terminal) resume(id string) error {
 }
 
 func (t *Terminal) switchSession(next *session.Session) error {
+	next.SetLaunchEffort(t.LaunchDefaults.Effort)
 	if current, ok := t.Agent.Provider.(*provider.Client); ok && provider.ShouldRestoreSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
 		target, err := provider.RestoreSessionClient(next.SavedConnection(), current, t.ProviderNames, t.NewProvider)
 		if err != nil {
@@ -1252,9 +1252,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if err == nil {
 			err = next.InitializeUltrafast(t.Agent.Session.UltrafastMode(nil))
 		}
-		effort := t.Agent.Workspace.DefaultEffort
-		if t.Agent.Session.AgentProfile().Effort != "" {
-			effort = t.Agent.Session.ReasoningEffort()
+		effort := t.Agent.Session.SavedEffort()
+		if effort == "" {
+			effort = t.Agent.Workspace.DefaultEffort
 		}
 		if err == nil && effort != "" {
 			err = next.SetEffort(effort)
@@ -1473,11 +1473,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	t.overrideModel = t.Model
-	if (!resumed || t.PickSession) && t.Agent.Workspace.DefaultEffort != "" {
+	if (!resumed || t.PickSession) && t.Agent.Session.SavedEffort() == "" && t.Agent.Workspace.DefaultEffort != "" {
 		if err := t.Agent.Session.SetEffort(t.Agent.Workspace.DefaultEffort); err != nil {
 			return err
 		}
 	}
+	t.Agent.Session.SetLaunchEffort(t.LaunchDefaults.Effort)
 	if err := t.Agent.Session.TrackLive(t.Model); err != nil {
 		return err
 	}
@@ -1722,7 +1723,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	waitingStartup := t.PickSession && t.instance != nil
 	launchProfile := t.Agent.Session.AgentProfile()
 	pendingProfile := t.PickProfile && picker != nil
-	pendingEffort := t.LaunchEffort
 	if picker != nil {
 		prefix = picker.prefix()
 		t.drawPicker(picker, prefix)
@@ -2576,6 +2576,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if err := t.Agent.Session.SetAgentProfile(launchProfile); err != nil {
 				return err
 			}
+			if launchProfile.Effort != "" {
+				if err := t.Agent.Session.SetEffort(launchProfile.Effort); err != nil {
+					return err
+				}
+			}
+			t.Agent.Session.SetLaunchEffort(t.LaunchDefaults.Effort)
 			t.Agent.MCP.AgentServers = launchProfile.Servers
 			pendingProfile = false
 		}
@@ -2584,9 +2590,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			id := ""
 			if startupPicker != nil && t.Agent.Session.SavedID() != "" {
 				id = t.Agent.Session.ID()
-				if pendingEffort == "" {
-					pendingEffort = t.Agent.Session.AgentProfile().Effort
-				}
 			}
 			if err := t.instance.command("startup", id); err != nil {
 				return err
@@ -2616,12 +2619,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				go func(result chan error) { result <- t.Agent.ResumeRequest(ctx) }(done)
 			}
-		}
-		if pendingEffort != "" && picker == nil {
-			if err := t.Agent.Session.SetEffort(pendingEffort); err != nil {
-				return err
-			}
-			pendingEffort = ""
 		}
 		if launchPrompt != "" && picker == nil && done == nil {
 			initialEvent <- inputEvent{line: launchPrompt, submit: true}

@@ -786,7 +786,6 @@ func run() error {
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
 		client.Model = launchDefaults.Model
-		instanceEffort := effort
 		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 		if err != nil {
 			return nil, err
@@ -876,14 +875,17 @@ func run() error {
 					return nil, err
 				}
 			}
-			if instanceEffort == "" && ap.Effort != "" {
-				instanceEffort = ap.Effort
+			if ap.Effort != "" && (loadProfile || s.SavedEffort() == "") {
+				if err := s.SetEffort(ap.Effort); err != nil {
+					s.Close()
+					return nil, err
+				}
 			}
 		}
 		a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 		a.ChildProvider = childProvider(newClient)
-		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: instanceEffort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 		term.LaunchDefaults = launchDefaults
 		if profile.ModsEnabled(storage) {
 			term.ModCommand = sessionMods

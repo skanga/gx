@@ -152,6 +152,7 @@ type Session struct {
 	nestedWorkChecked  bool
 	childDepth         int
 	transcriptRevision uint64
+	launchEffort       string // Applies to this open conversation only.
 	firstSave          chan struct{}
 	undo               []int // Indices of edits completed during this open session.
 	steeringQueued     chan struct{}
@@ -795,11 +796,20 @@ func (s *Session) SetModelSpeed(connection, id, effort string, fast, ultra *bool
 			next.FastBinding = binding
 		}
 	}
+	return s.commitSelection(next, effort != "")
+}
+
+// With the session locked, save a selection before retiring its launch override.
+func (s *Session) commitSelection(next snapshot, selectedEffort bool) error {
 	if next.ActiveAt == 0 {
 		s.state = next
-		return nil
+	} else if err := s.saveMetadata(next); err != nil {
+		return err
 	}
-	return s.saveMetadata(next)
+	if selectedEffort {
+		s.launchEffort = ""
+	}
+	return nil
 }
 
 func (s *Session) UltrafastMode(override *bool) bool {
@@ -885,7 +895,6 @@ func (s *Session) SetFast(enabled bool, binding string) error {
 	return s.saveMetadata(next)
 }
 
-// ReasoningEffort is empty for older snapshots and sessions using provider defaults.
 // Named agent settings are fixed at launch. Forks and resumes inherit that copy.
 func (s *Session) AgentProfile() profile.AgentProfile {
 	s.mu.Lock()
@@ -918,7 +927,23 @@ func (s *Session) SetAgentProfile(p profile.AgentProfile) error {
 func (s *Session) ReasoningEffort() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.launchEffort != "" {
+		return s.launchEffort
+	}
 	return s.state.Effort
+}
+
+func (s *Session) SavedEffort() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Effort
+}
+
+// SetLaunchEffort applies the parsed CLI option without changing saved preferences.
+func (s *Session) SetLaunchEffort(effort string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.launchEffort = effort
 }
 
 func (s *Session) SetEffort(raw string) error {
@@ -932,16 +957,12 @@ func (s *Session) SetEffort(raw string) error {
 		return os.ErrClosed
 	}
 	if effort == s.state.Effort {
+		s.launchEffort = ""
 		return nil
 	}
 	next := s.state
 	next.Effort = effort
-	if next.ActiveAt == 0 {
-		// A launch flag alone does not make an empty conversation resumable.
-		s.state = next
-		return nil
-	}
-	return s.saveMetadata(next)
+	return s.commitSelection(next, true)
 }
 
 func (s *Session) TurnCount() int {
