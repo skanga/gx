@@ -38,27 +38,38 @@ func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, bu
 // Rebuild the request for the selected model before resending the pending turn.
 var errChildModelChanged = errors.New("child model changed")
 
-func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error {
-	if a.ContinueAfterCredits == nil {
+func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry) error {
+	notice := r.CreditsNotice
+	state := "has a question"
+	parentNote := "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them."
+	if r.RejectedNotice != "" {
+		notice = r.RejectedNotice
+		state = "waiting"
+		parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
+	}
+	if a.ContinueAfterFailure == nil {
+		if r.RejectedNotice != "" {
+			return model.ErrRequestRejected
+		}
 		return model.ErrOutOfCredits
 	}
 	if a.parentAgent != nil {
 		ctx = context.WithValue(ctx, questionSessionKey{}, a.Session.ID())
-		resume := a.pauseRosterTurn("has a question")
+		resume := a.pauseRosterTurn(state)
 		defer resume()
 		// Recovery notices describe the wait, including for user-started child turns.
 		// Only explicit messages to the parent carry the user's typed input.
 		err := a.postParentFrame(ctx, map[string]any{
 			"agent": a.agentName, "child_id": a.Session.ID(),
-			"message": "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them.",
+			"message": parentNote,
 		})
 		if err != nil && ctx.Err() == nil {
-			a.Print("Could not notify the parent about the credit wait: " + err.Error() + "\n")
+			a.Print("Could not notify the parent about the request wait: " + err.Error() + "\n")
 		}
 	}
-	a.Print(r.CreditsNotice + "\n")
+	a.Print(notice + "\n")
 	for {
-		err := a.ContinueAfterCredits(ctx, a.agentName)
+		err := a.ContinueAfterFailure(ctx, a.agentName, r.Cause)
 		var change *SwitchModelRequest
 		if a.parentAgent == nil || !errors.As(err, &change) {
 			if err != nil {
@@ -110,7 +121,7 @@ func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error
 		}
 		return errChildModelChanged
 	}
-	r.CreditsNotice = ""
+	r.CreditsNotice, r.RejectedNotice = "", ""
 	return nil
 }
 
@@ -136,8 +147,8 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		r.AwaitFilterChoice = false
 		return nil
 	}
-	if r.CreditsNotice != "" {
-		if err := a.awaitCredits(ctx, &r); err != nil {
+	if r.CreditsNotice != "" || r.RejectedNotice != "" {
+		if err := a.awaitRequestChoice(ctx, &r); err != nil {
 			return model.Message{}, err
 		}
 	}
@@ -171,12 +182,21 @@ func (a *Agent) requestWithRetry(ctx context.Context, send func(context.Context,
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
-		if errors.Is(err, model.ErrOutOfCredits) && a.ContinueAfterCredits != nil {
-			r.Cause, r.CreditsNotice = "quota_exhausted", err.Error()
+		rejected := errors.Is(err, model.ErrRequestRejected)
+		if a.ContinueAfterFailure != nil && (rejected || errors.Is(err, model.ErrOutOfCredits)) {
+			if rejected {
+				r.Cause, r.RejectedNotice = "invalid_request", err.Error()
+				var diagnostic interface{ RecoveryNotice() string }
+				if errors.As(err, &diagnostic) {
+					r.RejectedNotice = diagnostic.RecoveryNotice()
+				}
+			} else {
+				r.Cause, r.CreditsNotice = "quota_exhausted", err.Error()
+			}
 			if err := a.Session.SaveRequestRetry(r, false); err != nil {
 				return model.Message{}, err
 			}
-			if err := a.awaitCredits(ctx, &r); err != nil {
+			if err := a.awaitRequestChoice(ctx, &r); err != nil {
 				return model.Message{}, err
 			}
 			r.Attempt++

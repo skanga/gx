@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var ErrRequestRejected = errors.New("The provider rejected this request")
+
 var ErrOutOfCredits = errors.New("Out of credits")
 
 // RetryFailure carries only a local diagnostic suitable for displaying in a

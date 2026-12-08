@@ -270,6 +270,9 @@ func (s *Session) PostParentFeedback(workID, callID, text, rule string) (string,
 	if err := s.save(next); err != nil {
 		return "", err
 	}
+	if next.RequestRetry != nil && next.RequestRetry.RejectedNotice != "" && s.cancelRequest != nil {
+		s.cancelRequest(ErrSteered)
+	}
 	if s.steeringQueued != nil {
 		close(s.steeringQueued)
 		s.steeringQueued = nil

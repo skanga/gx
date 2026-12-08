@@ -283,6 +283,16 @@ func (a *Agent) closeChildHost(cause error) error {
 	return result
 }
 
+// Pending update checkpoints and user recovery choices both belong to the
+// original child turn. Reopening either must preserve its work ID.
+func resumableChildRequest(s *session.Session) bool {
+	if _, held := s.PendingUpdateTurn(); held {
+		return true
+	}
+	r := s.RequestRetry()
+	return (r.RejectedNotice != "" || r.CreditsNotice != "") && s.HasPendingTurn()
+}
+
 // Recover work accepted by the previous process before a final report reached
 // the parent. The parent receipt and the task were saved together.
 func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
@@ -314,10 +324,11 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 					starter = turnStarter(task, child.Messages())
 				}
 				evidence := child.ChildTaskEvidence(task.WorkID)
-				if _, held := child.PendingUpdateTurn(); held && evidence.Found && !evidence.Completed && !owned && a.children != nil {
+				if resumableChildRequest(child) && evidence.Found && !evidence.Completed && !owned && a.children != nil {
 					worker, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
 					if err != nil {
-						report := task.Report("failed", updateContinuationError(err).Error())
+						_, fromUpdate := child.PendingUpdateTurn()
+						report := task.Report("failed", childContinuationError(err, fromUpdate).Error())
 						if _, saveErr := a.Session.SaveChildReport(task, report); saveErr != nil {
 							return nil, saveErr
 						}
@@ -624,7 +635,7 @@ func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle
 	if busy && instructions != "" {
 		return a.finishChildAction(ctx, call, lifecycle, name, "error", map[string]any{"ok": false, "error_code": "child_busy", "result": "The subagent is busy, and instructions can only be set while it is idle. Send the message again without instructions, or wait for its report and then send it with them."}, "")
 	}
-	if outstanding == 1 && !lastTask.UserStarted && !lastTask.RecoveredChildren {
+	if outstanding == 1 && !lastTask.RecoveredChildren && (!lastTask.UserStarted || child.agent.Session.RequestRetry().RejectedNotice != "") {
 		delivery, err := child.postFeedback(ctx, lastTask.WorkID, call.ID, message, rule)
 		if errors.Is(err, session.ErrFeedbackCapacity) {
 			return refuse("feedback_capacity", fmt.Sprintf("%s already has %d unread messages from you. Its next step reads them; send this one again after that, or wait for its report.", name, session.MaxWaitingAgentMessages))
@@ -1398,7 +1409,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	}
 	child := &askChild{agent: &Agent{
 		parentAgent:          a,
-		ContinueAfterCredits: a.ContinueAfterCredits,
+		ContinueAfterFailure: a.ContinueAfterFailure,
 		PickChildModel:       a.PickChildModel,
 		ObserveChildSwitch:   a.ObserveChildSwitch,
 		UpdateRestart:        a.UpdateRestart,
@@ -1925,7 +1936,10 @@ func (a *Agent) runAddressedTurn(child *Agent, run func() error) error {
 	return run()
 }
 
-func updateContinuationError(err error) error {
+func childContinuationError(err error, fromUpdate bool) error {
+	if !fromUpdate {
+		return fmt.Errorf("gx could not resume the subagent's pending request: %w", err)
+	}
 	return fmt.Errorf("gx could not continue the turn that the upgrade restart stopped: %w. Send the subagent a message to go on.", err)
 }
 
@@ -1940,8 +1954,8 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 	child.childWorkID = task.WorkID
 	defer func() { child.childWorkID = "" }()
 	start := len(child.Session.Messages())
-	_, checkpointed := child.Session.PendingUpdateTurn()
-	continuing := prompt == "" && checkpointed
+	_, fromUpdate := child.Session.PendingUpdateTurn()
+	continuing := prompt == "" && resumableChildRequest(child.Session)
 	var err error
 	if factory := a.rootAgent().ObserveChild; factory != nil && (prompt != "" || continuing) {
 		child.Observer = factory(a.Session.ID(), task.ChildID, task.WorkID, prompt, continuing)
@@ -1973,14 +1987,14 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 	} else {
 		err = a.runAddressedTurn(child, run)
 	}
-	if continuing && err != nil && ctx.Err() == nil {
-		err = updateContinuationError(err)
+	if continuing && err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		err = childContinuationError(err, fromUpdate)
 		if child.Session.HasPendingTurn() {
 			err = errors.Join(err, child.Session.MarkInterrupted(""))
 		}
 	}
 	if errors.Is(context.Cause(ctx), ErrSessionClosing) {
-		if _, held := child.Session.PendingUpdateTurn(); held {
+		if resumableChildRequest(child.Session) {
 			return session.ChildReport{}
 		}
 	}

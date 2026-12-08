@@ -90,6 +90,20 @@ type httpFailure struct {
 	detail         string
 }
 
+type gatewayRequestRejected struct {
+	httpFailure
+	reason string
+}
+
+func (e gatewayRequestRejected) RecoveryNotice() string {
+	if e.reason != "" {
+		return e.reason
+	}
+	return e.Error()
+}
+
+func (gatewayRequestRejected) Unwrap() error { return model.ErrRequestRejected }
+
 type gatewayCreditFailure struct{ httpFailure }
 
 func (gatewayCreditFailure) Unwrap() error       { return model.ErrOutOfCredits }

@@ -58,7 +58,7 @@ func changeRefusal(outcome hooks.Outcome, err error, prefix, stopped string) str
 // A closed or stopped child can finish before the hook returns.
 func (a *Agent) CheckingModelSwitch() func() {
 	wait := a.rosterTurn.Load()
-	if wait == nil || wait.state != "has a question" {
+	if wait == nil || (wait.state != "has a question" && wait.state != "waiting") {
 		return func() {}
 	}
 	running := &rosterTurn{started: wait.started.Add(time.Since(wait.paused))}

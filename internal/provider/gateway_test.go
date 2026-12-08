@@ -236,6 +236,16 @@ func TestGatewayModelReplyOutlastsPendingCredits(t *testing.T) {
 	}
 }
 
+func TestGatewayRejectedStream(t *testing.T) {
+	for _, kind := range []string{"invalid_request_error", "invalid_prompt"} {
+		wire := "data: " + `{"type":"error","providerError":{"code":"` + kind + `"}}` + "\n\n"
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, model.ErrRequestRejected) {
+			t.Fatalf("%s: got %v", kind, err)
+		}
+	}
+}
+
 func TestGatewayStreamErrorPrecedence(t *testing.T) {
 	const transient = `{"type":"error","error":{"type":"error","error":{"type":"overloaded_error"}}}`
 	const timeout = `{"type":"finish","finishReason":{"unified":"error","raw":"gateway_stream_timeout"}}`

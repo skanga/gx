@@ -12,6 +12,7 @@ type RequestRetry struct {
 	ServerStreak      int
 	FilterResends     int
 	AwaitFilterChoice bool
+	RejectedNotice    string `json:",omitempty"`
 	CreditsNotice     string `json:",omitempty"`
 	NoFast            bool
 	Attempt           int
@@ -47,7 +48,13 @@ func (s *Session) SaveRequestRetry(r RequestRetry, automaticResend bool) error {
 		}
 	}
 	next.RequestRetry = &r
-	return s.saveMetadata(next)
+	if err := s.saveMetadata(next); err != nil {
+		return err
+	}
+	if r.RejectedNotice != "" && len(next.PendingSteering) > 0 && s.cancelRequest != nil {
+		s.cancelRequest(ErrSteered)
+	}
+	return nil
 }
 
 // ContinueChildOnModel saves the picker choice with the pending resend.
@@ -58,7 +65,7 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 	defer s.mu.Unlock()
 	next := s.state
 	next.AgentProfile = &p
-	retry.CreditsNotice = ""
+	retry.CreditsNotice, retry.RejectedNotice = "", ""
 	next.RequestRetry = &retry
 	for i := len(next.Messages) - 1; i >= 0; i-- {
 		m := next.Messages[i]

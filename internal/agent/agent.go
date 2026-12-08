@@ -126,7 +126,7 @@ type Agent struct {
 	Notice                  func(string)
 	RetryStatus             func(model.RetryStatus)
 	ContinueFiltered        func(context.Context) error
-	ContinueAfterCredits    func(context.Context, string) error
+	ContinueAfterFailure    func(context.Context, string, string) error
 	ObserveChildSwitch      func(context.Context, *Agent, string, string)
 	PickChildModel          func(context.Context, *Agent, string, model.TurnSelection, []provider.CatalogModel) (model.TurnSelection, error)
 	RetryBudget             time.Duration

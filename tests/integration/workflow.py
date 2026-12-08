@@ -193,6 +193,12 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 credit_turns = []
+rejected_root_calls = []
+rejected_child_calls = []
+rejected_parent_calls = []
+reply_to_rejection = threading.Event()
+rejection_login = threading.Event()
+release_rejection = threading.Event()
 child_credit_turns = []
 child_credit_options = []
 parent_credit_options = []
@@ -319,7 +325,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                          "pricing":{"fast":{}, "service_tiers":{"ultrafast":{"input":"1","output":"2"}}}}]
                 self.mcp_reply(200,json.dumps({"data":rows}).encode())
                 return
-            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer sibling-credit-fixture"):
+            if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer rejected-fixture", "Bearer sibling-credit-fixture"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
                 return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
@@ -347,7 +353,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -781,6 +787,41 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if not frames:
                     self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
                     return
+                reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
+                frames.append({"type":"finish","finishReason":{"unified":reason}})
+                self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
+                return
+            signed_in_reviewer = rejection_login.is_set() and self.headers.get("Authorization") == "Bearer device-native"
+            if self.headers.get("Authorization") == "Bearer rejected-fixture" or signed_in_reviewer:
+                prompt = request["prompt"]
+                model = self.headers["ai-language-model-id"]
+                if "Reject my root request" in json.dumps(prompt[-1]) and "You are the subagent" not in json.dumps(prompt[0]):
+                    rejected_root_calls.append(prompt)
+                    if len(rejected_root_calls) == 3:
+                        self.mcp_reply(403,b'{"error":{"type":"no_providers_available","message":"Your team has restricted access to this provider.","param":{"name":"RestrictedProvidersError"}}}')
+                        return
+                    if len(rejected_root_calls) != 2:
+                        self.mcp_reply(400,b'{"error":{"message":"unsupported parameter"}}')
+                        return
+                    self.mcp_reply(200,b'data: {"type":"text-delta","delta":"Root recovered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',"text/event-stream")
+                    return
+                if "You are the subagent" in json.dumps(prompt[0]):
+                    rejected_child_calls.append((model, prompt))
+                    assert release_rejection.wait(12)
+                    if not signed_in_reviewer and model == "native-model" and "revise the request" not in json.dumps(prompt[-1]):
+                        self.mcp_reply(400, b'{"error":{"type":"invalid_request_error","message":"Gateway-executed tool(s) are not available for this team: gateway.exa_search."}}')
+                        return
+                    frames = [{"type":"text-delta","delta":"Reviewer recovered."}]
+                else:
+                    rejected_parent_calls.append((model, prompt))
+                    last = json.dumps(prompt[-1])
+                    followup = "waits for a follow-up" in last and reply_to_rejection.is_set()
+                    if prompt[-1]["role"] == "user" and ("Start reviewer" in last or followup):
+                        msg = "revise the request" if followup else "Review this."
+                        frames = [{"type":"tool-call","toolCallId":"review-"+str(len(rejected_parent_calls)),
+                                   "toolName":"subagent","input":{"request":{"action":"message","agent":"reviewer","message":msg}}}]
+                    else:
+                        frames = [{"type":"text-delta","delta":"Parent ready."}]
                 reason = "tool-calls" if frames[0]["type"] == "tool-call" else "stop"
                 frames.append({"type":"finish","finishReason":{"unified":reason}})
                 self.mcp_reply(200, "".join("data: "+json.dumps(f)+"\n\n" for f in frames).encode(), "text/event-stream")
@@ -8428,6 +8469,126 @@ def check_sibling_credit_waits():
 
 
 check_sibling_credit_waits()
+
+def check_rejected_child():
+    state = tmp / "rejected-child"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="rejected-fixture")
+    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    t.send(b"Reject my root request")
+    t.expect(b"unsupported parameter")
+    t.expect(b"The provider rejected this request")
+    assert len(rejected_root_calls)==1
+    os.write(t.fd,b"\r")
+    t.expect(b"Root recovered.")
+    t.expect(b"gx> ")
+    assert len(rejected_root_calls)==2
+    t.send(b"Reject my root request again")
+    t.expect(b"Your team has restricted access")
+    t.expect(b"The provider rejected this request")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    assert len(rejected_root_calls)==3
+    t.send(b"Start reviewer")
+    t.expect(b"Parent ready.")
+    draft = b"Parent draft remains private"
+    os.write(t.fd, draft)
+    t.expect(draft)
+    release_rejection.set()
+    card = b"reviewer: The provider rejected this request"
+    t.expect(card)
+    t.expect(b"Open reviewer's screen")
+    t.expect(b"Stop reviewer")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    t.expect(b"waiting")
+    os.write(t.fd, b"\x1b")
+    t.expect(card)
+    os.write(t.fd, b"\x1b")
+    t.expect(draft)
+    assert len(rejected_child_calls) == 1
+    assert all(draft.decode() not in json.dumps(prompt) for _, prompt in rejected_parent_calls)
+    os.write(t.fd,b"\x15")
+    t.send(b"Start reviewer again")
+    t.expect(card)
+    t.close(terminate=True)
+    t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    t.expect(card)
+    assert len(rejected_child_calls)==2
+    os.write(t.fd,b"1\r")
+    t.wait_for(lambda:len(rejected_child_calls)==3,"retry sends one child request")
+    t.expect(card)
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    os.write(t.fd,b"\x0f")
+    t.expect(card)
+    os.write(t.fd,b"4")
+    t.expect(b"Enter to retry")
+    os.write(t.fd,b"\r")
+    t.wait_for(lambda:len(rejected_child_calls)==4,"retry from the child conversation")
+    t.expect(b"Enter to retry")
+    os.write(t.fd,b"\x0f")
+    t.expect(card)
+    assert len(rejected_child_calls)==4
+    os.write(t.fd,b"2")
+    t.expect(card)
+    assert len(rejected_child_calls)==4
+    os.write(t.fd,b"3")
+    t.expect(b"Model [")
+    t.send(b"alternate")
+    t.wait_for(lambda:len(rejected_child_calls)==5,"retry the rejected request on the selected model")
+    assert rejected_child_calls[-1][0]=="alternate"
+    assert all(model=="native-model" for model,_ in rejected_parent_calls)
+    t.close()
+
+    env["GX_HOME"] = str(tmp / "rejected-close")
+    Path(env["GX_HOME"]).mkdir()
+    (Path(env["GX_HOME"]) / "settings.json").write_text('{"session_titles":false}')
+    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    t.send(b"Start reviewer")
+    t.expect(card)
+    os.write(t.fd,b"5")
+    t.expect(b"gx> ")
+    t.send(b"/agents")
+    t.expect(b"Agents 1")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"gx> ")
+    assert len(rejected_child_calls)==6
+    reply_to_rejection.set()
+    t.send(b"Start reviewer with feedback")
+    t.wait_for(lambda:len(rejected_child_calls)==8,"parent feedback continues the waiting child")
+    assert "revise the request" in json.dumps(rejected_child_calls[-1][1][-1])
+    t.close()
+
+    reply_to_rejection.clear()
+    state = tmp / "rejected-login"
+    state.mkdir()
+    env.update(GX_HOME=str(state), AI_GATEWAY_API_KEY="", GX_OAUTH_CLIENT_ID="gx-fixture",
+               GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+    (state / "settings.json").write_text('{"session_titles":false}')
+    login = state / "vercel-auth.json"
+    login.write_text(json.dumps(dict(login_id="a"*32, issuer=env["GX_TEST_OAUTH_ISSUER_URL"],
+                                    client_id="gx-fixture", access_token="rejected-fixture",
+                                    expires_at=int(time.time())+3600)))
+    login.chmod(0o600)
+    rejection_login.set()
+    try:
+        t = Terminal(model="native-model", extra_env=env, second_http=True)
+        t.send(b"Start reviewer sign-in")
+        t.expect(card)
+        os.write(t.fd,b"2")
+        t.expect(b"verify code ABCD-EFGH")
+        t.expect(b"Choose a Vercel team")
+        os.write(t.fd,b"2")
+        t.wait_for(lambda:len(rejected_child_calls)==10,"fresh login continues the waiting child")
+        assert json.loads(login.read_text())["team_id"] == "team_two"
+        t.close()
+    finally:
+        rejection_login.clear()
+
+check_rejected_child()
 
 def check_scheduled_checkpoint():
     state = tmp / "scheduled-checkpoint"

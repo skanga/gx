@@ -1039,6 +1039,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					if credits {
 						return nil, gatewayCreditFailure{failure}
 					}
+					if reason, restricted := gatewayRejectionReason(detail, cred.AccessToken); restricted {
+						return nil, gatewayRequestRejected{failure, reason}
+					}
 					if message != "" {
 						return nil, failure
 					}
@@ -1049,6 +1052,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if overflow {
 				return nil, model.ErrContextOverflow
+			}
+			if c.Protocol == "gateway" && resp.StatusCode == http.StatusBadRequest {
+				message, _ := gatewayRejectionReason(detail, cred.AccessToken)
+				return nil, gatewayRequestRejected{httpFailure{status: resp.StatusCode}, message}
 			}
 			if resp.StatusCode == 401 {
 				trace.finish(model.Message{}, httpFailure{status: 401})

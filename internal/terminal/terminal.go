@@ -111,6 +111,12 @@ type question struct {
 	response     chan string
 }
 
+func (q *question) rejectedChild() bool {
+	return q != nil && q.batch != nil && slices.Contains(q.batch.recoveryActions, openWaitingChild)
+}
+
+const rejectedChildHint = "The provider rejected this request · Enter to retry · Esc to cancel"
+
 func (q question) visibleIn(pager *transcriptPager) bool {
 	if q.showOnParent || pager == nil || pager.agents == nil || (q.approval == nil && q.childID == "") {
 		return true
@@ -1316,7 +1322,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
 		return err
 	}
-	t.Agent.ContinueAfterCredits = t.askOutOfCredits
+	t.Agent.ContinueAfterFailure = t.askRequestRecovery
 	t.Agent.PickChildModel = t.pickChildModel
 	type observedSwitch struct {
 		child              *agent.Agent
@@ -1826,11 +1832,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var pendingQuestions []question
-	// Changing a credit choice can cross multiple worker/UI exchanges. Keep
+	// Changing a recovery choice can cross multiple worker/UI exchanges. Keep
 	// that child's place until the request continues or its card returns.
-	var creditOwner string
-	var creditDone <-chan struct{}
+	var recoveryOwner string
+	var recoveryDone <-chan struct{}
 	var waiting *question
+	var guardRecoveryEnter bool
 	var savedDraft composer
 	leaveAgentView := func() {
 		childApproval := pager.agents.approval
@@ -2619,11 +2626,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		pendingQuestions = slices.DeleteFunc(pendingQuestions, func(q question) bool { return q.ctx.Err() != nil })
 		readyQuestion := slices.IndexFunc(pendingQuestions, func(q question) bool {
-			return (creditOwner == "" || q.childID == creditOwner) && q.visibleIn(pager)
+			return (recoveryOwner == "" || q.childID == recoveryOwner) && q.visibleIn(pager)
 		})
 		if waiting == nil && t.settingCheck.childReply == nil && readyQuestion >= 0 {
 			q := pendingQuestions[readyQuestion]
 			pendingQuestions = slices.Delete(pendingQuestions, readyQuestion, readyQuestion+1)
+			if q.rejectedChild() && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
+				savedDraft, input = input, composer{}
+				waiting = &q
+				pager.agents.notice = rejectedChildHint
+				pager.render(t, 0)
+				continue
+			}
 			if q.approval != nil && q.childID != "" && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
 				waiting = &q
 				pager.agents.approval = &q
@@ -2879,9 +2893,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else {
 				t.draw(prefix, &input)
 			}
-		case <-creditDone:
-			creditOwner, creditDone = "", nil
+		case <-recoveryDone:
+			recoveryOwner, recoveryDone = "", nil
 		case <-questionDone:
+			if pager != nil && pager.agents != nil && pager.agents.notice == rejectedChildHint {
+				pager.agents.notice = ""
+			}
 			if pager != nil && pager.agents != nil && pager.agents.approval != nil {
 				pager.agents.approval = nil
 				waiting = nil
@@ -3305,6 +3322,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if guardRecoveryEnter && ev.agentID == "" && (ev.key != 0 || ev.submit || ev.pasted) {
+				guardRecoveryEnter = false
+				if pager == nil && waiting == nil && picker == nil && (ev.key == 13 || ev.key == 10 || ev.submit && ev.line == "") {
+					continue
+				}
+			}
 			if ev.submit || ev.key == 13 {
 				startupTick = nil
 			}
@@ -3336,6 +3359,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					list := &agentList{drafts: childDrafts, selected: ev.agentID}
 					list.refresh(t)
 					if list.selected == ev.agentID {
+						if waiting.rejectedChild() && waiting.childID == ev.agentID {
+							list.notice = rejectedChildHint
+						}
 						pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
 						if waiting != nil && waiting.childID == ev.agentID && waiting.approval != nil {
 							list.approval = waiting
@@ -3404,6 +3430,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
+				if !list.browsing && waiting.rejectedChild() && waiting.childID == list.selected && !ev.pasted {
+					if ev.key == 27 || ev.key == 3 || ev.key == 13 && list.draft().expandedDraft() == "" {
+						if ev.key == 13 {
+							waiting.batch.selected[0] = 0
+							waiting.response <- "answered"
+						} else {
+							waiting.response <- ""
+						}
+						dismissQuestion()
+						list.notice = ""
+						pager.render(t, 0)
+						continue
+					}
+				}
 				if list.showingApproval() && ev.key == 24 && !ev.pasted {
 					list.input(ev.key)
 					pager.render(t, 0)
@@ -3526,6 +3566,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				wasBrowsing := list.browsing
 				backToMain := list.input(ev.key)
 				onWaitingAgent := wasBrowsing && !list.browsing && list.approval == nil && waiting != nil && waiting.childID == list.selected
+				if onWaitingAgent && waiting.rejectedChild() {
+					list.notice = rejectedChildHint
+					onWaitingAgent = false
+				}
 				if backToMain || onWaitingAgent {
 					leaveAgentView()
 				} else {
@@ -3540,7 +3584,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if !ev.eof && pager != nil {
 				if ev.key == 15 || ev.key == 27 || ev.key == 3 {
 					closePager()
-					t.draw(prefix, &input)
+					if waiting.rejectedChild() {
+						t.drawQuestion(waiting.batch)
+					} else {
+						t.draw(prefix, &input)
+					}
 				} else if ev.key != 0 {
 					pager.render(t, ev.key)
 				}
@@ -3568,7 +3616,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if t.raw && ev.key == 15 && !ev.pasted && waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" {
+			if t.raw && ev.key == 15 && !ev.pasted && (waiting == nil || waiting.rejectedChild()) && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" {
 				disarmExit()
 				disarmEscape()
 				clipboard.stop()
@@ -3794,11 +3842,35 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				before := batch.current
 				complete, cancelled := batch.input(ev)
 				if complete {
+					if len(batch.recoveryActions) > 0 {
+						guardRecoveryEnter = waiting.rejectedChild()
+						if !cancelled {
+							switch batch.recoveryActions[batch.selected[0]] {
+							case openWaitingChild:
+								initialEvent <- inputEvent{agentID: waiting.childID}
+								continue
+							case stopWaitingChild:
+								for _, row := range t.Agent.Session.AgentRoster() {
+									if row.ID == waiting.childID {
+										report := func(err error) {
+											if err != nil {
+												t.print(clean(err.Error()) + "\n")
+											}
+										}
+										_, err := closeOrQueue(row, report)
+										report(err)
+										break
+									}
+								}
+								continue
+							}
+						}
+					}
 					if waiting.showOnParent && waiting.childID != "" {
-						if !cancelled && batch.choicesOnly && batch.selected[0] == 1 {
-							creditOwner, creditDone = waiting.childID, waiting.ctx.Done()
-						} else if waiting.childID == creditOwner {
-							creditOwner, creditDone = "", nil
+						if !cancelled && len(batch.recoveryActions) > 0 && batch.recoveryActions[batch.selected[0]] == changeRequestModel {
+							recoveryOwner, recoveryDone = waiting.childID, waiting.ctx.Done()
+						} else if waiting.childID == recoveryOwner {
+							recoveryOwner, recoveryDone = "", nil
 						}
 					}
 					t.hide()

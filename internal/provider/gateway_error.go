@@ -53,6 +53,26 @@ func (o gatewayObject) code() string {
 	}
 }
 
+// Return the provider's human-readable reason without including the response
+// envelope, terminal controls, or the credential used for the request.
+func gatewayRejectionReason(raw []byte, credential string) (reason string, restricted bool) {
+	var root gatewayObject
+	if json.Unmarshal(raw, &root) != nil {
+		return "", false
+	}
+	e := root.object("error")
+	param := e.object("param")
+	restricted = e.code() == "RestrictedProvidersError" || e.code() == "no_providers_available" || param.str("name") == "RestrictedProvidersError"
+	reason = e.str("message")
+	if reason == "" {
+		reason = param.str("message")
+	}
+	if credential != "" {
+		reason = strings.ReplaceAll(reason, credential, "[redacted]")
+	}
+	return safeCallText(model.RedactDiagnostic(reason), 768), restricted
+}
+
 func namesOutOfCredits(raw []byte) bool {
 	var root gatewayObject
 	if json.Unmarshal(raw, &root) != nil {
@@ -115,7 +135,9 @@ func gatewayErrorEvent(data string) gatewayFailure {
 		return gatewayFailure{gatewayClassified, model.ErrContextOverflow}
 	}
 	switch code {
-	case "invalid_request_error", "invalid_prompt", "authentication_error", "permission_error", "model_not_found", "api_key_required", "credit_card_required", "RestrictedProvidersError", "no_providers_available":
+	case "invalid_request_error", "invalid_prompt", "RestrictedProvidersError", "no_providers_available":
+		return gatewayFailure{gatewayClassified, model.ErrRequestRejected}
+	case "authentication_error", "permission_error", "model_not_found", "api_key_required", "credit_card_required":
 		return gatewayFailure{gatewayClassified, errors.New("gateway reported " + code)}
 	}
 	for _, obj := range []gatewayObject{root, wrapper, wrapper.object("param")} {

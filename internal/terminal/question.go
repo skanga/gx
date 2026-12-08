@@ -11,12 +11,25 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/syntax"
 )
 
+type recoveryAction uint8
+
+const (
+	retryRequest recoveryAction = iota
+	changeRequestModel
+	signInForRequest
+	openWaitingChild
+	stopWaitingChild
+	cancelRequest
+)
+
 type questionBatch struct {
+	recoveryActions             []recoveryAction
 	choicesOnly                 bool
 	allowEmpty                  bool
 	entries                     []agent.Question
@@ -29,7 +42,11 @@ type questionBatch struct {
 	options                     [][]questionOptionRow
 }
 
-func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
+func choiceBatch(entry agent.Question, selected int) *questionBatch {
+	return &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{selected}, drafts: make([]composer, 1), answers: make([]string, 1)}
+}
+
+func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) error {
 	entry := agent.Question{Text: "Out of credits. What should gx do?", Options: []agent.QuestionOption{
 		{Label: "I added credits, retry", Description: "Send the request again."},
 		{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."},
@@ -39,20 +56,68 @@ func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
 		entry.Text = child + ": " + entry.Text
 		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
 	}
-	b := &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{0}, drafts: make([]composer, 1), answers: make([]string, 1)}
-	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: child != "", batch: b, response: make(chan string, 1)})
-	if err != nil {
-		return err
-	}
-	if answer != "" {
-		switch b.selected[0] {
-		case 0:
-			return nil
-		case 1:
-			return &agent.SwitchModelRequest{}
+	actions := []recoveryAction{retryRequest, changeRequestModel, cancelRequest}
+	if child == "" && cause == "invalid_request" {
+		entry = agent.Question{Text: model.ErrRequestRejected.Error() + " · press Esc", Options: []agent.QuestionOption{{Label: "Retry", Description: "Press Enter to send the request again."}}}
+		actions = []recoveryAction{retryRequest}
+	} else if cause == "invalid_request" {
+		actions = []recoveryAction{retryRequest, signInForRequest, changeRequestModel, openWaitingChild, stopWaitingChild}
+		entry.Text = child + ": " + model.ErrRequestRejected.Error()
+		entry.Options = []agent.QuestionOption{
+			{Label: "Retry"},
+			{Label: "Sign in"},
+			{Label: "Change model"},
+			{Label: "Open " + child + "'s screen"},
+			{Label: "Stop " + child},
 		}
 	}
-	return context.Canceled
+	for {
+		b := choiceBatch(entry, 0)
+		b.recoveryActions = actions
+		answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: child != "", batch: b, response: make(chan string, 1)})
+		if err != nil {
+			return err
+		}
+		if answer == "" {
+			return context.Canceled
+		}
+		switch actions[b.selected[0]] {
+		case retryRequest:
+			return nil
+		case changeRequestModel:
+			return &agent.SwitchModelRequest{}
+		case signInForRequest:
+			if gateway.LocalRequestAuth().Source != "Vercel login" {
+				continue
+			}
+			err := gateway.DeviceLogin(ctx, func(page, code string) {
+				t.print(fmt.Sprintf("Open %s and verify code %s.\n", gateway.SafeLine(page), gateway.SafeLine(code)))
+			}, func(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
+				q := agent.Question{Text: "Choose a Vercel team"}
+				for _, team := range teams {
+					q.Options = append(q.Options, agent.QuestionOption{Label: gateway.SafeLine(team.Slug)})
+				}
+				picker := choiceBatch(q, selected)
+				reply, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, batch: picker, response: make(chan string, 1)})
+				if err != nil {
+					return 0, err
+				}
+				if reply == "" {
+					return 0, context.Canceled
+				}
+				return picker.selected[0], nil
+			})
+			if err == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			t.print("Sign-in ended: " + clean(err.Error()) + "\n")
+		default:
+			return context.Canceled
+		}
+	}
 }
 
 func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, name string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
