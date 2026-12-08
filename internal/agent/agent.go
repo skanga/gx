@@ -94,6 +94,7 @@ type Agent struct {
 	HookNotice              func(severity, text string)
 	DiscardUnansweredPrompt bool
 	ReportModelUsage        func(*model.Usage)
+	ObserveStep             func(uint64)
 	Notice                  func(string)
 	RetryStatus             func(model.RetryStatus)
 	ContinueFiltered        func(context.Context) error
@@ -979,6 +980,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
+		}
+		if a.ObserveStep != nil {
+			a.ObserveStep(step + 1)
 		}
 		reportStart := step == 0 && !resume && a.children != nil && a.children.delivering
 		if (step > checkpoint.Step || reportStart) && a.UpdateRestart != nil && a.UpdateRestart.Pending() && !a.Workspace.RunningShellJobs() {

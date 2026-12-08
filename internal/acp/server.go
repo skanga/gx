@@ -85,6 +85,7 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 }
 
 type active struct {
+	hooks           *observerHooks
 	contextNotices  sync.Map
 	steering        *editorSteering
 	compacting      bool
@@ -316,6 +317,7 @@ func (s *server) sessionWorkspace(raw json.RawMessage) (string, *rpcError) {
 }
 
 type restoreParams struct {
+	hooks          *observerHooks
 	sessionID      string
 	cwd, servers   json.RawMessage
 	profileServers bool
@@ -333,18 +335,10 @@ func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
 	var meta, fx map[string]json.RawMessage
 	_ = json.Unmarshal(fields["_meta"], &meta)
 	_ = json.Unmarshal(meta["fx"], &fx)
-	hooks := fields["hooks"]
-	if hooks == nil {
-		hooks = fx["hooks"]
-	}
-	if hooks != nil {
-		var options map[string]json.RawMessage
-		if json.Unmarshal(hooks, &options) != nil || options == nil {
-			return params, &rpcError{-32602, "Invalid hooks"}
-		}
-		if capture := options["captureContent"]; capture != nil && string(capture) != "true" && string(capture) != "false" {
-			return params, &rpcError{-32602, "Invalid hooks"}
-		}
+	var issue *rpcError
+	params.hooks, issue = parseObserverHooks(fields["hooks"], fx["hooks"])
+	if issue != nil {
+		return params, issue
 	}
 	id := fields["sessionId"]
 	if len(id) == 0 || id[0] != '"' || json.Unmarshal(id, &params.sessionID) != nil {
@@ -423,12 +417,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
+		Hooks                          json.RawMessage
 		SessionID                      string
 		Cwd                            json.RawMessage
 		MCPServers                     json.RawMessage
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
+				Hooks, TurnID                        json.RawMessage
 				SystemPrompt                         json.RawMessage
 				ProfileMCPServers, Steer             bool
 				Rerun, FreshOutput, ContinueRecovery json.RawMessage
@@ -438,11 +434,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		ConfigID, Value string
 		Prompt          []promptBlock
 	}
+	var hooks *observerHooks
 	if p.Method == "session/load" || p.Method == "session/resume" {
 		restore, issue := parseRestoreParams(p.Params)
 		if issue != nil {
 			return nil, issue
 		}
+		hooks = restore.hooks
 		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
 		a.Meta.FX.ProfileMCPServers = restore.profileServers
 	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
@@ -452,6 +450,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	case "session/new", "session/resume", "session/load":
 		var prompt string
 		if p.Method == "session/new" {
+			var issue *rpcError
+			hooks, issue = parseObserverHooks(a.Hooks, a.Meta.FX.Hooks)
+			if issue != nil {
+				return nil, issue
+			}
 			var err error
 			prompt, err = clientInstructions(a.SystemPrompt, a.Meta.FX.SystemPrompt, a.SystemPromptMode)
 			if err != nil {
@@ -569,6 +572,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		modes, options := s.configOptions(ctx, v)
 		result := object{"modes": modes, "configOptions": options}
+		v.hooks = hooks
+		if hooks != nil {
+			result["_meta"] = object{"fx": object{"hooksVersion": 1}}
+		}
 		if p.Method == "session/new" {
 			result["sessionId"] = id
 		}
@@ -734,12 +741,27 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		var err error
 		var issue *rpcError
+		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)
+		if observer != nil {
+			v.a.ObserveStep = observer.beginStep
+		}
 		if compact {
 			issue = s.compact(turn, v)
 		} else {
 			err = s.prompt(turn, v, prompt, images, resources, recovery)
 		}
 		v.a.ReportModelUsage = nil
+		if observer != nil {
+			v.a.ObserveStep = nil
+			outcome := "completed"
+			switch {
+			case turn.Err() != nil:
+				outcome = "cancelled"
+			case err != nil || issue != nil:
+				outcome = "failed"
+			}
+			observer.end(outcome)
+		}
 		reason := "end_turn"
 		switch {
 		case turn.Err() != nil:
