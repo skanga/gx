@@ -2904,7 +2904,13 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         os.write(t.fd, b"\x03")
         t.expect(b"gx --resume " + initial_id.encode())
         t.close(finished=True)
-    t = Terminal(True)
+    if protocol == "chat":
+        t = Terminal(pick=True, first_output=b"Resume [1/1]> ")
+        t.send(b"")
+        t.expect(b"Resumed " + initial_id.encode())
+        t.expect(b"gx> ")
+    else:
+        t = Terminal(True)
     first_call = t.output.index(b"Exited 1")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
     assert t.output.count(b"gx stopped before this turn finished") == int(crash)
