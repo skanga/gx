@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -92,54 +93,6 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing", "codex"}, factory, editorLaunch{})
 	var id string
 	var replay []string
-	open := func() (func(string, obj) obj, func()) {
-		in, send := io.Pipe()
-		recv, out := io.Pipe()
-		ended := make(chan error, 1)
-		go func() { ended <- acp.Serve(context.Background(), in, out, opts); out.Close() }()
-		enc, dec := json.NewEncoder(send), json.NewDecoder(recv)
-		return func(method string, params obj) obj {
-				t.Helper()
-				if err := enc.Encode(obj{"jsonrpc": "2.0", "id": method, "method": method, "params": params}); err != nil {
-					t.Fatal(err)
-				}
-				for {
-					var m obj
-					if err := dec.Decode(&m); err != nil {
-						t.Fatal(err)
-					}
-					if m["id"] == method {
-						if method == "session/new" && m["error"] == nil {
-							var notice struct {
-								Method string
-								Params struct {
-									Update struct{ SessionUpdate string }
-								}
-							}
-							if err := dec.Decode(&notice); err != nil || notice.Method != "session/update" || notice.Params.Update.SessionUpdate != "available_commands_update" {
-								t.Fatal(notice, err)
-							}
-						}
-						return m
-					}
-					if method == "session/load" && m["method"] == "session/update" {
-						update := m["params"].(obj)["update"].(obj)
-						if kind := update["sessionUpdate"]; kind == "user_message_chunk" || kind == "agent_message_chunk" {
-							replay = append(replay, update["content"].(obj)["text"].(string))
-						}
-					}
-					if m["method"] != "session/update" {
-						t.Fatal(m)
-					}
-				}
-			}, func() {
-				send.Close()
-				recv.Close()
-				if err := <-ended; err != nil {
-					t.Fatal(err)
-				}
-			}
-	}
 	config := func(reply obj, key string) string {
 		t.Helper()
 		result, ok := reply["result"].(obj)
@@ -157,7 +110,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	}
 	for _, method := range []string{"session/new", "session/resume"} {
 		func() {
-			request, stop := open()
+			request, stop := openEditorTest(t, opts, &replay)
 			defer stop()
 			request("initialize", obj{"protocolVersion": 1})
 			reply := request(method, obj{"cwd": repo, "sessionId": id})
@@ -224,7 +177,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	for _, override := range []string{"", "auto"} {
 		opts = editorOptions(storage, "auto", override != "", "", nil, nil, "local", "", []string{"local"}, factory, editorLaunch{})
 		func() {
-			request, stop := open()
+			request, stop := openEditorTest(t, opts, &replay)
 			defer stop()
 			request("initialize", obj{"protocolVersion": 1})
 			if err := profile.SavePermissionMode(storage, "ask"); err != nil {
@@ -494,5 +447,158 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 	}
 	if len(counts) != 2 || counts[observation{"local.invalid", "initial", ""}] != 2 || counts[observation{"remote.invalid", "remodeled", "remote-test-token"}] != 2 {
 		t.Fatalf("provider requests: %v", counts)
+	}
+}
+
+func openEditorTest(t *testing.T, opts acp.Options, replay *[]string) (func(string, map[string]any) map[string]any, func()) {
+	in, send := io.Pipe()
+	recv, out := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { ended <- acp.Serve(context.Background(), in, out, opts); out.Close() }()
+	enc, dec := json.NewEncoder(send), json.NewDecoder(recv)
+	return func(method string, params map[string]any) map[string]any {
+			t.Helper()
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": method, "method": method, "params": params}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				var m map[string]any
+				if err := dec.Decode(&m); err != nil {
+					t.Fatal(err)
+				}
+				if m["id"] == method {
+					if method == "session/new" && m["error"] == nil {
+						var notice struct {
+							Method string
+							Params struct {
+								Update struct{ SessionUpdate string }
+							}
+						}
+						if err := dec.Decode(&notice); err != nil || notice.Method != "session/update" || notice.Params.Update.SessionUpdate != "available_commands_update" {
+							t.Fatal(notice, err)
+						}
+					}
+					return m
+				}
+				if replay != nil && method == "session/load" && m["method"] == "session/update" {
+					update := m["params"].(map[string]any)["update"].(map[string]any)
+					if kind := update["sessionUpdate"]; kind == "user_message_chunk" || kind == "agent_message_chunk" {
+						*replay = append(*replay, update["content"].(map[string]any)["text"].(string))
+					}
+				}
+				if m["method"] != "session/update" {
+					t.Fatal(m)
+				}
+			}
+		}, func() {
+			send.Close()
+			recv.Close()
+			if err := <-ended; err != nil {
+				t.Fatal(err)
+			}
+		}
+}
+
+func TestEditorCodexSwitchAndRefresh(t *testing.T) {
+	type obj = map[string]any
+	storage := t.TempDir()
+	auth := filepath.Join(storage, "codex.json")
+	titles := false
+	if _, err := profile.SetJSONBoolSetting(storage, profile.SessionTitles, &titles); err != nil {
+		t.Fatal(err)
+	}
+	const initial = "fixture-access"
+	const account = "fixture-account"
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}`))
+	rotated := "header." + claims + ".signature"
+	login, _ := json.Marshal(obj{"account_id": account, "access_token": initial, "refresh_token": "fixture-refresh", "expires_at": time.Now().Add(time.Hour)})
+	if err := os.WriteFile(auth, login, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var requests []string
+	response := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	api := &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
+		path := r.URL.Host + r.URL.Path
+		token := r.Header.Get("Authorization")
+		accountID := r.Header.Get("ChatGPT-Account-ID")
+		if r.URL.Host != "chatgpt.com" && (accountID != "" || token != "") {
+			return nil, fmt.Errorf("unexpected credential on %s", path)
+		}
+		prior := slices.Contains(requests, path)
+		requests = append(requests, path)
+		switch path {
+		case "chatgpt.com/backend-api/codex/models":
+			if accountID != account || token != "Bearer "+initial {
+				t.Error("incorrect catalog credentials")
+			}
+			return response(200, `{"models":[{"slug":"gpt-5.6-sol","visibility":"list","supported_in_api":true},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`), nil
+		case "chatgpt.com/backend-api/codex/responses":
+			var body struct{ Model string }
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "gpt-5.6-sol" || accountID != account {
+				t.Error("incorrect Codex request")
+			}
+			if !prior {
+				if token != "Bearer "+initial {
+					t.Error("incorrect initial credential")
+				}
+				return response(401, "{}"), nil
+			}
+			if token != "Bearer "+rotated {
+				t.Error("incorrect refreshed credential")
+			}
+			return response(200, "data: "+`{"type":"response.output_text.delta","delta":"ok"}`+"\n\ndata: "+`{"type":"response.completed","response":{"status":"completed"}}`+"\n\n"), nil
+		case "auth.openai.com/oauth/token":
+			var grant map[string]string
+			if json.NewDecoder(r.Body).Decode(&grant) != nil || grant["refresh_token"] != "fixture-refresh" || grant["grant_type"] != "refresh_token" {
+				t.Error("unexpected refresh grant")
+			}
+			return response(200, fmt.Sprintf(`{"access_token":%q,"expires_in":3600}`, rotated)), nil
+		case "local.invalid/v1/chat/completions":
+			return response(200, "data: "+`{"choices":[{"delta":{"content":"local"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n"), nil
+		default:
+			return nil, fmt.Errorf("unexpected route %s", path)
+		}
+	})}
+	factory := func(name string) *provider.Client {
+		c := &provider.Client{HTTP: api, Protocol: name, AuthPath: auth, Model: "local-model"}
+		if name == "local" {
+			c.Connection = &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://local.invalid/v1"}
+		}
+		return c
+	}
+	if err := profile.SaveModel(storage, factory("local").ConnectionID(), "local-model"); err != nil {
+		t.Fatal(err)
+	}
+	opts := editorOptions(storage, "ask", true, "", nil, nil, "local", "", []string{"local", "codex"}, factory, editorLaunch{})
+	call, stop := openEditorTest(t, opts, nil)
+	defer stop()
+	call("initialize", obj{"protocolVersion": 1})
+	newSession := call("session/new", obj{"cwd": testutil.Workspace(t)})
+	id := newSession["result"].(obj)["sessionId"]
+	set := func(key, value string) {
+		t.Helper()
+		reply := call("session/set_config_option", obj{"sessionId": id, "configId": key, "value": value})
+		if reply["error"] != nil {
+			t.Fatal(reply)
+		}
+	}
+	prompt := func(text string) {
+		t.Helper()
+		reply := call("session/prompt", obj{"sessionId": id, "prompt": []obj{{"type": "text", "text": text}}})
+		if result, ok := reply["result"].(obj); !ok || result["stopReason"] != "end_turn" {
+			t.Fatal(reply)
+		}
+	}
+	set("provider", "codex")
+	set("model", "gpt-5.6-sol")
+	prompt("Answer directly.")
+	prompt("Answer again.")
+	set("provider", "local")
+	prompt("Answer on the original provider.")
+	const codex = "chatgpt.com/backend-api/codex/"
+	if !slices.Equal(requests, []string{codex + "models", codex + "responses", "auth.openai.com/oauth/token", codex + "responses", codex + "responses", "local.invalid/v1/chat/completions"}) {
+		t.Fatal(requests)
 	}
 }

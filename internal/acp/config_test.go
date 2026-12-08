@@ -2,6 +2,9 @@ package acp
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +84,45 @@ func TestEditorModeDescriptions(t *testing.T) {
 		if mode.Description == "" || mode.Description != choice["description"] || choice["_meta"].(object)["fx"].(object)["permissionMode"] != want {
 			t.Fatalf("inconsistent mode choice %v and %v", choice, mode)
 		}
+	}
+}
+
+func TestEditorSelectsNewlyListedSubscriptionModel(t *testing.T) {
+	const added = "newly-listed"
+	storage := t.TempDir()
+	saved, err := session.Open(storage, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	requests := 0
+	client := &provider.Client{Protocol: "codex", APIKey: "fixture", Model: "gpt-5.6-luna", HTTP: &http.Client{Transport: compactTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		rows := `{"models":[{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"},{"slug":"newly-listed","supported_in_api":true,"visibility":"list"}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(rows))}, nil
+	})}}
+	v := &active{a: &agent.Agent{Session: saved, Provider: client}, catalog: []provider.CatalogModel{{ID: client.Model}}, catalogChecked: time.Now()}
+	s := server{opts: Options{Storage: storage, NewProvider: func(string) *provider.Client { return client }}}
+	ctx := context.Background()
+	if failure := s.selectConfig(ctx, v, "model", added); failure == nil || failure.Code != -32602 || requests != 0 {
+		t.Fatalf("unexpected selection before refresh: %v, requests %d", failure, requests)
+	}
+	v.catalogChecked = time.Now().Add(-time.Minute)
+	_, options := s.configOptions(ctx, v)
+	var listed bool
+	for _, o := range options {
+		if o["id"] == "model" {
+			for _, row := range o["options"].([]object) {
+				if row["value"] == added {
+					listed = true
+				}
+			}
+		}
+	}
+	if !listed {
+		t.Fatal("refreshed model absent from editor options")
+	}
+	if failure := s.selectConfig(ctx, v, "model", added); failure != nil || client.Model != added || requests != 1 {
+		t.Fatalf("selection after refresh: %v, model %s, requests %d", failure, client.Model, requests)
 	}
 }

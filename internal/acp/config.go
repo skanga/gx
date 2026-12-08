@@ -18,6 +18,18 @@ import (
 	"gx/internal/provider"
 )
 
+func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider.Client) {
+	if time.Since(v.catalogChecked) >= time.Minute && !v.a.EditorChildrenWorking() {
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		rows, err := client.Models(bounded)
+		cancel()
+		if err == nil {
+			v.catalog = rows
+		}
+		v.catalogChecked = time.Now()
+	}
+}
+
 func (s *server) configOptions(ctx context.Context, v *active) (object, []object) {
 	modes, mode := modeOptions(v.a.PermissionMode())
 	client, ok := v.a.Provider.(*provider.Client)
@@ -37,15 +49,7 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		}
 		providers = append(providers, object{"value": id, "name": name})
 	}
-	if time.Since(v.catalogChecked) >= time.Minute && !v.a.EditorChildrenWorking() {
-		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-		rows, err := client.Models(bounded)
-		cancel()
-		if err == nil {
-			v.catalog = rows
-		}
-		v.catalogChecked = time.Now()
-	}
+	s.refreshCatalog(ctx, v, client)
 	var ids []string
 	for _, row := range v.catalog {
 		ids = append(ids, row.ID)
@@ -256,30 +260,32 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	if err := target.CheckSelectionAuth(ctx); err != nil {
 		return &rpcError{-32600, err.Error()}
 	}
-	if key == "provider" || target.Protocol == "codex" {
+	if key == "provider" {
 		rows, err := target.Models(ctx)
 		if err != nil {
 			return s.catalogError(target, err)
 		}
 		catalog = rows
-		if key == "provider" {
-			saved, err := profile.Model(s.opts.Storage, target.ConnectionID())
-			if err != nil {
-				return &rpcError{-32603, err.Error()}
+		saved, err := profile.Model(s.opts.Storage, target.ConnectionID())
+		if err != nil {
+			return &rpcError{-32603, err.Error()}
+		}
+		if target.Connection != nil {
+			if saved == "" {
+				return &rpcError{-32600, "Configure a model for the selected provider"}
 			}
-			if target.Connection != nil {
-				if saved == "" {
-					return &rpcError{-32600, "Configure a model for the selected provider"}
-				}
-				selected = saved
-			} else if len(catalog) == 0 {
-				return &rpcError{-32600, "Provider returned no supported models"}
-			} else if slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == saved }) {
-				selected = saved
-			} else {
-				selected = catalog[0].ID
-			}
-		} else if !slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == value }) {
+			selected = saved
+		} else if len(catalog) == 0 {
+			return &rpcError{-32600, "Provider returned no supported models"}
+		} else if slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == saved }) {
+			selected = saved
+		} else {
+			selected = catalog[0].ID
+		}
+	} else if target.Connection == nil && (target.Protocol == "codex" || target.Protocol == "grok" || target.Protocol == "google") {
+		s.refreshCatalog(ctx, v, target)
+		catalog = v.catalog
+		if !slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == value }) {
 			return &rpcError{-32602, "Model is not available for the active provider"}
 		}
 	}
@@ -321,7 +327,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 		v.a.Provider = target
 	}
 	v.catalog = catalog
-	if key == "provider" || target.Protocol == "codex" {
+	if key == "provider" {
 		v.catalogChecked = time.Now()
 	}
 	if switchingModel {
