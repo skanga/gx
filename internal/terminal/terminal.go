@@ -3126,6 +3126,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							list.interruptDeadline = time.Time{}
 							if err := t.Agent.InterruptListedChild(list.selected); err != nil {
 								list.notice = clean(err.Error())
+							} else if directChildID == list.selected {
+								list.notice = "Interrupting…"
 							} else {
 								list.notice = "Interrupted. What can gx do differently?"
 							}
@@ -4236,14 +4238,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if len(fields) > 0 && fields[0] == "/logout" && t.NewProvider != nil {
 				target := "vercel"
-				if len(fields) == 1 && client.Protocol == "codex" {
-					target = "codex"
+				if len(fields) == 1 && client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "google") {
+					target = client.Protocol
 				}
 				if len(fields) == 2 {
 					target = fields[1]
 				}
-				if len(fields) > 2 || (target != "codex" && target != "vercel" && target != "gateway") {
-					t.print("usage: /logout [codex|vercel]\n")
+				if len(fields) > 2 || (target != "codex" && target != "vercel" && target != "gateway" && target != "google") {
+					t.print("usage: /logout [codex|vercel|google]\n")
 					t.draw(prefix, &input)
 					continue
 				}
@@ -4254,6 +4256,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel = stop
 				done = make(chan error, 1)
 				go func(ch chan error) {
+					if target == "google" {
+						message, err := gateway.GeminiLogout(ctx)
+						if err == nil {
+							t.print(message + "\n")
+						}
+						ch <- err
+						return
+					}
 					if target == "codex" {
 						err := t.NewProvider("codex").Logout()
 						if err == nil {

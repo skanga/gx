@@ -174,7 +174,18 @@ func GeminiKeyStatus(ctx context.Context) (string, error) {
 	return "stored API key", nil
 }
 
-func DeleteGeminiKey(ctx context.Context) (bool, error) {
+func GeminiLogout(ctx context.Context) (string, error) {
+	deleted, err := deleteGeminiKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	if deleted {
+		return "Signed out of Google.", nil
+	}
+	return "No Google API key found.", nil
+}
+
+func deleteGeminiKey(ctx context.Context) (bool, error) {
 	path, err := profileKeyPath(GeminiKeyFile)
 	if err != nil {
 		return false, err

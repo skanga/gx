@@ -139,7 +139,7 @@ func run() error {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, or a configured connection name")
 	var route profile.GatewayRouting
 	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
 		order, err := profile.ParseProviderOrder(raw)

@@ -83,7 +83,7 @@ For a Codex subscription, run `gx login`, open the displayed URL, and complete s
 gx -provider codex -model "your-Codex-model"
 ```
 
-For Gemini, run `gx login google --api-key` to paste a key at a hidden prompt, then run `gx -provider google`. The `GEMINI_API_KEY` environment variable takes precedence over the saved key. Remove the saved key with `gx logout google`. The default model is `gemini-4-neon`. Use `gx -provider google models` to list available models.
+For Gemini, run `gx login google --api-key` to paste a key at a hidden prompt, then run `gx -provider google`. The `GEMINI_API_KEY` environment variable takes precedence over the saved key. Remove the saved key with `gx logout google` or `/logout google` in a session. The default model is `gemini-4-neon`. Use `gx -provider google models` to list available models.
 
 Save a default connection with `gx provider chat` or `gx provider codex`. Inside a conversation, `/provider` or `/login` opens the provider picker. Use `/provider codex` or `/provider chat` to switch directly. The next turn sends the conversation history to the selected provider. gx selects the saved model if the catalog still lists it, otherwise it selects the first listed model. Codex starts sign-in if needed. Inspect the saved provider with `gx config get provider`. For one launch, `--provider` takes precedence over `GX_PROVIDER`, which takes precedence over the saved choice.
 

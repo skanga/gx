@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/charmbracelet/x/term"
@@ -26,20 +27,15 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
 		return false, nil
 	}
-	if len(args) > 0 && args[0] == "google" {
+	if slices.Contains(args, "google") {
 		switch {
 		case verb == "logout" && len(args) == 1:
-			deleted, err := gateway.DeleteGeminiKey(context.Background())
-			if err != nil {
-				return true, err
+			message, err := gateway.GeminiLogout(context.Background())
+			if err == nil {
+				fmt.Println(message)
 			}
-			if deleted {
-				fmt.Println("Signed out of Google.")
-			} else {
-				fmt.Println("No Google API key found.")
-			}
-			return true, nil
-		case verb == "login" && len(args) == 2 && args[1] == "--api-key":
+			return true, err
+		case verb == "login" && len(args) == 2 && slices.Contains(args, "--api-key"):
 			if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
 				return true, errors.New("an interactive terminal is required to paste an API key")
 			}

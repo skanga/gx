@@ -92,7 +92,7 @@ var completionCommands = map[string]string{
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help",
 	"config": "list get set unset schema",
-	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
+	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway google", "completion": "bash zsh fish", "models": "ls", "sessions": "ls",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
@@ -114,7 +114,7 @@ var completionFlags = map[string]string{
 
 var completionValues = map[string]string{
 	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
-	"channel": "stable dev", "period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway",
+	"channel": "stable dev", "period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway google",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 

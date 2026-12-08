@@ -89,7 +89,7 @@ func TestGeminiKeyResolutionAndLogout(t *testing.T) {
 		t.Fatal(source, err)
 	}
 	for _, want := range []bool{true, false} {
-		deleted, err := DeleteGeminiKey(ctx)
+		deleted, err := deleteGeminiKey(ctx)
 		if deleted != want || err != nil {
 			t.Fatal(deleted, err)
 		}

@@ -7657,6 +7657,7 @@ try:
     os.write(host.fd, b"\x1b")
     host.expect(b"esc again to interrupt")
     os.write(host.fd, b"\x1b")
+    host.expect("Interrupting…".encode())
     host.expect(b"What can gx do differently?")
 finally:
     release.set()
