@@ -11034,6 +11034,43 @@ exchange(t,"Recall that record.")
 replayed = [m["content"] for m in requests[-1]["messages"] if m.get("role")=="tool"]
 assert any(json.loads(item)["result"] == result for item in replayed if item.startswith('{"server":'))
 t.close()
+# Image blocks and embedded image resources survive a restart as typed attachments.
+for protocol in ("codex", "chat"):
+    requests.clear()
+    steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"media":True}})]
+    t=Terminal(flags=("--full-access",))
+    exchange(t,"Inspect the two MCP images.")
+    def check_mcp_images(request):
+        if protocol == "codex":
+            output = next(call["output"] for call in request["input"] if call.get("type")=="function_call_output")
+            text = output[0]["text"]
+            urls = [part["image_url"] for part in output[1:]]
+        else:
+            messages = request["messages"]
+            index = next(i for i,item in enumerate(messages) if item["role"]=="tool")
+            text = messages[index]["content"]
+            urls = [part["image_url"]["url"] for part in messages[index+1]["content"] if part["type"]=="image_url"]
+        assert urls == ["data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==","data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="], urls
+        assert "image-result-" in text and "Two views." in text and text.count('"delivery":"image content"')==2, text
+        assert "UFJJVkFURV9BVURJTw==" not in json.dumps(request) and "R0lGOD" not in text and "iVBOR" not in text
+    check_mcp_images(requests[-1])
+    t.close()
+    requests.clear()
+    steps=[]
+    t=Terminal(resume=True)
+    exchange(t,"Recall those two MCP images.")
+    check_mcp_images(requests[-1])
+    t.close()
+saved_catalog = chat_catalog
+chat_catalog = [{"id":"text-reader","architecture":{"input_modalities":["text"]}}]
+requests.clear()
+t=Terminal(resume=True,model="text-reader")
+exchange(t,"Recall the MCP images with a text-only model.")
+messages=requests[-1]["messages"]
+assert any("does not accept image input" in m["content"] for m in messages if m["role"]=="tool")
+assert "data:image/" not in json.dumps(messages)
+t.close()
+chat_catalog = saved_catalog
 # The stdio response fits under 16 MiB, but the tool envelope is larger.
 # Save the text copy byte-for-byte. A subsequent over-limit reply ends that
 # connection, and an explicit new call can use the server again.

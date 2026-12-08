@@ -120,7 +120,7 @@ func TestCallResultEnvelope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := formatCallResult(m, result)
+		got, err := formatCallResult(m, result, nil)
 		want := tc.want
 		if want != "" {
 			want = `{"server":"demo","tool":"mcp_demo_probe","result":` + want + "}"

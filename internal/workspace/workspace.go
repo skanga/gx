@@ -382,6 +382,7 @@ type Action struct {
 	find            *findInput
 	vision          *visionRequestAction
 	ReadImage       *model.Image
+	MCPImages       []model.Image
 	FullFileView    bool
 	lines           readRange
 	shell           ShellRun
@@ -748,7 +749,9 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.inspectVision(ctx)
 	}
 	if a.mcpRun {
-		return a.workspace.MCP.RunPrepared(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
+		text, images, err := a.workspace.MCP.RunPreparedMedia(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
+		a.MCPImages = images
+		return text, err
 	}
 	if a.mcpOpen != "" {
 		return a.workspace.MCP.Open(a.mcpOpen)

@@ -101,6 +101,14 @@ func ImageFromBytes(name string, data []byte) (model.Image, error) {
 	return img, nil
 }
 
+func SupportedImageType(mime string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	}
+	return false
+}
+
 func MediaType(data []byte) string {
 	switch {
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):

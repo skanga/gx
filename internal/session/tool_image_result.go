@@ -29,12 +29,16 @@ func imageResultNotice(handle string) string {
 	return "Saved images: " + handle + ". Use read_tool_result with this handle to load them again.\n"
 }
 
-func toolImagePayload(image model.Image) ([]byte, error) {
-	return json.Marshal([]storedToolImage{{Type: "image", MediaType: image.MediaType, Data: image.Base64, SourceRef: savedImageRef(image.SourceRef)}})
+func toolImagePayload(images ...model.Image) ([]byte, error) {
+	pack := make([]storedToolImage, 0, len(images))
+	for _, im := range images {
+		pack = append(pack, storedToolImage{Type: "image", MediaType: im.MediaType, Data: im.Base64, SourceRef: savedImageRef(im.SourceRef)})
+	}
+	return json.Marshal(pack)
 }
 
-func (s *Session) storeToolImage(image model.Image) (string, error) {
-	data, err := toolImagePayload(image)
+func (s *Session) storeToolImage(images ...model.Image) (string, error) {
+	data, err := toolImagePayload(images...)
 	if err != nil {
 		return "", err
 	}
@@ -86,7 +90,8 @@ func readImageResultFile(path, digest string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	const limit = 8 << 20
+	// Allow the 8 MiB image-data budget plus the pack metadata.
+	const limit = 8<<20 + 64<<10
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
@@ -118,9 +123,15 @@ func decodeToolImages(handle string, data []byte) ([]model.Image, error) {
 		return nil, errors.New("invalid image result count")
 	}
 	images := make([]model.Image, 0, len(stored))
+	encodedBytes := 0
 	for _, im := range stored {
-		if im.Type != "image" || len(im.Data) > 5<<20 {
+		encodedBytes += len(im.Data)
+		if encodedBytes > 8<<20 || im.Type != "image" || len(im.Data) > 5<<20 {
 			return nil, errors.New("invalid stored tool image")
+		}
+		if im.Data == "" && im.SourceRef != "" && attachment.SupportedImageType(im.MediaType) {
+			images = append(images, model.Image{Name: handle, MediaType: im.MediaType, SourceRef: string(im.SourceRef)})
+			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(im.Data)
 		if err != nil || im.MediaType == "" || attachment.MediaType(raw) != im.MediaType {
@@ -140,8 +151,8 @@ func (s *Session) materializeToolImages(history []model.Message) {
 		}
 		if m.ToolImageHandle == "" {
 			// A session created before image handles stored the bytes in the message.
-			if validID(s.id) && len(m.Images) == 1 {
-				if h, err := s.storeToolImage(m.Images[0]); err == nil {
+			if validID(s.id) && len(m.Images) > 0 {
+				if h, err := s.storeToolImage(m.Images...); err == nil {
 					history[i].Content = imageResultNotice(h) + m.Content
 				}
 			}
@@ -168,10 +179,10 @@ func (s *Session) RecallToolImages(handle string) error {
 		if m.Role != "tool" {
 			continue
 		}
-		if m.ToolImageHandle == "" && validID(s.id) && len(m.Images) == 1 {
-			data, err := toolImagePayload(m.Images[0])
+		if m.ToolImageHandle == "" && validID(s.id) && len(m.Images) > 0 {
+			data, err := toolImagePayload(m.Images...)
 			if err == nil && fmt.Sprintf("image-result-%x.txt", sha256.Sum256(data)) == handle {
-				_, err = s.storeToolImage(m.Images[0])
+				_, err = s.storeToolImage(m.Images...)
 				return err
 			}
 		}

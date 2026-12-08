@@ -76,6 +76,9 @@ func imageLimitNotice(im model.Image, ordinal int, tool bool, limit uint32) stri
 	if !oversize && width > 0 && height > 0 && width <= limit && height <= limit {
 		return ""
 	}
+	if im.SourceRef != "" {
+		return fmt.Sprintf("[Image was not sent. Host source reference: %q. Use an available host tool that accepts this reference to return a copy at most %d pixels per side and 5 MiB encoded. If that source is unavailable, ask for a smaller image.]", im.SourceRef, limit)
+	}
 	if tool {
 		return fmt.Sprintf("[Tool image %s was not sent: this request permits at most %d per side and 5 MiB encoded per image. Save a smaller copy and read_file the copy.]", im.Name, limit)
 	}

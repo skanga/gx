@@ -280,7 +280,12 @@ for line in sys.stdin:
                 blob = "q" * (((16 << 20) - 4 - empty) // 2)
                 print(json.dumps(reply(blob), separators=(",",":")), flush=True)
                 continue
-            if args.get("copies"):
+            if args.get("media"):
+                result = {"content":[{"type":"text","text":"Two views."},
+                          {"type":"image","mimeType":"image/gif","data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="},
+                          {"type":"resource","resource":{"uri":"fixture:second","mimeType":"image/png","blob":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="}},
+                          {"type":"audio","mimeType":"audio/wav","data":"UFJJVkFURV9BVURJTw=="}]}
+            elif args.get("copies"):
                 record = {"rows":[{"amount":9007199254740993,"name":"example"}]}
                 result = {"structuredContent":record, "content":[
                     {"type":"text","text":'{ "rows": [{"name":"example","amount":9007199254740993}] }'},

@@ -1605,10 +1605,12 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			status = "uncertain"
 		}
 	}
-	record := session.ToolResultRecord{Text: output, Edit: edit, Usage: action.Usage, CommandResult: action.CommandResult}
+	record := session.ToolResultRecord{Images: action.MCPImages, Text: output, Edit: edit, Usage: action.Usage, CommandResult: action.CommandResult}
 	if action.Call.Name == "read_file" {
 		record.FullFileView = runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes)
-		record.Image = action.ReadImage
+		if action.ReadImage != nil {
+			record.Images = []model.Image{*action.ReadImage}
+		}
 	} else if action.VisionResult != nil && status != "cancelled" {
 		record = visionRecord(*action.VisionResult)
 	} else if protocol != nil {

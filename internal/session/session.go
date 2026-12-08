@@ -1533,7 +1533,11 @@ func (s *Session) FinishVision(id, status string, result model.VisionResult) err
 }
 
 func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileView bool, image *model.Image, handle string, usage *model.Usage, displayError, contextNote string) error {
-	return s.FinishTool(id, status, ToolResultRecord{Text: result, Edit: edit, FullFileView: fullFileView, Image: image, ImageHandle: handle, Usage: usage, DisplayError: displayError, ContextNote: contextNote})
+	var images []model.Image
+	if image != nil {
+		images = []model.Image{*image}
+	}
+	return s.FinishTool(id, status, ToolResultRecord{Text: result, Edit: edit, FullFileView: fullFileView, Images: images, ImageHandle: handle, Usage: usage, DisplayError: displayError, ContextNote: contextNote})
 }
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
@@ -1546,7 +1550,7 @@ type ToolResultRecord struct {
 	Text, DisplayError, ContextNote, ImageHandle string
 	FullFileView                                 bool
 	Edit                                         *model.Edit
-	Image                                        *model.Image
+	Images                                       []model.Image
 	Usage                                        *model.Usage
 }
 
@@ -1561,7 +1565,7 @@ func (r ToolResultRecord) ModelOutput(status string) string {
 }
 
 func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
-	result, handle, image, edit := r.Text, r.ImageHandle, r.Image, r.Edit
+	result, handle, images, edit := r.Text, r.ImageHandle, r.Images, r.Edit
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status == "" || status == "started" {
@@ -1575,11 +1579,11 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		if op.Status != "started" {
 			return fmt.Errorf("tool call %s already finished", id)
 		}
-		if image != nil && !s.memory {
+		if len(images) > 0 && !s.memory {
 			// Keep inline bytes as a fallback if the derived image store is unavailable.
-			if saved, err := s.storeToolImage(*image); err == nil {
+			if saved, err := s.storeToolImage(images...); err == nil {
 				handle = saved
-				image = nil
+				images = nil
 			}
 		}
 		if handle != "" {
@@ -1603,9 +1607,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		next.Operations = slices.Clone(next.Operations)
 		next.Operations[i] = op
 		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: op.modelOutput(), ToolFailed: status != "completed", ToolImageHandle: handle}
-		if image != nil {
-			msg.Images = []model.Image{*image}
-		}
+		msg.Images = images
 		next.Messages = append(slices.Clip(next.Messages), msg)
 		if r.ChildTask != nil {
 			next.ChildTasks = append(slices.Clip(next.ChildTasks), *r.ChildTask)

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	imagefile "gx/internal/attachment"
 )
 
 var ErrCommandTool = errors.New("MCP tool returned an error")
@@ -120,14 +122,6 @@ func commandJSON(raw json.RawMessage) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func commandImageType(mime string) bool {
-	switch mime {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
-		return true
-	}
-	return false
-}
-
 func commandObject(fields []entry) []byte {
 	var out bytes.Buffer
 	out.WriteByte('{')
@@ -184,77 +178,9 @@ func commandData(m Match, result map[string]json.RawMessage, limit int) (string,
 	if err != nil {
 		return "", err
 	}
-	var items []json.RawMessage
-	if json.Unmarshal(content, &items) != nil || items == nil {
-		return "", errors.New("MCP tool result must contain a content array")
-	}
-	var texts []string
-	changed := false
-	for i, raw := range items {
-		var item struct {
-			Type     string
-			Text     *string
-			MimeType string
-			Resource json.RawMessage
-		}
-		if err := json.Unmarshal(raw, &item); err != nil || item.Type == "" {
-			return "", errors.New("invalid MCP content item")
-		}
-		switch item.Type {
-		case "text":
-			if item.Text == nil {
-				return "", errors.New("invalid MCP text item")
-			}
-			texts = append(texts, *item.Text)
-		case "image", "audio":
-			delivery := "unsupported media; content was not sent to the model"
-			if item.Type == "image" && commandImageType(item.MimeType) {
-				delivery = "image content"
-			}
-			items[i], err = commandMedia(raw, "data", delivery)
-			changed = true
-		case "resource":
-			var res struct {
-				Blob     *string
-				MimeType string
-			}
-			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
-				delivery := "binary resource content was not sent to the model"
-				if commandImageType(res.MimeType) {
-					delivery = "image content"
-				}
-				projected, e := commandMedia(item.Resource, "blob", delivery)
-				if e != nil {
-					return "", e
-				}
-				fields, e := members(raw)
-				if e != nil {
-					return "", e
-				}
-				for j := range fields {
-					if fields[j].name == "resource" {
-						fields[j].raw = projected
-					}
-				}
-				items[i] = commandObject(fields)
-				changed = true
-			}
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	if changed {
-		var arr bytes.Buffer
-		arr.WriteByte('[')
-		for i, item := range items {
-			if i > 0 {
-				arr.WriteByte(',')
-			}
-			arr.Write(item)
-		}
-		arr.WriteByte(']')
-		content = arr.Bytes()
+	content, texts, err := projectToolContent(content, nil)
+	if err != nil {
+		return "", err
 	}
 	structured := result["structuredContent"]
 	if structured != nil {
@@ -343,4 +269,95 @@ func CommandDiagnostic(text string) string {
 		}
 	}
 	return out.String()
+}
+
+func projectToolContent(content []byte, images *toolImageList) ([]byte, []string, error) {
+	var err error
+	var items []json.RawMessage
+	if json.Unmarshal(content, &items) != nil || items == nil {
+		return nil, nil, errors.New("MCP tool result must contain a content array")
+	}
+	var texts []string
+	changed := false
+	for i, raw := range items {
+		var item struct {
+			Type     string
+			Text     *string
+			MimeType string
+			Resource json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &item); err != nil || item.Type == "" {
+			return nil, nil, errors.New("invalid MCP content item")
+		}
+		switch item.Type {
+		case "text":
+			if item.Text == nil {
+				return nil, nil, errors.New("invalid MCP text item")
+			}
+			if images == nil {
+				texts = append(texts, *item.Text)
+			}
+		case "image", "audio":
+			if images != nil {
+				if e := images.add(raw, item.Type); e != nil {
+					return nil, nil, e
+				}
+			}
+			delivery := "unsupported media; content was not sent to the model"
+			if item.Type == "image" && imagefile.SupportedImageType(item.MimeType) {
+				delivery = "image content"
+			}
+			items[i], err = commandMedia(raw, "data", delivery)
+			changed = true
+		case "resource":
+			var res struct {
+				Blob     json.RawMessage
+				MimeType json.RawMessage
+			}
+			if images != nil {
+				if e := images.add(item.Resource, "resource"); e != nil {
+					return nil, nil, e
+				}
+			}
+			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
+				delivery := "binary resource content was not sent to the model"
+				var mime string
+				_ = json.Unmarshal(res.MimeType, &mime)
+				if imagefile.SupportedImageType(mime) {
+					delivery = "image content"
+				}
+				projected, e := commandMedia(item.Resource, "blob", delivery)
+				if e != nil {
+					return nil, nil, e
+				}
+				fields, e := members(raw)
+				if e != nil {
+					return nil, nil, e
+				}
+				for j := range fields {
+					if fields[j].name == "resource" {
+						fields[j].raw = projected
+					}
+				}
+				items[i] = commandObject(fields)
+				changed = true
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if changed {
+		var arr bytes.Buffer
+		arr.WriteByte('[')
+		for i, item := range items {
+			if i > 0 {
+				arr.WriteByte(',')
+			}
+			arr.Write(item)
+		}
+		arr.WriteByte(']')
+		content = arr.Bytes()
+	}
+	return content, texts, nil
 }

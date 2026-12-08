@@ -75,3 +75,44 @@ func TestForkedImageHandleSurvivesSourceCorruption(t *testing.T) {
 		t.Fatal("other conversation accepted handle")
 	}
 }
+
+func TestToolImagePackRecall(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := model.Call{ID: "media", Name: "mcp_fixture_camera", Arguments: "{}"}
+	if err := s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(call, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	images := []model.Image{{MediaType: "image/gif", Base64: "R0lGODlhAQABAA=="}, {MediaType: "image/png", SourceRef: "host:snapshot"}}
+	if err := s.FinishTool(call.ID, "completed", ToolResultRecord{Text: "frames", Images: images}); err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	msgs := s.Messages()
+	handle := msgs[len(msgs)-1].ToolImageHandle
+	if handle == "" || len(msgs[len(msgs)-1].Images) != 0 {
+		t.Fatal("missing image pack")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenID(root, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.RecallToolImages(handle); err != nil {
+		t.Fatal(err)
+	}
+	history := s.ContextMessages()
+	got := history[len(history)-1].Images
+	if len(got) != 2 || got[0].Base64 != images[0].Base64 || got[1].SourceRef != images[1].SourceRef || got[1].Base64 != "" {
+		t.Fatalf("restored %v", got)
+	}
+}

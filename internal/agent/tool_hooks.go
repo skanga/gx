@@ -227,7 +227,7 @@ func (h *toolHooks) finish(ctx context.Context, call model.Call, status string, 
 		if outcome.Output != nil {
 			record.Text = h.replacement(call.Name, *outcome.Output)
 			record.DisplayError, record.ImageHandle = "", ""
-			record.FullFileView, record.Image = false, nil
+			record.FullFileView, record.Images = false, nil
 		}
 	}
 	display := record.Text

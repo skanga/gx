@@ -795,17 +795,24 @@ func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
 }
 
 func (r *Runtime) RunPrepared(ctx context.Context, alias, args, reviewedSchema string) (string, error) {
-	return r.runPrepared(ctx, alias, args, reviewedSchema, false, nil)
+	return r.runPrepared(ctx, alias, args, reviewedSchema, false, nil, nil)
+}
+
+// RunPreparedMedia returns the image attachments alongside the projected text.
+func (r *Runtime) RunPreparedMedia(ctx context.Context, alias, args, reviewedSchema string) (string, []model.Image, error) {
+	var images toolImageList
+	text, err := r.runPrepared(ctx, alias, args, reviewedSchema, false, nil, &images)
+	return text, images.items, err
 }
 
 // RunCommand enters and returns with gate held when called by a shell follower.
 func (r *Runtime) RunCommand(ctx context.Context, alias, args, reviewedSchema string, gate sync.Locker) (string, error) {
-	return r.runPrepared(ctx, alias, args, reviewedSchema, true, gate)
+	return r.runPrepared(ctx, alias, args, reviewedSchema, true, gate, nil)
 }
 
 var nextObservedRequest atomic.Uint64
 
-func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool, gate sync.Locker) (output string, resultErr error) {
+func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool, gate sync.Locker, images *toolImageList) (output string, resultErr error) {
 	if _, err := object([]byte(args)); err != nil {
 		return "", errors.New("MCP tool arguments must be an object with unique fields")
 	}
@@ -972,7 +979,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 	if command {
 		text, err = commandData(m, result, maxMessageBytes)
 	} else {
-		text, err = formatCallResult(m, result)
+		text, err = formatCallResult(m, result, images)
 	}
 	// A completed tool may report isError. The server still consumed the consent.
 	if opCtx.Err() == nil && (err == nil || errors.Is(err, errToolReported) || errors.Is(err, ErrCommandTool)) {
@@ -985,7 +992,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 
 var errToolReported = errors.New("MCP tool reported an error")
 
-func formatCallResult(m Match, result map[string]json.RawMessage) (string, error) {
+func formatCallResult(m Match, result map[string]json.RawMessage, images *toolImageList) (string, error) {
 	if raw := result["resultType"]; raw != nil {
 		var kind string
 		if json.Unmarshal(raw, &kind) != nil || kind != "complete" {
@@ -1004,6 +1011,11 @@ func formatCallResult(m Match, result map[string]json.RawMessage) (string, error
 	default:
 		return "", errors.New("MCP tool result isError must be a boolean")
 	}
+	var collected toolImageList
+	content, _, err := projectToolContent(content, &collected)
+	if err != nil {
+		return "", err
+	}
 	payload := struct {
 		Content    json.RawMessage `json:"content"`
 		Structured json.RawMessage `json:"structuredContent,omitempty"`
@@ -1016,6 +1028,9 @@ func formatCallResult(m Match, result map[string]json.RawMessage) (string, error
 	}{m.Server, m.Name, payload})
 	if err != nil {
 		return "", err
+	}
+	if images != nil {
+		*images = collected
 	}
 	if failed {
 		return string(out), errToolReported

@@ -40,7 +40,7 @@ func projectToolOutput(history []model.Message, limit uint64) {
 				if !ok || toolOutputFits("web_search", text, limit) {
 					continue
 				}
-				preview := toolOutputPreview("web_search", text, limit)
+				preview := toolOutputPreview("web_search", text, text, limit)
 				result.Output.Type = "text"
 				result.Output.Value, _ = json.Marshal(preview)
 				m.Gateway.Parts[j], _ = json.Marshal(result)
@@ -54,10 +54,18 @@ func projectToolOutput(history []model.Message, limit uint64) {
 			continue
 		}
 		name := names[m.ToolCallID]
+		stored := m.Content
 		if strings.HasPrefix(name, "mcp_") {
-			if reduced, ok := mcp.ModelResultWithoutCopies(m.Content, limit); ok {
-				m.Content = reduced
-				continue
+			mcp.ReplayInlineMedia(m, name)
+			start := 0
+			if m.ToolImageHandle != "" {
+				start = strings.IndexByte(m.Content, '\n') + 1
+			}
+			if uint64(start) < limit {
+				if reduced, ok := mcp.ModelResultWithoutCopies(m.Content[start:], limit-uint64(start)); ok {
+					m.Content = m.Content[:start] + reduced
+					continue
+				}
 			}
 		}
 		if name == "shell" {
@@ -69,11 +77,11 @@ func projectToolOutput(history []model.Message, limit uint64) {
 		if toolOutputFits(name, m.Content, limit) {
 			continue
 		}
-		m.Content = toolOutputPreview(name, m.Content, limit)
+		m.Content = toolOutputPreview(name, m.Content, stored, limit)
 	}
 }
 
-func toolOutputPreview(name, text string, limit uint64) string {
+func toolOutputPreview(name, text, stored string, limit uint64) string {
 	if len(name) > 128 || name == "" {
 		name = "tool"
 	}
@@ -81,8 +89,8 @@ func toolOutputPreview(name, text string, limit uint64) string {
 	prefix := ""
 	capacity := limit
 	if name != "read_tool_result" {
-		handle := session.ResultHandle(text)
-		prefix = fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n", handle, len(text))
+		handle := session.ResultHandle(stored)
+		prefix = fmt.Sprintf("<tool_result_preview handle=\"%s\" stored_bytes=\"%d\">\n", handle, len(stored))
 		marker = "\n</tool_result_preview>\n<tool_result_handle>" + handle + "</tool_result_handle>\nUse read_tool_result with this handle to inspect a byte range or literal query."
 		capacity = min(limit, uint64(4096+len(prefix)+len(marker)))
 	}
