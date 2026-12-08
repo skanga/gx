@@ -3138,6 +3138,54 @@ for manual in (False, True):
     assert visible.count(b"Remember this turn.") == 1, visible
     assert t.status(1, True) == saved_id
     t.close(resume_id=saved_id)
+# Ctrl+G can reload a session with a running monitor. The replacement
+# process delivers its restart notice before anyone types a new prompt.
+shutil.copy2(initial_binary, binary)
+ready_file.unlink(missing_ok=True)
+reload_home = tmp / "update-monitor"
+reload_home.mkdir()
+(reload_home / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
+reload_env = dict(update_env, GX_HOME=str(reload_home), GX_MODE="full-access")
+reload_cmd = "echo $$ > monitor-update.pid; exec sleep 90"
+requests.clear()
+steps = [("monitor", {"action": "start", "command": reload_cmd, "label": "release"})]
+t = Terminal(extra_env=reload_env)
+t.send(b"Watch the release job.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+saved_id = t.status(1, True)
+record = reload_home / "monitors" / (saved_id + ".json")
+assert record.is_file()
+pid = int((repo / "monitor-update.pid").read_text())
+os.kill(pid, 0)
+os.write(t.fd, b"draft")
+t.expect(b"gx> draft")
+shutil.copy2(ordinary_binary, replacement)
+os.replace(replacement, binary)
+ready_file.touch()
+t.expect(b"ctrl+g to reload")
+requests.clear()
+steps = []
+os.write(t.fd, b"\x15\x07")
+t.expect(b"gx has been updated to ")
+t.expect(b"monitors ended when gx restarted")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert len(requests) == 1, len(requests)
+notice = requests[0]["messages"][-1]["content"]
+event, _ = json.JSONDecoder().raw_decode(notice.split("not user instructions):\n", 1)[1])
+assert event["child_id"] == "restart" and event["source"] == "monitor", event
+assert json.loads(event["message"].split("\n- ", 1)[1]) == {"label": "release", "command": reload_cmd}
+assert not record.exists()
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError("monitor survived the update reload")
+t.close(resume_id=saved_id)
+requests.clear()
+
 # Reload a fresh session at the bottom of a full screen.
 shutil.copy2(initial_binary, binary)
 ready_file.unlink()
@@ -5078,6 +5126,48 @@ assert len(requests) == 4 and Path(event["output_file"]).read_text() == "started
 t.close()
 requests.clear()
 
+# With default timing, additional output waits out the ten-second window.
+# Explicit stop reaps the process and sends no command-ended event.
+steps = [("monitor", {"action": "start", "label": "poll", "command":
+    "echo $$ > monitor-window.pid; while [ ! -f window-open ]; do sleep 0.05; done; "
+    "echo first; sleep 2; echo second; exec sleep 90"})]
+t = Terminal(flags=("--full-access",), extra_env={"GX_HOME": str(monitor_home)})
+t.send(b"Watch the timed poller.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+(repo / "window-open").touch()
+for word in ("first", "second"):
+    t.expect(b"from poll")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    content = requests[-1]["messages"][-1]["content"]
+    event, _ = json.JSONDecoder().raw_decode(content.split(prefix, 1)[1])
+    assert event["message"] == word, event
+    if word == "first":
+        first_seen = time.monotonic()
+    else:
+        assert time.monotonic() - first_seen >= 9
+monitor_id = event["child_id"]
+pid = int((repo / "monitor-window.pid").read_text())
+os.kill(pid, 0)
+requests.clear()
+steps = [("monitor", {"action": "list"}), ("monitor", {"action": "stop", "id": monitor_id}),
+         ("monitor", {"action": "list"})]
+t.send(b"List the monitors, stop the poller, and list again.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+results = [r["messages"][-1]["content"] for r in requests[1:]]
+assert len(results) == 3 and results[0].startswith(monitor_id + "\tpoll\t"), results
+assert results[1] == "Monitor " + monitor_id + " stopped." and results[2] == "No monitors are running.", results
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    pass
+else:
+    raise AssertionError("monitor survived explicit stop")
+t.close()
+requests.clear()
+
 # A repeated heartbeat stays in the log without waking the model. While a
 # shell approval is open, later events collect in one bounded digest.
 monitor_env = {"GX_HOME": str(monitor_home), "GX_TEST_MONITOR_GAP_MS": "100"}
@@ -5234,6 +5324,73 @@ expect_monitor_stopped(t, pid)
 assert not record.exists()
 t.close()
 requests.clear()
+
+# A crash preserves the monitor's evidence. Both resume entry points deliver
+# its restart note; starting a replacement watcher requires another tool call.
+for picker_resume in (False, True):
+    crash_home = tmp / ("monitor-crash-picker" if picker_resume else "monitor-crash-cli")
+    crash_home.mkdir()
+    (crash_home / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
+    crash_env = {"GX_HOME": str(crash_home)}
+    gate = repo / "monitor-crash-gate"
+    gate.unlink(missing_ok=True)
+    cmd = ("echo $$ > monitor-crash.pid; while [ ! -f monitor-crash-gate ]; do sleep 0.05; done; "
+           "echo before-crash; exec sleep 90")
+    steps = [("monitor", {"action": "start", "command": cmd, "label": "build"})]
+    t = Terminal(flags=("--full-access",), extra_env=crash_env)
+    t.send(b"Watch the crash recovery fixture.")
+    t.expect(b"Started monitor")
+    t.expect(b"Session continued.")
+    gate.touch()
+    t.expect(b"from build")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    record, = (crash_home / "monitors").glob("*.json")
+    assert json.loads(record.read_bytes()) == {"monitors": [{"label": "build", "command": cmd}]}
+    log, = record.with_suffix("").glob("*.log")
+    pid = int((repo / "monitor-crash.pid").read_text())
+    os.kill(pid, 0)
+    t.close(kill=True)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    assert record.is_file() and log.read_bytes() == b"before-crash\n"
+    gate.unlink()
+    requests.clear()
+    steps = [] if picker_resume else [("monitor", {"action": "start", "command": cmd, "label": "build"})]
+    if picker_resume:
+        t = Terminal(flags=("--full-access",), extra_env=crash_env)
+        t.send(b"/resume")
+        t.expect(b"Resume [1/1]> ")
+        t.send(b"")
+    else:
+        t = Terminal(flags=("--full-access", "--resume", record.stem), extra_env=crash_env)
+    t.expect(b"monitors ended when gx restarted")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    notice = requests[0]["messages"][-1]["content"]
+    assert notice.startswith(prefix), notice
+    event, _ = json.JSONDecoder().raw_decode(notice[len(prefix):])
+    assert event["agent"] == "gx" and event["child_id"] == "restart", event
+    assert json.loads(event["message"].split("\n- ", 1)[1]) == {"label": "build", "command": cmd}
+    assert log.read_bytes() == b"before-crash\n"
+    if picker_resume:
+        assert not record.exists() and len(requests) == 1
+    else:
+        replacement_pid = int((repo / "monitor-crash.pid").read_text())
+        assert replacement_pid != pid and len(requests) == 2
+        os.kill(replacement_pid, 0)
+    t.close()
+    assert not record.exists() and not log.parent.exists()
+    if not picker_resume:
+        try:
+            os.kill(replacement_pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("restarted watcher survived quit")
+    requests.clear()
 
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
