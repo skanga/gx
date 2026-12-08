@@ -272,7 +272,7 @@ func TestWorkspaceHookApprovalsAreScopedToProfileSection(t *testing.T) {
 	}
 	check(a, "trusted", "trusted")
 	review = check(b, "trusted", "waiting").FolderReview()
-	if len(review.files) != 1 || review.files[0].Workspace != b {
+	if len(review.files) != 1 || review.files[0].Workspace == nil || *review.files[0].Workspace != b {
 		t.Fatal(review.files)
 	}
 	save("echo initial", "echo changed")

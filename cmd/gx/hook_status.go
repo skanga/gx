@@ -73,7 +73,11 @@ func (d *diagnosis) checkHooks(storage string) {
 		return
 	}
 	if len(list.Problems) > 0 {
-		d.add("Tools", "hooks", "warn", strings.Join(list.Problems, "; "), fix)
+		messages := make([]string, len(list.Problems))
+		for i, p := range list.Problems {
+			messages[i] = p.String()
+		}
+		d.add("Tools", "hooks", "warn", strings.Join(messages, "; "), fix)
 		return
 	}
 	s := summarizeHooks(list)

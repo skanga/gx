@@ -194,7 +194,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 			fmt.Fprintln(out)
 		}
 		for _, p := range list.Problems {
-			fmt.Fprintln(out, gateway.SafeLine(p))
+			fmt.Fprintln(out, gateway.SafeLine(p.String()))
 		}
 		return nil
 	}
