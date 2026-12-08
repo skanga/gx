@@ -116,7 +116,7 @@ func TestFXChatReplayFollowsItsExactToolBatch(t *testing.T) {
 func TestFXInterruptedAfterStandaloneReplies(t *testing.T) {
 	var state snapshot
 	var s Session
-	err := s.replayLegacyTurns(&state, t.TempDir(), restoreFXImages, func(emit legacyEventSink) error {
+	err := s.replayLegacyTurns(&state, fxArtifacts{dir: t.TempDir()}, restoreFXImages, func(emit legacyEventSink) error {
 		for i, event := range []struct{ kind, data string }{
 			{"user", `{"text":"start"}`},
 			{"assistant", `{"text":"first","standalone_response":true}`},

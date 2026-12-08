@@ -41,7 +41,7 @@ var legacyResultName = regexp.MustCompile(`^result-[a-zA-Z0-9_-]{1,48}-[0-9a-f]{
 var fxBlobResult = regexp.MustCompile(`^result-([0-9a-f]{64})\.txt$`)
 var fxBlobReplay = regexp.MustCompile(`^fx-command-replay-([0-9a-f]{64})\.bin$`)
 
-func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
+func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
 	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
 	if msg.ToolFailed {
@@ -64,11 +64,14 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 	if match == nil || r.StoredBytes > 8<<20 {
 		return op, msg, ErrInvalidSessionFormat
 	}
-	path := filepath.Join(dir, folder)
-	if err := checkStoreDirectory(path); err != nil {
+	path, digest, err := artifacts.locate(folder, name, match[1])
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return op, msg, err
 	}
-	f, err := openSnapshotFile(filepath.Join(path, name))
+	var f *os.File
+	if err == nil {
+		f, err = openSnapshotFile(path)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return op, msg, err
 	}
@@ -79,7 +82,7 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 			return op, msg, err
 		}
 		sum := sha256.Sum256(data)
-		if len(data) == r.StoredBytes && strings.HasPrefix(hex.EncodeToString(sum[:]), match[1]) && utf8.Valid(data) {
+		if len(data) == r.StoredBytes && strings.HasPrefix(hex.EncodeToString(sum[:]), digest) && utf8.Valid(data) {
 			op.Result = string(data)
 			op.Legacy.HasBody = true
 		}
@@ -88,7 +91,7 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 		return op, msg, fmt.Errorf("cannot restore fx tool result %s: %w", r.Handle, ErrInvalidSessionFormat)
 	}
 	if folder == "tool-results" {
-		op.Legacy.DiffContent = loadFXDiffContent(dir, c.ID, r.Presentation)
+		op.Legacy.DiffContent = loadFXDiffContent(artifacts, c.ID, r.Presentation)
 	}
 	msg.Content = op.modelOutput()
 	return op, msg, nil
@@ -96,12 +99,12 @@ func importLegacyResult(dir string, c InspectCall, r InspectResult, order int, r
 
 // A cancelled fx call ends the turn without a tool_result event. Both provider
 // protocols and ledger recovery need the same failure text on later requests.
-func (s *Session) importInterruptedTool(dir string, call model.Call, replay *string) (Operation, model.Message, error) {
+func (s *Session) importInterruptedTool(artifacts fxArtifacts, call model.Call, replay *string) (Operation, model.Message, error) {
 	r := &legacyToolResult{}
 	output := "aborted by user"
 	if replay != nil {
 		r.Replay = *replay
-		if err := s.importLegacyReplay(dir, r); err != nil {
+		if err := s.importLegacyReplay(artifacts, r); err != nil {
 			return Operation{}, model.Message{}, err
 		}
 		if r.ReplayFile != "" {
@@ -136,22 +139,23 @@ func (op Operation) modelOutput() string {
 
 // Decode a replay once so existing byte-offset and search readers work on the
 // original output stream. The destination is shared by forks and retries.
-func (s *Session) importLegacyReplay(dir string, r *legacyToolResult) error {
+func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult) error {
 	match := legacyReplayName.FindStringSubmatch(r.Replay)
-	parts, name := []string{"logs", "commands"}, r.Replay
+	folder, name := "logs/commands", r.Replay
 	if blob := fxBlobReplay.FindStringSubmatch(r.Replay); blob != nil {
-		match, parts, name = blob, []string{"blobs"}, blob[1]
+		match, folder, name = blob, "blobs", blob[1]
 	}
 	if match == nil {
 		return nil
 	}
-	for _, part := range parts {
-		dir = filepath.Join(dir, part)
-		if err := checkStoreDirectory(dir); err != nil {
-			return err
-		}
+	src, expected, err := artifacts.locate(folder, name, match[1])
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	f, err := openSnapshotFile(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	f, err := openSnapshotFile(src)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -189,7 +193,7 @@ func (s *Session) importLegacyReplay(dir string, r *legacyToolResult) error {
 		}
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
-	if !strings.HasPrefix(digest, match[1]) {
+	if !strings.HasPrefix(digest, expected) {
 		return nil
 	}
 	if err = tmp.Sync(); err != nil {

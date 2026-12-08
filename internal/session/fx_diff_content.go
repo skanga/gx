@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gx/internal/jsonwire"
 )
@@ -41,7 +41,7 @@ var fxDiffHandle = regexp.MustCompile(`^diff-([0-9a-f]{16})-([0-9a-f]{16})\.json
 
 // Keep a verified copy with the imported operation so review still works
 // after the source session is removed. A damaged optional pack leaves the preview.
-func loadFXDiffContent(dir, callID string, presentation json.RawMessage) *fxDiffContent {
+func loadFXDiffContent(artifacts fxArtifacts, callID string, presentation json.RawMessage) *fxDiffContent {
 	var p struct {
 		Handle string `json:"content_handle"`
 	}
@@ -53,11 +53,11 @@ func loadFXDiffContent(dir, callID string, presentation json.RawMessage) *fxDiff
 	if match == nil || match[1] != hex.EncodeToString(call[:8]) {
 		return nil
 	}
-	dir = filepath.Join(dir, "tool-results")
-	if checkStoreDirectory(dir) != nil {
+	path, expected, err := artifacts.locate("tool-results", p.Handle, match[2])
+	if err != nil {
 		return nil
 	}
-	f, err := openSnapshotFile(filepath.Join(dir, p.Handle))
+	f, err := openSnapshotFile(path)
 	if err != nil {
 		return nil
 	}
@@ -72,7 +72,7 @@ func loadFXDiffContent(dir, callID string, presentation json.RawMessage) *fxDiff
 		return nil
 	}
 	digest := sha256.Sum256(data)
-	if match[2] != hex.EncodeToString(digest[:8]) || !jsonwire.Valid(data) {
+	if !strings.HasPrefix(hex.EncodeToString(digest[:]), expected) || !jsonwire.Valid(data) {
 		return nil
 	}
 	d := json.NewDecoder(bytes.NewReader(data))

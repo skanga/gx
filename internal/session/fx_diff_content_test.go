@@ -84,15 +84,15 @@ func TestFXDiffPackFallback(t *testing.T) {
 		name := fmt.Sprintf("diff-%x-%x.json", call[:8], sum[:8])
 		p := json.RawMessage(fmt.Sprintf(`{"content_handle":%q}`, name))
 		requireOK(t, os.WriteFile(filepath.Join(store, name), []byte(content), 0600))
-		got := loadFXDiffContent(dir, "edit", p)
+		got := loadFXDiffContent(fxArtifacts{dir: dir}, "edit", p)
 		if (got != nil) != (content == `{"after_content":[]}`) {
 			t.Fatalf("%s: %+v", content, got)
 		}
-		if loadFXDiffContent(dir, "wrong-call", p) != nil {
+		if loadFXDiffContent(fxArtifacts{dir: dir}, "wrong-call", p) != nil {
 			t.Fatal("accepted another call's pack")
 		}
 		requireOK(t, os.WriteFile(filepath.Join(store, name), []byte(`{"after_content":"changed"}`), 0600))
-		if loadFXDiffContent(dir, "edit", p) != nil {
+		if loadFXDiffContent(fxArtifacts{dir: dir}, "edit", p) != nil {
 			t.Fatal("accepted altered pack")
 		}
 	}

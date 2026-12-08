@@ -55,8 +55,14 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 	if err = filelock.TryShared(lock); err != nil {
 		return nil, err
 	}
+	var movedRef json.RawMessage
 	var family fxFamily
-	summary, isRoot, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error { return family.observeForImport(dir, r) })
+	summary, isRoot, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error {
+		if r.Kind == "set" && r.Key == "moved_files" {
+			movedRef = r.Value
+		}
+		return family.observeForImport(dir, r)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -81,10 +87,10 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 		s.childDepth = parent.childDepth + 1
 		// This parent's snapshot has not been published. A previous failed
 		// import may have left a private child copy from an older source turn.
-		err = s.importFXJournal(repo, dir, summary, family, child)
+		err = s.importFXJournal(repo, dir, summary, family, child, movedRef)
 	} else if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			err = s.importFXJournal(repo, dir, summary, family, nil)
+			err = s.importFXJournal(repo, dir, summary, family, nil, movedRef)
 		}
 	}
 	if err != nil {
@@ -94,7 +100,11 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 	return s, nil
 }
 
-func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFamily, child *fxChild) error {
+func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFamily, child *fxChild, movedRef json.RawMessage) error {
+	artifacts := fxArtifacts{dir: dir}
+	if err := artifacts.loadMoved(movedRef); err != nil {
+		return err
+	}
 	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: summary.Language}
 	roster := fxFamily{forkSeq: family.forkSeq}
 	var instructions string
@@ -154,7 +164,8 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 					return err
 				}
 				state.ImportedUsage = &usage
-			case "workspace", "language", "title":
+			case "workspace", "language", "title", "moved_files", "v1_source":
+				// v1_source records which original files fx may remove after conversion.
 			default:
 				return fmt.Errorf("gx cannot import fx setting %s yet", r.Key)
 			}
@@ -181,7 +192,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 		}
 		return nil
 	}
-	err := s.replayLegacyTurns(&state, dir, restoreFXImages, func(emit legacyEventSink) error {
+	err := s.replayLegacyTurns(&state, artifacts, restoreFXImages, func(emit legacyEventSink) error {
 		visit := func(r fxRecord) error {
 			if err := observe(r); err != nil {
 				return err
@@ -277,6 +288,9 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 			return err
 		}
 		state.AgentProfile.Provider, state.AgentProfile.Model, state.AgentProfile.Effort = state.Model.Connection, state.Model.ID, state.Effort
+	}
+	if err := artifacts.copyWebArtifacts(s, &state); err != nil {
+		return err
 	}
 	if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
 		return err

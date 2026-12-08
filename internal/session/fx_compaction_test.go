@@ -29,6 +29,7 @@ func TestFXCompactedResume(t *testing.T) {
 		return digest
 	}
 	record(fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%q,"id":%q`, repo, id))
+	var movedHandle, movedDigest string
 	for i := 1; i <= 3; i++ {
 		record(fmt.Sprintf(`"kind":"turn_started","turn":%d`, i))
 		item := func(kind, data string) {
@@ -40,7 +41,12 @@ func TestFXCompactedResume(t *testing.T) {
 				value := fmt.Sprintf("tool result %d", j)
 				digest := blob(value)
 				item("tool_call", fmt.Sprintf(`{"call_id":"c%d","tool_name":"read_file","arguments_json":"{}"}`, j))
-				item("tool_result", fmt.Sprintf(`{"call_id":"c%d","tool_name":"read_file","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, j, digest, len(value)))
+				handle := "result-" + digest + ".txt"
+				if j == 2 {
+					handle = "result-read_file-0123456789abcdef-" + digest[:16] + ".txt"
+					movedHandle, movedDigest = handle, digest
+				}
+				item("tool_result", fmt.Sprintf(`{"call_id":"c%d","tool_name":"read_file","status":"success","artifact_ref":%q,"stored_bytes":%d,"completeness":"complete"}`, j, handle, len(value)))
 				if j == 1 {
 					item("steering", `{"text":"covered steering"}`)
 				}
@@ -59,10 +65,29 @@ func TestFXCompactedResume(t *testing.T) {
 			record(`"kind":"compacted","data":{"summary":"latest","removed_turn_count":1,"compaction_count":2,"keep_from_turn":2,"keep_tool_steps":1,"keep_steering":1}`)
 		}
 	}
+	const download = "artifact-123-0123456789abcdef.pdf"
+	const document = "%PDF-1.7\x00saved document"
+	movedMap := blob(fmt.Sprintf(`{"tool-results/%s":"%s","artifacts/web-fetch/%s":"%s"}`, movedHandle, movedDigest, download, blob(document)))
+	record(fmt.Sprintf(`"kind":"set","key":"moved_files","value":{"map":"%s"}`, movedMap))
 	requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(lines.String()), 0600))
-	for range 2 {
+	for pass := range 2 {
+		if pass == 1 {
+			requireOK(t, os.RemoveAll(dir))
+		}
 		s, err := OpenID(root, repo, id)
 		requireOK(t, err)
+		path, err := s.WebArtifactPath(download)
+		requireOK(t, err)
+		data, err := os.ReadFile(path)
+		requireOK(t, err)
+		if string(data) != document {
+			t.Fatal("moved download lost its data")
+		}
+		result, err := s.ToolResult(movedHandle)
+		requireOK(t, err)
+		if result != "tool result 2" {
+			t.Fatalf("moved result: %q", result)
+		}
 		messages := s.ContextMessages()
 		body, err := s.ToolResult("T1")
 		requireOK(t, err)

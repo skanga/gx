@@ -127,7 +127,7 @@ func TestLegacyDamagedResultBody(t *testing.T) {
 		if contents != "" {
 			requireOK(t, os.WriteFile(filepath.Join(dir, "tool-results", handle), []byte(contents), 0600))
 		}
-		op, msg, err := importLegacyResult(dir, call, r, 0, "", nil)
+		op, msg, err := importLegacyResult(fxArtifacts{dir: dir}, call, r, 0, "", nil)
 		requireOK(t, err)
 		if op.Legacy.HasBody || !strings.Contains(msg.Content, "could not be restored") {
 			t.Fatalf("damaged sidecar used: %+v", msg)

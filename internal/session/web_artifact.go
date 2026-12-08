@@ -13,6 +13,12 @@ import (
 )
 
 var webArtifactName = regexp.MustCompile(`^artifact-[0-9a-f]{64}\.(pdf|png|jpg|gif|webp|svg|zip|bin)$`)
+var fxWebArtifactName = regexp.MustCompile(`^artifact-[A-Za-z0-9.-]*\.(pdf|png|jpg|gif|webp|svg|zip|bin)$`)
+
+func validFXWebHandle(name string) bool {
+	return len(name) <= 160 && !strings.Contains(name, "..") && fxWebArtifactName.MatchString(name)
+}
+
 var artifactExtensions = map[string]string{
 	"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg", "application/zip": "zip",
 }
@@ -57,16 +63,19 @@ func (s *Session) WriteWebArtifact(mimeType string, data []byte) (handle, path s
 }
 
 func (s *Session) WebArtifactPath(handle string) (string, error) {
-	if !webArtifactName.MatchString(handle) {
-		return "", errors.New("InvalidArtifactHandle")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
+	if !webArtifactName.MatchString(handle) {
+		digest = s.state.MovedWebArtifacts[handle]
+		if !validFXWebHandle(handle) || !validArtifactDigest(digest) {
+			return "", errors.New("InvalidArtifactHandle")
+		}
+	}
 	dir, err := s.webArtifactDir()
 	if err != nil {
 		return "", err
 	}
-	digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
 	path := filepath.Join(dir, digest)
 	f, err := safepath.Open(path, false)
 	if err != nil {

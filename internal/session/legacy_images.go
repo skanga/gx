@@ -124,16 +124,19 @@ func readLegacyImage(dir, path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, attachment.MaxImageBytes+1))
 }
 
-func (s *Session) importLegacyToolImages(dir, handle string) error {
-	name, _, ok := imageResultFile(handle)
+func (s *Session) importLegacyToolImages(artifacts fxArtifacts, handle string) error {
+	name, digest, ok := imageResultFile(handle)
 	if !ok || name != handle {
 		return ErrInvalidSessionFormat
 	}
-	source := filepath.Join(dir, "tool-results")
-	if err := checkStoreDirectory(source); err != nil {
+	path, expected, err := artifacts.locate("tool-results", name, digest)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	data, err := readImageResult(source, handle)
+	data, err := readImageResultFile(path, expected)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errImageResultDigest) {
 		return nil
 	}

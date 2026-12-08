@@ -77,7 +77,11 @@ func readImageResult(dir, handle string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("invalid image result handle")
 	}
-	f, err := openSnapshotFile(filepath.Join(dir, name))
+	return readImageResultFile(filepath.Join(dir, name), digest)
+}
+
+func readImageResultFile(path, digest string) ([]byte, error) {
+	f, err := openSnapshotFile(path)
 	if err != nil {
 		return nil, err
 	}

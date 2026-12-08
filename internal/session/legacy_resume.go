@@ -162,7 +162,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool) error {
 }
 
 func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
-	return s.replayLegacyTurns(state, dir, restoreLegacyImages, func(emit legacyEventSink) error {
+	return s.replayLegacyTurns(state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
 		reader := bufio.NewReader(f)
 		var open bool
 		var lastStamp int64
@@ -247,7 +247,7 @@ func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) erro
 
 type legacyEventSink func(int64, string, json.RawMessage) error
 
-func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
+func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
 	var prompt, reply *model.Message
 	var pendingReplay *fxReplay
 	var checkpoints, replyRevision int
@@ -410,7 +410,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 					return ErrInvalidSessionFormat
 				}
 			}
-			images, err := restoreImages(dir, user.Images)
+			images, err := restoreImages(artifacts.dir, user.Images)
 			if err != nil {
 				return err
 			}
@@ -533,7 +533,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				}
 				body, images = saved.Body, saved.Images
 			}
-			op, msg, err := importLegacyResult(dir, call, result, len(step.Results)-1, extra.Replay, body)
+			op, msg, err := importLegacyResult(artifacts, call, result, len(step.Results)-1, extra.Replay, body)
 			if err != nil {
 				return err
 			}
@@ -547,12 +547,12 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				}
 			} else if extra.Image != nil {
 				msg.ToolImageHandle = *extra.Image
-				if err := s.importLegacyToolImages(dir, *extra.Image); err != nil {
+				if err := s.importLegacyToolImages(artifacts, *extra.Image); err != nil {
 					return err
 				}
 			}
 			if op.Legacy.Replay != "" {
-				if err := s.importLegacyReplay(dir, op.Legacy); err != nil {
+				if err := s.importLegacyReplay(artifacts, op.Legacy); err != nil {
 					return err
 				}
 			}
@@ -600,7 +600,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				}
 				c := step.Calls[0]
 				call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
-				op, result, err := s.importInterruptedTool(dir, call, end.Replay)
+				op, result, err := s.importInterruptedTool(artifacts, call, end.Replay)
 				if err != nil {
 					return err
 				}

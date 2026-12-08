@@ -59,18 +59,19 @@ type snapshot struct {
 	// A named fx child can exist before its first journal entry.
 	FXMissingChildLog bool `json:",omitempty"`
 
-	ImportedUsage   *model.Usage               `json:",omitempty"` // Cumulative provider counts recorded by fx before import.
-	ReportPrefix    *UpdateTurn                `json:",omitempty"`
-	UpdateTurn      *UpdateTurn                `json:",omitempty"`
-	ToolIdentities  map[string]MCPToolIdentity `json:",omitempty"`
-	ClientPrompt    clientPrompt               `json:",omitempty"`
-	Children        map[string]string          `json:",omitempty"`
-	ChildOrder      []string                   `json:",omitempty"`
-	ChildWork       *ChildWork                 `json:",omitempty"`
-	ClosedChildren  map[string]string          `json:",omitempty"`
-	PendingProgress *model.TurnSummary         `json:",omitempty"`
-	RequestRetry    *RequestRetry              `json:",omitempty"`
-	AgentProfile    *profile.AgentProfile      `json:",omitempty"`
+	ImportedUsage     *model.Usage               `json:",omitempty"` // Cumulative provider counts recorded by fx before import.
+	ReportPrefix      *UpdateTurn                `json:",omitempty"`
+	UpdateTurn        *UpdateTurn                `json:",omitempty"`
+	MovedWebArtifacts map[string]string          `json:",omitempty"`
+	ToolIdentities    map[string]MCPToolIdentity `json:",omitempty"`
+	ClientPrompt      clientPrompt               `json:",omitempty"`
+	Children          map[string]string          `json:",omitempty"`
+	ChildOrder        []string                   `json:",omitempty"`
+	ChildWork         *ChildWork                 `json:",omitempty"`
+	ClosedChildren    map[string]string          `json:",omitempty"`
+	PendingProgress   *model.TurnSummary         `json:",omitempty"`
+	RequestRetry      *RequestRetry              `json:",omitempty"`
+	AgentProfile      *profile.AgentProfile      `json:",omitempty"`
 	// An unanswered task removed during crash recovery still counts as started.
 	InterruptedChildWorkID string `json:",omitempty"`
 	// Names remain visible to the parent until reused for a new child.
