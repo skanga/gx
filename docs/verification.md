@@ -48,7 +48,9 @@ The development host is Linux amd64 under WSL2 with Go 1.26.1. The sandbox prohi
 
 The hosted CI workflow runs vet and native tests on Linux, macOS and Windows. It includes a separate Linux race job and six cgo-free build targets. Cross-compilation does not exercise the target operating system's terminal and process APIs. Only Linux amd64 has been run locally. Account-backed tests are opt-in and exercise real tool calling through tests/live/provider_test.go. No live credentials were configured for this verification run.
 
-A hosted Windows amd64 run verified interactive shell input and output with redirected host streams, exit-code propagation, force stop, shared session leases, recovery of queued input, and fx journal crash boundaries. The same run reported failures in legacy snapshot cleanup. [Windows test log](https://github.com/skanga/gx/actions/runs/48124468952/job/147683626747)
+A hosted Windows amd64 run verified interactive shell input and output with redirected host streams, exit-code propagation, force stop, shared session leases, recovery of queued input, and fx journal crash boundaries. That run identified a failure removing verified legacy snapshots. [Windows test log](https://github.com/skanga/gx/actions/runs/48124468952/job/147683626747)
+
+A subsequent Windows amd64 run passed the full Go suite, vet, and the native console test after gx acquired the snapshot lease through a hard link outside the directory being moved. The Go suite covers cleanup after an earlier import, recovery checkpoints, and hosted terminal copies. [Windows verification run](https://github.com/skanga/gx/actions/runs/48126762791/job/147691755537)
 
 ## Live provider checks
 
@@ -58,7 +60,7 @@ On the same day the user ran `./dist/gx -provider chat -mode ask` in WSL. The en
 
 ## Local release checks
 
-The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. Native macOS and Windows runs await CI. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
+The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. The hosted Windows results appear above. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
 
 ## Startup measurements
 
