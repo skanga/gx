@@ -196,6 +196,8 @@ credit_turns = []
 signin_refreshes = []
 signin_requests = []
 codex_signin_requests = []
+grok_signin_requests = []
+grok_signin_refreshes = []
 repeat_wait_calls = []
 repeat_wait_feedback = threading.Event()
 rejected_root_calls = []
@@ -249,6 +251,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/oauth2/userinfo":
+            assert self.headers["Authorization"] == "Bearer refreshed-login"
+            self.mcp_reply(200, b'{"sub":"first-account"}')
+            return
+        if self.path == "/v1/models" and self.headers.get("x-grok-client-identifier") == "gx":
+            self.mcp_reply(200, b'{"data":[{"model":"fixture","api_backend":"responses","context_window":32768}]}')
+            return
+        if self.path == "/v1/language-models":
+            self.mcp_reply(200, b'{"models":[]}')
+            return
         if self.path.startswith("/backend-api/codex/models"):
             self.mcp_reply(200, b'{"models":[{"slug":"fixture","visibility":"list","supported_in_api":true}]}')
             return
@@ -562,6 +574,26 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/oauth2/token":
+            grant = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            refresh = grant["refresh_token"][0]
+            grok_signin_refreshes.append(refresh)
+            if refresh == "grok-revoked":
+                self.mcp_reply(400, b'{"error":"invalid_grant"}')
+            else:
+                assert refresh == "grok-valid"
+                self.mcp_reply(200, b'{"access_token":"refreshed-login","refresh_token":"rotated","expires_in":3600}')
+            return
+        if self.path == "/v1/responses" and self.headers.get("x-grok-client-identifier") == "gx":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert "Recover my Grok turn." in json.dumps(body["input"])
+            account = self.headers["x-grok-user-id"]
+            grok_signin_requests.append((self.headers["Authorization"], account))
+            if self.headers["Authorization"] != "Bearer replacement":
+                self.mcp_reply(401)
+            else:
+                self.mcp_reply(200, stream("responses", len(steps), "Grok turn resumed."), "text/event-stream")
+            return
         if self.path == "/oauth/token":
             grant = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert grant["refresh_token"] == "codex-test-refresh"
@@ -575,7 +607,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             assert "Recover my Codex turn." in json.dumps(body["input"])
             account = self.headers["ChatGPT-Account-ID"]
             codex_signin_requests.append((self.headers["Authorization"], account))
-            if account == "first-account":
+            if self.headers["Authorization"] != "Bearer replacement":
                 self.mcp_reply(401)
             else:
                 self.mcp_reply(200, stream("responses", len(steps), "Codex turn resumed."), "text/event-stream")
@@ -8974,7 +9006,7 @@ def check_codex_signin_recovery():
     state.mkdir()
     (state / "settings.json").write_text('{"session_titles":false}')
     env = dict(GX_HOME=str(state), GX_PROVIDER="codex", GX_BASE_URL="", GX_API_KEY="",
-               GX_FIXTURE_CODEX_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+               GX_FIXTURE_SUBSCRIPTION_URL=gateway_env["GX_GATEWAY_BASE_URL"])
 
     def save_login(token, account):
         pending = state / "new-login"
@@ -8994,12 +9026,61 @@ def check_codex_signin_recovery():
     t = Terminal(True, extra_env=env, second_http=True)
     t.expect(b"waiting for Codex sign-in")
     assert len(codex_signin_requests) == 2
-    save_login("replacement", "second-account")
+    save_login("unrelated", "second-account")
+    os.write(t.fd, b"\r")
+    metadata = next((state / "sessions").glob("*/*.json"))
+    def waiting_after_retry():
+        retry = json.loads(metadata.read_text()).get("RequestRetry") or {}
+        return retry.get("Attempt") == 2 and retry.get("SignInProvider") == "codex"
+    t.wait_for(waiting_after_retry, "manual retry still needs the original Codex account")
+    t.expect(b"waiting for Codex sign-in")
+    assert len(codex_signin_requests) == 2
+    save_login("replacement", "first-account")
     t.expect(b"Codex turn resumed.")
     t.close()
-    assert codex_signin_requests[2:] == [("Bearer replacement", "second-account")]
+    assert codex_signin_requests[2:] == [("Bearer replacement", "first-account")]
 
 check_codex_signin_recovery()
+
+def check_grok_signin_recovery():
+    for refresh in ("grok-valid", "grok-revoked"):
+        state = tmp / refresh
+        state.mkdir()
+        (state / "settings.json").write_text('{"session_titles":false}')
+        env = dict(GX_HOME=str(state), GX_PROVIDER="grok", GX_BASE_URL="", GX_API_KEY="",
+                   GX_FIXTURE_SUBSCRIPTION_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+
+        def save_login(token, account):
+            pending = state / "new-login"
+            pending.write_text(json.dumps(dict(version=1, access_token=token, refresh_token=refresh,
+                                               account_id=account, expires_at_ms=int(time.time()+3600)*1000)))
+            pending.chmod(0o600)
+            pending.replace(state / "grok-auth.json")
+
+        grok_signin_requests.clear()
+        grok_signin_refreshes.clear()
+        save_login("first-login", "first-account")
+        t = Terminal(extra_env=env, second_http=True)
+        t.send(b"Recover my Grok turn.")
+        t.expect(b"waiting for Grok sign-in")
+        expected = [("Bearer first-login", "first-account")]
+        if refresh == "grok-valid":
+            expected.append(("Bearer refreshed-login", "first-account"))
+        else:
+            assert not (state / "grok-auth.json").exists()
+        assert grok_signin_requests == expected
+        assert grok_signin_refreshes == [refresh]
+        t.close(terminate=True)
+        t = Terminal(True, extra_env=env, second_http=True)
+        t.expect(b"waiting for Grok sign-in")
+        assert grok_signin_requests == expected
+        save_login("replacement", "first-account")
+        t.expect(b"Grok turn resumed.")
+        t.close()
+        assert grok_signin_requests == expected + [("Bearer replacement", "first-account")]
+        assert grok_signin_refreshes == [refresh]
+
+check_grok_signin_recovery()
 
 def check_repeated_child_rejection():
     state = tmp / "repeated-child-rejection"

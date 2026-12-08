@@ -870,18 +870,32 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		cred.AccessToken = key
 	}
+	account, _ := ctx.Value(subscriptionAccountKey{}).(string)
+	modelTurn := !title && suffix == "/responses" && method == http.MethodPost
 	if c.grok() {
 		if !validModelID(name) || strings.Contains(name, " ") {
 			return nil, errors.New("invalid Grok model ID")
 		}
-		access, err := gateway.GrokCredential(ctx)
+		var access gateway.GrokAccess
+		var err error
+		if title {
+			access, err = gateway.LocalGrokCredential()
+		} else {
+			access, err = gateway.GrokCredential(ctx, "", account)
+		}
 		if err != nil {
+			if modelTurn && errors.Is(err, gateway.ErrGrokLoginRequired) {
+				if account == "" {
+					account = access.Account
+				}
+				return nil, subscriptionSignInExpired("grok", credentials{AccountID: account}, err)
+			}
 			return nil, err
 		}
 		cred.AccessToken, cred.AccountID = access.Token, access.Account
 	}
 	subscription := codex && c.APIKey == ""
-	codexTurn := subscription && !title && suffix == "/responses" && method == http.MethodPost
+	codexTurn := subscription && modelTurn
 	if subscription {
 		if c.baseURL() != codexBase && c.issuer == "" {
 			return nil, errors.New("subscription credentials require the Codex endpoint")
@@ -894,7 +908,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		if err != nil {
 			if codexTurn && (errors.Is(err, errRefreshRejected) || errors.Is(err, ErrLoginRequired)) {
-				return nil, codexSignInExpired(credentials{}, err)
+				if account == "" {
+					account = cred.AccountID
+				}
+				return nil, subscriptionSignInExpired("codex", credentials{AccountID: account}, err)
 			}
 			return nil, err
 		}
@@ -1097,6 +1114,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 						requestTeam.credential = next.Fingerprint()
 						continue
 					}
+				case c.grok():
+					if next, e := gateway.LocalGrokCredential(); e == nil && next.Account == cred.AccountID && next.Token != cred.AccessToken {
+						cred.AccountID, cred.AccessToken = next.Account, next.Token
+						continue
+					}
 				case subscription:
 					if next, e := c.load(); e == nil && next.AccountID == cred.AccountID && next.AccessToken != cred.AccessToken {
 						cred = next
@@ -1107,14 +1129,29 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					continue
 				}
 			}
-			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
-				cred, err = c.access(ctx, cred.AccessToken)
+			if resp.StatusCode == 401 && c.grok() && modelTurn && attempt == 0 {
+				next, err := gateway.GrokCredential(ctx, cred.AccessToken, cred.AccountID)
 				if err != nil {
-					if codexTurn && (errors.Is(err, errRefreshRejected) || errors.Is(err, ErrLoginRequired)) {
-						return nil, codexSignInExpired(credentials{}, err)
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, subscriptionSignInExpired("grok", cred, err)
+				}
+				cred.AccountID, cred.AccessToken = next.Account, next.Token
+				continue
+			}
+			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
+				next, err := c.access(WithSubscriptionAccount(ctx, cred.AccountID), cred.AccessToken)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if codexTurn {
+						return nil, subscriptionSignInExpired("codex", cred, err)
 					}
 					return nil, err
 				}
+				cred = next
 				continue
 			}
 			if resp.StatusCode == 401 && c.Connection != nil && len(c.Connection.Command) > 0 {
@@ -1125,11 +1162,14 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
+				if c.grok() && modelTurn {
+					return nil, subscriptionSignInExpired("grok", cred, errors.New("Grok rejected the login; run gx login grok"))
+				}
 				if c.grok() {
 					return nil, httpFailure{status: 401, detail: "Grok rejected the login; run gx login grok"}
 				}
 				if codexTurn {
-					return nil, codexSignInExpired(cred, errors.New("Codex rejected the login; run gx login"))
+					return nil, subscriptionSignInExpired("codex", cred, errors.New("Codex rejected the login; run gx login"))
 				}
 				if subscription {
 					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}

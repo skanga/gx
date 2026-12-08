@@ -9,14 +9,17 @@ import (
 )
 
 type providerFixtureTransport struct {
-	host  string
-	codex bool
-	base  http.RoundTripper
+	host     string
+	provider string
+	base     http.RoundTripper
 }
 
 func (t providerFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	allowed := req.URL.Host == "generativelanguage.googleapis.com"
-	if t.codex {
+	switch t.provider {
+	case "grok":
+		allowed = req.URL.Host == "auth.x.ai" || req.URL.Host == "cli-chat-proxy.grok.com" || req.URL.Host == "api.x.ai"
+	case "codex":
 		allowed = req.URL.Host == "chatgpt.com" || req.URL.Host == "auth.openai.com"
 	}
 	if !allowed {
@@ -28,17 +31,18 @@ func (t providerFixtureTransport) RoundTrip(req *http.Request) (*http.Response, 
 }
 
 func init() {
-	raw := os.Getenv("GX_FIXTURE_CODEX_URL")
-	codex := raw != ""
-	if !codex && os.Getenv("GX_FIXTURE_GOOGLE") != "1" {
-		return
-	}
-	if !codex {
+	provider := os.Getenv("GX_PROVIDER")
+	raw := os.Getenv("GX_FIXTURE_SUBSCRIPTION_URL")
+	if raw == "" {
+		if os.Getenv("GX_FIXTURE_GOOGLE") != "1" {
+			return
+		}
+		provider = "google"
 		raw = os.Getenv("GX_BASE_URL")
 	}
 	endpoint, err := url.Parse(raw)
 	if err != nil || endpoint.Hostname() != "127.0.0.1" {
 		panic("provider fixture needs the loopback server")
 	}
-	http.DefaultTransport = providerFixtureTransport{endpoint.Host, codex, http.DefaultTransport}
+	http.DefaultTransport = providerFixtureTransport{endpoint.Host, provider, http.DefaultTransport}
 }

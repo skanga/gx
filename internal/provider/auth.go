@@ -46,14 +46,26 @@ func (cred credentials) fingerprint() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(cred.AccountID+"\x00"+cred.AccessToken)))
 }
 
-func codexSignInExpired(cred credentials, err error) *SignInExpired {
-	return &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: "codex", Fingerprint: cred.fingerprint(), cause: err}
+type subscriptionAccountKey struct{}
+
+// WithSubscriptionAccount keeps a retried request bound to the account that sent it.
+func WithSubscriptionAccount(ctx context.Context, account string) context.Context {
+	return context.WithValue(ctx, subscriptionAccountKey{}, account)
 }
 
-// StoredCodexLoginChanged checks the saved login without refreshing its token.
-func (c *Client) StoredCodexLoginChanged(previous string) bool {
+func subscriptionSignInExpired(protocol string, cred credentials, err error) *SignInExpired {
+	return &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: protocol, Account: cred.AccountID, Fingerprint: cred.fingerprint(), cause: err}
+}
+
+// StoredSubscriptionLoginChanged checks the saved login without refreshing its token.
+func (c *Client) StoredSubscriptionLoginChanged(previous, account string) bool {
+	if c.grok() {
+		access, err := gateway.LocalGrokCredential()
+		cred := credentials{AccountID: access.Account, AccessToken: access.Token}
+		return err == nil && (account == "" || account == access.Account) && time.Until(access.Expires) > time.Minute && cred.fingerprint() != previous
+	}
 	cred, err := c.load()
-	return err == nil && time.Until(cred.ExpiresAt) > time.Minute && cred.fingerprint() != previous
+	return err == nil && (account == "" || account == cred.AccountID) && time.Until(cred.ExpiresAt) > time.Minute && cred.fingerprint() != previous
 }
 
 func (c *Client) authURL(path string) string {
@@ -285,6 +297,9 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 	if err != nil {
 		return credentials{}, err
 	}
+	if account, _ := ctx.Value(subscriptionAccountKey{}).(string); account != "" && account != cred.AccountID {
+		return credentials{}, ErrLoginRequired
+	}
 	if cred.AccessToken != rejected && time.Until(cred.ExpiresAt) > time.Minute {
 		return cred, nil
 	}
@@ -295,6 +310,7 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 			if removeErr := os.Remove(c.AuthPath); removeErr != nil {
 				return credentials{}, removeErr
 			}
+			return credentials{AccountID: cred.AccountID}, err
 		}
 		return credentials{}, err
 	}

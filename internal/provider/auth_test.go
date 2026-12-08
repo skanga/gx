@@ -157,14 +157,14 @@ func TestCodexWaitAfterRefreshedLoginRejected(t *testing.T) {
 	}
 	_, err := c.Turn(context.Background(), nil, nil, nil)
 	var wait *SignInExpired
-	if !errors.As(err, &wait) || wait.Provider != "codex" || wait.Fingerprint == "" || c.StoredCodexLoginChanged(wait.Fingerprint) {
+	if !errors.As(err, &wait) || wait.Provider != "codex" || wait.Fingerprint == "" || c.StoredSubscriptionLoginChanged(wait.Fingerprint, wait.Account) {
 		t.Fatalf("expected wait on refreshed credentials: %v", err)
 	}
 	cred.AccessToken = syntheticToken(3)
 	if err := c.save(cred); err != nil {
 		t.Fatal(err)
 	}
-	if !c.StoredCodexLoginChanged(wait.Fingerprint) {
+	if !c.StoredSubscriptionLoginChanged(wait.Fingerprint, wait.Account) {
 		t.Fatal("replacement login did not wake request")
 	}
 	reply, err := c.Turn(context.Background(), nil, nil, nil)
@@ -205,7 +205,7 @@ func TestRefreshFailure(t *testing.T) {
 				t.Fatalf("unexpected error %v", err)
 			}
 			var expired *SignInExpired
-			if errors.As(err, &expired) != (status == 400) {
+			if errors.As(err, &expired) != (status == 400) || (expired != nil && expired.Account != "account") {
 				t.Fatalf("unexpected recovery for HTTP %d: %v", status, err)
 			}
 			_, err = os.Stat(c.AuthPath)

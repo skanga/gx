@@ -59,9 +59,11 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry s
 		defer cancel(nil)
 		renewed := errors.New("retry saved login")
 		loginChanged := gateway.StoredLoginChanged
-		if retry.SignInProvider == "codex" {
-			client := t.NewProvider("codex")
-			loginChanged = func(_ context.Context, previous string) bool { return client.StoredCodexLoginChanged(previous) }
+		if retry.SignInProvider == "codex" || retry.SignInProvider == "grok" {
+			client := t.NewProvider(retry.SignInProvider)
+			loginChanged = func(_ context.Context, previous string) bool {
+				return client.StoredSubscriptionLoginChanged(previous, retry.SubscriptionAccount)
+			}
 		}
 		go func() {
 			tick := time.NewTicker(time.Second)
@@ -109,6 +111,8 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 			name := "Vercel"
 			if retry.SignInProvider == "codex" {
 				name = "Codex"
+			} else if retry.SignInProvider == "grok" {
+				name = "Grok"
 			}
 			reason, hint = "Sign-in expired", "waiting for "+name+" sign-in · retries automatically in 3 minutes"
 		} else if cause == "too_long" {
@@ -177,8 +181,16 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 		case changeRequestModel:
 			return &agent.RecoveryPickerRequest{}
 		case signInForRequest:
-			if retry.SignInProvider == "codex" {
-				err := t.NewProvider("codex").Login(ctx, func(link string) { t.print("Open " + clean(link) + " to sign in.\n") })
+			if retry.SignInProvider == "codex" || retry.SignInProvider == "grok" {
+				present := func(link string) { t.print("Open " + clean(link) + " to sign in.\n") }
+				var err error
+				if retry.SignInProvider == "grok" {
+					err = gateway.GrokLogin(ctx, present, func(ctx context.Context) (string, error) {
+						return t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: child != "", text: "Paste the code shown by xAI, or complete sign-in in your browser.", prefix: "Code> ", response: make(chan string, 1)})
+					})
+				} else {
+					err = t.NewProvider("codex").Login(ctx, present)
+				}
 				if err == nil {
 					return nil
 				}

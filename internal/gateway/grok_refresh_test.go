@@ -185,3 +185,51 @@ func TestGrokUsageRetriesOnlyWithStoredReplacementForSameAccount(t *testing.T) {
 		})
 	}
 }
+
+func TestGrokRejectedTokenUsesOnlyTheOriginalAccount(t *testing.T) {
+	path, saved := savedGrokTestSession(t, "first", "person")
+	expires := time.Now().Add(time.Hour).UnixMilli()
+	saved.Expires = &expires
+	saveGrokFixture(t, path, saved)
+	t.Setenv("GX_HOME", filepath.Dir(path))
+	var refreshes atomic.Int32
+	orig := http.DefaultTransport
+	defer func() { http.DefaultTransport = orig }()
+	http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			refreshes.Add(1)
+			return fakeGrokResponse(200, `{"access_token":"second","refresh_token":"rotated","expires_in":3600}`), nil
+		case "/oauth2/userinfo":
+			return fakeGrokResponse(200, `{"sub":"person"}`), nil
+		}
+		t.Errorf("unexpected call %s", r.URL.Path)
+		return fakeGrokResponse(404, "{}"), nil
+	})
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := GrokCredential(context.Background(), "first", "person")
+			if err != nil || got.Token != "second" {
+				t.Errorf("concurrent refresh: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	saved.Account, saved.Token = "other", "unrelated"
+	expired := time.Now().Add(-time.Hour).UnixMilli()
+	saved.Expires = &expired
+	saveGrokFixture(t, path, saved)
+	if _, err := GrokCredential(context.Background(), "second", "person"); !errors.Is(err, ErrGrokLoginRequired) {
+		t.Fatalf("expected another login: %v", err)
+	}
+	if refreshes.Load() != 1 {
+		t.Errorf("got %d token exchanges", refreshes.Load())
+	}
+	stored, err := readGrokSession(path)
+	if err != nil || stored.Token != "unrelated" {
+		t.Errorf("other login changed: %v", err)
+	}
+}

@@ -15,8 +15,11 @@ import (
 )
 
 func TestBuiltinTitleRequests(t *testing.T) {
-	for _, protocol := range []string{"gateway", "codex"} {
+	for _, protocol := range []string{"gateway", "codex", "grok"} {
 		for _, change := range []string{"none", "rotate", "switch", "twice", "forbidden", "static"} {
+			if protocol == "grok" && change == "static" {
+				continue
+			} // Grok always uses its saved subscription.
 			t.Run(protocol+"/"+change, func(t *testing.T) {
 				home := testutil.Workspace(t)
 				t.Setenv("GX_HOME", home)
@@ -27,6 +30,13 @@ func TestBuiltinTitleRequests(t *testing.T) {
 				t.Setenv("GX_TEST_OAUTH_ISSUER_URL", origin)
 				c := Client{Model: "coding", Protocol: protocol, BaseURL: origin, issuer: origin, AuthPath: filepath.Join(home, "codex.json")}
 				save := func(key, scope string) error {
+					if protocol == "grok" {
+						data, err := json.Marshal(object{"version": 1, "access_token": key, "refresh_token": "unused", "account_id": scope, "expires_at_ms": time.Now().Add(-time.Hour).UnixMilli()})
+						if err != nil {
+							return err
+						}
+						return gateway.WritePrivateFile(filepath.Join(home, "grok-auth.json"), data)
+					}
 					if protocol == "codex" {
 						return c.save(credentials{AccessToken: key, RefreshToken: "unused", AccountID: scope, ExpiresAt: time.Now().Add(-time.Hour)})
 					}
@@ -59,6 +69,10 @@ func TestBuiltinTitleRequests(t *testing.T) {
 						choice, _ := body["toolChoice"].(map[string]any)
 						if choice["type"] != "none" || r.URL.Path != "/v4/ai/language-model" || r.Header.Get("ai-language-model-id") != "openai/gpt-5.6-luna" || body["maxOutputTokens"] != float64(128) {
 							t.Error(r.URL.Path, body)
+						}
+					} else if protocol == "grok" {
+						if r.URL.Path != "/v1/responses" || r.Header.Get("x-grok-user-id") != "team_a" || body["model"] != "grok-4.5" {
+							t.Error("incorrect Grok title request")
 						}
 					} else if body["tool_choice"] != "none" || r.URL.Path != "/responses" || body["model"] != "gpt-5.6-luna" || body["max_output_tokens"] != nil {
 						t.Error(r.URL.Path, body)
@@ -97,6 +111,14 @@ func TestBuiltinTitleRequests(t *testing.T) {
 						io.WriteString(w, events(`{"type":"response.output_text.delta","delta":"Title"}`, responseEnd))
 					}
 				}))
+				if protocol == "grok" {
+					pipe := c.HTTP.Transport
+					c.HTTP.Transport = googleTransport(func(req *http.Request) (*http.Response, error) {
+						req = req.Clone(req.Context())
+						req.URL.Scheme = "http"
+						return pipe.RoundTrip(req)
+					})
+				}
 				title, err := c.GenerateTitle(context.Background(), c.TitleModel(), "first prompt")
 				expected := 1
 				if change == "rotate" || change == "twice" {

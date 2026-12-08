@@ -17,6 +17,10 @@ import (
 // A refresh can rotate the grant. Hold the same lock as login and logout and
 // finish storing the replacement even if the initiating request is cancelled.
 func currentGrokSession(ctx context.Context, path string) (grokSession, error) {
+	return refreshGrokSession(ctx, path, "", "")
+}
+
+func refreshGrokSession(ctx context.Context, path, rejected, accountID string) (grokSession, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return grokSession{}, err
 	}
@@ -29,7 +33,10 @@ func currentGrokSession(ctx context.Context, path string) (grokSession, error) {
 	if err != nil {
 		return grokSession{}, err
 	}
-	if *s.Expires > time.Now().Add(time.Minute).UnixMilli() {
+	if accountID != "" && s.Account != accountID {
+		return grokSession{}, ErrGrokLoginRequired
+	}
+	if s.Token != rejected && *s.Expires > time.Now().Add(time.Minute).UnixMilli() {
 		return s, nil
 	}
 	if err := safepath.CheckLoginFile(path); err != nil {
@@ -43,7 +50,7 @@ func currentGrokSession(ctx context.Context, path string) (grokSession, error) {
 		if err := os.Remove(path); err != nil {
 			return grokSession{}, errors.Join(cause, err)
 		}
-		return grokSession{}, errors.Join(cause, filelock.SyncDir(filepath.Dir(path)))
+		return grokSession{Account: s.Account}, errors.Join(cause, ErrGrokLoginRequired, filelock.SyncDir(filepath.Dir(path)))
 	}
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.Refresh}, "client_id": {grokClientID}}
 	team, err := grokTeamID(s.Token)
@@ -107,12 +114,14 @@ type GrokAccess struct {
 	Expires        time.Time
 }
 
-func GrokCredential(ctx context.Context) (GrokAccess, error) {
+var ErrGrokLoginRequired = errors.New("run gx login grok")
+
+func GrokCredential(ctx context.Context, rejected, accountID string) (GrokAccess, error) {
 	path, err := ProfileKeyPath("grok-auth.json")
 	if err != nil {
 		return GrokAccess{}, err
 	}
-	s, err := currentGrokSession(ctx, path)
+	s, err := refreshGrokSession(ctx, path, rejected, accountID)
 	return grokAccess(s, err)
 }
 
@@ -127,10 +136,10 @@ func LocalGrokCredential() (GrokAccess, error) {
 
 func grokAccess(s grokSession, err error) (GrokAccess, error) {
 	if os.IsNotExist(err) {
-		return GrokAccess{}, errors.New("run gx login grok")
+		return GrokAccess{}, ErrGrokLoginRequired
 	}
 	if err != nil {
-		return GrokAccess{}, err
+		return GrokAccess{Account: s.Account}, err
 	}
 	return GrokAccess{s.Token, s.Account, time.UnixMilli(*s.Expires)}, nil
 }

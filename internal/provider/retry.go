@@ -108,6 +108,7 @@ func (gatewayRequestRejected) Unwrap() error { return model.ErrRequestRejected }
 // a saved login after restart. The access token stays in the credential store.
 type SignInExpired struct {
 	httpFailure
+	Account     string
 	Fingerprint string
 	Provider    string
 	cause       error

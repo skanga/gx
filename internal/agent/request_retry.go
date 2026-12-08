@@ -100,7 +100,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 			a.Print("Could not notify the parent about the request wait: " + err.Error() + "\n")
 		}
 	}
-	if (!r.AwaitFilterChoice || a.parentAgent != nil) && r.SignInProvider != "codex" {
+	if (!r.AwaitFilterChoice || a.parentAgent != nil) && r.SignInProvider != "codex" && r.SignInProvider != "grok" {
 		a.Print(notice + "\n")
 	}
 	for {
@@ -340,6 +340,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if r.NoFast {
 			attemptCtx = model.WithoutFast(ctx)
 		}
+		if r.SubscriptionAccount != "" {
+			attemptCtx = provider.WithSubscriptionAccount(attemptCtx, r.SubscriptionAccount)
+		}
 		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
@@ -350,6 +353,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		var daily *provider.GoogleDailyLimit
 		if a.ContinueAfterFailure != nil && (errors.As(err, &signIn) || errors.As(err, &daily) || tooLong || rejected || errors.Is(err, model.ErrOutOfCredits)) {
 			if signIn != nil {
+				r.SubscriptionAccount = signIn.Account
 				r.Cause, r.CreditsNotice = "sign_in", signIn.Error()
 				r.SignInProvider, r.SignInFingerprint, r.SignInRetryAt = signIn.Provider, signIn.Fingerprint, time.Now().Add(3*time.Minute).UnixMilli()
 			} else if daily != nil {
