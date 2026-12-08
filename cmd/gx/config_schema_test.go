@@ -56,6 +56,22 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
+	for _, key := range []string{"sandbox_team", "sandbox_project"} {
+		run(1, "config", "get", key)
+		run(0, "config", "set", key, "--", "--Team.Name_3")
+		for _, invalid := range []string{"", ".", "..", "team/project", "team name", "é", strings.Repeat("a", 101)} {
+			if got := run(2, "config", "set", key, invalid, "--json"); !strings.Contains(got, "InvalidConfigValue") {
+				t.Fatal(got)
+			}
+		}
+		run(2, "config", "set", key, "other-team", "--workspace")
+		if got := strings.TrimSpace(run(0, "config", "get", key, "--global")); got != "--Team.Name_3" {
+			t.Fatal(got)
+		}
+		run(1, "config", "get", key, "--workspace")
+		run(0, "config", "unset", key)
+		run(1, "config", "get", key)
+	}
 	t.Setenv("GX_THEME", "")
 	if got := run(0, "config", "get", "theme"); strings.TrimSpace(got) != "fx" {
 		t.Fatal(got)

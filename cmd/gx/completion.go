@@ -122,7 +122,7 @@ const configBoolKeys = "auto_upgrade collapse_tool_calls context experimental.ho
 
 func configKeys(writable bool) []string {
 	keys := strings.Fields(configBoolKeys)
-	keys = append(keys, "effort", "theme", profile.UpdateChannel, profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
+	keys = append(keys, profile.SandboxTeam, profile.SandboxProject, "effort", "theme", profile.UpdateChannel, profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting)
 	for _, tool := range schemas.PropertyNames(false, "tool_placement") {
 		keys = append(keys, "tool_placement."+tool)
 	}

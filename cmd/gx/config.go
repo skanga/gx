@@ -24,10 +24,17 @@ const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|sch
 
 func configCommand(root string, args []string, out io.Writer) error {
 	var words []string
+	var positional bool
 	var unknownFlag string
 	var asJSON, origin, global, workspace, project bool
 	for _, arg := range args {
+		if positional {
+			words = append(words, arg)
+			continue
+		}
 		switch arg {
+		case "--":
+			positional = true
 		case "--project":
 			project = true
 		case "--json":
@@ -39,10 +46,13 @@ func configCommand(root string, args []string, out io.Writer) error {
 		case "--show-origin":
 			origin = true
 		case "-h", "--help":
-			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: credential_source, auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
+			_, err := fmt.Fprintln(out, configUsage+"\nSupported preferences: sandbox_team, sandbox_project, credential_source, auto_upgrade, update_channel, provider_order, provider_strict, auto_compact_percent, context, context_limits, tool_placement, effort, theme, sound, fast_mode, ultrafast_mode, rex_resume_rule, rex_session_rename, session_titles, max_agent_steps, max_tool_result_bytes, provider, shortcuts.<chord>, "+historyKey)
 			return err
 		default:
-			if strings.HasPrefix(arg, "-") && !(len(words) == 2 && words[0] == "set" && profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9') {
+			valueExpected := len(words) == 2 && words[0] == "set"
+			dashValue := valueExpected && !strings.HasPrefix(arg, "--") && (sandboxKey(words[1]) ||
+				(profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9'))
+			if strings.HasPrefix(arg, "-") && !dashValue {
 				if unknownFlag == "" {
 					unknownFlag = arg
 				}
@@ -142,7 +152,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && words[1] != profile.HooksSetting && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -198,6 +208,19 @@ func configCommand(root string, args []string, out io.Writer) error {
 				}
 				if op == "get" && key == "provider_order" && (len(entries) == 0 || len(entries[len(entries)-1].Value.([]string)) == 0) {
 					return fail("ConfigKeyNotSet", key+" isn't set")
+				}
+			}
+		}
+		if !workspace && (key == "" || sandboxKey(key)) {
+			team, project, err := profile.SandboxDestination(root)
+			if err != nil {
+				return err
+			}
+			for _, entry := range []configEntry{{Key: profile.SandboxTeam, Value: team}, {Key: profile.SandboxProject, Value: project}} {
+				if (key == "" || key == entry.Key) && entry.Value != "" {
+					entry.Origin = "global"
+					entry.File = filepath.Join(root, profile.SettingsFile)
+					entries = append(entries, entry)
 				}
 			}
 		}
@@ -443,7 +466,7 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -573,6 +596,17 @@ func configCommand(root string, args []string, out io.Writer) error {
 		}
 		file = filepath.Join(root, profile.SettingsFile)
 		changed, err = profile.SetShortcut(root, chord, value)
+	} else if sandboxKey(key) {
+		var selected *string
+		if op == "set" {
+			if !profile.ValidSandboxName(words[2]) {
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (use 1 to 100 letters, digits, -, _, or .; the names . and .. are not allowed)", key, escapeTranscript(words[2], false)))
+			}
+			selected = &words[2]
+			value = *selected
+		}
+		file = filepath.Join(root, profile.SettingsFile)
+		changed, err = profile.SetSandboxName(root, key, selected)
 	} else if key == "theme" {
 		raw := ""
 		if op == "set" {
@@ -711,6 +745,8 @@ type configEntry struct {
 	Variable  string `json:"variable,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 }
+
+func sandboxKey(key string) bool { return key == profile.SandboxTeam || key == profile.SandboxProject }
 
 func settingFile(key string) string {
 	switch key {
