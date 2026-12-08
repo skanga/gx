@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -176,5 +177,62 @@ func TestConnectedNotice(t *testing.T) {
 	want := "Google AI Ultra plan connected (Zoë test@a .example).\nRequests follow the Gemini API Unpaid Services Terms: https://ai.google.dev/gemini-api/terms#unpaid-services"
 	if notice != want {
 		t.Fatalf("unexpected notice %q", notice)
+	}
+}
+
+func TestGoogleLoginChecksStorageBeforePresentingConsent(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	if err := os.Mkdir(filepath.Join(root, SessionFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id, secret := desktopClientID, desktopClientSecret
+	desktopClientID, desktopClientSecret = "fixture", "fixture"
+	defer func() { desktopClientID, desktopClientSecret = id, secret }()
+	_, err = Login(context.Background(), LoginUI{Present: func(string) { t.Fatal("presented consent with unusable storage") }})
+	if err == nil || !strings.Contains(err.Error(), "credential storage is unavailable") {
+		t.Fatalf("sign-in error = %v", err)
+	}
+}
+
+func TestGoogleSignInStorageAcceptsNewProfileWithoutCreatingIt(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	dir := filepath.Join(root, "config", "gx")
+	if err := checkSignInStorage(context.Background(), filepath.Join(dir, SessionFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("profile stat = %v", err)
+	}
+}
+
+func TestGoogleSignInStorageChecksExistingSession(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	path := filepath.Join(root, SessionFile)
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := checkSignInStorage(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0400); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0600)
+	if err := checkSignInStorage(ctx, path); err == nil {
+		t.Fatal("accepted read-only session")
 	}
 }

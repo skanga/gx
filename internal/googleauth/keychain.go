@@ -29,8 +29,8 @@ func sessionService(path string) string {
 	return fmt.Sprintf("gx.google-session.%x", sha256.Sum256([]byte(path)))
 }
 
-func keychainPresence(path string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func keychainPresence(ctx context.Context, path string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", sessionService(path), "-a", "gx").Run()
 	var exit *exec.ExitError

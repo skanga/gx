@@ -49,6 +49,9 @@ func Login(ctx context.Context, ui LoginUI) (string, error) {
 		return "", err
 	}
 	email, err := loginWithConsent(ctx, ui, func(force bool) (string, error) {
+		if err := checkSignInStorage(ctx, path); err != nil {
+			return "", fmt.Errorf("Google sign-in credential storage is unavailable: %w", err)
+		}
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			return "", err

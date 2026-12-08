@@ -28,7 +28,7 @@ func TestNativeGoogleSessionKeychain(t *testing.T) {
 		if err := writeKeychainRecord(ctx, path, data); err != nil {
 			t.Fatal(err)
 		}
-		if has, err := keychainPresence(path); !has || err != nil {
+		if has, err := keychainPresence(ctx, path); !has || err != nil {
 			t.Fatalf("presence = %v, %v", has, err)
 		}
 	}
