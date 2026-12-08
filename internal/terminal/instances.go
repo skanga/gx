@@ -63,6 +63,7 @@ type instanceHost struct {
 }
 
 type terminalInstance struct {
+	rendered      *renderCounters
 	heldForUpdate sync.Map // session ID to the restart request which paused it
 	host          *instanceHost
 	root          atomic.Pointer[session.Session]
@@ -119,7 +120,7 @@ func (i *terminalInstance) Write(p []byte) (int, error) {
 	if h.active != i || h.menu {
 		return len(p), nil
 	}
-	return h.out.Write(p)
+	return (renderWriter{h.out, i.rendered}).Write(p)
 }
 
 func (i *terminalInstance) command(command, argument string) error {
@@ -236,7 +237,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 	start := func(t *Terminal, resume, focus bool) {
 		t.Relaunch = first.Relaunch
 		t.updateLabel = latestUpdate
-		i := &terminalInstance{host: h, idleProbe: make(chan chan bool, 1), update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
+		i := &terminalInstance{host: h, rendered: &t.counters, idleProbe: make(chan chan bool, 1), update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}
 		if restored != nil && slices.Contains(restored.Continuing, t.Agent.Session.ID()) {
 			t.continueUpdate = true
 		}

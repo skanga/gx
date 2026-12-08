@@ -15,7 +15,7 @@ var helpGroups = []struct {
 }{
 	{"General", "/help /clear /status /trace /version /quit /exit"},
 	{"Session", "/new /reset /launch /agents /close /resume /rename /fork /undo /copy /diff /compact"},
-	{"Account", "/login /logout /provider /usage /credits"},
+	{"Account", "/login /logout /provider /usage /credits /stats"},
 	{"Model", "/model /effort /fast /ultrafast"},
 	{"Appearance", "/settings /statusline /theme /sound"},
 	{"Security", "/permissions /allowlist /mode"},

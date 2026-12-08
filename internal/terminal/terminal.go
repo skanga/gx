@@ -49,6 +49,7 @@ const help = `/help                 Show commands and keys
 /statusline [context|session|workspace]  Choose which status line items appear
 /trace                Save a diagnostic report
 /version              Show the gx build version
+/stats                Show terminal rendering counters
 /status               Show current session and connection details
 /usage                Browse account usage by period and model
 /credits              Show Vercel AI Gateway credits
@@ -134,6 +135,7 @@ func (q question) visibleIn(pager *transcriptPager) bool {
 }
 
 type Terminal struct {
+	counters             renderCounters
 	folderReview         *profile.FolderHookReview
 	instance             *terminalInstance
 	drawnActivity        agent.ActivityNote
@@ -1102,6 +1104,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	switch fields[0] {
 	case "/quit", "/exit":
 		return true, true
+	case "/stats":
+		s := t.counters.snapshot()
+		t.print(fmt.Sprintf("[stats] ansi_bytes=%d, redraws=%d, debounced_resizes=%d, footer_updates=%d, stream_chunks=%d\n", s.ANSIBytes, s.FullRedraws, s.DebouncedResizes, s.FooterUpdates, s.StreamChunks))
 	case "/version":
 		t.print("gx " + t.Version + "\n")
 	case "/help":
@@ -1418,6 +1423,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer signal.Stop(signals)
 	inputFile, inputOK := in.(*os.File)
 	outputFile, outputOK := t.Out.(*os.File)
+	if t.instance == nil {
+		original := t.Out
+		t.Out = renderWriter{original, &t.counters}
+		defer func() { t.Out = original }()
+	}
 	if t.instance != nil {
 		outputFile = t.instance.host.file
 		outputOK = outputFile != nil

@@ -91,6 +91,7 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	if !t.raw || width < 1 || height < 2 || width == t.display.width && height == t.display.height {
 		return
 	}
+	t.counters.resizes.Add(1)
 	t.repaintTranscriptLocked(width, height, nextFrameRows, nil)
 }
 
@@ -116,6 +117,7 @@ func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, rep
 		d.painted = strings.TrimSuffix(original, before.pending) + after.pending
 		return false
 	}
+	t.counters.redraws.Add(1)
 	t.eraseFrame()
 	t.frameAbove = 0
 	up := len(before.rows)

@@ -16,7 +16,7 @@ func (t *Terminal) saveTrace() {
 		servers, err = t.mcpStatuses.Diagnostics(t.Agent.Profile, cwd, t.Agent.Session.AgentProfile().Servers)
 		if err == nil {
 			var path string
-			path, err = writeTrace(t.Version, servers)
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot())
 			if err == nil {
 				t.print("Trace saved at " + clean(path) + ". Review and redact it before sharing.\n")
 				return
@@ -26,7 +26,7 @@ func (t *Terminal) saveTrace() {
 	t.print("Could not create trace: " + clean(err.Error()) + "\n")
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -56,7 +56,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic) (string, error) 
 	for _, p := range problems {
 		rows = append(rows, p)
 	}
-	rows = append(rows, map[string]any{"type": "runtime_context", "mcp_servers": len(servers)})
+	rows = append(rows, map[string]any{"type": "runtime_context", "mcp_servers": len(servers), "metrics": stats})
 	for _, server := range servers {
 		rows = append(rows, struct {
 			Type string `json:"type"`
