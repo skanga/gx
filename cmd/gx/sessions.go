@@ -377,9 +377,11 @@ func appendLiveAgents(rows [][]string, agents []session.LiveAgent, indent string
 }
 
 func convertSessions(storage string, args []string, out io.Writer) error {
-	options, err := sessionArgs(args, "sessions convert")
+	options, err := sessionArgs(args, "sessions")
 	_, asJSON := options.values["--json"]
-	if err == nil && len(options.words) > 0 {
+	_, all := options.values["--all"]
+	_, live := options.values["--live"]
+	if err == nil && (len(options.words) > 0 || all || live || options.pagingFlag != "") {
 		err = errors.New("invalid arguments")
 	}
 	if err != nil {
