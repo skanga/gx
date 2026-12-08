@@ -107,3 +107,17 @@ func TestCancelledExchangeRetainsOnlyUnusedGrantForRevocation(t *testing.T) {
 		})
 	}
 }
+
+func TestMalformedGrantPreservesPendingRevocations(t *testing.T) {
+	queue := filepath.Join(t.TempDir(), RevocationsFile)
+	if _, err := enqueueRevocation(queue, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enqueueRevocation(queue, "invalid\n"); !errors.Is(err, errInvalidResponse) {
+		t.Fatal(err)
+	}
+	items, err := loadPending(queue)
+	if err != nil || len(items) != 1 || items[0].Token != "pending" {
+		t.Fatal("pending grant lost", err)
+	}
+}

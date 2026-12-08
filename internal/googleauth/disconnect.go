@@ -74,6 +74,9 @@ func savePending(path string, items []pendingToken) error {
 // enqueueRevocation is called under the session lock so sign-in and disconnect
 // cannot overwrite each other's pending tokens.
 func enqueueRevocation(queue, token string) ([]pendingToken, error) {
+	if !validStoredText(token) {
+		return nil, errInvalidResponse
+	}
 	items, err := loadPending(queue)
 	if err != nil {
 		return nil, err
