@@ -16,7 +16,7 @@ import (
 	"gx/internal/model"
 )
 
-func (w *Workspace) TurnContext(ctx context.Context, selection model.TurnSelection, mode string) string {
+func (w *Workspace) TurnContext(ctx context.Context, selection model.TurnSelection, mode string, questionUI bool) string {
 	var b strings.Builder
 	field := func(key, value string) { fmt.Fprintf(&b, "%s: %s\n", key, model.ContextScalar(value)) }
 	b.WriteString("<fx-turn-context>\n")
@@ -53,12 +53,26 @@ func (w *Workspace) TurnContext(ctx context.Context, selection model.TurnSelecti
 		field("github_host", "github.com")
 	}
 	b.WriteString("</fx-turn-context>")
+	if !questionUI {
+		b.WriteString("\nRuntime context: this is a noninteractive run with no question UI. When a user-owned decision remains after inspection, stop and state the blocker and the options in plain text, without recommending one.")
+	}
 	if access := w.AccessContext(); access != "" {
 		b.WriteString("\n\n" + access)
 	}
 	b.WriteString("\n\nRuntime context: permission mode is ")
 	b.WriteString(model.ContextScalar(mode))
 	b.WriteByte('.')
+	switch mode {
+	case "ask":
+		b.WriteString(" Sensitive tool calls may need user approval unless configured rules or session grants decide them.")
+	case "auto":
+		b.WriteString(" Routine actions can proceed automatically. Actions left for safety review require clearance for that exact action. A caution holds the action for this turn. Choose a materially different safe action or explain why no safe path remains. If review is unavailable, an interactive terminal or editor may ask you for approval. For a held action, follow the tool result’s retry advice.")
+	case "full-access":
+		b.WriteString(" Ordinary permission prompts are disabled. Argument validation, limits, and operating-system permissions still apply.")
+	}
+	if questionUI {
+		b.WriteString("\n\nRuntime context: after changing files, verify with focused checks for the touched paths first. Avoid broad or expensive checks unless those paths or the user call for them. Tests under tests/evals can be deterministic. Keep exact verification evidence in the final summary.")
+	}
 	return b.String()
 }
 

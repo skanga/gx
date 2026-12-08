@@ -1053,7 +1053,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             body = stream(protocol, len(steps), answer)
         else:
             reviews.append(request)
-            body = stream(protocol, len(steps), json.dumps({"allow": True, "reason": "Fixture-approved test command."}))
+            decision = {"allow": True, "reason": "Fixture-approved test command."}
+            if "review-unavailable-fixture.txt" in json.dumps(request):
+                decision = {}
+            body = stream(protocol, len(steps), json.dumps(decision))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body)))
@@ -1387,6 +1390,8 @@ def editor_delegated_permission(choice):
         send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Check delegated approval."}]}, "prompt")
         reply, updates = receive("prompt", decide)
         assert reply["result"]["stopReason"] == "end_turn"
+        editor_header = requests[0]["messages"][0]["content"]
+        assert "no question UI" in editor_header and "may need user approval" in editor_header
         target = workspace / "approvals.txt"
         if choice == "allow_always":
             assert asked == ["subagent:runner:call1"], asked
@@ -3454,7 +3459,9 @@ try:
     t.expect(b"state=done:app=gx")
     assert not release_file.exists() and len(requests) == 2
     history = [m["content"] for m in requests[1]["messages"] if m["role"] == "user"]
-    assert history[-1] == "Answer from the second sibling." and "Seed second." in history
+    text, _, update = history[-1].partition("\n\n<fx-context-update>")
+    assert text == "Answer from the second sibling." and "Seed second." in history
+    assert "verify with focused checks" in update and "no question UI" not in update
     assert "Seed first." not in history and "Hold the first sibling." not in history
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1049l")
@@ -4763,6 +4770,8 @@ resolved = b"  1) Which format?\r\n     Long\r\n  2) Which color?\r\n     Green\
 t.expect(resolved)
 t.expect(b"Session continued.")
 assert b"[ask_user_question]" not in t.output
+shell_header = requests[0]["messages"][0]["content"]
+assert "verify with focused checks" in shell_header and "no question UI" not in shell_header
 answers = [{"question": "Which **format**?", "answer": "Long"}, {"question": "Which color?", "answer": "Green"}]
 assert json.loads(requests[-1]["messages"][-1]["content"]) == answers
 # The resume assertion needs a committed first turn, including its final reply.
@@ -4812,7 +4821,24 @@ requests.clear()
 steps = [("ask_user_question", {})]
 t = Terminal(flags=("ask", "--no-save", "Ask without a composer."), first_output=b"Session continued.", extra_env=question_home)
 t.close(finished=True)
+ask_header = requests[0]["messages"][0]["content"]
+assert "no question UI" in ask_header and "the options in plain text" in ask_header
+assert "verify with focused checks" not in ask_header
 assert requests[-1]["messages"][-1]["content"] == "(ask_user_question is only available in the interactive shell; ask the user freeform instead)"
+steps = []
+requests.clear()
+
+# A one-shot ask can prompt for explicit permission. An invalid auto review
+# still holds its exact action, even with a terminal and permission prompts enabled.
+held_file = tmp / "review-unavailable-fixture.txt"
+held_file.write_text("original")
+steps = [("write_file", {"path": str(held_file), "content": "replacement"})]
+t = Terminal(flags=("ask", "--auto", "--prompt-permissions", "--no-save", "Update the review fixture."),
+             first_output=b"Session continued.", extra_env=question_home)
+t.close(finished=True)
+held = json.loads(requests[-1]["messages"][-1]["content"])["error"]
+assert held["held"] and held["reason"] == "review_unavailable" and held["review_cause"] == "arguments_decision"
+assert held_file.read_text() == "original" and b"Allow? [y/N]" not in t.output
 steps = []
 requests.clear()
 
@@ -6817,7 +6843,10 @@ for close_signal in (signal.SIGTERM, signal.SIGHUP):
     t.expect(b"gx> ")
     assert len(requests) == 1, requests
     history = requests[0]["messages"]
-    assert [m["content"] for m in history if m["role"] == "user"] == [prompt], history
+    replayed, = [m["content"] for m in history if m["role"] == "user"]
+    text, _, update = replayed.partition("\n\n<fx-context-update>")
+    assert text == prompt and "verify with focused checks" in update
+    assert "no question UI" in history[0]["content"]
     assert "Keep this system instruction" in history[0]["content"], history
     t.status(1, True)
     t.close()
@@ -6890,7 +6919,7 @@ t.send(b"Continue after the guard.")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert len(requests) == 1, requests
-assert [m["content"] for m in requests[0]["messages"] if m["role"] == "user"] == [
+assert [m["content"].partition("\n\n<fx-context-update>")[0] for m in requests[0]["messages"] if m["role"] == "user"] == [
     prompt, "Continue after the guard."]
 t.status(2, True)
 t.close()

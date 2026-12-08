@@ -715,7 +715,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		instructions := system
 		if hasSelection {
-			current := turnWorkspace.TurnContext(ctx, selectRuntime.TurnSelection(ctx), a.PermissionMode())
+			current := turnWorkspace.TurnContext(ctx, selectRuntime.TurnSelection(ctx), a.PermissionMode(), a.AskQuestions != nil)
 			if teamNote != "" {
 				current += "\n\n" + teamNote
 			}
@@ -1144,6 +1144,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, retry string, action *workspace.Action, permissionTurn *permissions.Turn, ownSession bool) (bool, string, error) {
 	var err error
 	decide := func(mode string, review permissions.Reviewer, remember bool) (bool, string, error) {
+		// Only a person can resolve an unavailable automatic review.
+		// Delegated ask-mode requests still use the parent's approval channel.
+		if mode == "auto" && (a.parentApproval != nil || a.HookSurface == "ask") {
+			return permissionTurn.Decide(ctx, mode, action, review, nil)
+		}
 		var parentReason string
 		allowed, why, err := permissionTurn.Decide(ctx, mode, action, review, func(ctx context.Context, action *workspace.Action, reason string) (bool, error) {
 			if a.parentApproval == nil {

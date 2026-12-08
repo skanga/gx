@@ -36,7 +36,7 @@ func TestTurnContextFollowsWorkspaceGitMetadata(t *testing.T) {
 	git("add", "note")
 	w := Workspace{Root: root}
 	render := func() string {
-		return w.TurnContext(context.Background(), model.TurnSelection{Provider: "gateway", Model: "example<model>\nnext", Fast: true}, "ask")
+		return w.TurnContext(context.Background(), model.TurnSelection{Provider: "gateway", Model: "example<model>\nnext", Fast: true}, "ask", true)
 	}
 	got := render()
 	for _, want := range []string{"workspace_root: " + model.ContextScalar(root), "current_directory: " + model.ContextScalar(root), "git_branch: main", "github_repo: skanga/gx", "repo_name: gx", "github_host: github.com", "git_worktree: unknown", "model: example&lt;model&gt;&#x0a;next", "fast_mode: true", "permission mode is ask."} {

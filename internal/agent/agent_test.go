@@ -129,6 +129,45 @@ func TestUnavailableReviewRequiresUser(t *testing.T) {
 	}
 }
 
+func TestUnavailableReviewHoldsOnOneShotAndDelegatedTurns(t *testing.T) {
+	for _, surface := range []string{"ask", "interactive"} {
+		t.Run(surface, func(t *testing.T) {
+			a, _ := newTestAgent(t, "auto")
+			path := filepath.Join(t.TempDir(), "proposal")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			call := toolCall("write", "write_file", map[string]string{"path": path, "content": "approved"})
+			a.Provider = scripted(t, []model.Call{call}, func([]model.Message) (model.Message, error) {
+				return model.Message{}, errors.New("review service offline")
+			})
+			a.HookSurface = surface
+			a.Confirm = func(context.Context, ApprovalPrompt) (string, error) {
+				t.Fatal("prompted during unavailable review")
+				return "", nil
+			}
+			if surface == "interactive" {
+				a.parentApproval = func(context.Context, *workspace.Action, string) (bool, string, error) {
+					t.Fatal("delegated an unavailable review to the parent")
+					return false, "", nil
+				}
+			}
+			if err := a.Run(context.Background(), "Write the proposal."); err != nil {
+				t.Fatal(err)
+			}
+			if contents, err := os.ReadFile(path); err != nil || string(contents) != "original" {
+				t.Fatalf("file after held write = %q, %v", contents, err)
+			}
+			for _, m := range a.Session.Messages() {
+				if m.Role == "tool" && strings.Contains(m.Content, `"reason":"review_unavailable"`) {
+					return
+				}
+			}
+			t.Fatal("missing unavailable-review tool result")
+		})
+	}
+}
+
 func TestNestedInstructionsReachModelBeforeMutation(t *testing.T) {
 	a, _ := newTestAgent(t, "auto")
 	for dir, rule := range map[string]string{"app": "include app-specific note", "lib": "library-only instruction"} {
