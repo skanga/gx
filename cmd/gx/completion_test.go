@@ -35,6 +35,16 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"config", "get", "theme", ""}, ""},
 		{[]string{"config", "schema", "--"}, "--help\n--project\n"},
 		{[]string{"--context-limit", "skill_file_bytes=0", "config", "set", "max_"}, "max_agent_steps\nmax_tool_result_bytes\n"},
+		{[]string{"--add-dir", "/another", "as"}, "ask\n"},
+		{[]string{"--add-dir", "/another", "ask", "--stream"}, "--stream-events\n"},
+		{[]string{"--profile", "reader", "session", "re"}, "recover\nresume\n"},
+		{[]string{"--instances", "2", "session", "res"}, "resume\n"},
+		{[]string{"ask", "--profile"}, ""},
+		{[]string{"ask", "--instances"}, ""},
+		{[]string{"mcp", "add", "--env", "K=V", "sl"}, "slack\n"},
+		{[]string{"hook", "ls", "--j"}, "--json\n"},
+		{[]string{"hooks", "trust", "--j"}, "--json\n"},
+		{[]string{"session", "recover", "--h"}, "--help\n"},
 		{[]string{"co"}, "completion\nconfig\n"},
 		{[]string{"--provider", "codex", "models", ""}, "ls\n"},
 		{[]string{"completion", ""}, "bash\nfish\nzsh\n"},
@@ -60,5 +70,37 @@ func TestCompletionCLI(t *testing.T) {
 	}
 	if _, err := os.Stat(profile); !os.IsNotExist(err) {
 		t.Fatalf("completion touched profile: %v", err)
+	}
+}
+
+func TestBashCompletionWordBreaks(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("requires bash")
+	}
+	dir := t.TempDir()
+	shim := "#!/bin/sh\nexec \"$GX_TEST_BINARY\" -test.run=^TestAskProcess$ -- \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "gx"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, "-c", `set -eu
+source <(gx completion bash)
+check() {
+    local expected="$1"
+    shift
+    COMP_WORDS=(gx "$@")
+    COMP_CWORD=$(("${#COMP_WORDS[@]}"-1))
+    _gx_complete
+    [[ "${COMPREPLY[*]-}" == "$expected" ]] || { echo "got '${COMPREPLY[*]-}' for $*, expected '$expected'"; exit 1; }
+}
+check codex ask --provider = co
+check --provider=codex ask --provider=co
+check slack mcp add --env K = V sl
+check --stream-events --add-dir '/two words' ask --str
+`)
+	cmd.Env = append(os.Environ(), "GX_HOME="+dir, "GX_TEST_BINARY="+os.Args[0],
+		"GX_ASK_CHILD=1", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, raw)
 	}
 }

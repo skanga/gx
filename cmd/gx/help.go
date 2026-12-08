@@ -113,13 +113,15 @@ to stderr. With --json, output holds the accumulated text and final_output holds
 the completed reply. Use --stream-events for JSON Lines during the request.`
 
 func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
+	command := ""
 	if ask {
+		command = "ask"
 		fmt.Fprintln(out, "gx ask [options] [--] <prompt>\n\nRun a single request and exit.")
 	} else {
 		fmt.Fprintf(out, "gx %s\n%s\n", buildVersion(), rootGuide)
 	}
 	fmt.Fprintln(out, "\nFlags:")
-	if err := writeFlagGuide(out, cli, !ask); err != nil {
+	if err := writeFlagGuide(out, cli, command); err != nil {
 		return err
 	}
 	examples := rootExamples
@@ -130,9 +132,22 @@ func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 	return err
 }
 
-func writeFlagGuide(out io.Writer, cli *flag.FlagSet, root bool) error {
+// Workspace directory flags go before ask. Session pickers, profiles and
+// instance counts are options for interactive sessions.
+func askFlagAfterCommand(name string) bool {
+	switch name {
+	case "add-dir", "no-additional-dirs", "profile", "instances", "r", "c", "continue":
+		return false
+	}
+	return true
+}
+
+func writeFlagGuide(out io.Writer, cli *flag.FlagSet, command string) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	cli.VisitAll(func(f *flag.Flag) {
+		if command == "ask" && !askFlagAfterCommand(f.Name) {
+			return
+		}
 		prefix := "--"
 		if len(f.Name) == 1 {
 			prefix = "-"
@@ -141,14 +156,14 @@ func writeFlagGuide(out io.Writer, cli *flag.FlagSet, root bool) error {
 		if value != "" {
 			value = " <" + value + ">"
 		}
-		if root && (f.Name == "r" || f.Name == "resume") {
+		if command == "" && (f.Name == "r" || f.Name == "resume") {
 			value = " [last|id|folder]"
 			desc = "pick a saved session or resume the specified one"
 		}
 		fmt.Fprintf(w, "  %s%s%s\t%s\n", prefix, f.Name, value, desc)
 	})
 	fmt.Fprintln(w, "  -h, --help\tShow this help")
-	if root {
+	if command == "" {
 		fmt.Fprintln(w, "  -v, --version\tShow the gx version")
 	}
 	return w.Flush()

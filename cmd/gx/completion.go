@@ -17,16 +17,27 @@ const completionUsage = "gx completion bash|zsh|fish"
 // the CLI vocabulary are returned. Looking up completions never opens a session.
 var completionScripts = map[string]string{
 	"bash": `_gx_complete() {
-    local candidate i current="${COMP_WORDS[COMP_CWORD]}"
+    local candidate i current='' word prefix='' after_equal=0
     local -a prior
     prior=()
-    for (( i=1; i<COMP_CWORD; i++ )); do
-        [[ "${COMP_WORDS[i]}" == '=' ]] || prior+=("${COMP_WORDS[i]}")
+    for (( i=1; i<=COMP_CWORD; i++ )); do
+        word="${COMP_WORDS[i]}"
+        if [[ "$word" == '=' ]]; then
+            current+='='
+            after_equal=1
+            prefix="$current"
+        elif (( after_equal )); then
+            current+="$word"
+            after_equal=0
+        else
+            (( i > 1 )) && prior+=("$current")
+            current="$word"
+            prefix=''
+        fi
     done
-    [[ "$current" == '=' ]] && current=''
     COMPREPLY=()
     while IFS= read -r candidate; do
-        COMPREPLY+=("$candidate")
+        COMPREPLY+=("${candidate#"$prefix"}")
     done < <(command gx completion --words "${prior[@]}" "$current")
 }
 complete -o default -F _gx_complete gx
@@ -64,17 +75,15 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 		}
 		return nil
 	}
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		_, err := fmt.Fprintln(out, completionUsage+"\nBash: eval \"$(gx completion bash)\"\nZsh (after compinit): source <(gx completion zsh)\nFish: gx completion fish | source")
+		return err
+	}
 	if len(args) == 1 {
 		if script, ok := completionScripts[args[0]]; ok {
 			_, err := io.WriteString(out, script)
 			return err
 		}
-		if args[0] == "-h" || args[0] == "--help" {
-			_, err := fmt.Fprintln(out, completionUsage+"\nBash: eval \"$(gx completion bash)\"\nZsh (after compinit): source <(gx completion zsh)\nFish: gx completion fish | source")
-			return err
-		}
-	}
-	if len(args) == 1 {
 		if strings.HasPrefix(args[0], "-") {
 			return unknownFlag(args[0], []string{"--help", "-h"})
 		}
@@ -90,7 +99,7 @@ var completionCommands = map[string]string{
 	"login": "codex vercel google grok", "logout": "codex vercel google grok",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
-	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help",
+	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help", "mcp add": "slack",
 	"config": "list get set unset schema",
 	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway google grok", "completion": "bash zsh fish", "models": "ls", "sessions": "ls convert",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
@@ -98,10 +107,11 @@ var completionCommands = map[string]string{
 
 var completionFlags = map[string]string{
 	"pr": workflowFlags + " --create --help", "issue": workflowFlags + " --create --help",
-	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
-	"hook test": "--input --json --match", "hooks test": "--input --json --match",
-	"acp":   acpFlags,
-	"login": "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help --disconnect", "logout google": "--disconnect",
+	"hook list": "--json", "hook show": "--json", "hook trust": "--json", "hook untrust": "--json", "hook enable": "--json", "hook disable": "--json",
+	"hook log":  "--limit --json --help",
+	"hook test": "--input --json --match",
+	"acp":       acpFlags,
+	"login":     "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help --disconnect", "logout google": "--disconnect",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
 	"workspace": "--json --help", "workspace list": "--json", "workspace add": "--json", "workspace remove": "--json", "workspace clear": "--json", "config schema": "--project",
@@ -113,6 +123,7 @@ var completionFlags = map[string]string{
 }
 
 var completionValues = map[string]string{
+	"profile": "", "instances": "", "env": "", "header": "", "log-file": "",
 	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
 	"channel": "stable dev", "period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway google grok",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
@@ -167,7 +178,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 	}
 	path, pending := "", ""
 	positional := false
-	for i, word := range words[:len(words)-1] {
+	for _, word := range words[:len(words)-1] {
 		if pending != "" {
 			pending = ""
 			continue
@@ -181,9 +192,6 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 				pending = name
 			}
 			continue
-		}
-		if word == "ask" && i > 0 && path == "" {
-			positional = true
 		}
 		if !positional && slices.Contains(completionArguments(path), word) {
 			path = strings.TrimSpace(path + " " + word)
@@ -212,7 +220,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 				candidates = append(candidates, "--version", "-v")
 			}
 			cli.VisitAll(func(f *flag.Flag) {
-				if path == "ask" && (f.Name == "r" || f.Name == "c" || f.Name == "continue" || f.Name == "add-dir" || f.Name == "no-additional-dirs") {
+				if path == "ask" && !askFlagAfterCommand(f.Name) {
 					return
 				}
 				name := "--" + f.Name
@@ -229,7 +237,16 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			}
 			candidates = append(candidates, "--help")
 		default:
-			parent := strings.TrimSuffix(path, " ls")
+			parent := path
+			if verb, ok := strings.CutPrefix(path, "hooks "); ok {
+				parent = "hook " + verb
+			}
+			switch parent {
+			case "hook ls":
+				parent = "hook list"
+			case "sessions ls", "models ls":
+				parent = strings.TrimSuffix(parent, " ls")
+			}
 			if path == "session fork last" {
 				parent = "session fork"
 			}
@@ -238,14 +255,11 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			} else if path == "config" || strings.HasPrefix(path, "config ") {
 				candidates = strings.Fields("--global --workspace --json --show-origin --help")
 			} else {
-				candidates = strings.Fields(completionFlags[parent])
+				candidates = append(strings.Fields(completionFlags[parent]), "--help")
 			}
 		}
 	case !positional:
 		candidates = completionArguments(path)
-		if path == "" && len(words) > 1 {
-			candidates = slices.DeleteFunc(candidates, func(v string) bool { return v == "ask" })
-		}
 	}
 	var matches []string
 	for _, v := range candidates {

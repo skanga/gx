@@ -30,7 +30,7 @@ func workflowOptions(cli *flag.FlagSet, name string, args []string) (string, boo
 			fs.Var(f.Value, f.Name, f.Usage)
 		}
 		fmt.Printf("gx %s [options] [--] [context]\n\nDraft a GitHub %s using the current workspace. Use --create to publish via gh.\n\nOptions:\n", name, workflowLabel(name))
-		if err := writeFlagGuide(os.Stdout, fs, false); err != nil {
+		if err := writeFlagGuide(os.Stdout, fs, name); err != nil {
 			return "", false, err
 		}
 		return "", false, flag.ErrHelp
