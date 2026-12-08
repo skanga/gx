@@ -2670,7 +2670,7 @@ class Terminal:
         start = self.output.rfind(b"Status\r\n")
         self.expect(b"esc close")
         panel = self.output[start:]
-        match = re.search(rb"Session  ([0-9a-f]{32}) .*? (saved|not saved yet)\r\n", panel)
+        match = re.search(rb"Session  ([A-Za-z0-9_][A-Za-z0-9_-]{11}) .*? (saved|not saved yet)\r\n", panel)
         assert match and match[2] == (b"saved" if saved else b"not saved yet"), panel
         assert b"Turns  " + str(turns).encode() + b"\r\n" in panel, panel
         assert b"Auth  API key" in panel and b"Permissions  " in panel, panel
@@ -3712,7 +3712,7 @@ for allow in (False, True):
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     t.expect(b"needs approval")
-    approvals = re.findall(rb"state=blocked:kind=permission:id=subagent/([0-9a-f]{32}):app=gx:title=cmV2aWV3ZXI=:msg=([A-Za-z0-9+/=]+)", t.output)
+    approvals = re.findall(rb"state=blocked:kind=permission:id=subagent/([A-Za-z0-9_][A-Za-z0-9_-]{11}):app=gx:title=cmV2aWV3ZXI=:msg=([A-Za-z0-9+/=]+)", t.output)
     assert approvals and b"direct-child-result" in base64.b64decode(approvals[-1][1]), approvals
     assert len(requests) == 1
     os.write(t.fd, b"\x1b")
@@ -9414,7 +9414,7 @@ def check_sibling_credit_waits():
     os.write(t.fd, b"Retained sibling draft")
     t.expect(b"Retained sibling draft")
     sibling_credit_delegate.set()
-    blocked = rb"state=blocked:kind=question:id=subagent/([0-9a-f]{32}):app=gx:title=([A-Za-z0-9+/=]+):msg=([A-Za-z0-9+/=]+)"
+    blocked = rb"state=blocked:kind=question:id=subagent/([A-Za-z0-9_][A-Za-z0-9_-]{11}):app=gx:title=([A-Za-z0-9+/=]+):msg=([A-Za-z0-9+/=]+)"
     def blocked_records():
         return {base64.b64decode(title).decode(): ident for ident, title, msg in re.findall(blocked, t.output)
                 if b"Out of credits" in base64.b64decode(msg)}

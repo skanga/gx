@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -388,15 +389,30 @@ func newSavedCopy(root, repo string) (*Session, error) {
 	return newSessionInDir(dir, repo)
 }
 
+// Nine bytes encode to twelve URL-safe characters. Reject a leading dash
+// so the ID can be passed directly to session commands.
+func newSessionID() (string, error) {
+	var random [9]byte
+	for {
+		if _, err := rand.Read(random[:]); err != nil {
+			return "", err
+		}
+		id := base64.RawURLEncoding.EncodeToString(random[:])
+		if id[0] != '-' {
+			return id, nil
+		}
+	}
+}
+
 func newSessionInDir(dir, repo string) (*Session, error) {
 	if err := ensureDir(dir); err != nil {
 		return nil, err
 	}
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
+	id, err := newSessionID()
+	if err != nil {
 		return nil, err
 	}
-	s, err := lockSession(dir, repo, hex.EncodeToString(random[:]))
+	s, err := lockSession(dir, repo, id)
 	if err != nil {
 		return nil, err
 	}

@@ -1,8 +1,6 @@
 package session
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -194,12 +192,12 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		return nil, fmt.Errorf("This session already has %d open subagents, the most it holds. Close one you are done with, or send a message to one that exists.", MaxOpenChildren)
 	}
 	if s.memory {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
+		id, err := newSessionID()
+		if err != nil {
 			return nil, err
 		}
 		child := NewEphemeral(s.state.workspace())
-		child.id = hex.EncodeToString(id[:])
+		child.id = id
 		if s.state.Children == nil {
 			s.state.Children = make(map[string]string)
 		}

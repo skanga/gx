@@ -35,6 +35,15 @@ func requireOK(t *testing.T, err error) {
 
 // Port of the latest-session discovery and surviving transcript behavior in
 // fx/tests/e2e/session-recovery.test.ts. gx uses atomic snapshot replacement.
+func TestNewSessionID(t *testing.T) {
+	for i := 0; i < 4096; i++ {
+		id, err := newSessionID()
+		if err != nil || len(id) != 12 || id[0] == '-' || !validID(id) {
+			t.Fatalf("generated session ID %q: %v", id, err)
+		}
+	}
+}
+
 func TestLatestByRepository(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	first := newSession(t, root, repo)
@@ -388,7 +397,12 @@ func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
 
 func TestLegacyContinuationFollowsSessionWhenRebound(t *testing.T) {
 	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
-	s := newSession(t, root, origin)
+	// This bookmark format stored the old 32-character gx ID verbatim.
+	bucket, canonical, err := location(root, origin)
+	requireOK(t, err)
+	requireOK(t, ensureDir(bucket))
+	s, err := lockSession(bucket, canonical, "1234567890abcdef1234567890abcdef")
+	requireOK(t, err)
 	requireOK(t, s.Append(model.Message{Role: "user", Content: "legacy work"}))
 	requireOK(t, s.Close())
 	dir := filepath.Join(root, "continue")
