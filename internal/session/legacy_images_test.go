@@ -3,9 +3,11 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"gx/internal/model"
@@ -92,4 +94,49 @@ func TestCleanupVerifiesAttachmentAndResultBytes(t *testing.T) {
 	state.Operations[0].Result = "saved result"
 	requireOK(t, os.WriteFile(filepath.Join(dir, "images", "unattached.bin"), png, 0600))
 	verify(false)
+}
+
+func TestInlineLegacyImageMigration(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "inline-images"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	path := filepath.Join(repo, "kept.png")
+	png := []byte("\x89PNG\r\n\x1a\ntest")
+	requireOK(t, os.WriteFile(path, png, 0600))
+	type obj = map[string]any
+	img := func(path string, id int) obj { return obj{"path": path, "id": id, "media_type": "image/png"} }
+	turn := func(text string, images ...obj) obj {
+		return obj{"kind": "assistant", "user": obj{"text": text, "images": images}, "assistant": "seen"}
+	}
+	history := []obj{turn("first [Image #1]", img(path, 0)), turn("second [Image #1] [Image #bad] [Image #9]", img(path, 0), img(path+".missing", 0), img(path, 0)), turn("existing [Image #3]", img(path, 3))}
+	data, err := json.Marshal(obj{"schema_version": 2, "id": id, "workspace_root": repo, "history_len": len(history), "history": history})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	d, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	const repaired = "second [Image #2] [Image #bad] [Image #9]"
+	if len(d.History) != 3 || d.History[1].User.Text != repaired {
+		t.Fatal(d.History)
+	}
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.Remove(path))
+	requireOK(t, os.RemoveAll(dir))
+	s, err = OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	var ids []int
+	for _, m := range s.state.Messages {
+		for _, im := range m.Images {
+			if im.Base64 != base64.StdEncoding.EncodeToString(png) {
+				t.Fatal(im)
+			}
+			ids = append(ids, im.ID)
+		}
+	}
+	if !slices.Equal(ids, []int{1, 2, 9, 3}) {
+		t.Fatal(ids)
+	}
 }

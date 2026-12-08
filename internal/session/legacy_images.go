@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gx/internal/attachment"
@@ -37,7 +38,7 @@ type legacyPromptImage struct {
 	Snapshot  *string       `json:"snapshot_path"`
 	Digest    string        `json:"snapshot_sha256"`
 	Inline    *string       `json:"inline_data"`
-	SourceRef savedImageRef `json:"source_ref"`
+	SourceRef savedImageRef `json:"source_ref,omitempty"`
 }
 
 func restoreLegacyImages(dir string, saved []legacyPromptImage) ([]model.Image, error) {
@@ -204,4 +205,80 @@ func savedLegacyImagePack(profile, id, handle string, original [sha256.Size]byte
 	}
 	data, err := readImageResult(dir, handle)
 	return err == nil && sha256.Sum256(data) == original
+}
+
+// Older fx sessions used per-turn ordinals. Claim unique markers across the
+// whole conversation before assigning the lowest available IDs to other images.
+func repairInlineImageIDs(turns []legacyInlineTurn) {
+	type slot struct{ start, end, id int }
+	slots := make([][]slot, len(turns))
+	count := map[int]int{}
+	used := map[int]bool{}
+	const prefix = "[Image #"
+	for i, turn := range turns {
+		for _, im := range turn.User.Images {
+			if im.ID > 0 {
+				used[im.ID] = true
+			}
+		}
+		text := *turn.User.Text
+		for offset := 0; offset < len(text); {
+			pos := strings.Index(text[offset:], prefix)
+			if pos < 0 {
+				break
+			}
+			start := offset + pos
+			offset = start + len(prefix)
+			id := -1
+			if n := strings.IndexByte(text[offset:], ']'); n >= 0 {
+				digits := text[offset : offset+n]
+				v, err := strconv.ParseUint(digits, 10, strconv.IntSize-1)
+				if err == nil {
+					id = int(v)
+					count[id]++
+				}
+				offset += n + 1
+			}
+			if len(slots[i]) < len(turn.User.Images) {
+				slots[i] = append(slots[i], slot{start, offset, id})
+			}
+		}
+	}
+	for i, turn := range turns {
+		for j, s := range slots[i] {
+			if turn.User.Images[j].ID == 0 && s.id > 0 && count[s.id] == 1 && !used[s.id] {
+				turn.User.Images[j].ID = s.id
+				used[s.id] = true
+			}
+		}
+	}
+	next := 1
+	for i, turn := range turns {
+		text := *turn.User.Text
+		var b strings.Builder
+		cursor := 0
+		for j := range turn.User.Images {
+			if turn.User.Images[j].ID != 0 {
+				continue
+			}
+			for used[next] {
+				next++
+			}
+			id := next
+			next++
+			turn.User.Images[j].ID = id
+			if j < len(slots[i]) {
+				s := slots[i][j]
+				if s.id >= 0 && s.id != id {
+					b.WriteString(text[cursor:s.start])
+					b.WriteString(prefix + strconv.Itoa(id) + "]")
+					cursor = s.end
+				}
+			}
+		}
+		if cursor > 0 {
+			b.WriteString(text[cursor:])
+			*turn.User.Text = b.String()
+		}
+	}
 }

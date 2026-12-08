@@ -103,35 +103,52 @@ func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	return meta, nil
 }
 
+type legacyInlineTurn struct {
+	Kind string
+	User struct {
+		Text   *string
+		Images []legacyPromptImage
+	}
+	Assistant json.RawMessage
+	Call      json.RawMessage `json:"tool_call"`
+	Completed []string        `json:"completed_tool_names"`
+	Reason    *string         `json:"terminal_reason"`
+	Origin    *string         `json:"cancellation_origin"`
+}
+
 // readInlineTurns feeds summary-only history through the same replay path as
 // journal events. Refuse richer records until their fields can be preserved.
 func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
-	for _, raw := range m.History {
-		var turn struct {
-			Kind string
-			User struct {
-				Text   *string
-				Images []json.RawMessage
-			}
-			Assistant json.RawMessage
-			Call      json.RawMessage `json:"tool_call"`
-			Completed []string        `json:"completed_tool_names"`
-			Reason    *string         `json:"terminal_reason"`
-			Origin    *string         `json:"cancellation_origin"`
-		}
+	turns := make([]legacyInlineTurn, len(m.History))
+	for i, raw := range m.History {
+		turn := &turns[i]
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&turn); err != nil || len(turn.User.Images) > 0 {
+		if err := dec.Decode(turn); err != nil {
 			return ErrUnsupportedVersion
 		}
 		if turn.User.Text == nil || turn.Assistant == nil {
 			return ErrInvalidSessionFormat
 		}
+		for _, im := range turn.User.Images {
+			if im.Blob != "" {
+				return ErrUnsupportedVersion
+			}
+			if im.Path == nil || im.MediaType == nil || im.ID < 0 {
+				return ErrInvalidSessionFormat
+			}
+		}
+	}
+	repairInlineImageIDs(turns)
+	for _, turn := range turns {
 		var partial *string
 		if json.Unmarshal(turn.Assistant, &partial) != nil {
 			return ErrInvalidSessionFormat
 		}
-		user, _ := json.Marshal(map[string]any{"text": *turn.User.Text, "images": []any{}})
+		if turn.User.Images == nil {
+			turn.User.Images = []legacyPromptImage{}
+		}
+		user, _ := json.Marshal(map[string]any{"text": *turn.User.Text, "images": turn.User.Images})
 		if err := emit(0, "user", user); err != nil {
 			return err
 		}
