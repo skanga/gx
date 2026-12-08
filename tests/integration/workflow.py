@@ -6967,11 +6967,8 @@ def crash_during_workspace_capture(fresh_prompt):
         t = Terminal(**opts)
         try:
             t.send(prompt.encode())
-            assert held.wait(8), t.output
-            deadline = time.monotonic() + 5
-            while not started.exists() and time.monotonic() < deadline:
-                time.sleep(.01)
-            assert started.exists(), t.output
+            t.wait_for(held.is_set, "provider received the request during capture")
+            t.wait_for(started.exists, "Git started the workspace capture")
         finally:
             t.close(kill=True, expected_signal=signal.SIGKILL)
             release.set()

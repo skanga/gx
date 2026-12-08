@@ -108,7 +108,7 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				return r
 			}
 			editor := func(name, mode string) object {
-				env := []object{{"name": "EXPECTED_DIR", "value": root}, {"name": "WIRE", "value": wire + name}, {"name": "RELEASE", "value": release}, {"name": "MODE", "value": mode}}
+				env := []object{{"name": "EXPECTED_DIR", "value": root}, {"name": "WIRE", "value": wire + name}, {"name": "WIRE_PER_PROCESS", "value": "1"}, {"name": "RELEASE", "value": release}, {"name": "MODE", "value": mode}}
 				return object{"name": name, "command": python, "args": []string{script}, "env": env, "_meta": object{"fx": object{"shared": false}}}
 			}
 			params := object{"cwd": root, "mcpServers": []object{editor("editor", "parallel-shell"), editor("other", "parallel-shell")}}
@@ -117,12 +117,36 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				request("session/prompt", object{"sessionId": params["sessionId"], "prompt": []object{{"type": "text", "text": text}}})
 			}
 			prompt("delegate")
+			// Each child opens its own copy of each editor server. On Windows two
+			// processes appending the same log can overwrite a method entry.
+			methods := func(name string) string {
+				t.Helper()
+				paths, err := filepath.Glob(wire + name + ".*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var all strings.Builder
+				for _, path := range paths {
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					all.Write(data)
+				}
+				return all.String()
+			}
 			deadline := time.Now().Add(10 * time.Second)
 			for {
-				left, _ := os.ReadFile(wire + "editor")
-				right, _ := os.ReadFile(wire + "other")
-				if strings.Contains(string(left), "tools/call") && strings.Contains(string(right), "tools/call") {
+				left, right := methods("editor"), methods("other")
+				if strings.Contains(left, "tools/call") && strings.Contains(right, "tools/call") {
 					break
+				}
+				select {
+				case got := <-results["editor"]:
+					t.Fatalf("editor tool returned before reconnect: %s (tools %v)", got.content, got.tools)
+				case got := <-results["other"]:
+					t.Fatalf("other tool returned before reconnect: %s (tools %v)", got.content, got.tools)
+				default:
 				}
 				if time.Now().After(deadline) {
 					t.Fatalf("expected two live MCP calls: %s / %s", left, right)
@@ -173,9 +197,9 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				t.Fatal("new prompt did not drain the retained host")
 			}
 			for _, name := range []string{kept, stopped} {
-				log, err := os.ReadFile(wire + name)
-				if err != nil || strings.Count(string(log), "tools/call") != 1 {
-					t.Fatal(string(log), err)
+				log := methods(name)
+				if strings.Count(log, "tools/call") != 1 {
+					t.Fatal(log)
 				}
 			}
 		})

@@ -57,6 +57,9 @@ def complete_urls():
     send(dict(method="notifications/elicitation/complete", params={"elicitationId": "private-id#second"}))
 
 
+if os.getenv("WIRE_PER_PROCESS") == "1":
+    os.environ["WIRE"] += "." + str(os.getpid())
+
 server_context = {"instructions": "Handbook\nUse <catalog> & café."}
 held_id = None
 listen_id = None

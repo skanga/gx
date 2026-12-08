@@ -690,7 +690,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	var msg model.Message
 	if c.google() {
-		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0)
+		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, model.StreamProgressFrom(ctx))
 	} else if c.Protocol == "gateway" {
 		var hostedSearch string
 		for _, tool := range tools {

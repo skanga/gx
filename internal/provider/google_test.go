@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -98,4 +99,58 @@ func TestGoogleDailyLimitStopsTurn(t *testing.T) {
 	if !ok || f.FailureKind() != "quota_exhausted" || err.Error() != "Daily limit reached for gemini-4-hydrogen; resets in 5 h 18 min. Switch models or try again after reset." {
 		t.Fatal(err)
 	}
+}
+
+func TestGoogleStreamRecovery(t *testing.T) {
+	const created = `{"event_type":"interaction.created","interaction":{"id":"i"}}`
+	const start = `{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c","name":"read_file","arguments":{}}}`
+	const partial = `{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"pa"}}`
+	const stop = `{"event_type":"step.stop","index":0,"usage":{"total_input_tokens":21,"total_cached_tokens":3}}`
+	const complete = `{"event_type":"interaction.completed","interaction":{"id":"i","status":"requires_action","usage":{"total_output_tokens":14}}}`
+	const incomplete = `{"event_type":"interaction.completed","interaction":{"id":"i","status":"incomplete"}}`
+	read := func(events ...string) (model.Message, error) {
+		var wire strings.Builder
+		for _, e := range events {
+			wire.WriteString("data: " + e + "\n\n")
+		}
+		return readGoogleReply(strings.NewReader(wire.String()), nil, GoogleDefaultModel, true, nil)
+	}
+	t.Run("length before step stop", func(t *testing.T) {
+		m, err := read(created, start, partial, incomplete, "[DONE]")
+		if !errors.Is(err, model.ErrOutputLimit) || m.OutputCut == nil || m.OutputCut.Skipped != 1 || m.OutputCut.FirstTool != "read_file" || len(m.Calls) != 0 {
+			t.Fatalf("got %+v, %v", m, err)
+		}
+	})
+	t.Run("length preserves preceding complete calls", func(t *testing.T) {
+		next := strings.ReplaceAll(start, `"index":0`, `"index":1`)
+		m, err := read(created, start, stop, next, strings.Replace(partial, `"index":0`, `"index":1`, 1), incomplete)
+		if !errors.Is(err, model.ErrOutputLimit) || len(m.Calls) != 1 || m.Calls[0].ID != "c" || m.OutputCut == nil || m.OutputCut.Skipped != 1 {
+			t.Fatalf("got %+v, %v", m, err)
+		}
+	})
+	t.Run("malformed stopped call can be repaired", func(t *testing.T) {
+		m, err := read(created, start, partial, stop, complete)
+		if err != nil || len(m.Calls) != 1 || !strings.Contains(m.Calls[0].ArgumentError, "truncated") || m.Calls[0].Arguments != "{}" {
+			t.Fatalf("got %+v, %v", m, err)
+		}
+		if u := m.Usage; u == nil || u.Input == nil || *u.Input != 21 || u.Output == nil || *u.Output != 14 || u.CacheRead == nil || *u.CacheRead != 3 {
+			t.Fatal(m.Usage)
+		}
+	})
+	t.Run("contradictory completion", func(t *testing.T) {
+		for _, events := range [][]string{{created, start, stop, complete, complete}, {created, start, stop, strings.Replace(complete, `"id":"i"`, `"id":"different"`, 1)}} {
+			if _, err := read(events...); !errors.Is(err, errInvalid) {
+				t.Fatalf("got %v", err)
+			}
+		}
+	})
+	t.Run("stream failure preserves retry cause", func(t *testing.T) {
+		for code, cause := range map[string]string{"rate_limit_exceeded": "rate_limited", "gateway_timeout": "server"} {
+			_, err := read(created, `{"event_type":"error","error":{"code":"`+code+`","message":"echoed-fixture-key"}}`)
+			var retry *model.RetryFailure
+			if !errors.As(err, &retry) || retry.Cause != cause || strings.Contains(err.Error(), "fixture-key") {
+				t.Fatal(err)
+			}
+		}
+	})
 }

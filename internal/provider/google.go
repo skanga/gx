@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -55,13 +54,11 @@ func googleBody(name, effort string, history []model.Message, tools []model.Tool
 			replay := m.Gemini != nil && m.Gemini.Model == name && len(m.Gemini.Thoughts) > 0
 			if replay {
 				for _, part := range m.Gemini.Thoughts {
-					step := object{"type": "thought"}
-					if part.Signature != "" {
-						step["signature"] = part.Signature
-					}
+					summary := []object{}
 					if part.Summary != "" {
-						step["summary"] = []object{{"type": "text", "text": part.Summary}}
+						summary = append(summary, object{"type": "text", "text": part.Summary})
 					}
+					step := object{"type": "thought", "signature": part.Signature, "summary": summary}
 					input = append(input, step)
 				}
 			}
@@ -95,182 +92,6 @@ func googleBody(name, effort string, history []model.Message, tools []model.Tool
 
 func googleArguments(raw string) bool {
 	return strings.HasPrefix(strings.TrimSpace(raw), "{") && validJSONWithinDepth(raw, 64)
-}
-
-type googlePart struct{ Type, Text string }
-type googleStep struct {
-	Type, ID, Name, Signature string
-	Summary, Content          []googlePart
-	Arguments                 json.RawMessage
-}
-type googleEvent struct {
-	Type  string `json:"event_type"`
-	Index *int
-	Step  googleStep
-	Delta struct {
-		Type, Text, Signature, Arguments string
-		Content                          googlePart
-	}
-	Interaction struct {
-		ID, Model, Status string
-		Usage             *struct {
-			Input   *int64 `json:"total_input_tokens"`
-			Output  *int64 `json:"total_output_tokens"`
-			Cached  *int64 `json:"total_cached_tokens"`
-			Thought *int64 `json:"total_thought_tokens"`
-		}
-	}
-}
-
-type googleStreamStep struct {
-	googleStep
-	args, signature, summary strings.Builder
-	stopped                  bool
-}
-
-func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool) (model.Message, error) {
-	reader := newEventReader(r)
-	msg := model.Message{Role: "assistant"}
-	var content strings.Builder
-	var steps []*googleStreamStep
-	created := false
-	appendText := func(text string) {
-		content.WriteString(text)
-		if emit != nil {
-			emit(text)
-		}
-	}
-	for {
-		raw, err := reader.next()
-		if err == io.EOF || raw == "[DONE]" {
-			return model.Message{}, incompleteStream()
-		}
-		if err != nil {
-			return model.Message{}, streamReadFailure(err)
-		}
-		var e googleEvent
-		if err := decodeStreamEvent(raw, &e); err != nil {
-			return model.Message{}, err
-		}
-		switch e.Type {
-		case "interaction.created":
-			if created {
-				return model.Message{}, errInvalid
-			}
-			created = true
-			msg.GenerationID = e.Interaction.ID
-			msg.ServedModel = e.Interaction.Model
-		case "step.start":
-			if !created || e.Index == nil || *e.Index != len(steps) || len(steps) >= 4096 || e.Step.Type == "" {
-				return model.Message{}, errInvalid
-			}
-			s := &googleStreamStep{googleStep: e.Step}
-			steps = append(steps, s)
-			switch s.Type {
-			case "function_call":
-				if !allowTools || !functionToolName.MatchString(s.Name) {
-					return model.Message{}, errInvalid
-				}
-			case "model_output":
-				for _, part := range s.Content {
-					if part.Type == "text" {
-						appendText(part.Text)
-					}
-				}
-			case "thought":
-				s.signature.WriteString(s.Signature)
-				for _, part := range s.Summary {
-					if part.Type == "text" {
-						s.summary.WriteString(part.Text)
-					}
-				}
-			}
-		case "step.delta", "step.stop":
-			if e.Index == nil || *e.Index < 0 || *e.Index >= len(steps) {
-				return model.Message{}, errInvalid
-			}
-			s := steps[*e.Index]
-			if s.stopped {
-				return model.Message{}, errInvalid
-			}
-			if e.Type == "step.stop" {
-				s.stopped = true
-				continue
-			}
-			switch e.Delta.Type {
-			case "text":
-				if s.Type != "model_output" {
-					return model.Message{}, errInvalid
-				}
-				appendText(e.Delta.Text)
-			case "thought_signature":
-				if s.Type != "thought" {
-					return model.Message{}, errInvalid
-				}
-				s.signature.WriteString(e.Delta.Signature)
-			case "thought_summary":
-				if s.Type != "thought" {
-					return model.Message{}, errInvalid
-				}
-				if e.Delta.Content.Type == "text" {
-					s.summary.WriteString(e.Delta.Content.Text)
-				}
-			case "arguments_delta":
-				if s.Type != "function_call" {
-					return model.Message{}, errInvalid
-				}
-				s.args.WriteString(e.Delta.Arguments)
-			}
-		case "error", "interaction.failed":
-			return model.Message{}, errors.New("Gemini interaction failed")
-		case "interaction.completed":
-			if !created {
-				return model.Message{}, errInvalid
-			}
-			for _, s := range steps {
-				if !s.stopped {
-					return model.Message{}, errInvalid
-				}
-				switch s.Type {
-				case "thought":
-					if s.signature.Len()+s.summary.Len() > 0 {
-						if msg.Gemini == nil {
-							msg.Gemini = &model.GeminiReplay{Model: name}
-						}
-						msg.Gemini.Thoughts = append(msg.Gemini.Thoughts, model.GeminiThought{Signature: s.signature.String(), Summary: s.summary.String()})
-					}
-				case "function_call":
-					args := s.args.String()
-					if args == "" {
-						args = string(s.Arguments)
-					}
-					if args == "" {
-						args = "{}"
-					}
-					if !googleArguments(args) {
-						return model.Message{}, errInvalid
-					}
-					msg.Calls = append(msg.Calls, model.Call{ID: s.ID, Name: s.Name, Arguments: args})
-				}
-			}
-			assignReplyCallIDs(msg.Calls)
-			msg.Content = content.String()
-			if u := e.Interaction.Usage; u != nil {
-				msg.Usage = &model.Usage{Input: u.Input, Output: u.Output, CacheRead: u.Cached, Reasoning: u.Thought}
-			}
-			switch e.Interaction.Status {
-			case "completed", "requires_action":
-				if (e.Interaction.Status == "requires_action") != (len(msg.Calls) > 0) {
-					return model.Message{}, errInvalid
-				}
-				return msg, nil
-			case "incomplete":
-				return msg, model.ErrOutputLimit
-			default:
-				return model.Message{}, errors.New("Gemini interaction did not complete")
-			}
-		}
-	}
 }
 
 var googlePlanLimit = regexp.MustCompile("(?i)reached today's .*? limit")
