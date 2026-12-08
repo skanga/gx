@@ -25,6 +25,7 @@ type repository struct {
 	workTree, gitDir, commonDir     string
 	autocrlf, eol, attributesFile   string
 	ignoredAttributes               []string
+	lineEndingsOnly                 bool
 	ignoreFileMode, emulateSymlinks bool
 	profilePath                     string // Git-relative path of a profile inside the worktree.
 }

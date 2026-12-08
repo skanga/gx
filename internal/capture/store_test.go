@@ -505,3 +505,52 @@ func TestCaptureSkipsBusyMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAutocrlfOnlyStartsGitConversionForCRLF(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Git invocation recorder uses a POSIX shell")
+	}
+	repo, profile, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	repoGit(t, repo, "init", "-q")
+	repoGit(t, repo, "config", "core.autocrlf", "input")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_FIXTURE_GIT", realGit)
+	marker := filepath.Join(bin, "converted")
+	t.Setenv("GX_FIXTURE_MARK", marker)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+case " $* " in
+    *" init "*"conversion.tmp/"*) : > "$GX_FIXTURE_MARK" ;;
+esac
+exec "$GX_FIXTURE_GIT" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, hasCRLF := range []bool{false, true} {
+		text := "line\n"
+		if hasCRLF {
+			text = "another\r\n"
+		}
+		if err := os.WriteFile(filepath.Join(repo, "file"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := save(context.Background(), repo, profile, "one", "end")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = os.Stat(marker)
+		if hasCRLF && err != nil || !hasCRLF && !os.IsNotExist(err) {
+			t.Fatal("conversion", hasCRLF, err)
+		}
+		repoGit(t, repo, "add", "-A")
+		if want := strings.TrimSpace(repoGit(t, repo, "write-tree")); want != snap.tree {
+			t.Fatal(snap.tree, want)
+		}
+	}
+}

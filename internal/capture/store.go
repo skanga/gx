@@ -344,10 +344,11 @@ func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate
 	}
 	var src io.Reader = f
 	size := actual.Size()
+	var data []byte
 	if !c.tracked {
 		// Screen the exact bytes that will be written. A replacement between
 		// the earlier inventory and this open must not smuggle in a secret.
-		data, err := io.ReadAll(io.LimitReader(f, maxUntrackedBytes+1))
+		data, err = io.ReadAll(io.LimitReader(f, maxUntrackedBytes+1))
 		if err != nil {
 			return err
 		}
@@ -355,7 +356,19 @@ func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate
 			return errors.New("untracked capture file changed")
 		}
 		size = int64(len(data))
+	} else if r.lineEndingsOnly && size <= 8192 {
+		data = make([]byte, size)
+		if _, err := io.ReadFull(f, data); err != nil {
+			return err
+		}
+	}
+	if data != nil {
 		src = bytes.NewReader(data)
+		// With no attributes, autocrlf can only remove CR from CRLF pairs.
+		// Inspect the same bytes fast-import will receive, even on a busy checkout.
+		if r.lineEndingsOnly && !bytes.Contains(data, []byte("\r\n")) {
+			conversion = nil
+		}
 	}
 	mode := "100644"
 	switch {

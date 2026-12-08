@@ -25,7 +25,7 @@ const conversionScratch = "conversion.tmp"
 type conversionIndex struct {
 	ctx                                             context.Context
 	skippedAttributes                               bool
-	attributesFile                                  string
+	attributesFile, format, store                   string
 	dir, work, gitDir, sourceObjects, autocrlf, eol string
 	seed, paths                                     bytes.Buffer
 	modes                                           map[string]string
@@ -44,18 +44,11 @@ func newConversionIndex(ctx context.Context, base, format string, r repository) 
 		return nil, err
 	}
 	x := &conversionIndex{
-		attributesFile: r.attributesFile, ctx: ctx, dir: dir, work: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
+		attributesFile: r.attributesFile, format: format, store: filepath.Join(base, "store.git"), ctx: ctx, dir: dir, work: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
 		sourceObjects: filepath.Join(r.commonDir, "objects"),
 		autocrlf:      r.autocrlf, eol: r.eol, modes: make(map[string]string),
 	}
 	if err := os.Mkdir(x.work, 0700); err != nil {
-		return nil, err
-	}
-	if _, err := git(ctx, dir, "init", "--quiet", "--bare", "--template=", "--object-format="+format, x.gitDir); err != nil {
-		return nil, err
-	}
-	x.filterEnv, err = trustedFilters(ctx, filepath.Join(base, "store.git"))
-	if err != nil {
 		return nil, err
 	}
 	for _, name := range r.ignoredAttributes {
@@ -184,6 +177,14 @@ func (x *conversionIndex) finish(ctx context.Context, w *bufio.Writer) error {
 	if len(x.modes) == 0 {
 		return nil
 	}
+	if _, err := git(ctx, x.dir, "init", "--quiet", "--bare", "--template=", "--object-format="+x.format, x.gitDir); err != nil {
+		return err
+	}
+	filters, err := trustedFilters(ctx, x.store)
+	if err != nil {
+		return err
+	}
+	x.filterEnv = filters
 	if x.seed.Len() > 0 {
 		cmd := x.command(ctx, "update-index", "-z", "--index-info")
 		cmd.Stdin = &x.seed
@@ -350,10 +351,10 @@ func (r *repository) conversionSettings(ctx context.Context, entries map[string]
 	if err != nil {
 		return false, false, err
 	}
-	convert = r.autocrlf != "false" || r.attributesFile != os.DevNull
+	hasAttributes := r.attributesFile != os.DevNull
 	for _, c := range entries {
 		if filepath.Base(c.path) == ".gitattributes" {
-			convert = true
+			hasAttributes = true
 			break
 		}
 	}
@@ -362,7 +363,9 @@ func (r *repository) conversionSettings(ctx context.Context, entries map[string]
 		return false, false, err
 	}
 	comparable = comparable && complete
-	convert = convert || len(r.ignoredAttributes) > 0
+	hasAttributes = hasAttributes || len(r.ignoredAttributes) > 0
+	r.lineEndingsOnly = !hasAttributes && r.autocrlf != "false"
+	convert = hasAttributes || r.lineEndingsOnly
 	for _, dir := range []string{r.gitDir, r.commonDir} {
 		if _, err := os.Stat(filepath.Join(dir, "info", "attributes")); !errors.Is(err, os.ErrNotExist) {
 			comparable = false
