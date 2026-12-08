@@ -205,3 +205,134 @@ func TestCapturePreservesIndexModesOnEmulatedCheckout(t *testing.T) {
 		t.Fatalf("capture tree %s, git tree %s", s.tree, want)
 	}
 }
+
+func TestCaptureGitContentConversions(t *testing.T) {
+	for _, autocrlf := range []string{"input", "true", "false"} {
+		t.Run(autocrlf, func(t *testing.T) {
+			repo, profile := t.TempDir(), t.TempDir()
+			repoGit(t, repo, "init", "-q")
+			put := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repoGit(t, repo, "config", "core.autocrlf", "false")
+			put("old.txt", "committed\r\n")
+			put("changed.txt", "original\n")
+			repoGit(t, repo, "add", ".")
+			repoGit(t, repo, "commit", "-qm", "fixture")
+			repoGit(t, repo, "config", "core.autocrlf", autocrlf)
+			put("old.txt", "still CRLF\r\n")
+			put("changed.txt", "new\r\ntext\r\n")
+			put("new", "untracked\r\n")
+			put("binary", "A\x00\r\n")
+			put("force.lf", "force\r\n")
+			put("keep.raw", "raw\r\n")
+			put(".gitattributes", "*.lf text eol=lf\n*.raw -text\n")
+			before, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := save(context.Background(), repo, profile, "test", "start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("source index changed", err)
+			}
+			repoGit(t, repo, "add", "-A")
+			want := strings.TrimSpace(repoGit(t, repo, "write-tree"))
+			if s.tree != want || !s.comparable {
+				t.Fatalf("capture %s comparable=%t, git %s", s.tree, s.comparable, want)
+			}
+		})
+	}
+}
+
+func TestIgnoredAttributesApplyWithoutEnteringCapture(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	repoGit(t, repo, "init", "-q")
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{".gitignore": ".gitattributes\n", "sub/.gitattributes": "*.txt text eol=lf\n", "sub/data.txt": "one\r\ntwo\r\n"} {
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := save(context.Background(), repo, profile, "test", "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoGit(t, repo, "add", "-A")
+	want := strings.TrimSpace(repoGit(t, repo, "write-tree"))
+	if !s.comparable || s.tree != want {
+		t.Fatalf("capture %s comparable=%t, git %s", s.tree, s.comparable, want)
+	}
+}
+
+func TestFailedConversionPreservesRef(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	repoGit(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.txt text\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("abc\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := save(context.Background(), repo, profile, "test", "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.txt working-tree-encoding=GX-INVALID-CODEC\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := save(context.Background(), repo, profile, "test", "end"); err == nil {
+		t.Fatal("accepted invalid encoding")
+	}
+	stores, err := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
+	if err != nil || len(stores) != 1 {
+		t.Fatal(stores, err)
+	}
+	if tip := strings.TrimSpace(repoGit(t, stores[0], "rev-parse", s.ref)); tip != s.commit {
+		t.Fatal(tip)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(stores[0]), conversionScratch)); !os.IsNotExist(err) {
+		t.Fatal("scratch cleanup", err)
+	}
+}
+
+func TestCaptureIgnoresRepositoryFilterCommands(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	repoGit(t, repo, "init", "-q")
+	// The sentinel is relative to Git's working directory. A required filter
+	// exiting unsuccessfully would also make capture fail if invoked.
+	repoGit(t, repo, "config", "filter.fixture.clean", "echo ran > filter-ran; exit 1")
+	repoGit(t, repo, "config", "filter.fixture.required", "true")
+	for name, data := range map[string]string{".gitattributes": "*.txt text filter=fixture\n", "a.txt": "text\r\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := save(context.Background(), repo, profile, "test", "start")
+	if err != nil || s.comparable {
+		t.Fatal(s, err)
+	}
+	stores, err := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
+	if err != nil || len(stores) != 1 {
+		t.Fatal(stores, err)
+	}
+	repoGit(t, stores[0], "config", "filter.fixture.clean", "exit 1")
+	repoGit(t, stores[0], "config", "filter.fixture.required", "true")
+	if _, err := save(context.Background(), repo, profile, "test", "end"); err != nil {
+		t.Fatal(err)
+	}
+	if got := repoGit(t, stores[0], "show", s.tree+":a.txt"); got != "text\n" {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "filter-ran")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}

@@ -25,6 +25,10 @@ type storeUsage struct {
 }
 
 func fingerprint(base string, now time.Time) uint64 {
+	// Temporary staging bytes must be remeasured after a capture removes them.
+	if _, err := os.Lstat(filepath.Join(base, conversionScratch)); !os.IsNotExist(err) {
+		return 0
+	}
 	objects := filepath.Join(base, "store.git", "objects")
 	dir, err := safepath.Open(objects, true)
 	if err != nil {

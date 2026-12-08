@@ -229,6 +229,9 @@ func prepareStore(ctx context.Context, store string) error {
 		return err
 	}
 	defer lock.Close()
+	if err := os.RemoveAll(filepath.Join(base, conversionScratch)); err != nil {
+		return err
+	}
 	if err := verifyPruneStore(ctx, store); err != nil {
 		return err
 	}

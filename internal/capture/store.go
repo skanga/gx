@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -99,9 +98,13 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 		byPath[entry.path] = entry
 	}
 	s.excluded = sel.excluded
-	// A raw snapshot can be compared to a source tree only when Git's
-	// conversion rules cannot transform the files during staging.
-	s.comparable = len(sel.excluded) == 0 && comparable(ctx, r, entries)
+	// Built-in conversions run in the private index. Repository-configured
+	// filters and info/attributes are intentionally absent there.
+	convert, match, err := r.conversionSettings(ctx, byPath, sel.read)
+	if err != nil {
+		return snapshot{}, err
+	}
+	s.comparable = len(sel.excluded) == 0 && match
 	// The profile itself may be reached through a symlink. Once inside it,
 	// require actual directories for each part we own before opening Git.
 	base := profile
@@ -116,6 +119,9 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 		return snapshot{}, err
 	}
 	defer lock.Close()
+	if err := os.RemoveAll(filepath.Join(base, conversionScratch)); err != nil {
+		return snapshot{}, err
+	}
 	store := filepath.Join(base, "store.git")
 	if err := privateSubdir(store); err != nil {
 		return snapshot{}, err
@@ -126,6 +132,20 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 		}
 	} else if err != nil {
 		return snapshot{}, err
+	}
+	var conversion *conversionIndex
+	if convert {
+		defer os.RemoveAll(filepath.Join(base, conversionScratch))
+		conversion, err = newConversionIndex(ctx, base, s.format, r)
+		if err != nil {
+			return snapshot{}, err
+		}
+		s.comparable = s.comparable && !conversion.skippedAttributes
+		for _, p := range sel.keepIndex {
+			if filepath.Base(p) == ".gitattributes" {
+				conversion.seedEntry(byPath[p])
+			}
+		}
 	}
 	parent, err := git(ctx, store, "for-each-ref", "--format=%(objectname)", s.ref)
 	if err != nil {
@@ -151,16 +171,19 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 		if err = ctx.Err(); err != nil {
 			break
 		}
-		if err = r.writeEntry(ctx, w, byPath[path], false); err != nil {
+		if err = r.writeEntry(ctx, w, byPath[path], false, conversion); err != nil {
 			break
 		}
 	}
 	if err == nil {
 		for _, path := range sel.keepIndex {
-			if err = r.writeEntry(ctx, w, byPath[path], true); err != nil {
+			if err = r.writeEntry(ctx, w, byPath[path], true, nil); err != nil {
 				break
 			}
 		}
+	}
+	if err == nil && conversion != nil {
+		err = conversion.finish(ctx, w)
 	}
 	if err == nil {
 		fmt.Fprint(w, "\ndone\n")
@@ -204,7 +227,7 @@ func quotedPath(path string) string {
 	return b.String()
 }
 
-func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate, sparse bool) error {
+func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate, sparse bool, conversion *conversionIndex) error {
 	local, err := localGitPath(c.path)
 	if err != nil {
 		return err
@@ -294,6 +317,9 @@ func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate
 	case actual.Mode()&0100 != 0:
 		mode = "100755"
 	}
+	if conversion != nil && mode != "120000" {
+		return conversion.put(c, mode, src, size)
+	}
 	fmt.Fprintf(w, "M %s inline %s\ndata %d\n", mode, quoted, size)
 	if _, err := io.CopyN(w, src, size); err != nil {
 		return err
@@ -313,22 +339,6 @@ func privateSubdir(path string) error {
 		return errors.New("capture store is not a directory")
 	}
 	return nil
-}
-
-func comparable(ctx context.Context, r repository, entries []candidate) bool {
-	for _, c := range entries {
-		if filepath.Base(c.path) == ".gitattributes" {
-			return false
-		}
-	}
-	for _, dir := range []string{r.gitDir, r.commonDir} {
-		if _, err := os.Stat(filepath.Join(dir, "info", "attributes")); !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-	}
-	_, err := git(ctx, r.workTree, "config", "--get-regexp", `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
 // Saves, fork copies and pruning share this lock. A parent's end capture and

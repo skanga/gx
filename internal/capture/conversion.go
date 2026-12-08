@@ -1,0 +1,311 @@
+package capture
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"gx/internal/safepath"
+)
+
+const conversionScratch = "conversion.tmp"
+
+// Stage the screened bytes with Git's built-in conversion rules. The private
+// index needs the old blob IDs because automatic line-ending conversion
+// preserves existing CRLF text in the index. Source objects are read-only.
+type conversionIndex struct {
+	ctx                                             context.Context
+	skippedAttributes                               bool
+	dir, work, gitDir, sourceObjects, autocrlf, eol string
+	seed, paths                                     bytes.Buffer
+	modes                                           map[string]string
+}
+
+func newConversionIndex(ctx context.Context, base, format string, r repository) (*conversionIndex, error) {
+	parent := filepath.Join(base, conversionScratch)
+	if err := os.Mkdir(parent, 0700); err != nil {
+		return nil, err
+	}
+	// A new name keeps a git process orphaned by SIGKILL from writing to a
+	// later capture's index if it finishes after the store lock is released.
+	dir, err := os.MkdirTemp(parent, "stage-")
+	if err != nil {
+		return nil, err
+	}
+	x := &conversionIndex{
+		ctx: ctx, dir: dir, work: filepath.Join(dir, "work"), gitDir: filepath.Join(dir, "git"),
+		sourceObjects: filepath.Join(r.commonDir, "objects"),
+		autocrlf:      r.autocrlf, eol: r.eol, modes: make(map[string]string),
+	}
+	if err := os.Mkdir(x.work, 0700); err != nil {
+		return nil, err
+	}
+	if _, err := git(ctx, dir, "init", "--quiet", "--bare", "--template=", "--object-format="+format, x.gitDir); err != nil {
+		return nil, err
+	}
+	for _, name := range r.ignoredAttributes {
+		f, err := safepath.Open(filepath.Join(r.workTree, filepath.FromSlash(name)), false)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxUntrackedBytes+1))
+		if err = errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+		if len(data) > maxUntrackedBytes || bytes.Contains(data[:min(len(data), 4096)], []byte("PRIVATE KEY-----")) {
+			x.skippedAttributes = true
+			continue
+		}
+		if err := x.writeFile(name, bytes.NewReader(data), int64(len(data))); err != nil {
+			return nil, err
+		}
+	}
+	return x, nil
+}
+
+func (x *conversionIndex) seedEntry(c candidate) {
+	if c.tracked {
+		fmt.Fprintf(&x.seed, "%s %s\t%s%c", c.mode, c.object, c.path, 0)
+	}
+}
+
+func (x *conversionIndex) put(c candidate, mode string, src io.Reader, size int64) error {
+	// localGitPath has already checked this name. The scratch tree contains
+	// regular files only, even when the source checkout emulates symlinks.
+	if err := x.writeFile(c.path, src, size); err != nil {
+		return err
+	}
+	x.seedEntry(c)
+	x.paths.WriteString(c.path)
+	x.paths.WriteByte(0)
+	x.modes[c.path] = mode
+	return nil
+}
+
+func (x *conversionIndex) writeFile(name string, src io.Reader, size int64) error {
+	path := filepath.Join(x.work, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	for size > 0 {
+		if err = x.ctx.Err(); err != nil {
+			break
+		}
+		var copied int64
+		copied, err = io.CopyN(f, src, min(size, 1<<20))
+		if err != nil {
+			break
+		}
+		size -= copied
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Git consults a directory's .gitattributes even if the file is ignored.
+// Supply those rules to the private worktree without adding them to its index.
+func (r *repository) readIgnoredAttributes(ctx context.Context, entries map[string]candidate, paths []string) (bool, error) {
+	seen := make(map[string]bool)
+	complete := true
+	for _, name := range paths {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		for dir := path.Dir(name); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			attr := path.Join(dir, ".gitattributes")
+			if _, listed := entries[attr]; listed {
+				continue
+			}
+			local := filepath.Join(r.workTree, filepath.FromSlash(attr))
+			info, err := os.Lstat(local)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if info.Size() > maxUntrackedBytes {
+				complete = false
+				continue
+			}
+			r.ignoredAttributes = append(r.ignoredAttributes, attr)
+		}
+	}
+	return complete, nil
+}
+
+func (x *conversionIndex) command(ctx context.Context, args ...string) *exec.Cmd {
+	flags := []string{
+		"--git-dir=" + x.gitDir, "--work-tree=" + x.work,
+		"-c", "core.attributesFile=" + os.DevNull, "-c", "core.autocrlf=" + x.autocrlf, "-c", "core.eol=" + x.eol,
+		"-c", "core.fileMode=false", "-c", "core.safecrlf=false", "-c", "gc.auto=0",
+	}
+	cmd := gitCmd(ctx, x.work, append(flags, args...)...)
+	cmd.Env = append(cmd.Env,
+		"GIT_INDEX_FILE="+filepath.Join(x.dir, "index"),
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+quotedPath(x.sourceObjects),
+		"GIT_ATTR_NOSYSTEM=1", "GIT_LITERAL_PATHSPECS=1",
+	)
+	return cmd
+}
+
+func (x *conversionIndex) finish(ctx context.Context, w *bufio.Writer) error {
+	if len(x.modes) == 0 {
+		return nil
+	}
+	if x.seed.Len() > 0 {
+		cmd := x.command(ctx, "update-index", "-z", "--index-info")
+		cmd.Stdin = &x.seed
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+	add := x.command(ctx, "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul")
+	add.Stdin = &x.paths
+	if err := add.Run(); err != nil {
+		return err
+	}
+	list := x.command(ctx, "ls-files", "--stage", "-z")
+	var index gitOutput
+	list.Stdout = &index
+	if err := list.Run(); err != nil {
+		return err
+	}
+	var ids bytes.Buffer
+	var paths []string
+	for _, line := range bytes.Split(index.data.Bytes(), []byte{0}) {
+		if len(line) == 0 {
+			continue
+		}
+		meta, path, ok := bytes.Cut(line, []byte{'\t'})
+		fields := strings.Fields(string(meta))
+		if !ok || len(fields) != 3 {
+			return errors.New("invalid conversion index")
+		}
+		if _, ok := x.modes[string(path)]; !ok {
+			continue
+		}
+		paths = append(paths, string(path))
+		fmt.Fprintln(&ids, fields[1])
+	}
+	if len(paths) != len(x.modes) {
+		return errors.New("missing converted file")
+	}
+	cmd := x.command(ctx, "cat-file", "--batch")
+	cmd.Stdin = &ids
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Copy only the resulting blobs, including ones Git found in the source
+	// object directory. The capture stays readable if that repository is pruned.
+	r := bufio.NewReader(out)
+	for _, path := range paths {
+		if err = writeConvertedBlob(r, w, x.modes[path], path); err != nil {
+			break
+		}
+	}
+	out.Close()
+	return errors.Join(err, cmd.Wait())
+}
+
+func writeConvertedBlob(r *bufio.Reader, w *bufio.Writer, mode, path string) error {
+	header, err := r.ReadString('\n')
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(header)
+	if len(fields) != 3 || fields[1] != "blob" {
+		return errors.New("invalid converted blob")
+	}
+	size, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || size < 0 {
+		return errors.New("invalid converted blob size")
+	}
+	fmt.Fprintf(w, "M %s inline %s\ndata %d\n", mode, quotedPath(path), size)
+	if _, err := io.CopyN(w, r, size); err != nil {
+		return err
+	}
+	b, err := r.ReadByte()
+	if err != nil || b != '\n' {
+		return errors.New("incomplete converted blob")
+	}
+	return w.WriteByte('\n')
+}
+func (r *repository) conversionSettings(ctx context.Context, entries map[string]candidate, paths []string) (convert, comparable bool, err error) {
+	r.autocrlf, r.eol = "false", "native"
+	comparable = true
+	raw, err := git(ctx, r.workTree, "config", "--null", "--get-regexp", `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return false, false, err
+		}
+	}
+	for _, entry := range bytes.Split(raw, []byte{0}) {
+		key, v, hasValue := strings.Cut(string(entry), "\n")
+		value := strings.ToLower(v)
+		switch key {
+		case "core.autocrlf":
+			switch {
+			case !hasValue || value == "on" || value == "yes" || value == "true" || value == "1":
+				r.autocrlf = "true"
+			case value == "input":
+				r.autocrlf = "input"
+			default:
+				r.autocrlf = "false"
+			}
+		case "core.eol":
+			if value == "lf" || value == "crlf" || value == "native" {
+				r.eol = value
+			}
+		case "core.attributesfile":
+			comparable = false
+		default:
+			if strings.HasPrefix(key, "filter.") {
+				comparable = false
+			}
+		}
+	}
+	convert = r.autocrlf != "false"
+	for _, c := range entries {
+		if filepath.Base(c.path) == ".gitattributes" {
+			convert = true
+			break
+		}
+	}
+	complete, err := r.readIgnoredAttributes(ctx, entries, paths)
+	if err != nil {
+		return false, false, err
+	}
+	comparable = comparable && complete
+	convert = convert || len(r.ignoredAttributes) > 0
+	for _, dir := range []string{r.gitDir, r.commonDir} {
+		if _, err := os.Stat(filepath.Join(dir, "info", "attributes")); !errors.Is(err, os.ErrNotExist) {
+			comparable = false
+		}
+	}
+	return convert, comparable, nil
+}
