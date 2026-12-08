@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 
 	"gx/internal/gateway"
 	"gx/internal/profile"
@@ -29,21 +30,23 @@ func (n Notice) DisplayLine() string {
 }
 
 type Outcome struct {
-	Kind         string   `json:"kind"`
-	Event        string   `json:"event"`
-	Ran          int      `json:"ran"`
-	Decision     string   `json:"decision"`
-	Reason       *string  `json:"reason"`
-	DecidedBy    *string  `json:"decided_by"`
-	UpdatedInput any      `json:"updated_input"`
-	Context      *string  `json:"additional_context"`
-	Continue     *string  `json:"continue_reason"`
-	Stop         *string  `json:"stop_reason"`
-	Output       *string  `json:"updated_output"`
-	Retry        bool     `json:"retry"`
-	Notices      []Notice `json:"notices"`
-	Refused      bool     `json:"trust_refused"`
-	Skipped      int      `json:"skipped_waiting"`
+	contextCuts            []Notice
+	continueHook, stopHook string
+	Kind                   string   `json:"kind"`
+	Event                  string   `json:"event"`
+	Ran                    int      `json:"ran"`
+	Decision               string   `json:"decision"`
+	Reason                 *string  `json:"reason"`
+	DecidedBy              *string  `json:"decided_by"`
+	UpdatedInput           any      `json:"updated_input"`
+	Context                *string  `json:"additional_context"`
+	Continue               *string  `json:"continue_reason"`
+	Stop                   *string  `json:"stop_reason"`
+	Output                 *string  `json:"updated_output"`
+	Retry                  bool     `json:"retry"`
+	Notices                []Notice `json:"notices"`
+	Refused                bool     `json:"trust_refused"`
+	Skipped                int      `json:"skipped_waiting"`
 }
 
 var aliases = map[string][]string{"shell": {"Bash"}, "read_file": {"Read"}, "write_file": {"Write"}, "edit_file": {"Edit", "MultiEdit"}, "glob_files": {"Glob"}, "grep_files": {"Grep"}, "web_fetch": {"WebFetch"}, "web_search": {"WebSearch"}, "subagent": {"Task", "Agent"}, "ask_user_question": {"AskUserQuestion"}, "skill": {"Skill"}}
@@ -144,14 +147,9 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 			return result, ctx.Err()
 		}
 		result.Ran++
-		result.apply(h, strings.TrimSpace(out), diag, err, ev.Carried)
+		result.apply(h, strings.Trim(out, " \t\r\n"), diag, err, ev.Carried)
 	}
-	if result.Decision == "deny" {
-		result.UpdatedInput = nil
-	}
-	if result.Decision == "proceed" && result.Continue != nil {
-		result.Decision = "continue"
-	}
+	result.finish()
 	recordRun(root, ev, result, false)
 	return result, nil
 }
@@ -171,10 +169,9 @@ func (r *Outcome) vote(id, decision string, reason *string) {
 	}
 }
 func (r *Outcome) addContext(id, text string) {
-	chars := []rune(text)
-	if len(chars) > 10000 {
-		text = string(chars[:10000])
-		r.Notices = append(r.Notices, Notice{"cut", id, id + ": the added context was cut to 10000 characters"})
+	text, cut := cutHookText(text, 10000)
+	if cut {
+		r.contextCuts = append(r.contextCuts, cutNotice(id, "added context"))
 	}
 	if r.Context != nil {
 		text = *r.Context + "\n\n" + text
@@ -190,50 +187,38 @@ func (r *Outcome) fail(h profile.Hook, detail string) {
 }
 func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried bool) {
 	var exit *exec.ExitError
-	if errors.As(runErr, &exit) && exit.ExitCode() == 2 {
-		switch {
-		case canDeny(r.Event):
-			if diag == "" {
-				diag = "blocked by a hook"
-			}
-			r.vote(h.ID, "deny", &diag)
-		case r.Event == "Stop" || r.Event == "SubagentStop":
-			if diag == "" {
-				diag = "A Stop hook asked gx to keep going."
-			}
-			if r.Continue == nil {
-				r.Continue = &diag
-			}
-		case r.Event == "PostToolBatch":
-			if diag == "" {
-				diag = "A hook stopped the turn."
-			}
-			if r.Stop == nil {
-				r.Stop = &diag
-			}
-		case r.Event == "PostToolUse" || r.Event == "PostToolUseFailure":
-			if diag != "" {
-				r.addContext(h.ID, diag)
-			}
-		default:
-			if diag != "" {
-				r.Notices = append(r.Notices, Notice{"message", h.ID, diag})
-			}
+	if errors.Is(runErr, errHookOutputLimit) {
+		r.fail(h, errHookOutputLimit.Error())
+		return
+	}
+	if errors.Is(runErr, context.DeadlineExceeded) {
+		r.fail(h, "timed out")
+		return
+	}
+	if errors.As(runErr, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			detail := fmt.Sprintf("was stopped by signal %d", status.Signal())
+			r.fail(h, withFirstLine(detail, diag))
+			return
 		}
+	}
+	missingScript := (r.Event == "Stop" || r.Event == "SubagentStop") && out == "" && (strings.Contains(diag, "No such file") || strings.Contains(diag, "Can't open"))
+	if errors.As(runErr, &exit) && exit.ExitCode() == 2 && !missingScript {
+		r.exitTwo(h.ID, diag)
 		return
 	}
 	object := strings.HasPrefix(out, "{") && strings.HasSuffix(out, "}")
-	if runErr != nil && (!object || h.OnFailure == "block") {
-		detail := "could not start: " + runErr.Error()
+	var fields answerFields
+	var parsed bool
+	if object {
+		fields, parsed = decodeAnswer(out)
+	}
+	if runErr != nil && (!parsed || h.OnFailure == "block" || !errors.As(runErr, &exit)) {
+		detail, _ := cutHookText(runErr.Error(), 1000)
 		if errors.As(runErr, &exit) {
-			detail = fmt.Sprintf("exited with code %d", exit.ExitCode())
-		}
-		if errors.Is(runErr, context.DeadlineExceeded) {
-			detail = "timed out"
-		}
-		if diag != "" {
-			line, _, _ := strings.Cut(diag, "\n")
-			detail += ": " + line
+			detail = withFirstLine(fmt.Sprintf("exited with code %d", exit.ExitCode()), diag)
+		} else {
+			detail = "could not start: " + detail
 		}
 		r.fail(h, detail)
 		return
@@ -247,148 +232,27 @@ func (r *Outcome) apply(h profile.Hook, out, diag string, runErr error, carried 
 		}
 		return
 	}
-	var a struct {
-		Decision                          string
-		Reason, SystemMessage, StopReason *string
-		Continue                          *bool
-		HookSpecificOutput                struct {
-			HookEventName, PermissionDecision                          string
-			PermissionDecisionReason, AdditionalContext, UpdatedPrompt *string
-			UpdatedInput, UpdatedToolOutput, UpdatedMCPToolOutput      json.RawMessage
-			Retry                                                      bool
-			Decision                                                   struct {
-				Behavior string
-				Message  *string
-			}
-		}
-	}
-	if err := json.Unmarshal([]byte(out), &a); err != nil {
+	if !parsed {
 		r.fail(h, "returned output gx could not read: stdout is not valid JSON")
 		return
 	}
-	v := a.HookSpecificOutput
-	if v.HookEventName != "" && v.HookEventName != r.Event {
-		r.fail(h, "hookEventName does not match "+r.Event)
+	answer, err := readAnswer(fields, r.Event, carried)
+	if err != nil {
+		detail, _ := cutHookText(err.Error(), 1000)
+		r.fail(h, "returned output gx could not read: "+detail)
 		return
 	}
-	if r.Event == "PreToolUse" && len(v.UpdatedInput) > 0 {
-		maxDepth := 256
-		if carried {
-			maxDepth--
-		}
-		if v.UpdatedInput[0] != '{' {
-			r.fail(h, "returned output gx could not read: updatedInput must be an object")
-			return
-		}
-		if ExceedsInputDepth(string(v.UpdatedInput), maxDepth) {
-			r.fail(h, "returned output gx could not read: updatedInput nests too deeply")
-			return
-		}
-	}
-	decision, reason := "proceed", a.Reason
-	switch a.Decision {
-	case "block":
-		switch r.Event {
-		case "Stop", "SubagentStop":
-			if r.Continue == nil {
-				r.Continue = reason
-				if r.Continue == nil {
-					r.Continue = strptr("A Stop hook asked gx to keep going.")
-				}
-			}
-		case "PostToolUse", "PostToolUseFailure":
-			if reason != nil {
-				r.addContext(h.ID, *reason)
-			}
-		case "PostToolBatch":
-			if r.Stop == nil {
-				r.Stop = reason
-				if r.Stop == nil {
-					r.Stop = strptr("A hook stopped the turn.")
-				}
-			}
-		case "PermissionRequest":
-		default:
-			decision = "deny"
-		}
-	case "approve":
-		decision = "allow"
-	}
-	if (r.Event == "PreToolUse" || r.Event == "PreModelSwitch") && v.PermissionDecision != "" {
-		switch v.PermissionDecision {
-		case "allow", "ask", "deny":
-			decision = v.PermissionDecision
-		case "defer":
-			decision = "proceed"
-		default:
-			r.fail(h, "invalid permissionDecision")
-			return
-		}
-		if v.PermissionDecisionReason != nil {
-			reason = v.PermissionDecisionReason
-		}
-	}
-	if r.Event == "PermissionRequest" {
-		decision = "proceed"
-		if v.Decision.Behavior == "allow" || v.Decision.Behavior == "deny" {
-			decision, reason = v.Decision.Behavior, v.Decision.Message
-		}
-	}
-	if decision != "proceed" {
-		allowed := decision == "deny" && canDeny(r.Event) || (decision == "allow" || decision == "ask") && (r.Event == "PreToolUse" || r.Event == "PermissionRequest" && decision == "allow")
-		if allowed {
-			r.vote(h.ID, decision, reason)
-		} else {
-			r.Notices = append(r.Notices, Notice{"dropped", h.ID, fmt.Sprintf("%s returned %s, which %s does not accept", h.ID, decision, r.Event)})
-		}
-	}
-	if a.SystemMessage != nil {
-		r.Notices = append(r.Notices, Notice{"message", h.ID, *a.SystemMessage})
-	}
-	if a.Continue != nil && !*a.Continue && r.Stop == nil {
-		switch r.Event {
-		case "PreToolUse", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PostToolBatch":
-			r.Stop = a.StopReason
-			if r.Stop == nil {
-				r.Stop = strptr("A hook stopped the turn.")
-			}
-		}
-	}
-	if v.AdditionalContext != nil {
-		switch r.Event {
-		case "Stop", "SubagentStop":
-			if r.Continue == nil {
-				r.Continue = v.AdditionalContext
-			}
-		case "PreToolUse", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "SubagentStart", "SessionStart", "PostModelSwitch", "PreCompact":
-			r.addContext(h.ID, *v.AdditionalContext)
-		}
-	}
-	if r.UpdatedInput == nil {
-		if r.Event == "PreToolUse" && len(v.UpdatedInput) > 0 {
-			r.UpdatedInput = v.UpdatedInput
-		} else if r.Event == "UserPromptSubmit" && v.UpdatedPrompt != nil {
-			r.UpdatedInput = *v.UpdatedPrompt
-		}
-	}
-	if r.Event == "PermissionDenied" {
-		r.Retry = r.Retry || v.Retry
-	}
-	if r.Event == "PostToolUse" && r.Output == nil {
-		value := v.UpdatedToolOutput
-		if value == nil {
-			value = v.UpdatedMCPToolOutput
-		}
-		if value != nil {
-			var text string
-			if value[0] != '"' || json.Unmarshal(value, &text) != nil {
-				text = string(value)
-			}
-			r.Output = &text
-		}
-	}
+	r.mergeAnswer(h.ID, answer)
 }
-func strptr(s string) *string { return &s }
+
+func withFirstLine(detail, diag string) string {
+	if diag == "" {
+		return detail
+	}
+	line, _, _ := strings.Cut(diag, "\n")
+	line, _ = cutHookText(line, 1000)
+	return detail + ": " + line
+}
 
 // ExceedsInputDepth counts JSON containers outside quoted strings.
 func ExceedsInputDepth(input string, limit int) bool {
