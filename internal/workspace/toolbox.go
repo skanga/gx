@@ -94,7 +94,7 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		if movableTool(target) {
 			return nil, errors.New("toolbox run arguments must be an object")
 		}
-		return nil, fmt.Errorf("no tool named %q in toolbox", target)
+		return nil, model.ToolNotInToolbox(target)
 	}
 	if kind := stringsArg["kind"]; kind != "" && kind != "skill" && kind != "tool" && kind != "mcp_server" {
 		return nil, fmt.Errorf("no %s named %q in the toolbox menu", kind, target)

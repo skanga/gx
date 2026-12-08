@@ -310,8 +310,30 @@ func TestEditorLaunchWorkspaceOverrides(t *testing.T) {
 }
 
 func TestEditorSwitchWhileChildWorks(t *testing.T) {
+	testEditorSwitchWhileChildWorks(t, false)
+}
+
+func TestEditorAddsFirstServerWhileChildWorks(t *testing.T) {
+	testEditorSwitchWhileChildWorks(t, true)
+}
+
+func testEditorSwitchWhileChildWorks(t *testing.T, addServer bool) {
 	type obj = map[string]any
 	storage, root := t.TempDir(), testutil.Workspace(t)
+	wire := filepath.Join(storage, "wire")
+	var servers []obj
+	if addServer {
+		python, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip(err)
+		}
+		script, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = []obj{{"name": "fixture", "command": python, "args": []string{script}, "env": []obj{{"name": "MODE", "value": "modern"}, {"name": "WIRE", "value": wire}, {"name": "EXPECTED_DIR", "value": root}}, "_meta": obj{"fx": obj{"shared": false, "alwaysLoaded": false}}}}
+	}
+	const runEcho = `{"run":"mcp_fixture_echo","arguments":{"text":"hello","count":3,"items":["x",2]}}`
 	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("child tool result"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +383,22 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 				case <-r.Context().Done():
 					return nil, r.Context().Err()
 				}
+				if addServer {
+					tool("child-echo", "toolbox", runEcho)
+				} else {
+					tool("read-id", "read_file", `{"path":"note.txt"}`)
+				}
+			case last.Role == "tool" && last.ToolCallID == "child-echo":
+				if !strings.Contains(last.Content, "No tool named mcp_fixture_echo is in the toolbox. Use toolbox search to find it.") {
+					t.Errorf("child toolbox result: %q", last.Content)
+				}
 				tool("read-id", "read_file", `{"path":"note.txt"}`)
+			case last.Role == "user" && strings.HasPrefix(last.Content, "Use the new server"):
+				tool("parent-echo", "toolbox", runEcho)
+			case last.Role == "tool" && last.ToolCallID == "parent-echo":
+				if !strings.Contains(last.Content, "STDIO_ECHO_OK") {
+					t.Errorf("parent toolbox result: %q", last.Content)
+				}
 			case last.Role == "tool" && last.ToolCallID == "read-id":
 				if !strings.Contains(last.Content, "child tool result") {
 					return nil, fmt.Errorf("missing child tool result: %s", last.Content)
@@ -436,11 +473,18 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 	request("cancel", "session/cancel", obj{"sessionId": id})
 	reply()
 	reply()
-	request("reload", "session/load", obj{"sessionId": id, "cwd": root})
+	reload := obj{"sessionId": id, "cwd": root}
+	if addServer {
+		reload["mcpServers"] = servers
+	}
+	request("reload", "session/load", reload)
 	reply()
 	data, err := os.ReadFile(trace)
 	if err != nil || !strings.Contains(string(data), fmt.Sprintf("event=model_catalog_refresh_skipped session=%s reason=subagents_working", id)) {
 		t.Fatal("reload did not record deferred catalog refresh", err)
+	}
+	if addServer && strings.Contains(string(data), "event=reload_mcp_in_place") {
+		t.Fatal("initial server addition reported an in-place reload")
 	}
 	for _, cfg := range [][2]string{{"provider", "remote"}, {"model", "remodeled"}} {
 		request("set", "session/set_config_option", obj{"sessionId": id, "configId": cfg[0], "value": cfg[1]})
@@ -449,6 +493,17 @@ func TestEditorSwitchWhileChildWorks(t *testing.T) {
 	close(release)
 	prompt("next", "follow up")
 	reply()
+	if addServer {
+		if _, err := os.Stat(wire); !os.IsNotExist(err) {
+			t.Fatal("new server started before parent requested it", err)
+		}
+		prompt("parent", "Use the new server")
+		reply()
+		data, err := os.ReadFile(wire)
+		if err != nil || strings.Count(string(data), "tools/call") != 1 {
+			t.Fatal("expected one call to the added MCP server", string(data), err)
+		}
+	}
 	close(observations)
 	counts := map[observation]int{}
 	for o := range observations {

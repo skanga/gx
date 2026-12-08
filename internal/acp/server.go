@@ -505,6 +505,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Session not found"}
 			}
 		}
+		reloadInPlace := false
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
 		v := s.active
@@ -518,6 +519,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if v != nil && id == v.a.Session.ID() {
 			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
 				s.stopPrompt(agent.ErrEditorReconnect)
+				reloadInPlace = v.a.EditorChildrenWorking() && v.a.MCP.Configured()
 				count, err := v.a.InterruptEditorApprovalWaits()
 				if err != nil {
 					return nil, &rpcError{-32603, err.Error()}
@@ -582,7 +584,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		if v.a.MCP == nil {
 			v.a.MCP = new(mcp.Runtime)
-		} else {
+		} else if !reloadInPlace {
 			v.a.MCP.Close()
 		}
 		if s.editorInput != 0 {
@@ -595,6 +597,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		v.a.MCP.EditorInventory = nil
 		if inventory != nil {
 			v.a.MCP.EditorInventory = &v.inventory
+		}
+		if reloadInPlace {
+			s.trace.line("acp", "event=reload_mcp_in_place session=%s reason=subagents_working", id)
+			if _, err := v.a.MCP.Refresh(ctx, s.opts.Storage, v.a.Workspace.LaunchDirectory); err != nil {
+				return nil, &rpcError{-32603, "MCP servers could not be reloaded: " + err.Error()}
+			}
 		}
 		if p.Method != "session/new" {
 			if err := s.reportUndelivered(v.a.Session); err != nil {

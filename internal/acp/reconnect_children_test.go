@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,8 +90,8 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				answer.Calls[0].ID = name
 				return answer
 			})
-			var output bytes.Buffer
-			s := server{initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
+			var output, trace bytes.Buffer
+			s := server{trace: editorTrace{out: &trace}, initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
 			s.opts.Open = func(_ context.Context, cwd, _ string) (*agent.Agent, error) {
 				w, err := workspace.Open(cwd, "")
 				if err != nil {
@@ -164,12 +166,30 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 			if !keep {
 				kept, stopped = stopped, kept
 			}
+			processLogs := func() []string {
+				t.Helper()
+				paths, err := filepath.Glob(wire + kept + ".*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.DeleteFunc(paths, func(path string) bool {
+					_, err := strconv.Atoi(strings.TrimPrefix(path, wire+kept+"."))
+					return err != nil
+				})
+			}
+			originalProcesses := processLogs()
+			if len(originalProcesses) == 0 {
+				t.Fatal("missing original server process")
+			}
 			next := []object{editor(kept, "parallel-shell"), editor("added", "modern")}
 			if keep {
 				next = append(next, editor(stopped, "modern"))
 			}
 			params["mcpServers"] = next
 			request(method, params)
+			if !strings.Contains(trace.String(), fmt.Sprintf("event=reload_mcp_in_place session=%s reason=subagents_working", params["sessionId"])) {
+				t.Fatalf("missing in-place reload trace: %s", trace.String())
+			}
 			if !strings.Contains(output.String(), `"stopReason":"cancelled"`) {
 				t.Fatalf("original prompt did not end as cancelled: %s", output.String())
 			}
@@ -208,6 +228,9 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 			case <-s.active.done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("new prompt did not drain the retained host")
+			}
+			if current := processLogs(); !slices.Equal(originalProcesses, current) {
+				t.Fatalf("reload restarted unchanged MCP server: %v -> %v", originalProcesses, current)
 			}
 			for _, name := range []string{kept, stopped} {
 				log := methods(name)

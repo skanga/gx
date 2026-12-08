@@ -1416,6 +1416,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 	}
+	if outerName == "toolbox" && w.MCP == nil && strings.HasPrefix(call.Name, "mcp_") {
+		return a.recordSkipped(call, "error", model.ToolNotInToolbox(call.Name).Error())
+	}
 	mode := a.PermissionMode()
 	mcpDecision := ""
 	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
@@ -1443,7 +1446,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		}
 		if mcpDecision == "deny" {
 			if outerName == "toolbox" && rules.DenyAll(call.Name) {
-				return a.recordSkipped(call, "error", fmt.Sprintf("No tool named %s is in the toolbox. Use toolbox search to find it.", model.ContextScalar(call.Name)))
+				return a.recordSkipped(call, "error", model.ToolNotInToolbox(call.Name).Error())
 			}
 			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}

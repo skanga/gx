@@ -315,7 +315,7 @@ func (r *Runtime) owner(alias string) (*Server, error) {
 		}
 	}
 	if owner == nil {
-		return nil, fmt.Errorf("unknown MCP tool %q", alias)
+		return nil, model.ToolNotInToolbox(alias)
 	}
 	return owner, nil
 }
@@ -600,7 +600,7 @@ func (r *Runtime) find(alias string) (Match, error) {
 		if _, wasKnown := r.reserved[alias]; wasKnown {
 			return Match{}, fmt.Errorf("%s is no longer available. Use toolbox search to find current tools.", alias)
 		}
-		return Match{}, fmt.Errorf("no tool named %q on MCP server %s", alias, s.Name)
+		return Match{}, model.ToolNotInToolbox(alias)
 	}
 	return m, nil
 }
