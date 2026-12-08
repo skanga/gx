@@ -167,20 +167,9 @@ func parseGrokSettings(raw []byte) *GrokSettings {
 func FetchGrokUsage(ctx context.Context, storage, period string, progress UsageProgress) UsageReport {
 	r := UsageReport{Kind: "usage", Schema: 2, Source: "ai_gateway", Period: period, Models: []ModelUsage{}}
 	path := filepath.Join(storage, "grok-auth.json")
-	raw, err := ReadSessionFile(path, (64<<10)+8192)
-	if err != nil {
-		return r.problem("unavailable", "no_gateway_sign_in")
-	}
-	defer clear(raw)
-	var login struct {
-		Version int
-		Token   string `json:"access_token"`
-		Refresh string `json:"refresh_token"`
-		Account string `json:"account_id"`
-		Expires int64  `json:"expires_at_ms"`
-	}
+	login, err := readGrokSession(path)
 	now := time.Now().UnixMilli()
-	if len(raw) > 64<<10 || json.Unmarshal(raw, &login) != nil || login.Refresh == "" || login.Version != 1 || login.Expires <= now || !validKey([]byte(login.Token)) || len(login.Account) > 1024 || !validKey([]byte(login.Account)) {
+	if err != nil || *login.Expires <= now {
 		return r.problem("unavailable", "no_gateway_sign_in")
 	}
 	r.Source = "grok"

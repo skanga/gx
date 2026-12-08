@@ -52,7 +52,7 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 	verb, args := command[0], command[1:]
 	usage := "gx login [codex | vercel [--api-key] | google [--api-key]]"
 	if verb == "logout" {
-		usage = "gx logout [codex | vercel | google [--disconnect]]"
+		usage = "gx logout [codex | vercel | grok | google [--disconnect]]"
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
@@ -76,6 +76,27 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 		if warning != "" {
 			fmt.Fprintln(os.Stderr, warning)
+		}
+		return true, err
+	}
+	if verb == "logout" && len(args) == 1 && args[0] == "grok" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		result, err := gateway.GrokLogout(ctx)
+		if result.Deleted {
+			fmt.Println("Signed out of Grok.")
+		} else if err == nil {
+			fmt.Println("No Grok login session found.")
+		}
+		if result.Unconfirmed {
+			msg := "gx logout: local Grok session removed, but remote revocation could not be confirmed"
+			if !result.Deleted {
+				msg = "gx logout: an earlier Grok sign-out could not be confirmed"
+			}
+			if result.RetryKept {
+				msg += "; gx will try again later"
+			}
+			fmt.Fprintln(os.Stderr, msg)
 		}
 		return true, err
 	}

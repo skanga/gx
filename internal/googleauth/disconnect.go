@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,74 +19,11 @@ import (
 const RevocationsFile = "google-revocations.json"
 const revokeEndpoint = "https://oauth2.googleapis.com/revoke"
 
-type pendingToken struct {
-	Token string `json:"refresh_token"`
-	Saved int64  `json:"saved_at_ms"`
-}
-type pendingTokens struct {
-	Version int            `json:"version"`
-	Entries []pendingToken `json:"entries"`
-}
-
-func loadPending(path string) ([]pendingToken, error) {
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	raw, err := gateway.ReadSessionFile(path, recordLimit+8192)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer clear(raw)
-	var q pendingTokens
-	if len(raw) > recordLimit || json.Unmarshal(raw, &q) != nil || q.Version != 1 || len(q.Entries) > 8 {
-		return nil, errors.New("invalid saved Google disconnects")
-	}
-	for _, item := range q.Entries {
-		if !validStoredText(item.Token) {
-			return nil, errors.New("invalid saved Google disconnect")
-		}
-	}
-	return q.Entries, nil
-}
-func savePending(path string, items []pendingToken) error {
-	if len(items) == 0 {
-		if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		return filelock.SyncDir(filepath.Dir(path))
-	}
-	raw, err := json.Marshal(pendingTokens{Version: 1, Entries: items})
-	if err != nil {
-		return err
-	}
-	defer clear(raw)
-	if len(raw) > recordLimit {
-		return errors.New("saved Google disconnects exceed the file limit")
-	}
-	return gateway.WritePrivateFile(path, raw)
-}
-
-// enqueueRevocation is called under the session lock so sign-in and disconnect
-// cannot overwrite each other's pending tokens.
-func enqueueRevocation(queue, token string) ([]pendingToken, error) {
+func enqueueRevocation(path, token string) ([]gateway.PendingToken, error) {
 	if !validStoredText(token) {
 		return nil, errInvalidResponse
 	}
-	items, err := loadPending(queue)
-	if err != nil {
-		return nil, err
-	}
-	items = slices.DeleteFunc(items, func(i pendingToken) bool { return i.Token == token })
-	items = append(items, pendingToken{Token: token, Saved: time.Now().UnixMilli()})
-	items = items[max(0, len(items)-8):]
-	return items, savePending(queue, items)
+	return gateway.KeepPendingToken(path, token)
 }
 
 func revoke(ctx context.Context, client *http.Client, token string) error {
@@ -175,7 +111,7 @@ func disconnect(ctx context.Context, path string, c *http.Client) (string, strin
 			notice = "Disconnected your Google Account."
 		}
 		if queueErr == nil && warning == "" {
-			cleanupErr = savePending(queue, items[:len(items)-1])
+			cleanupErr = gateway.SavePendingTokens(queue, items[:len(items)-1])
 		}
 	}
 	if plan {
@@ -210,7 +146,7 @@ func retryDisconnect(ctx context.Context, path string, c *http.Client) error {
 		return err
 	}
 	defer lock.Close()
-	items, err := loadPending(queue)
+	items, err := gateway.LoadPendingTokens(queue)
 	if err != nil || len(items) == 0 {
 		return err
 	}
@@ -218,21 +154,6 @@ func retryDisconnect(ctx context.Context, path string, c *http.Client) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	now := time.Now()
-	for len(items) > 0 {
-		item := &items[0]
-		item.Saved = min(item.Saved, now.UnixMilli())
-		if item.Saved >= now.Add(-30*24*time.Hour).UnixMilli() && !includesToken(r, item.Token) {
-			if err := revoke(ctx, c, item.Token); err != nil {
-				return errors.Join(err, savePending(queue, items))
-			}
-		}
-		items = items[1:]
-		if err := savePending(queue, items); err != nil {
-			return err
-		}
-	}
-	return nil
+	remoteErr, storageErr := gateway.RetryPendingTokens(ctx, queue, items, func(token string) bool { return includesToken(r, token) }, func(ctx context.Context, token string) error { return revoke(ctx, c, token) })
+	return errors.Join(remoteErr, storageErr)
 }

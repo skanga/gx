@@ -3,6 +3,7 @@ package googleauth
 import (
 	"context"
 	"errors"
+	"gx/internal/gateway"
 	"io"
 	"net/http"
 	"os"
@@ -56,7 +57,7 @@ func TestRetryDisconnectSkipsLiveAndExpiredGrants(t *testing.T) {
 	path := refreshFixture(t)
 	queue := filepath.Join(filepath.Dir(path), RevocationsFile)
 	now := time.Now()
-	if err := savePending(queue, []pendingToken{{"old-refresh", now.UnixMilli()}, {"expired", now.Add(-31 * 24 * time.Hour).UnixMilli()}}); err != nil {
+	if err := gateway.SavePendingTokens(queue, []gateway.PendingToken{{Token: "old-refresh", Saved: now.UnixMilli()}, {Token: "expired", Saved: now.Add(-31 * 24 * time.Hour).UnixMilli()}}); err != nil {
 		t.Fatal(err)
 	}
 	c := &http.Client{Transport: refreshTransport(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected revocation"); return nil, nil })}
@@ -82,7 +83,7 @@ func TestCancelledExchangeRetainsOnlyUnusedGrantForRevocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			queue := filepath.Join(filepath.Dir(path), RevocationsFile)
-			items, err := loadPending(queue)
+			items, err := gateway.LoadPendingTokens(queue)
 			if err != nil || len(items) != 1 || items[0].Token != token {
 				t.Fatal("discarded grant missing from queue", err)
 			}
@@ -116,7 +117,7 @@ func TestMalformedGrantPreservesPendingRevocations(t *testing.T) {
 	if _, err := enqueueRevocation(queue, "invalid\n"); !errors.Is(err, errInvalidResponse) {
 		t.Fatal(err)
 	}
-	items, err := loadPending(queue)
+	items, err := gateway.LoadPendingTokens(queue)
 	if err != nil || len(items) != 1 || items[0].Token != "pending" {
 		t.Fatal("pending grant lost", err)
 	}
@@ -126,7 +127,7 @@ func TestGoogleRecordsRejectAdditionalHardLinks(t *testing.T) {
 	path := refreshFixture(t)
 	dir := filepath.Dir(path)
 	queue := filepath.Join(dir, RevocationsFile)
-	if err := savePending(queue, []pendingToken{{Token: "fixture", Saved: time.Now().UnixMilli()}}); err != nil {
+	if err := gateway.SavePendingTokens(queue, []gateway.PendingToken{{Token: "fixture", Saved: time.Now().UnixMilli()}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{path, queue} {
@@ -137,7 +138,7 @@ func TestGoogleRecordsRejectAdditionalHardLinks(t *testing.T) {
 	if _, err := loadRecord(path); err == nil {
 		t.Fatal("accepted linked Google session")
 	}
-	if _, err := loadPending(queue); err == nil {
+	if _, err := gateway.LoadPendingTokens(queue); err == nil {
 		t.Fatal("accepted linked revocation queue")
 	}
 }

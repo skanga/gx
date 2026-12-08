@@ -1619,6 +1619,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go func() {
 		defer close(revocationsDone)
 		_, _ = gateway.RetryVercelSignOuts(turns)
+		_ = gateway.RetryGrokSignOuts(turns)
 		_ = googleauth.RetryDisconnect(turns)
 		mcp.RetrySignOuts(turns, t.Storage)
 	}()
