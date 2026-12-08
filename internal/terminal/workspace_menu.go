@@ -110,7 +110,7 @@ func (c *composer) updateWorkspaceActions() {
 	if !ok {
 		return
 	}
-	query = strings.TrimSpace(query)
+	query = strings.ToLower(strings.TrimSpace(query))
 	for _, action := range []string{"list", "add", "remove", "clear"} {
 		if strings.HasPrefix(action, query) {
 			c.workspaceActions = append(c.workspaceActions, action)

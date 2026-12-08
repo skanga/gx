@@ -90,7 +90,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound")
+	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -212,11 +212,16 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		m.allowlistArguments(query)
 		return
 	}
-	if m.command == "/permissions" || m.command == "/sound" {
-		options := []string{"ask", "auto", "full-access", "reset", "remember", "revoke"}
-		if m.command == "/sound" {
-			options = []string{"on", "off", "max"}
-		}
+	var options []string
+	switch m.command {
+	case "/permissions":
+		options = []string{"ask", "auto", "remember", "revoke", "full-access", "reset"}
+	case "/sound":
+		options = []string{"on", "off", "max"}
+	case "/statusline":
+		options = []string{"context", "session", "workspace"}
+	}
+	if options != nil {
 		for _, mode := range options {
 			if strings.HasPrefix(mode, strings.ToLower(strings.TrimSpace(query))) {
 				m.items = append(m.items, slashCommand{name: mode})
