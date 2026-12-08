@@ -75,10 +75,7 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 	if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		// A racing conversion can publish the snapshot before we take its lock.
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			var family legacyFamilyImport
-			if report != nil {
-				family.root = id
-			}
+			family := legacyFamilyImport{root: id, bulk: report != nil}
 			defer family.close()
 			err = s.importLegacy(source, repo, id, rebind, nil, &family)
 			fresh = err == nil
@@ -120,9 +117,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
-	if child == nil {
-		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
-	}
+	state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
 	var hasTerminal bool
 	var children []legacyChild
 	var savedRules *savedPermissionState
@@ -186,7 +181,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
 		return err
 	}
-	if family.root != "" {
+	if family.bulk {
 		if err := family.checkResultFiles(dir, id, state.Operations); err != nil {
 			return err
 		}
@@ -200,9 +195,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			}
 		}
 	}
-	if len(family.leftOut) > 0 {
-		state.LegacyCleanupFingerprint = ""
-	}
+
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
 		state.SavedPermissions = savedRules
@@ -218,6 +211,12 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if hasTerminal {
 		if err := s.importLegacyTerminal(dir, family); err != nil {
 			return err
+		}
+	}
+	for _, file := range family.leftOut {
+		if file.Member == id {
+			state.LegacyOmittedFiles = append(state.LegacyOmittedFiles, file.File)
+			state.LegacyCleanupFingerprint = ""
 		}
 	}
 	activity := max(time.UnixMilli(m.Updated).UnixNano(), state.ActiveAt)

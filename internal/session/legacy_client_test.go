@@ -59,7 +59,7 @@ func TestLegacyClientKeepsUnrepresentedSource(t *testing.T) {
 			t.Fatalf("expected display identity from %s", raw)
 		}
 		source := inspectLegacyCleanupSource(dir)
-		if source.savedSideFiles(dir, &state) {
+		if source.savedSideFiles(dir, filepath.Dir(filepath.Dir(dir)), "", &state) {
 			t.Fatalf("cleanup accepted a lossy import of %s", raw)
 		}
 	}

@@ -82,7 +82,7 @@ func TestCleanupVerifiesAttachmentAndResultBytes(t *testing.T) {
 	verify := func(want bool) {
 		t.Helper()
 		source := inspectLegacyCleanupSource(dir)
-		if source.fingerprint == "" || source.savedSideFiles(dir, &state) != want {
+		if source.fingerprint == "" || source.savedSideFiles(dir, filepath.Dir(filepath.Dir(dir)), "", &state) != want {
 			t.Fatal("unexpected cleanup verdict", want)
 		}
 	}

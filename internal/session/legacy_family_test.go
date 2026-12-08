@@ -33,6 +33,9 @@ func TestResumeLegacyFamily(t *testing.T) {
 	}
 	registry := filepath.Join(base, parent, "subagent")
 	requireOK(t, os.MkdirAll(registry, 0700))
+	owner := filepath.Join(base, child, "subagent")
+	requireOK(t, os.MkdirAll(owner, 0700))
+	save(filepath.Join(owner, "owner.json"), map[string]any{"schema_version": 1, "parent_id": parent})
 	entry := func(name, id string) map[string]any {
 		return map[string]any{"id": id, "kind": "persistent", "persistent": map[string]string{"agent": name, "instructions": "Inspect changes."}, "phase": "idle", "work_generation": 1, "active": nil, "last_work_id": "saved-work", "last_request_fingerprint": nil, "last_outcome": "completed", "last_failure": nil}
 	}
@@ -55,8 +58,29 @@ func TestResumeLegacyFamily(t *testing.T) {
 	s, err := OpenStoredID(root, repo, parent)
 	requireOK(t, err)
 	requireOK(t, s.Close())
+	lock, err = filelock.Try(filepath.Join(base, child, "session.lock"))
+	requireOK(t, err)
+	held, err := ConvertLegacySessions(root)
+	requireOK(t, lock.Close())
+	requireOK(t, err)
+	if len(held.Kept) != 1 || held.Kept[0].ID != child {
+		t.Fatal(held)
+	}
+	if _, err := os.Stat(filepath.Join(base, parent)); !os.IsNotExist(err) {
+		t.Fatal("verified parent should be cleaned", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, child)); err != nil {
+		t.Fatal("busy child should be kept", err)
+	}
+	report, err := ConvertLegacySessions(root)
+	requireOK(t, err)
+	if report.Converted != 0 || len(report.Skipped) != 0 || len(report.Kept) != 0 {
+		t.Fatal(report)
+	}
 	for _, id := range []string{parent, child} {
-		requireOK(t, os.RemoveAll(filepath.Join(base, id)))
+		if _, err := os.Stat(filepath.Join(base, id)); !os.IsNotExist(err) {
+			t.Fatalf("uncleaned member %s: %v", id, err)
+		}
 	}
 	s, err = OpenStoredID(root, repo, parent)
 	requireOK(t, err)

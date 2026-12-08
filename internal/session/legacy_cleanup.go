@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -15,6 +17,7 @@ import (
 
 	"gx/internal/attachment"
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 )
 
 // Flat roots use fx's metadata fingerprint. Native snapshots additionally
@@ -34,7 +37,7 @@ func inspectLegacyCleanupSource(dir string) legacyCleanupSource {
 	var source legacyCleanupSource
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal" || name == "client" || name == "logs") {
+		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal" || name == "client" || name == "logs" || name == "subagent") {
 			if source.sideFiles == nil {
 				source.sideFiles = make(map[string][sha256.Size]byte)
 			}
@@ -125,7 +128,7 @@ func (source *legacyCleanupSource) hashSideFiles(dir, folder string, digest hash
 
 // A source can contain an unattached image or a result whose handle failed
 // validation during replay. Verify each file against the published snapshot.
-func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bool {
+func (source legacyCleanupSource) savedSideFiles(dir, profile, parent string, state *snapshot) bool {
 	if source.sideFiles == nil {
 		return true
 	}
@@ -138,6 +141,36 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 			delete(source.sideFiles, name)
 		}
 	}
+	if _, ok := source.sideFiles["subagent/children.json"]; ok {
+		children, err := readLegacyChildren(filepath.Join(dir, "subagent"), filepath.Base(dir))
+		if err != nil {
+			return false
+		}
+		for _, c := range children {
+			if c.Persistent == nil || state.Children[c.Persistent.Agent] != c.ID {
+				return false
+			}
+		}
+		delete(source.sideFiles, "subagent/children.json")
+	}
+	if sum, ok := source.sideFiles["subagent/children.lock"]; ok && sum == sha256.Sum256(nil) {
+		delete(source.sideFiles, "subagent/children.lock")
+	}
+	if sum, ok := source.sideFiles["subagent/owner.json"]; ok && parent != "" {
+		f, err := openSnapshotFile(filepath.Join(dir, "subagent", "owner.json"))
+		if err != nil {
+			return false
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 512<<10))
+		f.Close()
+		var fields map[string]json.RawMessage
+		var version int
+		var owner string
+		if err != nil || sha256.Sum256(raw) != sum || !jsonwire.ValidWithinDepth(string(raw), 2) || json.Unmarshal(raw, &fields) != nil || len(fields) != 2 || json.Unmarshal(fields["schema_version"], &version) != nil || version != 1 || json.Unmarshal(fields["parent_id"], &owner) != nil || owner != parent {
+			return false
+		}
+		delete(source.sideFiles, "subagent/owner.json")
+	}
 	const prompt = "client/system-prompt.txt"
 	if original, ok := source.sideFiles[prompt]; ok && sha256.Sum256([]byte(state.ClientPrompt)) == original {
 		delete(source.sideFiles, prompt)
@@ -148,7 +181,7 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 	}
 	for _, msg := range state.Messages {
 		pack := "tool-results/" + msg.ToolImageHandle
-		if original, ok := source.sideFiles[pack]; ok && savedLegacyImagePack(dir, msg.ToolImageHandle, original) {
+		if original, ok := source.sideFiles[pack]; ok && savedLegacyImagePack(profile, filepath.Base(dir), msg.ToolImageHandle, original) {
 			delete(source.sideFiles, pack)
 		}
 		for _, im := range msg.Images {
@@ -173,7 +206,7 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 			continue
 		}
 		replay := "logs/commands/" + r.Replay
-		if original, ok := source.sideFiles[replay]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), r.ReplayFile, original) {
+		if original, ok := source.sideFiles[replay]; ok && savedLegacyReplay(profile, r.ReplayFile, original) {
 			delete(source.sideFiles, replay)
 		}
 		if r.ResultMetadata == nil || !r.HasBody {
@@ -193,13 +226,12 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 		}
 		for handle, filename := range out.Replays {
 			path := "logs/commands/" + handle
-			if original, ok := source.sideFiles[path]; ok && savedLegacyReplay(filepath.Dir(filepath.Dir(dir)), filename, original) {
+			if original, ok := source.sideFiles[path]; ok && savedLegacyReplay(profile, filename, original) {
 				delete(source.sideFiles, path)
 			}
 		}
 	}
 	if len(source.terminalDirs) > 0 {
-		profile := filepath.Dir(filepath.Dir(dir))
 		owner := filepath.Join(profile, "terminal", filepath.Base(dir))
 		for _, parent := range []string{filepath.Dir(owner), owner} {
 			if err := checkStoreDirectory(parent); err != nil {
@@ -234,7 +266,7 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 
 // Cleanup is best effort after durable publication. Detach the entire
 // directory under the source lease before unlinking its files.
-func cleanLegacyRoot(dir, fingerprint string, state *snapshot) {
+func cleanLegacyRoot(dir, profile, parent, fingerprint string, state *snapshot) {
 	if fingerprint == "" {
 		return
 	}
@@ -257,7 +289,7 @@ func cleanLegacyRoot(dir, fingerprint string, state *snapshot) {
 		return
 	}
 	source := inspectLegacyCleanupSource(dir)
-	if source.fingerprint != fingerprint || !source.savedSideFiles(dir, state) {
+	if source.fingerprint != fingerprint || !source.savedSideFiles(dir, profile, parent, state) {
 		return
 	}
 	current, err := os.Lstat(dir)
@@ -286,4 +318,59 @@ func cleanLegacyRoot(dir, fingerprint string, state *snapshot) {
 		return
 	}
 	os.RemoveAll(stage)
+}
+
+func legacySnapshotFromBuckets(buckets []string, id string) (snapshot, error) {
+	for _, bucket := range buckets {
+		f, err := openSnapshotFile(filepath.Join(bucket, id+".json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return snapshot{}, err
+		}
+		state, err := decodeSnapshot(f, id)
+		f.Close()
+		return state, err
+	}
+	return snapshot{}, os.ErrNotExist
+}
+
+// Each converted member can be cleaned once its native copy is published.
+// A child lives in its parent's private profile, including its side files.
+func cleanLegacyFamily(source, profile, parent string, state *snapshot, depth int) {
+	if depth > maxChildDepth {
+		return
+	}
+	id := filepath.Base(source)
+	if len(state.Children) > 0 {
+		agents, err := childProfile(profile, id, false)
+		if err != nil {
+			return
+		}
+		base, err := sessionCatalogDir(agents)
+		if err != nil {
+			return
+		}
+		buckets, err := catalogBuckets(base)
+		if err != nil {
+			return
+		}
+		complete := true
+		for _, child := range state.Children {
+			if !validID(child) || child == id {
+				return
+			}
+			saved, err := legacySnapshotFromBuckets(buckets, child)
+			if err != nil || saved.ChildWork == nil {
+				complete = false
+				continue
+			}
+			cleanLegacyFamily(filepath.Join(filepath.Dir(source), child), agents, id, &saved, depth+1)
+		}
+		if !complete {
+			return
+		}
+	}
+	cleanLegacyRoot(source, profile, parent, state.LegacyCleanupFingerprint, state)
 }

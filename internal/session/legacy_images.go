@@ -194,9 +194,9 @@ func restoreFXImages(dir string, saved []legacyPromptImage) ([]model.Image, erro
 	return images, nil
 }
 
-func savedLegacyImagePack(source, handle string, original [sha256.Size]byte) bool {
-	dir := filepath.Dir(filepath.Dir(source))
-	for _, part := range []string{"session-files", filepath.Base(source), "images"} {
+func savedLegacyImagePack(profile, id, handle string, original [sha256.Size]byte) bool {
+	dir := profile
+	for _, part := range []string{"session-files", id, "images"} {
 		dir = filepath.Join(dir, part)
 		if err := checkStoreDirectory(dir); err != nil {
 			return false
