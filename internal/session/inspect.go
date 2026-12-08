@@ -35,7 +35,7 @@ type InspectCall struct {
 	ProviderResult json.RawMessage `json:"provider_result,omitempty"`
 }
 type ResultMetadata struct {
-	Handle         string          `json:"output_handle"`
+	Handle         string          `json:"output_handle,omitempty"`
 	Preview        *string         `json:"preview,omitempty"`
 	Truncated      bool            `json:"truncated"`
 	ProviderNative bool            `json:"provider_native"`

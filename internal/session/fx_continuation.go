@@ -1,0 +1,159 @@
+package session
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"path/filepath"
+)
+
+// fx can copy a stopped turn in full, extend it with new steps, or abandon a
+// continuation. Read the markers before importing any messages or artifacts.
+type fxLogTurn struct {
+	number     uint64
+	prompt     [sha256.Size]byte
+	user       bool
+	continued  bool
+	extends    bool
+	ended      bool
+	terminal   bool
+	stopped    bool
+	superseded bool
+	skip, join bool
+	crashes    uint8
+}
+
+func readFXConversation(dir, id string, writable bool, visit func(fxRecord, *fxLogTurn) error) (Summary, bool, error) {
+	f, err := openSnapshotFile(filepath.Join(dir, "log.jsonl"))
+	if err != nil {
+		return Summary{}, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Summary{}, false, err
+	}
+	size := info.Size()
+	var goodBytes int64
+	var turns []*fxLogTurn
+	var current *fxLogTurn
+	var last uint64
+	_, _, err = scanFXJournal(io.NewSectionReader(f, 0, size), size, id, &goodBytes, func(r fxRecord) error {
+		switch r.Kind {
+		case "turn_started":
+			if current != nil || r.Turn <= last {
+				return ErrInvalidSessionFormat
+			}
+			last = r.Turn
+			current = &fxLogTurn{number: r.Turn}
+			turns = append(turns, current)
+		case "item":
+			if current == nil || r.Turn != current.number {
+				return ErrInvalidSessionFormat
+			}
+			switch r.Type {
+			case "user":
+				raw, err := fxPiece(dir, r.Data)
+				if err != nil {
+					return err
+				}
+				var u struct{ Text *string }
+				if current.user || json.Unmarshal(raw, &u) != nil || u.Text == nil {
+					return ErrInvalidSessionFormat
+				}
+				current.user = true
+				current.prompt = sha256.Sum256([]byte(*u.Text))
+			case "turn_continued":
+				raw, err := fxPiece(dir, r.Data)
+				if err != nil {
+					return err
+				}
+				var format struct{ Extends bool }
+				var count struct{ Crashes uint64 }
+				current.continued = !current.user
+				current.extends = json.Unmarshal(raw, &format) == nil && format.Extends
+				if json.Unmarshal(raw, &count) == nil {
+					current.crashes = uint8(min(count.Crashes, 255))
+				}
+			case "turn_end", "interruption":
+				current.terminal = true
+			case "superseded":
+				current.superseded = true
+			}
+		case "turn_committed", "turn_interrupted":
+			if current == nil || r.Turn != current.number {
+				return ErrInvalidSessionFormat
+			}
+			current.ended = true
+			current.stopped = r.Kind == "turn_interrupted" && (r.Reason == "closed" || r.Reason == "crash") && !current.terminal
+			current = nil
+		}
+		return nil
+	})
+	if err != nil {
+		return Summary{}, false, err
+	}
+
+	var held []*fxLogTurn
+	for _, turn := range turns {
+		if turn.superseded && turn.ended && !turn.terminal {
+			turn.skip = true
+			continue
+		}
+		if !turn.user {
+			continue
+		}
+		if turn.continued && len(held) > 0 && held[0].prompt == turn.prompt {
+			if turn.extends {
+				// A reader sees the stopped turn until the extension finishes.
+				if !writable && !turn.ended && !turn.terminal {
+					turn.skip = true
+					continue
+				}
+				turn.join = true
+			} else {
+				for _, old := range held {
+					old.skip = true
+				}
+				held = nil
+			}
+		} else {
+			held = nil
+		}
+		if turn.stopped {
+			held = append(held, turn)
+		} else {
+			held = nil
+		}
+	}
+	var removed int
+	for _, turn := range turns {
+		if turn.skip && turn.ended || !turn.skip && turn.join {
+			removed++
+		}
+	}
+	n := 0
+	var turn *fxLogTurn
+	summary, root, err := scanFXJournal(io.NewSectionReader(f, 0, goodBytes), goodBytes, id, nil, func(r fxRecord) error {
+		switch r.Kind {
+		case "turn_started":
+			if n >= len(turns) || r.Turn != turns[n].number {
+				return ErrInvalidSessionFormat
+			}
+			turn = turns[n]
+			n++
+		case "item", "turn_interrupted", "turn_committed":
+			if turn == nil || r.Turn != turn.number {
+				return ErrInvalidSessionFormat
+			}
+		default:
+			return visit(r, nil)
+		}
+		if turn.skip {
+			return nil
+		}
+		return visit(r, turn)
+	})
+	summary.Turns -= removed
+	return summary, root, err
+}

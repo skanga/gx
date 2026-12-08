@@ -20,7 +20,7 @@ var fxCRC = crc32.MakeTable(crc32.Castagnoli)
 
 // A v2 line ends with the CRC32C of the JSON bytes preceding the crc field.
 // An incomplete final append is invisible to readers.
-func readFXFrames(f *os.File, size int64, index bool, visit func([]byte) error) error {
+func readFXFrames(f io.Reader, size int64, index bool, visit func([]byte) error) error {
 	r := bufio.NewReader(io.LimitReader(f, size))
 	var line []byte
 	var offset int64
@@ -204,15 +204,22 @@ func readFXJournal(path, id string, visit func(fxRecord) error) (Summary, bool, 
 	if err != nil {
 		return Summary{}, false, err
 	}
+	return scanFXJournal(f, st.Size(), id, nil, visit)
+}
+
+func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit func(fxRecord) error) (Summary, bool, error) {
 	var s Summary
 	var seq uint64
 	var role, original string
-	err = readFXFrames(f, st.Size(), false, func(line []byte) error {
+	err := readFXFrames(f, size, false, func(line []byte) error {
 		var rec fxRecord
 		if json.Unmarshal(line, &rec) != nil || rec.V == 0 || rec.Seq != seq+1 || rec.TS == nil || *rec.TS < 0 || rec.Kind == "" {
 			return ErrInvalidSessionFormat
 		}
 		seq++
+		if goodBytes != nil {
+			*goodBytes += int64(len(line))
+		}
 		if seq == 1 {
 			var headerID string
 			if rec.Kind != "session_created" || json.Unmarshal(rec.ID, &headerID) != nil || headerID != id || !validFXHost(rec.Host) || (rec.Role != "root" && rec.Role != "child") {

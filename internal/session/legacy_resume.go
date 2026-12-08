@@ -204,11 +204,34 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			if prompt == nil {
 				return ErrInvalidSessionFormat
 			}
+			if err := json.Unmarshal(data, &state.TurnCrashes); err != nil {
+				return err
+			}
 			resumeFXTurn(state, prompt, reply, messages, step, running, seenCalls, kind == "fx_resume_turn")
 			prompt, reply, messages = nil, nil, nil
 			step = InspectStep{}
 
+		case "fx_extend_user":
+			if state.SuspendedSystem == nil || prompt != nil {
+				return ErrInvalidSessionFormat
+			}
+			start := 0
+			if n := len(state.TurnSeals); n > 0 {
+				start = state.TurnSeals[n-1].End
+			}
+			if start >= len(state.Messages) || state.Messages[start].Role != "user" {
+				return ErrInvalidSessionFormat
+			}
+			saved := state.Messages[start]
+			prompt = &saved
+			messages = append([]model.Message(nil), state.Messages[start+1:]...)
+			state.Messages = state.Messages[:start]
+			state.SuspendedSystem = nil
+			state.TurnRunning = false
+			state.TurnCrashes = 0
+			running = InspectStep{}
 		case "user":
+			state.TurnCrashes = 0
 			if state.SuspendedSystem != nil {
 				state.Interrupted = true
 				state.TurnRunning = false
@@ -380,7 +403,14 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				if turnOps == len(state.Operations) {
 					return ErrInvalidSessionFormat
 				}
-				state.Operations[turnOps].Legacy.Files = end.Files
+				op := turnOps
+				for op < len(state.Operations) && state.Operations[op].Legacy == nil {
+					op++
+				}
+				if op == len(state.Operations) {
+					return ErrInvalidSessionFormat
+				}
+				state.Operations[op].Legacy.Files = append(state.Operations[op].Legacy.Files, end.Files...)
 			}
 			var summary *model.TurnSummary
 			if v := end.Summary; v != nil {

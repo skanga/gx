@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // Large fx items live in files named by the SHA-256 of their JSON payload.
@@ -52,8 +53,59 @@ func readFXBlob(dir, id string, limit int64) ([]byte, error) {
 func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 	result := Detail{Kind: "session_detail", ID: id, History: []InspectTurn{}}
 	apply := fxDetailEvents(&result, "log.jsonl")
+	var head *InspectTurn
+	var running InspectStep
+	represented := make(map[string]bool)
 	summary, root, err := projectFXTurns(dir, id, nil, func(r fxRecord, kind string, data json.RawMessage) error {
-		return apply(int(r.Seq), kind, data)
+		if kind == "fx_extend_user" {
+			n := len(result.History)
+			if n == 0 || result.History[n-1].Kind != "interrupted" {
+				return ErrInvalidSessionFormat
+			}
+			saved := result.History[n-1]
+			head = &saved
+			result.History = result.History[:n-1]
+			kind = "user"
+		}
+		switch kind {
+		case "user":
+			running = InspectStep{}
+			clear(represented)
+		case "assistant_running":
+			var reply struct{ Text *string }
+			if json.Unmarshal(data, &reply) != nil || reply.Text == nil {
+				return ErrInvalidSessionFormat
+			}
+			running.Assistant = reply.Text
+			return nil
+		case "tool_running":
+			if !running.addLegacyCall(data) {
+				return ErrInvalidSessionFormat
+			}
+			return nil
+		case "assistant":
+			running.Assistant = nil
+		case "tool_call":
+			var call struct {
+				ID string `json:"call_id"`
+			}
+			if json.Unmarshal(data, &call) != nil {
+				return ErrInvalidSessionFormat
+			}
+			represented[call.ID] = true
+		}
+		n := len(result.History)
+		if err := apply(int(r.Seq), kind, data); err != nil {
+			return err
+		}
+		if r.Kind == "turn_interrupted" && kind == "interrupted" && len(result.History) > n {
+			appendFXRunningStep(&result.History[n], running, represented)
+		}
+		if head != nil && len(result.History) > n {
+			joinFXDetail(*head, &result.History[n])
+			head = nil
+		}
+		return nil
 	})
 	if err != nil {
 		return Detail{}, err
@@ -70,18 +122,23 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 }
 
 func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxRecord, string, json.RawMessage) error) (Summary, bool, error) {
+	var crashes uint8
 	var open uint64
-	var hasUser, closing, cleanRecord bool
+	var hasUser, closing, yielded, cleanRecord bool
 	var empty int
 	var end string
 	resume := func(r fxRecord) error {
-		if closing || cleanRecord || r.Reason == "closed" {
-			return apply(r, "fx_resume_closed", nil)
+		if closing || yielded || cleanRecord || r.Reason == "closed" {
+			return apply(r, "fx_resume_closed", json.RawMessage(strconv.Itoa(int(crashes))))
 		}
-		return apply(r, "fx_resume_turn", nil)
+		return apply(r, "fx_resume_turn", json.RawMessage(strconv.Itoa(int(crashes))))
 	}
 
-	summary, root, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error {
+	summary, root, err := readFXConversation(dir, id, observe != nil, func(r fxRecord, turn *fxLogTurn) error {
+		if r.Kind == "item" && (r.Type == "turn_continued" || r.Type == "superseded") {
+			return nil
+		}
+
 		if observe != nil {
 			if err := observe(r); err != nil {
 				return err
@@ -92,11 +149,15 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 			if open != 0 || r.Turn == 0 {
 				return ErrInvalidSessionFormat
 			}
+			crashes = turn.crashes
 			open = r.Turn
-			hasUser, closing, cleanRecord = false, false, false
+			hasUser, closing, yielded, cleanRecord = false, false, false, false
 		case "item":
 			if open == 0 || open != r.Turn {
 				return ErrInvalidSessionFormat
+			}
+			if r.Type != "model_recovery" && r.Type != "turn_closing" {
+				yielded = r.Type == "turn_yielded"
 			}
 			switch r.Type {
 			case "recovery":
@@ -109,13 +170,16 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 				}
 			case "turn_closing":
 				closing = true
-			case "user", "assistant", "tool_call", "tool_result", "steering":
+			case "user", "assistant", "tool_call", "tool_result", "steering", "tool_running", "assistant_running":
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err
 				}
 				if r.Type == "user" {
 					hasUser = true
+					if turn.join {
+						return apply(r, "fx_extend_user", data)
+					}
 				}
 				return apply(r, r.Type, data)
 			case "turn_end", "interruption":
@@ -175,4 +239,41 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 		}
 	}
 	return summary, root, err
+}
+
+func joinFXDetail(head InspectTurn, tail *InspectTurn) {
+	tail.User = head.User
+	first, last := head.Execution, tail.Execution
+	if first == nil {
+		return
+	}
+	if last == nil {
+		tail.Execution = first
+		return
+	}
+	for i := range last.Steering {
+		last.Steering[i].After += len(first.Steps)
+	}
+	last.Steps = append(first.Steps, last.Steps...)
+	last.Steering = append(first.Steering, last.Steering...)
+	last.Files = append(first.Files, last.Files...)
+	last.ModelCalls = append(first.ModelCalls, last.ModelCalls...)
+	last.WorkspaceCaptures = append(first.WorkspaceCaptures, last.WorkspaceCaptures...)
+}
+
+func appendFXRunningStep(turn *InspectTurn, running InspectStep, represented map[string]bool) {
+	step := InspectStep{Assistant: running.Assistant}
+	for _, call := range running.Calls {
+		if !represented[call.ID] {
+			step.Calls = append(step.Calls, call)
+			step.Results = append(step.Results, fxUnfinishedResult(call))
+		}
+	}
+	if len(step.Calls) == 0 {
+		return
+	}
+	if turn.Execution == nil {
+		turn.Execution = &TurnExecution{SchemaVersion: 3, Steering: []InspectSteering{}, Files: []FileEvidence{}}
+	}
+	turn.Execution.Steps = append(turn.Execution.Steps, step)
 }

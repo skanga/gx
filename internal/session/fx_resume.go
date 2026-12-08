@@ -123,7 +123,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			}
 		case "item":
 			switch r.Type {
-			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing",
+			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
 				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
@@ -149,7 +149,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			if err := observe(r); err != nil {
 				return err
 			}
-			if r.Kind == "item" && (r.Type == "context_note" || r.Type == "tool_running" || r.Type == "assistant_running" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
+			if r.Kind == "item" && (r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err
@@ -215,10 +215,10 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 		answered[r.ID] = true
 	}
 	uncertain := func(c InspectCall) {
-		const notice = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
+		result := fxUnfinishedResult(c)
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
-		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: notice})
-		messages = append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: notice, ToolFailed: true})
+		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{InspectResult: result, ProviderResult: c.ProviderResult}})
+		messages = append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: result.Output, ToolFailed: true})
 	}
 	for _, c := range step.Calls {
 		if !answered[c.ID] {
@@ -265,4 +265,9 @@ func fxClosedCleanly(data []byte) bool {
 		need <= 8 && ((phase == 3) == (need != 0)) && record[9] <= 12 && record[10] <= 12 &&
 		binary.LittleEndian.Uint32(record[16:20]) == 0 && binary.LittleEndian.Uint32(record[24:28]) == 0 &&
 		binary.LittleEndian.Uint32(record[28:]) == crc32.ChecksumIEEE(record[:28])
+}
+
+func fxUnfinishedResult(call InspectCall) InspectResult {
+	const notice = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
+	return InspectResult{ResultMetadata: &ResultMetadata{Feedback: []string{}}, ID: call.ID, Name: call.Name, Status: "failure", Output: notice, OutputBytes: len(notice), StoredBytes: len(notice)}
 }
