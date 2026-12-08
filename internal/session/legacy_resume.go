@@ -154,13 +154,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			}
 		case "history-cache.bin", "session.json", "session.lock", "owner.live", "tool-results", "logs", "images", "artifacts":
 		case "subagent":
-			if m.Version == 3 {
-				if _, err := os.Lstat(filepath.Join(dir, "subagent", "relationship-index.bin")); err == nil {
-					return ErrUnsupportedVersion
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return err
-				}
-			}
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
 			if err != nil {
 				return err

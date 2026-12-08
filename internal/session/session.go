@@ -73,6 +73,7 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
+	LegacyIndexedChildren    []string                `json:",omitempty"`
 	RecoveredOutputs         *legacyRecoveredOutputs `json:",omitempty"`
 	LegacyOmittedFiles       []string                `json:",omitempty"`
 	LegacyCleanupFingerprint string                  `json:",omitempty"`

@@ -142,7 +142,8 @@ func (source legacyCleanupSource) savedSideFiles(dir, profile, parent string, st
 			delete(source.sideFiles, name)
 		}
 	}
-	if _, ok := source.sideFiles["subagent/children.json"]; ok {
+	_, hasRegistry := source.sideFiles["subagent/children.json"]
+	if hasRegistry {
 		children, err := readLegacyChildren(filepath.Join(dir, "subagent"), filepath.Base(dir))
 		if err != nil {
 			return false
@@ -153,6 +154,40 @@ func (source legacyCleanupSource) savedSideFiles(dir, profile, parent string, st
 			}
 		}
 		delete(source.sideFiles, "subagent/children.json")
+	}
+	if _, ok := source.sideFiles["subagent/relationship-index.bin"]; ok {
+		sub := filepath.Join(dir, "subagent")
+		ids, err := indexedLegacyChildren(sub, filepath.Base(dir))
+		if err != nil {
+			return false
+		}
+		if !hasRegistry {
+			saved := state.LegacyIndexedChildren
+			for _, c := range ids {
+				if len(saved) > 0 && saved[0] == c.ID {
+					saved = saved[1:]
+					continue
+				}
+				if _, err := os.Lstat(filepath.Join(filepath.Dir(dir), c.ID)); !errors.Is(err, os.ErrNotExist) {
+					return false
+				}
+			}
+			if len(saved) != 0 {
+				return false
+			}
+		}
+		raw, err := relationshipFile(sub, "relationship-index.bin", 1024)
+		if err != nil {
+			return false
+		}
+		h, err := decodeRelationshipHeader(raw)
+		if err != nil {
+			return false
+		}
+		delete(source.sideFiles, "subagent/relationship-index.bin")
+		for page := uint64(0); h.high != 0 && page <= (h.high-1)/64; page++ {
+			delete(source.sideFiles, "subagent/"+relationshipPageName(page))
+		}
 	}
 	if sum, ok := source.sideFiles["subagent/children.lock"]; ok && sum == sha256.Sum256(nil) {
 		delete(source.sideFiles, "subagent/children.lock")
@@ -361,7 +396,7 @@ func cleanLegacyFamily(source, profile, parent string, state *snapshot, depth in
 		return
 	}
 	id := filepath.Base(source)
-	if len(state.Children) > 0 {
+	if len(state.Children)+len(state.LegacyIndexedChildren) > 0 {
 		agents, err := childProfile(profile, id, false)
 		if err != nil {
 			return
@@ -375,7 +410,7 @@ func cleanLegacyFamily(source, profile, parent string, state *snapshot, depth in
 			return
 		}
 		complete := true
-		for _, child := range state.Children {
+		for _, child := range legacyFamilyIDs(state) {
 			if !validID(child) || child == id {
 				return
 			}
@@ -391,4 +426,12 @@ func cleanLegacyFamily(source, profile, parent string, state *snapshot, depth in
 		}
 	}
 	cleanLegacyRoot(source, profile, parent, state.LegacyCleanupFingerprint, state)
+}
+
+func legacyFamilyIDs(state *snapshot) []string {
+	ids := append([]string(nil), state.LegacyIndexedChildren...)
+	for _, child := range state.Children {
+		ids = append(ids, child)
+	}
+	return ids
 }

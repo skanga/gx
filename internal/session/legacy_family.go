@@ -17,6 +17,7 @@ import (
 )
 
 type legacyChild struct {
+	indexed    bool
 	ID         string
 	Kind       string
 	Persistent *struct {
@@ -47,7 +48,7 @@ func readLegacyChildren(dir, parent string) ([]legacyChild, error) {
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "children.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return indexedLegacyChildren(dir, parent)
 	}
 	if err != nil {
 		return nil, err
@@ -180,7 +181,7 @@ func (c legacyChild) work(state snapshot) ChildWork {
 // child records. Publish the parent only after its named children are durable.
 func (s *Session) restoreLegacyChildren(dir string, state *snapshot, children []legacyChild, family *legacyFamilyImport) error {
 	for _, c := range children {
-		if c.Persistent == nil || (c.Active == nil && c.LastWork == nil) {
+		if !c.indexed && (c.Persistent == nil || (c.Active == nil && c.LastWork == nil)) {
 			continue
 		}
 		if s.childDepth >= maxChildDepth {
@@ -192,7 +193,14 @@ func (s *Session) restoreLegacyChildren(dir string, state *snapshot, children []
 		}
 		source := filepath.Join(filepath.Dir(dir), c.ID)
 		if err := s.importLegacyChild(source, dest, state.workspace(), c, family); err != nil {
+			if errors.Is(err, errMissingIndexedChild) {
+				continue
+			}
 			return err
+		}
+		if c.indexed {
+			state.LegacyIndexedChildren = append(state.LegacyIndexedChildren, c.ID)
+			continue
 		}
 		if state.Children == nil {
 			state.Children = make(map[string]string)
@@ -203,9 +211,14 @@ func (s *Session) restoreLegacyChildren(dir string, state *snapshot, children []
 	return nil
 }
 
+var errMissingIndexedChild = errors.New("indexed child source is missing")
+
 func (s *Session) importLegacyChild(source, dest, repo string, c legacyChild, family *legacyFamilyImport) error {
 	info, err := os.Lstat(source)
 	if errors.Is(err, os.ErrNotExist) {
+		if c.indexed {
+			return errMissingIndexedChild
+		}
 		missing, err := openLostFXChild(dest, repo, fxChild{id: c.ID, outcome: "lost", spawn: json.RawMessage(`{}`)})
 		if err != nil {
 			return err
@@ -242,8 +255,13 @@ func (s *Session) importLegacyChild(source, dest, repo string, c legacyChild, fa
 }
 
 func (c legacyChild) setChildWork(state *snapshot) error {
-	if state.Model == nil {
+	if !c.indexed && state.Model == nil {
 		return ErrInvalidSessionFormat
+	}
+	if c.indexed {
+		work := state.childWork()
+		state.ChildWork = &work
+		return nil
 	}
 	work := c.work(*state)
 	state.ChildWork = &work

@@ -321,7 +321,7 @@ func convertedLegacyChild(base, parent, id string) (snapshot, string, bool) {
 	if err != nil {
 		return snapshot{}, "", false
 	}
-	for _, child := range root.Children {
+	for _, child := range legacyFamilyIDs(&root) {
 		if child != id {
 			continue
 		}
