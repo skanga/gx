@@ -40,6 +40,7 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"completion", ""}, "bash\nfish\nzsh\n"},
 		{[]string{"ask", "--stream"}, "--stream-events\n"},
 		{[]string{"provider", "go"}, "google\n"},
+		{[]string{"logout", "google", "--dis"}, "--disconnect\n"},
 		{[]string{"login", "google", "--api"}, "--api-key\n"},
 		{[]string{"ask", "--provider=co"}, "--provider=codex\n"},
 		{[]string{"ask", "--permission-mode", "f"}, "full-access\n"},

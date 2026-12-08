@@ -101,7 +101,7 @@ var completionFlags = map[string]string{
 	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
 	"hook test": "--input --json --match", "hooks test": "--input --json --match",
 	"acp":   "--provider --model --permission-mode --ask --auto --full-access --effort --help",
-	"login": "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help",
+	"login": "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help --disconnect", "logout google": "--disconnect",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
 	"workspace": "--json --help", "workspace list": "--json", "workspace add": "--json", "workspace remove": "--json", "workspace clear": "--json", "config schema": "--project",

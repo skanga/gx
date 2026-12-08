@@ -19,7 +19,7 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	verb, args := command[0], command[1:]
 	usage := "gx login [codex | vercel [--api-key] | google [--api-key]]"
 	if verb == "logout" {
-		usage = "gx logout [codex|vercel|google]"
+		usage = "gx logout [codex | vercel | google [--disconnect]]"
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
@@ -27,6 +27,24 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 	}
 	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
 		return false, nil
+	}
+	if verb == "logout" && slices.Contains(args, "--disconnect") {
+		if !slices.Contains(args, "google") {
+			return true, &usageError{"--disconnect works only with google"}
+		}
+		if len(args) != 2 {
+			return true, &usageError{"usage: " + usage}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		notice, warning, err := googleauth.Disconnect(ctx)
+		if notice != "" {
+			fmt.Println(notice)
+		}
+		if warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
+		return true, err
 	}
 	if slices.Contains(args, "google") {
 		switch {
@@ -36,6 +54,7 @@ func gatewayLogin(command []string, activate func(context.Context) error) (bool,
 			err := googleauth.Login(ctx, func(link string) { fmt.Fprintln(os.Stdout, "Open this URL to sign in with Google:", link) })
 			if err == nil {
 				fmt.Println("Signed in to Google.")
+				_ = googleauth.RetryDisconnect(ctx)
 			}
 			return true, err
 		case verb == "logout" && len(args) == 1:

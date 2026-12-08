@@ -338,12 +338,14 @@ func TestPrivateAuthFileExcluded(t *testing.T) {
 	put(t, w, "state/codex-auth.json", "private-token-fixture")
 	put(t, w, "examples/codex-auth.json", "ordinary-token-fixture")
 	put(t, w, "state/slack/installation.json", "private-token-fixture")
+	put(t, w, "state/google-revocations.json", "private-token-fixture")
 	put(t, w, "state/google-auth.json", "private-token-fixture")
 	put(t, w, "state/gemini-api-key", "private-token-fixture")
 	for _, tc := range []struct {
 		name string
 		args map[string]string
 	}{
+		{"read_file", map[string]string{"path": "state/google-revocations.json"}},
 		{"read_file", map[string]string{"path": "state/google-auth.json"}},
 		{"read_file", map[string]string{"path": "state/gemini-api-key"}},
 		{"read_file", map[string]string{"path": "state/slack/installation.json"}}, {"read_file", map[string]string{"path": auth}}, {"search", map[string]string{"path": auth, "query": "token"}}, {"write_file", map[string]string{"path": auth, "content": "overwrite"}}, {"edit_file", map[string]string{"path": auth, "old_string": "private", "new_string": "x"}}} {

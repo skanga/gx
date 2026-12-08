@@ -22,7 +22,7 @@ type credentialFile struct {
 func (w *Workspace) credential() (privateFile, error) {
 	var c privateFile
 	dir := filepath.Dir(w.authPath)
-	paths := []string{w.authPath, filepath.Join(dir, googleauth.SessionFile), filepath.Join(dir, gateway.KeyFile), filepath.Join(dir, gateway.GeminiKeyFile), filepath.Join(dir, gateway.LoginFile), filepath.Join(dir, gateway.RevocationsFile)}
+	paths := []string{w.authPath, filepath.Join(dir, googleauth.SessionFile), filepath.Join(dir, googleauth.RevocationsFile), filepath.Join(dir, gateway.KeyFile), filepath.Join(dir, gateway.GeminiKeyFile), filepath.Join(dir, gateway.LoginFile), filepath.Join(dir, gateway.RevocationsFile)}
 	// A Slack record can only be loaded from a real directory.
 	slackDir := filepath.Join(dir, "slack")
 	if info, err := os.Lstat(slackDir); err == nil && info.IsDir() {

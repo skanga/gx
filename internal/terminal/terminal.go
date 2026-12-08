@@ -74,7 +74,7 @@ const help = `/help                 Show commands and keys
 /reset                Reset the current session context
 /rename <title>       Name the current session
 /resume [session-id]  Continue an earlier session
-/logout [provider]    Sign out of Vercel or Codex
+/logout [provider]    Sign out locally, or revoke Google access with --disconnect
 /login [provider]     Choose a provider or switch Vercel teams
 /provider [name]      Choose a model connection (/login also opens the picker)
 /fast [on|off]        Toggle priority service for supported models
@@ -1619,6 +1619,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	go func() {
 		defer close(revocationsDone)
 		_, _ = gateway.RetryVercelSignOuts(turns)
+		_ = googleauth.RetryDisconnect(turns)
 		mcp.RetrySignOuts(turns, t.Storage)
 	}()
 	defer func() {
@@ -4239,14 +4240,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if len(fields) > 0 && fields[0] == "/logout" && t.NewProvider != nil {
 				target := "vercel"
-				if len(fields) == 1 && client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "google") {
+				if client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "google") {
 					target = client.Protocol
 				}
-				if len(fields) == 2 {
-					target = fields[1]
+				wantsDisconnect := false
+				named := false
+				valid := true
+				for _, arg := range fields[1:] {
+					if arg == "--disconnect" && !wantsDisconnect {
+						wantsDisconnect = true
+					} else if !named && slices.Contains([]string{"codex", "vercel", "gateway", "google"}, arg) {
+						target = arg
+						named = true
+					} else {
+						valid = false
+						break
+					}
 				}
-				if len(fields) > 2 || (target != "codex" && target != "vercel" && target != "gateway" && target != "google") {
-					t.print("usage: /logout [codex|vercel|google]\n")
+				if valid && wantsDisconnect && target != "google" {
+					t.print("/logout: --disconnect works only with google\n")
+					t.draw(prefix, &input)
+					continue
+				}
+				if !valid {
+					t.print("usage: /logout [codex | vercel | google [--disconnect]]\n")
 					t.draw(prefix, &input)
 					continue
 				}
@@ -4257,6 +4274,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				cancel = stop
 				done = make(chan error, 1)
 				go func(ch chan error) {
+					if wantsDisconnect {
+						notice, warning, err := googleauth.Disconnect(ctx)
+						if notice != "" {
+							t.print(notice + "\n")
+						}
+						if warning != "" {
+							t.print(warning + "\n")
+						}
+						ch <- err
+						return
+					}
 					if target == "google" {
 						message, err := googleauth.Logout(ctx)
 						if err == nil {
