@@ -106,6 +106,7 @@ type shellInput interface {
 }
 
 type shellJob struct {
+	monitoring                bool
 	endNotice                 string
 	timeoutBudget             time.Duration
 	stopGrace                 time.Duration
@@ -256,9 +257,17 @@ func (a *Action) ReviewReceiver() *ShellReceiver {
 }
 
 func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
+	j, err := s.launch(ctx, a, false)
+	if err != nil {
+		return "", err
+	}
+	return s.collect(ctx, a, j, nil, true)
+}
+
+func (s *shellJobs) launch(ctx context.Context, a *Action, monitoring bool) (*shellJob, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
-		return "", err
+		return nil, err
 	}
 	// The command outlives the individual tool call once it yields. Preserve
 	// any configured outer deadline for the lifetime of the child.
@@ -277,6 +286,11 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		child, cancel = context.WithCancel(parent)
 	}
 	j := &shellJob{ctx: child, owner: a.workspace.ShellOwner, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	if monitoring {
+		j.monitoring = true
+		j.output.limit = 1 << 20
+		j.newReplay = nil
+	}
 	if a.providerLaunch != nil {
 		j.stopGrace = time.Duration(a.workspace.sandbox.GraceMS) * time.Millisecond
 		j.timeoutBudget = a.shell.Timeout
@@ -284,12 +298,12 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	if steering := a.workspace.ShellSteering; steering != nil {
 		j.observer, j.callID = steering.Output, a.Call.ID
 	}
-	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && a.providerLaunch == nil && len(a.direct) == 0 {
+	if !monitoring && a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && a.providerLaunch == nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
 		if err != nil {
 			cancel()
-			return "", err
+			return nil, err
 		}
 	}
 	j.quietLimit = quietLimit()
@@ -300,9 +314,9 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		cancel()
 		j.bridge.Close()
 		if closing {
-			return "", errors.New("the shell session is closing")
+			return nil, errors.New("the shell session is closing")
 		}
-		return "", errors.New("shell session limit reached; collect or stop a previous command")
+		return nil, errors.New("shell session limit reached; collect or stop a previous command")
 	}
 	if s.entries == nil {
 		s.entries = make(map[string]*shellJob)
@@ -328,7 +342,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		}
 		j.mu.Unlock()
 	}()
-	return s.collect(ctx, a, j, nil, true)
+	return j, nil
 }
 
 // Remember terminal outcomes for subsequent polls without consuming live job slots.
@@ -410,6 +424,9 @@ func (s *shellJobs) control(ctx context.Context, a *Action) (string, error) {
 	j := s.get(req.SessionID)
 	if j == nil {
 		return "", errors.New("shell session no longer exists")
+	}
+	if j.monitoring {
+		return "", fmt.Errorf("%s is a monitor. Its output arrives as messages. Use the monitor tool with action=stop and id=%s to end it.", j.id, j.id)
 	}
 	if req.Action == "stop" {
 		if err := j.stop(ctx, req.Force); err != nil {
@@ -676,7 +693,9 @@ func (w *Workspace) RebindShellReplays(create func() (*os.File, error)) {
 	w.jobs.mu.Lock()
 	jobs := make([]*shellJob, 0, len(w.jobs.entries))
 	for _, j := range w.jobs.entries {
-		jobs = append(jobs, j)
+		if !j.monitoring {
+			jobs = append(jobs, j)
+		}
 	}
 	w.jobs.mu.Unlock()
 	for _, j := range jobs {
