@@ -154,6 +154,18 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 }
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.Protocol == "grok" {
+		entries, err := gateway.FetchGrokCatalog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]CatalogModel, 0, len(entries))
+		for _, m := range entries {
+			rows = append(rows, CatalogModel{ID: m.ID, Source: "grok", Capabilities: &Capabilities{ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast}})
+		}
+		return rows, nil
+	}
+
 	if c.Protocol == "google" {
 		return c.googleModels(ctx)
 	}

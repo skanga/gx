@@ -612,7 +612,7 @@ func run() error {
 			*protocol = "chat"
 		}
 	}
-	if !slices.Contains(names, *protocol) {
+	if !slices.Contains(names, *protocol) && !(verb == "models" && *protocol == "grok") {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 
