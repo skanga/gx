@@ -149,7 +149,11 @@ func validLegacyFingerprint(s string) bool {
 }
 
 // Retain every source lease until the parent snapshot has been published.
-type legacyFamilyImport struct{ locks []*os.File }
+type legacyFamilyImport struct {
+	locks   []*os.File
+	root    string
+	leftOut []ConversionFile
+}
 
 func (family *legacyFamilyImport) close() {
 	for i := len(family.locks) - 1; i >= 0; i-- {

@@ -68,7 +68,7 @@ Use gx sessions --live to find open sessions and their agents. Read a child's
 transcript with gx session <id>/<agent>, or add /<agent> to read its child's
 transcript. You can inspect a session while another gx process has it open.`
 
-const sessionsUsage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json] | sessions [ls] --live [--all] [--json]"
+const sessionsUsage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json] | sessions [ls] --live [--all] [--json] | gx sessions convert [--json]"
 
 const sessionsGuide = `gx sessions
 
@@ -79,6 +79,7 @@ Usage:
 
 Commands:
   ls                 List saved sessions (default)
+  convert            Import legacy sessions from every workspace; keep source files
 
 Options:
   --all              Include every workspace in this profile

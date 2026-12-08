@@ -35,51 +35,63 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	source := filepath.Join(base, id)
+	s, _, err := openV1Conversation(root, repo, id, filepath.Join(base, id), rebind, nil)
+	return s, err
+}
+
+func openV1Conversation(root, repo, id, source string, rebind bool, report *ConversionReport) (*Session, bool, error) {
+	fresh := false
 	if err := checkStoreDirectory(source); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	info, err := os.Lstat(source)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
-		return nil, ErrUnsafeRecoveryPath
+		return nil, false, ErrUnsafeRecoveryPath
 	}
 	meta, err := readLegacyHeader(source, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if meta.Child || (!rebind && repo != meta.Workspace) {
-		return nil, os.ErrNotExist
+		return nil, false, os.ErrNotExist
 	}
 	if !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {
-		return nil, ErrInvalidSessionFormat
+		return nil, false, ErrInvalidSessionFormat
 	}
 	dir, err := sessionDir(root, meta.Origin)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = ensureDir(dir); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s, err := lockSession(dir, repo, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		// A racing conversion can publish the snapshot before we take its lock.
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
 			var family legacyFamilyImport
+			if report != nil {
+				family.root = id
+			}
 			defer family.close()
 			err = s.importLegacy(source, repo, id, rebind, nil, &family)
+			fresh = err == nil
+			if fresh && report != nil {
+				report.LeftOut = append(report.LeftOut, family.leftOut...)
+			}
 		}
 	}
 	if err != nil {
 		s.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return s, nil
+	return s, fresh, nil
 }
 
 func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyChild, family *legacyFamilyImport) error {
@@ -120,7 +132,8 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		if err != nil {
 			return err
 		}
-		if e.Name() == "terminal" && !info.IsDir() && !info.Mode().IsRegular() {
+		if e.Name() == "terminal" && !info.IsDir() {
+			family.omit(s.id, "terminal", "unreadable", "it can't be read")
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
@@ -129,7 +142,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		switch e.Name() {
 		case "terminal":
 			hasTerminal = info.IsDir()
-		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images":
+		case "history-cache.bin", "session.json", "session.lock", "events.jsonl", "recovery.json", "owner.live", "tool-results", "logs", "images", "artifacts":
 		case "subagent":
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
 			if err != nil {
@@ -167,6 +180,11 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if err = s.readLegacyTurns(&state, dir, journal); err != nil {
 		return err
 	}
+	if family.root != "" {
+		if err := family.checkResultFiles(dir, id, state.Operations); err != nil {
+			return err
+		}
+	}
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
 		state.SavedPermissions = savedRules
@@ -180,7 +198,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		return err
 	}
 	if hasTerminal {
-		if err := s.importLegacyTerminal(dir); err != nil {
+		if err := s.importLegacyTerminal(dir, family); err != nil {
 			return err
 		}
 	}

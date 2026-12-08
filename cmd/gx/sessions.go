@@ -22,12 +22,15 @@ import (
 )
 
 func listSessions(storage string, args []string, out io.Writer) error {
-	if len(args) > 0 && args[0] == "ls" {
-		args = args[1:]
-	}
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		_, err := fmt.Fprintln(out, sessionsGuide)
 		return err
+	}
+	if len(args) > 0 && args[0] == "convert" {
+		return convertSessions(storage, args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "ls" {
+		args = args[1:]
 	}
 	options, err := sessionArgs(args, "sessions")
 	_, asJSON := options.values["--json"]
@@ -371,4 +374,47 @@ func appendLiveAgents(rows [][]string, agents []session.LiveAgent, indent string
 		rows = appendLiveAgents(rows, agent.Agents, indent+nested)
 	}
 	return rows
+}
+
+func convertSessions(storage string, args []string, out io.Writer) error {
+	options, err := sessionArgs(args, "sessions convert")
+	_, asJSON := options.values["--json"]
+	if err == nil && len(options.words) > 0 {
+		err = errors.New("invalid arguments")
+	}
+	if err != nil {
+		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", sessionsUsage, err)
+	}
+	report, err := session.ConvertLegacySessions(storage)
+	if err != nil {
+		return sessionLookupError(out, asJSON, "sessions", err)
+	}
+	if asJSON {
+		err = json.NewEncoder(out).Encode(report)
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "converted %d, busy %d, unreadable %d\n", report.Converted, report.Busy, report.Unreadable)
+		for _, issue := range report.Skipped {
+			if issue.Error == "SessionBusy" {
+				fmt.Fprintf(&b, "%s: busy, open in another fx or gx process\n", gateway.SafeLine(issue.ID))
+			} else {
+				fmt.Fprintf(&b, "%s: unreadable: %s\n", gateway.SafeLine(issue.ID), gateway.SafeLine(issue.Reason))
+			}
+		}
+		for _, file := range report.LeftOut {
+			fmt.Fprintf(&b, "%s: converted without %s", gateway.SafeLine(file.ID), gateway.SafeLine(file.File))
+			if file.Member != file.ID {
+				fmt.Fprintf(&b, " of its subagent %s", gateway.SafeLine(file.Member))
+			}
+			fmt.Fprintf(&b, " because %s; the original session folder keeps it\n", file.Reason)
+		}
+		for _, kept := range report.Kept {
+			fmt.Fprintf(&b, "%s: kept as it is: %s\n", gateway.SafeLine(kept.ID), gateway.SafeLine(kept.Reason))
+		}
+		_, err = io.WriteString(out, b.String())
+	}
+	if err == nil && len(report.Skipped) > 0 {
+		return errReported
+	}
+	return err
 }

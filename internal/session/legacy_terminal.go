@@ -13,7 +13,7 @@ import (
 
 // Stage the hosted terminal files before publishing the session snapshot.
 // The archive uses the same per-session terminal directory as fx conversion.
-func (s *Session) importLegacyTerminal(sessionDir string) error {
+func (s *Session) importLegacyTerminal(sessionDir string, family *legacyFamilyImport) error {
 	// macOS temporary directories and WSL profile parents may have aliases.
 	// Open every component inside the profile without following links.
 	profile := filepath.Dir(filepath.Dir(sessionDir))
@@ -28,6 +28,7 @@ func (s *Session) importLegacyTerminal(sessionDir string) error {
 	source := filepath.Join(parent, filepath.Base(abs), "sessions", s.id, "terminal")
 	from, err := safepath.Open(source, true)
 	if err != nil {
+		family.omit(s.id, "terminal", "unreadable", "it can't be read")
 		// fx leaves an unreadable terminal directory in the v1 session.
 		return nil
 	}
@@ -60,7 +61,7 @@ func (s *Session) importLegacyTerminal(sessionDir string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := copyLegacyTerminalTree(from, stage, 0); err != nil {
+	if err := copyLegacyTerminalTree(from, stage, "terminal", 0, family, s.id); err != nil {
 		return err
 	}
 	target := filepath.Join(owner, "terminal")
@@ -75,25 +76,31 @@ func (s *Session) importLegacyTerminal(sessionDir string) error {
 	return filelock.SyncDir(owner)
 }
 
-func copyLegacyTerminalTree(source *os.File, target string, depth int) error {
+func copyLegacyTerminalTree(source *os.File, target, relative string, depth int, family *legacyFamilyImport, id string) error {
 	// Keep entries returned before a source directory read error, as fx does.
-	entries, _ := source.ReadDir(-1)
+	entries, readErr := source.ReadDir(-1)
+	if readErr != nil {
+		family.omit(id, relative, "unreadable", "it can't be read")
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(source.Name(), name)
 		dest := filepath.Join(target, name)
+		rel := relative + "/" + name
 		switch {
 		case entry.IsDir():
 			if depth+1 >= 8 {
+				family.omit(id, rel, "too_deep", "it is nested deeper than the copy goes")
 				continue
 			}
 			child, err := safepath.Open(path, true)
 			if err != nil {
+				family.omit(id, rel, "unreadable", "it can't be read")
 				continue
 			}
 			err = os.Mkdir(dest, 0700)
 			if err == nil {
-				err = copyLegacyTerminalTree(child, dest, depth+1)
+				err = copyLegacyTerminalTree(child, dest, rel, depth+1, family, id)
 			}
 			child.Close()
 			if err != nil {
@@ -102,6 +109,7 @@ func copyLegacyTerminalTree(source *os.File, target string, depth int) error {
 		case entry.Type().IsRegular():
 			file, err := safepath.Open(path, false)
 			if err != nil {
+				family.omit(id, rel, "unreadable", "it can't be read")
 				continue
 			}
 			err = copyLegacyTerminalFile(file, dest)
@@ -109,6 +117,8 @@ func copyLegacyTerminalTree(source *os.File, target string, depth int) error {
 			if err != nil {
 				return err
 			}
+		default:
+			family.omit(id, rel, "not_regular", "it is not a file or folder")
 		}
 	}
 	return filelock.SyncDir(target)

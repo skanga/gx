@@ -36,6 +36,9 @@ func TestSavedSessionsCLI(t *testing.T) {
 	if s := run(work, "--json"); strings.TrimSpace(s) != `{"kind":"sessions","count":0,"sessions":[]}` {
 		t.Fatal(s)
 	}
+	if got := run(work, "convert", "--json"); strings.TrimSpace(got) != `{"kind":"sessions_convert","converted":0,"busy":0,"unreadable":0,"skipped":[],"left_out":[],"kept":[]}` {
+		t.Fatal(got)
+	}
 	for _, repo := range []string{work, work, other} {
 		s, err := session.Open(profile, repo, false)
 		if err != nil {
