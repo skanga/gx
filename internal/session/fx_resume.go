@@ -87,10 +87,10 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 		s.childDepth = parent.childDepth + 1
 		// This parent's snapshot has not been published. A previous failed
 		// import may have left a private child copy from an older source turn.
-		err = s.importFXJournal(repo, dir, summary, family, child, movedRef)
+		err = s.importFXJournal(repo, fxJournalView{dir: dir}, summary, family, child, movedRef)
 	} else if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			err = s.importFXJournal(repo, dir, summary, family, nil, movedRef)
+			err = s.importFXJournal(repo, fxJournalView{dir: dir}, summary, family, nil, movedRef)
 		}
 	}
 	if err != nil {
@@ -100,7 +100,8 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 	return s, nil
 }
 
-func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFamily, child *fxChild, movedRef json.RawMessage) error {
+func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summary, family fxFamily, child *fxChild, movedRef json.RawMessage) error {
+	dir := view.dir
 	artifacts := fxArtifacts{dir: dir}
 	if err := artifacts.loadMoved(movedRef); err != nil {
 		return err
@@ -213,7 +214,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 			}
 			return nil
 		}
-		projected, _, err := projectFXTurns(dir, summary.ID, visit, func(r fxRecord, kind string, data json.RawMessage) error {
+		projected, _, err := view.projectTurns(summary.ID, visit, func(r fxRecord, kind string, data json.RawMessage) error {
 			switch kind {
 			case "user", "fx_extend_user":
 				index := len(state.Messages)
@@ -241,7 +242,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary, family fxFa
 	if err != nil {
 		return err
 	}
-	if err := restoreFXCheckpoints(&state, dir, summary.ID, cuts, starts); err != nil {
+	if err := view.restoreCheckpoints(&state, summary.ID, cuts, starts); err != nil {
 		return err
 	}
 	if artifacts.moved != nil {

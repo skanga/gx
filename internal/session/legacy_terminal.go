@@ -61,7 +61,7 @@ func (s *Session) importLegacyTerminal(sessionDir string, family *legacyFamilyIm
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := copyLegacyTerminalTree(from, stage, "terminal", 0, family, s.id); err != nil {
+	if err := copySessionTree(from, stage, "terminal", 0, family, s.id, false); err != nil {
 		return err
 	}
 	target := filepath.Join(owner, "terminal")
@@ -76,7 +76,7 @@ func (s *Session) importLegacyTerminal(sessionDir string, family *legacyFamilyIm
 	return filelock.SyncDir(owner)
 }
 
-func copyLegacyTerminalTree(source *os.File, target, relative string, depth int, family *legacyFamilyImport, id string) error {
+func copySessionTree(source *os.File, target, relative string, depth int, family *legacyFamilyImport, id string, bestEffort bool) error {
 	// Keep entries returned before a source directory read error, as fx does.
 	entries, readErr := source.ReadDir(-1)
 	if readErr != nil {
@@ -93,16 +93,26 @@ func copyLegacyTerminalTree(source *os.File, target, relative string, depth int,
 				family.omit(id, rel, "too_deep", "it is nested deeper than the copy goes")
 				continue
 			}
-			child, err := safepath.Open(path, true)
+			var child *os.File
+			var err error
+			if bestEffort {
+				child, err = openRecoveryDirectory(path)
+			} else {
+				child, err = safepath.Open(path, true)
+			}
 			if err != nil {
 				family.omit(id, rel, "unreadable", "it can't be read")
 				continue
 			}
-			err = os.Mkdir(dest, 0700)
+			_, err = ensureFilesDir(dest)
 			if err == nil {
-				err = copyLegacyTerminalTree(child, dest, rel, depth+1, family, id)
+				err = copySessionTree(child, dest, rel, depth+1, family, id, bestEffort)
 			}
 			child.Close()
+			if err != nil && bestEffort {
+				family.omit(id, rel, "unreadable", "it could not be copied")
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -114,6 +124,10 @@ func copyLegacyTerminalTree(source *os.File, target, relative string, depth int,
 			}
 			err = copyLegacyTerminalFile(file, dest)
 			file.Close()
+			if err != nil && bestEffort {
+				family.omit(id, rel, "unreadable", "it could not be copied")
+				continue
+			}
 			if err != nil {
 				return err
 			}

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 )
@@ -24,22 +25,35 @@ type fxLogTurn struct {
 	crashes    uint8
 }
 
-func readFXConversation(dir, id string, writable bool, visit func(fxRecord, *fxLogTurn) error) (Summary, bool, error) {
-	f, err := openSnapshotFile(filepath.Join(dir, "log.jsonl"))
-	if err != nil {
-		return Summary{}, false, err
+type fxJournalView struct {
+	dir string
+	// Recovery pins the source descriptor and its last finished turn. Every
+	// pass, including compaction inspection, must replay the same prefix.
+	file   *os.File
+	length int64
+}
+
+func (v fxJournalView) readConversation(id string, writable bool, visit func(fxRecord, *fxLogTurn) error) (Summary, bool, error) {
+	dir := v.dir
+	f, size := v.file, v.length
+	if f == nil {
+		var err error
+		f, err = openSnapshotFile(filepath.Join(dir, "log.jsonl"))
+		if err != nil {
+			return Summary{}, false, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return Summary{}, false, err
+		}
+		size = info.Size()
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return Summary{}, false, err
-	}
-	size := info.Size()
 	var goodBytes int64
 	var turns []*fxLogTurn
 	var current *fxLogTurn
 	var last uint64
-	_, _, err = scanFXJournal(io.NewSectionReader(f, 0, size), size, id, &goodBytes, func(r fxRecord) error {
+	_, _, err := scanFXJournal(io.NewSectionReader(f, 0, size), size, id, &goodBytes, func(r fxRecord) error {
 		switch r.Kind {
 		case "turn_started":
 			if current != nil || r.Turn <= last {
@@ -97,7 +111,8 @@ func readFXConversation(dir, id string, writable bool, visit func(fxRecord, *fxL
 				current.superseded = true
 			}
 		case "turn_committed", "turn_interrupted":
-			if current == nil || r.Turn != current.number {
+			// During recovery fx closes the active turn by journal order.
+			if current == nil || r.Turn == 0 || (v.file == nil && r.Turn != current.number) {
 				return ErrInvalidSessionFormat
 			}
 			current.ended = true
@@ -159,6 +174,9 @@ func readFXConversation(dir, id string, writable bool, visit func(fxRecord, *fxL
 			turn = turns[n]
 			n++
 		case "item", "turn_interrupted", "turn_committed":
+			if v.file != nil && turn != nil && r.Kind != "item" && r.Turn != 0 {
+				r.Turn = turn.number
+			}
 			if turn == nil || r.Turn != turn.number {
 				return ErrInvalidSessionFormat
 			}

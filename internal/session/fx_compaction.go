@@ -39,11 +39,11 @@ type fxTurnStart struct {
 	index       int
 }
 
-func restoreFXCheckpoints(state *snapshot, dir, id string, cuts []fxCut, starts []fxTurnStart) error {
+func (view fxJournalView) restoreCheckpoints(state *snapshot, id string, cuts []fxCut, starts []fxTurnStart) error {
 	if len(cuts) == 0 {
 		return nil
 	}
-	detail, err := inspectFXJournal(dir, id, 0)
+	detail, err := view.inspect(id, 0, true)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func restoreFXCheckpoints(state *snapshot, dir, id string, cuts []fxCut, starts 
 			}
 		}
 		if cut.recordMap != "" && cut.recordMap != priorMap {
-			if err := saved.loadRecords(dir, cut.recordMap, recorded); err != nil {
+			if err := saved.loadRecords(view.dir, cut.recordMap, recorded); err != nil {
 				return err
 			}
 			priorMap = cut.recordMap

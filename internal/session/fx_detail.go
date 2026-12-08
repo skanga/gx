@@ -56,12 +56,16 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 }
 
 func inspectFXJournalRole(dir, id string, tail int, wantRoot bool) (Detail, error) {
+	return (fxJournalView{dir: dir}).inspect(id, tail, wantRoot)
+}
+
+func (v fxJournalView) inspect(id string, tail int, wantRoot bool) (Detail, error) {
 	result := Detail{Kind: "session_detail", ID: id, History: []InspectTurn{}}
 	apply := fxDetailEvents(&result, "log.jsonl")
 	var head *InspectTurn
 	var running InspectStep
 	represented := make(map[string]bool)
-	summary, root, err := projectFXTurns(dir, id, nil, func(r fxRecord, kind string, data json.RawMessage) error {
+	summary, root, err := v.projectTurns(id, nil, func(r fxRecord, kind string, data json.RawMessage) error {
 		if kind == "fx_extend_user" {
 			n := len(result.History)
 			// Compactions between attempts stay ahead of the joined turn.
@@ -162,6 +166,11 @@ func inspectFXJournalRole(dir, id string, tail int, wantRoot bool) (Detail, erro
 }
 
 func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxRecord, string, json.RawMessage) error) (Summary, bool, error) {
+	return (fxJournalView{dir: dir}).projectTurns(id, observe, apply)
+}
+
+func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, apply func(fxRecord, string, json.RawMessage) error) (Summary, bool, error) {
+	dir := v.dir
 	var crashes uint8
 	var open uint64
 	var hasUser, closing, yielded, cleanRecord bool
@@ -177,7 +186,7 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 		return apply(r, "fx_resume_turn", json.RawMessage(strconv.Itoa(int(crashes))))
 	}
 
-	summary, root, err := readFXConversation(dir, id, observe != nil, func(r fxRecord, turn *fxLogTurn) error {
+	summary, root, err := v.readConversation(id, observe != nil, func(r fxRecord, turn *fxLogTurn) error {
 		if r.Kind == "session_created" {
 			return nil
 		}

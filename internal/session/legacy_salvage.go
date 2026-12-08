@@ -27,6 +27,16 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
+	v2 := filepath.Join(base, "v2")
+	if err := checkStoreDirectory(v2); err != nil {
+		return result, err
+	}
+	source := filepath.Join(v2, id)
+	if err := checkLegacyMemberDir(source); err == nil {
+		return recoverFXJournal(root, source, id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
 	dir := filepath.Join(base, id)
 	if err := checkLegacyMemberDir(dir); err != nil {
 		return result, err
