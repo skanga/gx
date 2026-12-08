@@ -305,7 +305,9 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 	}
 	client, native := a.Provider.(*provider.Client)
 	jev := native && client.UsesJevReviewer(a.Workspace.ReviewModel)
-	if !jev {
+	if native && !jev {
+		history[0].Content += " Call permission_decision exactly once with clear or caution. For caution give the category and a short evidence quote copied exactly from review data."
+	} else if !jev {
 		history[0].Content += " Respond only with a JSON object containing a boolean allow and a string reason."
 	}
 	var reply model.Message
@@ -315,6 +317,8 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 		var offered []model.Tool
 		if reads.needsRead() {
 			offered = []model.Tool{priorReadTool}
+		} else if native && !jev {
+			offered = []model.Tool{reviewDecisionTool}
 		}
 		retries.attempt++
 		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -354,7 +358,14 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			}
 			return allow, reason, nil
 		}
-		if len(reply.Calls) == 0 {
+		if native && len(reply.Calls) == 1 && reply.Calls[0].Name == reviewDecisionTool.Name {
+			if allow, reason, valid := parseReviewDecision(reply.Calls[0]); valid {
+				if allow && !reads.complete() {
+					return false, "", permissions.ErrStoredAnswersUnread
+				}
+				return allow, reason, nil
+			}
+		} else if !native && len(reply.Calls) == 0 {
 			var decision struct {
 				Allow  *bool
 				Reason string
@@ -365,7 +376,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 				}
 				return *decision.Allow, decision.Reason, nil
 			}
-		} else if len(offered) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
+		} else if reads.needsRead() && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
 			history = append(history, reply)
 			for _, call := range reply.Calls {
 				history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})

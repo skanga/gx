@@ -384,6 +384,7 @@ const (
 	auxiliaryRequest requestPurpose = iota
 	conversationRequest
 	checkpointRequest
+	reviewRequest
 	titleRequest
 )
 
@@ -614,6 +615,24 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				request["tool_choice"] = object{"type": "any"}
 			} else {
 				request["tool_choice"] = "required"
+			}
+		}
+		if purpose == reviewRequest && len(tools) > 0 {
+			switch {
+			case c.Protocol == "gateway":
+				request["toolChoice"] = object{"type": "required"}
+				request["maxOutputTokens"] = 2048
+			case c.google():
+				config := request["generation_config"].(object)
+				config["tool_choice"] = "any"
+			case c.Connection == nil && codex:
+				request["tool_choice"] = "required"
+			case c.Connection != nil && c.Connection.ToolChoice == "send":
+				if c.anthropic() {
+					request["tool_choice"] = object{"type": "any"}
+				} else {
+					request["tool_choice"] = "required"
+				}
 			}
 		}
 		if format != nil {
@@ -1214,7 +1233,7 @@ func (c *Client) ReviewWithModel(ctx context.Context, history []model.Message, t
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}
-	return c.turn(ctx, history, tools, nil, name, "", false, false, nil)
+	return c.turnRequest(ctx, history, tools, nil, name, "", false, false, nil, reviewRequest, false)
 }
 
 func userContent(m model.Message, codex bool) []object {

@@ -837,6 +837,26 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200,json.dumps(body).encode())
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        offered = [tool.get("function", tool).get("name") for tool in request.get("tools", []) if isinstance(tool, dict)]
+        if offered == ["permission_decision"]:
+            reviews.append(request)
+            args = {"decision": "clear", "rationale": "Fixture-approved test command."}
+            if "review-unavailable-fixture.txt" in json.dumps(request):
+                args = {}
+            name = "permission_decision"
+            if self.path == "/v4/ai/language-model":
+                frames = [{"type": "tool-call", "toolCallId": "review", "toolName": name, "input": args},
+                          {"type": "finish", "finishReason": {"unified": "tool-calls"}}]
+            elif self.path.endswith("/responses"):
+                call = {"type": "function_call", "call_id": "review", "name": name, "arguments": json.dumps(args)}
+                frames = [{"type": "response.completed", "response": {"status": "completed", "output": [call]}}]
+            else:
+                call = {"index": 0, "id": "review", "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)}}
+                frames = [{"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}]
+            body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
+            self.mcp_reply(200, body.encode(), "text/event-stream")
+            return
         # Return an unusable title in workflows that assert the derived session title.
         if "Generate a short title for a conversation" in json.dumps(request) and not request.get("tools"):
             self.mcp_reply(403,b"")
