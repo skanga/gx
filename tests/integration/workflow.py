@@ -11071,6 +11071,24 @@ assert any("does not accept image input" in m["content"] for m in messages if m[
 assert "data:image/" not in json.dumps(messages)
 t.close()
 chat_catalog = saved_catalog
+# Compact the session and reload both images by their single result handle.
+handle = re.search(r"image-result-[0-9a-f]{64}\.txt", json.dumps(messages)).group()
+requests.clear()
+steps=[]
+t=Terminal(resume=True,model="fixture")
+t.send(b"/compact")
+t.expect(b"Context compacted (")
+t.close()
+requests.clear()
+steps=[("read_tool_result",{"handle":handle})]
+t=Terminal(resume=True,model="fixture")
+exchange(t,"Load both archived tool images.")
+assert "data:image/" not in json.dumps(requests[0])
+recall = requests[-1]["messages"]
+assert "Stored tool images attached" in recall[-2]["content"]
+urls=[part["image_url"]["url"] for part in recall[-1]["content"] if part["type"]=="image_url"]
+assert len(urls)==2 and urls[0].startswith("data:image/gif;") and urls[1].startswith("data:image/png;"), urls
+t.close()
 # The stdio response fits under 16 MiB, but the tool envelope is larger.
 # Save the text copy byte-for-byte. A subsequent over-limit reply ends that
 # connection, and an explicit new call can use the server again.
