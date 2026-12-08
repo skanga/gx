@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSaveTurnSnapshots(t *testing.T) {
@@ -334,5 +336,79 @@ func TestCaptureIgnoresRepositoryFilterCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "filter-ran")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestCaptureBudgetFollowsWorktreeAcrossSessions(t *testing.T) {
+	root, profile := t.TempDir(), t.TempDir()
+	repoGit(t, root, "init", "-q")
+	ctx := context.Background()
+	r, err := discover(ctx, root, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(profile, "captures", captureKey(r.commonDir), "store.git")
+	key := captureKey(r.gitDir)
+	started := time.Now()
+	check := func(key string, first, missing bool) {
+		t.Helper()
+		routine := started.Add(2 * time.Second)
+		got, newStore, err := captureDeadline(ctx, store, key, routine, started)
+		want := routine
+		if first {
+			want = started.Add(10 * time.Second)
+		}
+		if err != nil || !got.Equal(want) || newStore != missing {
+			t.Fatalf("deadline %v, new store %t, err %v; want %v, %t", got, newStore, err, want, missing)
+		}
+	}
+	check(key, true, true)
+	// A first snapshot can be an end capture after an interrupted start.
+	s, err := save(ctx, root, profile, "one", "end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoGit(t, store, "pack-refs", "--all")
+	check(key, false, false)
+	check(captureKey("another worktree"), true, false)
+	if _, err := save(ctx, root, profile, "two", "start"); err != nil {
+		t.Fatal(err)
+	}
+	repoGit(t, store, "update-ref", "-d", s.ref)
+	check(key, false, false)
+	repoGit(t, store, "update-ref", "-d", "refs/gx/sessions/"+captureKey("two")+"/"+key)
+	check(key, true, false)
+}
+
+func TestSlowFirstEndAndRepeatStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX git wrapper")
+	}
+	root, profile, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	repoGit(t, root, "init", "-q")
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_FIXTURE_GIT", gitPath)
+	const wrapper = `#!/bin/sh
+case " $* " in
+    *" ls-files -t --stage "*) sleep 3 ;;
+esac
+exec "$GX_FIXTURE_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tt := range []struct{ session, phase, status, reason string }{
+		{"first", "end", "complete", ""},
+		{"second", "start", "unavailable", "timeout"},
+	} {
+		raw := Record(context.Background(), root, profile, tt.session, tt.phase, "")
+		var got struct{ Status, Reason string }
+		if err := json.Unmarshal(raw, &got); err != nil || got.Status != tt.status || got.Reason != tt.reason {
+			t.Fatalf("%s: %s (%v)", tt.phase, raw, err)
+		}
 	}
 }

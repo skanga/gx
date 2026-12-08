@@ -45,11 +45,20 @@ func captureKey(s string) string {
 // save builds a self-contained commit in gx's repository. A single
 // fast-import process streams blobs directly into a pack and publishes the
 // session ref only after every file and the required final "done" command.
-func save(ctx context.Context, folder, profile, session, phase string) (snapshot, error) {
+func save(parentCtx context.Context, folder, profile, session, phase string) (_ snapshot, err error) {
+	routineDeadline := time.Now().Add(2 * time.Second)
+	ctx, cancel := context.WithDeadline(parentCtx, routineDeadline)
+	defer cancel()
+	setupComplete := false
+	defer func() {
+		if !setupComplete && err != nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
 	if !validSessionName(session) || !filepath.IsAbs(folder) || (phase != "start" && phase != "end") || !filepath.IsAbs(profile) {
 		return snapshot{}, errInvalidRequest
 	}
-	profile, err := filepath.EvalSymlinks(profile)
+	profile, err = filepath.EvalSymlinks(profile)
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -85,26 +94,6 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if err := r.readIndexSettings(ctx); err != nil {
 		return s, err
 	}
-	entries, err := r.candidates(ctx)
-	if err != nil {
-		return snapshot{}, err
-	}
-	sel, err := selectPaths(entries, nil, maxUntrackedBytes, maxUntrackedFiles)
-	if err != nil {
-		return snapshot{}, err
-	}
-	byPath := make(map[string]candidate, len(entries))
-	for _, entry := range entries {
-		byPath[entry.path] = entry
-	}
-	s.excluded = sel.excluded
-	// Built-in conversions run in the private index. Repository-configured
-	// filters and info/attributes are intentionally absent there.
-	convert, match, err := r.conversionSettings(ctx, byPath, sel.read)
-	if err != nil {
-		return snapshot{}, err
-	}
-	s.comparable = len(sel.excluded) == 0 && match
 	// The profile itself may be reached through a symlink. Once inside it,
 	// require actual directories for each part we own before opening Git.
 	base := profile
@@ -126,13 +115,51 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	if err := privateSubdir(store); err != nil {
 		return snapshot{}, err
 	}
-	if _, err := os.Stat(filepath.Join(store, "HEAD")); os.IsNotExist(err) {
-		if _, err := git(ctx, base, "init", "--quiet", "--bare", "--template=", "--object-format="+algo, store); err != nil {
-			return snapshot{}, err
-		}
-	} else if err != nil {
+	setupStarted := time.Now()
+	deadline, missing, err := captureDeadline(ctx, store, captureKey(identity), routineDeadline, setupStarted)
+	if err != nil {
 		return snapshot{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
+	}
+	setupComplete = true
+	captureCtx, finish := context.WithDeadline(parentCtx, deadline)
+	defer finish()
+	result, err := saveObjects(captureCtx, r, base, store, session, phase, s, missing)
+	if err != nil && captureCtx.Err() != nil {
+		return result, captureCtx.Err()
+	}
+	return result, err
+}
+
+// saveObjects runs under the store lock and the budget selected during setup.
+func saveObjects(ctx context.Context, r repository, base, store, session, phase string, s snapshot, missing bool) (snapshot, error) {
+	if missing {
+		if _, err := git(ctx, base, "init", "--quiet", "--bare", "--template=", "--object-format="+s.format, store); err != nil {
+			return snapshot{}, err
+		}
+	}
+	entries, err := r.candidates(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	sel, err := selectPaths(entries, nil, maxUntrackedBytes, maxUntrackedFiles)
+	if err != nil {
+		return snapshot{}, err
+	}
+	byPath := make(map[string]candidate, len(entries))
+	for _, entry := range entries {
+		byPath[entry.path] = entry
+	}
+	s.excluded = sel.excluded
+	// Built-in conversions run in the private index. Repository-configured
+	// filters and info/attributes are intentionally absent there.
+	convert, match, err := r.conversionSettings(ctx, byPath, sel.read)
+	if err != nil {
+		return snapshot{}, err
+	}
+	s.comparable = len(sel.excluded) == 0 && match
 	var conversion *conversionIndex
 	if convert {
 		defer os.RemoveAll(filepath.Join(base, conversionScratch))
@@ -204,6 +231,30 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 	}
 	s.commit, s.tree = parts[0], parts[1]
 	return s, nil
+}
+
+// gx rebuilds its index for each capture. A retained ref for the worktree
+// records successful setup across sessions, including after Git packs refs.
+func captureDeadline(ctx context.Context, store, worktreeKey string, routine, started time.Time) (time.Time, bool, error) {
+	_, err := os.Stat(filepath.Join(store, "HEAD"))
+	missing := os.IsNotExist(err)
+	if err != nil && !missing {
+		return time.Time{}, false, err
+	}
+	if !missing {
+		refs, err := git(ctx, store, "for-each-ref", "--count=1", "--format=%(refname)", "refs/gx/sessions/*/"+worktreeKey)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		if len(refs) != 0 {
+			return routine, false, nil
+		}
+	}
+	first := started.Add(10 * time.Second)
+	if routine.After(first) {
+		first = routine
+	}
+	return first, missing, nil
 }
 
 // Git fast-import paths use C-style quoting, including octal escapes for

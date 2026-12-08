@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"time"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
@@ -58,12 +57,6 @@ func Record(ctx context.Context, folder, profile, session, phase, trigger string
 }
 
 func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase, trigger string) (json.RawMessage, bool) {
-	timeout := 2 * time.Second
-	if phase == "start" {
-		timeout = 10 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	s, err := save(ctx, folder, profile, session, phase)
 	e := summarize(s.excluded)
 	r := map[string]any{"v": 1, "phase": phase, "status": "complete", "reason": nil, "work_tree": nil, "ref": nil, "head_state": "unknown", "head": nil, "tree": nil, "commit": nil, "object_format": nil, "listing": nil, "index": nil, "comparable": false, "trigger_tool": nil, "excluded": e}
@@ -80,9 +73,9 @@ func RecordWithMaintenance(ctx context.Context, folder, profile, session, phase,
 	if err != nil {
 		r["status"], r["reason"] = "unavailable", "not_git"
 		switch {
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 			r["reason"] = "timeout"
-		case ctx.Err() != nil:
+		case errors.Is(err, context.Canceled) || ctx.Err() != nil:
 			r["reason"] = "cancelled"
 		case errors.Is(err, errInvalidRequest):
 			r["status"], r["reason"] = "failed", "invalid_request"
