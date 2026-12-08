@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/session"
 	"gx/internal/syntax"
@@ -182,5 +183,36 @@ func TestFullTranscriptCancelledShell(t *testing.T) {
 	entries = transcriptEntries(messages, []session.Operation{op})
 	if len(entries) != 2 || !strings.Contains(entries[0].text, call.Arguments) || !strings.Contains(entries[1].text, "uncertain") {
 		t.Fatal(entries)
+	}
+}
+
+func TestMonitorTranscriptRetainsAuthorAndMultilineBody(t *testing.T) {
+	frame := monitorHeader + `{"agent":"ci","source":"monitor","child_id":"shell-1","message":"build ok\nlint ok"}` + "\n"
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.BeginTurn(model.Message{Role: "user", ChildMail: true, Content: frame}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out}
+	term.transcript()
+	if got := out.String(); !strings.HasPrefix(got, "from ci · build ok lint ok\n") {
+		t.Fatalf("compact replay: %q", got)
+	}
+	for _, role := range []string{"user", "steering"} {
+		m := model.Message{Role: role, ChildMail: true, Content: frame}
+		rows := transcriptEntries([]model.Message{m}, nil)[0].wrap(80, true)
+		if got := strings.Join(rows, "\n"); got != "from ci\nbuild ok\nlint ok" {
+			t.Fatal(got)
+		}
+		m.ChildMail = false
+		if entry := transcriptInputEntry(m); entry.text != frame || entry.userPrefix != role+"> " {
+			t.Fatal(entry)
+		}
+	}
+	for _, field := range []string{"agent", "outcome", "output", "message"} {
+		m := model.Message{ChildMail: true, Content: monitorHeader + `{"` + field + `":[27,91,50,74]}`}
+		if _, _, ok := monitorMessage(m); ok {
+			t.Fatal(field)
+		}
 	}
 }

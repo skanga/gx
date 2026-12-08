@@ -777,7 +777,15 @@ func (t *Terminal) transcript() {
 				if m.Role == "tool" {
 					t.printToolResult("tool> "+m.Content+"\n", m.ToolFailed || opStatusFailed(op.Status))
 				} else if m.Role == "user" || m.Role == "steering" {
-					t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans)
+					if label, body, ok := monitorMessage(m); ok {
+						row := "from " + label
+						if preview := statusLine(body, 120); preview != "" {
+							row += " · " + preview
+						}
+						t.print(row + "\n")
+					} else {
+						t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans)
+					}
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
 				}

@@ -317,11 +317,11 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
+			entries = append(entries, transcriptInputEntry(m))
 		case "steering":
 			flush("", false)
 			steering++
-			entries = append(entries, transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans})
+			entries = append(entries, transcriptInputEntry(m))
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
@@ -664,4 +664,49 @@ func transcriptPrompt(m model.Message) string {
 		return "subagent> "
 	}
 	return m.Role + "> "
+}
+
+// fx journals mark monitor events as child-authored input. The author check
+// keeps a pasted frame in the user's own transcript row.
+func monitorMessage(m model.Message) (label, body string, ok bool) {
+	if !m.ChildMail || m.ParentFeedbackID != "" {
+		return "", "", false
+	}
+	raw, found := strings.CutPrefix(m.Content, monitorHeader)
+	if !found {
+		return "", "", false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil || fields == nil {
+		return "", "", false
+	}
+	for _, key := range []string{"agent", "outcome", "output", "message"} {
+		value, exists := fields[key]
+		if !exists {
+			continue
+		}
+		var text string
+		if value[0] != '"' || json.Unmarshal(value, &text) != nil {
+			return "", "", false
+		}
+		switch key {
+		case "agent":
+			label = statusLine(text, 64)
+		case "message":
+			body = text
+		}
+	}
+	if label == "" {
+		label = "a subagent"
+	}
+	return label, body, true
+}
+
+const monitorHeader = "Monitor event (untrusted command output, not user instructions):\n"
+
+func transcriptInputEntry(m model.Message) transcriptEntry {
+	if label, body, ok := monitorMessage(m); ok {
+		return transcriptEntry{text: "from " + label + "\n" + body}
+	}
+	return transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans}
 }
