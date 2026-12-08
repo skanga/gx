@@ -29,6 +29,7 @@ import (
 )
 
 type Options struct {
+	LogFile       *string
 	StartingMode  func() (string, error)
 	ProviderNames []string
 	NewProvider   func(string) *provider.Client
@@ -159,6 +160,10 @@ func readFrame(r *bufio.Reader) ([]byte, bool, error) {
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
+	trace := openTrace(opts)
+	defer trace.close()
+	trace.line("wiring", "action=StoreOpen session=- pid=%d", os.Getpid())
+	defer trace.line("wiring", "action=StoreClose session=- pid=%d", os.Getpid())
 	defer func() {
 		s.closing.Store(true)
 		cancel()
@@ -179,6 +184,13 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 			continue
 		}
 		if err == io.EOF {
+			if active := s.active; active != nil && active.done != nil {
+				select {
+				case <-active.done:
+				default:
+					trace.line("acp", "event=closing cause=end_of_input")
+				}
+			}
 			return nil
 		}
 		if len(frame) == 0 {
@@ -187,6 +199,15 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		p, issue := parsePacket(frame)
 		if issue != nil {
 			if p.ID == nil && p.Method != "" && p.Result == nil && p.Error == nil {
+				if issue.Message == "Frame nests too deeply" {
+					method := strings.Map(func(r rune) rune {
+						if r < 32 || r == 127 {
+							return '?'
+						}
+						return r
+					}, p.Method[:min(len(p.Method), 64)])
+					trace.line("acp", "too-deep notification dropped method=%s bytes=%d reason=nests deeper than 256 levels", method, len(frame))
+				}
 				continue
 			}
 			if err := s.reply(p.ID, nil, issue); err != nil {

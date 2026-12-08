@@ -541,3 +541,38 @@ func TestRestoreRequestErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorTraceDestination(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, "env.log")
+	flagPath := filepath.Join(dir, "nested", "server.log")
+	t.Setenv("GX_TRACE_LOG", envPath)
+	t.Setenv("GX_TRACE_SCOPES", "acp")
+	t.Setenv("GX_TRACE_STDERR", "")
+	input := `{"jsonrpc":"2.0","method":"session/cancel","params":` + strings.Repeat("[", 600) + `"private-payload"` + strings.Repeat("]", 600) + "}\n" +
+		`{"jsonrpc":"2.0","id":9999,"method":"initialize","params":{"protocolVersion":1}}` + "\n"
+	for _, tc := range []struct {
+		flag *string
+		path string
+	}{{&flagPath, flagPath}, {nil, envPath}} {
+		var out strings.Builder
+		if err := Serve(context.Background(), strings.NewReader(input), &out, Options{LogFile: tc.flag, Authenticate: func(context.Context) error { return nil }}); err != nil {
+			t.Fatal(err)
+		}
+		var reply packet
+		if json.Unmarshal([]byte(out.String()), &reply) != nil || string(reply.ID) != "9999" {
+			t.Fatal(out.String())
+		}
+		b, err := os.ReadFile(tc.path)
+		if err != nil || !strings.Contains(string(b), "too-deep notification dropped method=session/cancel") || strings.Contains(string(b), "private-payload") {
+			t.Fatalf("trace: %q, %v", b, err)
+		}
+		if tc.flag != nil {
+			if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+				t.Fatalf("environment destination used with --log-file: %v", err)
+			}
+		} else if strings.Contains(string(b), "[wiring]") {
+			t.Fatal("scope filter ignored")
+		}
+	}
+}

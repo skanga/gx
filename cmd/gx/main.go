@@ -315,7 +315,9 @@ func run() error {
 		fmt.Println(acpHelp)
 		return nil
 	}
+	var acpLogFile *string
 	if verb == "acp" {
+		cli.Func("log-file", "write ACP diagnostics to a file", func(path string) error { acpLogFile = &path; return nil })
 		if err := cli.Parse(command[1:]); err != nil {
 			return err
 		}
@@ -702,7 +704,7 @@ func run() error {
 		return err
 	}
 	if verb == "acp" {
-		return runACP(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
+		return runACP(acpLogFile, storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
 	}
 	if isAsk || workflow {
 		ask.explicitProvider = explicitProvider

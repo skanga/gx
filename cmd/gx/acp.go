@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-
 	"os"
 
 	"gx/internal/acp"
@@ -13,10 +12,12 @@ import (
 	"gx/internal/workspace"
 )
 
-const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level]\nStart an Agent Client Protocol server over stdio."
+const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--log-file <path>]\nStart an Agent Client Protocol server over stdio.\nUse --ask, --auto, --full-access, or --yolo to choose a permission mode.\nUse --log-file <path> to append diagnostics."
 
-func runACP(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, editorOptions(storage, mode, modeOverride, effort, fast, ultra, initial, explicit, names, newClient, limits))
+func runACP(logFile *string, storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
+	opts := editorOptions(storage, mode, modeOverride, effort, fast, ultra, initial, explicit, names, newClient, limits)
+	opts.LogFile = logFile
+	return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
 }
 
 func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) acp.Options {
