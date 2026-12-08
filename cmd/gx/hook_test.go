@@ -112,3 +112,63 @@ func TestHookTestExecutesMatchingCommandsAccordingToTrust(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestHookTrustCoversProjectMCP(t *testing.T) {
+	storage, repo := t.TempDir(), t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv("AI_AGENT", "")
+	repo, err = filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(storage, "settings.json")
+	workspace := map[string]any{"disabledMcpjsonServers": []string{"denied"}, "enabledMcpjsonServers": []string{"allowed"}}
+	raw, err := json.Marshal(map[string]any{"workspaces": map[string]any{repo: workspace}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(verb string, mcp bool) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := hookCommand(context.Background(), storage, []string{verb, "--json"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		var r map[string]any
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || r["mcp"] != mcp || verb == "untrust" && r["removed"] != mcp {
+			t.Fatal(r, err)
+		}
+	}
+	call("trust", false)
+	manifest := filepath.Join(repo, ".mcp.json")
+	if err := os.WriteFile(manifest, []byte(`{"mcpServers":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call("trust", true)
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	call("untrust", true)
+	call("untrust", false)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, saved); err != nil || !bytes.Equal(raw, compact.Bytes()) {
+		t.Fatal(string(raw), string(saved), err)
+	}
+}

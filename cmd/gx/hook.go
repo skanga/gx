@@ -88,6 +88,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		return err
 	}
 	var list profile.HookInventory
+	var mcpChanged bool
 	switch verb {
 	case "enable", "disable":
 		err = profile.SetHookDisabled(ctx, storage, root, args[1], verb == "disable")
@@ -95,6 +96,24 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		list, err = profile.LoadHooks(storage, root)
 	case "trust", "untrust":
 		list, err = profile.ChangeHookTrust(ctx, storage, root, verb == "trust")
+		if err == nil {
+			if verb == "trust" {
+				stat, e := os.Stat(filepath.Join(list.Workspace, ".mcp.json"))
+				if e == nil && stat.Mode().IsRegular() {
+					err = profile.TrustWorkspaceMCP(storage, list.Workspace)
+					mcpChanged = err == nil
+				}
+			} else {
+				mcpChanged, err = profile.RevokeWorkspaceMCP(storage, list.Workspace)
+			}
+			if err != nil {
+				msg := "trusted the hooks, but could not trust the servers in .mcp.json"
+				if verb == "untrust" {
+					msg = "took back the hooks' trust, but could not take back the servers in .mcp.json"
+				}
+				err = &profile.HookCommandError{Code: "McpTrustNotSaved", Message: msg + ": " + err.Error()}
+			}
+		}
 	default:
 		return &usageError{hookHelp}
 	}
@@ -179,7 +198,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		}
 		return nil
 	}
-	result := map[string]any{"kind": "hook_" + verb, "file": filepath.Join(storage, profile.HooksTrustFile), "folder": list.Workspace}
+	result := map[string]any{"kind": "hook_" + verb, "file": filepath.Join(storage, profile.HooksTrustFile), "folder": list.Workspace, "mcp": mcpChanged}
 	if verb == "trust" {
 		type fileRow struct {
 			Path  string           `json:"path"`
@@ -187,29 +206,58 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		}
 		files := []fileRow{}
 		ids := []string{}
+		review := list.FolderReview()
+		if !jsonMode && len(review.Hooks) == 0 && !mcpChanged {
+			_, err := fmt.Fprintf(out, "No hooks in this folder wait for trust: %s\n", gateway.SafeLine(list.Workspace))
+			return err
+		}
 		if !jsonMode {
 			fmt.Fprintf(out, "Trusted this folder: %s\n", gateway.SafeLine(list.Workspace))
 		}
 		lastLayer := ""
-		for _, h := range list.FolderReview().Hooks {
+		for _, h := range review.Hooks {
 			ids = append(ids, h.ID)
 			if len(files) == 0 || files[len(files)-1].Path != h.File || lastLayer != h.Layer {
 				lastLayer = h.Layer
 				files = append(files, fileRow{Path: h.File})
+				if !jsonMode {
+					shown := h.File
+					if rel, e := filepath.Rel(list.Workspace, h.File); e == nil && filepath.IsLocal(rel) {
+						shown = rel
+					}
+					fmt.Fprintf(out, "  %s\n", gateway.SafeLine(shown))
+				}
 			}
 			file := &files[len(files)-1]
 			file.Hooks = append(file.Hooks, map[string]any{"id": h.ID, "event": h.Event, "matcher": h.Matcher, "command": h.Command})
 			if !jsonMode {
-				fmt.Fprintf(out, "  %s %s: %s (%s)\n", h.ID, h.Event, gateway.SafeLine(h.Command), gateway.SafeLine(h.File))
+				fmt.Fprintf(out, "    %s", h.Event)
+				if h.Matcher != nil {
+					fmt.Fprintf(out, " %s", gateway.SafeLine(*h.Matcher))
+				}
+				fmt.Fprintf(out, ": %s\n", gateway.SafeLine(h.Command))
 			}
+		}
+		if !jsonMode && mcpChanged {
+			fmt.Fprintln(out, "Trusted the servers in .mcp.json.")
+		}
+		if !jsonMode {
+			fmt.Fprintf(out, "Saved to %s.\n", gateway.SafeLine(filepath.Join(storage, profile.HooksTrustFile)))
 		}
 		result["trusted"] = ids
 		result["files"] = files
 	} else if !jsonMode {
-		fmt.Fprintf(out, "Removed the trust of this folder: %s.\n", gateway.SafeLine(list.Workspace))
+		switch {
+		case mcpChanged:
+			fmt.Fprintf(out, "Removed the trust of this folder: its hooks and the servers in .mcp.json. They wait for trust again in %s.\n", gateway.SafeLine(list.Workspace))
+		case list.TrustChanged:
+			fmt.Fprintf(out, "Removed the trust of this folder: %s.\n", gateway.SafeLine(list.Workspace))
+		default:
+			fmt.Fprintf(out, "This folder was not trusted: %s.\n", gateway.SafeLine(list.Workspace))
+		}
 	}
 	if verb == "untrust" {
-		result["removed"] = list.FolderTrusted
+		result["removed"] = list.TrustChanged || mcpChanged
 	}
 	if jsonMode {
 		return json.NewEncoder(out).Encode(result)

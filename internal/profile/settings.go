@@ -592,3 +592,34 @@ func TrustWorkspaceMCP(root, repo string) error {
 	})
 	return err
 }
+
+// RevokeWorkspaceMCP clears folder-wide approval and keeps per-server choices.
+func RevokeWorkspaceMCP(root, repo string) (bool, error) {
+	return editSettings(root, nil, false, func(doc map[string]any) (bool, error) {
+		if _, ok := doc["workspaces"]; !ok {
+			return false, nil
+		}
+		workspaces, ok := doc["workspaces"].(map[string]any)
+		if !ok {
+			return false, errors.New("workspaces must be an object")
+		}
+		if _, ok := workspaces[repo]; !ok {
+			return false, nil
+		}
+		node, ok := workspaces[repo].(map[string]any)
+		if !ok {
+			return false, errors.New("workspace settings must be an object")
+		}
+		if node["enableAllProjectMcpServers"] != true {
+			return false, nil
+		}
+		delete(node, "enableAllProjectMcpServers")
+		if len(node) == 0 {
+			delete(workspaces, repo)
+		}
+		if len(workspaces) == 0 {
+			delete(doc, "workspaces")
+		}
+		return true, nil
+	})
+}

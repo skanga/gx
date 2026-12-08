@@ -63,6 +63,7 @@ type HookInventory struct {
 	Problems       []string `json:"problems"`
 	claudeSettings bool
 	folderRefused  bool
+	TrustChanged   bool `json:"-"`
 	FolderTrusted  bool `json:"-"`
 	sourceHooks    []Hook
 	files          []HookApproval
@@ -585,26 +586,33 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 	}
 	return editHookTrust(ctx, root, workspace, func(list *HookInventory) (bool, error) {
 		if approve && list.folderRefused {
-			return false, fmt.Errorf("cannot trust %s as a workspace folder", workspace)
+			return false, &HookCommandError{"FolderRefused", fmt.Sprintf("cannot trust %s as a workspace folder", workspace)}
 		}
 		store := &list.trust
 		if approve {
 			if slices.ContainsFunc(list.sourceHooks, func(h Hook) bool { return projectHookLayer(h.Layer) }) && !list.FolderTrusted {
+				list.TrustChanged = true
 				store.Folders = append(store.Folders, list.Workspace)
 			}
 			for _, a := range list.files {
+				if slices.Contains(store.Approved, a) {
+					continue
+				}
+				list.TrustChanged = true
 				store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.sameSource(a) })
 				store.Approved = append(store.Approved, a)
 			}
 		} else {
+			before := len(store.Folders) + len(store.Approved)
 			store.Folders = slices.DeleteFunc(store.Folders, func(p string) bool { return p == list.Workspace })
 			store.Approved = slices.DeleteFunc(store.Approved, func(a HookApproval) bool {
 				return a.Path == filepath.Join(list.Workspace, ".gx", "hooks.json") ||
 					a.Path == filepath.Join(list.Workspace, ".claude", "settings.json") ||
 					a.Path == filepath.Join(list.Workspace, ".claude", "settings.local.json")
 			})
+			list.TrustChanged = len(store.Folders)+len(store.Approved) != before
 		}
-		return true, nil
+		return list.TrustChanged, nil
 	})
 }
 
