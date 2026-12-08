@@ -2,13 +2,17 @@ package session
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/jsonwire"
 )
 
 const maxToolIdentityBytes = 256 << 10
@@ -96,4 +100,36 @@ func restoreLegacyClient(dir string, state *snapshot) error {
 		state.ToolIdentities = restoreToolIdentities(raw)
 	}
 	return err
+}
+
+// Cleanup requires every source field to survive import, including titles
+// that the display reader may have normalized or truncated.
+func savedLegacyToolIdentities(path string, original [sha256.Size]byte, saved map[string]MCPToolIdentity) bool {
+	f, err := openSnapshotFile(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxToolIdentityBytes+1))
+	if err != nil || len(raw) > maxToolIdentityBytes || sha256.Sum256(raw) != original || !jsonwire.Valid(raw) {
+		return false
+	}
+	var identities map[string]map[string]any
+	if !jsonwire.ValidWithinDepth(string(raw), 2) || json.Unmarshal(raw, &identities) != nil || identities == nil || len(identities) != len(saved) {
+		return false
+	}
+	for name, fields := range identities {
+		identity, ok := saved[name]
+		if !ok {
+			return false
+		}
+		expected := map[string]any{"server": identity.Server, "tool": identity.Tool}
+		if _, hasTitle := fields["title"]; hasTitle || identity.Title != "" {
+			expected["title"] = identity.Title
+		}
+		if !maps.Equal(fields, expected) {
+			return false
+		}
+	}
+	return true
 }

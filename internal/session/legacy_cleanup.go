@@ -18,7 +18,7 @@ import (
 )
 
 // Flat roots use fx's metadata fingerprint. Native snapshots additionally
-// bind the names and contents of image and tool-result files.
+// bind the names and contents of imported side files.
 type legacyCleanupSource struct {
 	fingerprint  string
 	sideFiles    map[string][sha256.Size]byte
@@ -34,7 +34,7 @@ func inspectLegacyCleanupSource(dir string) legacyCleanupSource {
 	var source legacyCleanupSource
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal") {
+		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal" || name == "client") {
 			if source.sideFiles == nil {
 				source.sideFiles = make(map[string][sha256.Size]byte)
 			}
@@ -127,6 +127,14 @@ func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bo
 	}
 	if state == nil {
 		return false
+	}
+	const prompt = "client/system-prompt.txt"
+	if original, ok := source.sideFiles[prompt]; ok && sha256.Sum256([]byte(state.ClientPrompt)) == original {
+		delete(source.sideFiles, prompt)
+	}
+	const identities = "client/mcp-tool-identities.json"
+	if original, ok := source.sideFiles[identities]; ok && savedLegacyToolIdentities(filepath.Join(dir, filepath.FromSlash(identities)), original, state.ToolIdentities) {
+		delete(source.sideFiles, identities)
 	}
 	for _, msg := range state.Messages {
 		for _, im := range msg.Images {
