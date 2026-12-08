@@ -89,10 +89,7 @@ type reviewTraceHistory struct {
 }
 
 func (a *Agent) reviewHistoryStore() *reviewTraceHistory {
-	for a.parentAgent != nil {
-		a = a.parentAgent
-	}
-	return &a.reviewTraces
+	return &a.rootAgent().reviewTraces
 }
 
 func retainReview(rows []ReviewTrace, capacity int, row ReviewTrace) []ReviewTrace {
@@ -114,6 +111,8 @@ func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) {
 	case err != nil:
 		r.Outcome = "unavailable"
 		switch {
+		case errors.Is(err, permissions.ErrReviewContext):
+			r.Reason = "invalid_context"
 		case errors.Is(err, permissions.ErrInvalidReview):
 			r.Reason = "arguments_decision"
 		case errors.Is(err, permissions.ErrStoredAnswersUnread):
@@ -144,7 +143,22 @@ type ReviewCounts struct {
 	Outcomes map[string]int `json:"outcomes"`
 }
 
-func (a *Agent) recordReusedReview(call model.Call, held permissions.HeldReview) {
+func (a *Agent) newReviewTrace(ctx context.Context, call model.Call) ReviewTrace {
+	origin := "root"
+	if _, delegated := ctx.Value(delegatedReviewKey{}).(reviewOrigin); delegated || a.parentAgent != nil {
+		origin = "subagent"
+	}
+	return ReviewTrace{At: time.Now(), CallID: call.ID, Tool: call.Name, Origin: origin}
+}
+
+func (a *Agent) recordSkippedReview(ctx context.Context, call model.Call, reason string) {
+	r := a.newReviewTrace(ctx, call)
+	r.Outcome, r.Reason, r.ElapsedMS = "unavailable", reason, new(int64)
+	r.setAction("", call.Arguments)
+	a.reviewHistoryStore().add(r)
+}
+
+func (a *Agent) recordReusedReview(ctx context.Context, call model.Call, held permissions.HeldReview) {
 	var hold struct {
 		Error struct{ Reason string }
 	}
@@ -159,11 +173,8 @@ func (a *Agent) recordReusedReview(call model.Call, held permissions.HeldReview)
 	default:
 		return
 	}
-	origin := "root"
-	if a.parentAgent != nil {
-		origin = "subagent"
-	}
-	r := ReviewTrace{At: time.Now(), CallID: call.ID, Tool: call.Name, Origin: origin, Reused: true, Outcome: outcome}
+	r := a.newReviewTrace(ctx, call)
+	r.Reused, r.Outcome = true, outcome
 	r.setAction("", call.Arguments)
 	if outcome == "held" {
 		r.Reason = hold.Error.Reason

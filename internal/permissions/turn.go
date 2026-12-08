@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"context"
 	"crypto/sha256"
 	"io"
 
@@ -13,9 +14,11 @@ const maxUnavailableReviews = 64
 
 // Turn keeps permission decisions that fx preserves until the next user turn.
 type Turn struct {
-	holds       map[[sha256.Size]byte]HeldReview
-	declines    map[[sha256.Size]byte]string
-	unavailable int
+	// ReviewSkipped reports an automatic review that could not start, before any fallback prompt.
+	ReviewSkipped func(context.Context, model.Call, string)
+	holds         map[[sha256.Size]byte]HeldReview
+	declines      map[[sha256.Size]byte]string
+	unavailable   int
 }
 
 func reviewIdentity(call model.Call) [sha256.Size]byte {

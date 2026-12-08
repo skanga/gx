@@ -2162,7 +2162,7 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 	} else if name != workspace.VisionTool.Name && name != subagentTool.Name && !slices.ContainsFunc(workspace.Tools(), matches) {
 		return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
 	}
-	var turn permissions.Turn
+	turn := permissions.Turn{ReviewSkipped: a.recordSkippedReview}
 	ok, why, err := a.authorize(ctx, mode, decision, "", "", r.action, &turn, false)
 	if err != nil {
 		return approvalAnswer{reason: "Parent permission check: " + err.Error()}

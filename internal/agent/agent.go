@@ -297,14 +297,15 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 			callID = ""
 		}
 	}
-	trace := ReviewTrace{At: time.Now(), CallID: action.Call.ID, Tool: action.Call.Name, Origin: "root"}
-	if delegated || a.parentAgent != nil {
-		trace.Origin = "subagent"
-	}
+	trace := a.newReviewTrace(ctx, action.Call)
 	defer func() {
 		trace.setRationale(rationale)
 		a.reviewHistoryStore().finish(trace, allowed, reviewErr)
 	}()
+	if source == nil || a.rootAgent().Session == nil {
+		trace.setAction("", action.Call.Arguments)
+		return false, "", permissions.ErrReviewContext
+	}
 	request, prior, older := source.PermissionReviewContext(callID)
 	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
 	packet, err := reviewProposal(request, action, evidence)
@@ -918,7 +919,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		projectToolOutput(history, a.Workspace.MaxToolResultBytes)
 		return history, nil
 	}
-	var permissionTurn permissions.Turn
+	permissionTurn := permissions.Turn{ReviewSkipped: a.recordSkippedReview}
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
 	var silentSteps, stopContinuations int
@@ -1370,7 +1371,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		return allowed, why, err
 	}
 	if held := permissionTurn.Preserved(mode, action); held.Result != "" {
-		a.recordReusedReview(action.Call, held)
+		a.recordReusedReview(ctx, action.Call, held)
 		return false, held.Result, nil
 	}
 	shellAsk := false
@@ -1499,7 +1500,11 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		return true, "Approved by PreToolUse hook", nil
 	}
 	if !allowed {
-		allowed, reason, err = decide(mode, a.review, retry == "" && action.CanRemember())
+		var review permissions.Reviewer
+		if a.Provider != nil {
+			review = a.review
+		}
+		allowed, reason, err = decide(mode, review, retry == "" && action.CanRemember())
 	}
 	return allowed, reason, err
 }

@@ -149,7 +149,7 @@ func (a *Agent) reviewHistory(packet *reviewPacket, pending model.Call, client *
 	}
 	if client != nil {
 		if pending.ID == "" || pending.Name == "" {
-			return nil, permissions.ErrInvalidReview
+			return nil, permissions.ErrReviewContext
 		}
 		id, _ := json.Marshal(pending.ID)
 		history[0].Content += "\n<review_data>\nreview_context_kind: " + view + "\nreview_origin: " + origin + "\ntarget_tool_call_id: " + string(id) + "\n" + string(data) + "\n</review_data>"
