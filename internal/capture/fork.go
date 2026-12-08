@@ -3,13 +3,10 @@ package capture
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"gx/internal/filelock"
 )
 
 type SessionCopy struct{ From, To string }
@@ -62,22 +59,11 @@ func validCaptureKey(key string) bool {
 }
 
 func copyStoreRefs(ctx context.Context, store string, pair SessionCopy) {
-	lockPath := filepath.Join(filepath.Dir(store), "capture.lock")
-	for {
-		lock, err := filelock.Try(lockPath)
-		if err == nil {
-			defer lock.Close()
-			break
-		}
-		if !errors.Is(err, filelock.ErrBusy) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(15 * time.Millisecond):
-		}
+	lock, err := lockStore(ctx, filepath.Dir(store))
+	if err != nil {
+		return
 	}
+	defer lock.Close()
 	from := "refs/gx/sessions/" + captureKey(pair.From) + "/"
 	to := "refs/gx/sessions/" + captureKey(pair.To) + "/"
 	rows, err := git(ctx, store, "--git-dir=.", "for-each-ref", "--format=%(refname) %(objectname)", from)

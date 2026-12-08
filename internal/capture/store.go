@@ -95,7 +95,7 @@ func save(ctx context.Context, folder, profile, session, phase string) (snapshot
 			return snapshot{}, err
 		}
 	}
-	lock, err := filelock.Try(filepath.Join(base, "capture.lock"))
+	lock, err := lockStore(ctx, base)
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -306,4 +306,24 @@ func comparable(ctx context.Context, r repository, entries []candidate) bool {
 	_, err := git(ctx, r.workTree, "config", "--get-regexp", `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+// Saves, fork copies and pruning share this lock. A parent's end capture and
+// its child's start capture frequently overlap in the same Git repository.
+func lockStore(ctx context.Context, base string) (*os.File, error) {
+	path := filepath.Join(base, "capture.lock")
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		lock, err := filelock.Try(path)
+		if !errors.Is(err, filelock.ErrBusy) {
+			return lock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
 }

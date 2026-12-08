@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 	"gx/internal/session"
 )
 
@@ -220,5 +221,69 @@ func TestOverBudgetTurnKeepsAnswer(t *testing.T) {
 	}
 	if _, err := session.Inspect(profile, root, src, 0); err != nil {
 		t.Fatal("source transcript lost", err)
+	}
+}
+
+func TestDelegatedWorktreeCapturesSurviveFork(t *testing.T) {
+	a, storage := newTestAgent(t, "full-access")
+	a.Profile, a.HookSurface = storage, "ask"
+	repo := a.Workspace.Root
+	if err := exec.Command("git", "init", "-q", repo).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"experimental":{"workspace_capture":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.ChildProvider = func(profile.AgentProfile) (Provider, string) {
+		return scripted(t, nil, nil), "fixture"
+	}
+	a.Provider = scripted(t, []model.Call{toolCall("delegate", "subagent", map[string]string{"action": "message", "agent": "reviewer", "message": "Review the workspace."})}, nil)
+	if err := a.Run(context.Background(), "Delegate a review."); err != nil {
+		t.Fatal(err)
+	}
+	parentID := a.Session.ID()
+	child, err := session.Inspect(storage, repo, parentID+"/reviewer", 0)
+	if err != nil || len(child.History) != 1 || child.History[0].Execution == nil {
+		t.Fatal(child, err)
+	}
+	records := child.History[0].Execution.WorkspaceCaptures
+	if len(records) != 2 {
+		t.Fatalf("%s", records)
+	}
+	var ref string
+	for i, raw := range records {
+		var r struct{ Status, Ref, Phase string }
+		if err := json.Unmarshal(raw, &r); err != nil || r.Status != "complete" || r.Phase != []string{"start", "end"}[i] {
+			t.Fatalf("%s %v", raw, err)
+		}
+		if ref != "" && r.Ref != ref {
+			t.Fatalf("child switched capture refs: %s", raw)
+		}
+		ref = r.Ref
+	}
+	fork, err := session.ForkID(storage, repo, parentID)
+	if err != nil || fork.CopiedAgents != 1 {
+		t.Fatal(fork, err)
+	}
+	stores, err := filepath.Glob(filepath.Join(storage, "captures", "*", "store.git"))
+	if err != nil || len(stores) != 1 {
+		t.Fatal(stores, err)
+	}
+	cmd := exec.Command("git", "--git-dir", stores[0], "for-each-ref", "--format=%(objectname)", "refs/gx/sessions/")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tips := map[string]int{}
+	for _, oid := range strings.Fields(string(out)) {
+		tips[oid]++
+	}
+	if len(tips) != 2 {
+		t.Fatalf("parent and child capture tips: %s", out)
+	}
+	for _, count := range tips {
+		if count != 2 {
+			t.Fatalf("fork did not pin both refs: %s", out)
+		}
 	}
 }
