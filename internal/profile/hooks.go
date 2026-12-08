@@ -40,8 +40,9 @@ type Hook struct {
 	pattern       *regexp.Regexp
 }
 type HookApproval struct {
-	Path   string `json:"path"`
-	Digest string `json:"hooks_sha256"`
+	Workspace string `json:"workspace,omitempty"`
+	Path      string `json:"path"`
+	Digest    string `json:"hooks_sha256"`
 }
 type disabledHook struct {
 	Workspace string `json:"workspace"`
@@ -63,6 +64,7 @@ type HookInventory struct {
 	claudeSettings bool
 	folderRefused  bool
 	FolderTrusted  bool `json:"-"`
+	sourceHooks    []Hook
 	files          []HookApproval
 	trust          hookTrust
 }
@@ -230,6 +232,7 @@ func (h HookActivation) Enabled(root string) (bool, error) {
 
 func (list *HookInventory) readFile(path, layer string) error {
 	var doc struct {
+		Workspaces     json.RawMessage
 		Hooks          json.RawMessage
 		ClaudeSettings json.RawMessage `json:"claude_settings"`
 	}
@@ -257,19 +260,49 @@ func (list *HookInventory) readFile(path, layer string) error {
 			list.Problems = append(list.Problems, path+": claude_settings is read only from the profile hook file")
 		}
 	}
-	if len(doc.Hooks) == 0 {
+	seen := map[string]bool{}
+	list.readEvents(path, layer, "hooks", doc.Hooks, seen)
+	if doc.Workspaces == nil {
 		return nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(doc.Hooks))
+	if layer != "profile" {
+		if layer == "project" {
+			list.Problems = append(list.Problems, path+": workspaces is read only from the profile hook file")
+		}
+		return nil
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(doc.Workspaces, &entries); err != nil || entries == nil {
+		return errors.New("workspaces must be an object")
+	}
+	raw, ok := entries[list.Workspace]
+	if !ok {
+		return nil
+	}
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entry); err != nil || entry == nil {
+		return errors.New("a workspace must be an object")
+	}
+	list.readEvents(path, "workspace", fmt.Sprintf("workspaces[%q].hooks", list.Workspace), entry["hooks"], seen)
+	return nil
+}
+
+func (list *HookInventory) readEvents(path, layer, prefix string, events json.RawMessage, seen map[string]bool) {
+	if len(events) == 0 {
+		return
+	}
+	start := len(list.Hooks)
+	dec := json.NewDecoder(bytes.NewReader(events))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
-		return errors.New("hooks must be an object")
+		list.Problems = append(list.Problems, path+": "+prefix+" must be an object")
+		return
 	}
 	digest := sha256.New()
-	seen := map[string]bool{}
 	for dec.More() {
 		token, err := dec.Token()
 		if err != nil {
-			return err
+			list.Problems = append(list.Problems, path+": "+err.Error())
+			return
 		}
 		event := token.(string)
 		var groups []struct {
@@ -278,7 +311,8 @@ func (list *HookInventory) readFile(path, layer string) error {
 		}
 		var eventData json.RawMessage
 		if err := dec.Decode(&eventData); err != nil {
-			return err
+			list.Problems = append(list.Problems, path+": "+err.Error())
+			return
 		}
 		if !slices.Contains(hookEvents, event) {
 			list.Problems = append(list.Problems, path+": unknown event "+event)
@@ -297,7 +331,7 @@ func (list *HookInventory) readFile(path, layer string) error {
 				}
 			}
 			for hi, raw := range group.Hooks {
-				where := fmt.Sprintf("%s hooks.%s[%d].hooks[%d]", path, event, gi, hi)
+				where := fmt.Sprintf("%s %s.%s[%d].hooks[%d]", path, prefix, event, gi, hi)
 				if len(seen) >= 256 {
 					list.Problems = append(list.Problems, "more than 256 hooks in "+path)
 					break
@@ -320,10 +354,38 @@ func (list *HookInventory) readFile(path, layer string) error {
 			}
 		}
 	}
-	if len(seen) > 0 {
-		list.files = append(list.files, HookApproval{path, hex.EncodeToString(digest.Sum(nil))})
+	if len(list.Hooks) == start {
+		return
 	}
-	return nil
+	file := HookApproval{Path: path, Digest: hex.EncodeToString(digest.Sum(nil))}
+	if layer == "workspace" {
+		file.Workspace = list.Workspace
+	}
+	list.files = append(list.files, file)
+	state := "waiting"
+	if !projectHookLayer(layer) || !list.folderRefused && list.FolderTrusted {
+		for _, a := range list.trust.Approved {
+			if file.sameSource(a) {
+				state = "changed"
+				if file == a {
+					state = "trusted"
+				}
+				break
+			}
+		}
+	}
+	for i := start; i < len(list.Hooks); i++ {
+		h := &list.Hooks[i]
+		h.NeedsApproval = state != "trusted"
+		h.Status = state
+		if slices.Contains(list.trust.Disabled, disabledHook{list.Workspace, h.ID}) {
+			h.Status = "disabled"
+		}
+	}
+}
+
+func (a HookApproval) sameSource(b HookApproval) bool {
+	return a.Path == b.Path && a.Workspace == b.Workspace
 }
 
 // FolderTrustRefused checks a resolved workspace before granting whole-folder trust.
@@ -391,33 +453,8 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 	}
 	result.FolderTrusted = slices.Contains(result.trust.Folders, workspace)
 	loadSource := func(path, layer string) {
-		start := len(result.Hooks)
-		if e := result.readFile(path, layer); e != nil {
-			result.Problems = append(result.Problems, path+": "+e.Error())
-			result.Hooks = result.Hooks[:start]
-			return
-		}
-		if len(result.Hooks) == start {
-			return
-		}
-		state := "waiting"
-		if !projectHookLayer(layer) || !result.folderRefused && slices.Contains(result.trust.Folders, workspace) {
-			for _, a := range result.trust.Approved {
-				if a.Path == path {
-					state = "changed"
-					if a == result.files[len(result.files)-1] {
-						state = "trusted"
-					}
-					break
-				}
-			}
-		}
-		for i := start; i < len(result.Hooks); i++ {
-			result.Hooks[i].NeedsApproval = state != "trusted"
-			result.Hooks[i].Status = state
-			if slices.Contains(result.trust.Disabled, disabledHook{workspace, result.Hooks[i].ID}) {
-				result.Hooks[i].Status = "disabled"
-			}
+		if err := result.readFile(path, layer); err != nil {
+			result.Problems = append(result.Problems, path+": "+err.Error())
 		}
 	}
 	profilePath := filepath.Join(root, "hooks.json")
@@ -437,6 +474,20 @@ func (h HookActivation) Load(root, workspace string) (HookInventory, error) {
 				}
 			}
 		}
+	}
+
+	// Trust reviews cover every command in each source. Execution and lookup use
+	// the first definition of each ID in source order.
+	result.sourceHooks = result.Hooks
+	result.Hooks = make([]Hook, 0, len(result.sourceHooks))
+	owners := make(map[string]string, len(result.sourceHooks))
+	for _, hook := range result.sourceHooks {
+		if first, ok := owners[hook.ID]; ok {
+			result.Problems = append(result.Problems, fmt.Sprintf("%s: id %q is also used in %s; this hook is skipped", hook.File, hook.ID, first))
+			continue
+		}
+		owners[hook.ID] = hook.File
+		result.Hooks = append(result.Hooks, hook)
 	}
 
 	return result, nil
@@ -538,11 +589,11 @@ func ChangeHookTrust(ctx context.Context, root, workspace string, approve bool) 
 		}
 		store := &list.trust
 		if approve {
-			if slices.ContainsFunc(list.Hooks, func(h Hook) bool { return projectHookLayer(h.Layer) }) && !list.FolderTrusted {
+			if slices.ContainsFunc(list.sourceHooks, func(h Hook) bool { return projectHookLayer(h.Layer) }) && !list.FolderTrusted {
 				store.Folders = append(store.Folders, list.Workspace)
 			}
 			for _, a := range list.files {
-				store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.Path == a.Path })
+				store.Approved = slices.DeleteFunc(store.Approved, func(old HookApproval) bool { return old.sameSource(a) })
 				store.Approved = append(store.Approved, a)
 			}
 		} else {
@@ -567,7 +618,7 @@ type FolderHookReview struct {
 
 func (list HookInventory) FolderReview() FolderHookReview {
 	review := FolderHookReview{Workspace: list.Workspace}
-	for _, hook := range list.Hooks {
+	for _, hook := range list.sourceHooks {
 		if !hook.NeedsApproval {
 			continue
 		}
@@ -577,7 +628,7 @@ func (list HookInventory) FolderReview() FolderHookReview {
 		}
 	}
 	for _, file := range list.files {
-		if slices.ContainsFunc(review.Hooks, func(h Hook) bool { return h.File == file.Path }) {
+		if slices.ContainsFunc(review.Hooks, func(h Hook) bool { return h.File == file.Path && (h.Layer == "workspace") == (file.Workspace != "") }) {
 			review.files = append(review.files, file)
 		}
 	}
@@ -606,7 +657,7 @@ func (review FolderHookReview) Confirm(ctx context.Context, root string) error {
 			if slices.Contains(list.trust.Approved, file) {
 				continue
 			}
-			list.trust.Approved = slices.DeleteFunc(list.trust.Approved, func(old HookApproval) bool { return old.Path == file.Path })
+			list.trust.Approved = slices.DeleteFunc(list.trust.Approved, func(old HookApproval) bool { return old.sameSource(file) })
 			list.trust.Approved = append(list.trust.Approved, file)
 			changed = true
 		}

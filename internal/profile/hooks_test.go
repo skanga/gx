@@ -144,7 +144,7 @@ func TestFolderReviewApprovesOnlyShownHookFiles(t *testing.T) {
 		t.Fatal(review.Hooks)
 	}
 	// A profile file appeared while the person was reading the listing.
-	if err := os.WriteFile(filepath.Join(root, "hooks.json"), doc, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "hooks.json"), []byte(strings.ReplaceAll(string(doc), "original", "new-profile")), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := review.Confirm(context.Background(), root); err != nil {
@@ -177,9 +177,9 @@ func TestClaudeHookDiscoveryAndTrust(t *testing.T) {
 	}
 	settings := `{"hooks":{"Stop":[{"hooks":[{"id":"done","type":"command","command":"echo done"}]}]}}`
 	local := filepath.Join(repo, ".claude", "settings.local.json")
-	for _, path := range []string{filepath.Join(home, ".claude", "settings.json"), filepath.Join(repo, ".claude", "settings.json"), local} {
-		write(path, settings)
-	}
+	write(filepath.Join(home, ".claude", "settings.json"), strings.Replace(settings, `"done"`, `"user"`, 1))
+	write(filepath.Join(repo, ".claude", "settings.json"), strings.Replace(settings, `"done"`, `"project"`, 1))
+	write(local, settings)
 	optIn := `{"claude_settings":true}`
 	write(filepath.Join(repo, ".gx", "hooks.json"), optIn)
 	load := func() HookInventory {
@@ -230,6 +230,92 @@ func TestClaudeHookDiscoveryAndTrust(t *testing.T) {
 	}
 	list, err := LoadHooks(root, home)
 	if err != nil || len(list.Hooks) != 1 || list.Hooks[0].Layer != "claude_user" {
+		t.Fatal(list, err)
+	}
+}
+
+func TestWorkspaceHookApprovalsAreScopedToProfileSection(t *testing.T) {
+	root, a, b := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	save := func(aCommand, bCommand string) {
+		t.Helper()
+		section := func(id, command string) map[string]any {
+			hook := map[string]string{"type": "command", "id": id, "command": command}
+			return map[string]any{"hooks": map[string]any{"Stop": []any{map[string]any{"hooks": []any{hook}}}}}
+		}
+		doc := section("shared", "true")
+		doc["workspaces"] = map[string]any{a: section("local", aCommand), b: section("local", bCommand)}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(root, "hooks.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(repo, shared, local string) HookInventory {
+		t.Helper()
+		l, e := LoadHooks(root, repo)
+		if e != nil || len(l.Problems) != 0 || len(l.Hooks) != 2 {
+			t.Fatal(l, e)
+		}
+		if l.Hooks[0].Layer != "profile" || l.Hooks[0].Status != shared || l.Hooks[1].Layer != "workspace" || l.Hooks[1].Status != local {
+			t.Fatal(l.Hooks)
+		}
+		return l
+	}
+	save("echo initial", "echo initial")
+	review := check(a, "waiting", "waiting").FolderReview()
+	save("echo initial", "echo unrelated")
+	if err := review.Confirm(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	check(a, "trusted", "trusted")
+	review = check(b, "trusted", "waiting").FolderReview()
+	if len(review.files) != 1 || review.files[0].Workspace != b {
+		t.Fatal(review.files)
+	}
+	save("echo initial", "echo changed")
+	if err := review.Confirm(context.Background(), root); err == nil {
+		t.Fatal("stale workspace review accepted")
+	}
+	if _, err := ChangeHookTrust(context.Background(), root, b, true); err != nil {
+		t.Fatal(err)
+	}
+	save("echo changed", "echo changed")
+	check(a, "trusted", "changed")
+	check(b, "trusted", "trusted")
+}
+
+func TestDuplicateHookIDsUseFirstSourceAndReviewBoth(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	t.Setenv("AI_AGENT", "")
+	if err := os.Mkdir(filepath.Join(repo, ".gx"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"hooks":{"Stop":[{"hooks":[{"id":"same","type":"command","command":"echo profile"}]}]}}`
+	path := filepath.Join(root, "hooks.json")
+	for name, body := range map[string]string{path: doc, filepath.Join(repo, ".gx", "hooks.json"): strings.Replace(doc, "echo profile", "echo project", 1)} {
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := LoadHooks(root, repo)
+	if err != nil || len(list.Problems) != 1 || len(list.Hooks) != 1 || list.Hooks[0].Layer != "profile" {
+		t.Fatal(list, err)
+	}
+	review := list.FolderReview()
+	if len(review.Hooks) != 2 || review.Hooks[1].Command != "echo project" {
+		t.Fatal(review)
+	}
+	if err := review.Confirm(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	list, err = LoadHooks(root, repo)
+	if err != nil || len(list.Hooks) != 1 || list.Hooks[0].Layer != "project" || list.Hooks[0].Status != "trusted" {
 		t.Fatal(list, err)
 	}
 }

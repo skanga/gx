@@ -190,12 +190,11 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		if !jsonMode {
 			fmt.Fprintf(out, "Trusted this folder: %s\n", gateway.SafeLine(list.Workspace))
 		}
-		for _, h := range list.Hooks {
-			if !h.NeedsApproval {
-				continue
-			}
+		lastLayer := ""
+		for _, h := range list.FolderReview().Hooks {
 			ids = append(ids, h.ID)
-			if len(files) == 0 || files[len(files)-1].Path != h.File {
+			if len(files) == 0 || files[len(files)-1].Path != h.File || lastLayer != h.Layer {
+				lastLayer = h.Layer
 				files = append(files, fileRow{Path: h.File})
 			}
 			file := &files[len(files)-1]

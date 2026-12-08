@@ -96,15 +96,15 @@ func (t *Terminal) folderTrust(ctx context.Context, args []string) (bool, error)
 func reviewHookListing(review profile.FolderHookReview, servers bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "/trust turns on these hooks in %s:\n", fetchSafeText(review.Workspace))
-	last := ""
+	last, lastLayer := "", ""
 	for _, h := range review.Hooks {
-		if last != h.File {
+		if last != h.File || lastLayer != h.Layer {
 			path := h.File
 			if rel, err := filepath.Rel(review.Workspace, path); err == nil && filepath.IsLocal(rel) {
 				path = rel
 			}
 			fmt.Fprintf(&b, "  %s\n", fetchSafeText(path))
-			last = h.File
+			last, lastLayer = h.File, h.Layer
 		}
 		fmt.Fprintf(&b, "    %s", h.Event)
 		if h.Matcher != nil {
