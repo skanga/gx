@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
-	"os"
+	"flag"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"gx/internal/acp"
 	"gx/internal/agent"
@@ -12,16 +16,85 @@ import (
 	"gx/internal/workspace"
 )
 
-const acpHelp = "gx acp [--provider name] [--model id] [--permission-mode mode] [--effort level] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--log-file <path>]\nStart an Agent Client Protocol server over stdio.\nUse --ask, --auto, --full-access, or --yolo to choose a permission mode.\nUse --log-file <path> to append diagnostics."
+const acpFlags = "--provider --model --permission-mode --ask --auto --full-access --yolo --effort --fast --no-fast --ultrafast --no-ultrafast --log-file --help"
 
-func runACP(logFile *string, storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) error {
-	opts := editorOptions(storage, mode, modeOverride, effort, fast, ultra, initial, explicit, names, newClient, limits)
-	opts.LogFile = logFile
-	return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
+const acpUsage = "gx acp [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--log-file <path>]"
+const acpHelp = acpUsage + "\nStart an Agent Client Protocol server over stdio.\nUse --yolo as an alias for --full-access.\nUse --log-file <path> to append diagnostics."
+
+type editorLaunch struct {
+	limits      workspace.ContextLimits
+	placement   workspace.ToolPlacement
+	directories profile.DirectoryLaunch
+	logFile     *string
 }
 
-func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, limits workspace.ContextLimits) acp.Options {
-	opts := acp.Options{Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
+func parseACPFlags(cli *flag.FlagSet, args []string, launch *editorLaunch) error {
+	allowed := strings.Fields(acpFlags)
+	for len(args) > 0 {
+		word := args[0]
+		args = args[1:]
+		if word == "--" && len(args) == 0 {
+			break
+		}
+		if word == "--" || !strings.HasPrefix(word, "-") {
+			return &usageError{""}
+		}
+		spelling, value, assigned := strings.Cut(word, "=")
+		key := strings.TrimPrefix(strings.TrimPrefix(spelling, "-"), "-")
+		switch key {
+		case "add-dir", "no-additional-dirs", "tool-placement", "context-limit":
+			operand := map[string]string{"add-dir": " <path>", "tool-placement": " <spec>", "context-limit": " <spec>"}[key]
+			return &usageError{fmt.Sprintf("unknown flag %s; it goes before the command: gx --%s%s acp", spelling, key, operand)}
+		}
+		// Keep gx's connection URL and permission-mode aliases available to editors.
+		if !slices.Contains(allowed, "--"+key) && key != "base-url" && key != "mode" {
+			return unknownFlag(spelling, allowed)
+		}
+		f := cli.Lookup(key)
+		if f != nil {
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				if assigned {
+					return &usageError{spelling + " doesn't take a value"}
+				}
+				if err := cli.Set(key, "true"); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if !assigned {
+			if len(args) == 0 {
+				return &usageError{spelling + " needs a value"}
+			}
+			value, args = args[0], args[1:]
+		}
+		raw := value
+		invalid := false
+		switch key {
+		case "log-file":
+			launch.logFile = &value
+			continue
+		case "model":
+			value = strings.Trim(value, " \t\r\n")
+			invalid = value == ""
+		case "permission-mode", "mode":
+			value = strings.ToLower(value)
+			if value == "yolo" || value == "full access" {
+				value = "full-access"
+			}
+			invalid = !profile.ValidMode(value)
+		case "provider":
+			invalid = !profile.ValidProviderName(value)
+		}
+		if invalid || cli.Set(key, value) != nil {
+			return &usageError{fmt.Sprintf("invalid value for %s: %s", spelling, tableText(raw))}
+		}
+	}
+	return nil
+}
+
+func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, launch editorLaunch) acp.Options {
+	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
 	opts.StartingMode = func() (string, error) {
 		if modeOverride {
 			return mode, nil
@@ -30,11 +103,12 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 	}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 		client := newClient(initial)
-		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, profile.DirectoryLaunch{})
+		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, launch.directories)
 		if err != nil {
 			return nil, err
 		}
-		w.ContextLimits.Apply(limits)
+		w.ContextLimits.Apply(launch.limits)
+		maps.Copy(w.Placement, launch.placement)
 		var s *session.Session
 		if id == "" {
 			s, err = session.Open(storage, w.Root, false)

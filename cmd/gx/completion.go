@@ -100,7 +100,7 @@ var completionFlags = map[string]string{
 	"pr": workflowFlags + " --create --help", "issue": workflowFlags + " --create --help",
 	"hook log": "--limit --json --help", "hooks log": "--limit --json --help",
 	"hook test": "--input --json --match", "hooks test": "--input --json --match",
-	"acp":   "--provider --model --permission-mode --ask --auto --full-access --yolo --effort --fast --no-fast --ultrafast --no-ultrafast --log-file --help",
+	"acp":   acpFlags,
 	"login": "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help --disconnect", "logout google": "--disconnect",
 	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
 	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",

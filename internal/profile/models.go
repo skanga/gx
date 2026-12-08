@@ -76,7 +76,7 @@ func ReadModelSettings(root string) (ModelSettings, error) {
 		switch m.name {
 		case "provider":
 			var name string
-			if json.Unmarshal(m.raw, &name) != nil || !validProviderName(name) {
+			if json.Unmarshal(m.raw, &name) != nil || !ValidProviderName(name) {
 				return nil, errors.New("invalid provider in profile settings")
 			}
 			fields = append(fields, ModelSetting{m.name, name})
@@ -90,7 +90,7 @@ func ReadModelSettings(root string) (ModelSettings, error) {
 				return nil, errors.New("models must be an object containing provider model names")
 			}
 			for _, entry := range models {
-				if !validProviderName(entry.name) {
+				if !ValidProviderName(entry.name) {
 					return nil, errors.New("invalid provider in models setting")
 				}
 				if err := readModel("models."+entry.name, entry.raw); err != nil {
@@ -110,7 +110,7 @@ func canonicalProvider(name string) string {
 	return name
 }
 
-func validProviderName(name string) bool { return len(name) <= 64 && providerID.MatchString(name) }
+func ValidProviderName(name string) bool { return len(name) <= 64 && providerID.MatchString(name) }
 
 func legacyModelKey(name string) string {
 	switch name {
@@ -163,7 +163,7 @@ func SelectedProvider(root string) (string, error) {
 
 func saveModelChoice(root, connection, id, protocol string) error {
 	name, _, _ := strings.Cut(connection, ":")
-	if !validProviderName(name) || !model.ValidModelID(id) || protocol != "" && protocol != name {
+	if !ValidProviderName(name) || !model.ValidModelID(id) || protocol != "" && protocol != name {
 		return errors.New("invalid provider or model selection")
 	}
 	_, err := editSettings(root, nil, true, func(doc map[string]any) (bool, error) {

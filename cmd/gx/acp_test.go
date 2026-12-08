@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/testutil"
+	"gx/internal/workspace"
 )
 
 type editorTransport func(*http.Request) (*http.Response, error)
@@ -61,7 +65,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	if err := profile.SaveModel(storage, factory("remote").ConnectionID(), "remote-model"); err != nil {
 		t.Fatal(err)
 	}
-	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, nil)
+	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, editorLaunch{})
 	var id string
 	var replay []string
 	open := func() (func(string, obj) obj, func()) {
@@ -185,7 +189,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 		}()
 	}
 	for _, override := range []string{"", "auto"} {
-		opts = editorOptions(storage, "auto", override != "", "", nil, nil, "local", "", []string{"local"}, factory, nil)
+		opts = editorOptions(storage, "auto", override != "", "", nil, nil, "local", "", []string{"local"}, factory, editorLaunch{})
 		func() {
 			request, stop := open()
 			defer stop()
@@ -237,11 +241,11 @@ func TestEditorUltrafastLaunchOverride(t *testing.T) {
 			if override != nil {
 				expected = *override
 			}
-			options := editorOptions(store, "ask", true, "", nil, override, "gateway", "gateway", []string{"gateway"}, factory, nil)
+			options := editorOptions(store, "ask", true, "", nil, override, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{})
 			id := ""
 			for i := 0; i < 3; i++ {
 				if i == 2 {
-					options = editorOptions(store, "ask", true, "", nil, nil, "gateway", "gateway", []string{"gateway"}, factory, nil)
+					options = editorOptions(store, "ask", true, "", nil, nil, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{})
 					expected = baseline
 				}
 				a, err := options.Open(ctx, root, id)
@@ -263,6 +267,58 @@ func TestEditorUltrafastLaunchOverride(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+		}
+	}
+}
+
+func TestEditorLaunchUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		problem string
+	}{
+		{[]string{"--bogus"}, "unknown flag --bogus"},
+		{[]string{"--model"}, "--model needs a value"},
+		{[]string{"--log-file"}, "--log-file needs a value"},
+		{[]string{"--permission-mode", "never"}, "invalid value for --permission-mode: never"},
+		{[]string{"--effort", "high effort"}, "invalid value for --effort: high effort"},
+		{[]string{"--provider-order", "a"}, "unknown flag --provider-order"},
+		{[]string{"--add-dir", "."}, "unknown flag --add-dir; it goes before the command: gx --add-dir <path> acp"},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "acp"}, tc.args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
+		var out, diag strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &diag
+		err := cmd.Run()
+		if err == nil || cmd.ProcessState.ExitCode() != 2 || out.Len() != 0 || diag.String() != "gx acp: "+tc.problem+"\nusage: "+acpUsage+"\n" {
+			t.Fatalf("%v: %v stdout=%q stderr=%q", tc.args, err, out.String(), diag.String())
+		}
+	}
+}
+
+func TestEditorLaunchWorkspaceOverrides(t *testing.T) {
+	store, extra := t.TempDir(), testutil.Workspace(t)
+	factory := func(string) *provider.Client { return &provider.Client{Protocol: "chat", Model: "example"} }
+	opts := editorOptions(store, "ask", true, "", nil, nil, "chat", "chat", []string{"chat"}, factory, editorLaunch{
+		directories: profile.DirectoryLaunch{Added: []string{extra}, SuppressSaved: true},
+		placement:   workspace.ToolPlacement{"read_file": true},
+	})
+	for range 2 {
+		root := testutil.Workspace(t)
+		saved := testutil.Workspace(t)
+		if _, _, err := profile.ChangeDirectories(store, root, "add", saved); err != nil {
+			t.Fatal(err)
+		}
+		a, err := opts.Open(context.Background(), root, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Session.Close()
+		want, err := filepath.EvalSymlinks(extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(a.Workspace.AdditionalDirectories, []string{want}) || !a.Workspace.Placement["read_file"] {
+			t.Fatalf("workspace directories %q, placement %v", a.Workspace.AdditionalDirectories, a.Workspace.Placement)
 		}
 	}
 }

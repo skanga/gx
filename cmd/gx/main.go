@@ -21,6 +21,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"gx/internal/acp"
 	"gx/internal/agent"
 	"gx/internal/filelock"
 	"gx/internal/gateway"
@@ -315,21 +316,21 @@ func run() error {
 		fmt.Println(acpHelp)
 		return nil
 	}
-	var acpLogFile *string
+	editor := editorLaunch{limits: limits, placement: placement, directories: directories}
 	if verb == "acp" {
-		cli.Func("log-file", "write ACP diagnostics to a file", func(path string) error { acpLogFile = &path; return nil })
-		if err := cli.Parse(command[1:]); err != nil {
-			return err
-		}
-		if cli.NArg() != 0 {
-			return &usageError{acpHelp}
+		if err := parseACPFlags(cli, command[1:], &editor); err != nil {
+			if err.Error() != "" {
+				fmt.Fprintln(os.Stderr, "gx acp:", err)
+			}
+			fmt.Fprintln(os.Stderr, "usage:", acpUsage)
+			return errors.Join(errReported, err)
 		}
 	}
 	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
-	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !workflow && !(verb == "session" && subcommand == "resume") {
-		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
+	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && verb != "acp" && !workflow && !(verb == "session" && subcommand == "resume") {
+		return &usageError{"--add-dir and --no-additional-dirs apply to interactive sessions, resume, ask, pr, issue, and acp"}
 	}
 	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
 		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")
@@ -704,7 +705,8 @@ func run() error {
 		return err
 	}
 	if verb == "acp" {
-		return runACP(acpLogFile, storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, limits)
+		opts := editorOptions(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, editor)
+		return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
 	}
 	if isAsk || workflow {
 		ask.explicitProvider = explicitProvider
