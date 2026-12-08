@@ -74,7 +74,61 @@ func TestGatewayReviewRequiresOneDecisionCall(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(events)), Header: http.Header{}}, nil
 	})}}
 	allow, reason, err := a.review(context.Background(), action)
-	if attempts != 2 || allow || reason != "Check action." || err != nil {
+	if attempts != 2 || !allow || reason != "Cleared: the review named no harm with quoted evidence." || err != nil {
 		t.Fatal(attempts, allow, reason, err)
+	}
+}
+
+func TestGatewayConfirmsProvenCaution(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://127.0.0.1:4321")
+	for _, tc := range []struct {
+		second    string
+		wantAllow bool
+		wantSends int
+	}{
+		{"clear", true, 2}, {"caution", false, 2}, {"unavailable", false, 2}, {"invalid", false, 3},
+	} {
+		t.Run(tc.second, func(t *testing.T) {
+			a, _ := newTestAgent(t, "auto")
+			call := model.Call{ID: "pending", Name: "shell", Arguments: `{"command":"go test ./..."}`}
+			action, err := a.Workspace.Prepare(context.Background(), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sends := 0
+			var first string
+			a.Provider = &provider.Client{Protocol: "gateway", Model: "coding", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				sends++
+				input := `{"decision":"caution","category":"system_harm","evidence":"go test","rationale":"first caution"}`
+				if sends == 1 {
+					first = string(body)
+				} else {
+					if first != string(body) {
+						t.Fatal("confirmation did not receive the original request")
+					}
+					if tc.second == "unavailable" {
+						return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+					}
+					input = `{"decision":"` + tc.second + `","rationale":"second reply"}`
+				}
+				events := "data: " + `{"type":"tool-call","toolCallId":"v","toolName":"permission_decision","input":` + input + `}` + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"tool-calls"}}` + "\n\n"
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(events)), Header: http.Header{}}, nil
+			})}}
+			allow, reason, err := a.review(context.Background(), action)
+			wantReason := "first caution"
+			if tc.wantAllow {
+				wantReason = "Cleared: a second review did not confirm the caution."
+			}
+			if allow != tc.wantAllow || reason != wantReason || sends != tc.wantSends || err != nil {
+				t.Fatal(allow, reason, sends, err)
+			}
+		})
 	}
 }

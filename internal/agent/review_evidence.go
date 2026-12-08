@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"runtime"
 	"slices"
@@ -218,20 +217,22 @@ func reviewEdit(edit model.Edit) (string, bool) {
 	return evidence.rows.String(), true
 }
 
-func reviewProposal(request string, action *workspace.Action, prior string) ([]byte, error) {
-	review := struct {
-		Request, Target  string
-		PriorToolResults string
-		Preimage         string `json:",omitempty"`
-		TargetOS         string `json:",omitempty"`
-		Executable       string `json:",omitempty"`
-		SandboxPlacement string `json:",omitempty"`
-		Call             model.Call
-		Diff             string
-		Schema           string                   `json:",omitempty"`
-		Shell            *workspace.ShellRun      `json:",omitempty"`
-		Receiver         *workspace.ShellReceiver `json:",omitempty"`
-	}{Request: request, Target: action.Target, Call: action.Call, PriorToolResults: prior}
+type reviewPacket struct {
+	Request, Target  string
+	PriorToolResults string
+	Preimage         string `json:",omitempty"`
+	TargetOS         string `json:",omitempty"`
+	Executable       string `json:",omitempty"`
+	SandboxPlacement string `json:",omitempty"`
+	Call             model.Call
+	Diff             string
+	Schema           string                   `json:",omitempty"`
+	Shell            *workspace.ShellRun      `json:",omitempty"`
+	Receiver         *workspace.ShellReceiver `json:",omitempty"`
+}
+
+func reviewProposal(request string, action *workspace.Action, prior string) (*reviewPacket, error) {
+	review := &reviewPacket{Request: request, Target: action.Target, Call: action.Call, PriorToolResults: prior}
 	if reviewFieldSize(action.Target) > reviewFieldLimit || reviewFieldSize(action.Call.Name) > reviewFieldLimit {
 		return nil, permissions.ErrIncompleteReview
 	}
@@ -300,5 +301,5 @@ func reviewProposal(request string, action *workspace.Action, prior string) ([]b
 	if reviewFieldSize(review.Call.Arguments) > reviewFieldLimit {
 		review.Call.Arguments = ""
 	}
-	return json.Marshal(review)
+	return review, nil
 }

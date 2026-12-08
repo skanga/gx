@@ -13,7 +13,6 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/permissions"
-	"gx/internal/workspace"
 )
 
 func TestReviewEditsUseBoundedEncodedRows(t *testing.T) {
@@ -112,12 +111,7 @@ func TestReviewCommandLimitUsesDecodedCommandAndKeepsLaunchOptions(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got struct {
-			Shell                workspace.ShellRun
-			TargetOS, Executable string
-			Call                 model.Call
-		}
-		if json.Unmarshal(packet, &got) != nil || len(got.Shell.Command) != n || got.Shell.Timeout != 5*time.Second || got.Call.Arguments != "" || got.TargetOS == "" || got.Executable == "" {
+		if packet.Shell == nil || len(packet.Shell.Command) != n || packet.Shell.Timeout != 5*time.Second || packet.Call.Arguments != "" || packet.TargetOS == "" || packet.Executable == "" {
 			t.Fatal("incomplete launch proposal")
 		}
 	}

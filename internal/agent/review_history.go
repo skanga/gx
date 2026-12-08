@@ -104,6 +104,7 @@ func priorReviewEvidence(results []session.ReviewResult, older bool, limit uint6
 	for i, r := range results {
 		if r.Answered && !toolOutputFits(r.Tool, r.Content, limit) && len(model.DecodeQuestionAnswers(r.Content)) > 0 {
 			handles[i] = reads.add(r.Content)
+			reads.entries[handles[i]].resultIndex = i
 		}
 		pair := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: r.ID, Name: r.Tool}}}, {Role: "tool", ToolCallID: r.ID, Content: r.Content}}
 		projectToolOutput(pair, limit)
