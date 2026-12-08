@@ -21,6 +21,10 @@ type RequestRetry struct {
 	Cause               string
 }
 
+func (r RequestRetry) WaitingForChoice() bool {
+	return r.CreditsNotice != "" || r.RejectedNotice != "" || r.AwaitShorterRequest || r.AwaitFilterChoice
+}
+
 func (s *Session) RequestRetry() RequestRetry {
 	s.mu.Lock()
 	defer s.mu.Unlock()

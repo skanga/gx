@@ -196,6 +196,7 @@ credit_turns = []
 rejected_root_calls = []
 oversized_child_requests = []
 oversized_root_requests = []
+filtered_child_requests = []
 rejected_child_calls = []
 rejected_parent_calls = []
 reply_to_rejection = threading.Event()
@@ -820,6 +821,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     self.mcp_reply(200,b'data: {"type":"text-delta","delta":"Root recovered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',"text/event-stream")
                     return
                 if "You are the subagent" in json.dumps(prompt[0]):
+                    if "Review the filtered reply" in json.dumps(prompt[-1]):
+                        filtered_child_requests.append(prompt)
+                        if len(filtered_child_requests) <= 4:
+                            self.mcp_reply(200, b'data: {"type":"finish","finishReason":{"unified":"content-filter"}}\n\n', "text/event-stream")
+                            return
+                        self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Filtered child recovered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
+                        return
                     if "Check the oversized request" in json.dumps(prompt[-1]):
                         oversized_child_requests.append(prompt)
                         if len(oversized_child_requests) <= 2:
@@ -846,6 +854,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     followup = "waits for a follow-up" in last and reply_to_rejection.is_set()
                     if prompt[-1]["role"] == "user" and ("Start reviewer" in last or followup):
                         msg = "revise the request" if followup else "Review this."
+                        if "with a filtered reply" in last:
+                            msg = "Review the filtered reply"
                         if "with oversized input" in last:
                             msg = "Check the oversized request"
                         if "during model selection" in last:
@@ -8743,6 +8753,24 @@ def check_rejected_child():
         os.write(t.fd, b"\x1b")
         t.expect(b"Interrupted.")
         assert len(oversized_root_requests) == 2
+        t.send(b"Start reviewer with a filtered reply")
+        card = b"reviewer: Blocked by the content filter"
+        t.expect(card)
+        t.expect(b"[2] Open reviewer's screen")
+        t.expect(b"[3] Stop reviewer")
+        assert len(filtered_child_requests) == 4
+        t.close(terminate=True)
+        t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+        t.expect(card)
+        os.write(t.fd, b"2")
+        t.expect(b"Blocked by the content filter")
+        t.expect(b"Enter to retry")
+        assert len(filtered_child_requests) == 4
+        os.write(t.fd, b"\x10\r")
+        t.expect(b"Filtered child recovered.")
+        assert len(filtered_child_requests) == 5
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
         t.close()
     finally:
         rejection_login.clear()

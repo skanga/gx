@@ -290,7 +290,7 @@ func resumableChildRequest(s *session.Session) bool {
 		return true
 	}
 	r := s.RequestRetry()
-	return (r.RejectedNotice != "" || r.CreditsNotice != "" || r.AwaitShorterRequest) && s.HasPendingTurn()
+	return r.WaitingForChoice() && s.HasPendingTurn()
 }
 
 // Recover work accepted by the previous process before a final report reached

@@ -50,6 +50,10 @@ func choiceBatch(entry agent.Question, selected int) *questionBatch {
 }
 
 func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) error {
+	if child == "" && cause == "content_filter" {
+		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
+		return err
+	}
 	entry := agent.Question{Text: "Out of credits. What should gx do?", Options: []agent.QuestionOption{
 		{Label: "I added credits, retry", Description: "Send the request again."},
 		{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."},
@@ -60,10 +64,12 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
 	}
 	actions := []recoveryAction{retryRequest, changeRequestModel, cancelRequest}
-	if cause == "too_long" || cause == "invalid_request" {
+	if cause == "too_long" || cause == "invalid_request" || cause == "content_filter" {
 		reason, hint := model.ErrRequestRejected.Error(), "press Esc"
 		if cause == "too_long" {
 			reason, hint = "Still too long after compacting", "press Esc and shorten your message"
+		} else if cause == "content_filter" {
+			reason, hint = "Blocked by the content filter", "press Esc and rephrase"
 		}
 		entry = agent.Question{Text: reason + " · " + hint, Options: []agent.QuestionOption{{Label: "Retry", Description: "Press Enter to send the request again."}}}
 		actions = []recoveryAction{retryRequest}
@@ -74,11 +80,14 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child, cause string) 
 				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Sign in"})
 				actions = append(actions, signInForRequest)
 			}
+			if cause != "content_filter" {
+				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Change model"})
+				actions = append(actions, changeRequestModel)
+			}
 			entry.Options = append(entry.Options,
-				agent.QuestionOption{Label: "Change model"},
 				agent.QuestionOption{Label: "Open " + child + "'s screen"},
 				agent.QuestionOption{Label: "Stop " + child})
-			actions = append(actions, changeRequestModel, openWaitingChild, stopWaitingChild)
+			actions = append(actions, openWaitingChild, stopWaitingChild)
 		}
 	}
 	for {

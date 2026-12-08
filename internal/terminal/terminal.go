@@ -1322,10 +1322,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	t.Agent.Print = t.print
 	t.Agent.PrintToolResult = t.printToolResult
 	t.Agent.Confirm = t.confirm
-	t.Agent.ContinueFiltered = func(ctx context.Context) error {
-		_, err := t.awaitQuestion(question{ctx: ctx, text: "Blocked by the content filter · press Esc and rephrase", status: "Blocked by the content filter", prefix: "Enter to retry> ", response: make(chan string, 1)})
-		return err
-	}
 	t.Agent.ContinueAfterFailure = t.askRequestRecovery
 	t.Agent.PickChildModel = t.pickChildModel
 	type observedSwitch struct {
@@ -3580,6 +3576,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							case len(fields) > 4:
 								list.notice = "Usage: /model [id [effort [normal|fast|ultrafast]]]"
 							case waiting.childRecoveryCard() && waiting.childID == row.ID:
+								if !slices.Contains(waiting.batch.recoveryActions, changeRequestModel) {
+									list.notice = waiting.childRecoveryHint()
+									break
+								}
 								if ev.key != 16 {
 									list.draft().remember(prompt)
 								}

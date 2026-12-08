@@ -153,7 +153,7 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 		attempts++
 		return model.Message{}, &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("blocked")}
 	})
-	a.ContinueFiltered = func(ctx context.Context) error { cancel(ErrSessionClosing); return ctx.Err() }
+	a.ContinueAfterFailure = func(ctx context.Context, _, _ string) error { cancel(ErrSessionClosing); return ctx.Err() }
 	if err := a.Run(ctx, "hello"); !errors.Is(err, context.Canceled) || attempts != 4 || !a.Session.RequestRetry().AwaitFilterChoice {
 		t.Fatal(attempts, err, a.Session.RequestRetry())
 	}
@@ -167,7 +167,7 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	continued := false
-	a.ContinueFiltered = func(context.Context) error { continued = true; return nil }
+	a.ContinueAfterFailure = func(context.Context, string, string) error { continued = true; return nil }
 	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
 		if !continued {
 			t.Fatal("sent before user continued")

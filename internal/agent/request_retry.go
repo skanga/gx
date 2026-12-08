@@ -47,7 +47,10 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 	notice := r.CreditsNotice
 	state := "has a question"
 	parentNote := "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them."
-	if r.AwaitShorterRequest {
+	if r.AwaitFilterChoice {
+		notice = "Blocked by the content filter · press Esc and rephrase"
+		parentNote = "gx: my last request failed and waits for the user (Blocked by the content filter). Only the user can continue it from their view, so tell them."
+	} else if r.AwaitShorterRequest {
 		notice = "Still too long after compacting · press Esc and shorten your message"
 		parentNote = "gx: my last request failed and waits for the user (Still too long after compacting). Only the user can continue it from their view, so tell them."
 	} else if r.RejectedNotice != "" {
@@ -56,6 +59,9 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		parentNote = "gx: my last request failed and waits for a follow-up (The provider rejected this request). A message from you sends it again."
 	}
 	if a.ContinueAfterFailure == nil {
+		if r.AwaitFilterChoice {
+			return errors.New("gateway output blocked by content filter")
+		}
 		if r.AwaitShorterRequest {
 			return model.ErrContextOverflow
 		}
@@ -78,7 +84,9 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 			a.Print("Could not notify the parent about the request wait: " + err.Error() + "\n")
 		}
 	}
-	a.Print(notice + "\n")
+	if !r.AwaitFilterChoice || a.parentAgent != nil {
+		a.Print(notice + "\n")
+	}
 	for {
 		err := a.ContinueAfterFailure(ctx, a.agentName, r.Cause)
 		var change *SwitchModelRequest
@@ -99,6 +107,10 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 	}
 	r.CreditsNotice, r.RejectedNotice = "", ""
 	r.AwaitShorterRequest = false
+	if r.AwaitFilterChoice {
+		r.FilterResends = 0
+		r.AwaitFilterChoice = false
+	}
 	return nil
 }
 
@@ -284,25 +296,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		}
 	}
 	show("", "")
-	awaitFilterChoice := func() error {
-		if a.ContinueFiltered == nil {
-			return errors.New("gateway output blocked by content filter")
-		}
-		if err := a.ContinueFiltered(ctx); err != nil {
-			return err
-		}
-		r.FilterResends = 0
-		r.AwaitFilterChoice = false
-		return nil
-	}
 	afterOverflow = afterOverflow || r.AwaitShorterRequest
-	if r.CreditsNotice != "" || r.RejectedNotice != "" || r.AwaitShorterRequest {
+	if r.WaitingForChoice() {
 		if err := a.awaitRequestChoice(ctx, &r); err != nil {
-			return model.Message{}, err
-		}
-	}
-	if r.AwaitFilterChoice {
-		if err := awaitFilterChoice(); err != nil {
 			return model.Message{}, err
 		}
 	}
@@ -382,7 +378,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if failure.Cause == "content_filter" {
 			const limit = 3
 			if r.FilterResends >= limit {
-				if a.ContinueFiltered == nil {
+				if a.ContinueAfterFailure == nil {
 					show("failed", failure.Label)
 					return reply, err
 				}
@@ -390,7 +386,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 				if err := a.Session.SaveRequestRetry(r, false); err != nil {
 					return model.Message{}, err
 				}
-				if err := awaitFilterChoice(); err != nil {
+				if err := a.awaitRequestChoice(ctx, &r); err != nil {
 					return model.Message{}, err
 				}
 				automatic = false
