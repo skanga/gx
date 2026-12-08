@@ -139,6 +139,10 @@ func TestFolderReviewApprovesOnlyShownHookFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	local, err = filepath.EvalSymlinks(local)
+	if err != nil {
+		t.Fatal(err)
+	}
 	review := list.FolderReview()
 	if len(review.Hooks) != 1 || review.Hooks[0].File != local {
 		t.Fatal(review.Hooks)
@@ -236,6 +240,15 @@ func TestClaudeHookDiscoveryAndTrust(t *testing.T) {
 
 func TestWorkspaceHookApprovalsAreScopedToProfileSection(t *testing.T) {
 	root, a, b := t.TempDir(), t.TempDir(), t.TempDir()
+	var err error
+	a, err = filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("AI_AGENT", "")
 	save := func(aCommand, bCommand string) {
 		t.Helper()

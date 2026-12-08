@@ -58,7 +58,11 @@ func TestBuiltinLaunchHandoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"--root": root, "--cwd": root, "--team": "t", "--project": "p:one", "--team-slug": "slug", "--project-name": "fx-sandbox", "--user-id": "usr", "--state": filepath.Join(storage, "sandbox", "state", key), "--grace-ms": "9000", "--timeout-ms": "2350", "--vcpus": "4", "--token-sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(os.Getenv("VERCEL_TOKEN"))))}
+		stateRoot, err := filepath.EvalSymlinks(storage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"--root": root, "--cwd": root, "--team": "t", "--project": "p:one", "--team-slug": "slug", "--project-name": "fx-sandbox", "--user-id": "usr", "--state": filepath.Join(stateRoot, "sandbox", "state", key), "--grace-ms": "9000", "--timeout-ms": "2350", "--vcpus": "4", "--token-sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(os.Getenv("VERCEL_TOKEN"))))}
 		for k, v := range want {
 			if run.flags[k] != v {
 				t.Errorf("wrong value for %s", k)

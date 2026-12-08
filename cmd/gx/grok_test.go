@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gx/internal/gateway"
 )
 
 type grokTurnFixture struct{ turns int }
@@ -91,7 +93,7 @@ func TestGrokReadFileRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	grant := fmt.Sprintf(`{"version":1,"access_token":"fixture-token","refresh_token":"fixture-refresh","account_id":"account","expires_at_ms":%d}`, time.Now().Add(time.Hour).UnixMilli())
-	if err := os.WriteFile(filepath.Join(home, "grok-auth.json"), []byte(grant), 0600); err != nil {
+	if err := gateway.WritePrivateFile(filepath.Join(home, "grok-auth.json"), []byte(grant)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"provider":"grok","grok_model":"old-model","models":{"grok":"grok-fixture"}}`), 0600); err != nil {
