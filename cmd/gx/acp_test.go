@@ -29,9 +29,31 @@ func (f editorTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	storage, repo := t.TempDir(), testutil.Workspace(t)
 	type obj = map[string]any
+	trace := filepath.Join(storage, "trace.log")
+	t.Setenv("GX_TRACE_LOG", trace)
+	t.Setenv("GX_TRACE_SCOPES", "provider")
+	const credential = "editor-catalog-test-token"
+	authPath := filepath.Join(storage, "codex.json")
+	login := fmt.Sprintf(`{"access_token":%q,"refresh_token":"editor-refresh","account_id":"editor-account","expires_at":%q}`, credential, time.Now().Add(time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(authPath, []byte(login), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var catalogRequests int
 	var sent []string
 	factory := func(name string) *provider.Client {
 		c := &provider.Client{Protocol: name, Model: "launch-model", Connection: &profile.ModProvider{Name: name, Protocol: "openai-chat-completions", BaseURL: "https://" + name + ".invalid/v1"}}
+		if name == "codex" {
+			c.Connection = nil
+			c.AuthPath = authPath
+			c.HTTP = &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
+				catalogRequests++
+				if r.Method != "GET" || !strings.HasSuffix(r.URL.Path, "/models") || r.Header.Get("Authorization") != "Bearer "+credential {
+					t.Error("unexpected Codex catalog request")
+				}
+				return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(credential))}, nil
+			})}
+			return c
+		}
 		if name == "remote" {
 			c.Connection.Defaults.Efforts = []profile.ConnectionEffort{{Name: "high", Fields: map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"high"`)}}}
 			c.Connection.HasDefaults = true
@@ -67,7 +89,7 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 	if err := profile.SaveModel(storage, factory("remote").ConnectionID(), "remote-model"); err != nil {
 		t.Fatal(err)
 	}
-	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing"}, factory, editorLaunch{})
+	opts := editorOptions(storage, "ask", true, "low", nil, nil, "local", "", []string{"local", "remote", "missing", "codex"}, factory, editorLaunch{})
 	var id string
 	var replay []string
 	open := func() (func(string, obj) obj, func()) {
@@ -165,6 +187,15 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 				if bad["error"] == nil {
 					t.Fatal(bad)
 				}
+			}
+			failed := set("provider", "codex")
+			failure, _ := failed["error"].(obj)
+			if failure["message"] != "Codex subscription did not answer (HTTP 503), so gx could not load its model list. Try again in a moment." || catalogRequests == 0 || strings.Contains(fmt.Sprint(failed), credential) {
+				t.Fatal("missing or unsafe Codex catalog diagnostic")
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil || !strings.Contains(string(data), "acp catalog rejected provider=codex category=gateway_unavailable http_status=503") || strings.Contains(string(data), credential) {
+				t.Fatal("missing or unsafe Codex catalog trace", err)
 			}
 			if r := set("provider", "remote"); config(r, "model") != "unlisted" {
 				t.Fatal(r)

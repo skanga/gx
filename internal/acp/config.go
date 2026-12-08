@@ -2,6 +2,9 @@ package acp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,6 +202,37 @@ func validModel(id string) bool {
 	return len(id) > 0 && len(id) <= 1024 && utf8.ValidString(id) && id[0] != ' ' && id[len(id)-1] != ' ' && strings.IndexFunc(id, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0
 }
 
+// Report catalog failures using the status alone. Provider response bodies can
+// contain account details and must stay out of both the editor and its trace.
+func (s *server) catalogError(target *provider.Client, err error) *rpcError {
+	var response interface{ HTTPStatus() int }
+	if target.Protocol != "codex" || target.Connection != nil || !errors.As(err, &response) {
+		return &rpcError{-32600, err.Error()}
+	}
+	status := response.HTTPStatus()
+	category := "http_status"
+	message := "Codex subscription refused the model list request (HTTP %d)."
+	switch {
+	case status == http.StatusUnauthorized:
+		category = "authentication"
+		message = "Codex subscription did not accept the sign-in for its model list (HTTP %d). Sign in again, then switch again."
+		if target.APIKey != "" {
+			message = "Codex subscription did not accept the API key for its model list (HTTP %d). Check the API key, then switch again."
+		}
+	case status == http.StatusForbidden:
+		category = "authentication"
+		message = "Codex subscription refused access to its model list (HTTP %d). Check that this account or team can use Codex subscription, then switch again."
+	case status == http.StatusTooManyRequests:
+		category = "rate_limited"
+		message = "Codex subscription is busy (HTTP %d), so gx could not load its model list. Try again in a moment."
+	case status >= 500 && status < 600:
+		category = "gateway_unavailable"
+		message = "Codex subscription did not answer (HTTP %d), so gx could not load its model list. Try again in a moment."
+	}
+	s.trace.line("provider", "acp catalog rejected provider=codex category=%s http_status=%d", category, status)
+	return &rpcError{-32600, fmt.Sprintf(message, status)}
+}
+
 func (s *server) selectRoute(ctx context.Context, v *active, key, value string) *rpcError {
 	client, ok := v.a.Provider.(*provider.Client)
 	if !ok || s.opts.NewProvider == nil || key != "model" && key != "provider" {
@@ -225,7 +259,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	if key == "provider" || target.Protocol == "codex" {
 		rows, err := target.Models(ctx)
 		if err != nil {
-			return &rpcError{-32600, err.Error()}
+			return s.catalogError(target, err)
 		}
 		catalog = rows
 		if key == "provider" {
