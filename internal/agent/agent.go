@@ -311,7 +311,9 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 		if reads.needsRead() {
 			offered = []model.Tool{priorReadTool}
 		}
-		if reviewer, ok := a.Provider.(interface {
+		if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
+			reply, err = client.ReviewWithModel(ctx, history, offered, a.Workspace.ReviewModel)
+		} else if reviewer, ok := a.Provider.(interface {
 			ReviewWithTools(context.Context, []model.Message, []model.Tool) (model.Message, error)
 		}); ok {
 			reply, err = reviewer.ReviewWithTools(ctx, history, offered)

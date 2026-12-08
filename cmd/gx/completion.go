@@ -138,7 +138,7 @@ func configKeys(writable bool) []string {
 		keys = append(keys, "tool_placement."+tool)
 	}
 	if !writable {
-		keys = append(keys, "experimental", profile.WorkspaceCaptureSetting, profile.CredentialSource, "context_limits", "model", "codex_model", "grok_model", "models", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
+		keys = append(keys, profile.ReviewModelSetting, "experimental", profile.WorkspaceCaptureSetting, profile.CredentialSource, "context_limits", "model", "codex_model", "grok_model", "models", "provider", "provider_order", "shortcuts", "skill_symlink_authorities", "sound", "status_line", "tool_placement")
 		for _, name := range schemas.PropertyNames(false, "context_limits") {
 			keys = append(keys, "context_limits."+name)
 		}

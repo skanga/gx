@@ -9,6 +9,7 @@
     "model": {"$ref":"#/$defs/modelName","deprecated":true,"description":"Legacy gateway model preference."},
     "codex_model": {"$ref":"#/$defs/modelName","deprecated":true},
     "grok_model": {"$ref":"#/$defs/modelName","deprecated":true},
+    "review_model": {"$ref":"#/$defs/modelName","description":"Gateway model used for auto-mode permission reviews. GX_REVIEW_MODEL overrides the saved setting."},
     "credential_source": {"type":"string","enum":["gemini_api_key","google_subscription"],"description":"Select the credential for the built-in Google provider."},
     "auto_upgrade": {"type":"boolean","default":true,"description":"Check for and install updates during interactive sessions."},
     "sandbox_team": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^(?:[.]*[A-Za-z0-9_-][A-Za-z0-9._-]*|[.]{3,})$", "description": "Vercel team slug for remote commands." },
@@ -110,6 +111,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "review_model": {"$ref":"#/properties/review_model"},
         "experimental": {"$ref":"#/properties/experimental"},
         "provider_order": {"$ref": "#/properties/provider_order"},
         "provider_strict": {"$ref": "#/properties/provider_strict"},

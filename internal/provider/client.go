@@ -1191,8 +1191,21 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 }
 
 func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
+	return c.ReviewWithModel(ctx, history, tools, "")
+}
+
+// ReviewWithModel applies the workspace reviewer override to Gateway reviews.
+func (c *Client) ReviewWithModel(ctx context.Context, history []model.Message, tools []model.Tool, override string) (model.Message, error) {
 	name := c.Model
-	if c.Protocol == "codex" {
+	if c.Protocol == "gateway" {
+		name = override
+		if name == "" {
+			name = "openai/gpt-5.6-luna"
+			if c.passCoversPair(c.Model, tokenPassDefaultModel) {
+				name = tokenPassDefaultModel
+			}
+		}
+	} else if c.Protocol == "codex" {
 		name = codexReviewer
 	} else if c.grok() {
 		name = "grok-4.5"

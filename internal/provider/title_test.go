@@ -151,3 +151,38 @@ func TestTitleModelTracksGatewayPassCoverage(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestGatewayReviewModelSelection(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	const origin = "http://127.0.0.1:4321"
+	t.Setenv("GX_GATEWAY_BASE_URL", origin)
+	for _, tc := range []struct {
+		name, override, want string
+		pass                 bool
+	}{
+		{"default", "", "openai/gpt-5.6-luna", false},
+		{"pass", "", tokenPassDefaultModel, true},
+		{"override", "custom/reviewer", "custom/reviewer", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Client{Protocol: "gateway", Model: "coding", BaseURL: origin}
+			if tc.pass {
+				c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), credential: c.catalogCredential(), models: map[string]Capabilities{
+					"coding": {TokenPass: true}, tokenPassDefaultModel: {TokenPass: true},
+				}})
+			}
+			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("ai-language-model-id"); got != tc.want {
+					t.Errorf("requested reviewer %q, want %q", got, tc.want)
+				}
+				io.WriteString(w, events(`{"type":"text-delta","delta":"allow"}`, `{"type":"finish","finishReason":{"unified":"stop"}}`))
+			}))
+			msg, err := c.ReviewWithModel(context.Background(), nil, nil, tc.override)
+			if err != nil || msg.Content != "allow" || c.Model != "coding" {
+				t.Fatalf("review %q, primary model %q, error %v", msg.Content, c.Model, err)
+			}
+		})
+	}
+}

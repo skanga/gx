@@ -46,6 +46,7 @@ type Workspace struct {
 	LaunchDirectory       string
 	Routing               profile.GatewayRouting
 	DefaultEffort         string
+	ReviewModel           string
 	SettingsWarnings      []string
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
@@ -145,6 +146,9 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	}
 	var paths []string
 	for _, layer := range layers {
+		if id := layer.Reviewer(); id != "" {
+			w.ReviewModel = id
+		}
 		if layer.EffortWarning != "" {
 			w.SettingsWarnings = append(w.SettingsWarnings, layer.EffortWarning)
 		}
@@ -164,6 +168,9 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		if layer.Authorities != nil {
 			paths = layer.Authorities
 		}
+	}
+	if id := profile.ReviewModelID(os.Getenv("GX_REVIEW_MODEL")); id != "" {
+		w.ReviewModel = id
 	}
 	paths = append(paths, filepath.SplitList(os.Getenv("GX_SKILL_SYMLINK_AUTHORITIES"))...)
 	for _, path := range paths {

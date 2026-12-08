@@ -258,7 +258,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -475,7 +475,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -495,6 +495,22 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
+				}
+				if (key == "" || key == profile.ReviewModelSetting) && layer.ReviewModel != nil {
+					review := entry
+					review.Key, review.Value, review.File = profile.ReviewModelSetting, layer.ReviewModel, configSettingsPath(root)
+					var saved string
+					if json.Unmarshal(layer.ReviewModel, &saved) == nil && string(layer.ReviewModel) != "null" {
+						review.Value = saved
+					}
+					if op == "list" || global || workspace {
+						entries = append(entries, review)
+					} else if id := layer.Reviewer(); id != "" {
+						if saved != id {
+							review = configEntry{Key: review.Key, Value: id, Origin: "default"}
+						}
+						entries = append(entries, review)
+					}
 				}
 				if (key == "" || key == profile.UltrafastSetting) && layer.Ultrafast != nil {
 					entry.Key, entry.Value = profile.UltrafastSetting, *layer.Ultrafast
@@ -550,6 +566,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
+		if !global && !workspace && (key == "" || key == profile.ReviewModelSetting) {
+			if id := profile.ReviewModelID(os.Getenv("GX_REVIEW_MODEL")); id != "" {
+				entries = append(entries, configEntry{Key: profile.ReviewModelSetting, Value: id, Origin: "env", Variable: "GX_REVIEW_MODEL"})
+			}
+		}
 		if !global && !workspace && (key == "" || soundKey) {
 			if flags, ok := profile.SoundEnvironment(); ok {
 				values := flags.Fields()
@@ -579,7 +600,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -670,6 +691,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if key == "experimental" {
 		return fail("RefusedConfigSetting", "can't change experimental with gx config; set experimental.hooks, experimental.monitor, or experimental.sandbox_execution")
+	}
+	if key == profile.ReviewModelSetting {
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; edit "+configSettingsPath(root)+", or set GX_REVIEW_MODEL for one run")
 	}
 	if key == profile.WorkspaceCaptureSetting {
 		file := configSettingsPath(root)
