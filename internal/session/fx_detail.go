@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 )
 
@@ -59,15 +60,41 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 	summary, root, err := projectFXTurns(dir, id, nil, func(r fxRecord, kind string, data json.RawMessage) error {
 		if kind == "fx_extend_user" {
 			n := len(result.History)
+			// Compactions between attempts stay ahead of the joined turn.
+			for n > 0 && result.History[n-1].CompactedSummary != nil {
+				n--
+			}
 			if n == 0 || result.History[n-1].Kind != "interrupted" {
 				return ErrInvalidSessionFormat
 			}
 			saved := result.History[n-1]
 			head = &saved
-			result.History = result.History[:n-1]
+			result.History = slices.Delete(result.History, n-1, n)
 			kind = "user"
 		}
 		switch kind {
+		case "fx_compacted":
+			var saved struct {
+				Summary  *string         `json:"summary"`
+				Removed  *uint64         `json:"removed_turn_count"`
+				Count    *uint64         `json:"compaction_count"`
+				From     *uint64         `json:"keep_from_turn"`
+				Steps    json.RawMessage `json:"keep_tool_steps"`
+				Steering json.RawMessage `json:"keep_steering"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&saved) != nil || saved.Summary == nil || saved.Removed == nil || saved.Count == nil {
+				return ErrInvalidSessionFormat
+			}
+			for _, cut := range []json.RawMessage{saved.Steps, saved.Steering} {
+				var n *uint64
+				if cut != nil && (json.Unmarshal(cut, &n) != nil || n == nil) {
+					return ErrInvalidSessionFormat
+				}
+			}
+			result.History = append(result.History, InspectTurn{Kind: "compacted_summary", CompactedSummary: &CompactedSummary{Summary: *saved.Summary}})
+			return nil
 		case "user":
 			running = InspectStep{}
 			clear(represented)
@@ -116,6 +143,15 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 	result.Created, result.Updated, result.Language = summary.Created, summary.Updated, summary.Language
 	if result.Language == "" {
 		result.Language = "und"
+	}
+	// Archive counts follow logical turns, including joins across compactions.
+	count := 0
+	for i, turn := range result.History {
+		if summary := turn.CompactedSummary; summary != nil {
+			summary.Removed = i - count
+			count++
+			summary.Compactions = count
+		}
 	}
 	result.trimHistory(tail)
 	return result, nil
@@ -224,7 +260,7 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 			}
 			return apply(r, "interrupted", json.RawMessage(`{"files":[]}`))
 		case "compacted":
-			return ErrUnsupportedVersion
+			return apply(r, "fx_compacted", r.Data)
 		}
 		return nil
 	})

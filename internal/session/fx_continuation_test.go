@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,13 +20,8 @@ func TestFXContinuationHistory(t *testing.T) {
 			dir := filepath.Join(root, "sessions", "v2", id)
 			requireOK(t, os.MkdirAll(filepath.Join(dir, "blobs"), 0700))
 			requireOK(t, os.WriteFile(filepath.Join(dir, "lock"), nil, 0600))
-			var log strings.Builder
-			seq := 0
-			appendRecord := func(body string) {
-				seq++
-				line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, seq, seq, body)
-				fmt.Fprintf(&log, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
-			}
+			var records []string
+			appendRecord := func(body string) { records = append(records, body) }
 			ws, _ := json.Marshal(repo)
 			appendRecord(fmt.Sprintf(`"kind":"session_created","id":%q,"workspace":%s,"role":"root","host":"app"`, id, ws))
 			turn := 0
@@ -50,6 +46,7 @@ func TestFXContinuationHistory(t *testing.T) {
 				item("tool_running", `{"call_id":"unfinished","tool_name":"shell","arguments_json":"{}"}`)
 			}
 			stop()
+			beforeContinuation := len(records)
 			start()
 			item("turn_continued", fmt.Sprintf(`{"extends":%t,"crashes":2}`, format != "copy"))
 			if format == "unrelated" {
@@ -75,7 +72,17 @@ func TestFXContinuationHistory(t *testing.T) {
 				appendRecord(fmt.Sprintf(`"kind":"turn_committed","turn":%d`, turn))
 			}
 			path := filepath.Join(dir, "log.jsonl")
-			requireOK(t, os.WriteFile(path, []byte(log.String()), 0600))
+			writeJournal := func(bodies []string) string {
+				t.Helper()
+				var log strings.Builder
+				for i, body := range bodies {
+					line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, body)
+					fmt.Fprintf(&log, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
+				}
+				requireOK(t, os.WriteFile(path, []byte(log.String()), 0600))
+				return log.String()
+			}
+			original := writeJournal(records)
 			d, err := Inspect(root, repo, id, 0)
 			requireOK(t, err)
 			want := 1
@@ -107,6 +114,22 @@ func TestFXContinuationHistory(t *testing.T) {
 					t.Fatalf("running step: %+v", failed)
 				}
 			}
+			// Insert a compaction while fx is holding the first attempt.
+			writeJournal(slices.Insert(slices.Clone(records), beforeContinuation, `"kind":"compacted","data":{"summary":"earlier work","removed_turn_count":7,"compaction_count":9}`))
+			compacted, err := Inspect(root, repo, id, 0)
+			requireOK(t, err)
+			index := 0
+			if format == "unrelated" || format == "superseded" || format == "abandoned extension" {
+				index = 1
+			}
+			if len(compacted.History) != want+1 {
+				t.Fatalf("compacted history: %+v", compacted)
+			}
+			mark := compacted.History[index].CompactedSummary
+			if mark == nil || mark.Summary != "earlier work" || mark.Removed != index || mark.Compactions != 1 {
+				t.Fatalf("archive position %d: %+v", index, mark)
+			}
+			requireOK(t, os.WriteFile(path, []byte(original), 0600))
 			s, err := OpenID(root, repo, id)
 			requireOK(t, err)
 			defer s.Close()
@@ -128,7 +151,7 @@ func TestFXContinuationHistory(t *testing.T) {
 			}
 			raw, err := os.ReadFile(path)
 			requireOK(t, err)
-			if string(raw) != log.String() {
+			if string(raw) != original {
 				t.Fatal("journal changed during import")
 			}
 		})
