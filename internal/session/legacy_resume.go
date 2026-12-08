@@ -192,7 +192,7 @@ type legacyEventSink func(int64, string, json.RawMessage) error
 
 func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
 	var prompt, reply *model.Message
-	var step InspectStep
+	var step, running InspectStep
 	var messages []model.Message
 	seenCalls := make(map[string]bool)
 	var runtimeText string
@@ -200,7 +200,22 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
 		state.ActiveAt = time.UnixMilli(stamp).UnixNano()
 		switch kind {
+		case "fx_resume_turn", "fx_resume_closed":
+			if prompt == nil {
+				return ErrInvalidSessionFormat
+			}
+			resumeFXTurn(state, prompt, reply, messages, step, running, seenCalls, kind == "fx_resume_turn")
+			prompt, reply, messages = nil, nil, nil
+			step = InspectStep{}
+
 		case "user":
+			if state.SuspendedSystem != nil {
+				state.Interrupted = true
+				state.TurnRunning = false
+				state.SuspendedSystem = nil
+				state.sealFinishedTurns()
+				turnOps = len(state.Operations)
+			}
 			var user struct {
 				Text   *string
 				Images []legacyPromptImage
@@ -216,7 +231,14 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			if err != nil {
 				return err
 			}
+			running = InspectStep{}
 			prompt = &model.Message{Role: "user", Content: *user.Text, SentAtMS: stamp, Images: images}
+		case "context_note":
+			var note struct{ Text *string }
+			if prompt == nil || json.Unmarshal(data, &note) != nil || note.Text == nil || len(step.Calls) != 0 {
+				return ErrInvalidSessionFormat
+			}
+			messages = append(messages, model.Message{Role: model.HookContextRole, Content: *note.Text, SentAtMS: stamp})
 		case "runtime_context":
 			var v struct{ Messages []string }
 			if prompt == nil || json.Unmarshal(data, &v) != nil || v.Messages == nil {
@@ -257,6 +279,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 			}
 			messages = append(messages, steering)
 		case "assistant":
+			running.Assistant = nil
 			var answer struct {
 				Text       *string
 				Replay     json.RawMessage `json:"provider_replay"`
@@ -269,6 +292,16 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 				return errors.New("gx cannot import this legacy assistant step yet")
 			}
 			reply = &model.Message{Role: "assistant", Content: *answer.Text}
+		case "tool_running":
+			if prompt == nil || !running.addLegacyCall(data) {
+				return ErrInvalidSessionFormat
+			}
+		case "assistant_running":
+			var v struct{ Text *string }
+			if prompt == nil || json.Unmarshal(data, &v) != nil || v.Text == nil {
+				return ErrInvalidSessionFormat
+			}
+			running.Assistant = v.Text
 		case "tool_call":
 			if prompt == nil || !step.addLegacyCall(data) {
 				return ErrInvalidSessionFormat
@@ -379,6 +412,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		}
 		return nil
 	})
+
 	if err != nil {
 		return err
 	}

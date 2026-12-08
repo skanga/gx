@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gx/internal/session"
 )
 
 // The offline provider only offers the edit after seeing the failed test
@@ -39,7 +42,8 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 	}
 	switch f.requests {
 	case 0:
-		var original, call, result bool
+		var original, call, result, uncertain bool
+		shellResults := 0
 		for _, m := range body.Messages {
 			switch m.Role {
 			case "user":
@@ -51,12 +55,16 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 					call = original
 				}
 			case "tool":
+				if m.CallID == "unfinished" && strings.Contains(m.Content, "may have partly run") {
+					uncertain = true
+				}
 				if m.CallID == "fx-shell" && strings.Contains(m.Content, "want 5") {
+					shellResults++
 					result = call
 				}
 			}
 		}
-		if !result {
+		if shellResults != 1 || !result || (os.Getenv("GX_CRASH_REPAIR") == "1" && !uncertain) {
 			return nil, fmt.Errorf("resumed provider request lost the fx test failure")
 		}
 		delta = tool("read_file", `{"path":"add.go"}`)
@@ -77,6 +85,11 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 }
 
 func TestResumeFXJournalRepairsFailingTest(t *testing.T) {
+	t.Run("explicit interruption", func(t *testing.T) { repairFXJournal(t, false) })
+	t.Run("crash during tool execution", func(t *testing.T) { repairFXJournal(t, true) })
+}
+
+func repairFXJournal(t *testing.T, crashed bool) {
 	repo, profile := t.TempDir(), t.TempDir()
 	if err := os.CopyFS(repo, os.DirFS("../../testdata/failing-test")); err != nil {
 		t.Fatal(err)
@@ -122,19 +135,70 @@ func TestResumeFXJournalRepairsFailingTest(t *testing.T) {
 	line(`"kind":"turn_started","turn":1`)
 	line(`"kind":"item","turn":1,"type":"user","data":{"text":"Fix the failing test","images":[]}`)
 	line(`"kind":"input_delivered","id":1`)
+	if crashed {
+		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"fx-shell","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
+	}
 	line(`"kind":"item","turn":1,"type":"tool_call","data":{"call_id":"fx-shell","tool_name":"shell","arguments_json":"{\"command\":\"go test ./...\"}"}`)
 	line(`"kind":"item","turn":1,"type":"tool_result","data":{"call_id":"fx-shell","tool_name":"shell","status":"success","artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, digest, len(failure))
-	line(`"kind":"item","turn":1,"type":"interruption","data":{"reason":"cancelled","files":[]}`)
-	line(`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`)
+	if crashed {
+		line(`"kind":"item","turn":1,"type":"tool_running","data":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo repeated > duplicate\"}"}`)
+		journal.WriteString(`{"v":1,`)
+	} else {
+		line(`"kind":"item","turn":1,"type":"interruption","data":{"reason":"cancelled","files":[]}`)
+		line(`"kind":"turn_interrupted","turn":1,"reason":"cancelled"`)
+	}
 	write("log.jsonl", journal.Bytes())
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--json", "Continue the repair")
+	args := []string{"ask", "--resume", id, "--json", "Continue the repair"}
+	if crashed {
+		args = []string{"session", "resume", id}
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_FX_REPAIR=1", "GX_HOME="+profile, "GX_BASE_URL=http://fixture", "GX_MODE=auto")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("Fixed Add.")) {
-		t.Fatalf("continuation: %s (%v)", out, err)
+	if crashed {
+		cmd.Env = append(cmd.Env, "GX_CRASH_REPAIR=1")
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = cmd.Stdout
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		reader := bufio.NewReader(stream)
+		for !bytes.HasSuffix(output.Bytes(), []byte("Fixed Add.")) {
+			b, err := reader.ReadByte()
+			if err != nil {
+				cmd.Wait()
+				t.Fatalf("continuation: %s (%v)", output.Bytes(), err)
+			}
+			output.WriteByte(b)
+		}
+		fmt.Fprintln(input, "/exit")
+		input.Close()
+		io.Copy(io.Discard, reader)
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "duplicate")); !os.IsNotExist(err) {
+			t.Fatal("uncertain shell call ran again")
+		}
+		detail, err := session.Inspect(profile, repo, id, 0)
+		if err != nil || len(detail.History) != 1 || detail.History[0].Assistant == nil || *detail.History[0].Assistant != "Fixed Add." {
+			t.Fatalf("recovered turn: %+v %v", detail, err)
+		}
+	} else {
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("Fixed Add.")) {
+			t.Fatalf("continuation: %s (%v)", out, err)
+		}
 	}
 	if out, err := runTest(); err != nil {
 		t.Fatalf("after resume: %s (%v)", out, err)

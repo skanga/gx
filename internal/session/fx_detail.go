@@ -71,8 +71,16 @@ func inspectFXJournal(dir, id string, tail int) (Detail, error) {
 
 func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxRecord, string, json.RawMessage) error) (Summary, bool, error) {
 	var open uint64
+	var hasUser, closing, cleanRecord bool
+	var empty int
 	var end string
-	var payload json.RawMessage
+	resume := func(r fxRecord) error {
+		if closing || cleanRecord || r.Reason == "closed" {
+			return apply(r, "fx_resume_closed", nil)
+		}
+		return apply(r, "fx_resume_turn", nil)
+	}
+
 	summary, root, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error {
 		if observe != nil {
 			if err := observe(r); err != nil {
@@ -85,15 +93,29 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 				return ErrInvalidSessionFormat
 			}
 			open = r.Turn
+			hasUser, closing, cleanRecord = false, false, false
 		case "item":
 			if open == 0 || open != r.Turn {
 				return ErrInvalidSessionFormat
 			}
 			switch r.Type {
+			case "recovery":
+				if observe != nil {
+					data, err := fxPiece(dir, r.Data)
+					if err != nil {
+						return err
+					}
+					cleanRecord = fxClosedCleanly(data)
+				}
+			case "turn_closing":
+				closing = true
 			case "user", "assistant", "tool_call", "tool_result", "steering":
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err
+				}
+				if r.Type == "user" {
+					hasUser = true
 				}
 				return apply(r, r.Type, data)
 			case "turn_end", "interruption":
@@ -101,34 +123,56 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 				if err != nil {
 					return err
 				}
-				end, payload = r.Type, data
+				if end != "" {
+					return ErrInvalidSessionFormat
+				}
+				end = r.Type
+				kind := "turn_completed"
+				if end == "interruption" {
+					kind = "interrupted"
+				}
+				return apply(r, kind, data)
 			}
 		case "turn_committed", "turn_interrupted":
 			if open == 0 || r.Turn != open {
 				return ErrInvalidSessionFormat
 			}
-			kind := "turn_completed"
-			if r.Kind == "turn_interrupted" {
-				kind = "interrupted"
-				if end == "turn_end" {
-					return ErrInvalidSessionFormat
-				}
-				if end == "" {
-					payload = json.RawMessage(`{"files":[]}`)
-				}
-			} else if end != "turn_end" {
+			open = 0
+			previous := end
+			end = ""
+			if previous == "turn_end" && (r.Kind == "turn_committed" || r.Reason == "crash" || r.Reason == "closed") {
+				return nil
+			}
+			if r.Kind != "turn_interrupted" || previous == "turn_end" {
 				return ErrInvalidSessionFormat
 			}
-			open = 0
-			end = ""
-			return apply(r, kind, payload)
+			if previous == "interruption" {
+				return nil
+			}
+			if r.Reason == "crash" || r.Reason == "closed" {
+				if !hasUser {
+					empty++
+					return nil
+				}
+				if observe != nil {
+					return resume(r)
+				}
+			}
+			return apply(r, "interrupted", json.RawMessage(`{"files":[]}`))
 		case "compacted":
 			return ErrUnsupportedVersion
 		}
 		return nil
 	})
-	if err == nil && open != 0 && observe != nil {
-		err = errUnfinishedFXTurn
+	summary.Turns -= empty
+	if err == nil && open != 0 {
+		if end != "" {
+			summary.Turns++
+		} else if observe != nil && hasUser {
+			summary.Turns++
+			stamp := summary.Updated
+			err = resume(fxRecord{Turn: open, TS: &stamp})
+		}
 	}
 	return summary, root, err
 }

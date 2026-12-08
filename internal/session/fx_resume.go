@@ -1,9 +1,13 @@
 package session
 
 import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,8 +16,6 @@ import (
 	"gx/internal/filelock"
 	"gx/internal/model"
 )
-
-var errUnfinishedFXTurn = errors.New("gx cannot import an open fx journal turn yet")
 
 // A shared lease pins the source while gx creates its independently writable copy.
 func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, error) {
@@ -121,8 +123,8 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			}
 		case "item":
 			switch r.Type {
-			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering",
-				"toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort":
+			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing",
+				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort":
 			default:
 				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
 			}
@@ -147,7 +149,7 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			if err := observe(r); err != nil {
 				return err
 			}
-			if r.Kind == "item" && (r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
+			if r.Kind == "item" && (r.Type == "context_note" || r.Type == "tool_running" || r.Type == "assistant_running" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err
@@ -156,15 +158,20 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 			}
 			return nil
 		}
-		_, _, err := projectFXTurns(dir, summary.ID, visit, func(r fxRecord, kind string, data json.RawMessage) error {
+		projected, _, err := projectFXTurns(dir, summary.ID, visit, func(r fxRecord, kind string, data json.RawMessage) error {
 			return emit(*r.TS, kind, data)
 		})
+		summary.Turns = projected.Turns
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if len(state.TurnSeals) != summary.Turns {
+	turns := len(state.TurnSeals)
+	if state.SuspendedSystem != nil {
+		turns++
+	}
+	if turns != summary.Turns {
 		return ErrInvalidSessionFormat
 	}
 	if len(pendingInputs) > 0 {
@@ -177,5 +184,85 @@ func (s *Session) importFXJournal(repo, dir string, summary Summary) error {
 	if title == "" {
 		title = "Untitled session"
 	}
-	return s.saveWithSummary(state, time.UnixMilli(summary.Updated).UnixNano(), &displaySummary{Created: summary.Created, Title: title, Turns: len(state.TurnSeals)})
+	return s.saveWithSummary(state, time.UnixMilli(summary.Updated).UnixNano(), &displaySummary{Created: summary.Created, Title: title, Turns: turns})
+}
+
+// resumeFXTurn restores a crashed request as one open native turn. A tool may
+// have made changes before its result reached disk, so supply its outcome to
+// the provider and leave the decision to run it again to the resumed request.
+func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []model.Message, step, running InspectStep, seenCalls map[string]bool, crashed bool) {
+	if len(step.Results) == 0 && len(step.Calls) > 0 {
+		if reply == nil {
+			reply = &model.Message{Role: "assistant"}
+		}
+		for _, c := range step.Calls {
+			reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+		}
+		messages = append(messages, *reply)
+		reply = nil
+	}
+	if reply != nil {
+		last := prompt
+		if len(messages) > 0 {
+			last = &messages[len(messages)-1]
+		}
+		last.InterruptedReply = reply.Content
+	}
+	// Running markers precede execution and may also precede the durable
+	// call/result pair. Preserve completed results and answer each gap once.
+	answered := make(map[string]bool)
+	for _, r := range step.Results {
+		answered[r.ID] = true
+	}
+	uncertain := func(c InspectCall) {
+		const notice = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
+		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+		state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: notice})
+		messages = append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: notice, ToolFailed: true})
+	}
+	for _, c := range step.Calls {
+		if !answered[c.ID] {
+			uncertain(c)
+		}
+	}
+	batch := model.Message{Role: "assistant"}
+	if running.Assistant != nil {
+		batch.Content = *running.Assistant
+	}
+	for _, c := range running.Calls {
+		if !seenCalls[c.ID] {
+			batch.Calls = append(batch.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+		}
+	}
+	if len(batch.Calls) > 0 {
+		messages = append(messages, batch)
+		for _, c := range running.Calls {
+			if !seenCalls[c.ID] {
+				uncertain(c)
+			}
+		}
+	}
+	state.Messages = append(state.Messages, *prompt)
+	state.Messages = append(state.Messages, messages...)
+	state.Interrupted = false
+	state.SuspendedSystem = new(string)
+	state.TurnRunning = crashed
+}
+
+// fx recovery v1 records encode the clean-exit flag in bit zero. Only trust
+// the flag when the version, enums, reserved bytes and trailing CRC all match.
+func fxClosedCleanly(data []byte) bool {
+	const prefix = `{"record":"`
+	if len(data) != len(prefix)+64+2 || !bytes.HasPrefix(data, []byte(prefix)) || !bytes.HasSuffix(data, []byte(`"}`)) {
+		return false
+	}
+	var record [32]byte
+	if _, err := hex.Decode(record[:], data[len(prefix):len(data)-2]); err != nil {
+		return false
+	}
+	phase, flags, need := record[1], record[2], record[3]
+	return record[0] == 1 && phase >= 1 && phase <= 3 && flags&1 != 0 && flags&^byte(7) == 0 &&
+		need <= 8 && ((phase == 3) == (need != 0)) && record[9] <= 12 && record[10] <= 12 &&
+		binary.LittleEndian.Uint32(record[16:20]) == 0 && binary.LittleEndian.Uint32(record[24:28]) == 0 &&
+		binary.LittleEndian.Uint32(record[28:]) == crc32.ChecksumIEEE(record[:28])
 }

@@ -3,12 +3,14 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gx/internal/filelock"
@@ -67,7 +69,7 @@ func TestFXCatalogJournalAndInterruptedDetail(t *testing.T) {
 	}
 }
 
-func TestFXResumeWaitsForWriterAndRefusesIncompleteTurns(t *testing.T) {
+func TestFXResumeWaitsForWriterAndQueuedInput(t *testing.T) {
 	profile, repo := t.TempDir(), t.TempDir()
 	const id = "journal12345"
 	dir := filepath.Join(profile, "sessions", "v2", id)
@@ -85,13 +87,8 @@ func TestFXResumeWaitsForWriterAndRefusesIncompleteTurns(t *testing.T) {
 		return fmt.Sprintf("%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
 	}
 	header := frame(1, fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%s,"id":%q`, ws, id))
-	journal := header + frame(2, `"kind":"turn_started","turn":1`)
 	log := filepath.Join(dir, "log.jsonl")
-	requireOK(t, os.WriteFile(log, []byte(journal), 0600))
-	if s, err := open(); !errors.Is(err, errUnfinishedFXTurn) {
-		t.Fatalf("open turn: %v, %v", s, err)
-	}
-	journal = header + frame(2, `"kind":"input_accepted","id":1,"text":"still waiting"`)
+	journal := header + frame(2, `"kind":"input_accepted","id":1,"text":"still waiting"`)
 	requireOK(t, os.WriteFile(log, []byte(journal), 0600))
 	if s, err := open(); err == nil {
 		s.Close()
@@ -126,5 +123,67 @@ func TestFXPromptImageRestoresJournalBytes(t *testing.T) {
 	requireOK(t, os.WriteFile(filepath.Join(dir, "blobs", digest), []byte("changed"), 0600))
 	if _, err := restoreFXImages(dir, []legacyPromptImage{{Path: &name, MediaType: &media, Blob: digest}}); !errors.Is(err, ErrInvalidSessionFormat) {
 		t.Fatalf("changed blob: %v", err)
+	}
+}
+
+func TestFXCrashBoundaries(t *testing.T) {
+	const user = `"kind":"item","turn":1,"type":"user","data":{"text":"continue me","images":[]}`
+	const assistant = `"kind":"item","turn":1,"type":"assistant","data":{"text":"done"}`
+	const end = `"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`
+	const closed = `"kind":"turn_interrupted","turn":1,"reason":"closed"`
+	const repaired = `"kind":"turn_interrupted","turn":1,"reason":"crash"`
+	var clean [32]byte
+	clean[0], clean[1], clean[2] = 1, 1, 1
+	binary.LittleEndian.PutUint32(clean[28:], crc32.ChecksumIEEE(clean[:28]))
+	recovery := fmt.Sprintf(`"kind":"item","turn":1,"type":"recovery","data":{"record":"%x"}`, clean)
+	clean[4]++
+	damaged := fmt.Sprintf(`"kind":"item","turn":1,"type":"recovery","data":{"record":"%x"}`, clean)
+	for _, tc := range []struct {
+		name    string
+		items   []string
+		pending bool
+		crashes uint8
+		turns   int
+	}{
+		{"before prompt", nil, false, 0, 0},
+		{"crash before prompt", []string{repaired}, false, 0, 0},
+		{"after prompt", []string{user}, true, 1, 0},
+		{"already repaired", []string{user, repaired}, true, 1, 0},
+		{"orderly close", []string{user, closed}, true, 0, 0},
+		{"clean record", []string{user, recovery}, true, 0, 0},
+		{"damaged recovery record", []string{user, damaged}, true, 1, 0},
+		{"torn commit", []string{user, assistant, end}, false, 0, 1},
+		{"repaired after turn end", []string{user, assistant, end, repaired}, false, 0, 1},
+		{"superseding prompt", []string{user, repaired, `"kind":"turn_started","turn":2`, `"kind":"item","turn":2,"type":"user","data":{"text":"new","images":[]}`, `"kind":"item","turn":2,"type":"turn_end","data":{"files":[]}`, `"kind":"turn_committed","turn":2`}, false, 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, repo := t.TempDir(), t.TempDir()
+			const id = "journal12345"
+			dir := filepath.Join(profile, "sessions", "v2", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			requireOK(t, os.WriteFile(filepath.Join(dir, "lock"), nil, 0600))
+			ws, _ := json.Marshal(repo)
+			items := []string{fmt.Sprintf(`"kind":"session_created","id":%q,"workspace":%s,"role":"root","host":"app"`, id, ws), `"kind":"turn_started","turn":1`}
+			var log strings.Builder
+			for i, item := range append(items, tc.items...) {
+				line := fmt.Sprintf(`{"v":1,"seq":%d,"ts":%d,%s`, i+1, i+1, item)
+				fmt.Fprintf(&log, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), fxCRC))
+			}
+			log.WriteString(`{"v":1`)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(log.String()), 0600))
+			s, err := OpenID(profile, repo, id)
+			requireOK(t, err)
+			defer s.Close()
+			if s.HasPendingTurn() != tc.pending || len(s.state.TurnSeals) != tc.turns {
+				t.Fatalf("pending %v, seals %d", s.HasPendingTurn(), len(s.state.TurnSeals))
+			}
+			if tc.pending {
+				_, stopped, err := s.ClaimPendingTurn(true, false)
+				requireOK(t, err)
+				if stopped || s.state.TurnCrashes != tc.crashes {
+					t.Fatalf("stopped %v, crashes %d", stopped, s.state.TurnCrashes)
+				}
+			}
+		})
 	}
 }
