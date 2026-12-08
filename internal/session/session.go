@@ -364,6 +364,16 @@ func Open(root, repo string, resumeLast bool) (*Session, error) {
 	return newSessionInDir(dir, canonical)
 }
 
+// OpenConversation starts a new interactive conversation even when its store
+// is unavailable. The caller surfaces the storage error alongside the in-memory session.
+func OpenConversation(root, repo string) (*Session, error) {
+	s, err := Open(root, repo, false)
+	if err != nil {
+		return NewEphemeral(repo), err
+	}
+	return s, nil
+}
+
 // A saved workspace is already canonical. Forking or recovering its transcript
 // only needs the profile directory, even if the checkout has since been removed.
 func newSavedCopy(root, repo string) (*Session, error) {

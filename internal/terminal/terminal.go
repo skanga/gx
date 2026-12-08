@@ -947,7 +947,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
 	if err := previous.Close(); err != nil {
-		return err
+		t.print("Could not finish closing the earlier session: " + err.Error() + "\n")
 	}
 	if stopped == 1 {
 		t.print("Stopped 1 running subagent task. The subagent stays in the previous session.\n")
@@ -1230,32 +1230,30 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: " + fields[0] + "\n")
 			break
 		}
-		next, err := session.Open(t.Storage, t.Repo, false)
+		next, storeErr := session.OpenConversation(t.Storage, t.Repo)
+		err := next.SetAgentProfile(t.Agent.Session.AgentProfile())
+		if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
+			if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil {
+				err = next.SetModel(c.SessionConnectionID(), id)
+			}
+		}
+		if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
+			err = next.SetFast(*pref, binding)
+		}
 		if err == nil {
-			err = next.SetAgentProfile(t.Agent.Session.AgentProfile())
-			if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
-				if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil {
-					err = next.SetModel(c.SessionConnectionID(), id)
-				}
-			}
-			if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
-				err = next.SetFast(*pref, binding)
-			}
-			if err == nil {
-				err = next.InitializeUltrafast(t.Agent.Session.UltrafastMode(nil))
-			}
-			effort := t.Agent.Workspace.DefaultEffort
-			if t.Agent.Session.AgentProfile().Effort != "" {
-				effort = t.Agent.Session.ReasoningEffort()
-			}
-			if err == nil && effort != "" {
-				err = next.SetEffort(effort)
-			}
-			if err == nil {
-				err = t.activateSession(next, t.Model)
-			} else {
-				next.Close()
-			}
+			err = next.InitializeUltrafast(t.Agent.Session.UltrafastMode(nil))
+		}
+		effort := t.Agent.Workspace.DefaultEffort
+		if t.Agent.Session.AgentProfile().Effort != "" {
+			effort = t.Agent.Session.ReasoningEffort()
+		}
+		if err == nil && effort != "" {
+			err = next.SetEffort(effort)
+		}
+		if err == nil {
+			err = t.activateSession(next, t.Model)
+		} else {
+			next.Close()
 		}
 		if err != nil {
 			t.print(err.Error() + "\n")
@@ -1266,6 +1264,9 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.banner()
 		}
 		t.print("Started a new session.\n")
+		if storeErr != nil {
+			t.print("This conversation will not be saved: " + storeErr.Error() + "\n")
+		}
 	case "/resume":
 		id := ""
 		if len(fields) > 1 {

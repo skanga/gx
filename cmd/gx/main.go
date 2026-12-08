@@ -798,8 +798,14 @@ func run() error {
 			s, err = session.OpenWorkspaceID(storage, repo, resumeID)
 		} else if resumeID != "" && resumeID != "last" {
 			s, err = session.OpenID(storage, repo, resumeID)
+		} else if launch.resume && !launch.pick {
+			s, err = session.Open(storage, repo, true)
 		} else {
-			s, err = session.Open(storage, repo, launch.resume && !launch.pick)
+			var storeErr error
+			s, storeErr = session.OpenConversation(storage, repo)
+			if storeErr != nil {
+				fmt.Fprintln(os.Stderr, "gx: this conversation will not be saved:", storeErr)
+			}
 		}
 		if err != nil {
 			var folder *session.InvalidSessionFolder

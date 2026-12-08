@@ -5157,6 +5157,84 @@ assert not Path(str(stream_log) + ".1").exists()
 t.close()
 requests.clear()
 
+# Session changes stop each conversation's watchers, even when the session
+# store is unavailable. Cancelling the picker keeps the current watcher.
+switch_home = tmp / "monitor-session-switch"
+switch_home.mkdir()
+(switch_home / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
+switch_env = {"GX_HOME": str(switch_home)}
+switch_pid = repo / "monitor-switch.pid"
+switch_call = ("monitor", {"action": "start", "command": "echo $$ > monitor-switch.pid; exec sleep 60"})
+
+def start_switch_monitor(term):
+    switch_pid.unlink(missing_ok=True)
+    requests.clear()
+    steps[:] = [switch_call]
+    term.send(b"Watch this job until the session changes.")
+    term.expect(b"Started monitor")
+    term.expect(b"Session continued.")
+    term.expect(b"gx> ")
+    pid = int(switch_pid.read_text())
+    os.kill(pid, 0)
+    return pid
+
+def expect_monitor_stopped(term, pid):
+    term.expect(b"monitors of the earlier conversation were stopped")
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    raise AssertionError(f"monitor {pid} survived a session change")
+
+t = Terminal(flags=("--full-access",), extra_env=switch_env)
+pid = start_switch_monitor(t)
+saved = t.status(1, True)
+record = switch_home / "monitors" / (saved + ".json")
+assert record.is_file()
+t.send(b"/new")
+expect_monitor_stopped(t, pid)
+assert not record.exists()
+t.close()
+store = switch_home / "sessions"
+aside = switch_home / "sessions-aside"
+store.rename(aside)
+store.write_text("not a folder\n")
+t = Terminal(flags=("--full-access",), extra_env=switch_env)
+pid = start_switch_monitor(t)
+t.send(b"/resume")
+t.expect(b"Resume [0/0]> ")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+os.kill(pid, 0)
+t.send(b"/new")
+expect_monitor_stopped(t, pid)
+pid = start_switch_monitor(t)
+store.unlink()
+aside.rename(store)
+t.send(("/resume " + saved).encode())
+expect_monitor_stopped(t, pid)
+assert not record.exists()
+# Start with an open saved session, lose access to the store, and /new.
+store.rename(aside)
+store.write_text("not a folder\n")
+t.send(b"/new")
+t.expect(b"Started a new session.")
+t.expect(b"This conversation will not be saved")
+t.expect(b"gx> ")
+pid = start_switch_monitor(t)
+store.unlink()
+aside.rename(store)
+t.send(b"/resume")
+t.expect(b"Resume [")
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+os.kill(pid, 0)
+t.send(("/resume " + saved).encode())
+expect_monitor_stopped(t, pid)
+assert not record.exists()
+t.close()
+requests.clear()
+
 # Port of fx's quit-and-resume managed TTY test.
 owner_home = {"GX_HOME": str(tmp / "tty-owner")}
 pid_file = repo / "terminal-owner.pid"

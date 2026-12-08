@@ -45,7 +45,9 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 	rows, err := session.AllSummaries(t.Storage, t.Repo)
 	if err != nil {
 		t.print(err.Error() + "\n")
-		return nil
+		if t.Agent.Session.TranscriptPath() != "" {
+			return nil
+		}
 	}
 	for _, s := range rows {
 		if s.ID == t.Agent.Session.ID() {
@@ -63,7 +65,7 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 		p.globalRows = append(p.globalRows, item)
 	}
 	p.all = p.localRows
-	if len(p.globalRows) == 0 {
+	if len(p.globalRows) == 0 && t.Agent.Session.TranscriptPath() != "" {
 		t.print("No earlier session in this repository.\n")
 		return nil
 	}
