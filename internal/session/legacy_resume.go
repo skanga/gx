@@ -205,11 +205,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, dir string, restoreImages f
 		switch kind {
 		case "tool_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "steering", "interrupted":
 			if pendingReplay != nil {
-				replay, err := pendingReplay.gateway(reply.Content, step.Calls, replyRevision)
-				if err != nil {
+				if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
 					return err
 				}
-				reply.Gateway = replay
 				pendingReplay = nil
 			}
 		}

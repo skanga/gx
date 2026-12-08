@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -12,6 +13,25 @@ import (
 type fxReplay struct {
 	Source struct{ Provider, Model string }
 	Parts  string `json:"parts_json"`
+}
+
+func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision int) error {
+	if r.Source.Provider == "codex" {
+		if !model.ValidModelID(r.Source.Model) || r.Parts == "" {
+			return ErrInvalidSessionFormat
+		}
+		replay := &model.CodexReplay{Model: r.Source.Model, Parts: r.Parts, Checkpoints: revision, EndpointHash: fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL)))}
+		if _, err := model.ResponsesAssistantInput(reply.Content, replay); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidSessionFormat, err)
+		}
+		reply.Codex = replay
+		return nil
+	}
+	replay, err := r.gateway(reply.Content, calls, revision)
+	if err == nil {
+		reply.Gateway = replay
+	}
+	return err
 }
 
 // fx stores text as byte ranges and calls by ID. gx stores the wire text and

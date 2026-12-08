@@ -275,8 +275,13 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 				if m.Role == "user" {
 					turn++
 				}
-				if turn <= fx.keptTurns && m.Gateway != nil && m.Gateway.Model != writer {
-					m.Gateway = nil
+				if turn <= fx.keptTurns {
+					if m.Gateway != nil && m.Gateway.Model != writer {
+						m.Gateway = nil
+					}
+					if m.Codex != nil && m.Codex.Model != writer {
+						m.Codex = nil
+					}
 				}
 			} else if m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n {
 				if m.Gateway != nil && m.Gateway.Checkpoints != n && m.Gateway.Model != writer {

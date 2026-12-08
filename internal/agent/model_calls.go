@@ -54,11 +54,7 @@ func (p *turnProgress) settle(reply model.Message, streamed model.TokenEstimator
 			}
 		}
 		if reply.Codex != nil {
-			for _, item := range reply.Codex.Items {
-				for _, part := range item.Summary {
-					reasoning += model.TextTokens(part.Text)
-				}
-			}
+			reasoning += reply.Codex.ReasoningSummaryTokens()
 		}
 		if reply.Chat != nil {
 			var parts struct {

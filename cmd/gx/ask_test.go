@@ -142,6 +142,9 @@ func TestAskProcess(t *testing.T) {
 		}
 	}
 	http.DefaultTransport = &askFixture{}
+	if os.Getenv("GX_TEST_CODEX_REPLAY") != "" {
+		http.DefaultTransport = codexResumeFixture{}
+	}
 	if os.Getenv("GX_FX_REPAIR") == "1" {
 		http.DefaultTransport = &resumeRepairFixture{}
 	}

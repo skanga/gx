@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,14 +34,18 @@ type textPart struct {
 	done bool
 }
 type stream struct {
-	progress  streamProgress
-	parts     map[textKey]*textPart
-	itemIDs   map[int]string
-	kinds     map[int]string
-	visible   map[int]bool
-	reasoning map[int]model.ReasoningItem
-	emit      func(string)
-	text      strings.Builder
+	progress       streamProgress
+	parts          map[textKey]*textPart
+	itemIndices    map[[2]string]int
+	itemIDs        map[int]string
+	kinds          map[int]string
+	spans          map[int]responseSpan
+	lastText       textKey
+	hasText        bool
+	reasoning      map[int]json.RawMessage
+	reasoningBytes int
+	emit           func(string)
+	text           strings.Builder
 
 	callOrder                                   []int
 	calls                                       map[int]*callParts
@@ -65,6 +71,9 @@ func (s *stream) appendText(text string) {
 
 // Final snapshots can repeat earlier deltas at the part, item and response level.
 func (s *stream) content(key textKey, kind, text string, final bool) error {
+	if err := s.identify(key.item, "message", ""); err != nil {
+		return err
+	}
 	part := s.parts[key]
 	if part == nil {
 		part = &textPart{kind: kind}
@@ -84,10 +93,20 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 		return errInvalid
 	}
 	if text != "" {
-		if !s.visible[key.item] && len(s.visible) > 0 {
+		if s.hasText && (key.item < s.lastText.item || key.item == s.lastText.item && key.part < s.lastText.part) {
+			return errInvalid
+		}
+		span := s.spans[key.item]
+		if s.hasText && key.item != s.lastText.item {
 			s.appendText("\n\n")
 		}
-		s.visible[key.item] = true
+		if span.Length == 0 {
+			span.Offset = s.text.Len()
+		}
+		span.Length += len(text)
+		s.spans[key.item] = span
+		s.hasText = true
+		s.lastText = key
 		s.appendText(text)
 		part.data.WriteString(text)
 	}
@@ -96,7 +115,7 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 }
 
 func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress) (model.Message, error) {
-	s := stream{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]model.ReasoningItem{}, emit: emit, parts: map[textKey]*textPart{}, visible: map[int]bool{}, kinds: map[int]string{}, itemIDs: map[int]string{}, calls: map[int]*callParts{}}
+	s := stream{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
 		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
@@ -138,11 +157,12 @@ func (s *stream) result() (model.Message, error) {
 	if s.usage.counts[0] != nil || s.usage.counts[1] != nil || s.usage.cacheRead != nil || s.usage.cacheWrite != nil || s.usage.reasoning != nil {
 		msg.Usage = &model.Usage{Input: s.usage.counts[0], Output: s.usage.counts[1], CacheRead: s.usage.cacheRead, CacheWrite: s.usage.cacheWrite, Reasoning: s.usage.reasoning}
 	}
-	if len(s.reasoning) > 0 {
-		msg.Codex = &model.CodexReplay{}
-		for _, i := range slices.Sorted(maps.Keys(s.reasoning)) {
-			msg.Codex.Items = append(msg.Codex.Items, s.reasoning[i])
-		}
+	parts, err := s.responsesReplay()
+	if err != nil {
+		return model.Message{}, err
+	}
+	if parts != "" {
+		msg.Codex = &model.CodexReplay{Parts: parts}
 	}
 	keys := slices.Sorted(maps.Keys(s.calls))
 	if s.finish == "length" {
@@ -209,11 +229,82 @@ func assignReplyCallIDs(calls []model.Call) {
 type contentPart struct{ Type, Text, Refusal string }
 
 type responseItem struct {
-	Encrypted                         string `json:"encrypted_content"`
-	Summary                           []model.ReasoningSummary
+	Raw                               json.RawMessage `json:"-"`
+	Phase                             string
+	Encrypted                         *string `json:"encrypted_content"`
 	Type, ID, Name, Arguments, Status string
 	CallID                            string `json:"call_id"`
 	Content                           []contentPart
+}
+
+// Keep the complete encrypted item, including fields added by the provider.
+func (v *responseItem) UnmarshalJSON(raw []byte) error {
+	type fields responseItem
+	if err := json.Unmarshal(raw, (*fields)(v)); err != nil {
+		return err
+	}
+	if v.Type == "reasoning" && v.Encrypted != nil {
+		v.Raw = bytes.Clone(raw)
+	}
+	return nil
+}
+
+func sameReasoningItem(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	value := func(raw json.RawMessage) any {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var parsed any
+		// Both items have already been decoded as Responses events.
+		_ = dec.Decode(&parsed)
+		return parsed
+	}
+	return reflect.DeepEqual(value(a), value(b))
+}
+
+type responseSpan struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	Phase  string `json:"phase,omitempty"`
+}
+
+func (s *stream) responsesReplay() (string, error) {
+	if len(s.reasoning) == 0 && len(s.spans) == 0 {
+		return "", nil
+	}
+	indices := slices.AppendSeq(slices.Collect(maps.Keys(s.reasoning)), maps.Keys(s.spans))
+	slices.Sort(indices)
+	var parts []json.RawMessage
+	for _, i := range indices {
+		if r := s.reasoning[i]; r != nil {
+			parts = append(parts, r)
+			continue
+		}
+		span := s.spans[i]
+		if span.Length == 0 || len(s.spans) == 1 && span.Phase == "" {
+			continue
+		}
+		span.Type = "message"
+		raw, err := json.Marshal(span)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, raw)
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(parts)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 4<<20 {
+		return "", errInvalid
+	}
+	return string(raw), nil
 }
 
 func (s *stream) identify(index int, kind, id string) error {
@@ -228,6 +319,14 @@ func (s *stream) identify(index int, kind, id string) error {
 			return errInvalid
 		}
 		s.kinds[index] = kind
+	}
+	id, kind = s.itemIDs[index], s.kinds[index]
+	if id != "" && (kind == "message" || kind == "reasoning") {
+		key := [2]string{kind, id}
+		if prior, ok := s.itemIndices[key]; ok && prior != index {
+			return errInvalid
+		}
+		s.itemIndices[key] = index
 	}
 	return nil
 }
@@ -248,17 +347,20 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 	}
 	switch item.Type {
 	case "reasoning":
-		if !final || item.Encrypted == "" {
+		if !final || item.Encrypted == nil {
 			return nil
 		}
-		if item.Summary == nil {
-			item.Summary = []model.ReasoningSummary{}
+		if prior := s.reasoning[i]; prior != nil {
+			if !sameReasoningItem(prior, item.Raw) {
+				return errInvalid
+			}
+			return nil
 		}
-		prior, ok := s.reasoning[i]
-		if ok && (prior.ID != "" && item.ID != "" && prior.ID != item.ID || prior.Encrypted != item.Encrypted) {
+		s.reasoningBytes += len(item.Raw)
+		if s.reasoningBytes > 4<<20 {
 			return errInvalid
 		}
-		s.reasoning[i] = model.ReasoningItem{ID: item.ID, Encrypted: item.Encrypted, Summary: item.Summary}
+		s.reasoning[i] = item.Raw
 	case "function_call":
 		if item.Name != "" {
 			s.progress.started()
@@ -290,6 +392,14 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		c.arguments.WriteString(item.Arguments)
 		c.complete = final
 	case "message":
+		span := s.spans[i]
+		if item.Phase == "commentary" || item.Phase == "final_answer" {
+			if span.Phase != "" && span.Phase != item.Phase {
+				return errInvalid
+			}
+			span.Phase = item.Phase
+		}
+		s.spans[i] = span
 		if !final || item.Content == nil {
 			return nil
 		}

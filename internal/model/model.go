@@ -168,7 +168,8 @@ type ThinkingBlock struct {
 
 // CodexReplay carries opaque reasoning only between turns on the same endpoint and model.
 type CodexReplay struct {
-	Checkpoints         int `json:",omitempty"` // Number of checkpoints preceding this reply.
+	Parts               string `json:",omitempty"` // Ordered Responses items with reasoning and message phases.
+	Checkpoints         int    `json:",omitempty"` // Number of checkpoints preceding this reply.
 	EndpointHash, Model string
 	Items               []ReasoningItem
 }

@@ -106,18 +106,15 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 			case "user":
 				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
-				if replay := m.Codex; replay != nil && replay.Model == name && replay.EndpointHash == endpointHash {
-					for _, r := range replay.Items {
-						item := object{"type": "reasoning", "encrypted_content": r.Encrypted, "summary": r.Summary}
-						if r.ID != "" {
-							item["id"] = r.ID
-						}
-						items = append(items, item)
-					}
+				replay := m.Codex
+				if replay != nil && (replay.Model != name || replay.EndpointHash != endpointHash) {
+					replay = nil
 				}
-				if m.Content != "" {
-					items = append(items, object{"type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": m.Content, "annotations": []string{}}}})
+				assistant, err := model.ResponsesAssistantInput(m.Content, replay)
+				if err != nil {
+					return nil, err
 				}
+				items = append(items, assistant...)
 				for _, call := range m.Calls {
 					items = append(items, object{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
 				}
@@ -773,7 +770,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	return msg, err
 }
 
-const codexBase = "https://chatgpt.com/backend-api/codex"
+const codexBase = model.CodexBaseURL
 const codexReviewer = "gpt-5.6-luna"
 
 func (c *Client) endpointHash() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL()))) }

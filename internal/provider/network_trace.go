@@ -71,8 +71,12 @@ func (t *modelTrace) finish(msg model.Message, err error) {
 		case msg.Chat != nil:
 			c.ResponseBytes += len(msg.Chat.Parts)
 		case msg.Codex != nil:
-			raw, _ := json.Marshal(msg.Codex.Items)
-			c.ResponseBytes += len(raw)
+			if msg.Codex.Parts != "" {
+				c.ResponseBytes += len(msg.Codex.Parts)
+			} else {
+				raw, _ := json.Marshal(msg.Codex.Items)
+				c.ResponseBytes += len(raw)
+			}
 		case msg.Anthropic != nil:
 			raw, _ := json.Marshal(msg.Anthropic.Blocks)
 			c.ResponseBytes += len(raw)
