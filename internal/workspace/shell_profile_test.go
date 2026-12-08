@@ -33,7 +33,7 @@ func TestShellProfileInvocation(t *testing.T) {
 }
 
 func TestShellProfileExecution(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires native shell profiles")
 	}
 	ctx := context.Background()
@@ -87,7 +87,7 @@ func TestShellProfileValidation(t *testing.T) {
 }
 
 func TestCapturedLoginShellElision(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a native login shell")
 	}
 	login, err := accountShell(context.Background())

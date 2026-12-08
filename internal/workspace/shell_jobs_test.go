@@ -99,7 +99,7 @@ func TestCapturedShellSession(t *testing.T) {
 }
 
 func TestInteractiveShellInput(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	w := testWorkspace(t)
@@ -140,7 +140,7 @@ func TestInteractiveShellInput(t *testing.T) {
 }
 
 func TestTTYTimeoutResult(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	w := testWorkspace(t)
@@ -169,7 +169,7 @@ func TestTTYTimeoutResult(t *testing.T) {
 
 // Ports fx's timeout test for a shell that starts its own foreground job group.
 func TestNestedTTYDeadline(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	if _, err := exec.LookPath("bash"); err != nil {

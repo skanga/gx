@@ -19,6 +19,7 @@ import (
 )
 
 const supportsShellTTY = true
+const supportsShellProfiles = true
 
 // The capture shell must have no controlling terminal. Reap its session
 // before waiting for the leader so its PID still identifies this session.

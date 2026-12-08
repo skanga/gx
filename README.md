@@ -278,7 +278,7 @@ Shell commands return any new output and a session ID when they exceed the reque
 
 For a running captured command, gx reports how long it has run and how long it has been quiet. After two minutes without output, the next result includes a notice. On Linux and macOS, the notice can identify CPU or disk-write activity in the command’s process tree. New output resets the quiet time. A quiet command continues until it exits, reaches its deadline, or is stopped.
 
-On Linux, macOS, and supported BSD systems, a command can request a pseudoterminal with `tty: true`. To answer a prompt, the model sends `interact` with the session ID and `chars`, including a newline to submit a line. In ask mode you can review and decline the input before it reaches the program.
+On Linux, macOS, supported BSD systems, and Windows hosts with ConPTY, a command can request a pseudoterminal with `tty: true`. To answer a prompt, the model sends `interact` with the session ID and `chars`, including a newline to submit a line. In ask mode you can review and decline the input before it reaches the program.
 
 A shell tool call can set `timeout_ms` to a positive integer. If the session also sets a shell deadline, the earlier deadline applies.
 

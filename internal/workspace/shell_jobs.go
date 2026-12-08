@@ -99,6 +99,11 @@ type shellJobs struct {
 	finished []*shellJob
 }
 
+type shellInput interface {
+	io.Writer
+	SetWriteDeadline(time.Time) error
+}
+
 type shellJob struct {
 	endNotice                 string
 	timeoutBudget             time.Duration
@@ -119,7 +124,7 @@ type shellJob struct {
 	stopped                   bool
 	yielded                   bool
 	tty                       bool
-	input                     *os.File
+	input                     shellInput
 	writeMu                   sync.Mutex
 	mu                        sync.Mutex
 	output                    shellOutput
@@ -700,7 +705,7 @@ func (j *shellJob) writeInput(ctx context.Context, chars string) (int, error) {
 	}
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { j.input.SetWriteDeadline(time.Now()); close(interrupted) })
-	n, err := j.input.WriteString(chars)
+	n, err := j.input.Write([]byte(chars))
 	if !stop() {
 		<-interrupted
 	}

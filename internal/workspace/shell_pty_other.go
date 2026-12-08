@@ -1,4 +1,4 @@
-//go:build !linux && !darwin && !freebsd && !netbsd && !openbsd && !dragonfly
+//go:build !linux && !darwin && !freebsd && !netbsd && !openbsd && !dragonfly && !windows
 
 package workspace
 
@@ -8,6 +8,7 @@ import (
 )
 
 const supportsShellTTY = false
+const supportsShellProfiles = false
 
 func configureCaptureSession(*exec.Cmd) {}
 func endCaptureSession(cmd *exec.Cmd)   { cmd.Process.Kill() }

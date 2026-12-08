@@ -37,7 +37,7 @@ func tools(sandbox bool) []model.Tool {
 				props["runner"] = map[string]any{"type": "string", "enum": []string{"local", "remote"}, "description": "For run: local (this machine, default) or remote (the user's sandbox)."}
 			}
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
-			if supportsShellTTY {
+			if supportsShellProfiles {
 				props["reload"] = map[string]string{"type": "boolean", "description": "Reload startup files before a captured shell run."}
 				props["profile"] = map[string]any{"type": "string", "enum": []string{"clean", "user"}, "description": "Use the account shell with clean or user startup."}
 				props["shell"] = map[string]any{
@@ -49,6 +49,8 @@ func tools(sandbox bool) []model.Tool {
 					},
 					"required": []string{"kind", "path"}, "additionalProperties": false,
 				}
+			}
+			if supportsShellTTY {
 				props["tty"] = map[string]string{"type": "boolean", "description": "Run with a controlling terminal to support interactive programs."}
 				props["chars"] = map[string]string{"type": "string", "description": "Text to send to a tty session with interact. Include a newline to submit a line."}
 			}

@@ -16,7 +16,7 @@ import (
 )
 
 func TestBashStartupSnapshot(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires native Bash")
 	}
 	if _, err := exec.LookPath("/bin/bash"); err != nil {
@@ -113,7 +113,7 @@ export GX_FIXTURE_EXPORT='before'
 }
 
 func TestFailedStartupCaptureFallsBack(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a native shell")
 	}
 	home := t.TempDir()
@@ -161,7 +161,7 @@ printf fallback-ok
 }
 
 func TestDefaultShellReviewsRedefinedCommand(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a native shell")
 	}
 	w := testWorkspace(t)
@@ -190,7 +190,7 @@ func TestDefaultShellReviewsRedefinedCommand(t *testing.T) {
 
 // Exercise fallback at the job boundary so a duplicate command is visible on disk.
 func TestShellSnapshotReplayRecovery(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires native shell profiles")
 	}
 	for _, name := range []string{"bash", "zsh"} {
@@ -256,7 +256,7 @@ func TestShellSnapshotReplayRecovery(t *testing.T) {
 }
 
 func TestCaptureStopsAtEndMarker(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires detached shell sessions")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -284,7 +284,7 @@ func TestSnapshotSectionMarkersAreWholeEntries(t *testing.T) {
 }
 
 func TestStartupCaptureOutlivesCancelledWaiter(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires native shell profiles")
 	}
 	if _, err := exec.LookPath("/bin/bash"); err != nil {

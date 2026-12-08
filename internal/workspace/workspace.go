@@ -663,12 +663,12 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			a.install, err = w.prepareInstall(args["command"], "", target)
 			return a, err
 		}
-		if (supportsShellTTY || run.Reload) && a.shell.Profile == "" {
+		if (supportsShellProfiles || run.Reload) && a.shell.Profile == "" {
 			a.implicitProfile = !run.Reload
 			a.shell.Profile = "user"
 		}
 		if a.shell.Profile != "" {
-			if !supportsShellTTY {
+			if !supportsShellProfiles {
 				return nil, shellProblem("Shell profiles require a supported Unix host.", nil)
 			}
 			if a.shell.ShellPath == "" {
