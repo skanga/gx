@@ -1586,7 +1586,7 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port, *, flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None):
+def editor_process(workspace, state, port, *, global_flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None):
     env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
     if extra_env:
@@ -1599,7 +1599,7 @@ def editor_process(workspace, state, port, *, flags=(), capabilities=None, initi
         env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
         threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
     try:
-        command = [binary, "acp", "--provider", "chat", "--model", "fixture", *flags]
+        command = [binary, *global_flags, "acp", "--provider", "chat", "--model", "fixture"]
         if file_limit:
             # Constrain only the child process. Pipes carrying provider and ACP traffic stay unrestricted.
             command = [sys.executable, "-c",
@@ -1909,7 +1909,7 @@ def editor_context_notice(structured):
     limits = ("--context-limit", "mcp_description_bytes=8", "--context-limit", "mcp_selected_schema_bytes=260")
     caps = {"session": {"notices": {} if structured else False}}
     steps[:] = [("toolbox", {"search": "echo", "server": "web"})]
-    with editor_process(workspace, workspace / "state", port, flags=limits, capabilities=caps) as (_, send, receive):
+    with editor_process(workspace, workspace / "state", port, global_flags=limits, capabilities=caps) as (_, send, receive):
         send("session/new", {"cwd": str(workspace), "mcpServers": [server_config]}, 2)
         sid = receive(2)[0]["result"]["sessionId"]
         send("session/set_mode", {"sessionId": sid, "modeId": "full-access"}, 3)
@@ -1962,7 +1962,7 @@ def editor_instruction_notice(structured):
     }))
     flags = ("--context-limit", "project_instructions_total_bytes=0") if structured else ()
     steps.clear()
-    with editor_process(workspace, state, server.server_port if server else 80, flags=flags,
+    with editor_process(workspace, state, server.server_port if server else 80, global_flags=flags,
                         capabilities={"session": {"notices": {} if structured else False}}) as (_, send, receive):
         send("session/new", {"cwd": str(workspace)}, 2)
         sid = receive(2)[0]["result"]["sessionId"]
@@ -2243,7 +2243,7 @@ def editor_resource_context():
     for limit in (None, 1, 0):
         flags = () if limit is None else ("--context-limit", f"project_instructions_total_bytes={limit}")
         with editor_process(workspace, workspace / f"state-{limit}", server.server_port if server else 80,
-                            flags=flags) as (_, send, receive):
+                            global_flags=flags) as (_, send, receive):
             send("session/new", {"cwd": str(workspace)}, 2)
             sid = receive(2)[0]["result"]["sessionId"]
             requests.clear()

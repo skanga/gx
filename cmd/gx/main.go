@@ -330,7 +330,7 @@ func run() error {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && verb != "acp" && !workflow && !(verb == "session" && subcommand == "resume") {
-		return &usageError{"--add-dir and --no-additional-dirs apply to interactive sessions, resume, ask, pr, issue, and acp"}
+		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, ask, ACP, PR, and issue launches"}
 	}
 	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
 		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")
