@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
-	"gx/internal/provider"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/provider"
 )
 
 func TestGeminiReadsWorkspaceFile(t *testing.T) {
@@ -21,23 +24,34 @@ func TestGeminiReadsWorkspaceFile(t *testing.T) {
 		if r.URL.Path == "/v1beta/models" {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 		}
-		requests++
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
-		file := "tool"
-		if requests > 1 {
-			file = "text"
-			for _, want := range []string{"sig-step-0", "function_result", "from the workspace"} {
-				if !strings.Contains(string(body), want) {
-					t.Fatalf("second request missing %q", want)
+		var request struct{ Model string }
+		if err := json.Unmarshal(body, &request); err != nil {
+			return nil, err
+		}
+		file := "text"
+		switch request.Model {
+		case "gemini-3.5-flash-lite": // The agent titles the session concurrently.
+		case provider.GoogleDefaultModel:
+			requests++
+			file = "tool"
+			if requests > 1 {
+				file = "text"
+				for _, want := range []string{"sig-step-0", "function_result", "from the workspace"} {
+					if !strings.Contains(string(body), want) {
+						t.Fatalf("second request missing %q", want)
+					}
 				}
 			}
+		default:
+			return nil, fmt.Errorf("unexpected model %q", request.Model)
 		}
 		fixture, err := os.ReadFile("../provider/testdata/google-" + file + ".sse")
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		sse := strings.NewReplacer(`"lookup"`, `"read_file"`, `"key":"alpha"`, `"path":"fixture.txt"`).Replace(string(fixture))
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sse))}, nil
