@@ -4710,12 +4710,7 @@ esac
     title_env = {"GX_HOME": str(tmp / "rex-title-profile"), "OSC7577_TOKEN": "",
                  "REX_BLOCK": "block:test", "REX_BIN_DIR": str(title_bin), "REX_SERVER": "unix:///test"}
     def wait_label(text):
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if label.read_text() == text:
-                return
-            time.sleep(.025)
-        raise AssertionError((label.read_text(), text))
+        t.wait_for(lambda: label.read_text() == text, "Rex session label " + text)
     requests.clear()
     steps = []
     t = Terminal(extra_env=title_env)
