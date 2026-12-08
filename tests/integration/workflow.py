@@ -9407,10 +9407,7 @@ cfg["args"] = [str(root / "tests/integration/mcp_stdio.py")]
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 t = Terminal()
 t.send(b"/mcp show fixture")
-deadline = time.monotonic() + 5
-while not wire.read_text() and time.monotonic() < deadline:
-    time.sleep(.02)
-assert wire.read_text().startswith("server/discover")
+t.wait_for(lambda: wire.read_text().startswith("server/discover"), "MCP discovery before interrupt")
 os.write(t.fd, b"\x03")
 t.expect(b"Interrupted.")
 t.send(b"/mcp list")

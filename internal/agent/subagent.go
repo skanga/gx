@@ -1402,6 +1402,18 @@ func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, pr
 	if writer, ok := a.runningChildren.Load(row.ID); ok {
 		return writer.(*Agent).Session.QueueSteering(prompt, nil, "")
 	}
+	// A running parent owns its own helpers. Address its host directly even
+	// while the root is between model requests and cannot accept new work.
+	if path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/"); ok {
+		parent, leaf, nested := strings.Cut(path, "/")
+		if nested && leaf == row.Name {
+			if host, ok := a.childHosts.Load(a.Session.ChildID(parent)); ok {
+				owner := host.(*Agent)
+				row.Address = owner.Session.ID() + "/" + leaf
+				return owner.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {})
+			}
+		}
+	}
 	return a.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {})
 }
 

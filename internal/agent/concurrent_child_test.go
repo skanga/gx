@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,6 +176,21 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	})
 	a.Provider = provider
 	a.ChildProvider = func(profile.AgentProfile) (Provider, string) { return provider, "fixture" }
+	rootPreparing := make(chan struct{})
+	finishPreparation := make(chan struct{})
+	releaseRoot := sync.OnceFunc(func() { close(finishPreparation) })
+	if source == "delegated parent" {
+		// Hold the root between scheduling the parent and admitting its next model
+		// request. The delegated parent already owns a separate foreground host.
+		calls := 0
+		a.RequestStarted = func() {
+			calls++
+			if calls == 2 {
+				close(rootPreparing)
+				<-finishPreparation
+			}
+		}
+	}
 	if source == "delegated parent" {
 		a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
 			if msgs[len(msgs)-1].Content == "Delegate." {
@@ -197,11 +213,18 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 			runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
 		}
 	}()
-	defer func() { cancel(); <-done }()
+	defer func() { releaseRoot(); cancel(); <-done }()
 	select {
 	case <-first:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if source == "delegated parent" {
+		select {
+		case <-rootPreparing:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	target := rows[1]
 	if nested {
@@ -216,6 +239,9 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 		t.Fatal(ctx.Err())
 	}
 	close(release)
+	if source == "delegated parent" {
+		releaseRoot()
+	}
 	<-done
 	if runErr != nil {
 		t.Fatal(runErr)
