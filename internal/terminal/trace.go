@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"gx/internal/agent"
 	"gx/internal/mcp"
 )
 
@@ -16,7 +17,8 @@ func (t *Terminal) saveTrace() {
 		servers, err = t.mcpStatuses.Diagnostics(t.Agent.Profile, cwd, t.Agent.Session.AgentProfile().Servers)
 		if err == nil {
 			var path string
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot())
+			counts, recent, held := t.Agent.ReviewTraces()
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held)
 			if err == nil {
 				t.print("Trace saved at " + clean(path) + ". Review and redact it before sharing.\n")
 				return
@@ -26,7 +28,7 @@ func (t *Terminal) saveTrace() {
 	t.print("Could not create trace: " + clean(err.Error()) + "\n")
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -69,6 +71,19 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 			Type string `json:"type"`
 			mcp.SignInEvent
 		}{"mcp_sign_in_event", event})
+	}
+	total := counts.Reviews + counts.Reused
+	rows = append(rows, map[string]any{"type": "auto_reviews", "reviews": counts.Reviews, "reused": counts.Reused, "outcomes": counts.Outcomes, "held_retained": len(held), "held_complete": total-counts.Outcomes["clear"] <= len(held), "recent_retained": len(recent), "recent_complete": total <= len(recent)})
+	for _, group := range []struct {
+		kind    string
+		reviews []agent.ReviewTrace
+	}{{"held_auto_review", held}, {"auto_review", recent}} {
+		for _, review := range group.reviews {
+			rows = append(rows, struct {
+				Type string `json:"type"`
+				agent.ReviewTrace
+			}{group.kind, review})
+		}
 	}
 	rows = append(rows, network...)
 	rows = append(rows, map[string]any{"type": "end", "records": len(rows)})

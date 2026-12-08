@@ -839,6 +839,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         offered = [tool.get("function", tool).get("name") for tool in request.get("tools", []) if isinstance(tool, dict)]
         if offered == ["permission_decision"]:
+            if "retry-review-trace.txt" in json.dumps(request) and not any("retry-review-trace.txt" in json.dumps(r) for r in reviews):
+                reviews.append(request)
+                self.mcp_reply(503, b"")
+                return
             reviews.append(request)
             args = {"decision": "clear", "rationale": "Fixture-approved test command."}
             if "review-unavailable-fixture.txt" in json.dumps(request):
@@ -5939,6 +5943,28 @@ t.close(finished=True)
 held = json.loads(requests[-1]["messages"][-1]["content"])["error"]
 assert held["held"] and held["reason"] == "review_unavailable" and held["review_cause"] == "arguments_decision"
 assert held_file.read_text() == "original" and b"Allow? [y/N]" not in t.output
+steps = []
+requests.clear()
+
+# Export the actual review sends after an external write succeeds on retry.
+trace_reports = tmp / "permission-review-reports"
+trace_reports.mkdir()
+trace_file = tmp / "retry-review-trace.txt"
+trace_file.write_text("before")
+steps = [("write_file", {"path": str(trace_file), "content": "after"})]
+t = Terminal(flags=("--auto",), extra_env={**question_home, "TMPDIR": str(trace_reports)})
+t.send(b"Update the external fixture.")
+t.expect(b"Session continued.")
+t.send(b"/trace")
+t.expect(b"Trace saved at ")
+t.expect(b".jsonl")
+t.close()
+report, = trace_reports.glob("gx-trace-*.jsonl")
+records = [json.loads(line) for line in report.read_text().splitlines()]
+review, = [row for row in records if row["type"] == "auto_review"]
+assert trace_file.read_text() == "after" and review["tool"] == "write_file" and review["outcome"] == "clear", review
+assert [a["result"] for a in review["attempts"]] == ["transient_failure", "answered"], review
+assert review["attempts"][0]["http_status"] == 503 and all(a["elapsed_ms"] >= 0 for a in review["attempts"])
 steps = []
 requests.clear()
 

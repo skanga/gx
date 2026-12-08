@@ -90,6 +90,7 @@ type TurnObserver interface {
 }
 
 type Agent struct {
+	reviewTraces reviewTraceHistory
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
 	ContextNotice           func(string)
@@ -282,7 +283,7 @@ func (a *Agent) rememberGrant(grants ...permissions.Grant) {
 	}
 }
 
-func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
+func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed bool, rationale string, reviewErr error) {
 	callID := action.Call.ID
 	origin, delegated := ctx.Value(delegatedReviewKey{}).(reviewOrigin)
 	observer := a.Observer
@@ -296,6 +297,11 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			callID = ""
 		}
 	}
+	trace := ReviewTrace{At: time.Now(), CallID: action.Call.ID, Tool: action.Call.Name, Origin: "root"}
+	if delegated || a.parentAgent != nil {
+		trace.Origin = "subagent"
+	}
+	defer func() { a.reviewHistoryStore().finish(trace, allowed, reviewErr) }()
 	request, prior, older := source.PermissionReviewContext(callID)
 	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
 	packet, err := reviewProposal(request, action, evidence)
@@ -335,6 +341,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 				offered = []model.Tool{reviewDecisionTool}
 			}
 			retries.attempt++
+			sendStart := time.Now()
 			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 			var observedID uint64
 			if observer != nil {
@@ -361,6 +368,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 			if attemptCtx.Err() != nil {
 				err = attemptCtx.Err()
 			}
+			attempt := trace.sent(sendStart, err)
 			if observer != nil {
 				var record model.CallRecord
 				setModelOutcome(&record, attemptCtx, reply, err)
@@ -408,6 +416,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, str
 				timeout = min(30*time.Second, max(time.Second, time.Until(readDeadline)))
 				continue
 			}
+			attempt.Result = "malformed"
 			if formatRetried {
 				return false, "", permissions.ErrInvalidReview
 			}
@@ -1343,6 +1352,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		return allowed, why, err
 	}
 	if result := permissionTurn.Preserved(mode, action); result != "" {
+		a.recordReusedReview(action.Call.ID, action.Call.Name, result)
 		return false, result, nil
 	}
 	shellAsk := false
