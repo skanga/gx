@@ -28,6 +28,7 @@ type instanceHost struct {
 	storage          string
 	group            profile.HostGroup
 	changed          chan struct{}
+	relaunching      atomic.Bool
 	restartWaiting   atomic.Pointer[chan struct{}]
 	restartRequested chan struct{} // protected by mu
 	awaitingPicker   bool
@@ -433,6 +434,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			}
 			outstanding--
 			if outstanding == 0 {
+				h.relaunching.Store(true)
 				request := first.Relaunch
 				request.Selected = slices.Index(h.rows, h.active)
 				for _, row := range h.rows {

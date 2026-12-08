@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -31,12 +32,24 @@ func (p monitorProvider) Turn(ctx context.Context, messages []model.Message, too
 			return model.Message{}, fmt.Errorf("monitor missing from catalog")
 		}
 		reply.Content = ""
-		reply.Calls = []model.Call{{Name: "monitor", ID: "watch", Arguments: `{"action":"start","command":"while [ ! -f release ]; do sleep 0.05; done; echo watch-finished","label":"ci"}`}}
+		reply.Calls = []model.Call{{Name: "monitor", ID: "watch", Arguments: `{"action":"start","command":"while [ ! -f release ]; do sleep 0.05; done; echo watch-finished; i=0; while [ $i -lt 22 ]; do echo more; i=$((i+1)); done; echo last-log-line","label":"ci"}`}}
 	case m.Role == "tool" && m.ToolCallID == "watch":
 		p.received <- m.Content
 	case m.ChildMail && strings.HasPrefix(m.Content, monitor.Header):
 		p.received <- m.Content
-		reply.Content = "received watcher output"
+		if strings.Contains(m.Content, "exited with code 0") {
+			var frame struct {
+				OutputFile string `json:"output_file"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(m.Content, monitor.Header)), &frame); err != nil {
+				return model.Message{}, err
+			}
+			raw, _ := json.Marshal(map[string]string{"path": frame.OutputFile})
+			reply.Content = ""
+			reply.Calls = []model.Call{{Name: "read_file", ID: "watch-log", Arguments: string(raw)}}
+		}
+	case m.Role == "tool" && m.ToolCallID == "watch-log":
+		p.received <- m.Content
 	}
 	return reply, nil
 }
@@ -53,7 +66,10 @@ func TestTerminalDeliversMonitorOutputAfterTurnEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := session.NewEphemeral(repo)
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := monitorProvider{make(chan string, 5)}
 	a := &agent.Agent{Session: s, Workspace: w, Provider: p, Mode: "full-access", Profile: root, HookSurface: "interactive", ChildProvider: func(agent.Provider, profile.AgentProfile) (agent.Provider, string) { return p, "" }}
 	term := Terminal{Agent: a, Storage: root, Repo: repo, Out: io.Discard, InitialPrompt: "start watcher"}
@@ -64,6 +80,9 @@ func TestTerminalDeliversMonitorOutputAfterTurnEnds(t *testing.T) {
 		writer.Close()
 		select {
 		case <-done:
+			if _, err := os.Stat(filepath.Join(root, "monitors", s.ID())); !os.IsNotExist(err) {
+				t.Errorf("monitor log directory survived quit: %v", err)
+			}
 		case <-time.After(5 * time.Second):
 			t.Error("terminal did not exit")
 		}
@@ -102,5 +121,8 @@ func TestTerminalDeliversMonitorOutputAfterTurnEnds(t *testing.T) {
 		if end := next(); !strings.Contains(end, "exited with code 0") {
 			t.Fatal(end)
 		}
+	}
+	if body := next(); !strings.Contains(body, "last-log-line") {
+		t.Fatal(body)
 	}
 }

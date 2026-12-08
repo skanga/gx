@@ -925,7 +925,9 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 			next.Close()
 			return err
 		}
+		w.Monitors = &workspace.Monitors{Logs: commandmonitor.NewLogDirectory(t.Storage, next.ID())}
 	}
+	_ = commandmonitor.NewLogDirectory(t.Storage, previous.ID()).Remove()
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
 	t.Agent.MCP.Close()
 	t.Agent.ClearChildScreenModes()
@@ -1345,7 +1347,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.Agent.Workspace != nil {
 		enabled, err := profile.ExperimentalEnabled(t.Storage, t.Agent.Workspace.LaunchDirectory, profile.MonitorSetting)
 		if err == nil && enabled {
-			t.Agent.Workspace.Monitors = new(workspace.Monitors)
+			t.Agent.Workspace.Monitors = &workspace.Monitors{Logs: commandmonitor.NewLogDirectory(t.Storage, t.Agent.Session.ID())}
 			timer := time.NewTicker(time.Second)
 			defer timer.Stop()
 			watcherTick = timer.C
@@ -1382,6 +1384,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.Agent.Workspace.CloseShellJobs()
 		} else {
 			t.Agent.Workspace.TerminateShellJobs()
+		}
+		if w := t.Agent.Workspace; w != nil && w.Monitors != nil {
+			if err := w.Monitors.StopAll(context.Background()); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}
+		if t.instance == nil || !t.instance.host.relaunching.Load() {
+			_ = commandmonitor.NewLogDirectory(t.Storage, t.Agent.Session.ID()).Remove()
 		}
 	}()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {

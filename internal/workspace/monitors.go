@@ -15,6 +15,7 @@ import (
 // Monitors belongs to one terminal conversation. Shell jobs retain process
 // ownership while this registry tracks undelivered events, including after exit.
 type Monitors struct {
+	Logs     monitor.LogDirectory
 	mu       sync.Mutex
 	active   []*watcher
 	starting int
@@ -24,6 +25,7 @@ type watcher struct {
 	process        *MonitorProcess
 	label, command string
 	mu             sync.Mutex
+	log            monitor.OutputLog
 	events         monitor.Events
 	ended, removed bool
 }
@@ -50,7 +52,7 @@ func (m *Monitors) Start(ctx context.Context, action *Action, label string) (str
 	if label == "" {
 		label = command
 	}
-	m.active = append(m.active, &watcher{process: p, command: command, label: monitor.CommandLabel(label)})
+	m.active = append(m.active, &watcher{process: p, log: m.Logs.Output(p.ID()), command: command, label: monitor.CommandLabel(label)})
 	return p.ID(), nil
 }
 
@@ -97,6 +99,9 @@ func (m *Monitors) Stop(ctx context.Context, id string) (string, error) {
 			return "", err
 		}
 		m.remove(w)
+		if err := w.log.Close(); err != nil {
+			return "", err
+		}
 		return fmt.Sprintf("Monitor %s stopped.", id), nil
 	}
 	return "", fmt.Errorf("No monitor has id %s. Use action=list to see them.", id)
@@ -111,10 +116,18 @@ func (m *Monitors) Poll(now time.Time, gap time.Duration, post func(string) erro
 		if !w.removed {
 			if !w.ended {
 				delta, result := w.process.Poll()
+				if err := w.log.Append(delta); err != nil {
+					errs = append(errs, err)
+				}
 				w.events.Observe(delta, result, now, gap)
 				w.ended = result != nil
+				if w.ended {
+					if err := w.log.Close(); err != nil {
+						errs = append(errs, err)
+					}
+				}
 			}
-			if err := w.events.Deliver(w.label, w.process.ID(), "", now, post); err != nil {
+			if err := w.events.Deliver(w.label, w.process.ID(), w.log.Path(), now, post); err != nil {
 				errs = append(errs, err)
 			} else if w.ended {
 				m.remove(w)

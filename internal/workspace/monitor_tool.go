@@ -93,7 +93,7 @@ func (a *Action) executeMonitor(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Monitor %s started. Stop it with action=stop and id=%s.", id, id), nil
+		return fmt.Sprintf("Monitor %s started. Its output arrives as messages. When a message names an output_file, use read_file for the full log. Stop it with action=stop and id=%s.", id, id), nil
 	}
 }
 
