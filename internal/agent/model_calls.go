@@ -19,6 +19,7 @@ type requestAttempt struct {
 }
 
 type turnProgress struct {
+	capture         *turnCapture
 	providerFailure error
 	priorMS         int64
 	start           time.Time

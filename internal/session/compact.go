@@ -281,6 +281,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 			m.Content += "\n\n" + m.ContextNote
 			m.ContextNote = ""
 		}
+		m.WorkspaceCaptures = nil
 		m.ModelCalls = nil
 		m.SentAtMS = 0
 		m.TurnSummary = nil

@@ -75,11 +75,12 @@ type InspectSteering struct {
 	After  int     `json:"after_tool_step_count"`
 }
 type TurnExecution struct {
-	SchemaVersion int                `json:"schema_version"`
-	ModelCalls    []model.CallRecord `json:"model_calls,omitempty"`
-	Steering      []InspectSteering  `json:"steering"`
-	Files         []FileEvidence     `json:"files"`
-	Steps         []InspectStep      `json:"tool_steps"`
+	WorkspaceCaptures []json.RawMessage  `json:"workspace_captures,omitempty"`
+	SchemaVersion     int                `json:"schema_version"`
+	ModelCalls        []model.CallRecord `json:"model_calls,omitempty"`
+	Steering          []InspectSteering  `json:"steering"`
+	Files             []FileEvidence     `json:"files"`
+	Steps             []InspectStep      `json:"tool_steps"`
 }
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
@@ -174,7 +175,7 @@ func (e *TurnExecution) recordFile(op Operation) {
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	t.Kind = "interrupted"
 	t.InterruptedTools = &InterruptedTools{Completed: []string{}}
-	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 {
+	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 && len(t.Execution.WorkspaceCaptures) == 0 {
 		t.Execution = nil
 		return
 	}
@@ -336,6 +337,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				result.History = append(result.History, *turn)
 			}
 			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			if len(m.WorkspaceCaptures) > 0 {
+				turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
+			}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
@@ -349,6 +353,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				continue
 			}
 			if len(m.Calls) == 0 {
+				if len(m.WorkspaceCaptures) > 0 {
+					turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
+				}
 				text := model.JoinedReply(s.Messages, i)
 				turn.Assistant = &text
 				if m.OutputCut != nil {

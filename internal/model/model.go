@@ -98,24 +98,25 @@ type Message struct {
 	EffortUpdate   string `json:",omitempty"`
 	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.
 
-	CompactionHandoff    bool             `json:"-"` // Checkpoint projected into the active conversation.
-	Gateway              *GatewayReplay   `json:",omitempty"`
-	ParentFeedbackID     string           `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
-	ChildWorkID          string           `json:",omitempty"` // Parent tool call that started this child turn.
-	ChildMail            bool             `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
-	TurnSummary          *TurnSummary     `json:",omitempty"`
-	SentAtMS             int64            `json:",omitempty"` // Local transcript metadata for user and steering messages.
-	ModelCalls           []CallRecord     `json:",omitempty"`
-	GenerationID         string           `json:",omitempty"`
-	RequestedModel       string           `json:",omitempty"`
-	UltrafastUnconfirmed bool             `json:",omitempty"`
-	UltrafastServed      bool             `json:"-"`
-	ServedBy             string           `json:",omitempty"`
-	ServedModel          string           `json:",omitempty"`
-	OutputCut            *OutputCut       `json:",omitempty"`
-	ToolFailed           bool             `json:",omitempty"`
-	Anthropic            *AnthropicReplay `json:",omitempty"`
-	RequestEstimate      *RequestEstimate `json:",omitempty"`
+	CompactionHandoff    bool              `json:"-"` // Checkpoint projected into the active conversation.
+	Gateway              *GatewayReplay    `json:",omitempty"`
+	ParentFeedbackID     string            `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
+	ChildWorkID          string            `json:",omitempty"` // Parent tool call that started this child turn.
+	ChildMail            bool              `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
+	TurnSummary          *TurnSummary      `json:",omitempty"`
+	SentAtMS             int64             `json:",omitempty"` // Local transcript metadata for user and steering messages.
+	WorkspaceCaptures    []json.RawMessage `json:",omitempty"`
+	ModelCalls           []CallRecord      `json:",omitempty"`
+	GenerationID         string            `json:",omitempty"`
+	RequestedModel       string            `json:",omitempty"`
+	UltrafastUnconfirmed bool              `json:",omitempty"`
+	UltrafastServed      bool              `json:"-"`
+	ServedBy             string            `json:",omitempty"`
+	ServedModel          string            `json:",omitempty"`
+	OutputCut            *OutputCut        `json:",omitempty"`
+	ToolFailed           bool              `json:",omitempty"`
+	Anthropic            *AnthropicReplay  `json:",omitempty"`
+	RequestEstimate      *RequestEstimate  `json:",omitempty"`
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string      `json:",omitempty"`
 	SkillSpans       []SkillSpan `json:",omitempty"`
@@ -182,6 +183,10 @@ func (m Message) Clone() Message {
 	if m.TurnSummary != nil {
 		summary := *m.TurnSummary
 		m.TurnSummary = &summary
+	}
+	m.WorkspaceCaptures = slices.Clone(m.WorkspaceCaptures)
+	for i := range m.WorkspaceCaptures {
+		m.WorkspaceCaptures[i] = slices.Clone(m.WorkspaceCaptures[i])
 	}
 	m.ModelCalls = slices.Clone(m.ModelCalls)
 	for i, r := range m.ModelCalls {

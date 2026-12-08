@@ -148,6 +148,7 @@ func (a *Agent) groupsTool(call model.Call) bool {
 
 func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
 	if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && (reply.Gateway == nil || !reply.Gateway.Continue) {
+		reply.WorkspaceCaptures = progress.capture.end()
 		reply.TurnSummary = progress.summaryAt(time.Now())
 	}
 	announce := reply.ServedModel != "" && !a.Session.HasServedModel(reply.RequestedModel, reply.ServedModel)
@@ -454,6 +455,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if errors.Is(runErr, ErrCompactionCancelled) {
 				summary.CancellationOrigin = "compaction"
 			}
+			if runErr != nil && progress.capture != nil {
+				for _, record := range progress.capture.end() {
+					if err := a.Session.RecordWorkspaceCapture(record); err != nil {
+						runErr = errors.Join(runErr, err)
+						break
+					}
+				}
+			}
 			if a.parentAgent != nil && ctx.Err() == nil && !errors.Is(runErr, ErrCompactionCancelled) {
 				saveErr = a.Session.FailChildTurn(partial.String(), summary)
 			} else {
@@ -634,6 +643,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 	}
+	progress.capture = a.beginCapture(ctx, resume)
+	defer func() {
+		if err := progress.capture.wait(); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
+	}()
 	if note := a.takeModelSwitchContext(); note != "" {
 		if startNote != "" {
 			startNote += "\n"
@@ -984,6 +999,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		ctx := netdiag.WithPosition(ctx, turnID, uint64(step)+1, a.parentAgent != nil)
 		reply, err := request(ctx, false)
+		if err := progress.capture.wait(); err != nil {
+			return err
+		}
 		if submitted && errors.Is(err, model.ErrContextOverflow) {
 			if _, err := compact(ctx, 0, nil); err != nil {
 				return err
@@ -1105,7 +1123,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return nil
 		}
 		learned := make(map[string]bool)
-		lifecycle := toolHooks{agent: a}
+		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(reply.Calls)
 		for i, call := range effectiveCalls {
 			if visionRequired && call.ArgumentError == "" {
@@ -1135,7 +1153,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		step++
 		maps.Copy(seenInstructions, learned)
 	}
-	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
+	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), WorkspaceCaptures: progress.capture.end(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
 		return err
 	}
 	return ErrStepLimit
@@ -1427,6 +1445,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if a.PermissionMode() != originalMode {
 		return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
+	}
+	if err := lifecycle.capture.reach(a, action); err != nil {
+		return err
 	}
 	if err = a.Session.StartAt(call, reason, action.Target, retry); err != nil {
 		return err

@@ -106,6 +106,7 @@ func (s *Session) ForkBeforeWithChildren(root string, promptIndex int, includeCh
 	}
 	dst, _, err := copyForkPrefix(root, root, s.id, state, i, kind)
 	m := state.Messages[i].Clone()
+	m.WorkspaceCaptures = nil
 	m.ModelCalls = nil
 	m.TurnSummary = nil
 	m.SentAtMS = 0

@@ -1,0 +1,301 @@
+package capture
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"gx/internal/filelock"
+	"gx/internal/safepath"
+)
+
+type snapshot struct {
+	workTree, head, ref, commit, tree string
+	comparable                        bool
+	excluded                          []exclusion
+}
+
+func captureKey(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:16])
+}
+
+// save builds a self-contained commit in gx's repository. A single
+// fast-import process streams blobs directly into a pack and publishes the
+// session ref only after every file and the required final "done" command.
+func save(ctx context.Context, folder, profile, session, phase string) (snapshot, error) {
+	if session == "" || (phase != "start" && phase != "end") || !filepath.IsAbs(profile) {
+		return snapshot{}, errors.New("invalid capture request")
+	}
+	profile, err := filepath.EvalSymlinks(profile)
+	if err != nil {
+		return snapshot{}, err
+	}
+	r, err := discover(ctx, folder, profile)
+	if err != nil {
+		return snapshot{}, err
+	}
+	entries, err := r.candidates(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	sel, err := selectPaths(entries, nil, maxUntrackedBytes, maxUntrackedFiles)
+	if err != nil {
+		return snapshot{}, err
+	}
+	byPath := make(map[string]candidate, len(entries))
+	for _, entry := range entries {
+		byPath[entry.path] = entry
+	}
+	identity := r.gitDir
+	if identity != filepath.Join(r.workTree, ".git") {
+		identity += "\x00" + r.workTree
+	}
+	s := snapshot{workTree: r.workTree, ref: "refs/gx/sessions/" + captureKey(session) + "/" + captureKey(identity), excluded: sel.excluded}
+	// A raw snapshot can be compared to a source tree only when Git's
+	// conversion rules cannot transform the files during staging.
+	s.comparable = len(sel.excluded) == 0 && comparable(ctx, r, entries)
+	// Use a verified commit ID as metadata; it is never a parent in the store.
+	if head, err := git(ctx, r.workTree, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
+		s.head = strings.TrimSuffix(string(head), "\n")
+	}
+	format, err := git(ctx, r.workTree, "rev-parse", "--show-object-format")
+	if err != nil {
+		return snapshot{}, err
+	}
+	algo := strings.TrimSpace(string(format))
+	if algo != "sha1" && algo != "sha256" {
+		return snapshot{}, errors.New("unknown Git object format")
+	}
+	// The profile itself may be reached through a symlink. Once inside it,
+	// require actual directories for each part we own before opening Git.
+	base := profile
+	for _, part := range []string{"captures", captureKey(r.commonDir)} {
+		base = filepath.Join(base, part)
+		if err := privateSubdir(base); err != nil {
+			return snapshot{}, err
+		}
+	}
+	lock, err := filelock.Try(filepath.Join(base, "capture.lock"))
+	if err != nil {
+		return snapshot{}, err
+	}
+	defer lock.Close()
+	store := filepath.Join(base, "store.git")
+	if err := privateSubdir(store); err != nil {
+		return snapshot{}, err
+	}
+	if _, err := os.Stat(filepath.Join(store, "HEAD")); os.IsNotExist(err) {
+		if _, err := git(ctx, base, "init", "--quiet", "--bare", "--template=", "--object-format="+algo, store); err != nil {
+			return snapshot{}, err
+		}
+	} else if err != nil {
+		return snapshot{}, err
+	}
+	parent, err := git(ctx, store, "for-each-ref", "--format=%(objectname)", s.ref)
+	if err != nil {
+		return snapshot{}, err
+	}
+	cmd := gitCmd(ctx, store, "-c", "core.logAllRefUpdates=false", "fast-import", "--quiet", "--done")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return snapshot{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		input.Close()
+		return snapshot{}, err
+	}
+	w := bufio.NewWriter(input)
+	message := "gx capture " + session + " " + phase + "\n"
+	fmt.Fprintf(w, "commit %s\ncommitter gx <gx@localhost> %d +0000\ndata %d\n%s\n", s.ref, time.Now().Unix(), len(message), message)
+	if len(parent) > 0 {
+		fmt.Fprintf(w, "from %s\n", strings.TrimSpace(string(parent)))
+	}
+	fmt.Fprintln(w, "deleteall")
+	for _, path := range sel.read {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		if err = r.writeEntry(ctx, w, byPath[path], false); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		for _, path := range sel.keepIndex {
+			if err = r.writeEntry(ctx, w, byPath[path], true); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
+		fmt.Fprint(w, "\ndone\n")
+		err = w.Flush()
+	}
+	closeErr := input.Close()
+	waitErr := cmd.Wait()
+	if err = errors.Join(err, closeErr, waitErr); err != nil {
+		return snapshot{}, err
+	}
+	ids, err := git(ctx, store, "rev-parse", s.ref, s.ref+"^{tree}")
+	if err != nil {
+		return snapshot{}, err
+	}
+	parts := strings.Fields(string(ids))
+	if len(parts) != 2 {
+		return snapshot{}, errors.New("invalid capture ref")
+	}
+	s.commit, s.tree = parts[0], parts[1]
+	return s, nil
+}
+
+// Git fast-import paths use C-style quoting, including octal escapes for
+// arbitrary bytes; Go's Unicode and hexadecimal escapes are different.
+func quotedPath(path string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		switch {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 32 || c >= 127:
+			fmt.Fprintf(&b, "\\%03o", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func (r repository) writeEntry(ctx context.Context, w *bufio.Writer, c candidate, sparse bool) error {
+	local, err := filepath.Localize(c.path)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(r.workTree, local)
+	quoted := quotedPath(c.path)
+	if c.gitlink {
+		oid := c.object
+		if !sparse {
+			if nested, err := gitPath(ctx, path, "--show-toplevel"); err == nil && nested == path {
+				if head, err := git(ctx, path, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
+					oid = strings.TrimSpace(string(head))
+				}
+			}
+		}
+		_, err = fmt.Fprintf(w, "M 160000 %s %s\n", oid, quoted)
+		return err
+	}
+	if sparse {
+		size, err := git(ctx, r.workTree, "cat-file", "-s", c.object)
+		if err != nil {
+			return err
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
+		if err != nil || n < 0 {
+			return errors.New("invalid sparse object size")
+		}
+		fmt.Fprintf(w, "M %s inline %s\ndata %d\n", c.mode, quoted, n)
+		blob := gitCmd(ctx, r.workTree, "cat-file", "blob", c.object)
+		blob.Stdout = w
+		if err := blob.Run(); err != nil {
+			return err
+		}
+		return w.WriteByte('\n')
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		dir := filepath.Dir(path)
+		if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
+			return errors.New("capture path changed")
+		}
+		link, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "M 120000 inline %s\ndata %d\n%s\n", quoted, len(link), link)
+		return w.Flush()
+	}
+	f, err := safepath.Open(path, false)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, actual) {
+		return errors.New("capture file changed")
+	}
+	var src io.Reader = f
+	size := actual.Size()
+	if !c.tracked {
+		// Screen the exact bytes that will be written. A replacement between
+		// the earlier inventory and this open must not smuggle in a secret.
+		data, err := io.ReadAll(io.LimitReader(f, maxUntrackedBytes+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > maxUntrackedBytes || bytes.Contains(data[:min(4096, len(data))], []byte("PRIVATE KEY-----")) {
+			return errors.New("untracked capture file changed")
+		}
+		size = int64(len(data))
+		src = bytes.NewReader(data)
+	}
+	mode := "100644"
+	if actual.Mode()&0100 != 0 {
+		mode = "100755"
+	}
+	fmt.Fprintf(w, "M %s inline %s\ndata %d\n", mode, quoted, size)
+	if _, err := io.CopyN(w, src, size); err != nil {
+		return err
+	}
+	return w.WriteByte('\n')
+}
+
+func privateSubdir(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("capture store is not a directory")
+	}
+	return nil
+}
+
+func comparable(ctx context.Context, r repository, entries []candidate) bool {
+	for _, c := range entries {
+		if filepath.Base(c.path) == ".gitattributes" {
+			return false
+		}
+	}
+	for _, dir := range []string{r.gitDir, r.commonDir} {
+		if _, err := os.Stat(filepath.Join(dir, "info", "attributes")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	_, err := git(ctx, r.workTree, "config", "--get-regexp", `^(filter\.|core\.(autocrlf|attributesfile|eol|safecrlf)$)`)
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
+}

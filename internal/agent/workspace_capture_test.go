@@ -1,0 +1,159 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gx/internal/model"
+	"gx/internal/session"
+)
+
+func TestWorkspaceCaptureTurn(t *testing.T) {
+	a, profile := newTestAgent(t, "full-access")
+	a.Profile = profile
+	root := a.Workspace.Root
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	git(root, "init", "-q")
+	settings := []byte(`{"experimental":{"workspace_capture":true}}`)
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, ".gx.json"), settings)
+	a.Provider = scripted(t, nil, nil)
+	if err := a.Run(context.Background(), "before opt-in"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(profile, "captures")); !os.IsNotExist(err) {
+		t.Fatal("project opted into capture", err)
+	}
+	write(filepath.Join(profile, "settings.json"), settings)
+	write(filepath.Join(root, "a.txt"), []byte("before"))
+	write(filepath.Join(root, ".env"), []byte("secret"))
+	a.Provider = scripted(t, []model.Call{toolCall("edit", "edit_file", map[string]string{"path": "a.txt", "old_string": "before", "new_string": "after"})}, nil)
+	if err := a.Run(context.Background(), "edit a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := session.Inspect(profile, root, a.Session.ID(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.History) != 2 || d.History[1].Execution == nil {
+		t.Fatalf("%+v", d.History)
+	}
+	records := d.History[1].Execution.WorkspaceCaptures
+	stores, err := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
+	if err != nil || len(stores) != 1 || len(records) != 2 {
+		t.Fatalf("stores=%v records=%s err=%v", stores, records, err)
+	}
+	for i, raw := range records {
+		var r struct{ Phase, Reason, Status, Tree string }
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Phase != []string{"start", "end"}[i] || r.Reason != "sensitive" || r.Status != "partial" {
+			t.Fatalf("%s", raw)
+		}
+		if content := strings.TrimSpace(git(stores[0], "show", r.Tree+":a.txt")); content != []string{"before", "after"}[i] {
+			t.Fatal(content)
+		}
+	}
+	for _, m := range a.Session.ContextMessages() {
+		if len(m.WorkspaceCaptures) != 0 {
+			t.Fatal("capture leaked into provider history")
+		}
+	}
+	// Reaching another worktree captures it before the call mutates it.
+	other := t.TempDir()
+	git(other, "init", "-q")
+	a.Workspace.AdditionalDirectories = []string{other}
+	target := filepath.Join(other, "created.txt")
+	a.Provider = scripted(t, []model.Call{toolCall("outside", "write_file", map[string]string{"path": target, "content": "made"})}, nil)
+	if err := a.Run(context.Background(), "write in the other repository"); err != nil {
+		t.Fatal(err)
+	}
+	d, err = session.Inspect(profile, root, a.Session.ID(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records = d.History[2].Execution.WorkspaceCaptures
+	if len(records) != 4 {
+		t.Fatalf("other repository: %s", records)
+	}
+	for i, raw := range records {
+		var r struct {
+			Root        string `json:"work_tree"`
+			Phase, Tree string
+			Trigger     string `json:"trigger_tool"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Root != []string{root, other, root, other}[i] || r.Phase != []string{"start", "start", "end", "end"}[i] || r.Trigger != []string{"", "write_file", "", ""}[i] {
+			t.Fatalf("%s", raw)
+		}
+		if r.Root == other {
+			all, _ := filepath.Glob(filepath.Join(profile, "captures", "*", "store.git"))
+			for _, store := range all {
+				if store == stores[0] {
+					continue
+				}
+				names := git(store, "ls-tree", "--name-only", r.Tree)
+				if strings.Contains(names, "created.txt") != (r.Phase == "end") {
+					t.Fatalf("phase %s tree %s", r.Phase, names)
+				}
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+		cancel(ErrUserInterrupt)
+		return model.Message{}, context.Canceled
+	})
+	if err := a.Run(ctx, "interrupted prompt"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.Session, err = session.OpenID(profile, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = scripted(t, nil, nil)
+	if err := a.Run(context.Background(), "resumed prompt"); err != nil {
+		t.Fatal(err)
+	}
+	d, err = session.Inspect(profile, root, id, 0)
+	if err != nil || len(d.History) != 5 {
+		t.Fatal(d, err)
+	}
+	for _, i := range []int{3, 4} {
+		if got := d.History[i]; got.Execution == nil || len(got.Execution.WorkspaceCaptures) != 2 {
+			t.Fatalf("turn %d: %+v", i, got)
+		}
+	}
+	if !strings.Contains(string(d.History[3].Execution.WorkspaceCaptures[1]), `"reason":"cancelled"`) {
+		t.Fatal(d.History[3])
+	}
+
+}
