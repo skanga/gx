@@ -5028,7 +5028,7 @@ for command in ("/new", "/clear", "/reset"):
     try:
         previous = fresh.status(0, False)
         fresh.send(prompt.encode())
-        assert held.wait(10)
+        fresh.wait_for(held.is_set, "provider received the request")
         fresh.send(command.encode())
         fresh.expect(b"\x1b[2J\x1b[H")
         fresh.expect(b"/help for commands")
@@ -5063,7 +5063,7 @@ subprocess.run([binary, "hook", "trust"], cwd=repo, env=dict(os.environ, **inter
 t = Terminal(extra_env=interrupt_env)
 try:
     t.send(prompt.encode())
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received the request")
     os.write(t.fd, b"\x1b")
     t.expect(b"esc again to interrupt")
     time.sleep(1.1)
@@ -6856,7 +6856,7 @@ suspended_requests[prompt] = (held, release)
 t = Terminal(flags=("ask", "--no-save", prompt), first_output="• Thinking".encode(),
              extra_env={"TERM": "xterm-256color"})
 try:
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received the request")
     os.kill(t.pid, signal.SIGINT)
     t.expect(b"\r\x1b[J")
     t.close(finished=True, expected_signal=signal.SIGINT)
@@ -6872,7 +6872,7 @@ for close_signal in (signal.SIGTERM, signal.SIGHUP):
     t = Terminal(flags=("ask", "--stream-events", "--system", "Keep this system instruction", prompt),
                  first_output=b'"turn_start"')
     try:
-        assert held.wait(10), t.output
+        t.wait_for(held.is_set, "provider received the request")
         os.kill(t.pid, close_signal)
         t.close(finished=True, expected_signal=close_signal)
         assert b'"result"' not in t.output and b"gx: " not in t.output, t.output
@@ -6901,7 +6901,7 @@ for close_signal in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, None):
     t = Terminal(controlling=close_signal is not None)
     t.send(prompt.encode())
     try:
-        assert held.wait(10), t.output
+        t.wait_for(held.is_set, "provider received the request")
         if close_signal:
             os.kill(t.pid, close_signal)
             t.close(finished=True, expected_signal=close_signal)
@@ -7028,7 +7028,7 @@ for attempt, sig in enumerate((signal.SIGKILL, signal.SIGHUP, signal.SIGKILL, si
     else:
         t = Terminal(resume=True)
     try:
-        assert held.wait(10), t.output
+        t.wait_for(held.is_set, "provider received the request")
         if sig == signal.SIGKILL:
             t.close(kill=True)
         else:
@@ -7497,7 +7497,7 @@ prompt = "Wait while I use the second instance."
 suspended_requests[prompt] = held, release
 try:
     host.send(prompt.encode())
-    assert held.wait(10)
+    host.wait_for(held.is_set, "provider received the request")
     os.write(host.fd, b"\x18")
     host.expect(b"working")
     host.expect(b"Enter switch")
@@ -7653,7 +7653,7 @@ suspended_requests[prompt] = held, release
 try:
     host.send(prompt.encode())
     host.expect(b"Working")
-    assert held.wait(10)
+    host.wait_for(held.is_set, "provider received the request")
     os.write(host.fd, b"\x1b")
     host.expect(b"esc again to interrupt")
     os.write(host.fd, b"\x1b")
@@ -8788,7 +8788,7 @@ held, write_notes, release = (threading.Event() for _ in range(3))
 summary_replies[:] = [(held, write_notes, release)]
 t.send(b"Cancel this automatic summary.")
 try:
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received the request")
     write_notes.set()
     t.expect(b"Compacting 83% (")
     os.write(t.fd, b"\x1b")
@@ -9016,7 +9016,7 @@ t.send(b"/compact")
 t.expect(b"Compaction can drop the saved thinking of azure/gpt-5.4-mini")
 t.expect(b"Press Esc to cancel.")
 try:
-    assert held.wait(10)
+    t.wait_for(held.is_set, "provider received the request")
     t.expect("• Compacting 1% (".encode())
     write_notes.set()
     t.expect("• Compacting 99% (".encode())
