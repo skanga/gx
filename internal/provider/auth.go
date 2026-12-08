@@ -135,7 +135,10 @@ func (c *Client) LocalAuth() AuthStatus {
 		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN, or run gx login vercel --api-key"}
 	}
 	if c.google() {
-		has, err := googleauth.UsePlan(c.GoogleCredentialSource)
+		has, err := googleauth.PlanStatus(c.GoogleCredentialSource)
+		if errors.Is(err, googleauth.ErrDamagedSession) {
+			return AuthStatus{Source: "missing", Help: err.Error()}
+		}
 		if err != nil {
 			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}

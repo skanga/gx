@@ -28,42 +28,42 @@ type sessionRecord struct {
 	Accounts map[string]account `json:"accounts"`
 }
 
-var errRecord = errors.New("invalid saved Google session")
+var ErrDamagedSession = errors.New("Your saved Google sign-in is damaged. Run gx login google to sign in again.")
 
 func (r sessionRecord) validate() error {
 	if r.Version != 1 || len(r.Accounts) == 0 || len(r.Accounts) > 16 {
-		return errRecord
+		return ErrDamagedSession
 	}
 	if _, ok := r.Accounts[r.Active]; !ok {
-		return errRecord
+		return ErrDamagedSession
 	}
 	for id, a := range r.Accounts {
 		if id != a.Subject || len(id) == 0 || len(id) > 1024 || strings.IndexFunc(id, func(c rune) bool { return c < '!' || c > '~' }) >= 0 {
-			return errRecord
+			return ErrDamagedSession
 		}
 		for _, field := range []string{a.Email, a.ClientID, a.AccessToken, a.RefreshToken} {
 			if !validStoredText(field) {
-				return errRecord
+				return ErrDamagedSession
 			}
 		}
 		if a.DPoPNonce != "" && !validStoredText(a.DPoPNonce) {
-			return errRecord
+			return ErrDamagedSession
 		}
 		raw, err := base64.RawURLEncoding.Strict().DecodeString(a.PrivateKey)
 		if err != nil || len(a.PrivateKey) != 43 {
-			return errRecord
+			return ErrDamagedSession
 		}
 		_, err = ecdh.P256().NewPrivateKey(raw)
 		clear(raw)
 		if err != nil {
-			return errRecord
+			return ErrDamagedSession
 		}
 		if len(a.Scopes) > 32 {
-			return errRecord
+			return ErrDamagedSession
 		}
 		for _, scope := range a.Scopes {
 			if len(scope) == 0 || len(scope) > 8192 || strings.IndexFunc(scope, func(c rune) bool { return c < '!' || c > '~' }) >= 0 {
-				return errRecord
+				return ErrDamagedSession
 			}
 		}
 	}
@@ -137,7 +137,7 @@ func loadRecord(path string) (sessionRecord, error) {
 	}
 	defer clear(data)
 	if len(data) > recordLimit || json.Unmarshal(data, &r) != nil {
-		return r, errRecord
+		return r, ErrDamagedSession
 	}
 	return r, r.validate()
 }
@@ -194,7 +194,7 @@ func writeRecord(ctx context.Context, path string, r sessionRecord) error {
 	}
 	defer clear(data)
 	if len(data) > recordLimit {
-		return errRecord
+		return ErrDamagedSession
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -230,7 +230,8 @@ func ConnectedEmail() (string, error) {
 	return displayEmail(a.Email), nil
 }
 
-// HasSession reports whether the profile has an active Google plan login.
+// HasSession checks storage metadata. Only a caller that needs the account
+// opens the credential payload or asks the OS to decrypt it.
 func HasSession() (bool, error) {
 	path, err := gateway.ProfileKeyPath(SessionFile)
 	if err != nil {
@@ -239,8 +240,28 @@ func HasSession() (bool, error) {
 	if sessionInKeychain(path) {
 		return keychainPresence(context.Background(), path)
 	}
-	a, err := activeAccount()
-	return a != nil, err
+	f, err := safepath.OpenSessionFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	limit := int64(recordLimit)
+	if runtime.GOOS == "windows" {
+		limit += 8192 // Allow for the DPAPI envelope.
+	} else if info.Mode().Perm()&0077 != 0 {
+		return false, errors.New("insecure Google session file permissions")
+	}
+	if info.Size() == 0 || info.Size() > limit {
+		return false, ErrDamagedSession
+	}
+	return true, nil
 }
 
 // UsePlan resolves the profile's Google credential preference without refreshing it.
@@ -263,6 +284,27 @@ func UsePlan(source string) (bool, error) {
 		return false, errors.New("selected Google AI Ultra plan is unavailable; run gx login google")
 	}
 	return has, err
+}
+
+// PlanStatus validates a selected file-backed session for the status report.
+// Keychain presence can be checked without unlocking the credential.
+func PlanStatus(source string) (bool, error) {
+	selected, err := UsePlan(source)
+	if err != nil || !selected {
+		return selected, err
+	}
+	path, err := gateway.ProfileKeyPath(SessionFile)
+	if err != nil {
+		return false, err
+	}
+	if sessionInKeychain(path) {
+		return true, nil
+	}
+	_, err = loadRecord(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func Logout(ctx context.Context) (string, error) {

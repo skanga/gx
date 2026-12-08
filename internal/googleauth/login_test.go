@@ -236,3 +236,33 @@ func TestGoogleSignInStorageChecksExistingSession(t *testing.T) {
 		t.Fatal("accepted read-only session")
 	}
 }
+
+func TestGooglePlanPresenceUsesFileMetadata(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	path := filepath.Join(root, SessionFile)
+	if has, err := HasSession(); has || err != nil {
+		t.Fatalf("missing file = %v, %v", has, err)
+	}
+	if err := os.WriteFile(path, []byte("invalid account payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := UsePlan(""); !has || err != nil {
+		t.Fatalf("existing record = %v, %v", has, err)
+	}
+	if _, err := PlanAccess(context.Background(), Access{}); err == nil {
+		t.Fatal("used an invalid account to obtain a token")
+	}
+	for _, size := range []int64{0, recordLimit + 8193} {
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		if has, err := HasSession(); has || err == nil {
+			t.Fatalf("record of size %d = %v, %v", size, has, err)
+		}
+	}
+}

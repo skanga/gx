@@ -95,7 +95,7 @@ func planAccess(ctx context.Context, path string, client *http.Client, endpoint,
 func refreshAccount(ctx context.Context, client *http.Client, endpoint, secret string, a *account) error {
 	raw, err := base64.RawURLEncoding.DecodeString(a.PrivateKey)
 	if err != nil {
-		return errRecord
+		return ErrDamagedSession
 	}
 	curve := elliptic.P256()
 	x, y := curve.ScalarBaseMult(raw)

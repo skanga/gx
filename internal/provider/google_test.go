@@ -314,3 +314,29 @@ func TestGooglePlanHTTPNotices(t *testing.T) {
 		}
 	}
 }
+
+func TestDamagedGoogleSessionStatusAndRequest(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", dir)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	if err := gateway.WritePrivateFile(filepath.Join(dir, googleauth.SessionFile), []byte("{broken-fixture-token")); err != nil {
+		t.Fatal(err)
+	}
+	c := Client{Protocol: "google", Model: "gemini-4-neon", HTTP: &http.Client{Transport: googleTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("submitted a request with a damaged login")
+		return nil, io.EOF
+	})}}
+	const help = "Your saved Google sign-in is damaged. Run gx login google to sign in again."
+	if state := c.LocalAuth(); state.Source != "missing" || state.Help != help {
+		t.Fatalf("credential status = %+v", state)
+	}
+	if _, err := c.Models(context.Background()); err != nil {
+		t.Fatalf("offline model list: %v", err)
+	}
+	if _, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil); err == nil || err.Error() != help {
+		t.Fatalf("turn error = %v", err)
+	}
+}
