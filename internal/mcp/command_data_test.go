@@ -72,3 +72,66 @@ func TestToolResultContentBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestResultMetadata(t *testing.T) {
+	const limit = 128 << 10
+	const text = `{"type":"text","text":"ok",`
+	const resource = `{"type":"resource","resource":{"uri":"memory:r","text":"ok","_meta":`
+	for _, tc := range []struct {
+		name, item string
+		want       error
+	}{
+		{"audience and priority", text + `"annotations":{"audience":["user","assistant"],"priority":1e0,"lastModified":"","ext":null}}`, nil},
+		{"null audience", text + `"annotations":{"audience":null}}`, errInvalidContent},
+		{"empty audience", text + `"annotations":{"audience":[]}}`, nil},
+		{"repeated audience", text + `"annotations":{"audience":["user","user"]}}`, nil},
+		{"unknown audience", text + `"annotations":{"audience":["tool"]}}`, errInvalidContent},
+		{"long audience", text + `"annotations":{"audience":["user","user","user"]}}`, errInvalidContent},
+		{"priority below zero", text + `"annotations":{"priority":-0.01}}`, errInvalidContent},
+		{"priority above one", text + `"annotations":{"priority":1.01}}`, errInvalidContent},
+		{"priority as string", text + `"annotations":{"priority":"1"}}`, errInvalidContent},
+		{"null annotations", text + `"annotations":null}`, errInvalidContent},
+		{"long lastModified", text + `"annotations":{"lastModified":"` + strings.Repeat("é", 2049) + `"}}`, errInvalidContent},
+		{"extension casing", text + `"Annotations":false,"_META":0}`, nil},
+		{"non-object metadata", text + `"_meta":[]}`, errInvalidContent},
+		{"nested resource metadata", resource + `42}}`, errInvalidContent},
+		{"full metadata", text + `"_meta":{"x":"` + strings.Repeat("a", limit-8) + `"}}`, nil},
+		{"full escaped metadata", text + `"_meta": { "x":"` + strings.Repeat(`\u003c`, limit-8) + `"}}`, nil},
+		{"full surrogate pairs", text + `"_meta":{"x":"` + strings.Repeat(`\ud83d\ude00`, (limit-8)/4) + `"}}`, nil},
+		{"extra slash", text + `"_meta":{"x":"` + strings.Repeat(`\ud83d\ude00`, (limit-8)/4) + `\/"}}`, errMetadataLimit},
+		{"oversized metadata", text + `"_meta":{"x":"` + strings.Repeat("a", limit-7) + `"}}`, errMetadataLimit},
+		{"oversized annotations", text + `"annotations":{"x":"` + strings.Repeat("a", limit-7) + `"}}`, errMetadataLimit},
+		{"oversized resource metadata", resource + `{"x":"` + strings.Repeat("a", limit-7) + `"}}}`, errMetadataLimit},
+		{"metadata before display masking", text + `"_meta":{"x":"\u0000` + strings.Repeat("a", limit) + `"}}`, errMetadataLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := map[string]json.RawMessage{"content": json.RawMessage("[" + tc.item + "]")}
+			_, modelErr := formatCallResult(Match{}, result, nil)
+			_, shellErr := commandData(Match{}, result, maxMessageBytes)
+			if modelErr != tc.want || shellErr != tc.want {
+				t.Fatalf("model error %v, shell error %v, want %v", modelErr, shellErr, tc.want)
+			}
+		})
+	}
+}
+
+func TestProjectedResultMetadata(t *testing.T) {
+	result := map[string]json.RawMessage{
+		"content":           json.RawMessage(`[{"type":"text","text":"ok","_meta":{"ext":"ab\u0000c"}}]`),
+		"structuredContent": json.RawMessage(`{"ext":"a\u0000b","n":9007199254740993}`),
+	}
+	got, err := formatCallResult(Match{}, result, nil)
+	if err != nil || !strings.Contains(got, "non-utf8 tool output omitted (4 bytes)") || !strings.Contains(got, "non-utf8 tool output omitted (3 bytes)") || !strings.Contains(got, "9007199254740993") || strings.Contains(got, `\u0000`) {
+		t.Fatalf("model received %s, err=%v", got, err)
+	}
+}
+
+func TestResourceExtensionCasing(t *testing.T) {
+	item := `{"type":"resource","resource":{"uri":"memory:test","text":"ok","Blob":"extension","MimeType":"image/gif"}}`
+	result := map[string]json.RawMessage{"content": json.RawMessage("[" + item + "]")}
+	shell, shellErr := commandData(Match{}, result, maxMessageBytes)
+	model, modelErr := formatCallResult(Match{}, result, nil)
+	if modelErr != nil || shellErr != nil || !strings.Contains(shell, item) || !strings.Contains(model, item) {
+		t.Fatalf("shell %s, %v; model %s, %v", shell, shellErr, model, modelErr)
+	}
+}

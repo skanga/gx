@@ -42,11 +42,15 @@ func TestToolImageValidation(t *testing.T) {
 	// Each item fits the per-image bound. Together they exceed the result budget.
 	bytes := []byte("GIF89a" + strings.Repeat("a", 3<<20))
 	large := strings.Replace(gif, "R0lGODlhAQABAA==", base64.StdEncoding.EncodeToString(bytes), 1)
-	var images toolImageList
-	if err := images.add(json.RawMessage(large), "image"); err != nil {
+	fields, err := object([]byte(large))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := images.add(json.RawMessage(large), "image"); err == nil {
+	var images toolImageList
+	if err := images.add(fields, "image"); err != nil {
+		t.Fatal(err)
+	}
+	if err := images.add(fields, "image"); err == nil {
 		t.Fatal("accepted more than 8 MiB")
 	}
 }

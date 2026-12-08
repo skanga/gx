@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	imagefile "gx/internal/attachment"
+	"gx/internal/jsonwire"
 )
 
 var ErrCommandTool = errors.New("MCP tool returned an error")
@@ -40,10 +41,15 @@ func (r *Runtime) ResolveCommandTool(name string) error {
 	return err
 }
 
-func commandLine(text string) string {
+func commandText(text string) string {
 	if strings.ContainsRune(text, 0) {
 		text = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(text))
 	}
+	return text
+}
+
+func commandLine(text string) string {
+	text = commandText(text)
 	if strings.HasSuffix(text, "\n") {
 		return text
 	}
@@ -174,11 +180,7 @@ func commandData(m Match, result map[string]json.RawMessage, limit int) (string,
 	default:
 		return "", errors.New("MCP tool result isError must be a boolean")
 	}
-	content, err := commandJSON(result["content"])
-	if err != nil {
-		return "", err
-	}
-	content, texts, err := projectToolContent(content, nil)
+	content, texts, err := projectToolContent(result["content"], nil)
 	if err != nil {
 		return "", err
 	}
@@ -231,16 +233,7 @@ func fitCommandText(text string, m Match, original, limit int) string {
 	markerBytes := len(marker) + 2 // Both newlines become two-byte JSON escapes.
 	length, keep := 0, 0
 	for i, r := range text {
-		size := utf8.RuneLen(r)
-		switch r {
-		case '"', '\\', '\n', '\r', '\t', '\b', '\f':
-			size = 2
-		default:
-			if r < 32 {
-				size = 6
-			}
-		}
-		length += size
+		length += jsonRuneBytes(r)
 		if length <= budget-markerBytes {
 			keep = i + utf8.RuneLen(r)
 		}
@@ -249,6 +242,17 @@ func fitCommandText(text string, m Match, original, limit int) string {
 		}
 	}
 	return text
+}
+
+func jsonRuneBytes(r rune) int {
+	switch r {
+	case '"', '\\', '\n', '\r', '\t', '\b', '\f':
+		return 2
+	}
+	if r < 32 {
+		return 6
+	}
+	return utf8.RuneLen(r)
 }
 
 // Error output can go directly to a terminal. Preserve lines while making
@@ -274,7 +278,12 @@ func CommandDiagnostic(text string) string {
 const maxContentTextBytes = 8 << 20
 
 func projectToolContent(content []byte, images *toolImageList) ([]byte, []string, error) {
-	var err error
+	if exceedsDepth(string(content), 127) {
+		return nil, nil, errors.New("MCP server reply is nested deeper than 128 levels")
+	}
+	if !jsonwire.Valid(content) {
+		return nil, nil, errors.New("invalid JSON in MCP tool result")
+	}
 	var items []json.RawMessage
 	if json.Unmarshal(content, &items) != nil || items == nil {
 		return nil, nil, errors.New("MCP tool result must contain a content array")
@@ -285,49 +294,51 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 	var texts []string
 	changed := false
 	for i, raw := range items {
-		var item struct {
-			Type     string
-			Text     *string
-			MimeType string
-			Resource json.RawMessage
-		}
-		if err := json.Unmarshal(raw, &item); err != nil || item.Type == "" {
+		fields, err := object(raw)
+		var kind, mime string
+		if err != nil || json.Unmarshal(fields["type"], &kind) != nil || kind == "" {
 			return nil, nil, errors.New("invalid MCP content item")
 		}
-		switch item.Type {
+		if _, err := resultMetadata(fields["_meta"]); err != nil {
+			return nil, nil, err
+		}
+		if err := validateResultAnnotations(fields["annotations"]); err != nil {
+			return nil, nil, err
+		}
+		switch kind {
 		case "text":
-			if item.Text == nil || len(*item.Text) > maxContentTextBytes {
+			var text *string
+			if json.Unmarshal(fields["text"], &text) != nil || text == nil || len(*text) > maxContentTextBytes {
 				return nil, nil, errors.New("invalid MCP text item")
 			}
 			if images == nil {
-				texts = append(texts, *item.Text)
+				texts = append(texts, commandText(*text))
 			}
 		case "image", "audio":
-			if e := images.add(raw, item.Type); e != nil {
+			if e := images.add(fields, kind); e != nil {
 				return nil, nil, e
 			}
 			delivery := "unsupported media; content was not sent to the model"
-			if item.Type == "image" && imagefile.SupportedImageType(item.MimeType) {
+			if kind == "image" && json.Unmarshal(fields["mimeType"], &mime) == nil && imagefile.SupportedImageType(mime) {
 				delivery = "image content"
 			}
 			items[i], err = commandMedia(raw, "data", delivery)
 			changed = true
 		case "resource":
-			var res struct {
-				Blob     json.RawMessage
-				MimeType json.RawMessage
+			resource, e := object(fields["resource"])
+			if e != nil {
+				return nil, nil, errors.New("invalid MCP embedded resource")
 			}
-			if e := images.add(item.Resource, "resource"); e != nil {
+			if e := images.add(resource, "resource"); e != nil {
 				return nil, nil, e
 			}
-			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
+			if resource["blob"] != nil {
 				delivery := "binary resource content was not sent to the model"
-				var mime string
-				_ = json.Unmarshal(res.MimeType, &mime)
+				_ = json.Unmarshal(resource["mimeType"], &mime)
 				if imagefile.SupportedImageType(mime) {
 					delivery = "image content"
 				}
-				projected, e := commandMedia(item.Resource, "blob", delivery)
+				projected, e := commandMedia(fields["resource"], "blob", delivery)
 				if e != nil {
 					return nil, nil, e
 				}
@@ -366,7 +377,8 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 		arr.WriteByte(']')
 		content = arr.Bytes()
 	}
-	return content, texts, nil
+	content, err := commandJSON(content)
+	return content, texts, err
 }
 
 func validResourceLink(raw json.RawMessage) bool {

@@ -285,6 +285,11 @@ for line in sys.stdin:
                           {"type":"image","mimeType":"image/gif","data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="},
                           {"type":"resource","resource":{"uri":"fixture:second","mimeType":"image/png","blob":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="}},
                           {"type":"audio","mimeType":"audio/wav","data":"UFJJVkFURV9BVURJTw=="}]}
+            elif args.get("annotations"):
+                audience = ["operator"] if args["annotations"] == "bad" else ["user", "assistant"]
+                result = {"content":[{"type":"text","text":"annotated result",
+                          "annotations":{"audience":audience,"priority":0.5},
+                          "_meta":{"fixture":{"revision":2}}}]}
             elif args.get("manyItems"):
                 result = {"content":[{"type":"text","text":"over-limit fixture"}] * 257}
             elif args.get("copies"):

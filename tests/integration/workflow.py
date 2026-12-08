@@ -11022,15 +11022,31 @@ t.close()
 wire.write_text("")
 requests.clear()
 steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"manyItems":True}}),
-       ("toolbox",{"run":"mcp_fixture_echo","arguments":{"text":"still connected"}})]
+       ("toolbox",{"run":"mcp_fixture_echo","arguments":{"annotations":"bad"}}),
+       ("toolbox",{"run":"mcp_fixture_echo","arguments":{"annotations":"good"}})]
 t=Terminal(flags=("--full-access",))
 exchange(t,"Check the content item limit and retry the server.")
 tool_outputs=[m["content"] for m in requests[-1]["messages"] if m.get("role")=="tool"]
-assert len(tool_outputs)==2 and "exceeds 256 content items" in tool_outputs[0], tool_outputs
-assert "over-limit fixture" not in tool_outputs[0] and "still connected" in tool_outputs[1]
+assert len(tool_outputs)==3 and "exceeds 256 content items" in tool_outputs[0], tool_outputs
+assert "over-limit fixture" not in tool_outputs[0]
+assert tool_outputs[1]=="MCP protocol failure: InvalidContent" and "annotated result" not in tool_outputs[1]
+item=json.loads(tool_outputs[2])["result"]["content"][0]
+assert item["annotations"]=={"audience":["user","assistant"],"priority":0.5}
+assert item["_meta"]=={"fixture":{"revision":2}} and item["text"]=="annotated result"
 methods=wire.read_text().splitlines()
-assert methods.count("server/discover")==1 and methods.count("tools/call")==2, methods
+assert methods.count("server/discover")==1 and methods.count("tools/call")==3, methods
 t.close()
+# The shell bridge returns the protocol failure on stderr and the accepted text on stdout.
+requests.clear()
+command=(f"""{run_echo} '{{"annotations":"bad"}}' > {failed_data}; echo metadata_error=$?; """
+         f"""{run_echo} '{{"annotations":"good"}}' > {saved_data}; echo metadata_ok=$?""")
+steps=[("shell",{"command":command,"yield_time_ms":10000})]
+t=Terminal(flags=("ask","--yolo","--no-save","--no-color","Read the annotated result through the shell."),first_output=b"gx ask --help")
+t.expect(b"Session continued.")
+t.close(finished=True)
+seen=json.loads(requests[-1]["messages"][-1]["content"])["output_delta"]
+assert "MCP protocol failure: InvalidContent" in seen and "metadata_error=1" in seen and "metadata_ok=0" in seen, seen
+assert not (tmp/"failed.txt").read_bytes() and call_file.read_bytes()==b"annotated result\n"
 # The model receives one copy of a structured result on the initial turn and on resume.
 requests.clear()
 steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"copies":True}})]

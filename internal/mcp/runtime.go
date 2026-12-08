@@ -1016,11 +1016,18 @@ func formatCallResult(m Match, result map[string]json.RawMessage, images *toolIm
 	if err != nil {
 		return "", err
 	}
+	structured := result["structuredContent"]
+	if structured != nil {
+		structured, err = commandJSON(structured)
+		if err != nil {
+			return "", err
+		}
+	}
 	payload := struct {
 		Content    json.RawMessage `json:"content"`
 		Structured json.RawMessage `json:"structuredContent,omitempty"`
 		Failed     bool            `json:"isError"`
-	}{content, result["structuredContent"], failed}
+	}{content, structured, failed}
 	out, err := json.Marshal(struct {
 		Server string `json:"server"`
 		Tool   string `json:"tool"`

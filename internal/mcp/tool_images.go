@@ -17,12 +17,8 @@ type toolImageList struct {
 
 // Validate media supplied by the server. Model calls also collect inline images.
 // Shell calls pass a nil list because they only print the result.
-func (l *toolImageList) add(raw json.RawMessage, kind string) error {
-	var fields map[string]json.RawMessage
+func (l *toolImageList) add(fields map[string]json.RawMessage, kind string) error {
 	invalid := errors.New("MCP tool returned invalid media content")
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return invalid
-	}
 	var im model.Image
 	mime := fields["mimeType"]
 	if mime != nil && (string(mime) == "null" || json.Unmarshal(mime, &im.MediaType) != nil || len(im.MediaType) > 4096) {
@@ -32,6 +28,9 @@ func (l *toolImageList) add(raw json.RawMessage, kind string) error {
 	maxBytes := 1 << 20
 	switch kind {
 	case "resource":
+		if _, err := resultMetadata(fields["_meta"]); err != nil {
+			return err
+		}
 		key = "blob"
 		var uri string
 		if string(fields["uri"]) == "null" || json.Unmarshal(fields["uri"], &uri) != nil || len(uri) > 1<<20 || (fields[key] == nil) == (fields["text"] == nil) {
