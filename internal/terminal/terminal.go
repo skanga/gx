@@ -95,21 +95,22 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
-	modelPicker *sessionPicker
-	replyDraft  *composer
-	agentName   string
-	childID     string
-	approval    *approvalMenu
-	prefix      string
-	batch       *questionBatch
-	ctx         context.Context
-	text        string
-	status      string
-	response    chan string
+	showOnParent bool
+	modelPicker  *sessionPicker
+	replyDraft   *composer
+	agentName    string
+	childID      string
+	approval     *approvalMenu
+	prefix       string
+	batch        *questionBatch
+	ctx          context.Context
+	text         string
+	status       string
+	response     chan string
 }
 
 func (q question) visibleIn(pager *transcriptPager) bool {
-	if pager == nil || pager.agents == nil || (q.approval == nil && q.childID == "") {
+	if q.showOnParent || pager == nil || pager.agents == nil || (q.approval == nil && q.childID == "") {
 		return true
 	}
 	list := pager.agents
@@ -2604,7 +2605,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = *q.replyDraft
 			}
 			waiting = &q
-			if q.modelPicker != nil || q.batch != nil && q.agentName != "" {
+			if q.showOnParent {
 				picker, workspacePicker = nil, nil
 				shortcutModel = false
 				if catalogCommand == "Ctrl-P" || catalogCommand == "/model" {
@@ -2613,7 +2614,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			if p := q.modelPicker; p != nil {
-				waiting.status = blockedStatus("question", q.text)
 				t.print(q.text + "\n")
 				p.showRows(t)
 				t.drawPicker(p, p.prefix())

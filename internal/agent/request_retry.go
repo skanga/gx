@@ -42,6 +42,20 @@ func (a *Agent) awaitCredits(ctx context.Context, r *session.RequestRetry) error
 	if a.ContinueAfterCredits == nil {
 		return model.ErrOutOfCredits
 	}
+	if a.parentAgent != nil {
+		ctx = context.WithValue(ctx, questionSessionKey{}, a.Session.ID())
+		resume := a.pauseRosterTurn("has a question")
+		defer resume()
+		// Recovery notices describe the wait, including for user-started child turns.
+		// Only explicit messages to the parent carry the user's typed input.
+		err := a.postParentFrame(ctx, map[string]any{
+			"agent": a.agentName, "child_id": a.Session.ID(),
+			"message": "gx: my last request failed and waits for the user (Out of credits). Only the user can continue it from their view, so tell them.",
+		})
+		if err != nil && ctx.Err() == nil {
+			a.Print("Could not notify the parent about the credit wait: " + err.Error() + "\n")
+		}
+	}
 	a.Print(r.CreditsNotice + "\n")
 	for {
 		err := a.ContinueAfterCredits(ctx, a.agentName)

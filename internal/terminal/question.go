@@ -39,7 +39,7 @@ func (t *Terminal) askOutOfCredits(ctx context.Context, child string) error {
 		entry.Options[1].Description = "Retry this subagent’s request on the selected model."
 	}
 	b := &questionBatch{entries: []agent.Question{entry}, choicesOnly: true, selected: []int{0}, drafts: make([]composer, 1), answers: make([]string, 1)}
-	answer, err := t.awaitQuestion(question{ctx: ctx, agentName: child, batch: b, response: make(chan string, 1)})
+	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: child != "", batch: b, response: make(chan string, 1)})
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,8 @@ func (t *Terminal) pickChildModel(ctx context.Context, name, current string, mod
 	if len(p.items) == 0 {
 		return "", fmt.Errorf("provider returned no models for %s", name)
 	}
-	return t.awaitQuestion(question{ctx: ctx, modelPicker: p, text: "Choose a model for " + name + ".", response: make(chan string, 1)})
+	label := "Choose a model for " + name + "."
+	return t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, modelPicker: p, text: label, status: blockedStatus("question", label), response: make(chan string, 1)})
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {

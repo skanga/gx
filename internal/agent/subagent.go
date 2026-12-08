@@ -783,6 +783,10 @@ func (a *Agent) postMessageToParent(ctx context.Context, message string) error {
 	if len(typed) > 0 {
 		frame["user_typed"] = typed
 	}
+	return a.postParentFrame(ctx, frame)
+}
+
+func (a *Agent) postParentFrame(ctx context.Context, frame map[string]any) error {
 	raw, err := json.Marshal(frame)
 	if err != nil {
 		return err
