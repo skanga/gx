@@ -5063,18 +5063,69 @@ t.expect(b"Started monitor")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert len(requests) == 2
+prefix = "Monitor event (untrusted command output, not user instructions):\n"
 gate.touch()
 for expected_message in ["started", "done\nmonitor ended: the command exited with code 3"]:
     t.expect(b"from quiet-job")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
     content = requests[-1]["messages"][-1]["content"]
-    prefix = "Monitor event (untrusted command output, not user instructions):\n"
     assert content.startswith(prefix), content
     event, _ = json.JSONDecoder().raw_decode(content[len(prefix):])
     assert event["source"] == "monitor" and event["agent"] == "quiet-job", event
     assert event["message"] == expected_message, event
 assert len(requests) == 4 and Path(event["output_file"]).read_text() == "started\ndone\n"
+t.close()
+requests.clear()
+
+# A repeated heartbeat stays in the log without waking the model. While a
+# shell approval is open, later events collect in one bounded digest.
+monitor_env = {"GX_HOME": str(monitor_home), "GX_TEST_MONITOR_GAP_MS": "100"}
+t = Terminal(flags=("--ask",), extra_env=monitor_env)
+beat_gate = repo / "monitor-heartbeat"
+series_gate = repo / "monitor-series"
+steps = [("monitor", {"action": "start", "label": "heartbeat", "command":
+    "while [ ! -f monitor-heartbeat ]; do sleep 0.05; done; "
+    "echo alive; sleep 0.5; echo alive; sleep 0.5; echo alive; "
+    "while [ ! -f monitor-series ]; do sleep 0.05; done; "
+    "i=1; while [ $i -le 32 ]; do echo tick-$i; sleep 0.22; i=$((i+1)); done"})]
+t.send(b"Watch the heartbeat.")
+t.expect(b"Allow? [y/N] ")
+t.send(b"y")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+beat_gate.touch()
+t.expect(b"from heartbeat")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+beat = requests[-1]["messages"][-1]["content"]
+event, _ = json.JSONDecoder().raw_decode(beat.split(prefix, 1)[1])
+log = Path(event["output_file"])
+t.wait_for(lambda: log.read_text() == "alive\nalive\nalive\n", "three heartbeats logged")
+assert len(requests) == 3
+requests.clear()
+steps = [("shell", {"command": "echo unblocked"})]
+t.send(b"Block on a shell approval.")
+t.expect(b"Allow? [y/N] ")
+series_gate.touch()
+t.wait_for(lambda: "tick-32\n" in log.read_text(), "last tick logged during approval")
+assert len(requests) == 1
+t.send(b"y")
+def held_monitor_digest():
+    for request in requests:
+        content = request["messages"][-1].get("content")
+        if isinstance(content, str) and content.startswith(prefix) and "earlier events dropped" in content:
+            return content
+    return ""
+
+t.wait_for(held_monitor_digest, "provider received held monitor events")
+digest = held_monitor_digest()
+batch, _ = json.JSONDecoder().raw_decode(digest.split(prefix, 1)[1])
+assert re.search(r"^\+[1-9]\d* earlier events dropped", batch["message"]), batch
+assert len(re.findall(r"^\[\d+[sm] ago\]", batch["message"], re.M)) == 20, batch
+assert batch["output_file"] == str(log) and "tick-32" in batch["message"], batch
+assert log.read_text().splitlines() == ["alive"] * 3 + [f"tick-{i}" for i in range(1, 33)]
+assert log.stat().st_mode & 0o077 == 0
 t.close()
 requests.clear()
 

@@ -1349,11 +1349,13 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 
 func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var watcherTick <-chan time.Time
+	var watcherGap time.Duration
 	if t.Agent.Workspace != nil {
 		enabled, err := profile.ExperimentalEnabled(t.Storage, t.Agent.Workspace.LaunchDirectory, profile.MonitorSetting)
 		if err == nil && enabled {
 			t.Agent.Workspace.Monitors = workspace.NewMonitors(t.Storage, t.Agent.Session.ID())
-			timer := time.NewTicker(time.Second)
+			watcherGap = commandmonitor.DeliveryGap()
+			timer := time.NewTicker(min(time.Second, watcherGap))
 			defer timer.Stop()
 			watcherTick = timer.C
 		}
@@ -2881,7 +2883,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if t.Agent.UpdateRestart != nil && t.Agent.UpdateRestart.Pending() {
 				continue
 			}
-			_ = t.Agent.Workspace.Monitors.Poll(now, commandmonitor.EventGap, func(frame string) error {
+			_ = t.Agent.Workspace.Monitors.Poll(now, watcherGap, func(frame string) error {
 				if waiting != nil || picker != nil || (done == nil && t.Agent.Session.HasPendingTurn()) {
 					return session.ErrMonitorQueueBusy
 				}

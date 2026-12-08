@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,6 +17,16 @@ const (
 	maxPendingBytes = 64 << 10
 	EventGap        = 10 * time.Second
 )
+
+// DeliveryGap uses fx's test timing convention so terminal tests can exercise
+// multiple event windows without waiting ten seconds per window.
+func DeliveryGap() time.Duration {
+	ms, err := strconv.ParseInt(os.Getenv("GX_TEST_MONITOR_GAP_MS"), 10, 64)
+	if err != nil || ms < 100 || ms > int64((1<<63-1)/time.Millisecond) {
+		return EventGap
+	}
+	return time.Duration(ms) * time.Millisecond
+}
 
 // Observe receives a shell output delta at poll time. An ending is posted
 // immediately, including any output accumulated during the event gap.
