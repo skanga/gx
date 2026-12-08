@@ -121,7 +121,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 
 	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
 	if child == nil {
-		state.LegacyCleanupFingerprint = legacyCleanupFingerprint(dir)
+		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
 	}
 	var hasTerminal bool
 	var children []legacyChild

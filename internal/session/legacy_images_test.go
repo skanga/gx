@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gx/internal/model"
 )
 
 func TestLegacyImageSources(t *testing.T) {
@@ -63,4 +65,31 @@ func TestLegacyImageSources(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("missing path-only image retained: %+v", got)
 	}
+}
+
+func TestCleanupVerifiesAttachmentAndResultBytes(t *testing.T) {
+	dir := t.TempDir()
+	png := []byte("saved image")
+	sum := sha256.Sum256(png)
+	image := fmt.Sprintf("images/image-2-%x.bin", sum[:8])
+	result := "tool-results/result-test.txt"
+	for _, name := range []string{image, result} {
+		requireOK(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0700))
+	}
+	requireOK(t, os.WriteFile(filepath.Join(dir, image), png, 0600))
+	requireOK(t, os.WriteFile(filepath.Join(dir, result), []byte("saved result"), 0600))
+	state := snapshot{Messages: []model.Message{{Images: []model.Image{{ID: 2, Base64: base64.StdEncoding.EncodeToString(png)}}}}, Operations: []Operation{{Result: "saved result", Legacy: &legacyToolResult{HasBody: true, InspectResult: InspectResult{ResultMetadata: &ResultMetadata{Handle: "result-test.txt"}}}}}}
+	verify := func(want bool) {
+		t.Helper()
+		source := inspectLegacyCleanupSource(dir)
+		if source.fingerprint == "" || source.savedSideFiles(dir, &state) != want {
+			t.Fatal("unexpected cleanup verdict", want)
+		}
+	}
+	verify(true)
+	state.Operations[0].Result = "edited result"
+	verify(false)
+	state.Operations[0].Result = "saved result"
+	requireOK(t, os.WriteFile(filepath.Join(dir, "images", "unattached.bin"), png, 0600))
+	verify(false)
 }

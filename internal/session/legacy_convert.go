@@ -114,7 +114,7 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		}
 		_, _, err = projectFXTurns(journal, id, observe, func(fxRecord, string, json.RawMessage) error { return nil })
 		if err == nil {
-			cleanLegacyRoot(filepath.Join(base, id), fingerprint)
+			cleanLegacyRoot(filepath.Join(base, id), fingerprint, nil)
 		}
 		return false, err
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -133,7 +133,7 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		state, err := decodeSnapshot(f, id)
 		f.Close()
 		if err == nil {
-			cleanLegacyRoot(source, state.LegacyCleanupFingerprint)
+			cleanLegacyRoot(source, state.LegacyCleanupFingerprint, &state)
 		}
 		return false, err
 	}
@@ -158,7 +158,7 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 	if err := s.Close(); err != nil {
 		return fresh, err
 	}
-	cleanLegacyRoot(source, fingerprint)
+	cleanLegacyRoot(source, fingerprint, &s.state)
 	return fresh, nil
 }
 

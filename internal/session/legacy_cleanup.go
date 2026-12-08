@@ -2,59 +2,197 @@ package session
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
+	"gx/internal/attachment"
 	"gx/internal/filelock"
 )
 
-// For a v1 root with only metadata and an event log, the importer reads all
-// durable content into its snapshot. Other layouts need per-file evidence
-// before cleanup can take their original files.
-func legacyCleanupFingerprint(dir string) string {
+// Flat roots use fx's metadata fingerprint. Native snapshots additionally
+// bind the names and contents of image and tool-result files.
+type legacyCleanupSource struct {
+	fingerprint  string
+	sideFiles    map[string][sha256.Size]byte
+	terminalDirs []string
+}
+
+func inspectLegacyCleanupSource(dir string) legacyCleanupSource {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return legacyCleanupSource{}
 	}
-	hash := sha256.New()
-	for _, e := range entries {
-		if !e.Type().IsRegular() {
-			return ""
+	digest := sha256.New()
+	var source legacyCleanupSource
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && (name == "images" || name == "tool-results" || name == "terminal") {
+			if source.sideFiles == nil {
+				source.sideFiles = make(map[string][sha256.Size]byte)
+			}
+			if !source.hashSideFiles(dir, name, digest, 0) {
+				return legacyCleanupSource{}
+			}
+			continue
 		}
-		name := e.Name()
+		if !entry.Type().IsRegular() {
+			return legacyCleanupSource{}
+		}
 		switch name {
 		case "session.lock", "owner.live", "history-cache.bin":
 			continue
 		case "session.json", "permissions.json", "events.jsonl":
 		default:
-			return ""
+			return legacyCleanupSource{}
 		}
 		f, err := openSnapshotFile(filepath.Join(dir, name))
 		if err != nil {
-			return ""
+			return legacyCleanupSource{}
 		}
-		io.WriteString(hash, name)
-		hash.Write([]byte{0})
-		size, err := io.Copy(hash, f)
+		io.WriteString(digest, name)
+		digest.Write([]byte{0})
+		n, err := io.Copy(digest, f)
 		f.Close()
 		if err != nil {
-			return ""
+			return legacyCleanupSource{}
 		}
-		var length [8]byte
-		binary.LittleEndian.PutUint64(length[:], uint64(size))
-		hash.Write(length[:])
+		var size [8]byte
+		binary.LittleEndian.PutUint64(size[:], uint64(n))
+		digest.Write(size[:])
 	}
-	return hex.EncodeToString(hash.Sum(nil))
+	source.fingerprint = hex.EncodeToString(digest.Sum(nil))
+	if source.sideFiles != nil {
+		source.fingerprint = "gx-side-v1:" + source.fingerprint
+	}
+	return source
+}
+
+func (source *legacyCleanupSource) hashSideFiles(dir, folder string, digest hash.Hash, depth int) bool {
+	terminal := folder == "terminal" || strings.HasPrefix(folder, "terminal/")
+	if terminal {
+		source.terminalDirs = append(source.terminalDirs, folder)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, folder))
+	if err != nil {
+		return false
+	}
+	io.WriteString(digest, folder+"/\x00")
+	for _, entry := range entries {
+		path := folder + "/" + entry.Name()
+		if entry.IsDir() && terminal {
+			if depth+1 >= 8 || !source.hashSideFiles(dir, path, digest, depth+1) {
+				return false
+			}
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return false
+		}
+		f, err := openSnapshotFile(filepath.Join(dir, filepath.FromSlash(path)))
+		if err != nil {
+			return false
+		}
+		// Larger files cannot be present in an imported inline image or result.
+		h := sha256.New()
+		var data io.Reader = f
+		if !terminal {
+			data = io.LimitReader(f, attachment.MaxImageBytes+1)
+		}
+		n, err := io.Copy(h, data)
+		f.Close()
+		if err != nil || (!terminal && n > attachment.MaxImageBytes) {
+			return false
+		}
+		sum := [sha256.Size]byte(h.Sum(nil))
+		source.sideFiles[path] = sum
+		io.WriteString(digest, path+"\x00")
+		digest.Write(sum[:])
+	}
+	return true
+}
+
+// A source can contain an unattached image or a result whose handle failed
+// validation during replay. Verify each file against the published snapshot.
+func (source legacyCleanupSource) savedSideFiles(dir string, state *snapshot) bool {
+	if source.sideFiles == nil {
+		return true
+	}
+	if state == nil {
+		return false
+	}
+	for _, msg := range state.Messages {
+		for _, im := range msg.Images {
+			if im.Base64 == "" {
+				continue
+			}
+			h := sha256.New()
+			_, err := io.Copy(h, base64.NewDecoder(base64.StdEncoding, strings.NewReader(im.Base64)))
+			if err != nil {
+				continue
+			}
+			sum := [sha256.Size]byte(h.Sum(nil))
+			name := fmt.Sprintf("images/image-%d-%x.bin", im.ID, sum[:8])
+			if original, ok := source.sideFiles[name]; ok && original == sum {
+				delete(source.sideFiles, name)
+			}
+		}
+	}
+	for _, op := range state.Operations {
+		r := op.Legacy
+		if r == nil || r.ResultMetadata == nil || !r.HasBody {
+			continue
+		}
+		name := "tool-results/" + r.Handle
+		if original, ok := source.sideFiles[name]; ok && original == sha256.Sum256([]byte(op.Result)) {
+			delete(source.sideFiles, name)
+		}
+	}
+	if len(source.terminalDirs) > 0 {
+		profile := filepath.Dir(filepath.Dir(dir))
+		owner := filepath.Join(profile, "terminal", filepath.Base(dir))
+		for _, parent := range []string{filepath.Dir(owner), owner} {
+			if err := checkStoreDirectory(parent); err != nil {
+				return false
+			}
+		}
+		for _, name := range source.terminalDirs {
+			info, err := os.Lstat(filepath.Join(owner, filepath.FromSlash(name)))
+			if err != nil || !info.IsDir() {
+				return false
+			}
+		}
+		for name, original := range source.sideFiles {
+			if !strings.HasPrefix(name, "terminal/") {
+				continue
+			}
+			f, err := openSnapshotFile(filepath.Join(owner, filepath.FromSlash(name)))
+			if err != nil {
+				return false
+			}
+			h := sha256.New()
+			_, err = io.Copy(h, f)
+			f.Close()
+			if err != nil || [sha256.Size]byte(h.Sum(nil)) != original {
+				return false
+			}
+			delete(source.sideFiles, name)
+		}
+	}
+	return len(source.sideFiles) == 0
 }
 
 // Cleanup is best effort after durable publication. Detach the entire
 // directory under the source lease before unlinking its files.
-func cleanLegacyRoot(dir, fingerprint string) {
-	if len(fingerprint) != sha256.Size*2 {
+func cleanLegacyRoot(dir, fingerprint string, state *snapshot) {
+	if fingerprint == "" {
 		return
 	}
 	info, err := os.Lstat(dir)
@@ -72,7 +210,11 @@ func cleanLegacyRoot(dir, fingerprint string) {
 	}
 	defer lock.Close()
 	held, err := lock.Stat()
-	if err != nil || !os.SameFile(before, held) || legacyCleanupFingerprint(dir) != fingerprint {
+	if err != nil || !os.SameFile(before, held) {
+		return
+	}
+	source := inspectLegacyCleanupSource(dir)
+	if source.fingerprint != fingerprint || !source.savedSideFiles(dir, state) {
 		return
 	}
 	current, err := os.Lstat(dir)

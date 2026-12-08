@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -105,4 +106,38 @@ func TestCleanupAfterEarlierImport(t *testing.T) {
 	s, err = OpenStoredID(root, repo, id)
 	requireOK(t, err)
 	requireOK(t, s.Close())
+}
+
+func TestCleanupVerifiesHostedTerminalCopy(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const id = "TerminalRoot"
+	dir := filepath.Join(home, "sessions", id)
+	src := filepath.Join(dir, "terminal", "journal")
+	dst := filepath.Join(home, "terminal", id, "terminal", "journal")
+	requireOK(t, os.MkdirAll(filepath.Dir(src), 0700))
+	header, err := json.Marshal(legacyHeader{Version: 4, ID: id, Origin: repo, Workspace: repo})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
+	data := []byte{0, 1, 255}
+	requireOK(t, os.WriteFile(src, data, 0600))
+	s, err := OpenStoredID(home, repo, id)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.WriteFile(dst, []byte{0, 1, 0}, 0600))
+	_, err = ConvertLegacySessions(home)
+	requireOK(t, err)
+	_, err = os.Stat(src)
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(dst, data, 0600))
+	_, err = ConvertLegacySessions(home)
+	requireOK(t, err)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("expected verified source to be removed", err)
+	}
+	got, err := os.ReadFile(dst)
+	requireOK(t, err)
+	if !bytes.Equal(got, data) {
+		t.Fatalf("terminal archive contains %x", got)
+	}
 }
