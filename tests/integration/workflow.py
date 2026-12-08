@@ -6132,6 +6132,7 @@ t.send(b"/workspace remove ../launch project")
 t.expect(b"saved_changed=false runtime_changed=true launch_flag_can_restore=true")
 t.send(b"List the remaining directories.")
 t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 system = requests.pop()["messages"][0]["content"]
 assert str(extra) in system and str(launch_dir) not in system
 t.send(b"/workspace add ../launch project")
@@ -6139,6 +6140,7 @@ t.expect(b"saved_changed=true runtime_changed=true")
 assert workspace_cmd()["additional_directories"][-1]["path"] == str(launch_dir)
 t.send(b"List the newly authorized directories.")
 t.expect(b"Session continued.")
+t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
 updated = requests.pop()["messages"]
 assert updated[0]["content"] == system
 assert "\n\n<fx-context-update>" in updated[-1]["content"] and str(launch_dir) in updated[-1]["content"]
