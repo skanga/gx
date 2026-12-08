@@ -1,4 +1,4 @@
-// Route the compiled terminal's Gemini requests to the local HTTP fixture.
+// Route the compiled terminal's subscription and Gemini requests to the local HTTP fixture.
 package main
 
 import (
@@ -8,14 +8,19 @@ import (
 	"os"
 )
 
-type googleFixtureTransport struct {
-	host string
-	base http.RoundTripper
+type providerFixtureTransport struct {
+	host  string
+	codex bool
+	base  http.RoundTripper
 }
 
-func (t googleFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Host != "generativelanguage.googleapis.com" {
-		return nil, fmt.Errorf("unexpected host in Google fixture: %s", req.URL.Host)
+func (t providerFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	allowed := req.URL.Host == "generativelanguage.googleapis.com"
+	if t.codex {
+		allowed = req.URL.Host == "chatgpt.com" || req.URL.Host == "auth.openai.com"
+	}
+	if !allowed {
+		return nil, fmt.Errorf("unexpected host in provider fixture: %s", req.URL.Host)
 	}
 	req = req.Clone(req.Context())
 	req.URL.Scheme, req.URL.Host, req.Host = "http", t.host, t.host
@@ -23,12 +28,17 @@ func (t googleFixtureTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func init() {
-	if os.Getenv("GX_FIXTURE_GOOGLE") != "1" {
+	raw := os.Getenv("GX_FIXTURE_CODEX_URL")
+	codex := raw != ""
+	if !codex && os.Getenv("GX_FIXTURE_GOOGLE") != "1" {
 		return
 	}
-	endpoint, err := url.Parse(os.Getenv("GX_BASE_URL"))
-	if err != nil || endpoint.Hostname() != "127.0.0.1" {
-		panic("Google fixture needs the loopback server")
+	if !codex {
+		raw = os.Getenv("GX_BASE_URL")
 	}
-	http.DefaultTransport = googleFixtureTransport{endpoint.Host, http.DefaultTransport}
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Hostname() != "127.0.0.1" {
+		panic("provider fixture needs the loopback server")
+	}
+	http.DefaultTransport = providerFixtureTransport{endpoint.Host, codex, http.DefaultTransport}
 }

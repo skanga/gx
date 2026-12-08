@@ -104,12 +104,16 @@ func (e gatewayRequestRejected) RecoveryNotice() string {
 
 func (gatewayRequestRejected) Unwrap() error { return model.ErrRequestRejected }
 
-// GatewaySignInExpired carries an opaque credential fingerprint for comparing
+// SignInExpired carries an opaque credential fingerprint for comparing
 // a saved login after restart. The access token stays in the credential store.
-type GatewaySignInExpired struct {
+type SignInExpired struct {
 	httpFailure
 	Fingerprint string
+	Provider    string
+	cause       error
 }
+
+func (e *SignInExpired) Unwrap() error { return e.cause }
 
 type gatewayCreditFailure struct{ httpFailure }
 

@@ -39,6 +39,23 @@ type credentials struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 
+func (cred credentials) fingerprint() string {
+	if cred.AccessToken == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(cred.AccountID+"\x00"+cred.AccessToken)))
+}
+
+func codexSignInExpired(cred credentials, err error) *SignInExpired {
+	return &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: "codex", Fingerprint: cred.fingerprint(), cause: err}
+}
+
+// StoredCodexLoginChanged checks the saved login without refreshing its token.
+func (c *Client) StoredCodexLoginChanged(previous string) bool {
+	cred, err := c.load()
+	return err == nil && time.Until(cred.ExpiresAt) > time.Minute && cred.fingerprint() != previous
+}
+
 func (c *Client) authURL(path string) string {
 	if c.issuer != "" {
 		return c.issuer + path

@@ -58,11 +58,16 @@ func (t *Terminal) askRequestRecovery(ctx context.Context, child string, retry s
 		wait, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		renewed := errors.New("retry saved login")
+		loginChanged := gateway.StoredLoginChanged
+		if retry.SignInProvider == "codex" {
+			client := t.NewProvider("codex")
+			loginChanged = func(_ context.Context, previous string) bool { return client.StoredCodexLoginChanged(previous) }
+		}
 		go func() {
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
 			for {
-				if time.Now().UnixMilli() >= retry.SignInRetryAt || gateway.StoredLoginChanged(wait, retry.SignInFingerprint) {
+				if time.Now().UnixMilli() >= retry.SignInRetryAt || loginChanged(wait, retry.SignInFingerprint) {
 					cancel(renewed)
 					return
 				}
@@ -101,7 +106,11 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 	if cause == "too_long" || cause == "invalid_request" || cause == "content_filter" || cause == "sign_in" {
 		reason, hint := model.ErrRequestRejected.Error(), "press Esc"
 		if cause == "sign_in" {
-			reason, hint = "Sign-in expired", "waiting for Vercel sign-in · retries automatically in 3 minutes"
+			name := "Vercel"
+			if retry.SignInProvider == "codex" {
+				name = "Codex"
+			}
+			reason, hint = "Sign-in expired", "waiting for "+name+" sign-in · retries automatically in 3 minutes"
 		} else if cause == "too_long" {
 			reason, hint = "Still too long after compacting", "press Esc and shorten your message"
 		} else if cause == "content_filter" {
@@ -168,6 +177,17 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 		case changeRequestModel:
 			return &agent.RecoveryPickerRequest{}
 		case signInForRequest:
+			if retry.SignInProvider == "codex" {
+				err := t.NewProvider("codex").Login(ctx, func(link string) { t.print("Open " + clean(link) + " to sign in.\n") })
+				if err == nil {
+					return nil
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				t.print("Sign-in ended: " + clean(err.Error()) + "\n")
+				continue
+			}
 			if cause != "sign_in" && gateway.LocalRequestAuth().Source != "Vercel login" {
 				continue
 			}

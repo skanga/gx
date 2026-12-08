@@ -129,6 +129,50 @@ func TestSubscriptionLifecycle(t *testing.T) {
 	}
 }
 
+func TestCodexWaitAfterRefreshedLoginRejected(t *testing.T) {
+	var refreshes, requests atomic.Int32
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			refreshes.Add(1)
+			json.NewEncoder(w).Encode(object{"access_token": syntheticToken(2), "expires_in": 3600})
+		case "/responses":
+			n := requests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer "+syntheticToken(n) {
+				t.Error("unexpected token")
+			}
+			if n <= 2 {
+				w.WriteHeader(401)
+				return
+			}
+			io.WriteString(w, events(`{"type":"response.output_text.delta","delta":"resumed"}`, responseEnd))
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "auth.json")}
+	cred := credentials{AccessToken: syntheticToken(1), RefreshToken: "r1", AccountID: "fixture-account", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := c.save(cred); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Turn(context.Background(), nil, nil, nil)
+	var wait *SignInExpired
+	if !errors.As(err, &wait) || wait.Provider != "codex" || wait.Fingerprint == "" || c.StoredCodexLoginChanged(wait.Fingerprint) {
+		t.Fatalf("expected wait on refreshed credentials: %v", err)
+	}
+	cred.AccessToken = syntheticToken(3)
+	if err := c.save(cred); err != nil {
+		t.Fatal(err)
+	}
+	if !c.StoredCodexLoginChanged(wait.Fingerprint) {
+		t.Fatal("replacement login did not wake request")
+	}
+	reply, err := c.Turn(context.Background(), nil, nil, nil)
+	if err != nil || reply.Content != "resumed" || refreshes.Load() != 1 || requests.Load() != 3 {
+		t.Fatalf("resume failed: %v, refreshes %d, requests %d", err, refreshes.Load(), requests.Load())
+	}
+}
+
 func TestCancelLogin(t *testing.T) {
 	l := testutil.NewPipeListener()
 	c := Client{AuthPath: filepath.Join(t.TempDir(), "auth.json"), issuer: "http://issuer", listen: func(string, string) (net.Listener, error) { return l, nil }}
@@ -159,6 +203,10 @@ func TestRefreshFailure(t *testing.T) {
 			_, err := c.Turn(context.Background(), nil, nil, nil)
 			if err == nil || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("unexpected error %v", err)
+			}
+			var expired *SignInExpired
+			if errors.As(err, &expired) != (status == 400) {
+				t.Fatalf("unexpected recovery for HTTP %d: %v", status, err)
 			}
 			_, err = os.Stat(c.AuthPath)
 			if (status == 400) != errors.Is(err, os.ErrNotExist) {

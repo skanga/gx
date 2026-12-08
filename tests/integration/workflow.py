@@ -195,6 +195,7 @@ gateway_attempts = []
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
+codex_signin_requests = []
 repeat_wait_calls = []
 repeat_wait_feedback = threading.Event()
 rejected_root_calls = []
@@ -248,6 +249,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/backend-api/codex/models"):
+            self.mcp_reply(200, b'{"models":[{"slug":"fixture","visibility":"list","supported_in_api":true}]}')
+            return
         if self.path.startswith("/v1beta/models?"):
             assert self.headers.get("x-goog-api-key") == "fixture-daily-key"
             self.mcp_reply(200, b'{"models":[{"name":"models/gemini-4-neon","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-4-carbon","supportedGenerationMethods":["generateContent"]}]}')
@@ -558,6 +562,24 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, body, **extra)
 
     def do_POST(self):
+        if self.path == "/oauth/token":
+            grant = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert grant["refresh_token"] == "codex-test-refresh"
+            claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "first-account"}}
+            payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            token = f"fixture.{payload}.fixture"
+            self.mcp_reply(200, json.dumps(dict(access_token=token, expires_in=3600)).encode())
+            return
+        if self.path == "/backend-api/codex/responses":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert "Recover my Codex turn." in json.dumps(body["input"])
+            account = self.headers["ChatGPT-Account-ID"]
+            codex_signin_requests.append((self.headers["Authorization"], account))
+            if account == "first-account":
+                self.mcp_reply(401)
+            else:
+                self.mcp_reply(200, stream("responses", len(steps), "Codex turn resumed."), "text/event-stream")
+            return
         if self.path in ("/v1beta/interactions:createPerUserQuota", "/v1beta/interactions"):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path.endswith("createPerUserQuota"):
@@ -8946,6 +8968,38 @@ def check_gateway_signin_recovery():
         assert b"signin-refused" not in t.output
 
 check_gateway_signin_recovery()
+
+def check_codex_signin_recovery():
+    state = tmp / "codex-signin-recovery"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(GX_HOME=str(state), GX_PROVIDER="codex", GX_BASE_URL="", GX_API_KEY="",
+               GX_FIXTURE_CODEX_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+
+    def save_login(token, account):
+        pending = state / "new-login"
+        pending.write_text(json.dumps(dict(access_token=token, refresh_token="codex-test-refresh",
+                                           account_id=account, expires_at="2099-01-01T00:00:00Z")))
+        pending.chmod(0o600)
+        pending.replace(state / "codex-auth.json")
+
+    save_login("first-login", "first-account")
+    t = Terminal(extra_env=env, second_http=True)
+    t.send(b"Recover my Codex turn.")
+    t.expect(b"waiting for Codex sign-in")
+    assert len(codex_signin_requests) == 2
+    assert codex_signin_requests[0] == ("Bearer first-login", "first-account")
+    assert codex_signin_requests[1][0].startswith("Bearer fixture.")
+    t.close(terminate=True)
+    t = Terminal(True, extra_env=env, second_http=True)
+    t.expect(b"waiting for Codex sign-in")
+    assert len(codex_signin_requests) == 2
+    save_login("replacement", "second-account")
+    t.expect(b"Codex turn resumed.")
+    t.close()
+    assert codex_signin_requests[2:] == [("Bearer replacement", "second-account")]
+
+check_codex_signin_recovery()
 
 def check_repeated_child_rejection():
     state = tmp / "repeated-child-rejection"

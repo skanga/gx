@@ -881,6 +881,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		cred.AccessToken, cred.AccountID = access.Token, access.Account
 	}
 	subscription := codex && c.APIKey == ""
+	codexTurn := subscription && !title && suffix == "/responses" && method == http.MethodPost
 	if subscription {
 		if c.baseURL() != codexBase && c.issuer == "" {
 			return nil, errors.New("subscription credentials require the Codex endpoint")
@@ -892,6 +893,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			cred, err = c.access(ctx, "")
 		}
 		if err != nil {
+			if codexTurn && (errors.Is(err, errRefreshRejected) || errors.Is(err, ErrLoginRequired)) {
+				return nil, codexSignInExpired(credentials{}, err)
+			}
 			return nil, err
 		}
 	}
@@ -913,7 +917,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if err != nil {
 			if !title && suffix == "/v4/ai/language-model" && gateway.SignInRequired(err) {
 				if saved := gateway.LocalRequestAuth(); saved.Source == "Vercel login" {
-					return nil, &GatewaySignInExpired{httpFailure{status: 401, detail: err.Error()}, fmt.Sprintf("%x", saved.Fingerprint())}
+					return nil, &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: "gateway", Fingerprint: fmt.Sprintf("%x", saved.Fingerprint())}
 				}
 			}
 			return nil, err
@@ -1082,7 +1086,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				if reason != "" {
 					message += " (" + reason + ")"
 				}
-				return nil, &GatewaySignInExpired{httpFailure{status: 401, detail: message}, fmt.Sprintf("%x", gatewayAuth.Fingerprint())}
+				return nil, &SignInExpired{httpFailure: httpFailure{status: 401, detail: message}, Provider: "gateway", Fingerprint: fmt.Sprintf("%x", gatewayAuth.Fingerprint())}
 			}
 			if resp.StatusCode == 401 && title && attempt == 0 {
 				switch {
@@ -1106,6 +1110,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
 				cred, err = c.access(ctx, cred.AccessToken)
 				if err != nil {
+					if codexTurn && (errors.Is(err, errRefreshRejected) || errors.Is(err, ErrLoginRequired)) {
+						return nil, codexSignInExpired(credentials{}, err)
+					}
 					return nil, err
 				}
 				continue
@@ -1120,6 +1127,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				}
 				if c.grok() {
 					return nil, httpFailure{status: 401, detail: "Grok rejected the login; run gx login grok"}
+				}
+				if codexTurn {
+					return nil, codexSignInExpired(cred, errors.New("Codex rejected the login; run gx login"))
 				}
 				if subscription {
 					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}

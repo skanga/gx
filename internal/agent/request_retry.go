@@ -100,7 +100,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 			a.Print("Could not notify the parent about the request wait: " + err.Error() + "\n")
 		}
 	}
-	if !r.AwaitFilterChoice || a.parentAgent != nil {
+	if (!r.AwaitFilterChoice || a.parentAgent != nil) && r.SignInProvider != "codex" {
 		a.Print(notice + "\n")
 	}
 	for {
@@ -122,7 +122,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		return errChildModelChanged
 	}
 	r.CreditsNotice, r.RejectedNotice = "", ""
-	r.SignInFingerprint, r.SignInRetryAt = "", 0
+	r.SignInProvider, r.SignInFingerprint, r.SignInRetryAt = "", "", 0
 	r.AwaitShorterRequest = false
 	if r.AwaitFilterChoice {
 		r.FilterResends = 0
@@ -346,12 +346,12 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		}
 		rejected := errors.Is(err, model.ErrRequestRejected)
 		tooLong := afterOverflow && errors.Is(err, model.ErrContextOverflow)
-		var signIn *provider.GatewaySignInExpired
+		var signIn *provider.SignInExpired
 		var daily *provider.GoogleDailyLimit
 		if a.ContinueAfterFailure != nil && (errors.As(err, &signIn) || errors.As(err, &daily) || tooLong || rejected || errors.Is(err, model.ErrOutOfCredits)) {
 			if signIn != nil {
 				r.Cause, r.CreditsNotice = "sign_in", signIn.Error()
-				r.SignInFingerprint, r.SignInRetryAt = signIn.Fingerprint, time.Now().Add(3*time.Minute).UnixMilli()
+				r.SignInProvider, r.SignInFingerprint, r.SignInRetryAt = signIn.Provider, signIn.Fingerprint, time.Now().Add(3*time.Minute).UnixMilli()
 			} else if daily != nil {
 				r.Cause, r.CreditsNotice = "daily_limit", daily.Error()
 				r.DailyLimitModel, r.OfferGeminiKey = daily.Model, daily.Plan
