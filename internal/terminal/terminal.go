@@ -3359,7 +3359,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case ev := <-source:
 			if guardRecoveryEnter && ev.agentID == "" && (ev.key != 0 || ev.submit || ev.pasted) {
 				guardRecoveryEnter = false
-				if pager == nil && waiting == nil && picker == nil && (ev.key == 13 || ev.key == 10 || ev.submit && ev.line == "") {
+				if pager == nil && (waiting == nil || waiting.rejectedChild()) && picker == nil && (ev.key == 13 || ev.key == 10 || ev.submit && ev.line == "") {
 					continue
 				}
 			}

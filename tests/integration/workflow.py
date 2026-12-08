@@ -199,6 +199,7 @@ rejected_parent_calls = []
 reply_to_rejection = threading.Event()
 rejection_login = threading.Event()
 release_rejection = threading.Event()
+release_rejected_retry = threading.Event()
 child_credit_turns = []
 child_credit_options = []
 parent_credit_options = []
@@ -808,6 +809,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if "You are the subagent" in json.dumps(prompt[0]):
                     rejected_child_calls.append((model, prompt))
                     assert release_rejection.wait(12)
+                    if len(rejected_child_calls) == 3:
+                        assert release_rejected_retry.wait(12)
                     if not signed_in_reviewer and model == "native-model" and "revise the request" not in json.dumps(prompt[-1]):
                         self.mcp_reply(400, b'{"error":{"type":"invalid_request_error","message":"Gateway-executed tool(s) are not available for this team: gateway.exa_search."}}')
                         return
@@ -8517,12 +8520,20 @@ def check_rejected_child():
     t = Terminal(True, model="native-model", extra_env=env, second_http=True)
     t.expect(card)
     assert len(rejected_child_calls)==2
-    os.write(t.fd,b"1\r")
-    t.wait_for(lambda:len(rejected_child_calls)==3,"retry sends one child request")
-    t.expect(card)
     os.write(t.fd,b"\x0f")
     t.expect(b"Full transcript")
     os.write(t.fd,b"\x0f")
+    t.expect(b"\x1b[?1049l")
+    t.expect(card)
+    os.write(t.fd,b"1\r")
+    t.wait_for(lambda:len(rejected_child_calls)==3,"retry sends one child request")
+    # The third request is held. Cross a terminal frame boundary before
+    # releasing it so the next match belongs to the new rejection.
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    os.write(t.fd,b"\x0f")
+    t.expect(b"\x1b[?1049l")
+    release_rejected_retry.set()
     t.expect(card)
     os.write(t.fd,b"4")
     t.expect(b"Enter to retry")
