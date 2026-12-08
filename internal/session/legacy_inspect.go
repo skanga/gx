@@ -121,7 +121,7 @@ type legacyInlineTurn struct {
 	ExpectURL          *bool   `json:"expect_url"`
 	URL                *string
 	BackgroundRecordID *string `json:"background_record_id"`
-	Execution          *inlineExecution
+	Execution          json.RawMessage
 	Kind               string
 	User               struct {
 		Text   *string
@@ -262,12 +262,28 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			return err
 		}
 		files := []FileEvidence{}
-		if turn.Execution != nil {
-			if err := turn.Execution.replay(emit); err != nil {
-				return err
-			}
-			if turn.Execution.Files != nil {
-				files = turn.Execution.Files
+		var summary json.RawMessage
+		if raw := turn.Execution; len(raw) > 0 && string(raw) != "null" {
+			if m.Version == 3 {
+				var execution recoveryExecution
+				if err := execution.decode(raw); err != nil {
+					return err
+				}
+				if err := execution.replay(0, true, emit); err != nil {
+					return err
+				}
+				files, summary = execution.Files, execution.Summary
+			} else {
+				var execution inlineExecution
+				if err := v3Decode(raw, &execution); err != nil {
+					return ErrUnsupportedVersion
+				}
+				if err := execution.replay(emit); err != nil {
+					return err
+				}
+				if execution.Files != nil {
+					files = execution.Files
+				}
 			}
 		}
 		switch turn.Kind {
@@ -279,7 +295,7 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			if err := emit(0, "assistant", answer); err != nil {
 				return err
 			}
-			done, _ := json.Marshal(map[string]any{"files": files})
+			done, _ := json.Marshal(map[string]any{"files": files, "turn_summary": summary})
 			if err := emit(0, "turn_completed", done); err != nil {
 				return err
 			}
@@ -310,7 +326,7 @@ func (m legacyHeader) readInlineTurns(emit legacyEventSink) error {
 			if reason != "cancelled" && reason != "failed" {
 				return ErrInvalidSessionFormat
 			}
-			end := map[string]any{"files": files, "terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
+			end := map[string]any{"files": files, "turn_summary": summary, "terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
 			if turn.Origin != nil {
 				if *turn.Origin != "compaction" && *turn.Origin != "turn" {
 					return ErrInvalidSessionFormat

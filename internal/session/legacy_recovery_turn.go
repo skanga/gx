@@ -6,6 +6,31 @@ import (
 )
 
 func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink) error {
+	if workID != "" && r.user["work_id"] == nil {
+		r.user["work_id"], _ = json.Marshal(workID)
+	}
+	user, err := json.Marshal(r.user)
+	if err != nil {
+		return err
+	}
+	if err := send(stamp, "user", user); err != nil {
+		return err
+	}
+	if err := r.execution.replay(stamp, r.archivedV3, send); err != nil {
+		return err
+	}
+	var partial *string
+	if r.partial != "" || !r.archivedV3 {
+		partial = &r.partial
+	}
+	data, err := json.Marshal(map[string]any{"reason": "failed", "partial_text": partial, "files": r.execution.Files, "turn_summary": r.execution.Summary})
+	if err != nil {
+		return err
+	}
+	return send(stamp, "interrupted", data)
+}
+
+func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventSink) error {
 	emit := func(kind string, value any) error {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -13,13 +38,6 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 		}
 		return send(stamp, kind, data)
 	}
-	if workID != "" && r.user["work_id"] == nil {
-		r.user["work_id"], _ = json.Marshal(workID)
-	}
-	if err := emit("user", r.user); err != nil {
-		return err
-	}
-	x := r.execution
 	if x.Effort != nil || x.EffortUpdate != nil {
 		if err := emit("turn_effort", map[string]any{"effort": x.Effort, "update": x.EffortUpdate}); err != nil {
 			return err
@@ -145,7 +163,7 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 			}
 		}
 		for _, raw := range step.Results {
-			kind, result, err := recoveryResult(raw, x.Version, r.archivedV3)
+			kind, result, err := recoveryResult(raw, x.Version, archived)
 			if err != nil {
 				return err
 			}
@@ -154,11 +172,7 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 			}
 		}
 	}
-	var partial *string
-	if r.partial != "" || !r.archivedV3 {
-		partial = &r.partial
-	}
-	return emit("interrupted", map[string]any{"reason": "failed", "partial_text": partial, "files": x.Files, "turn_summary": x.Summary})
+	return nil
 }
 
 // A result that v1 stored inside its checkpoint becomes a content-addressed

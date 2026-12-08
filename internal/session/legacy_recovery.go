@@ -225,55 +225,62 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 	if images := r.user["images"]; len(images) == 0 || images[0] != '[' {
 		return nil, ErrInvalidSessionFormat
 	}
-	d := json.NewDecoder(bytes.NewReader(fields["execution"]))
+	if err := r.execution.decode(fields["execution"]); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (x *recoveryExecution) decode(raw json.RawMessage) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&r.execution) != nil || r.execution.Version < 1 || r.execution.Version > 14 || r.execution.Steps == nil || r.execution.Files == nil {
-		return nil, ErrInvalidSessionFormat
+	if d.Decode(x) != nil || x.Version < 1 || x.Version > 14 || x.Steps == nil || x.Files == nil {
+		return ErrInvalidSessionFormat
 	}
 	var execution map[string]json.RawMessage
-	if json.Unmarshal(fields["execution"], &execution) != nil {
-		return nil, ErrInvalidSessionFormat
+	if json.Unmarshal(raw, &execution) != nil {
+		return ErrInvalidSessionFormat
 	}
-	keys = "schema_version tool_steps files"
-	if r.execution.Version >= 5 {
+	keys := "schema_version tool_steps files"
+	if x.Version >= 5 {
 		keys += " turn_summary"
 	}
-	if r.execution.Version >= 6 {
+	if x.Version >= 6 {
 		keys += " steering"
-		if r.execution.Steering == nil {
-			return nil, ErrInvalidSessionFormat
+		if x.Steering == nil {
+			return ErrInvalidSessionFormat
 		}
 	}
-	if r.execution.Version >= 11 {
+	if x.Version >= 11 {
 		keys += " context_notes"
-		if r.execution.Notes == nil {
-			return nil, ErrInvalidSessionFormat
+		if x.Notes == nil {
+			return ErrInvalidSessionFormat
 		}
 	}
-	if r.execution.Version >= 12 {
+	if x.Version >= 12 {
 		keys += " runtime_context"
-		if r.execution.Runtime != nil {
-			if len(r.execution.Runtime) == 0 || slices.Contains(r.execution.Runtime, nil) {
-				return nil, ErrInvalidSessionFormat
+		if x.Runtime != nil {
+			if len(x.Runtime) == 0 || slices.Contains(x.Runtime, nil) {
+				return ErrInvalidSessionFormat
 			}
 		}
 	}
-	if r.execution.Version >= 13 {
+	if x.Version >= 13 {
 		keys += " toolbox_menu toolbox_noted"
-		if string(r.execution.Menu) != "null" || string(r.execution.Noted) != "null" {
-			return nil, ErrUnsupportedVersion
+		if string(x.Menu) != "null" || string(x.Noted) != "null" {
+			return ErrUnsupportedVersion
 		}
 	}
-	if r.execution.Version == 14 {
+	if x.Version == 14 {
 		keys += " turn_effort effort_update"
-		if r.execution.Effort == nil && r.execution.EffortUpdate == nil {
-			return nil, ErrInvalidSessionFormat
+		if x.Effort == nil && x.EffortUpdate == nil {
+			return ErrInvalidSessionFormat
 		}
 	}
 	if !recoveryFields(execution, keys) {
-		return nil, ErrInvalidSessionFormat
+		return ErrInvalidSessionFormat
 	}
-	return &r, nil
+	return nil
 }
 
 func recoveryFields(fields map[string]json.RawMessage, keys string) bool {

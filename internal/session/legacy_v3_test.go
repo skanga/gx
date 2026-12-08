@@ -16,7 +16,7 @@ import (
 func TestV3CommittedHistory(t *testing.T) {
 	const id = "schema-three"
 	const gen = "104d7c7df0b17c8b17be1b8c1e072cbf"
-	for _, scenario := range []string{"trailing data", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
+	for _, scenario := range []string{"trailing data", "committed execution", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
 		t.Run(scenario, func(t *testing.T) {
 			home, repo := t.TempDir(), t.TempDir()
 			dir := filepath.Join(home, "sessions", id)
@@ -47,6 +47,10 @@ func TestV3CommittedHistory(t *testing.T) {
 			event("workspace_rebound", obj{"previous_workspace_root": repo + ".old", "workspace_root": repo})
 			event("preferences_changed", obj{"model": "new/model"})
 			turn := obj{"kind": "assistant", "user": obj{"text": "question", "images": []any{}}, "assistant": "answer"}
+			if scenario == "committed execution" {
+				turn["execution"] = obj{"schema_version": 10, "tool_steps": []obj{}, "files": []obj{},
+					"steering": []obj{{"text": "use integers", "assistant_prefix": nil, "after_tool_step_count": 0}}, "turn_summary": nil}
+			}
 			event("history_turn_committed", obj{"conversation_language": "en", "total_input_tokens": 4, "total_output_tokens": 3, "turn": turn})
 			switch scenario {
 			case "replacement", "bad chunk", "incomplete replacement":
@@ -82,7 +86,7 @@ func TestV3CommittedHistory(t *testing.T) {
 			journal.WriteString("{incomplete tail")
 			put("events.jsonl", journal.Bytes())
 			d, err := Inspect(home, repo, id, 0)
-			if scenario != "trailing data" && scenario != "replacement" {
+			if scenario != "trailing data" && scenario != "replacement" && scenario != "committed execution" {
 				if err == nil {
 					t.Fatal("inspected invalid history")
 				}
@@ -123,7 +127,11 @@ func TestV3CommittedHistory(t *testing.T) {
 			requireOK(t, err)
 			defer s.Close()
 			context := s.ContextMessages()
-			if len(context) != 2 || context[1].Content != want {
+			if scenario == "committed execution" {
+				if len(context) != 3 || !strings.Contains(context[1].Content, "use integers") || context[2].Content != want {
+					t.Fatal(context)
+				}
+			} else if len(context) != 2 || context[1].Content != want {
 				t.Fatal(context)
 			}
 		})
