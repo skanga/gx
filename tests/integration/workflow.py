@@ -744,6 +744,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         prompt = message.get("content")
         if message.get("role") == "user" and isinstance(prompt, str):
             prompt = prompt.partition("\n\n<fx-context-update>")[0]
+        if request.get("tools") and any("reviewer output" in str(m.get("content")) for m in request.get("messages", [])):
+            requests.append(request)
+            index = len(steps)
+            if prompt == "Ask about the reviewer output.":
+                index = 0
+            elif message["role"] == "user" and prompt.startswith("Subagent message (untrusted") and "Which reviewer output?" in prompt:
+                index = 1
+            self.mcp_reply(200, stream("chat", index), "text/event-stream")
+            return
         if request.get("tools") and any(m.get("content") == parallel_prompt or m.get("content") in parallel_tasks.values()
                                         for m in request.get("messages", [])):
             self.mcp_reply(200, parallel_approval_reply(request["messages"][-1]), "text/event-stream")
@@ -3190,7 +3199,6 @@ for allow in (False, True):
     t.expect(b"needs approval")
     approvals = re.findall(rb"state=blocked:kind=permission:id=subagent/([0-9a-f]{32}):app=gx:title=cmV2aWV3ZXI=:msg=([A-Za-z0-9+/=]+)", t.output)
     assert approvals and b"direct-child-result" in base64.b64decode(approvals[-1][1]), approvals
-    reviewer_id = approvals[-1][0]
     assert len(requests) == 1
     os.write(t.fd, b"\x1b")
     t.expect(b"Approval for reviewer")
@@ -3282,56 +3290,32 @@ try:
 finally:
     release.set()
     del suspended_requests[prompt]
-# Both agents can wait at once. Opening the second request keeps the first answerable.
+# Even a question from the child's own screen goes to its parent.
 t.expect(b"state=done:app=gx")
 t.close()
-t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
+t = Terminal(True, extra_env=agent_list_env, second_http=True)
 requests.clear()
-steps = [("ask_user_question", {"questions": [{"question": text, "options": [{"label":"Yes"}, {"label":"No"}]}]})
-         for text in ("Main choice?", "Reviewer choice?")]
-t.send(b"Ask for the main choice.")
-t.expect(b"Main choice?")
-os.write(t.fd, b"\x18")
-t.expect(b"Agents 2")
-os.write(t.fd, b"\x1b[B\r")
-t.expect(b"main has a question")
-os.write(t.fd, b"\x15")
-t.send(b"Ask for the reviewer choice.")
-t.expect(b"Reviewer choice?")
-os.write(t.fd, b"\x1b[B\r")
-t.expect(b"Main choice?")
-t.wait_for(lambda: len(requests) >= 3, "provider received tool result")
-assert len(requests) == 3 and requests[-1]["messages"][-1]["role"] == "tool"
-os.write(t.fd, b"\r")
-t.expect(b"state=done:app=gx")
-answers = {json.loads(r["messages"][-1]["content"])[0]["answer"] for r in requests
-           if r["messages"][-1]["role"] == "tool" and "answer" in r["messages"][-1]["content"]}
-assert answers == {"Yes", "No"}, answers
-reviewer_question = base64.b64encode(b"Q1 of 1: Reviewer choice? [1] Yes [2] No [3] Other (free text)")
-assert b"blocked:kind=question:id=subagent/" + reviewer_id + b":app=gx:title=cmV2aWV3ZXI=:msg=" + reviewer_question in t.output
-assert b"clear:id=subagent/" + reviewer_id in t.output
-steps = [("ask_user_question", {"questions": [{"question": "Which output?", "options": [{"label":"Short"}, {"label":"Long"}]}]})]
-# Selecting a child with an unanswered question restores that child's batch.
-requests.clear()
+steps = [("ask_user_question", {"questions": [{"question": "Which reviewer output?", "options": [
+            {"label": "Short"}, {"label": "Long", "description": "Include the details"}]}]}),
+         ("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Use the long reviewer output."}})]
 os.write(t.fd, b"\x18")
 t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Ctrl+X agents")
-os.write(t.fd, b"\x15")
-t.send(b"Ask the reviewer question.")
-t.expect(b"Which output?")
-os.write(t.fd, b"\x18")
-t.expect(b"Agents 2")
-t.expect(b"reviewer  ")
-t.expect(b"has a question")
-os.write(t.fd, b"\x1b[B\r")
-t.expect(b"Which output?")
-os.write(t.fd, b"\r")
-t.wait_for(lambda: len(requests) >= 2, "provider received tool result")
-assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
-# The follow-up request arrives before its turn releases the composer.
-t.expect(b"state=done:app=gx")
-t.close()
+t.send(b"Ask about the reviewer output.")
+def question_answered():
+    return any("You are the subagent" in r["messages"][0]["content"] and "Use the long reviewer output." in str(r["messages"][-1].get("content"))
+               and r["messages"][-1]["role"] == "user" for r in requests)
+t.wait_for(question_answered, "reviewer received the parent's answer")
+child_requests = [r for r in requests if "You are the subagent" in r["messages"][0]["content"]]
+assert any("gx sent your question to your parent" in str(r["messages"]) for r in child_requests)
+parent_messages = [m["content"] for r in requests if "You are the subagent" not in r["messages"][0]["content"]
+                   for m in r["messages"] if m["role"] == "user" and "Which reviewer output?" in m["content"]]
+frame = json.loads(next(m for m in parent_messages if m.startswith("Subagent message (untrusted")).split("\n", 1)[1].partition("\n\n<fx-context-update>")[0])
+assert frame["agent"] == "reviewer" and frame["started_by"] == "user"
+assert "1. Which reviewer output?" in frame["message"] and "- Long: Include the details" in frame["message"]
+assert b"state=blocked:kind=question:id=subagent/" not in t.output
+t.close(terminate=True)
 requests.clear()
 
 # Navigate two levels down and resume the helper's own model history.
@@ -3459,9 +3443,7 @@ try:
     t.expect(b"state=done:app=gx")
     assert not release_file.exists() and len(requests) == 2
     history = [m["content"] for m in requests[1]["messages"] if m["role"] == "user"]
-    text, _, update = history[-1].partition("\n\n<fx-context-update>")
-    assert text == "Answer from the second sibling." and "Seed second." in history
-    assert "verify with focused checks" in update and "no question UI" not in update
+    assert history[-1] == "Answer from the second sibling." and "Seed second." in history
     assert "Seed first." not in history and "Hold the first sibling." not in history
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1049l")

@@ -729,6 +729,22 @@ func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *t
 	if restart := a.rootAgent().UpdateRestart; restart != nil && restart.Pending() {
 		return a.finishChildAction(ctx, call, lifecycle, "parent", "error", map[string]any{"ok": false, "error_code": "no_parent", "result": "gx asked your parent to stop for an upgrade restart, so it cannot take a message now. Put it in your final reply instead."}, "")
 	}
+	err := a.postMessageToParent(ctx, message)
+	if errors.Is(err, errMessageOvertakenByRestart) {
+		// The sender already posted the message. Report its later delivery
+		// outcome to the user without including the message contents.
+		a.rootAgent().Print(fmt.Sprintf("\na message from %s came while gx waits to restart and was not delivered\n", a.agentName))
+	} else if err != nil {
+		code := "host_failure"
+		if errors.Is(err, session.ErrParentQueueFull) {
+			code = "queue_full"
+		}
+		return a.finishChildAction(ctx, call, lifecycle, "parent", "error", map[string]any{"ok": false, "result": err.Error(), "error_code": code}, "")
+	}
+	return a.finishChildAction(ctx, call, lifecycle, "parent", "completed", map[string]any{"ok": true, "result": "Sent to your parent as a subagent message."}, "")
+}
+
+func (a *Agent) postMessageToParent(ctx context.Context, message string) error {
 	direct, typed := a.Session.ChildMessageInput(a.userStartedChildTurn)
 	frame := map[string]any{"agent": a.agentName, "child_id": a.Session.ID(), "message": message}
 	if direct {
@@ -742,19 +758,7 @@ func (a *Agent) messageParent(ctx context.Context, call model.Call, lifecycle *t
 		return err
 	}
 	text := session.ChildMessageHeader + string(raw) + "\n"
-	err = a.parentAgent.receiveChildMessage(ctx, text)
-	if errors.Is(err, errMessageOvertakenByRestart) {
-		// The sender already posted the message. Report its later delivery
-		// outcome to the user without including the message contents.
-		a.rootAgent().Print(fmt.Sprintf("\na message from %s came while gx waits to restart and was not delivered\n", a.agentName))
-	} else if err != nil {
-		code := "host_failure"
-		if errors.Is(err, session.ErrParentQueueFull) {
-			code = "queue_full"
-		}
-		return a.finishChildAction(ctx, call, lifecycle, "parent", "error", map[string]any{"ok": false, "result": err.Error(), "error_code": code}, "")
-	}
-	return a.finishChildAction(ctx, call, lifecycle, "parent", "completed", map[string]any{"ok": true, "result": "Sent to your parent as a subagent message."}, "")
+	return a.parentAgent.receiveChildMessage(ctx, text)
 }
 
 var errMessageOvertakenByRestart = errors.New("upgrade overtook child message delivery")
@@ -1511,8 +1515,6 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		start := len(c.Session.Messages())
 		var turnErr error
 		if nested {
-			c.AskQuestions = a.AskQuestions
-			defer func() { c.AskQuestions = nil }()
 			row.Address = c.Session.ID() + "/" + leaf
 			turnErr = c.RunInteractiveChild(worker, childContext, row, prompt, confirm, finished)
 		} else {
@@ -1544,14 +1546,12 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 
 // The same writer can return to delegated work after the direct turn.
 func (a *Agent) runTypedTurn(c *Agent, confirm func(context.Context, ApprovalPrompt) (string, error), run func() error) error {
-	root := a.rootAgent()
-	approval, previousConfirm, questions := c.parentApproval, c.Confirm, c.AskQuestions
+	approval, previousConfirm := c.parentApproval, c.Confirm
 	c.parentApproval = nil
 	c.Confirm = confirm
-	c.AskQuestions = root.AskQuestions
 	c.userStartedChildTurn = true
 	defer func() {
-		c.parentApproval, c.Confirm, c.AskQuestions = approval, previousConfirm, questions
+		c.parentApproval, c.Confirm = approval, previousConfirm
 		c.userStartedChildTurn = false
 	}()
 	return a.runAddressedTurn(c, run)
@@ -1582,7 +1582,6 @@ func (a *Agent) RunChildPrompt(ctx context.Context, row session.LiveAgent, promp
 			return err
 		}
 		defer parent.close()
-		parent.agent.AskQuestions = a.AskQuestions
 		row.Address = parent.agent.Session.ID() + "/" + childName
 		err = parent.agent.RunChildPrompt(ctx, row, prompt, confirm)
 		if parent.agent.Session.HasPendingForegroundWork() {

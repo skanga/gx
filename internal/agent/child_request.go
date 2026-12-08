@@ -13,6 +13,8 @@ import (
 	"gx/internal/session"
 )
 
+const maxChildMessageBytes = 64 * 1024
+
 type childRequest struct {
 	action, agent, message, instructions, report, model, effort, profile string
 	agents                                                               []string
@@ -174,7 +176,7 @@ func (r *childRequest) validate() *childRequestProblem {
 	if len(r.instructions) > 64*1024 || strings.IndexByte(r.instructions, 0) >= 0 {
 		return &childRequestProblem{"invalid_instructions", "instructions must be 1 to 65536 bytes of valid text with no NUL character. Leave the field out if you have none."}
 	}
-	if r.action == "message" && r.message == "" || len(r.message) > 64*1024 || strings.IndexByte(r.message, 0) >= 0 {
+	if r.action == "message" && r.message == "" || len(r.message) > maxChildMessageBytes || strings.IndexByte(r.message, 0) >= 0 {
 		return &childRequestProblem{"invalid_message", "message must be 1 to 65536 bytes of valid text with no NUL character. Send it again within that limit."}
 	}
 	if r.report != "" && r.report != "final" && r.report != "every_turn" && r.report != "never" {

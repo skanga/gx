@@ -185,10 +185,12 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call, lifecycle *to
 	}
 	result := "(ask_user_question is only available in the interactive shell; ask the user freeform instead)"
 	status := "completed"
-	if a.AskQuestions != nil {
+	if a.parentAgent != nil || a.AskQuestions != nil {
 		questions, err := parseQuestions(args)
 		if err != nil {
 			result = "(ask_user_question: " + err.Error() + ")"
+		} else if a.parentAgent != nil {
+			result = a.askParent(ctx, questions)
 		} else {
 			resumeClock := a.pauseRosterTurn("has a question")
 			answers, err := a.AskQuestions(context.WithValue(ctx, questionSessionKey{}, a.Session.ID()), questions)
@@ -226,4 +228,39 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call, lifecycle *to
 		a.Print(result + "\n")
 	}
 	return nil
+}
+
+func (a *Agent) askParent(ctx context.Context, questions []Question) string {
+	var msg strings.Builder
+	if len(questions) == 1 {
+		msg.WriteString("I have a question for you.\n")
+	} else {
+		msg.WriteString("I have questions for you.\n")
+	}
+	for i, q := range questions {
+		fmt.Fprintf(&msg, "\n%d. %s\n", i+1, q.Text)
+		for _, option := range q.Options {
+			fmt.Fprintf(&msg, "   - %s", option.Label)
+			if option.Description != "" {
+				msg.WriteString(": " + option.Description)
+			}
+			msg.WriteByte('\n')
+		}
+	}
+	msg.WriteString("\nAnswer with the subagent tool using action \"message\" to me. If only the user can answer, ask them with ask_user_question, explain who asks and why, and send me their answer.")
+	var why string
+	switch {
+	case msg.Len() > maxChildMessageBytes:
+		why = "the question is too long to send. Ask a shorter one."
+	case a.rootAgent().UpdateRestart != nil && a.rootAgent().UpdateRestart.Pending():
+		why = "your parent is waiting to restart."
+	default:
+		if err := a.postMessageToParent(ctx, msg.String()); err != nil {
+			why = err.Error()
+		}
+	}
+	if why != "" {
+		return "gx could not send your question to your parent: " + why + " Decide from your task, or end your turn with the question as your report."
+	}
+	return "gx sent your question to your parent. Its answer arrives as a message from your parent. End this turn with a short status unless other work can proceed without the answer."
 }

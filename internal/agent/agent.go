@@ -648,7 +648,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if parentName == "" {
 			parentName = "main"
 		}
-		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q.", a.agentName, parentName)
+		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q. Your questions go to your immediate parent. ask_user_question sends the question and options to that parent, and the answer arrives as a message.", a.agentName, parentName)
 		if overlay := a.Session.CurrentChildWork().Instructions; overlay != "" {
 			basePrompt += "\n\n<subagent_instructions>\n" + overlay + "\n</subagent_instructions>"
 		}
@@ -715,7 +715,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		instructions := system
 		if hasSelection {
-			current := turnWorkspace.TurnContext(ctx, selectRuntime.TurnSelection(ctx), a.PermissionMode(), a.AskQuestions != nil)
+			current := turnWorkspace.TurnContext(ctx, selectRuntime.TurnSelection(ctx), a.PermissionMode(), a.parentAgent == nil && a.AskQuestions != nil)
 			if teamNote != "" {
 				current += "\n\n" + teamNote
 			}

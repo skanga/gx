@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"gx/internal/session"
 )
 
 func TestQuestionValidation(t *testing.T) {
@@ -50,5 +53,50 @@ func TestQuestionTextAndCompositeArrays(t *testing.T) {
 		if n == 20 && (err != nil || len(batch) != 20) || n == 21 && err == nil {
 			t.Fatalf("%d: %v", n, err)
 		}
+	}
+}
+
+func TestNestedQuestionReachesOnlyImmediateParent(t *testing.T) {
+	root, _ := newTestAgent(t, "full-access")
+	lead, err := root.Session.OpenChild("lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lead.Close()
+	helper, err := lead.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Close()
+	parent := &Agent{Session: lead, parentAgent: root, agentName: "lead"}
+	child := &Agent{Session: helper, parentAgent: parent, agentName: "helper"}
+	ctx := context.Background()
+
+	questions := []Question{{Text: "Which package?", Options: []QuestionOption{{"CLI", "The terminal"}, {"SDK", ""}}}, {Text: "Which OS?", Options: []QuestionOption{{"Linux", ""}, {"Windows", ""}}}}
+	if receipt := child.askParent(ctx, questions); !strings.Contains(receipt, "sent your question") {
+		t.Fatal(receipt)
+	}
+	mail := lead.PendingChildReports()
+	if len(mail) != 1 || len(root.Session.PendingChildReports()) != 0 {
+		t.Fatal("unexpected question route", mail)
+	}
+	var frame struct{ Agent, Message string }
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(mail[0], session.ChildMessageHeader)), &frame); err != nil {
+		t.Fatal(err)
+	}
+	if frame.Agent != "helper" || !strings.Contains(frame.Message, "1. Which package?\n   - CLI: The terminal\n   - SDK\n\n2. Which OS?\n   - Linux\n   - Windows") {
+		t.Fatal(frame)
+	}
+	large := []Question{{Text: strings.Repeat("é", maxChildMessageBytes/2)}}
+	if receipt := child.askParent(ctx, large); !strings.Contains(receipt, "too long") || len(lead.PendingChildReports()) != 1 {
+		t.Fatal(receipt)
+	}
+	for len(lead.PendingChildReports()) < session.MaxWaitingAgentMessages {
+		if _, err := lead.PostChildMessage(mail[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if receipt := child.askParent(ctx, questions); !strings.Contains(receipt, session.ErrParentQueueFull.Error()) {
+		t.Fatal(receipt)
 	}
 }
