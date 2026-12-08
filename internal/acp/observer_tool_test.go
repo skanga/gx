@@ -38,40 +38,7 @@ func TestEditorObservesToolApproval(t *testing.T) {
 				}
 				return model.Message{Role: "assistant", Content: "done"}
 			})
-			in, send := io.Pipe()
-			recv, out := io.Pipe()
-			done := make(chan error, 1)
-			go func() {
-				defer out.Close()
-				done <- Serve(context.Background(), in, out, Options{Storage: storage, Authenticate: func(context.Context) error { return nil }, Open: func(context.Context, string, string) (*agent.Agent, error) {
-					w, err := workspace.Open(root, "")
-					if err != nil {
-						return nil, err
-					}
-					ss, err := session.Open(storage, root, false)
-					if err != nil {
-						return nil, err
-					}
-					return &agent.Agent{Session: ss, Provider: fixture, Workspace: w, Mode: "ask"}, nil
-				}})
-			}()
-			defer func() { send.Close(); recv.Close(); <-done }()
-			enc, dec := json.NewEncoder(send), json.NewDecoder(recv)
-			write := func(frame object) {
-				t.Helper()
-				frame["jsonrpc"] = "2.0"
-				if err := enc.Encode(frame); err != nil {
-					t.Fatal(err)
-				}
-			}
-			read := func() object {
-				t.Helper()
-				var m object
-				if err := dec.Decode(&m); err != nil {
-					t.Fatal(err)
-				}
-				return m
-			}
+			write, read, _ := observerTestEditor(t, root, storage, "ask", fixture)
 			write(object{"id": "init", "method": "initialize", "params": object{"protocolVersion": 1}})
 			if m := read(); m["error"] != nil {
 				t.Fatal(m)
@@ -155,4 +122,59 @@ func TestEditorObservesToolApproval(t *testing.T) {
 			}
 		})
 	}
+}
+
+func observerTestEditor(t *testing.T, root, storage, mode string, fixture agent.Provider) (func(object), func() object, func() []object) {
+	t.Helper()
+	in, send := io.Pipe()
+	recv, out := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer out.Close()
+		done <- Serve(context.Background(), in, out, Options{Storage: storage, Authenticate: func(context.Context) error { return nil }, Open: func(context.Context, string, string) (*agent.Agent, error) {
+			w, err := workspace.Open(root, "")
+			if err != nil {
+				return nil, err
+			}
+			ss, err := session.Open(storage, root, false)
+			if err != nil {
+				return nil, err
+			}
+			return &agent.Agent{Session: ss, Provider: fixture, Workspace: w, Mode: mode, Profile: storage, HookSurface: "acp"}, nil
+		}})
+	}()
+	t.Cleanup(func() { send.Close(); recv.Close(); <-done })
+	enc, dec := json.NewEncoder(send), json.NewDecoder(recv)
+	write := func(frame object) {
+		t.Helper()
+		frame["jsonrpc"] = "2.0"
+		if err := enc.Encode(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() object {
+		t.Helper()
+		var m object
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	endInput := func() []object {
+		t.Helper()
+		send.Close()
+		var frames []object
+		for {
+			var m object
+			err := dec.Decode(&m)
+			if err == io.EOF {
+				return frames
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames = append(frames, m)
+		}
+	}
+	return write, read, endInput
 }

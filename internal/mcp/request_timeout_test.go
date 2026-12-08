@@ -16,7 +16,7 @@ func TestRequestHardTimeoutDuringConfirmation(t *testing.T) {
 	defer clock.pause()()
 	select {
 	case <-ctx.Done():
-		if context.Cause(ctx) != errOperationTimeout {
+		if context.Cause(ctx) != ErrOperationTimeout {
 			t.Fatal(context.Cause(ctx))
 		}
 	case <-time.After(time.Second):

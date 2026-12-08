@@ -28,7 +28,7 @@ func (t *requestTimeout) arm(slot **time.Timer, duration time.Duration) {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if *slot == timer {
-			t.cancel(errOperationTimeout)
+			t.cancel(ErrOperationTimeout)
 		}
 	})
 	*slot = timer

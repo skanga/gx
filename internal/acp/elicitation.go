@@ -11,8 +11,7 @@ import (
 )
 
 func (s *server) editorElicitation(sessionID string) mcp.Confirmation {
-	return func(ctx context.Context, serverName string, form mcp.Form) (mcp.FormAnswer, error) {
-		var answer mcp.FormAnswer
+	return func(ctx context.Context, serverName string, form mcp.Form) (answer mcp.FormAnswer, err error) {
 		if err := ctx.Err(); err != nil {
 			return answer, err
 		}
@@ -44,6 +43,16 @@ func (s *server) editorElicitation(sessionID string) mcp.Confirmation {
 		if id := mcp.ToolCallID(ctx); id != "" {
 			params["toolCallId"] = id
 		}
+		if observer, ok := mcp.ObserverFrom(ctx).(*observedMCPStep); ok {
+			id := observer.beginInput(mcp.ToolCallID(ctx), serverName, params["message"].(string), form, seq)
+			defer func() {
+				waitErr := err
+				if errors.Is(context.Cause(ctx), mcp.ErrOperationTimeout) {
+					waitErr = mcp.ErrOperationTimeout
+				}
+				observer.endInput(id, form, answer, waitErr)
+			}()
+		}
 		if err := s.send(object{"id": seq, "method": "elicitation/create", "params": params}); err != nil {
 			return answer, err
 		}
@@ -57,7 +66,7 @@ func (s *server) editorElicitation(sessionID string) mcp.Confirmation {
 			if reply.Error != nil {
 				return answer, errors.New("invalid editor elicitation response")
 			}
-			answer, err := parseEditorAnswer(reply.Result, urlID != "")
+			answer, err = parseEditorAnswer(reply.Result, urlID != "")
 			if err == nil && answer.Action == "accept" && urlID != "" {
 				answer.OnComplete = func() { _ = s.send(object{"method": "elicitation/complete", "params": object{"elicitationId": urlID}}) }
 			}

@@ -65,6 +65,7 @@ type UpdateRestart interface {
 // TurnObserver receives events on the goroutine running one agent turn.
 type TurnObserver interface {
 	BeginStep(uint64)
+	MCPObserver() mcp.Observer
 	BeginTool(model.Call)
 	EndTool(model.Call, string, string, *model.Usage)
 	ToolResult(model.Call, string, string)
@@ -1381,7 +1382,14 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
 		}
 		if call.Name == "shell" && w.ShellSteering != nil {
+			var observer mcp.Observer
+			if a.Observer != nil {
+				observer = a.Observer.MCPObserver()
+			}
 			w.ShellSteering.Call = func(ctx context.Context, target, args string) mcpbridge.Reply {
+				if observer != nil {
+					ctx = mcp.WithObserver(ctx, observer)
+				}
 				return a.shellMCP(ctx, w, call.ID, permissionTurn, target, args)
 			}
 		}
@@ -1517,6 +1525,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if strings.HasPrefix(call.Name, "mcp_") || call.Name == "toolbox" {
 		execCtx = mcp.WithToolCallID(execCtx, call.ID)
+		if a.Observer != nil {
+			execCtx = mcp.WithObserver(execCtx, a.Observer.MCPObserver())
+		}
 	}
 	if a.ToolExecuting != nil {
 		a.ToolExecuting(call)

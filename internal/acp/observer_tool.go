@@ -79,8 +79,8 @@ func (t *observedTurn) EndPermission(call model.Call, decision string, err error
 }
 
 func (t *observedTurn) BeginApproval(callID, label string, externalID uint64) uint64 {
-	t.nextOperation++
-	data := object{"requestId": t.nextOperation, "kind": "approval", "callId": callID, "externalId": externalID, "server": nil, "questionCount": 0}
+	requestID := t.nextOperation.Add(1)
+	data := object{"requestId": requestID, "kind": "approval", "callId": callID, "externalId": externalID, "server": nil, "questionCount": 0}
 	b := captureBudget{remaining: observerContentLimit}
 	if t.capture {
 		data["prompt"] = b.text(label)
@@ -88,7 +88,7 @@ func (t *observedTurn) BeginApproval(callID, label string, externalID uint64) ui
 		data["questions"] = []object{}
 	}
 	t.emit("wait.start", data, b.truncated)
-	return t.nextOperation
+	return requestID
 }
 
 func (t *observedTurn) EndApproval(id uint64, outcome string, err error) {

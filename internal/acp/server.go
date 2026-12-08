@@ -111,6 +111,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
+	closing        atomic.Bool
 	listing        session.EditorListing
 	workspaceRoot  string
 	permissionMode string
@@ -159,6 +160,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
 	defer func() {
+		s.closing.Store(true)
 		cancel()
 		s.workers.Wait()
 		s.endSession("exit", nil)

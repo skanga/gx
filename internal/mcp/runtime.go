@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/model"
@@ -50,7 +51,7 @@ type Runtime struct {
 	failures        map[string]error
 }
 
-var errOperationTimeout = errors.New("MCP operation timeout")
+var ErrOperationTimeout = errors.New("MCP operation timeout")
 
 type catalogRefusal struct {
 	reason      string
@@ -802,7 +803,9 @@ func (r *Runtime) RunCommand(ctx context.Context, alias, args, reviewedSchema st
 	return r.runPrepared(ctx, alias, args, reviewedSchema, true, gate)
 }
 
-func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool, gate sync.Locker) (string, error) {
+var nextObservedRequest atomic.Uint64
+
+func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema string, command bool, gate sync.Locker) (output string, resultErr error) {
 	if _, err := object([]byte(args)); err != nil {
 		return "", errors.New("MCP tool arguments must be an object with unique fields")
 	}
@@ -859,6 +862,26 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			return answer, err
 		}
 	}
+	if observer := ObserverFrom(ctx); observer != nil {
+		transport := "stdio"
+		if c.http != nil {
+			transport = "http"
+		}
+		id := observer.BeginMCP(ToolCallID(ctx), m.Server, m.wireName, transport)
+		observer.MCPRequest(id, nextObservedRequest.Add(1))
+		defer func() {
+			status, errorName := "success", ""
+			switch {
+			case context.Cause(opCtx) == ErrOperationTimeout:
+				status = "failure"
+			case opCtx.Err() != nil || errors.Is(err, ErrInputCancelled):
+				status, errorName = "cancelled", "Cancelled"
+			case resultErr != nil:
+				status = "failure"
+			}
+			observer.EndMCP(id, status, errorName)
+		}()
+	}
 	if c.independentCalls() {
 		if c.http != nil {
 			stop := context.AfterFunc(c.http.ctx, func() { cancel(context.Canceled) })
@@ -906,7 +929,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 			}
 			return "", fmt.Errorf("MCP server '%s' ended the call: %s.", m.Server, round)
 		}
-		if context.Cause(opCtx) == errOperationTimeout {
+		if context.Cause(opCtx) == ErrOperationTimeout {
 			err = fmt.Errorf("gx stopped waiting for MCP server '%s': it did not answer within its operation timeout. The tool may have run. Raise operation_timeout_ms for this server in its MCP config if it needs longer.", m.Server)
 		}
 		// Interrupting the turn releases its stdio process. A cancellation

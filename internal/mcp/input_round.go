@@ -228,7 +228,7 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, m
 		if err != nil {
 			return nil, false, err
 		}
-		response, err := inputResponse(p, answer)
+		raw, err := p.CanonicalResponse(answer)
 		if err != nil {
 			return nil, false, err
 		}
@@ -237,10 +237,6 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, m
 		}
 		responses.Write(requests[i].key)
 		responses.WriteByte(':')
-		raw, err := json.Marshal(response)
-		if err != nil {
-			return nil, false, err
-		}
 		if len(raw) > 128<<10 {
 			return nil, false, malformedRound
 		}
@@ -269,4 +265,13 @@ func inputResponse(p Form, answer FormAnswer) (map[string]any, error) {
 		return nil, unsupportedInput
 	}
 	return response, nil
+}
+
+// CanonicalResponse validates an editor answer and encodes the fields sent to the MCP server.
+func (p Form) CanonicalResponse(answer FormAnswer) ([]byte, error) {
+	response, err := inputResponse(p, answer)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(response)
 }

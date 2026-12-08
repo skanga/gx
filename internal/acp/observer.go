@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/agent"
@@ -39,7 +40,8 @@ type observedTurn struct {
 	parentID, workID               *string
 	sessionID, executionID, turnID string
 	capture                        bool
-	step, nextModel, nextOperation uint64
+	step, nextModel                uint64
+	nextOperation                  atomic.Uint64
 }
 
 var observerTurnID = regexp.MustCompile("^[a-zA-Z0-9._-]{1,128}$")
@@ -86,9 +88,16 @@ func (s *server) startObservedTurn(hooks *observerHooks, rootID, sessionID strin
 }
 
 func (t *observedTurn) emit(kind string, data object, truncated bool) {
+	t.emitAt(t.step, kind, data, truncated)
+}
+
+func (t *observedTurn) emitAt(step uint64, kind string, data object, truncated bool) {
+	if t.server.closing.Load() {
+		return
+	}
 	_ = t.server.send(object{"method": "libfx/hook", "params": object{
 		"version": 1, "sessionId": t.sessionID, "rootSessionId": t.rootID, "sourceSessionId": t.parentID, "parentSessionId": t.parentID, "workId": t.workID,
-		"turnId": t.turnID, "executionId": t.executionID, "stepIndex": t.step, "timestamp": time.Now().UnixMilli(),
+		"turnId": t.turnID, "executionId": t.executionID, "stepIndex": step, "timestamp": time.Now().UnixMilli(),
 		"type": kind, "data": data, "contentCaptured": t.capture, "contentTruncated": truncated,
 	}})
 }
