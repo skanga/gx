@@ -966,7 +966,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                             return
                     rejected_child_calls.append((model, prompt))
                     assert release_rejection.wait(12)
-                    if len(rejected_child_calls) == 3:
+                    if len(rejected_child_calls) in (3, 7):
                         assert release_rejected_retry.wait(12)
                     if "Work through the open picker" in json.dumps(prompt[-1]):
                         reviewer_started_during_pick.set()
@@ -8831,10 +8831,18 @@ def check_rejected_child():
     t.expect(b"gx> ")
     t.close()
     t = Terminal(True, model="native-model", extra_env=env, second_http=True)
+    release_rejected_retry.clear()
     t.send(b"Start reviewer after the model change")
     t.expect(card)
     os.write(t.fd,b"1")
     t.wait_for(lambda:len(rejected_child_calls)==7,"retry keeps the child's saved model")
+    # The recovery card can redraw while its first request settles. Hold the
+    # retry and leave/reenter the transcript before waiting for its new card.
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    os.write(t.fd,b"\x0f")
+    t.expect(b"\x1b[?1049l")
+    release_rejected_retry.set()
     t.expect(card)
     assert [m for m,_ in rejected_child_calls[5:7]]==["native-model","native-model"]
     os.write(t.fd,b"4")
