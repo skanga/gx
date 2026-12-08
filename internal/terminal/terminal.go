@@ -2,6 +2,7 @@
 package terminal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -860,8 +861,9 @@ func (t *Terminal) switchSession(next *session.Session) error {
 			next.Close()
 			return err
 		}
-		id := target.SavedModel(next)
-		return t.activateSessionWithProvider(next, id, target)
+		if target != current {
+			return t.activateSessionWithProvider(next, target.SavedModel(next), target)
+		}
 	}
 	id := t.resumedModel(next)
 	if c, ok := t.Agent.Provider.(*provider.Client); ok && provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
@@ -871,6 +873,24 @@ func (t *Terminal) switchSession(next *session.Session) error {
 		}
 	}
 	return t.activateSession(next, id)
+}
+
+// Keep a launch override on the client and the underlying model preference in the session.
+func (t *Terminal) durableStartupModel(c *provider.Client) string {
+	s := t.Agent.Session
+	if t.launchModel == "" || provider.OverridesSessionConnection(s.SavedConnection(), t.ExplicitProvider) {
+		return t.Model
+	}
+	if id := cmp.Or(c.SavedModel(s), s.AgentProfile().Model, t.profileModel); id != "" {
+		return id
+	}
+	if c.Protocol == "gateway" {
+		return provider.GatewayDefaultModel
+	}
+	if c.Protocol == "google" && c.Connection == nil {
+		return provider.GoogleDefaultModel
+	}
+	return ""
 }
 
 func (t *Terminal) resumedModel(next *session.Session) string {
@@ -1242,7 +1262,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		next, storeErr := session.OpenConversation(t.Storage, t.Repo)
 		err := next.SetAgentProfile(t.Agent.Session.AgentProfile())
 		if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
-			if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil {
+			if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil || t.launchModel != "" {
 				err = next.SetModel(c.SessionConnectionID(), id)
 			}
 		}
@@ -1432,15 +1452,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		client.UltrafastMode = t.ultrafastMode
 		client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 	}
-	t.launchModel = t.Model
-	if c, ok := t.Agent.Provider.(*provider.Client); ok && t.launchModel == "" {
+	if t.LaunchDefaults.ModelOverride {
+		t.launchModel = t.Model
+	}
+	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
 		t.profileModel, err = profile.Model(t.Storage, c.ConnectionID())
 		if err != nil {
 			return err
 		}
-		t.Model = t.profileModel
-		c.Model = t.Model
+		if t.Model == "" {
+			t.Model = t.profileModel
+			c.Model = t.Model
+		}
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok && resumed {
 		t.Model = t.resumedModel(t.Agent.Session)
@@ -1466,8 +1490,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				speed = &standard
 			}
 		}
-		if c.Connection != nil || t.Model != "" && (t.launchModel == "" || c.Protocol == "gateway" || c.Protocol == "grok" || provider.OverridesSessionConnection(t.Agent.Session.SavedConnection(), t.ExplicitProvider)) {
-			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), t.Model, "", speed, ""); err != nil {
+		savedModel := t.durableStartupModel(c)
+		if c.Connection != nil || savedModel != "" || t.launchModel != "" {
+			if err := t.Agent.Session.SetModelOptions(c.SessionConnectionID(), savedModel, "", speed, ""); err != nil {
 				return err
 			}
 		}

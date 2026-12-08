@@ -8924,6 +8924,54 @@ for env_model, model_flags, expected in [
     assert requests[-1]["model"] == expected, requests[-1]["model"]
     host.close(terminate=True)
 
+# A run-only model can carry a conversation across /new. A later launch
+# restores the durable choice even after the provider default changes.
+for protocol in ("chat", "codex", "local"):
+    model_state = tmp / ("model-restart-" + protocol)
+    model_state.mkdir()
+    model_env = {"GX_HOME": str(model_state)}
+    model_settings = model_state / "settings.json"
+    config = {"models": {protocol: "original-default"}}
+    if protocol == "local":
+        model_env["GX_FIXTURE_CONFIGURED_HTTP"] = "1"
+        port = server.server_port if server else 80
+        config["providers"] = {"local": {"protocol": "openai-chat-completions",
+            "base_url": f"http://127.0.0.1:{port}/v1", "auth": {"type": "none"}}}
+    model_settings.write_text(json.dumps(config))
+    host = Terminal(model="run-only", extra_env=model_env)
+    exchange(host, "Use the run model.")
+    assert requests[-1]["model"] == "run-only"
+    before = set(model_state.glob("sessions/*/*.json"))
+    host.send(b"/new")
+    host.expect(b"Started a new session.")
+    host.expect(b"gx> ")
+    exchange(host, "Keep using the run model.")
+    assert requests[-1]["model"] == "run-only"
+    host.close()
+    snapshot, = set(model_state.glob("sessions/*/*.json")) - before
+    sid = snapshot.stem
+    config["models"][protocol] = "later-default"
+    model_settings.write_text(json.dumps(config))
+    host = Terminal(flags=("--resume", sid), model="", extra_env=model_env)
+    exchange(host, "Use the model saved with the conversation.")
+    assert requests[-1]["model"] == "original-default", requests[-1]["model"]
+    host.close(resume_id=sid)
+
+    # Resuming another conversation from a named profile uses the target's
+    # saved selection. A process model override is shared across that switch.
+    profile_dir = model_state / "agents" / "reader"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "profile.json").write_text(json.dumps({"description": "Reader", "model": "reader-model"}))
+    for run_model, expected in [("", "original-default"), ("run-pick", "run-pick")]:
+        host = Terminal(flags=("--profile", "reader"), model=run_model, extra_env=model_env)
+        host.send(("/resume " + sid).encode())
+        host.expect(b"Resumed " + sid.encode())
+        host.expect(b"gx> ")
+        exchange(host, "Read with the resumed session model.")
+        assert requests[-1]["model"] == expected, requests[-1]["model"]
+        host.close(resume_id=sid)
+protocol = "chat"
+
 t = Terminal()
 exchange(t, "First turn on chat.")
 t.send(b"/login")

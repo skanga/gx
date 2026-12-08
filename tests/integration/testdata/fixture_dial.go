@@ -62,4 +62,9 @@ func init() {
 		}
 		return fixtureConn{os.NewFile(uintptr(r), "model reply"), os.NewFile(uintptr(w), "model request")}, nil
 	}
+	if os.Getenv("GX_FIXTURE_CONFIGURED_HTTP") == "1" {
+		// Configured providers install a network dialer on a standard transport.
+		// Supply the pipe transport as a custom RoundTripper for these tests.
+		http.DefaultTransport = struct{ http.RoundTripper }{transport}
+	}
 }
