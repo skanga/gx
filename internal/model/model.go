@@ -194,6 +194,7 @@ type Message struct {
 	SkillLoad        *SkillLoadNotice `json:",omitempty"`
 	SkillContext     string           `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
 	ContextNote      string           `json:",omitempty"` // Local hook or tool guidance projected into provider history.
+	OpensPromptTurn  bool             `json:"-"`          // Distinguishes the original user prompt from projected steering and recovery notes.
 	ToolTextLimit    uint64           `json:"-"`          // Request limit shared by the tool preview and any image notice.
 	ToolImageHandle  string           `json:",omitempty"`
 	Images           []Image          `json:",omitempty"`

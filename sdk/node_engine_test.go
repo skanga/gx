@@ -66,7 +66,7 @@ func TestNodeEngineTurns(t *testing.T) {
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/v1/models" {
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","input_modalities":["text","image"]}]}`))}, nil
 			}
 			body, err := io.ReadAll(r.Body)
 			if err != nil {

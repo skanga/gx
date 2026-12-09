@@ -248,3 +248,55 @@ func (c *Client) projectVisionReferences(name string, history []model.Message) [
 	}
 	return history
 }
+
+// Session projections identify real prompts. Callers supplying plain messages
+// use the last user message as the beginning of their current turn.
+func currentPromptIndex(history []model.Message) int {
+	lastUser := -1
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			if history[i].OpensPromptTurn {
+				return i
+			}
+			if lastUser < 0 {
+				lastUser = i
+			}
+		}
+	}
+	return max(lastUser, 0)
+}
+
+func hasPromptImages(history []model.Message) bool {
+	return slices.ContainsFunc(history, func(m model.Message) bool { return m.Role == "user" && len(m.Images) > 0 })
+}
+
+// A model switch can make earlier attachments unavailable on the next
+// request. Retain their original turn and explain each omission in place.
+func projectEarlierImages(history []model.Message, current int, supported *bool) []model.Message {
+	if supported != nil && *supported {
+		return history
+	}
+	reason := "gx could not confirm image input support for this model (the model is not listed in the model catalog, or the catalog is unavailable). It stays in this session and can be sent again once support is confirmed; until then, ask the user to describe it if you need it."
+	if supported != nil {
+		reason = "this model does not accept inline images and no vision fallback is available. Ask the user to describe it or switch to a vision-capable model if you need it."
+	}
+	var out []model.Message
+	for i, m := range history[:current] {
+		if m.Role != "user" || len(m.Images) == 0 {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(history)
+		}
+		var note strings.Builder
+		for _, im := range m.Images {
+			fmt.Fprintf(&note, "[Image #%d was not sent with this request: %s]\n", im.ID, reason)
+		}
+		out[i].Images = nil
+		out[i].Content = note.String() + m.Content
+	}
+	if out == nil {
+		return history
+	}
+	return out
+}

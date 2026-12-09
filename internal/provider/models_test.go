@@ -120,13 +120,14 @@ func TestRebuiltRequestCapacity(t *testing.T) {
 			}
 			tokens := uint32(estimateTokens(body))
 			const reserve = 80
+			native := true
 			for _, tc := range []struct {
 				window uint32
 				send   bool
 			}{
 				{tokens + reserve - 1, false}, {tokens + reserve, true}, {tokens + reserve + 1, true}, {0, true},
 			} {
-				c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), models: map[string]Capabilities{"fixture": {ContextWindow: tc.window, MaxOutputTokens: reserve}}})
+				c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), models: map[string]Capabilities{"fixture": {ContextWindow: tc.window, MaxOutputTokens: reserve, ImageInput: &native}}})
 				before := calls
 				_, err := c.TurnAfterCompaction(context.Background(), h, tools, nil)
 				if tc.send {

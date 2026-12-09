@@ -142,3 +142,38 @@ func TestTurnRoutesToolImageThroughConfiguredVision(t *testing.T) {
 		t.Fatal(request)
 	}
 }
+
+func TestImageGateDistinguishesNewAttachmentsFromEarlierTurns(t *testing.T) {
+	no := false
+	for _, tc := range []struct {
+		model  string
+		reason string
+	}{{"text", "no vision fallback"}, {"absent", "verify image support"}} {
+		t.Run(tc.model, func(t *testing.T) {
+			c := Client{Model: tc.model, Connection: &profile.ModProvider{
+				Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1",
+				Models: []profile.ConnectionModel{{ID: "text", Vision: &no}},
+			}}
+			requests := 0
+			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				b, err := io.ReadAll(r.Body)
+				if err != nil || !strings.Contains(string(b), "[Image #42 was not sent with this request") || strings.Contains(string(b), "data:image/") {
+					t.Errorf("wrong historical image projection: %s, %v", b, err)
+				}
+				io.WriteString(w, events(chatStop, "[DONE]"))
+			}))
+			history := []model.Message{
+				{Role: "user", Content: "screenshot", OpensPromptTurn: true, Images: []model.Image{{ID: 42, MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}},
+				{Role: "user", Content: "additional hook context"},
+			}
+			if _, err := c.Turn(context.Background(), history, nil, nil); err == nil || !strings.Contains(err.Error(), tc.reason) || requests != 0 {
+				t.Fatalf("current attachment made %d requests, error %v", requests, err)
+			}
+			history = append(history, model.Message{Role: "assistant", Content: "previous turn ended"}, model.Message{Role: "user", OpensPromptTurn: true, Content: "continue"})
+			if _, err := c.Turn(context.Background(), history, nil, nil); err != nil || requests != 1 || len(history[0].Images) != 1 {
+				t.Fatalf("earlier attachment made %d requests, error %v", requests, err)
+			}
+		})
+	}
+}

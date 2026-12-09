@@ -317,6 +317,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	var stopped *model.InterruptionDetails
 	for i, m := range messages {
 		if m.Role == "user" {
+			m.OpensPromptTurn = true
 			stopped = nil
 			if m.ImportedInterruption {
 				stopped = m.InterruptionDetails
@@ -537,7 +538,9 @@ func renderCheckpoint(state snapshot, index int, archiveReferences bool) []model
 		}
 	}
 	if c.Folded && openUser >= 0 && openUser < start {
-		history = appendPromptContext(history, state.Messages[openUser])
+		m := state.Messages[openUser]
+		m.OpensPromptTurn = true
+		history = appendPromptContext(history, m)
 	}
 	if archiveReferences && c.Folded {
 		fmt.Fprintf(&b, "Earlier compactions L1 through L%d are available with read_tool_result. Search by text or open a record by ID.\n", index)
@@ -574,6 +577,7 @@ func renderCheckpoint(state snapshot, index int, archiveReferences bool) []model
 			}
 		}
 		if start+i == openUser {
+			m.OpensPromptTurn = true
 			history = appendPromptContext(history, m)
 			continue
 		}
@@ -744,7 +748,9 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 	if raw[start].Role != "user" {
 		for i := start - 1; i >= 0; i-- {
 			if raw[i].Role == "user" {
-				older = appendPromptContext(older, raw[i])
+				m := raw[i]
+				m.OpensPromptTurn = true
+				older = appendPromptContext(older, m)
 				break
 			}
 		}

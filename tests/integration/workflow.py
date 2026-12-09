@@ -165,7 +165,7 @@ release_child_answer = threading.Event()
 release_markdown = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
-chat_catalog = [{"id": "local-chat"}]
+chat_catalog = [{"id": "local-chat"}, {"id": "fixture", "input_modalities": ["text", "image"]}]
 overflow_at = None
 summary_requests = []
 summary_replies = []
@@ -6736,6 +6736,8 @@ t.close(terminate=True)
 
 # The picker and the typed command use the same model checks. A post-switch
 # hook observes the committed choice and supplies context for just one turn.
+switch_catalog = chat_catalog
+chat_catalog = [{"id": "local-chat"}]
 switch_home = tmp / "model-switch-hooks"
 switch_home.mkdir()
 switch_env = {"GX_HOME": str(switch_home), "AI_AGENT": ""}
@@ -6775,6 +6777,7 @@ events = [json.loads(line) for line in (switch_home / "events").read_text().spli
 assert [e["hook_event_name"] for e in events] == ["PreModelSwitch", "PreModelSwitch", "PostModelSwitch"]
 assert all((e["old_model"], e["new_model"], e["fx_surface"], e["permission_mode"]) ==
            ("fixture", "local-chat", "interactive", "") for e in events)
+chat_catalog = switch_catalog
 t.close(terminate=True)
 
 # A compound choice checks effort, speed, then model without a partial commit.
@@ -7064,6 +7067,8 @@ def checked_image_prompt(parts, images):
         assert path.read_bytes() == data
     return text
 
+native_image_catalog = chat_catalog
+chat_catalog = [{"id": "fixture", "input_modalities": ["text", "image"]}]
 # Capture pasted files immediately. A path typed in the same draft is
 # resolved when Enter submits, preserving the order and surrounding text.
 first_file = repo / "pasted image.PNG"
@@ -7112,10 +7117,28 @@ for resumed in (False, True):
     assert Path(saved).read_bytes() == wide_png
     assert [p["image_url"]["url"] for p in attachment_parts[1:]] == ["data:image/png;base64," + pixel]
     t.close()
+# A later turn keeps the original screenshots when model capabilities change.
+saved_native_rows = chat_catalog
+chat_catalog = [{"id": "text-reader", "input_modalities": ["text"]}]
+for model_id, reason in [("text-reader", "no vision fallback"), ("unlisted-reader", "could not confirm image input support")]:
+    requests.clear()
+    t = Terminal(resume=True, model=model_id, extra_env=wide_env)
+    t.send(b"Recall my original two attachments.")
+    t.expect(b"Session continued.")
+    messages = requests[-1]["messages"]
+    earlier = next(m["content"] for m in messages if m["role"] == "user" and "Inspect both attachments." in str(m["content"]))
+    assert reason in earlier and "[Image #1 was not sent" in earlier and "[Image #2 was not sent" in earlier, earlier
+    assert "data:image" not in json.dumps(messages)
+    t.close()
+chat_catalog = saved_native_rows
+requests.clear()
+t = Terminal(resume=True, model="fixture", extra_env=wide_env)
+t.send(b"Look again using the original model.")
+t.expect(b"Session continued.")
+assert "data:image/png;base64," + pixel in json.dumps(requests[-1])
+t.close()
 requests.clear()
 
-native_image_catalog = chat_catalog
-chat_catalog = [{"id": "fixture", "input_modalities": ["text", "image"]}]
 # Re-open a session copy through the normal read_file approval/execution
 # path. The digest filename has no extension and the source is already gone.
 saved_png = json.loads(parts[0]["text"].splitlines()[0].split(" is saved at ", 1)[1][:-2])

@@ -423,18 +423,13 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
-	if format == nil {
-		if c.Connection != nil && c.Connection.VisionModel != "" {
-			meta := c.Connection.ModelMetadata(name)
-			if meta.ID == "" && meta.Vision == nil && !c.Connection.HasDefaults && slices.ContainsFunc(history, func(m model.Message) bool { return m.Role == "user" && len(m.Images) > 0 }) {
-				return zero, errors.New("image input capability is unknown for the selected model")
-			}
-		}
-		history = c.projectVisionReferences(name, history)
+	current := len(history)
+	if purpose == conversationRequest {
+		current = currentPromptIndex(history)
 	}
 	var usable uint64
 	var supported *bool
-	if rebuilt || hasToolImages(history) {
+	if rebuilt || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -445,6 +440,15 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		supported = caps.ImageInput
 	}
 	if format == nil {
+		if c.textOnlyModel(name) {
+			history = c.projectVisionReferences(name, history)
+		} else if (supported == nil || !*supported) && hasPromptImages(history[current:]) {
+			if supported == nil {
+				return zero, errors.New("Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image.")
+			}
+			return zero, errors.New("this model does not accept inline images and no vision fallback is available")
+		}
+		history = projectEarlierImages(history, current, supported)
 		history = projectToolImageRoute(history, supported, c.textOnlyModel(name))
 		history = projectRequestImages(history)
 	}

@@ -36,6 +36,14 @@ func TestImageSizeRejectionLearnsLimitForModel(t *testing.T) {
 			}}}
 			c := Client{Protocol: protocol, Model: "small", BaseURL: "http://fixture", APIKey: "fixture"}
 			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if protocol == "chat" {
+						io.WriteString(w, `{"data":[{"id":"small","input_modalities":["image"]},{"id":"other","input_modalities":["image"]}]}`)
+					} else {
+						io.WriteString(w, `{"models":[{"slug":"small","visibility":"list","supported_in_api":true,"input_modalities":["image"]},{"slug":"other","visibility":"list","supported_in_api":true,"input_modalities":["image"]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`)
+					}
+					return
+				}
 				body, _ := io.ReadAll(r.Body)
 				var req map[string]any
 				if err := json.Unmarshal(body, &req); err != nil {
@@ -162,9 +170,9 @@ func TestReportedUsageCalibratesSameImagesAfterResume(t *testing.T) {
 			httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/models" {
 					if protocol == "chat" {
-						io.WriteString(w, `{"data":[{"id":"fixture","context_window":10000}]}`)
+						io.WriteString(w, `{"data":[{"id":"fixture","context_window":10000,"input_modalities":["text","image"]}]}`)
 					} else {
-						io.WriteString(w, `{"models":[{"slug":"fixture","supported_in_api":true,"visibility":"list","context_window":10000},{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`)
+						io.WriteString(w, `{"models":[{"slug":"fixture","supported_in_api":true,"visibility":"list","context_window":10000,"input_modalities":["text","image"]},{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`)
 					}
 					return
 				}
