@@ -22,11 +22,12 @@ import (
 // The preview and result order belong to the transcript. The authenticated
 // sidecar body in Operation.Result is available through the original handle.
 type legacyToolResult struct {
-	RunningAtInterruption bool           `json:",omitempty"`
-	CancelledCommand      bool           `json:",omitempty"`
-	CancelledWait         bool           `json:",omitempty"`
-	WaitedFor             string         `json:",omitempty"`
-	Files                 []FileEvidence `json:",omitempty"`
+	RunningAtInterruption bool                        `json:",omitempty"`
+	CheckpointCommand     *checkpointCancelledCommand `json:",omitempty"`
+	CancelledCommand      bool                        `json:",omitempty"`
+	CancelledWait         bool                        `json:",omitempty"`
+	WaitedFor             string                      `json:",omitempty"`
+	Files                 []FileEvidence              `json:",omitempty"`
 	InspectResult
 	ProviderResult json.RawMessage
 	Order          int
@@ -123,13 +124,18 @@ func (s *Session) importInterruptedTool(artifacts fxArtifacts, call model.Call, 
 			return Operation{}, model.Message{}, err
 		}
 	}
+	op, result := interruptedToolResult(call, r)
+	return op, result, nil
+}
+
+func interruptedToolResult(call model.Call, r *legacyToolResult) (Operation, model.Message) {
 	output := "aborted by user"
-	if r.ReplayFile != "" {
+	if r.ReplayFile != "" || r.CheckpointCommand != nil && (legacyReplayName.MatchString(r.Replay) || fxBlobReplay.MatchString(r.Replay)) {
 		output = cancelledCommandReceipt(r.Replay)
 	}
 	r.InspectResult = InspectResult{ResultMetadata: &ResultMetadata{}, ID: call.ID, Name: call.Name, Status: "failure", Output: output, StoredBytes: len(output), OutputBytes: len(output)}
 	op := Operation{Call: call, Status: "cancelled", Result: output, Legacy: r}
-	return op, model.Message{Role: "tool", ToolCallID: call.ID, Content: output, ToolFailed: true, InterruptedTool: true}, nil
+	return op, model.Message{Role: "tool", ToolCallID: call.ID, Content: output, ToolFailed: true, InterruptedTool: true}
 }
 
 func (op Operation) modelOutput() string {

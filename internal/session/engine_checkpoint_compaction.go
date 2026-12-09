@@ -24,6 +24,16 @@ func (t *checkpointTurn) UnmarshalJSON(b []byte) error {
 		*t = checkpointTurn{Kind: tag.Kind, CompactedSummary: summary}
 		return nil
 	}
+	if tag.Kind == "interrupted" {
+		var required struct {
+			Assistant json.RawMessage
+			ToolCall  json.RawMessage `json:"tool_call"`
+		}
+		if json.Unmarshal(b, &required) != nil || required.Assistant == nil || required.ToolCall == nil {
+			return invalidCheckpoint
+		}
+		t.checkpointInterruption = &checkpointInterruption{}
+	}
 	type plain checkpointTurn
 	return json.Unmarshal(b, (*plain)(t))
 }

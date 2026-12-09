@@ -144,7 +144,7 @@ func openAgent(opts Options) (*agent.Agent, error) {
 // ID identifies the session for a later Open with the same workspace and profile.
 func (e *Engine) ID() string { return e.a.Session.ID() }
 
-// Checkpoint exports the completed history as a self-contained FXCP checkpoint.
+// Checkpoint exports completed and interrupted turns from an idle engine.
 func (e *Engine) Checkpoint() ([]byte, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

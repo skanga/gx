@@ -212,3 +212,28 @@ func TestFXLegacyCheckpointWithInlineImage(t *testing.T) {
 		t.Fatal("legacy images changed after checkpoint transfer")
 	}
 }
+
+func TestInterruptedFXCheckpointTransfer(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-interrupted.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		m := s.Messages()
+		if !s.state.Interrupted || len(m) != 10 || !m[0].ImportedInterruption || !m[1].ImportedInterruption || m[1].InterruptionDetails.TerminalReason != "failed" || len(m[1].InterruptionDetails.CompletedTools) != 2 || m[5].Content != "working" || !m[6].InterruptedTool || m[6].ToolCallID != "pending" {
+			t.Fatalf("restored interrupted turns: %+v", m)
+		}
+		if len(s.state.TurnSeals) != 3 || !s.state.TurnSeals[0].Interrupted || !s.state.TurnSeals[1].Interrupted || !s.state.TurnSeals[2].Interrupted {
+			t.Fatal("interrupted turns lost their boundaries")
+		}
+		if !m[7].InterruptionDetails.EmptyReply || m[9].TurnSummary.CancellationOrigin != "compaction" || !strings.Contains(m[9].Content, "<command_output_handle>") {
+			t.Fatalf("lost cancelled command: %+v", m[9])
+		}
+		history := s.ContextMessages()
+		if history[1].Content != "The previous response ended before completion." || history[2].Content != fxAbortedTurnContext || history[7].Content != "working\n\nInterrupted by user after completing 2 tool calls: read_file, read_file." {
+			t.Fatalf("interrupted history: %+v", history)
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}

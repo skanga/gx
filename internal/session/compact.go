@@ -285,7 +285,20 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	var note string
 	left := 0
 	var turn uint64
+	var stopped *model.InterruptionDetails
 	for i, m := range messages {
+		if m.Role == "user" {
+			stopped = nil
+			if m.ImportedInterruption {
+				stopped = m.InterruptionDetails
+				if stopped == nil {
+					stopped = &model.InterruptionDetails{}
+				}
+			}
+		}
+		if stopped != nil && m.Role == "assistant" && m.InterruptedTool {
+			m.Content = interruptedAssistantContent(m.Content, stopped.CompletedTools, true)
+		}
 		var recoveredResults []model.Message
 		if recovered := m.RecoveredGatewayMessages(); len(recovered) > 0 {
 			m, recoveredResults = recovered[0], recovered[1:]
@@ -406,8 +419,16 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		if runtimeUpdate != "" {
 			history = append(history, runtimeUpdateMessage(runtimeUpdate))
 		}
+		end := i+1 == len(messages) || messages[i+1].Role == "user"
+		closed := stopped != nil && end && (i+1 == len(messages) || messages[i+1].Content != fxResumedRequestPrompt) && !m.InterruptedTool
+		if closed {
+			partial = interruptedAssistantContent(partial, stopped.CompletedTools, false)
+		}
 		if partial != "" {
 			history = append(history, model.Message{Role: "assistant", Content: partial})
+		}
+		if closed {
+			history = append(history, model.Message{Role: "user", Content: fxAbortedTurnContext})
 		}
 	}
 	return history
@@ -824,4 +845,21 @@ func completedExchange(messages []model.Message) bool {
 		}
 	}
 	return true
+}
+
+func interruptedAssistantContent(partial string, completed []string, withCall bool) string {
+	trailer := "The previous response ended before completion."
+	if len(completed) > 0 {
+		unit := "tool calls"
+		if len(completed) == 1 {
+			unit = "tool call"
+		}
+		trailer = fmt.Sprintf("Interrupted by user after completing %d %s: %s.", len(completed), unit, strings.Join(completed, ", "))
+	} else if withCall {
+		return partial
+	}
+	if partial == "" {
+		return trailer
+	}
+	return partial + "\n\n" + trailer
 }

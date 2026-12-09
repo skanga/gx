@@ -319,7 +319,7 @@ interrupt a turn. To continue the conversation later, save `engine.ID()` and
 pass it as `SessionID` when opening the same workspace, state directory and
 provider. The saved session supplies the model if you omit it on reopen.
 
-To transfer completed history to a fresh session, call `engine.Checkpoint()`
+To transfer completed and interrupted turns to a fresh session, call `engine.Checkpoint()`
 while the engine is idle and pass the returned bytes as `sdk.Options.Checkpoint`.
 If an fx version 3 or 4 checkpoint names an image in your store, supply
 `ReadCheckpointImage func(string) ([]byte, error)`. The callback receives
@@ -380,7 +380,7 @@ Use `engine.resume()` to continue. For a deadline, pass `{ yieldAt }` to
 `prompt()` or `resume()` with a Unix timestamp in milliseconds. Each
 invocation can send its first model request even when the deadline has passed.
 
-To move completed text and image turns to a fresh profile, call
+To move completed or interrupted text and image turns to a fresh profile, call
 `const checkpoint = await engine.checkpoint()` while the engine is idle.
 Pass the returned bytes as `checkpoint` when creating the next engine.
 Checkpoints have a 4 MiB limit. They can carry completed local tool calls,
@@ -390,7 +390,7 @@ context notes. Otherwise it writes version 3 for dropped images and version 2
 for self-contained history. To restore an fx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an
-`ArrayBuffer` or typed view, synchronously or asynchronously. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.
+`ArrayBuffer` or typed view, synchronously or asynchronously. An interrupted turn retains its partial reply and records the in-flight tool as aborted. Captured command logs stay with the original session. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.
 
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is

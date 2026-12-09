@@ -40,6 +40,7 @@ type checkpointUser struct {
 }
 type checkpointTurn struct {
 	*CompactedSummary
+	*checkpointInterruption
 	Kind      string               `json:"kind"`
 	User      *checkpointUser      `json:"user,omitempty"`
 	Assistant *string              `json:"assistant,omitempty"`
@@ -77,6 +78,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 	version := uint16(2)
 	var blobs [][]byte
 	size := checkpointHeader + 8
+	ops := s.state.operationIndex()
 	for i := 0; i < len(msgs); {
 		if len(h.History) >= 1024 {
 			return nil, errors.New("engine checkpoint is too large")
@@ -96,6 +98,9 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			}
 		}
 		execution.addBoundaryNotes(*u)
+		var pending *checkpointCall
+		var command *checkpointCancelledCommand
+		var partial string
 		for i < len(msgs) && (len(msgs[i].Calls) > 0 || msgs[i].StandaloneResponse) {
 			if msgs[i].StandaloneResponse && len(msgs[i].Calls) == 0 {
 				final, step, err := splitHostedCheckpoint(msgs[i])
@@ -111,6 +116,29 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 				continue
 			}
 			req := &msgs[i]
+			if len(req.Calls) == 1 && interruptedCheckpointCall(msgs, i, ops[req.Calls[0].ID]) {
+				c := req.Calls[0]
+				pending = &checkpointCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+				op := ops[c.ID]
+				if saved := op.Legacy; saved != nil {
+					command = saved.CheckpointCommand
+					if saved.CancelledCommand && command == nil && pending.isCapturedCommand() {
+						command = &checkpointCancelledCommand{Replay: &checkpointOutputReplay{Kind: "unavailable"}}
+					}
+					if saved.ProviderResult != nil && json.Unmarshal(saved.ProviderResult, &pending.ProviderResult) != nil {
+						return nil, invalidCheckpoint
+					}
+				} else if op.CommandResult != nil && op.CommandResult.OutputFile != nil && pending.isCapturedCommand() {
+					command = &checkpointCancelledCommand{Replay: &checkpointOutputReplay{Kind: "unavailable"}}
+				}
+
+				partial = req.Content
+				i++
+				if i < len(msgs) && msgs[i].Role == "tool" && msgs[i].ToolCallID == c.ID {
+					i++
+				}
+				break
+			}
 			end := i + 1 + len(req.Calls)
 			if end > len(msgs) {
 				return nil, unsupportedHistory
@@ -149,15 +177,43 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			}
 			i = end
 		}
-		if i == len(msgs) {
-			return nil, unsupportedHistory
+		turn := checkpointTurn{Kind: "assistant", Execution: &execution}
+		if i == len(msgs) || msgs[i].Role == "user" {
+			if i == len(msgs) && !s.state.Interrupted {
+				return nil, unsupportedHistory
+			}
+			last := msgs[i-1]
+			if partial == "" {
+				partial = last.InterruptedReply
+			}
+			turn.setInterruption(*u, last, pending, partial)
+			turn.Command = command
+			if err := turn.validateInterruption(); err != nil {
+				return nil, err
+			}
+		} else {
+			a := &msgs[i]
+			if pending != nil || !a.EndsTurn() {
+				return nil, unsupportedHistory
+			}
+			i++
+			final, hosted, err := splitHostedCheckpoint(*a)
+			if err != nil {
+				return nil, err
+			}
+			if hosted != nil {
+				execution.Steps = append(execution.Steps, *hosted)
+			}
+			turn.Replay, err = encodeCheckpointReplay(&final)
+			if err != nil {
+				return nil, err
+			}
+			turn.Assistant = &a.Content
 		}
-		a := &msgs[i]
-		i++
-		if !a.EndsTurn() {
-			return nil, unsupportedHistory
+		size += len(u.Content)
+		if turn.Assistant != nil {
+			size += len(*turn.Assistant)
 		}
-		size += len(u.Content) + len(a.Content)
 		if size > maxEngineCheckpoint {
 			return nil, errors.New("engine checkpoint is too large")
 		}
@@ -184,21 +240,11 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			sum := sha256.Sum256(raw)
 			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
 		}
-		final, hosted, err := splitHostedCheckpoint(*a)
-		if err != nil {
-			return nil, err
-		}
-		if hosted != nil {
-			execution.Steps = append(execution.Steps, *hosted)
-		}
-		replay, err := encodeCheckpointReplay(&final)
-		if err != nil {
-			return nil, err
-		}
 		if execution.Version >= 11 {
 			version = 4
 		}
-		h.History = append(h.History, checkpointTurn{Replay: replay, Kind: "assistant", User: &user, Assistant: &a.Content, Execution: &execution})
+		turn.User = &user
+		h.History = append(h.History, turn)
 	}
 	data, err := json.Marshal(h)
 	if err != nil {
@@ -289,7 +335,17 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			h.checkpoints = []Checkpoint{c}
 			continue
 		}
-		if t.Kind != "assistant" || t.Assistant == nil || t.User == nil || t.Execution == nil || t.User.Text == nil || t.User.Images == nil {
+		if t.Kind == "interrupted" {
+			if err := t.validateInterruption(); err != nil {
+				return h, nil, err
+			}
+			if t.Execution == nil {
+				t.Execution = &checkpointExecution{Version: 1, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+			}
+		} else if t.Kind != "assistant" || t.Assistant == nil || t.checkpointInterruption != nil {
+			return h, nil, invalidCheckpoint
+		}
+		if t.User == nil || t.Execution == nil || t.User.Text == nil || t.User.Images == nil {
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
@@ -393,6 +449,12 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 				prev = *note.After
 			}
 		}
+		if t.Kind == "interrupted" {
+			if err := t.restoreInterruption(&msgs, boundaries[0], &h.operations, calls); err != nil {
+				return h, nil, err
+			}
+			continue
+		}
 		reply := model.Message{Role: "assistant", Content: *t.Assistant}
 		if err := restoreCheckpointReplay(t.Replay, &reply); err != nil {
 			return h, nil, err
@@ -425,6 +487,7 @@ func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(
 	if len(next.Messages)+len(next.Operations) > 0 || len(next.Checkpoints) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
 		return errors.New("checkpoint requires an empty session")
 	}
+	next.Interrupted = len(h.History) > 0 && h.History[len(h.History)-1].Kind == "interrupted"
 	next.Checkpoints = h.checkpoints
 	next.Messages, next.ImportedUsage, next.Operations = msgs, h.Usage, h.operations
 	return s.save(next)

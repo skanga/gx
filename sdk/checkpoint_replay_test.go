@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -431,5 +432,66 @@ func TestSDKResumesFXRuntimeInstructions(t *testing.T) {
 	defer e.Close()
 	if _, err = e.Prompt(context.Background(), "continue from here"); err != nil || !seen {
 		t.Fatalf("resumed request: seen=%t error=%v", seen, err)
+	}
+}
+
+func TestSDKTransfersCancelledTurn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", APIKey: "fixture"}
+	opts.HTTPClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			return response(r, `{"data":[]}`), nil
+		}
+		cancel()
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.Prompt(ctx, "inspect parser"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	opts.Checkpoint, err = e.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.StateDir = t.TempDir()
+	var seen bool
+	opts.HTTPClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			return response(r, `{"data":[]}`), nil
+		}
+		var body struct {
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		var text []string
+		for _, m := range body.Messages {
+			text = append(text, m.Content)
+		}
+		tail := strings.Join(text, "\n")
+		for _, want := range []string{"inspect parser", "The previous response ended before completion.", "<turn_aborted>", "inspect lexer"} {
+			var ok bool
+			_, tail, ok = strings.Cut(tail, want)
+			if !ok {
+				t.Fatalf("missing or misplaced %q", want)
+			}
+		}
+		seen = true
+		return response(r, `{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`), nil
+	})}
+	other, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err = other.Prompt(context.Background(), "inspect lexer"); err != nil || !seen {
+		t.Fatalf("fresh session: seen=%t error=%v", seen, err)
 	}
 }
