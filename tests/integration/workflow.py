@@ -195,6 +195,7 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 termination_requests = []
+other_requests, other_replies = [], []
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
@@ -399,7 +400,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"deepseek/deepseek-v4.1-flash","tags":["tool-use"]}]}')
                 return
-            assert self.headers.get("Authorization") in ("Bearer native-fixture","Bearer search-fixture")
+            assert self.headers.get("Authorization") in ("Bearer native-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture")
             self.mcp_reply(200, b'{"data":[{"id":"native-model","token_pass":true,"fast_options":[{"type":"toggle"}],"tags":["tool-use"]}]}')
             return
         if self.path.startswith("/coding-agent/v1/credits") and self.headers.get("Authorization", "").startswith("Bearer signin-"):
@@ -410,7 +411,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -882,6 +883,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(403,b"")
             return
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer other-fixture":
+                other_requests.append(request["prompt"])
+                frames = other_replies.pop(0)
+                if callable(frames):
+                    frames = frames()
+                if frames is None:
+                    return
+                self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in frames).encode(), "text/event-stream")
+                return
             if self.headers.get("Authorization") == "Bearer termination-fixture":
                 termination_requests.append(request["prompt"])
                 bodies = [
@@ -9282,6 +9292,87 @@ def check_gateway_termination():
     ]
 
 check_gateway_termination()
+def check_gateway_other():
+    state = tmp / "other-profile"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    trace = tmp / "other.trace"
+    env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               GX_HOME=str(state), GX_TRACE_LOG=str(trace), GX_TRACE_SCOPES="agent")
+    checkout = tmp / "other-checkout"
+    subprocess.run(["git","init","-q","-b","main",str(checkout)],check=True)
+    (checkout/"gateway-fixture.txt").write_text("fixture contents")
+    nudge = "Your last reply had no text and no tool call."
+    def finish(reason="other", raw="UNEXPECTED_TOOL_CALL"):
+        return {"type":"finish","finishReason":{"unified":reason,"raw":raw}}
+    def text(value):
+        return {"type":"text-delta","id":"text","delta":value}
+    def ask(prompt, expected, *, flags=(), limit=0, failed=False):
+        t = Terminal(model="native-model", workdir=checkout, extra_env=dict(env, GX_MAX_AGENT_STEPS=str(limit)),
+                     flags=("ask","--json","--full-access",*flags,prompt), first_output=expected.encode())
+        if failed:
+            assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1]) == 1
+            os.close(t.fd)
+        else:
+            t.close(finished=True)
+        assert b"Done." not in t.output
+        assert not other_replies
+        return t.output
+
+    read = {"type":"tool-call","toolCallId":"separate-stalls","toolName":"read_file","input":{"path":"gateway-fixture.txt"}}
+    def change_branch():
+        subprocess.run(["git","symbolic-ref","HEAD","refs/heads/changed"],cwd=checkout,check=True)
+        return [text("  "), finish()]
+    other_replies.extend([change_branch, [read,finish("tool-calls")],
+                          [{"type":"reasoning-start","id":"r"},{"type":"reasoning-delta","id":"r","delta":"thinking"},{"type":"reasoning-end","id":"r"},finish()],
+                          [text("Finished both stalls."),finish()]])
+    output = ask("Finish the fixture.", "Finished both stalls.")
+    result = json.loads(next(line for line in output.splitlines() if line.startswith(b'{"')))
+    assert result["final_output"] == "Finished both stalls."
+    assert len(other_requests) == 4 and nudge in json.dumps(other_requests[1][-1]) and nudge in json.dumps(other_requests[3][-1])
+    recovery_request = json.dumps(other_requests[1])
+    assert recovery_request.index("git_branch: changed") < recovery_request.index(nudge)
+    assert other_requests[2][-1]["role"] == "tool"
+    successful_prompt = other_requests[-1]
+    other_replies.append([text("Resumed."),finish()])
+    ask("Continue the fixture.", "Resumed.", flags=("--resume",result["session_id"]))
+    assert other_requests[-1][:len(successful_prompt)] == successful_prompt
+
+    other_replies.extend([[finish(raw=22)], [finish(raw="BAD\x07REASON"+"X"*80)]])
+    output = ask("Two consecutive stalls.", "Continue with a follow-up prompt if needed.", failed=True)
+    assert output.count(b"Asking it to continue.") == 1
+    assert b"finish reason: other" in output and b"BAD?REASON"+b"X"*38 in output and b"X"*39 not in output
+    other_replies.append([finish()])
+    output = ask("One step only.", "Continue with a follow-up prompt if needed.", limit=1, failed=True)
+    assert b"Asking it to continue." not in output
+    assert trace.read_text().count("event=empty_reply_nudge ") == 3
+    assert trace.read_text().count("event=empty_reply_failed ") == 2
+
+    other_replies.extend([[read,finish()]])
+    ask("Reject a call with an other finish.", "RequestFailed", failed=True)
+    assert other_requests[-1][-1]["role"] == "user"
+
+    before = set(state.glob("sessions/*/*.json"))
+    sent, release = threading.Event(), threading.Event()
+    def hold():
+        sent.set()
+        release.wait(15)
+    other_replies.extend([[finish()], hold])
+    t = Terminal(model="native-model", workdir=checkout, extra_env=env,
+                 flags=("ask","--json","--full-access","Interrupt the stalled request."),first_output=b"Asking it to continue.")
+    try:
+        assert sent.wait(10)
+        interrupted = other_requests[-1]
+        assert json.dumps(interrupted).count(nudge) == 1
+        t.close(kill=True)
+    finally:
+        release.set()
+    snapshot, = set(state.glob("sessions/*/*.json")) - before
+    other_replies.append([text("Recovered after interruption."),finish()])
+    ask("Continue after interruption.", "Recovered after interruption.", flags=("--resume",snapshot.stem))
+    assert other_requests[-1][:len(interrupted)] == interrupted
+
+check_gateway_other()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()

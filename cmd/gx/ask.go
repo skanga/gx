@@ -546,14 +546,17 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 
-	a.Notice = func(message string) {
-		result.Notices = append(result.Notices, message)
+	a.OperationalNotice = func(message string) {
 		if !o.quiet {
 			if display != nil {
 				display.finishLine()
 			}
 			fmt.Fprintln(os.Stderr, "[notice]", message)
 		}
+	}
+	a.Notice = func(message string) {
+		result.Notices = append(result.Notices, message)
+		a.OperationalNotice(message)
 	}
 	a.HookNotice = func(level, text string) {
 		text = gateway.SafeLine(text)

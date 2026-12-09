@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gx/internal/debugtrace"
 	"gx/internal/mcp"
 	"gx/internal/mcpbridge"
 	"gx/internal/model"
@@ -127,6 +128,7 @@ type Agent struct {
 	Observer                TurnObserver
 	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
+	OperationalNotice       func(string) // A transient turn update shown while work continues.
 	RetryStatus             func(model.RetryStatus)
 	ContinueAfterFailure    func(context.Context, string, session.RequestRetry) error
 	ObserveChildSwitch      func(context.Context, *Agent, string, string)
@@ -968,20 +970,26 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	refold := a.Session.NeedsReasoningRefold()
 	var silentSteps, stopContinuations int
-	var askedSummary, continuedText bool
+	var askedSummary, continuedText, emptyNudged bool
 	observe := func(m model.Message) {
 		switch m.Role {
 		case "user":
 			silentSteps, askedSummary, continuedText = 0, false, false
 			stopContinuations = 0
+			emptyNudged = false
 		case model.StopContinuationRole:
 			stopContinuations++
 			continuedText = false
 		case "steering":
 			continuedText = false
 		case model.SummaryRequestRole:
-			askedSummary, continuedText = true, false
+			emptyNudged = m.OtherFinish != nil
+			if !emptyNudged {
+				askedSummary = true
+			}
+			continuedText = false
 		case "assistant":
+			emptyNudged = false
 			if len(m.Calls) > 0 {
 				if m.Content == "" {
 					silentSteps++
@@ -1303,8 +1311,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			step++
 			continue
 		}
+		blankReply := len(reply.Calls) == 0 && reply.OutputCut == nil && !continuedText && strings.Trim(reply.Content, " \t\r\n") == ""
+		emptyOther := blankReply && reply.OtherFinish != nil
+		stepAvailable := a.Workspace.MaxAgentSteps == 0 || step+1 < a.Workspace.MaxAgentSteps
 		placeholder := false
-		if len(reply.Calls) == 0 && reply.OutputCut == nil && !continuedText && strings.Trim(reply.Content, " \t\r\n") == "" {
+		if blankReply && !emptyOther {
 			if silentSteps >= 2 && !askedSummary {
 				reply.Role = model.SummaryRequestRole
 			} else {
@@ -1312,8 +1323,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				placeholder = true
 			}
 		}
-		if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && !placeholder &&
-			(a.Workspace.MaxAgentSteps == 0 || step+1 < a.Workspace.MaxAgentSteps) {
+		if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && !placeholder && !emptyOther && stepAvailable {
 			if err := a.checkStopHook(ctx, &reply, stopContinuations); err != nil {
 				return err
 			}
@@ -1327,11 +1337,60 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				continue
 			}
 		}
+		if emptyOther && !emptyNudged && stepAvailable && a.children != nil {
+			mail, err := a.receiveReport(&reply)
+			if errors.Is(err, session.ErrSteered) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if mail != "" {
+				partial.Reset()
+				step++
+				continue
+			}
+		}
+		var emptyNotice string
+		if emptyOther {
+			reason := "finish reason: other"
+			if *reply.OtherFinish != "" {
+				reason = "provider reason: " + *reply.OtherFinish
+			}
+			emptyNotice = "The model stopped without a reply (" + reason + "). "
+			if !emptyNudged && stepAvailable {
+				reply.Role = model.SummaryRequestRole
+				emptyNotice += "Asking it to continue."
+			} else {
+				emptyNotice += "Continue with a follow-up prompt if needed."
+				reply.Content = emptyNotice
+				reply.Gateway = nil
+			}
+		}
 		if err = a.appendReply(reply, progress); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
 			}
 			return err
+		}
+		if emptyOther {
+			event := "empty_reply_nudge"
+			if reply.Role == "assistant" {
+				event = "empty_reply_failed"
+			}
+			trace := debugtrace.OpenContext(ctx, a.Profile)
+			trace.Line("agent", "event=%s turn_id=%d step_id=%d provider_finish_reason=%s after_nudge=%t", event, turnID, step+1, *reply.OtherFinish, emptyNudged)
+			trace.Close()
+			if reply.Role == "assistant" {
+				return errors.New(emptyNotice)
+			}
+			if a.OperationalNotice != nil {
+				a.OperationalNotice(emptyNotice)
+			} else if a.Notice != nil {
+				a.Notice(emptyNotice)
+			} else {
+				a.Print(emptyNotice + "\n")
+			}
 		}
 		observe(reply)
 		recovery.Observe(reply)

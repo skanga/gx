@@ -511,35 +511,57 @@ func (a *Agent) nextMail(ctx context.Context, steering, update <-chan struct{}) 
 		h.waiting = append(h.waiting, request)
 		return request.notice(), nil
 	case <-h.ready:
-		h.mu.Lock()
-		report := h.reports[0]
-		h.reports[0] = finishedReport{}
-		h.reports = h.reports[1:]
-		if len(h.reports) > 0 {
-			h.ready <- struct{}{}
-		}
-		if !report.intermediate {
-			h.pending--
-		}
-		h.mu.Unlock()
-		if report.err == nil && (a.ChildReportDelivered != nil || a.Observer != nil) {
-			if id, delivered := a.Session.ResolveChildReport(report.text); id != "" {
-				if a.ChildReportDelivered != nil {
-					a.ChildReportDelivered(id, report.text)
-				}
-				if a.Observer != nil {
-					phase := delivered.Outcome
-					if phase != "completed" && phase != "cancelled" {
-						phase = "failed"
-					}
-					a.Observer.Delegation(id, delivered.ChildID, delivered.WorkID, "", phase)
-				}
-			}
-		}
-		return report.text, report.err
+		return a.receiveReport(nil)
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+}
+
+// A waiting parent has consumed the ready signal. A stalled parent checks for
+// a handoff under the same lock the child uses to persist and enqueue it.
+func (a *Agent) receiveReport(stalled *model.Message) (string, error) {
+	h := a.children
+	h.mu.Lock()
+	if stalled != nil {
+		select {
+		case <-h.ready:
+		default:
+			h.mu.Unlock()
+			return "", nil
+		}
+	}
+	report := h.reports[0]
+	if stalled != nil && report.text != "" && report.err == nil {
+		if err := a.Session.JoinChildReport(*stalled, report.text); err != nil {
+			h.ready <- struct{}{}
+			h.mu.Unlock()
+			return "", err
+		}
+	}
+	h.reports[0] = finishedReport{}
+	h.reports = h.reports[1:]
+	if len(h.reports) > 0 {
+		h.ready <- struct{}{}
+	}
+	if !report.intermediate {
+		h.pending--
+	}
+	h.mu.Unlock()
+	if report.err == nil && (a.ChildReportDelivered != nil || a.Observer != nil) {
+		if id, delivered := a.Session.ResolveChildReport(report.text); id != "" {
+			if a.ChildReportDelivered != nil {
+				a.ChildReportDelivered(id, report.text)
+			}
+			if a.Observer != nil {
+				phase := delivered.Outcome
+				if phase != "completed" && phase != "cancelled" {
+					phase = "failed"
+				}
+				a.Observer.Delegation(id, delivered.ChildID, delivered.WorkID, "", phase)
+			}
+		}
+	}
+	return report.text, report.err
 }
 
 func (a *Agent) sendChildMessage(ctx context.Context, call model.Call, lifecycle *toolHooks) error {

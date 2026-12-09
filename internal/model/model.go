@@ -62,6 +62,7 @@ const HookContextRole = "hook_context"
 
 // StopContinuationRole retains an assistant reply and the hook note that continued its turn.
 const StopContinuationRole = "stop_continuation"
+const EmptyReplyPrompt = "Your last reply had no text and no tool call. Continue the task: call the next tool you need, or give your final answer."
 const ToolSummaryPrompt = "Summarize what you just did."
 
 // SkillSpan identifies a picker-bound reference by byte offset in the original prompt.
@@ -138,6 +139,7 @@ type Message struct {
 	ServedBy             string            `json:",omitempty"`
 	ServedModel          string            `json:",omitempty"`
 	InterruptedTool      bool              `json:",omitempty"` // Call or synthetic failure at the end of an interrupted fx turn.
+	OtherFinish          *string           `json:",omitempty"` // Gateway returned "other". The value is the bounded provider reason.
 	StandaloneResponse   bool              `json:",omitempty"` // An assistant step before the final reply in the same turn.
 	OutputCut            *OutputCut        `json:",omitempty"`
 	ToolFailed           bool              `json:",omitempty"`
@@ -207,6 +209,10 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.OtherFinish != nil {
+		reason := *m.OtherFinish
+		m.OtherFinish = &reason
+	}
 	if m.Gemini != nil {
 		r := *m.Gemini
 		r.Thoughts = slices.Clone(r.Thoughts)

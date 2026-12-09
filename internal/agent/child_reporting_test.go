@@ -511,3 +511,58 @@ func TestUpgradeOvertakesChildStartup(t *testing.T) {
 		t.Fatalf("child requests %d, parent reports %v", requests, reports)
 	}
 }
+
+func TestReadyChildReportReplacesEmptyReplyNudge(t *testing.T) {
+	dir := t.TempDir()
+	a := openRecoveryAgent(t, dir, false)
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) {
+		return turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+			return model.Message{Role: "assistant", Content: "Child supplied the evidence."}, nil
+		}), "fixture"
+	}
+	parentCalls := 0
+	a.Provider = turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+		parentCalls++
+		switch parentCalls {
+		case 1:
+			call := model.Call{ID: "reporter", Name: "subagent", Arguments: `{"action":"message","agent":"reviewer","message":"Find evidence.","report":"final"}`}
+			return model.Message{Role: "assistant", Calls: []model.Call{call}}, nil
+		case 2:
+			for len(a.Session.PendingChildReports()) == 0 {
+				select {
+				case <-ctx.Done():
+					return model.Message{}, ctx.Err()
+				case <-time.After(time.Millisecond):
+				}
+			}
+			raw := "OTHER"
+			return model.Message{Role: "assistant", OtherFinish: &raw}, nil
+		case 3:
+			last := history[len(history)-1]
+			if last.Role != "user" || !last.ChildMail || !strings.Contains(last.Content, "Child supplied the evidence.") {
+				t.Fatal(last)
+			}
+			for _, m := range history {
+				if m.Content == model.EmptyReplyPrompt || m.Content == "Done." {
+					t.Fatalf("unexpected history item: %+v", m)
+				}
+			}
+			return model.Message{Role: "assistant", Content: "Parent finished."}, nil
+		default:
+			t.Fatal("unexpected parent request", parentCalls)
+			return model.Message{}, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.Run(ctx, "Consult a reviewer."); err != nil {
+		t.Fatal(err)
+	}
+	if parentCalls != 3 || len(a.Session.PendingChildReports()) != 0 {
+		t.Fatal(parentCalls, a.Session.PendingChildReports())
+	}
+	messages := a.Session.Messages()
+	if m := messages[len(messages)-2]; m.Role != "steering" || !m.ChildMail {
+		t.Fatal(m)
+	}
+}

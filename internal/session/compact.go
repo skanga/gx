@@ -341,12 +341,21 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		m.SentAtMS = 0
 		m.TurnSummary = nil
 		if m.Role == model.SummaryRequestRole {
-			if m.Gemini != nil || m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
+			prompt := model.ToolSummaryPrompt
+			if m.OtherFinish != nil {
+				prompt = model.EmptyReplyPrompt
+			}
+			if m.Gateway != nil || m.Gemini != nil || m.Codex != nil || m.Anthropic != nil || m.Chat != nil {
 				replay := m.Clone()
 				replay.Role, replay.InterruptedReply = "assistant", ""
 				history = append(history, replay)
 			}
-			m = model.Message{Role: "user", Content: model.ToolSummaryPrompt, InterruptedReply: m.InterruptedReply}
+			// The runtime update belongs before the recovery prompt on this boundary.
+			if m.OtherFinish != nil && runtimeUpdate != "" {
+				history = append(history, runtimeUpdateMessage(runtimeUpdate))
+				runtimeUpdate = ""
+			}
+			m = model.Message{Role: "user", Content: prompt, InterruptedReply: m.InterruptedReply}
 		}
 		if m.Role == model.StopContinuationRole {
 			replay := m.Clone()
@@ -365,7 +374,8 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""
-		if m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0 {
+		emptyHandoff := m.StandaloneResponse && m.OtherFinish != nil && m.Gateway == nil && strings.Trim(m.Content, " \t\r\n") == ""
+		if !emptyHandoff && (m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0) {
 			history = appendPromptContext(history, m)
 		}
 		if m.OutputCut != nil {

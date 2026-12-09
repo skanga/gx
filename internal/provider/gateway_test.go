@@ -255,6 +255,27 @@ func TestGatewayUnreadableFinish(t *testing.T) {
 	}
 }
 
+func TestGatewayFinishMatchesToolCalls(t *testing.T) {
+	const call = `{"type":"tool-call","toolCallId":"pending","toolName":"read_file","input":{"path":"file"}}`
+	for _, tc := range []struct {
+		reason      string
+		call, valid bool
+	}{
+		{"other", true, false}, {"other", false, true}, {"tool-calls", false, false},
+		{"tool-calls", true, true}, {"stop", true, false}, {"stop", false, true},
+	} {
+		frames := []string{}
+		if tc.call {
+			frames = append(frames, call)
+		}
+		frames = append(frames, `{"type":"finish","finishReason":{"unified":"`+tc.reason+`"}}`)
+		msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+		if (err == nil) != tc.valid || (len(msg.Calls) > 0) != (tc.valid && tc.call) {
+			t.Fatal(tc, msg, err)
+		}
+	}
+}
+
 func TestGatewayRejectedStream(t *testing.T) {
 	for _, kind := range []string{"invalid_request_error", "invalid_prompt"} {
 		wire := "data: " + `{"type":"error","providerError":{"code":"` + kind + `"}}` + "\n\n"

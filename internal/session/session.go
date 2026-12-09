@@ -1135,20 +1135,29 @@ func (s *Session) BeginTurn(m model.Message, system string, interactive bool) er
 	if m.Role != "user" {
 		return errors.New("turn must start with a user message")
 	}
-	return s.appendMessage(m, &system, interactive, appendRegular)
+	return s.appendMessage(m, &system, interactive, appendRegular, "")
 }
 
 // BeginQueuedTurn consumes the oldest foreground prompt in the same snapshot
 // that records its submission and makes the turn resumable.
 func (s *Session) BeginQueuedTurn(m model.Message, system string, interactive bool) error {
-	return s.appendMessage(m, &system, interactive, appendQueuedPrompt)
+	return s.appendMessage(m, &system, interactive, appendQueuedPrompt, "")
 }
 
-func (s *Session) Append(m model.Message) error { return s.appendMessage(m, nil, false, appendRegular) }
+func (s *Session) Append(m model.Message) error {
+	return s.appendMessage(m, nil, false, appendRegular, "")
+}
 
 // AppendReply rejects a provider response superseded by live user input.
 func (s *Session) AppendReply(m model.Message) error {
-	return s.appendMessage(m, nil, false, appendProviderReply)
+	return s.appendMessage(m, nil, false, appendProviderReply, "")
+}
+
+// JoinChildReport saves the stalled reply and delivers the queued report in
+// the same transaction, so a restart cannot lose or duplicate the handoff.
+func (s *Session) JoinChildReport(m model.Message, report string) error {
+	m.StandaloneResponse = true
+	return s.appendMessage(m, nil, false, appendProviderReply, report)
 }
 
 type appendSource uint8
@@ -1159,7 +1168,7 @@ const (
 	appendQueuedPrompt
 )
 
-func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource) error {
+func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource, joinedReport string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if source == appendProviderReply && len(s.state.PendingSteering) > 0 {
@@ -1262,6 +1271,13 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		next.InteractiveAt = time.Now().UnixNano()
 	}
 	next.Messages = append(slices.Clip(next.Messages), m)
+	if joinedReport != "" {
+		if len(next.ChildReports) == 0 || next.ChildReports[0] != joinedReport {
+			return errors.New("queued child report is missing")
+		}
+		next.takeChildReport(joinedReport)
+		next.Messages = append(next.Messages, model.Message{Role: "steering", ChildMail: true, Content: joinedReport, SentAtMS: time.Now().UnixMilli()})
+	}
 	if err := s.save(next); err != nil {
 		return err
 	}

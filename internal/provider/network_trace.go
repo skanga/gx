@@ -97,6 +97,8 @@ func (t *modelTrace) finish(msg model.Message, err error) {
 		switch {
 		case msg.OutputCut != nil:
 			c.StopReason = "length"
+		case msg.OtherFinish != nil:
+			c.StopReason = "other"
 		case len(msg.Calls) > 0 || msg.Gateway != nil && msg.Gateway.Continue:
 			c.StopReason = "tool-calls"
 		default:

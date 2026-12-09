@@ -236,6 +236,8 @@ func setModelOutcome(r *model.CallRecord, ctx context.Context, reply model.Messa
 		switch {
 		case reply.OutputCut != nil || errors.Is(err, model.ErrOutputLimit):
 			r.Finish = "length"
+		case reply.OtherFinish != nil:
+			r.Finish = "other"
 		case len(reply.Calls) > 0:
 			r.Finish = "tool_calls"
 		default:

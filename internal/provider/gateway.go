@@ -475,7 +475,27 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return msg, nil
 			}
 			switch reason {
+			case "other":
+				if len(calls) != 0 || hasHosted {
+					return zero, errInvalid
+				}
+				raw := fields.str("raw")
+				bytes := []byte(raw[:min(len(raw), 48)])
+				for i, b := range bytes {
+					if b < 0x20 || b > 0x7e {
+						bytes[i] = '?'
+					}
+				}
+				raw = string(bytes)
+				msg.OtherFinish = &raw
+				if b, ok := body.(*tracedBody); ok {
+					b.trace.call.ProviderStopReason = raw
+				}
+				return msg, nil
 			case "stop", "tool-calls":
+				if reason == "stop" && len(calls) > 0 || reason == "tool-calls" && len(calls) == 0 && !hasHosted {
+					return zero, errInvalid
+				}
 				return msg, nil
 			case "length":
 				msg.OutputCut = &model.OutputCut{Skipped: len(inputs)}
