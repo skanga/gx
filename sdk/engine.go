@@ -47,6 +47,14 @@ type Engine struct {
 }
 
 func Open(opts Options) (*Engine, error) {
+	a, err := openAgent(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{a: a}, nil
+}
+
+func openAgent(opts Options) (*agent.Agent, error) {
 	if opts.Workspace == "" || opts.StateDir == "" {
 		return nil, errors.New("workspace and state directory are required")
 	}
@@ -116,7 +124,7 @@ func Open(opts Options) (*Engine, error) {
 		}
 		return "no", nil
 	}
-	return &Engine{a: a}, nil
+	return a, nil
 }
 
 // ID identifies the session for a later Open with the same workspace and profile.

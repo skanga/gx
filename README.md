@@ -319,6 +319,23 @@ interrupt a turn. To continue the conversation later, save `engine.ID()` and
 pass it as `SessionID` when opening the same workspace, state directory and
 provider. The saved session supplies the model if you omit it on reopen.
 
+### Embed the ACP server in Node.js on Linux
+
+Build the optional native addon with Go, a C compiler and the Node-API headers.
+Adjust the include path if Node is installed elsewhere.
+
+```sh
+CGO_CFLAGS=-I/usr/include/node go build -tags gxnode -buildmode=c-shared -o dist/libgx.node ./sdk/native
+node --test sdk/native/core.test.mjs
+```
+
+Import `openCore` from `sdk/node.mjs` and supply `workspace`, `stateDir`,
+`provider`, `model` and any provider credentials. It returns a Node duplex
+stream carrying newline-delimited ACP JSON-RPC. Send `initialize` followed by
+`session/new` or `session/load`. Read replies and notifications from the stream.
+End its writable side and consume output through EOF to finish shutdown.
+The optional `nativeAddon` setting selects an alternate addon path.
+
 ## Verify a build
 
 ```sh
