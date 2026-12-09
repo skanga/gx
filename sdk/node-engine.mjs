@@ -70,12 +70,18 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     });
   }
   async function permission({ id, params }, owner) {
+    const controller = new AbortController();
+    const signal = owner ? AbortSignal.any([controller.signal, owner.controller.signal]) : controller.signal;
+    owner?.permissions.set(id, controller);
     let selected;
     try {
-      const choice = await confirm?.(params, owner?.controller.signal);
+      const choice = await confirm?.(params, signal);
       selected = choice === true ? 'allow_once' : choice;
     } catch { /* A failed confirmation declines the request. */ }
-    if (ended || closing || owner !== active || owner?.controller.signal.aborted) return;
+    finally {
+      if (owner?.permissions.get(id) === controller) owner.permissions.delete(id);
+    }
+    if (ended || closing || owner !== active || signal.aborted) return;
     const optionId = params.options.some(item => item.optionId === selected) ? selected : 'reject_once';
     send({ id, result: { outcome: { outcome: 'selected', optionId } } });
   }
@@ -99,6 +105,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       emit('acp.receive', { message: msg });
       if (msg.method === 'session/request_permission') {
         permission(msg, active).catch(err => stream.destroy(err));
+      } else if (msg.method === '$/cancel_request' && msg.id === undefined) {
+        const id = msg.params?.requestId;
+        active?.permissions.get(id)?.abort();
+        active?.permissions.delete(id);
       } else if (msg.method === 'session/update' && msg.params.sessionId === sessionId) {
         const update = msg.params.update;
         const state = update._meta?.fx;
@@ -216,7 +226,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     let yieldRequest;
     const events = new Readable({ objectMode: true, read() {} });
     const controller = new AbortController();
-    const turn = { events, tools: new Map(), controller };
+    const turn = { events, tools: new Map(), permissions: new Map(), controller };
     active = turn;
     function cancel({ reason } = {}) {
       if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');

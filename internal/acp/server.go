@@ -278,6 +278,12 @@ func (s *server) send(m object) error {
 	m["jsonrpc"] = "2.0"
 	return s.out.Encode(m)
 }
+func (s *server) withdrawOutbound(key string, id uint64) {
+	if _, pending := s.pending.LoadAndDelete(key); pending && !s.closing.Load() {
+		_ = s.send(object{"method": "$/cancel_request", "params": object{"requestId": id}})
+	}
+}
+
 func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
 	v := object{"id": id}
 	if e == crashLoopError {
@@ -441,6 +447,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
 	}
 	if p.Method == "$/cancel_request" {
+		if len(p.ID) > 0 {
+			if s.active != nil && s.active.busy() {
+				return nil, &rpcError{-32600, "Prompt already in progress"}
+			}
+			return nil, &rpcError{-32601, "Method not found"}
+		}
 		s.cancelRequest(p.Params)
 		return nil, nil
 	}
@@ -487,15 +499,23 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		hooks = restore.hooks
 		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
 		a.Meta.FX.ProfileMCPServers = restore.profileServers
-	} else if p.Method == "session/set_mode" {
+	} else if p.Method == "session/set_mode" || p.Method == "session/cancel" {
 		if p.Params == nil {
 			return nil, &rpcError{-32602, "Missing params"}
 		}
 		var fields map[string]json.RawMessage
 		_ = json.Unmarshal(p.Params, &fields)
 		_ = json.Unmarshal(fields["sessionId"], &a.SessionID)
-		if json.Unmarshal(fields["modeId"], &modeID) != nil {
-			modeID = nil
+		if p.Method == "session/set_mode" {
+			if json.Unmarshal(fields["modeId"], &modeID) != nil {
+				modeID = nil
+			}
+		} else if s.embeddedClient {
+			var meta map[string]json.RawMessage
+			var fx map[string]json.RawMessage
+			_ = json.Unmarshal(fields["_meta"], &meta)
+			_ = json.Unmarshal(meta["fx"], &fx)
+			a.Meta.FX.Handoff = string(fx["handoff"]) == "true"
 		}
 	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
@@ -1163,6 +1183,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		}
 		select {
 		case <-ctx.Done():
+			s.withdrawOutbound(key, seq)
 			return "", ctx.Err()
 		case reply := <-ch:
 			if reply.Error != nil {

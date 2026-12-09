@@ -58,9 +58,7 @@ func (s *server) editorElicitation(sessionID string) mcp.Confirmation {
 		}
 		select {
 		case <-ctx.Done():
-			if _, pending := s.pending.LoadAndDelete(key); pending {
-				_ = s.send(object{"method": "$/cancel_request", "params": object{"requestId": seq}})
-			}
+			s.withdrawOutbound(key, seq)
 			return answer, ctx.Err()
 		case reply := <-ch:
 			if reply.Error != nil {

@@ -102,6 +102,12 @@ func TestEditorSteersRunningPrompt(t *testing.T) {
 			if e := prompt(`"withdraw"`, true, "withdraw this"); e != nil {
 				t.Fatal(e)
 			}
+			send("", "$/cancel_request", object{"requestID": 1})
+			send("", "session/cancel", object{"sessionID": ss.ID()})
+			send("", "session/cancel", object{"sessionId": "stale"})
+			if issue := send("99", "$/cancel_request", object{"requestId": 1}); issue == nil || issue.Code != -32600 {
+				t.Fatal("request-shaped withdrawal affected the active prompt", issue)
+			}
 			send("", "$/cancel_request", object{"requestId": "withdraw"})
 			if cancel {
 				send("", "$/cancel_request", object{"requestId": 1})
@@ -235,5 +241,19 @@ func TestRecoverQueuedEditorInputsOnce(t *testing.T) {
 			t.Fatal(saved.Messages())
 		}
 		saved.Close()
+	}
+}
+
+func TestSameRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		a, b  string
+		match bool
+	}{
+		{"0", "-0", true}, {"0", `"0"`, false}, {`"hi"`, `"h\u0069"`, true},
+		{"null", "null", true}, {"", "null", false}, {"", "", false}, {"1", "1.0", false},
+	} {
+		if sameRequestID(json.RawMessage(tc.a), json.RawMessage(tc.b)) != tc.match {
+			t.Errorf("IDs %s and %s, want match %v", tc.a, tc.b, tc.match)
+		}
 	}
 }

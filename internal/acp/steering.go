@@ -6,6 +6,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/model"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -186,18 +187,22 @@ func (s *server) cancelRequest(raw json.RawMessage) {
 	if v == nil || !v.busy() || v.steering == nil {
 		return
 	}
-	var p struct{ RequestID json.RawMessage }
-	if json.Unmarshal(raw, &p) != nil || len(p.RequestID) == 0 {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return
+	}
+	id := fields["requestId"]
+	if len(id) == 0 {
 		return
 	}
 	q := v.steering
-	if sameRequestID(q.promptID, p.RequestID) {
+	if sameRequestID(q.promptID, id) {
 		v.cancel(agent.ErrEditorPromptCancelled)
 		return
 	}
 	q.mu.Lock()
 	for i, msg := range q.pending {
-		if !q.closed && sameRequestID(msg.id, p.RequestID) {
+		if !q.closed && sameRequestID(msg.id, id) {
 			next := slices.Delete(slices.Clone(q.pending), i, i+1)
 			if issue := q.persist(next); issue != nil {
 				q.mu.Unlock()
@@ -214,11 +219,16 @@ func (s *server) cancelRequest(raw json.RawMessage) {
 }
 
 func sameRequestID(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
 	if string(a) == string(b) {
 		return true
 	}
-	if len(a) == 0 || len(b) == 0 || a[0] != '"' || b[0] != '"' {
-		return false
+	if a[0] != '"' || b[0] != '"' {
+		left, errA := strconv.ParseInt(string(a), 10, 64)
+		right, errB := strconv.ParseInt(string(b), 10, 64)
+		return errA == nil && errB == nil && left == right
 	}
 	var left, right string
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && left == right

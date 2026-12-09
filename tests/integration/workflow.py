@@ -1913,6 +1913,43 @@ def editor_permission_grants():
                 assert result["role"] == "tool" and "permission mode changed" in result["content"], result
 
 
+def editor_cancel_permission():
+    work = tmp / "editor-cancel-permission"
+    work.mkdir()
+    state = tmp / "cancel-permission-state"
+    with editor_process(work, state, server.server_port if server else 80, global_flags=("--ask",)) as (proc, send, receive):
+        def frame_for(method):
+            while select.select([proc.stdout], [], [], 10)[0]:
+                frame = json.loads(proc.stdout.readline())
+                if frame.get("method") == method:
+                    return frame
+                assert frame.get("method") == "session/update", frame
+            raise AssertionError(method)
+
+        send("session/new", {"cwd": str(work)}, "old")
+        old = receive("old")[0]["result"]["sessionId"]
+        send("session/new", {"cwd": str(work)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        steps[:] = [("write_file", {"path": "cancelled.txt", "content": "pending"})]
+        requests.clear()
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Write the file."}]}, "prompt")
+        permission = frame_for("session/request_permission")
+        send("session/cancel", {"sessionId": old})
+        send("session/cancel", {"sessionID": sid})
+        send("$/cancel_request", {"RequestId": "prompt"})
+        send("$/cancel_request", {"requestId": "prompt"}, "probe")
+        assert receive("probe")[0]["error"]["message"] == "Prompt already in progress"
+        send("session/cancel", {"sessionId": sid, "prompt": False})
+        withdrawn = frame_for("$/cancel_request")
+        assert withdrawn["params"] == {"requestId": permission["id"]}, withdrawn
+        late = {"jsonrpc": "2.0", "id": permission["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
+        proc.stdin.write((json.dumps(late) + "\n").encode())
+        assert receive("prompt")[0]["result"]["stopReason"] == "cancelled"
+        assert not (work / "cancelled.txt").exists()
+        send("$/cancel_request", {"requestId": "prompt"}, "idle")
+        assert receive("idle")[0]["error"]["code"] == -32601
+
+
 def editor_delegated_permission(choice):
     workspace = tmp / ("child-permission-" + choice)
     workspace.mkdir()
@@ -2874,6 +2911,7 @@ for version in ("2025-03-26", "2025-06-18"):
 editor_embedded_modes()
 editor_shell_progress()
 editor_shell_results()
+editor_cancel_permission()
 editor_permission_grants()
 editor_delegated_permission("allow_always")
 editor_delegated_permission("reject_once")

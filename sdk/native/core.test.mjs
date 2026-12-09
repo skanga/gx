@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { Duplex, PassThrough } from 'node:stream';
+import { connectEngine } from '../node-engine.mjs';
 import { openCore, createGxEngine } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
@@ -191,4 +193,46 @@ test('Node reports changed checkpoint metadata and stamps the current runtime', 
   const restored = await createGxEngine({ ...options, checkpoint });
   await restored.close();
   assert.equal(changes.length, 1);
+});
+
+test('a withdrawn editor permission aborts only its own confirmation', { timeout: 5000 }, async () => {
+  const requests = new PassThrough();
+  const responses = new PassThrough();
+  const stream = Duplex.from({ writable: requests, readable: responses });
+  const frames = createInterface({ input: requests })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await frames.next()).value);
+  const send = frame => responses.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+  const confirmations = new Map();
+  const connect = connectEngine(stream, {
+    workspace: process.cwd(),
+    confirm(params, signal) {
+      return new Promise(resolve => confirmations.set(params.toolCall.toolCallId, { signal, resolve }));
+    },
+  });
+  try {
+    send({ id: (await next()).id, result: { agentInfo: {} } });
+    send({ id: (await next()).id, result: { sessionId: 'test' } });
+    const engine = await connect;
+    const turn = engine.prompt('inspect');
+    const prompt = await next();
+    const ask = id => send({ id, method: 'session/request_permission', params: {
+      sessionId: 'test', toolCall: { toolCallId: id }, options: [{ optionId: 'allow_once' }],
+    } });
+    ask(41);
+    ask(42);
+    send({ method: '$/cancel_request', params: { requestId: 41 } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(confirmations.get(41).signal.aborted, true);
+    assert.equal(confirmations.get(42).signal.aborted, false);
+    confirmations.get(41).resolve(true);
+    confirmations.get(42).resolve(true);
+    const answer = await next();
+    assert.equal(answer.id, 42);
+    assert.equal(answer.result.outcome.optionId, 'allow_once');
+    send({ id: prompt.id, result: { stopReason: 'end_turn', usage: {} } });
+    assert.equal((await turn.result).stopReason, 'end_turn');
+  } finally {
+    responses.end();
+    requests.end();
+  }
 });
