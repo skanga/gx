@@ -9688,6 +9688,46 @@ def check_gateway_malformed_calls():
     assert not sentinel.exists()
 
 check_gateway_malformed_calls()
+def check_gateway_tool_events():
+    env = dict(gateway_env,GX_HOME=str(tmp/"tool-events"),GX_PROVIDER="gateway",AI_GATEWAY_API_KEY="other-fixture")
+    def finish(reason):
+        return {"type":"finish","finishReason":{"unified":reason}}
+    def run(frames,mode="--full-access",success=True):
+        other_replies.extend(frames)
+        t = Terminal(model="native-model",extra_env=env,flags=("ask","--stream-events",mode,"--no-save","Exercise tool events."),first_output=b'"turn_start"')
+        t.expect(b'"type":"result"')
+        if success:
+            t.close(finished=True)
+        else:
+            assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1])==1
+            os.close(t.fd)
+        rows = [json.loads(line) for line in t.output.splitlines() if line.startswith(b'{"')]
+        assert not other_replies and rows[0]["type"]=="turn_start" and rows[-1]["type"]=="result"
+        assert rows[0]["session_id"]==rows[-1]["session_id"]
+        return rows[1:-1], rows[-1]
+
+    final = [{"type":"text-delta","delta":"Settled."},finish("stop")]
+    malformed = {"type":"finish","finishReason":{"unified":"error","raw":"MALFORMED_FUNCTION_CALL"}}
+    sentinel = repo / "abandoned-stream-event.txt"
+    start = {"type":"tool-input-start","id":"abandoned","toolName":"write_file"}
+    call = {"type":"tool-call","toolCallId":"abandoned","toolName":"write_file","input":{"path":sentinel.name,"content":"written"}}
+    events, result = run([[start,call,malformed],final])
+    assert events[0] == {"type":"tool_start","call_id":"abandoned","name":"write_file","target":""}
+    assert len(events)==2 and events[1]["type"]=="tool_end" and events[1]["status"]=="failed" and events[1]["call_id"]=="abandoned"
+    assert events[1]["error"].startswith("Connection interrupted before ") and not sentinel.exists() and not result["tool_calls"]
+
+    # Repeated partial starts with one ID settle through the accepted execution.
+    events, result = run([[start,malformed],[start,malformed],[start,call,finish("tool-calls")],final])
+    assert [(e["type"],e["call_id"]) for e in events] == [("tool_start","abandoned"),("tool_end","abandoned")]
+    assert events[0]["target"]==sentinel.name and events[1]["status"]=="completed" and "error" not in events[1]
+    assert sentinel.read_text()=="written" and len(result["tool_calls"])==1
+
+    shell = {"type":"tool-call","toolCallId":"deny","toolName":"shell","input":{"command":"echo nope"}}
+    events, result = run([[shell,finish("tool-calls")]],mode="--ask",success=False)
+    assert [e["type"] for e in events]==["tool_start","tool_end"] and events[-1]["status"]=="denied" and events[-1]["error"]
+    assert result["error"]=="NonInteractivePermissionRequired" and result["steps"]==1
+
+check_gateway_tool_events()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()

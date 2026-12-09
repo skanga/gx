@@ -146,6 +146,7 @@ type Agent struct {
 	ChildReportDelivered    func(callID, text string)
 	ToolPreview             model.ToolPreview
 	ToolExecuting           func(model.Call)
+	UnexecutedTool          func(id, name, reason string)
 	ToolEvent               func(call model.Call, target, status, result string, edit *session.EditSummary)
 	Provider                Provider
 	Workspace               *workspace.Workspace

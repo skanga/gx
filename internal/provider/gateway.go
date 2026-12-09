@@ -115,6 +115,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
 	preview := model.ToolPreviewFrom(ctx)
+	provisional := model.ProvisionalToolFrom(ctx)
 	var activePreview string
 	clearPreview := func() {
 		if activePreview != "" {
@@ -311,6 +312,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		case "tool-input-start":
 			observeTool(toolName, hostedOnWire)
+			if provisional != nil && !hostedOnWire && toolName != "toolbox" && len(toolName) <= maxToolIDBytes && len(event.ID) <= maxToolIDBytes && toolName != "" && event.ID != "" {
+				provisional(event.ID, toolName)
+			}
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
@@ -417,6 +421,14 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			delete(replay.latest, segmentKey{"text", ""})
 			observeTool(toolName, hosted)
+			if provisional != nil {
+				if inputID != id || hosted {
+					provisional(inputID, "")
+				}
+				if !hosted && toolName != "toolbox" {
+					provisional(id, toolName)
+				}
+			}
 			if hosted {
 				call := model.Call{ID: id, Name: toolName, Arguments: raw}
 				if !jsonwire.ValidWithinDepth(raw, 256) {

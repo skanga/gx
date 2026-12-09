@@ -337,7 +337,40 @@ func (a *Agent) malformedCallFeedback(ctx context.Context, count int, failure *p
 	return "Your tool call" + name + " could not be read again (MALFORMED_FUNCTION_CALL), and gx did not run it. Long or deeply nested arguments often cause this: make smaller calls with short arguments, such as writing a large file in several steps, or answer in text.", nil
 }
 
-func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools []model.Tool, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
+func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools []model.Tool, send func(context.Context, requestAttempt) (model.Message, error)) (settled model.Message, requestErr error) {
+	if a.UnexecutedTool != nil {
+		// The gateway may regenerate a call on a later attempt in this step.
+		// Delay its terminal event until the accepted call IDs are known.
+		pending := map[string]string{}
+		var order []string
+		ctx = model.WithProvisionalTool(ctx, func(id, name string) {
+			if _, ok := pending[id]; !ok {
+				if name == "" {
+					return
+				}
+				order = append(order, id)
+			}
+			pending[id] = name
+		})
+		defer func() {
+			if ctx.Err() != nil {
+				return
+			}
+			for _, call := range settled.Calls {
+				delete(pending, call.ID)
+			}
+			reason := "Connection interrupted before tool call ran"
+			if errors.Is(requestErr, model.ErrOutputLimit) {
+				reason = "Cut off at the output limit before tool call ran"
+			}
+			for i := len(order) - 1; i >= 0; i-- {
+				id := order[i]
+				if name := pending[id]; name != "" {
+					a.UnexecutedTool(id, name, reason)
+				}
+			}
+		}()
+	}
 	r := a.Session.RequestRetry()
 	if r.RegenerateLocalCall {
 		// Older checkpoints recorded only interrupted local calls.

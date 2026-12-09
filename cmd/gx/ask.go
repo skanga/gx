@@ -588,6 +588,17 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if !o.quiet {
 		a.MCPProgress = func(_ string, text string) { fmt.Fprintln(os.Stderr, gateway.SafeLine(text)) }
 	}
+	events := askToolEvents{active: make(map[string]string), emit: func(event map[string]string) {
+		if writeErr == nil {
+			writeErr = encoder.Encode(event)
+			if writeErr != nil {
+				stop()
+			}
+		}
+	}}
+	if o.events {
+		a.UnexecutedTool = func(id, name, reason string) { events.end(id, name, "failed", reason) }
+	}
 	a.ToolEvent = func(call model.Call, activity, status, result string, edit *session.EditSummary) {
 		reportShellNotice()
 		var args struct{ Path, Command, Query string }
@@ -608,17 +619,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if !o.events || writeErr != nil {
 			return
 		}
-		event := map[string]string{"call_id": call.ID, "name": call.Name}
 		if status == "started" {
-			event["type"] = "tool_start"
-			event["target"] = target
+			events.start(call.ID, call.Name, target)
 		} else {
-			event["type"] = "tool_end"
-			event["status"] = status
-		}
-		writeErr = encoder.Encode(event)
-		if writeErr != nil {
-			stop()
+			events.end(call.ID, call.Name, status, result)
 		}
 	}
 	var output bytes.Buffer
@@ -645,6 +649,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	err = a.RunWithImages(ctx, prompt, images)
 	reportShellNotice()
+	if o.events && ctx.Err() == nil {
+		for id, name := range events.active {
+			events.end(id, name, "cancelled", "")
+		}
+	}
 	if writeErr != nil {
 		return writeErr
 	}

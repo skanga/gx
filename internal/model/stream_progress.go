@@ -30,6 +30,19 @@ func HostedToolEventFrom(ctx context.Context) HostedToolEvent {
 	return report
 }
 
+// ProvisionalTool reports a local call that has not been admitted for execution.
+// An empty name withdraws a provisional identity after the gateway resolves it.
+type ProvisionalTool func(id, name string)
+type provisionalToolKey struct{}
+
+func WithProvisionalTool(ctx context.Context, f ProvisionalTool) context.Context {
+	return context.WithValue(ctx, provisionalToolKey{}, f)
+}
+func ProvisionalToolFrom(ctx context.Context) ProvisionalTool {
+	f, _ := ctx.Value(provisionalToolKey{}).(ProvisionalTool)
+	return f
+}
+
 // ToolPreview receives a bounded argument prefix for display only. Return true
 // once the target is visible. An empty name clears the current preview.
 type ToolPreview func(name, prefix string) bool

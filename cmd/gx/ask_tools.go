@@ -630,3 +630,30 @@ func (t *askTerminal) paintTools(text string) {
 	}
 	t.painted = text
 }
+
+// A terminal event can settle a streamed call before the agent admits it.
+// Such a call gets its start and end together, with an empty target.
+type askToolEvents struct {
+	active map[string]string
+	emit   func(map[string]string)
+}
+
+func (e *askToolEvents) start(id, name, target string) {
+	if _, ok := e.active[id]; ok {
+		return
+	}
+	e.active[id] = name
+	e.emit(map[string]string{"type": "tool_start", "call_id": id, "name": name, "target": target})
+}
+func (e *askToolEvents) end(id, name, status, detail string) {
+	e.start(id, name, "")
+	if status == "error" || status == "invalid" || status == "uncertain" {
+		status = "failed"
+	}
+	event := map[string]string{"type": "tool_end", "call_id": id, "name": e.active[id], "status": status}
+	if status != "completed" && detail != "" {
+		event["error"] = detail
+	}
+	e.emit(event)
+	delete(e.active, id)
+}
