@@ -105,15 +105,16 @@ func (t *Terminal) openSkillsPicker(focus string) *sessionPicker {
 	for _, message := range diagnostics {
 		t.print(message + "\n")
 	}
-	if len(skills) == 0 {
+	if len(skills) == 0 && !t.raw {
 		t.print("No skills found.\n")
 		return nil
 	}
 	slices.SortStableFunc(skills, func(a, b workspace.Skill) int { return cmp.Compare(a.MenuGroup(), b.MenuGroup()) })
-	p := &sessionPicker{label: "Skills"}
+	p := &sessionPicker{label: "Skills", all: make([]pickerItem, 0, len(skills))}
 	focused := false
 	for i := range skills {
 		s := &skills[i]
+		p.skillLayout.add(*s)
 		label := fmt.Sprintf("%s (%q)  %s", s.Name, s.Path, s.MenuDescription)
 		if s.ModName != "" {
 			label += "  [mod " + s.ModName + "]"

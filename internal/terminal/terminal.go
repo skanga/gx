@@ -391,7 +391,9 @@ func (t *Terminal) hasFastIndicator() bool {
 	return enabled && binding != "" && binding == t.fastBinding()
 }
 
-func (t *Terminal) draw(prefix string, c *composer) {
+func (t *Terminal) draw(prefix string, c *composer) { t.drawComposer(prefix, c, nil) }
+
+func (t *Terminal) drawComposer(prefix string, c *composer, skills *sessionPicker) {
 	if !t.raw {
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -476,8 +478,7 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		if c.inline.pasted && c.cursor != c.skillQueryEnd(c.inline.start) {
 			suffixWidth = 0
 		}
-		suffix := c.inline.visibleSuffix(suffixWidth)
-		hint = suffix + c.inline.hint(min(available/2, available-uniseg.StringWidth(suffix)))
+		hint = c.inline.visibleSuffix(suffixWidth)
 	}
 	if len(c.workspaceActions) > 0 {
 		var row composer
@@ -517,6 +518,14 @@ func (t *Terminal) draw(prefix string, c *composer) {
 		back += hintWidth
 	}
 	rows := c.files.rows(width-1, height-1, palette)
+	if (isDraft || skills != nil) && len(rows) == 0 && height > 1 {
+		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
+		if skills != nil {
+			rows = skills.skillRows(width-1, menuHeight, palette)
+		} else {
+			rows = c.inline.rows(width-1, menuHeight, palette)
+		}
+	}
 	if c.approval != nil {
 		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
 	}

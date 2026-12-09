@@ -25,6 +25,7 @@ type pickerItem struct {
 }
 type sessionPicker struct {
 	skillSource           int
+	skillLayout           skillMenuLayout
 	forkQuestion          int
 	localRows, globalRows []pickerItem
 	allWorkspaces         bool
@@ -76,6 +77,9 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 	return p
 }
 func (p *sessionPicker) showRows(t *Terminal) {
+	if p.label == "Skills" && t.raw {
+		return
+	}
 	if p.label == "Fork" {
 		render := func(width int) string { return forkPickerRows(p.items, width) }
 		t.mu.Lock()
@@ -114,6 +118,13 @@ func (p *sessionPicker) filter(query string) {
 		for i := len(buckets) - 1; i > 0; i-- {
 			p.items = append(p.items, buckets[i]...)
 		}
+		if p.label == "Skills" {
+			p.skillLayout.reset()
+			p.skillLayout.first = 0
+			for _, item := range p.items {
+				p.skillLayout.add(*item.skill)
+			}
+		}
 		return
 	}
 	needle := strings.ToLower(query)
@@ -143,6 +154,11 @@ func (p *sessionPicker) prefix() string {
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
+	if p.label == "Skills" && t.raw {
+		selected.set(p.query)
+		t.drawComposer(prefix, &selected, p)
+		return
+	}
 	if t.raw && p.forkQuestion == 0 {
 		text := "No matches"
 		if p.loading {
@@ -236,6 +252,9 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		return false, nil
 	}
 	if len(p.items) == 0 {
+		if p.label == "Skills" && !ev.submit {
+			return false, nil
+		}
 		return false, errors.New("no matching entries")
 	}
 	return true, nil

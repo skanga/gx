@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,6 +20,7 @@ type inlineSkills struct {
 	catalog       []workspace.Skill
 	matches       []workspace.Skill
 	selected      int
+	layout        skillMenuLayout
 	source        int
 	anyMatches    bool
 	dismissed     bool
@@ -208,6 +208,7 @@ func (p *inlineSkills) filter(typed string) {
 	p.completion, p.suffix, p.suffixVisible = nil, "", false
 	p.matches = p.matches[:0]
 	p.anyMatches = false
+	p.layout.reset()
 	if strings.ContainsAny(query, ".:") && !slices.ContainsFunc(p.catalog, func(s workspace.Skill) bool {
 		return strings.Contains(menuFold(s.Name), query)
 	}) {
@@ -233,6 +234,9 @@ func (p *inlineSkills) filter(typed string) {
 		slices.SortStableFunc(buckets[i], func(a, b workspace.Skill) int { return cmp.Compare(a.MenuGroup(), b.MenuGroup()) })
 		p.matches = append(p.matches, buckets[i]...)
 	}
+	for _, s := range p.matches {
+		p.layout.add(s)
+	}
 	p.selected = max(0, min(p.selected, len(p.matches)-1))
 }
 
@@ -242,37 +246,6 @@ func skillScore(s workspace.Skill, query string) int {
 		source = "mod"
 	}
 	return menuMatch(query, 1, s.Name, s.Description, source, s.Path)
-}
-
-func (p *inlineSkills) hint(width int) string {
-	if p == nil || p.dismissed || width <= 0 {
-		return ""
-	}
-	source := ""
-	if p.source != 0 {
-		source = skillSources[p.source] + " · "
-	}
-	if len(p.matches) == 0 {
-		if p.anyMatches {
-			return clipPanelText("  "+source+"No matches", width)
-		}
-		return ""
-	}
-	s := p.matches[p.selected]
-	label := fmt.Sprintf("  %s[%d/%d] %s · %s", source, p.selected+1, len(p.matches), s.Name, s.Path)
-	// Do not expose control bytes from a display path in the raw terminal.
-	label = clean(label)
-	label = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, label)
-	var row composer
-	row.set(label)
-	row.cursor = 0
-	text, _ := row.viewport(width)
-	return text
 }
 
 // A partially visible ending can still be accepted in full. Clip at a
