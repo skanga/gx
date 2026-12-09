@@ -32,7 +32,10 @@ type imageFixture struct{}
 
 func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == "GET" && r.URL.Path == "/models" {
-		body := `{"models":[{"slug":"image-fixture","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"high"}]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
+		body := `{"models":[{"slug":"image-fixture","input_modalities":["text","image"],"visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"high"}]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
+		if r.URL.Query().Get("client_version") == "" {
+			body = `{"data":[{"id":"image-fixture","input_modalities":["text","image"]}]}`
+		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
 	var raw map[string]json.RawMessage
