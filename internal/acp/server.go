@@ -952,6 +952,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			reason = "refusal"
 		case errors.Is(err, agent.ErrStepLimit):
 			reason = "max_turn_requests"
+		case errors.Is(err, model.ImageCapabilityUnavailable), errors.Is(err, model.NativeImageUnavailable):
+			issue = &rpcError{-32602, "Image prompts are unavailable for the selected model"}
 		case errors.Is(err, model.ErrOutputLimit):
 			reason = "max_tokens"
 		case err != nil:

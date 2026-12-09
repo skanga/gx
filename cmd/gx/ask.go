@@ -335,6 +335,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	images, err := attachment.LoadImages(".", o.imagePaths)
 	if err != nil {
+		var load *attachment.LoadError
+		if errors.As(err, &load) {
+			return o.inputFailure(1, load.Error(), load.Diagnostic())
+		}
 		return fail(1, err.Error(), err)
 	}
 	cwd, err := os.Getwd()
@@ -701,6 +705,18 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if errors.Is(err, agent.ErrApprovalUnavailable) {
 		return fail(1, "NonInteractivePermissionRequired", err)
+	}
+	var imageErr model.ImagePromptError
+	if errors.As(err, &imageErr) {
+		result.Exit, result.Error = 1, string(imageErr)
+		result.Partial = result.Output != "" && result.Final == ""
+		if writeErr := o.writeResult(result); writeErr != nil {
+			return writeErr
+		}
+		if !o.json {
+			fmt.Fprintln(os.Stderr, "gx ask:", imageErr.Error())
+		}
+		return errors.Join(errReported, &askFailure{1, err})
 	}
 	if err != nil {
 		return fail(1, "RequestFailed", err)

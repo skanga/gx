@@ -27,6 +27,33 @@ func RequestMaxDimension(count int) uint32 {
 	return MaxImageDimension
 }
 
+type LoadError struct {
+	Path  string
+	cause error
+}
+
+func (e *LoadError) Unwrap() error { return e.cause }
+func (e *LoadError) Error() string {
+	if errors.Is(e.cause, os.ErrNotExist) {
+		return "FileNotFound: " + e.Path
+	}
+	return e.cause.Error() + ": " + e.Path
+}
+
+func (e *LoadError) Diagnostic() string {
+	reason := e.cause.Error()
+	switch {
+	case errors.Is(e.cause, os.ErrNotExist):
+		reason = "image file not found"
+	case errors.Is(e.cause, ErrUnsupportedImage):
+		reason = "unsupported image type"
+	case errors.Is(e.cause, errImageTooLarge):
+		reason = "image exceeds the 20 MiB limit"
+	}
+	return fmt.Sprintf("failed to attach image %q: %s", e.Path, reason)
+}
+
+var errImageTooLarge = errors.New("ImageTooLarge")
 var ErrUnsupportedImage = errors.New("UnsupportedImageType")
 
 func LoadImages(root string, paths []string) ([]model.Image, error) {
@@ -34,10 +61,7 @@ func LoadImages(root string, paths []string) ([]model.Image, error) {
 	for _, path := range paths {
 		img, err := LoadImage(root, path)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				err = errors.New("FileNotFound")
-			}
-			return nil, fmt.Errorf("%w: %s", err, path)
+			return nil, &LoadError{path, err}
 		}
 		images = append(images, img)
 	}
@@ -72,7 +96,7 @@ func LoadImagePath(root, path string) (model.Image, error) {
 		return img, ErrUnsupportedImage
 	}
 	if info.Size() > MaxImageBytes {
-		return img, errors.New("ImageTooLarge")
+		return img, errImageTooLarge
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -89,7 +113,7 @@ func LoadImagePath(root, path string) (model.Image, error) {
 func ImageFromBytes(name string, data []byte) (model.Image, error) {
 	var img model.Image
 	if len(data) > MaxImageBytes {
-		return img, errors.New("ImageTooLarge")
+		return img, errImageTooLarge
 	}
 	img.MediaType = MediaType(data)
 	if img.MediaType == "" {

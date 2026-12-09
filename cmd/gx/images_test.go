@@ -34,7 +34,7 @@ func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == "GET" && r.URL.Path == "/models" {
 		body := `{"models":[{"slug":"image-fixture","input_modalities":["text","image"],"visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"high"}]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
 		if r.URL.Query().Get("client_version") == "" {
-			body = `{"data":[{"id":"image-fixture","input_modalities":["text","image"]}]}`
+			body = `{"data":[{"id":"image-fixture","input_modalities":["text","image"]},{"id":"text-only","input_modalities":["text"]}]}`
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}
@@ -225,6 +225,52 @@ func TestResumeLegacyImageRequest(t *testing.T) {
 			if err := os.RemoveAll(dir); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+func TestAskImageFailureOutput(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "pixel.png"), []byte(decodedPixel(pngPixel)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, model, code, message string }{
+		{"missing.png", "absent", "FileNotFound: missing.png", `failed to attach image "missing.png": image file not found`},
+		{"pixel.png", "absent", "ModelImageCapabilityUnavailable", "Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image."},
+		{"pixel.png", "text-only", "SubscriptionNativeImageUnavailable", "this model does not accept inline images and no vision fallback is available"},
+	} {
+		for _, format := range []string{"text", "--json", "--stream-events"} {
+			t.Run(tc.path+"/"+tc.model+"/"+format, func(t *testing.T) {
+				args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--no-save", "--image", tc.path}
+				if format != "text" {
+					args = append(args, format)
+				}
+				cmd := exec.Command(os.Args[0], append(args, "describe")...)
+				cmd.Dir = repo
+				cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_IMAGE_FIXTURE=1", "GX_PROVIDER=chat", "GX_MODEL="+tc.model, "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture")
+				var out, diag bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &out, &diag
+				if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 1 {
+					t.Fatalf("exit: %v", err)
+				}
+				if format != "--json" && !strings.Contains(diag.String(), "gx ask: "+tc.message+"\n") {
+					t.Fatalf("stderr=%q", diag.String())
+				}
+				if format == "--json" && diag.Len() != 0 {
+					t.Fatalf("unexpected stderr=%q", diag.String())
+				}
+				if format == "text" {
+					if out.Len() != 0 {
+						t.Fatalf("stdout=%s", out.Bytes())
+					}
+					return
+				}
+				lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+				var result askResult
+				if err := json.Unmarshal(lines[len(lines)-1], &result); err != nil || result.Error != tc.code || result.Exit != 1 {
+					t.Fatalf("result=%s error=%v", out.Bytes(), err)
+				}
+			})
 		}
 	}
 }

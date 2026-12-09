@@ -5,6 +5,21 @@ import (
 	"encoding/json"
 )
 
+// ImagePromptError identifies an image-routing failure across host interfaces.
+type ImagePromptError string
+
+const (
+	ImageCapabilityUnavailable ImagePromptError = "ModelImageCapabilityUnavailable"
+	NativeImageUnavailable     ImagePromptError = "SubscriptionNativeImageUnavailable"
+)
+
+func (e ImagePromptError) Error() string {
+	if e == ImageCapabilityUnavailable {
+		return "Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image."
+	}
+	return "this model does not accept inline images and no vision fallback is available"
+}
+
 type requiredVisionKey struct{}
 
 func RequireVision(ctx context.Context) context.Context {

@@ -444,9 +444,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			history = c.projectVisionReferences(name, history)
 		} else if (supported == nil || !*supported) && hasPromptImages(history[current:]) {
 			if supported == nil {
-				return zero, errors.New("Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image.")
+				return zero, model.ImageCapabilityUnavailable
 			}
-			return zero, errors.New("this model does not accept inline images and no vision fallback is available")
+			return zero, model.NativeImageUnavailable
 		}
 		history = projectEarlierImages(history, current, supported)
 		history = projectToolImageRoute(history, supported, c.textOnlyModel(name))

@@ -162,6 +162,8 @@ func TestEditorProviderFailureHistory(t *testing.T) {
 		rpcErr          bool
 	}{
 		{"rejected request", 0, 1, refusedRequest{}, "refusal", false},
+		{"unknown image capability", 0, 1, model.ImageCapabilityUnavailable, "", true},
+		{"text-only model", 0, 1, model.NativeImageUnavailable, "", true},
 		{"rejected stream", 0, 1, fmt.Errorf("invalid stream"), "", true},
 		{"content filter", 0, 4, block, "refusal", false},
 		{"rejected after tool", 1, 1, refusedRequest{}, "end_turn", false},
@@ -190,6 +192,9 @@ func TestEditorProviderFailureHistory(t *testing.T) {
 			got, issue := editorTestPrompt(t, &s, &wire, "Prompt that failed")
 			if got.StopReason != tc.reason || (issue != nil) != tc.rpcErr || p.failuresLeft != 0 {
 				t.Fatal(got, issue, p.failuresLeft)
+			}
+			if _, ok := tc.failure.(model.ImagePromptError); ok && *issue != (rpcError{-32602, "Image prompts are unavailable for the selected model"}) {
+				t.Fatalf("image failure returned %+v", issue)
 			}
 			if err := ss.Close(); err != nil {
 				t.Fatal(err)
