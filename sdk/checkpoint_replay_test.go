@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -53,5 +54,70 @@ func TestCodexCheckpointReplayAuthority(t *testing.T) {
 		if bytes.Contains(body, []byte("opaque-test-value")) != tc.want {
 			t.Errorf("wrong replay for model %q endpoint %q", tc.model, tc.endpoint)
 		}
+	}
+}
+
+func TestGatewayHostedCheckpointResume(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	var requests int
+	frames := []string{
+		`{"type":"reasoning-start","id":"r"}`,
+		`{"type":"reasoning-delta","id":"r","delta":"retained"}`,
+		`{"type":"reasoning-end","id":"r","providerMetadata":{"vertex":{"thoughtSignature":"reasoning-sig"}}}`,
+		`{"type":"tool-call","toolCallId":"lookup","toolName":"exa_search","input":{"query":"fixture"},"providerExecuted":true,"providerMetadata":{"vertex":{"thoughtSignature":"call-sig"}}}`,
+		`{"type":"tool-result","toolCallId":"lookup","result":{"content":"stored-provider-evidence"}}`,
+		`{"type":"text-delta","id":"answer","delta":"remembered"}`,
+		`{"type":"finish","finishReason":{"unified":"stop","raw":"stop"},"usage":{"inputTokens":{"total":2},"outputTokens":{"total":2}}}`,
+	}
+	client := provider.Client{Protocol: "gateway", Model: "fixture", APIKey: "fixture", HTTP: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 2 {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range []string{`"type":"tool-call"`, `"type":"tool-result"`, "reasoning-sig", "call-sig", "stored-provider-evidence", "remembered"} {
+				if bytes.Count(body, []byte(s)) != 1 {
+					t.Errorf("expected one %s in %s", s, body)
+				}
+			}
+			if bytes.Count(body, []byte(`"toolCallId":"lookup"`)) != 2 {
+				t.Error("lost provider call/result identity")
+			}
+		}
+		return response(r, strings.Join(frames, "\n\ndata: ")), nil
+	})}}
+	ctx := context.Background()
+	user := model.Message{Role: "user", Content: "remember this"}
+	first, err := client.Turn(ctx, []model.Message{user}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := session.NewEphemeral(t.TempDir())
+	for _, m := range []model.Message{user, first} {
+		if err := source.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		b, err := source.EngineCheckpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		source = session.NewEphemeral(t.TempDir())
+		if err := source.RestoreEngineCheckpoint(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range source.Messages() {
+		if len(m.Calls) > 0 {
+			t.Fatal("restored provider call as a local tool")
+		}
+	}
+	if _, err := client.Turn(ctx, append(source.Messages(), model.Message{Role: "user", Content: "continue"}), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("got %d provider requests", requests)
 	}
 }

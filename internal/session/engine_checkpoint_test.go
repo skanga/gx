@@ -72,3 +72,19 @@ func TestRestoreFXReplayCheckpoint(t *testing.T) {
 		t.Fatal("provider replay changed on second restore")
 	}
 }
+
+// fx decoded a gx Gateway checkpoint and encoded it again to make this fixture.
+func TestRestoreFXHostedCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-hosted.fxcp")
+	requireOK(t, err)
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.RestoreEngineCheckpoint(data))
+	msgs := s.Messages()
+	if len(msgs) != 3 || !msgs[1].StandaloneResponse || len(msgs[1].Calls) != 0 || msgs[2].Content != "world" {
+		t.Fatalf("unexpected restored messages: %+v", msgs)
+	}
+	parts := msgs[1].Gateway.Parts
+	if len(parts) != 2 || !bytes.Contains(parts[0], []byte("fixture-signature")) || !bytes.Contains(parts[1], []byte("stored-provider-evidence")) {
+		t.Fatalf("unexpected restored tool exchange: %s", parts)
+	}
+}

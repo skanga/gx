@@ -91,6 +91,15 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 	if len(step.Calls) == 0 || len(step.Calls) != len(step.Results) {
 		return nil, nil, invalidCheckpoint
 	}
+	for i, c := range step.Calls {
+		if c.ProviderResult != nil || step.Results[i].Native {
+			m, err := step.hostedMessage()
+			if err != nil {
+				return nil, nil, err
+			}
+			return []model.Message{m}, nil, nil
+		}
+	}
 	request := model.Message{Role: "assistant"}
 	if step.Assistant != nil {
 		request.Content = *step.Assistant
@@ -99,9 +108,6 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 	for _, c := range step.Calls {
 		if c.ID == "" || c.Name == "" || ops[c.ID].ID != "" || !json.Valid([]byte(c.Arguments)) {
 			return nil, nil, invalidCheckpoint
-		}
-		if c.ProviderResult != nil {
-			return nil, nil, unsupportedHistory
 		}
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
 		pending[c.ID], ops[c.ID] = call, call

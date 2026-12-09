@@ -66,7 +66,20 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			return nil, unsupportedHistory
 		}
 		execution := checkpointExecution{Version: 9, Steering: []json.RawMessage{}, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
-		for i < len(msgs) && len(msgs[i].Calls) > 0 {
+		for i < len(msgs) && (len(msgs[i].Calls) > 0 || msgs[i].StandaloneResponse) {
+			if msgs[i].StandaloneResponse && len(msgs[i].Calls) == 0 {
+				final, step, err := splitHostedCheckpoint(msgs[i])
+				if err != nil {
+					return nil, err
+				}
+				if step == nil || final.Content != "" || len(final.Gateway.Parts) > 0 {
+					return nil, unsupportedHistory
+				}
+				execution.Steps = append(execution.Steps, *step)
+				h.Usage.Add(msgs[i].Usage)
+				i++
+				continue
+			}
 			req := &msgs[i]
 			end := i + 1 + len(req.Calls)
 			if end > len(msgs) {
@@ -115,7 +128,14 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			sum := sha256.Sum256(raw)
 			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
 		}
-		replay, err := encodeCheckpointReplay(a)
+		final, hosted, err := splitHostedCheckpoint(*a)
+		if err != nil {
+			return nil, err
+		}
+		if hosted != nil {
+			execution.Steps = append(execution.Steps, *hosted)
+		}
+		replay, err := encodeCheckpointReplay(&final)
 		if err != nil {
 			return nil, err
 		}
