@@ -10296,6 +10296,16 @@ def check_rejected_child():
     assert rejected_child_calls[-1][0]=="alternate"
     assert all("/model " not in json.dumps(prompt) for _,prompt in rejected_child_calls)
     assert all(model=="native-model" for model,_ in rejected_parent_calls)
+    # The provider records the retry before sending its reply. Finish the
+    # child turn before returning to the parent and restarting the process.
+    t.expect(b"Reviewer recovered.")
+    root_state, = state.glob("sessions/*/*.json")
+    def reviewer_retry_finished():
+        child = json.loads(child_state.read_text())
+        parent = json.loads(root_state.read_text())
+        return (not child.get("TurnRunning") and not parent.get("ChildTasks")
+                and not parent.get("TurnRunning"))
+    t.wait_for(reviewer_retry_finished, "child retry and parent report settled")
     os.write(t.fd,b"\x0f")
     t.expect(b"gx> ")
     t.close()
@@ -14477,3 +14487,23 @@ t.expect(b"Interrupted.")
 t.expect(b"gx> ")
 assert not (installed / "held").exists()
 t.close(terminate=True)
+
+# A provider tab filters the model IDs before applying the typed query.
+saved_model_tabs_catalog = chat_catalog[:]
+chat_catalog[:] = [{"id": model_id} for model_id in ("openai/gpt-one", "xai/grok-one", "local-model")]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "provider-tabs")})
+t.send(b"/model")
+t.expect(b"Model [1/3]> ")
+os.write(t.fd, b"gpt\t")
+t.expect("Model · OpenAI [1/1]> ".encode())
+os.write(t.fd, b"\t")
+t.expect("Model · xAI [0/0]> ".encode())
+os.write(t.fd, b"\x1b[Z")
+t.expect("Model · OpenAI [1/1]> ".encode())
+os.write(t.fd, b"\r")
+t.expect(b"Model: openai/gpt-one")
+t.expect(b"gx> ")
+exchange(t, "Check the model tab selection.")
+assert requests[-1]["model"] == "openai/gpt-one"
+t.close(terminate=True)
+chat_catalog[:] = saved_model_tabs_catalog

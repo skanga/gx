@@ -25,6 +25,8 @@ type pickerItem struct {
 }
 type sessionPicker struct {
 	skillSource           int
+	modelTabs             []string
+	modelTab              int
 	skillLayout           skillMenuLayout
 	forkQuestion          int
 	localRows, globalRows []pickerItem
@@ -109,6 +111,9 @@ func (p *sessionPicker) filter(query string) {
 				}
 				score = skillScore(*item.skill, query)
 			} else {
+				if p.modelTab != 0 && modelProviderTab(item.id) != p.modelTabs[p.modelTab] {
+					continue
+				}
 				score = modelMatch(item.id, query)
 			}
 			if score > 0 {
@@ -147,6 +152,9 @@ func (p *sessionPicker) prefix() string {
 		index = p.selected + 1
 	}
 	label := p.label
+	if p.modelTab != 0 {
+		label += " · " + p.modelTabs[p.modelTab]
+	}
 	if label == "Skills" && p.skillSource != 0 {
 		label += " · " + skillSources[p.skillSource]
 	}
@@ -210,10 +218,16 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 	} else {
 		switch ev.key {
 		case backTab:
+			if p.label == "Model" {
+				p.cycleModelProvider(-1)
+			}
 			if p.label == "Skills" {
 				p.cycleSkillSource(-1)
 			}
 		case '\t':
+			if p.label == "Model" {
+				p.cycleModelProvider(1)
+			}
 			if p.label == "Skills" {
 				p.cycleSkillSource(1)
 			}
@@ -225,10 +239,16 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				}
 				p.filter(p.query)
 			}
-		case up:
-			p.selected = max(0, p.selected-1)
-		case down:
-			p.selected = max(0, min(len(p.items)-1, p.selected+1))
+		case up, down:
+			step := 1
+			if ev.key == up {
+				step = -1
+			}
+			if p.label == "Model" && len(p.items) > 0 {
+				p.selected = (p.selected + step + len(p.items)) % len(p.items)
+			} else {
+				p.selected = max(0, min(len(p.items)-1, p.selected+step))
+			}
 		case home:
 			p.selected = 0
 		case end:
@@ -266,14 +286,20 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 		t.print("Provider returned no models.\n")
 		return nil
 	}
-	t.print("Choose a model. Type to filter, Enter to select, Ctrl-C to cancel.\n")
+	instructions := "Choose a model. Type to filter, Enter to select, Ctrl-C to cancel."
+	if len(p.modelTabs) > 1 {
+		instructions += " Tab or Shift+Tab changes the provider filter."
+	}
+	t.print(instructions + "\n")
 	p.showRows(t)
 	return p
 }
 
 func modelChoices(models []provider.CatalogModel, current string) *sessionPicker {
-	p := &sessionPicker{label: "Model"}
+	p := &sessionPicker{label: "Model", modelTabs: []string{"All"}}
+	available := make(map[string]bool)
 	for i, m := range models {
+		available[modelProviderTab(m.ID)] = true
 		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
 		if m.ID == current {
 			item.text += " (current)"
@@ -292,6 +318,11 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 			item.text += " · " + strings.Join(facts, ", ")
 		}
 		p.all = append(p.all, item)
+	}
+	for _, tab := range modelProviderTabs {
+		if len(available) > 1 && available[tab] {
+			p.modelTabs = append(p.modelTabs, tab)
+		}
 	}
 	p.items = p.all
 	return p
