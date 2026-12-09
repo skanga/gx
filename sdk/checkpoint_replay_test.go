@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -389,5 +390,46 @@ func TestSDKReopensCompactedSession(t *testing.T) {
 	answer, err := e.Prompt(context.Background(), "continue from here")
 	if err != nil || answer != "continued" || requests != 1 {
 		t.Fatalf("resume: answer %q requests %d error %v", answer, requests, err)
+	}
+}
+
+func TestSDKResumesFXRuntimeInstructions(t *testing.T) {
+	data, err := os.ReadFile("../internal/session/testdata/engine-v4-runtime.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", APIKey: "fixture", Checkpoint: data, HTTPClient: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+		}
+		var body struct {
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		var ordered []string
+		for _, m := range body.Messages {
+			ordered = append(ordered, m.Content)
+		}
+		text := strings.Join(ordered, "\n")
+		for _, want := range []string{"initial branch\n\ninitial mode", "first", "scoped instructions", "one", "second", "updated branch", "two", "continue from here"} {
+			_, tail, ok := strings.Cut(text, want)
+			if !ok {
+				t.Fatalf("missing or misplaced %q in resumed request", want)
+			}
+			text = tail
+		}
+		seen = true
+		return response(r, `{"choices":[{"delta":{"content":"continued"},"finish_reason":"stop"}]}`), nil
+	})}}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err = e.Prompt(context.Background(), "continue from here"); err != nil || !seen {
+		t.Fatalf("resumed request: seen=%t error=%v", seen, err)
 	}
 }

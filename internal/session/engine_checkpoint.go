@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"gx/internal/attachment"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -84,7 +86,16 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		if u.Role != "user" {
 			return nil, unsupportedHistory
 		}
-		execution := checkpointExecution{Version: 9, Steering: []json.RawMessage{}, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+		execution := checkpointExecution{Version: 10, Steering: []json.RawMessage{}, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+		if u.RuntimeBase != "" {
+			execution.Version = 12
+			execution.Notes = &[]checkpointNote{}
+			execution.Runtime = u.RuntimeBlocks
+			if len(execution.Runtime) == 0 {
+				execution.Runtime = []string{u.RuntimeBase}
+			}
+		}
+		execution.addBoundaryNotes(*u)
 		for i < len(msgs) && (len(msgs[i].Calls) > 0 || msgs[i].StandaloneResponse) {
 			if msgs[i].StandaloneResponse && len(msgs[i].Calls) == 0 {
 				final, step, err := splitHostedCheckpoint(msgs[i])
@@ -95,6 +106,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 					return nil, unsupportedHistory
 				}
 				execution.Steps = append(execution.Steps, *step)
+				execution.addBoundaryNotes(msgs[i])
 				i++
 				continue
 			}
@@ -115,7 +127,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 					}
 					size += len(img.SourceRef)
 					if img.Dropped {
-						version = 3
+						version = max(version, 3)
 					}
 				}
 			}
@@ -126,8 +138,14 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			for _, call := range req.Calls {
 				size += len(call.Arguments) + len(call.Name) + len(call.ID)
 			}
-			for _, m := range msgs[i+1 : end] {
+			for j, m := range msgs[i+1 : end] {
 				size += len(m.Content)
+				if m.RuntimeUpdate != "" || len(m.BoundaryNotes) > 0 {
+					if i+1+j != end-1 {
+						return nil, unsupportedHistory
+					}
+					execution.addBoundaryNotes(m)
+				}
 			}
 			i = end
 		}
@@ -150,7 +168,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 					return nil, invalidCheckpoint
 				}
 				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: im.DroppedDigest, Source: im.SourceRef, Dropped: true})
-				version = 3
+				version = max(version, 3)
 				continue
 			}
 			size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
@@ -176,6 +194,9 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		replay, err := encodeCheckpointReplay(&final)
 		if err != nil {
 			return nil, err
+		}
+		if execution.Version >= 11 {
+			version = 4
 		}
 		h.History = append(h.History, checkpointTurn{Replay: replay, Kind: "assistant", User: &user, Assistant: &a.Content, Execution: &execution})
 	}
@@ -213,14 +234,14 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 // readImage returns the original image bytes for a lowercase SHA-256 digest.
 func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, error)) (engineHistory, []model.Message, error) {
 	var h engineHistory
-	if len(data) < checkpointHeader+8 || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
+	if len(data) < checkpointHeader || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
 		return h, nil, invalidCheckpoint
 	}
 	version := binary.LittleEndian.Uint32(data[4:])
-	if version != 2 && version != 3 {
+	if version < 1 || version > 4 {
 		return h, nil, invalidCheckpoint
 	}
-	images := checkpointImageResolver{named: version == 3, readImage: readImage, cache: make(map[string]checkpointCachedImage)}
+	images := checkpointImageResolver{named: version >= 3, readImage: readImage, cache: make(map[string]checkpointCachedImage)}
 	p := data[checkpointHeader:]
 	sum := sha256.Sum256(p)
 	if !bytes.Equal(sum[:], data[12:checkpointHeader]) {
@@ -238,11 +259,21 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 		p = p[4+n:]
 		return part
 	}
-	if json.Unmarshal(readSection(), &h) != nil || h.History == nil || h.Usage == nil || len(h.History) > 1024 || len(p) < 4 {
+	var historyJSON []byte
+	count := 0
+	if version == 1 {
+		historyJSON, p = p, nil
+	} else {
+		historyJSON = readSection()
+		if len(p) < 4 {
+			return h, nil, invalidCheckpoint
+		}
+		count = int(binary.LittleEndian.Uint32(p))
+		p = p[4:]
+	}
+	if json.Unmarshal(historyJSON, &h) != nil || h.History == nil || h.Usage == nil || len(h.History) > 1024 {
 		return h, nil, invalidCheckpoint
 	}
-	count := int(binary.LittleEndian.Uint32(p))
-	p = p[4:]
 	used := 0
 	var msgs []model.Message
 	calls := map[string]model.Call{}
@@ -262,13 +293,18 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
-		if execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 {
+		if execution.Version < 1 || execution.Version > 12 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 {
 			return h, nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
+		if execution.Version >= 11 && execution.Notes == nil || execution.Version < 11 && execution.Notes != nil || execution.Version < 12 && execution.Runtime != nil {
+			return h, nil, invalidCheckpoint
+		}
+		u.RuntimeBase = strings.Join(execution.Runtime, "\n\n")
+		u.RuntimeBlocks = execution.Runtime
 		for _, im := range t.User.Images {
 			if im.Dropped {
-				if version != 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || !validArtifactDigest(im.Digest) || !attachment.SupportedImageType(im.Type) {
+				if version < 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || !validArtifactDigest(im.Digest) || !attachment.SupportedImageType(im.Type) {
 					return h, nil, invalidCheckpoint
 				}
 				u.Images = append(u.Images, model.Image{Name: im.Path, ID: im.ID, MediaType: im.Type, SourceRef: im.Source, DroppedDigest: im.Digest})
@@ -286,10 +322,20 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 				u.Images = append(u.Images, img)
 				continue
 			}
-			if im.Blob == nil || *im.Blob != used || used >= count {
-				return h, nil, invalidCheckpoint
+			var raw []byte
+			if im.Blob != nil {
+				if version == 1 || *im.Blob != used || used >= count || im.Inline != nil {
+					return h, nil, invalidCheckpoint
+				}
+				raw = readSection()
+				used++
+			} else {
+				var inline jsonwire.DurableText
+				if im.Snapshot != nil || json.Unmarshal(im.Inline, &inline) != nil {
+					return h, nil, invalidCheckpoint
+				}
+				raw = []byte(inline)
 			}
-			raw := readSection()
 			sum := sha256.Sum256(raw)
 			img, err := attachment.ImageFromBytes(im.Path, raw)
 			if err != nil || im.ID <= 0 || img.MediaType != im.Type || im.Digest != hex.EncodeToString(sum[:]) {
@@ -297,15 +343,15 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			}
 			img.ID, img.SourceRef = im.ID, im.Source
 			u.Images = append(u.Images, img)
-			used++
 		}
 		msgs = append(msgs, u)
+		boundaries := []int{len(msgs) - 1}
 		for _, step := range execution.Steps {
 			for _, r := range step.Results {
 				for i := range r.Images {
 					im := &r.Images[i]
 					if im.Dropped {
-						if version != 3 {
+						if version < 3 {
 							return h, nil, invalidCheckpoint
 						}
 						continue
@@ -329,6 +375,23 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			}
 			msgs = append(msgs, batch...)
 			h.operations = append(h.operations, ops...)
+			boundaries = append(boundaries, len(msgs)-1)
+		}
+		if execution.Notes != nil {
+			prev := -1
+			for _, note := range *execution.Notes {
+				if note.After == nil || *note.After < 0 || *note.After < prev || *note.After >= len(boundaries) || note.Sources == nil {
+					return h, nil, invalidCheckpoint
+				}
+				for _, src := range note.Sources {
+					if src.Path == "" {
+						return h, nil, invalidCheckpoint
+					}
+				}
+				boundary := &msgs[boundaries[*note.After]]
+				boundary.BoundaryNotes = append(boundary.BoundaryNotes, note.BoundaryNote)
+				prev = *note.After
+			}
 		}
 		reply := model.Message{Role: "assistant", Content: *t.Assistant}
 		if err := restoreCheckpointReplay(t.Replay, &reply); err != nil {
@@ -365,4 +428,22 @@ func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(
 	next.Checkpoints = h.checkpoints
 	next.Messages, next.ImportedUsage, next.Operations = msgs, h.Usage, h.operations
 	return s.save(next)
+}
+
+func (e *checkpointExecution) addBoundaryNotes(m model.Message) {
+	if m.RuntimeUpdate == "" && len(m.BoundaryNotes) == 0 {
+		return
+	}
+	if e.Notes == nil {
+		e.Notes = &[]checkpointNote{}
+	}
+	e.Version = max(e.Version, 11)
+	after := len(e.Steps)
+	for _, note := range m.BoundaryNotes {
+		*e.Notes = append(*e.Notes, checkpointNote{BoundaryNote: note, After: &after})
+	}
+	if m.RuntimeUpdate != "" {
+		note := model.BoundaryNote{Text: runtimeUpdateMessage(m.RuntimeUpdate).Content, Sources: []model.NoteSource{}}
+		*e.Notes = append(*e.Notes, checkpointNote{BoundaryNote: note, After: &after})
+	}
 }

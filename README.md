@@ -321,7 +321,7 @@ provider. The saved session supplies the model if you omit it on reopen.
 
 To transfer completed history to a fresh session, call `engine.Checkpoint()`
 while the engine is idle and pass the returned bytes as `sdk.Options.Checkpoint`.
-If an fx version 3 checkpoint names an image in your store, supply
+If an fx version 3 or 4 checkpoint names an image in your store, supply
 `ReadCheckpointImage func(string) ([]byte, error)`. The callback receives
 the lowercase SHA-256 digest and returns the original image bytes. gx checks
 their size, digest, and media type before restoring the history.
@@ -385,8 +385,9 @@ To move completed text and image turns to a fresh profile, call
 Pass the returned bytes as `checkpoint` when creating the next engine.
 Checkpoints have a 4 MiB limit. They can carry completed local tool calls,
 tool images, Gateway provider-executed results, and provider-bound reasoning.
-gx writes FXCP version 2 for self-contained history and version 3 when the
-history records images dropped from the session. To restore an fx checkpoint
+gx writes FXCP version 4 when history contains frozen runtime instructions or
+context notes. Otherwise it writes version 3 for dropped images and version 2
+for self-contained history. To restore an fx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an
 `ArrayBuffer` or typed view, synchronously or asynchronously. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.

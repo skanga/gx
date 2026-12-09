@@ -2,6 +2,7 @@ package session
 
 import (
 	"slices"
+	"strings"
 
 	"gx/internal/model"
 )
@@ -20,6 +21,13 @@ func runtimeHistory(state snapshot) (base, latest string) {
 	for _, m := range state.Messages[start:] {
 		if base == "" && m.RuntimeBase != "" {
 			base, latest = m.RuntimeBase, m.RuntimeBase
+		}
+		for _, note := range m.BoundaryNotes {
+			if value, ok := strings.CutPrefix(note.Text, runtimeUpdatePrefix); ok {
+				if value, ok = strings.CutSuffix(value, runtimeUpdateSuffix); ok {
+					latest = value
+				}
+			}
 		}
 		if m.RuntimeUpdate != "" {
 			latest = m.RuntimeUpdate
@@ -59,6 +67,9 @@ func (s *Session) PrepareRuntimeContext(current string) (string, error) {
 	return base, s.saveMetadata(next)
 }
 
+const runtimeUpdatePrefix = "<fx-context-update>\nThe runtime context changed during this session. These blocks replace the turn context and runtime notes in the instructions above, and any earlier update:\n\n"
+const runtimeUpdateSuffix = "\n</fx-context-update>"
+
 func runtimeUpdateMessage(value string) model.Message {
-	return model.Message{Role: "system", RuntimeNote: true, Content: "<fx-context-update>\nThe runtime context changed during this session. These blocks replace the turn context and runtime notes in the instructions above, and any earlier update:\n\n" + value + "\n</fx-context-update>"}
+	return model.Message{Role: "system", RuntimeNote: true, Content: runtimeUpdatePrefix + value + runtimeUpdateSuffix}
 }

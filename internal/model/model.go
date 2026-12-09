@@ -114,10 +114,23 @@ func (s TurnSelection) Speed() string {
 	return "normal"
 }
 
+// BoundaryNote carries fx instructions delivered immediately after a prompt or tool step.
+type BoundaryNote struct {
+	Text    string       `json:"text"`
+	Sources []NoteSource `json:"sources"`
+}
+
+type NoteSource struct {
+	Path  string `json:"path"`
+	Stamp uint64 `json:"stamp"`
+}
+
 type Message struct {
-	RuntimeBase   string `json:",omitempty"` // Frozen instructions captured at this boundary.
-	RuntimeUpdate string `json:",omitempty"` // Later instructions applied after this boundary.
-	RuntimeNote   bool   `json:"-"`          // In-conversation system note projected for the provider.
+	BoundaryNotes []BoundaryNote `json:",omitempty"`
+	RuntimeBlocks []string       `json:",omitempty"` // Original fx system-message boundaries.
+	RuntimeBase   string         `json:",omitempty"` // Frozen instructions captured at this boundary.
+	RuntimeUpdate string         `json:",omitempty"` // Later instructions applied after this boundary.
+	RuntimeNote   bool           `json:"-"`          // In-conversation system note projected for the provider.
 	// Gateway GPT turns retain their effort decision across retries and resume.
 	ClientTurnID   string `json:",omitempty"`
 	TurnEffort     string `json:",omitempty"`
@@ -216,6 +229,11 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	m.RuntimeBlocks = slices.Clone(m.RuntimeBlocks)
+	m.BoundaryNotes = slices.Clone(m.BoundaryNotes)
+	for i := range m.BoundaryNotes {
+		m.BoundaryNotes[i].Sources = slices.Clone(m.BoundaryNotes[i].Sources)
+	}
 	if m.OtherFinish != nil {
 		reason := *m.OtherFinish
 		m.OtherFinish = &reason

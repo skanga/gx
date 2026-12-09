@@ -290,8 +290,10 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		if recovered := m.RecoveredGatewayMessages(); len(recovered) > 0 {
 			m, recoveredResults = recovered[0], recovered[1:]
 		}
+		boundaryNotes := m.BoundaryNotes
+		m.BoundaryNotes = nil
 		runtimeUpdate := m.RuntimeUpdate
-		m.RuntimeBase, m.RuntimeUpdate = "", ""
+		m.RuntimeBase, m.RuntimeUpdate, m.RuntimeBlocks = "", "", nil
 		if n := len(checkpoints); n > 0 && checkpoints[n-1].Gateway != nil {
 			writer := checkpoints[n-1].Gateway.Model
 			// A retained reply was sent against the old prefix. The block can
@@ -398,6 +400,9 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		if m.Role == "tool" && m.InterruptedTool && (i+1 == len(messages) || messages[i+1].Content != fxResumedRequestPrompt) {
 			history = append(history, model.Message{Role: "user", Content: fxAbortedTurnContext})
 		}
+		for _, note := range boundaryNotes {
+			history = append(history, model.Message{Role: "system", RuntimeNote: true, Content: note.Text})
+		}
 		if runtimeUpdate != "" {
 			history = append(history, runtimeUpdateMessage(runtimeUpdate))
 		}
@@ -411,7 +416,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 // The user message owns its hook note on disk. Providers receive a separate
 // user-role message immediately after the prompt, including on session replay.
 func appendPromptContext(history []model.Message, m model.Message) []model.Message {
-	m.RuntimeBase, m.RuntimeUpdate = "", ""
+	m.RuntimeBase, m.RuntimeUpdate, m.RuntimeBlocks = "", "", nil
 	note := m.ContextNote
 	if m.Role == "user" {
 		m.ContextNote = ""

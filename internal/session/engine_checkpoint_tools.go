@@ -7,8 +7,14 @@ import (
 	"gx/internal/model"
 )
 
-// Execution schema 9 can carry provider replay on each completed tool batch.
+type checkpointNote struct {
+	model.BoundaryNote
+	After *int `json:"after_tool_step_count"`
+}
+
 type checkpointExecution struct {
+	Notes       *[]checkpointNote `json:"context_notes,omitempty"`
+	Runtime     []string          `json:"runtime_context,omitempty"`
 	Version     int               `json:"schema_version"`
 	Steps       []checkpointStep  `json:"tool_steps"`
 	Files       []json.RawMessage `json:"files"`
@@ -35,7 +41,7 @@ type checkpointResult struct {
 	Images               []storedToolImage `json:"tool_images,omitempty"`
 	ImageHandle          *string           `json:"tool_image_handle,omitempty"`
 	Feedback             []string          `json:"permission_feedback"`
-	Review               bool              `json:"review_feedback,omitempty"`
+	Review               bool              `json:"review_feedback"`
 
 	ID          string  `json:"tool_call_id"`
 	Name        string  `json:"tool_name"`

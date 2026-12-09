@@ -169,3 +169,46 @@ func TestCheckpointCompactionInsideCompletedToolTurn(t *testing.T) {
 		t.Error("checkpoint included archived tool output")
 	}
 }
+
+func TestFXRuntimeContextCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v4-runtime.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		base, latest := runtimeHistory(s.state)
+		if base != "initial branch\n\ninitial mode" || latest != "updated branch" {
+			t.Fatalf("runtime history = %q, %q", base, latest)
+		}
+		msgs := s.ContextMessages()
+		if len(msgs) != 9 || msgs[3].Role != "tool" || msgs[4].Content != "scoped instructions" || !msgs[4].RuntimeNote || msgs[5].Content != "one" || msgs[6].Content != "second" || !msgs[7].RuntimeNote || msgs[7].Content != runtimeUpdateMessage(latest).Content || msgs[8].Content != "two" {
+			t.Fatalf("resumed history = %+v", msgs)
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+		if !bytes.Contains(data, []byte(`"sources":[{"path":"lib/AGENTS.md","stamp":42}]`)) {
+			t.Fatal("checkpoint lost instruction source")
+		}
+		if !bytes.Contains(data, []byte(`"runtime_context":["initial branch","initial mode"]`)) {
+			t.Fatal("checkpoint lost frozen instruction boundaries")
+		}
+	}
+}
+
+func TestFXLegacyCheckpointWithInlineImage(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v1-image.fxcp")
+	requireOK(t, err)
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.RestoreEngineCheckpoint(data))
+	messages := s.Messages()
+	if len(messages) != 4 || len(messages[0].Images) != 1 || len(messages[2].Images) != 1 || messages[0].Images[0].Base64 == "" || messages[0].Images[0].Base64 != messages[2].Images[0].Base64 {
+		t.Fatal("legacy checkpoint lost prompt or screenshot images")
+	}
+	current, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	other := NewEphemeral(t.TempDir())
+	requireOK(t, other.RestoreEngineCheckpoint(current))
+	if !reflect.DeepEqual(other.Messages(), messages) {
+		t.Fatal("legacy images changed after checkpoint transfer")
+	}
+}
