@@ -365,6 +365,8 @@ func monitorRow(arguments, status string) string {
 
 func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) string {
 	switch name {
+	case "vision":
+		return "Inspected images"
 	case "read_file":
 		return "Read " + file
 	case "edit_file", "write_file":

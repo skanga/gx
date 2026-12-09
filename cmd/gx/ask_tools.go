@@ -406,6 +406,10 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 	kind, key := "other", call.Name+":"+label
 
 	switch call.Name {
+	case "vision":
+		if status == "completed" {
+			label = "Inspected images"
+		}
 	case "web_search":
 		label = "Searching web"
 		if status == "completed" {

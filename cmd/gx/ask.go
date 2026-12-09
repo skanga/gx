@@ -615,6 +615,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		if display != nil {
 			display.tool(call, target, status, result, edit)
+		} else if status == "started" && call.Name == "vision" {
+			fmt.Fprintln(os.Stderr, askToolLabel(call.Name, target))
 		} else if status == "started" && call.Name == "web_search" && activity == "Searching web" {
 			fmt.Fprintln(os.Stderr, activity)
 		} else if status == "started" {

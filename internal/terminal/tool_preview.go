@@ -9,6 +9,8 @@ import (
 
 func streamingToolLabel(name, prefix string) string {
 	switch name {
+	case "vision":
+		return "Inspecting images"
 	case "toolbox", "web_fetch", "web_search", "exa_search", "parallel_search", "perplexity_search", "read_file", "grep_files", "glob_files":
 	default:
 		return ""

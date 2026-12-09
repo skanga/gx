@@ -128,6 +128,8 @@ func (t *askTerminal) text(text string) {
 
 func askToolLabel(name, target string) string {
 	switch name {
+	case "vision":
+		return "Inspecting images"
 	case "read_file":
 		return strings.TrimSpace("Reading " + printableSetting(target))
 	case "edit_file":

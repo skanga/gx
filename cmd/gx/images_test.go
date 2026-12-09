@@ -182,10 +182,11 @@ func TestAskImageResume(t *testing.T) {
 	}
 }
 
-func TestResumeLegacyImageRequest(t *testing.T) {
-	repo, storage := t.TempDir(), t.TempDir()
-	const id = "legacyImages"
-	dir := filepath.Join(storage, "sessions", id)
+func legacyImageSession(t *testing.T) (repo, storage, id, dir string) {
+	t.Helper()
+	repo, storage = t.TempDir(), t.TempDir()
+	id = "legacyImages"
+	dir = filepath.Join(storage, "sessions", id)
 	if err := os.MkdirAll(filepath.Join(dir, "images"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +214,11 @@ func TestResumeLegacyImageRequest(t *testing.T) {
 		}
 	}
 	write("events.jsonl", log.Bytes())
+	return
+}
+
+func TestResumeLegacyImageRequest(t *testing.T) {
+	repo, storage, id, dir := legacyImageSession(t)
 	for i, protocol := range []string{"chat", "codex"} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", protocol, "--json", "compare again")
 		cmd.Dir = repo
@@ -272,5 +278,78 @@ func TestAskImageFailureOutput(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type damagedImageGateway struct{ main, inspections int }
+
+func (f *damagedImageGateway) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/coding-agent/v1/models" {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["tool-use"]}]}`))}, nil
+	}
+	if r.Method != "POST" {
+		return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	raw := string(body)
+	frame, finish := "", "stop"
+	switch r.Header.Get("ai-language-model-id") {
+	case "fixture":
+		f.main++
+		switch f.main {
+		case 1:
+			frame = `{"type":"tool-call","toolName":"vision","toolCallId":"inspect","input":{"image_ids":[1,2],"focus":"compare"}}`
+			finish = "tool-calls"
+		case 2:
+			allMissing := os.Getenv("GX_DAMAGED_IMAGE_GATEWAY") == "missing"
+			if !strings.Contains(raw, "image_unavailable") || strings.Contains(raw, "data:image") || (f.inspections == 0) != allMissing || strings.Contains(raw, "healthy sibling") == allMissing {
+				return nil, fmt.Errorf("incorrect vision results: %s", raw)
+			}
+			frame = `{"type":"text-delta","delta":"finished"}`
+		default:
+			return nil, fmt.Errorf("extra main request")
+		}
+	case "google/gemini-2.5-flash":
+		f.inspections++
+		if f.inspections != 1 || strings.Contains(raw, "image_id=1") || !strings.Contains(raw, "image_id=2") || !strings.Contains(raw, gifPixel) || strings.Contains(raw, pngPixel) {
+			return nil, fmt.Errorf("incorrect vision input: %s", raw)
+		}
+		frame = `{"type":"text-delta","delta":"{\"images\":[{\"image_id\":2,\"status\":\"ok\",\"summary\":\"healthy sibling\",\"visible_text\":[],\"details\":[]}]}" }`
+	default:
+		return nil, fmt.Errorf("unexpected model %s", r.Header.Get("ai-language-model-id"))
+	}
+	wire := "data: " + frame + "\n\ndata: " + fmt.Sprintf(`{"type":"finish","finishReason":{"unified":%q}}`, finish) + "\n\n"
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(wire))}, nil
+}
+
+func TestAskResumeDamagedImageBatch(t *testing.T) {
+	for _, damage := range []string{"corrupt", "missing"} {
+		t.Run(damage, func(t *testing.T) {
+			repo, storage, id, dir := legacyImageSession(t)
+			if damage == "missing" {
+				if err := os.RemoveAll(filepath.Join(dir, "images")); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(dir, "images", "image-1.bin"), []byte("changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "gateway", "--full-access", "--json", "inspect again")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_DAMAGED_IMAGE_GATEWAY="+damage, "GX_HOME="+storage, "GX_MODEL=fixture", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key")
+			var diag bytes.Buffer
+			cmd.Stderr = &diag
+			out, err := cmd.Output()
+			var result askResult
+			wantStatus := "success"
+			if damage == "missing" {
+				wantStatus = "error"
+			}
+			if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "finished" || len(result.Calls) != 1 || result.Calls[0].Status != wantStatus || diag.String() != "Inspecting images\n" {
+				t.Fatalf("err=%v stdout=%s stderr=%q", err, out, diag.String())
+			}
+		})
 	}
 }
