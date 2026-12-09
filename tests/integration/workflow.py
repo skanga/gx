@@ -386,6 +386,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]},{"id":"anthropic/claude-fable-5.2","tags":["tool-use","reasoning"],"context_window":400000}]}')
                 return
+            if self.headers.get("Authorization") == "Bearer grouped-fixture":
+                self.mcp_reply(200, json.dumps({"data":[
+                    {"id":"openai/a-normal"}, {"id":"openai/z-covered","token_pass":True,"fast_options":[{"type":"toggle"}]},
+                    {"id":"openai/z-covered-fast","fast_variant_of":"openai/z-covered"},
+                ]}).encode())
+                return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
                 return
@@ -415,7 +421,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
-            if self.headers.get("Authorization") == "Bearer startup-fixture":
+            if self.headers.get("Authorization") in ("Bearer startup-fixture", "Bearer grouped-fixture"):
                 self.mcp_reply(200, b'{"token_pass":{}}')
                 return
             credits_queries.append(self.headers.get("Authorization"))
@@ -5282,9 +5288,11 @@ assert len(requests) == 1
 t.send(b"y")
 def held_monitor_digest():
     for request in requests:
-        content = request["messages"][-1].get("content")
-        if isinstance(content, str) and content.startswith(prefix) and "earlier events dropped" in content:
-            return content
+        # The exit event can follow the digest in the same provider request.
+        for message in request["messages"]:
+            content = message.get("content")
+            if isinstance(content, str) and content.startswith(prefix) and "earlier events dropped" in content:
+                return content
     return ""
 
 t.wait_for(held_monitor_digest, "provider received held monitor events")
@@ -14521,3 +14529,21 @@ exchange(t, "Check the model tab selection.")
 assert requests[-1]["model"] == "openai/gpt-one"
 t.close(terminate=True)
 chat_catalog[:] = saved_model_tabs_catalog
+
+# The Gateway picker groups covered models and keeps hidden Fast variants out of search.
+group_env = {"GX_HOME":str(tmp / "group-models"), "GX_PROVIDER":"gateway",
+             "AI_GATEWAY_API_KEY":"grouped-fixture", "VERCEL_OIDC_TOKEN":"",
+             "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
+t = Terminal(extra_env=group_env, model="openai/a-normal", second_http=True)
+t.send(b"/model")
+t.expect(b"Model [2/2]> ")
+t.expect(b"Token Pass")
+t.expect(b"openai/z-covered")
+t.expect(b"All Models")
+t.expect(b"openai/a-normal")
+os.write(t.fd,b"z-covered")
+t.expect(b"Model [1/1]> z-covered")
+t.expect(b"Token Pass")
+os.write(t.fd,b"\r")
+t.expect(b"Model: openai/z-covered")
+t.close(terminate=True)

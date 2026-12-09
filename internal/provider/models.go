@@ -19,9 +19,10 @@ import (
 )
 
 type CatalogModel struct {
-	DisplayName string `json:"-"`
-	ID          string `json:"id"`
-	Source      string `json:"source"`
+	FastVariantOf string `json:"-"`
+	DisplayName   string `json:"-"`
+	ID            string `json:"id"`
+	Source        string `json:"source"`
 	*Capabilities
 }
 type Capabilities struct {
@@ -181,7 +182,7 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		rows := make([]CatalogModel, 0, len(cat.Entries))
 		denied := c.teamHasNoPass()
 		for _, m := range cat.Entries {
-			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
+			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", FastVariantOf: m.FastVariantOf, Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
 		}
 		return rows, nil
 	}

@@ -13,7 +13,7 @@ type modelColumns struct {
 	widths [4]int
 }
 
-func (p *sessionPicker) modelColumns(width int) modelColumns {
+func (p *sessionPicker) modelColumns(width int, grouped bool) modelColumns {
 	tab := ""
 	if p.modelTab > 0 {
 		tab = p.modelTabs[p.modelTab]
@@ -34,6 +34,9 @@ func (p *sessionPicker) modelColumns(width int) modelColumns {
 			p.modelWidths = make(map[string]modelColumns)
 		}
 		p.modelWidths[tab] = cols
+	}
+	if grouped {
+		cols.widths[0] = 0
 	}
 	minLabel := min(20, cols.label)
 	room := width
@@ -99,7 +102,11 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 	if width <= 0 || height <= 0 {
 		return nil
 	}
-	rows := make([]string, min(height, 2+max(1, len(p.all))))
+	total := max(1, len(p.all))
+	if height >= 7 && p.modelPassCount > 0 && p.modelPassCount < len(p.all) {
+		total += 3 // Two headings and a blank line between the groups.
+	}
+	rows := make([]string, min(height, 2+total))
 	top := min(2, len(rows)-1)
 	if top > 0 {
 		tab := "All"
@@ -116,17 +123,63 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 		rows[top] = palette.Paint("dim", skillCell(message, width))
 		return rows
 	}
-	count := min(len(rows)-top, len(p.items))
+	body := len(rows) - top
+	lead := 0
+	if body >= 5 && p.modelPassCount > 0 && p.query == "" {
+		for lead < len(p.items) && p.items[lead].facts[0] != "" {
+			lead++
+		}
+		if lead == len(p.items) {
+			lead = 0
+		}
+	}
+	grouped := lead > 0
+	count := min(body, len(p.items))
+	if grouped {
+		count = min(body-3, len(p.items))
+	}
 	p.modelFirst = max(0, min(p.modelFirst, p.selected, len(p.items)-count))
 	p.modelFirst = max(p.modelFirst, p.selected-count+1)
 	indent := ""
 	if width > 2 {
 		indent = "  "
 	}
-	cols := p.modelColumns(width - len(indent))
-	for i, item := range p.items[p.modelFirst : p.modelFirst+count] {
+	cols := p.modelColumns(width-len(indent), grouped)
+	firstLine, lines := p.modelFirst, len(p.items)
+	if grouped {
+		lines += 3
+		switch {
+		case p.modelFirst > lead:
+			firstLine += 3
+		case p.modelFirst == lead:
+			firstLine += 2
+		case p.modelFirst > 0:
+			firstLine++
+		}
+		firstLine = min(firstLine, max(0, lines-body))
+	}
+	for i := 0; i < min(body, lines-firstLine); i++ {
+		index := firstLine + i
+		if grouped {
+			switch {
+			case index == 0 || index == lead+2:
+				title := "Token Pass"
+				if index > 0 {
+					title = "All Models"
+				}
+				rows[top+i] = indent + palette.Paint("selected_completion", skillCell(title, width-len(indent)))
+				continue
+			case index == lead+1:
+				continue
+			case index <= lead:
+				index--
+			default:
+				index -= 3
+			}
+		}
+		item := p.items[index]
 		marker, style := indent, "dim"
-		if p.modelFirst+i == p.selected {
+		if index == p.selected {
 			style = "selected_completion"
 			if code, _ := palette.Style(style, "", ""); code == "" && indent != "" {
 				marker = "❯ "

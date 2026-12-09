@@ -18,6 +18,7 @@ import (
 )
 
 type CatalogEntry struct {
+	FastVariantOf string `json:"-"`
 	ContextWindow uint32 `json:"-"`
 	MaxTokens     uint32 `json:"-"`
 	TokenPass     bool   `json:"-"`
@@ -180,6 +181,9 @@ func parseCatalog(body []byte) ([]CatalogEntry, error) {
 			continue
 		}
 		e := CatalogEntry{ID: id, Name: strings.TrimSpace(text(m["name"])), Efforts: []string{}}
+		if base := text(m["fast_variant_of"]); base != id {
+			e.FastVariantOf = base
+		}
 		e.TokenPass, _ = m["token_pass"].(bool)
 		e.ContextWindow = catalogUint32(m["context_window"])
 		e.MaxTokens = catalogUint32(m["max_tokens"])

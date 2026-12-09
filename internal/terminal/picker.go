@@ -25,25 +25,25 @@ type pickerItem struct {
 	skill                       *workspace.Skill
 }
 type sessionPicker struct {
-	skillSource           int
-	modelTabs             []string
-	modelTab, modelFirst  int
-	modelWidths           map[string]modelColumns
-	skillLayout           skillMenuLayout
-	forkQuestion          int
-	localRows, globalRows []pickerItem
-	allWorkspaces         bool
-	loading               bool
-	login                 bool
-	label                 string
-	items                 []pickerItem
-	all                   []pickerItem // resume candidates, in last-active order
-	query                 string
-	selected              int
-	previous              *sessionPicker
-	candidate             provider.CatalogModel
-	effort                string
-	childSpeed            string
+	skillSource                          int
+	modelTabs                            []string
+	modelTab, modelFirst, modelPassCount int
+	modelWidths                          map[string]modelColumns
+	skillLayout                          skillMenuLayout
+	forkQuestion                         int
+	localRows, globalRows                []pickerItem
+	allWorkspaces                        bool
+	loading                              bool
+	login                                bool
+	label                                string
+	items                                []pickerItem
+	all                                  []pickerItem // resume candidates, in last-active order
+	query                                string
+	selected                             int
+	previous                             *sessionPicker
+	candidate                            provider.CatalogModel
+	effort                               string
+	childSpeed                           string
 }
 
 func (t *Terminal) openResumePicker() *sessionPicker {
@@ -92,7 +92,7 @@ func (p *sessionPicker) showRows(t *Terminal) {
 		return
 	}
 	if p.label == "Model" {
-		cols := p.modelColumns(70)
+		cols := p.modelColumns(70, false)
 		for i, item := range p.items {
 			t.print(fmt.Sprintf("  %d  %s\n", i+1, cols.row(item)))
 		}
@@ -312,7 +312,17 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 func modelChoices(models []provider.CatalogModel, current string) *sessionPicker {
 	p := &sessionPicker{label: "Model", modelTabs: []string{"All"}}
 	available := make(map[string]bool)
-	for i, m := range models {
+	fastModels := make(map[string]bool)
+	for _, m := range models {
+		if m.Capabilities != nil && m.Fast {
+			fastModels[m.ID] = true
+		}
+	}
+	var others []pickerItem
+	for _, m := range models {
+		if m.FastVariantOf != "" && fastModels[m.FastVariantOf] {
+			continue
+		}
 		available[modelProviderTab(m.ID)] = true
 		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
 		if m.DisplayName != "" {
@@ -321,11 +331,22 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 		}
 		if m.ID == current {
 			item.text += " (current)"
-			p.selected = i
 		}
 		item.text = gateway.SafeLine(item.text)
 		item.facts = modelFacts(m)
-		p.all = append(p.all, item)
+		if item.facts[0] != "" {
+			p.all = append(p.all, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	p.modelPassCount = len(p.all)
+	p.all = append(p.all, others...)
+	for i, item := range p.all {
+		if item.id == current {
+			p.selected = i
+			break
+		}
 	}
 	for _, tab := range modelProviderTabs {
 		if len(available) > 1 && available[tab] {

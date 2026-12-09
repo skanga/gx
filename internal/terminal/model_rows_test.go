@@ -49,3 +49,35 @@ func TestModelRowsScrollAndKeepBothEndsOfWideNames(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestModelGroupsFollowSearchHeightAndSelection(t *testing.T) {
+	pass := &provider.Capabilities{TokenPass: true, Fast: true}
+	p := modelChoices([]provider.CatalogModel{
+		{ID: "paid"}, {ID: "covered-one", Capabilities: pass}, {ID: "paid-two"},
+		{ID: "covered-two", Capabilities: pass}, {ID: "covered-variant", FastVariantOf: "covered-one"},
+		{ID: "paid-variant", FastVariantOf: "paid"}, {ID: "orphan", FastVariantOf: "absent"},
+	}, "paid")
+	if p.selected != 2 || len(p.items) != 6 || p.items[p.selected].id != "paid" {
+		t.Fatal(p.items, p.selected)
+	}
+	rows := p.modelRows(80, 22, syntax.Palette{})
+	for i, want := range []string{"Token Pass", "covered-one", "covered-two", "", "All Models", "paid (current)"} {
+		if !strings.HasSuffix(rows[i+2], want) || (want == "" && rows[i+2] != "") {
+			t.Fatalf("row %d: %q", i+2, rows)
+		}
+	}
+	p.selected = len(p.items) - 1
+	if got := p.modelRows(80, 7, syntax.Palette{}); !strings.Contains(got[len(got)-1], "orphan") {
+		t.Fatal(got)
+	}
+	p.filter("covered")
+	filtered := p.modelRows(80, 22, syntax.Palette{})
+	if len(filtered) != len(rows) || strings.Contains(strings.Join(filtered, " "), "All Models") || !strings.Contains(filtered[2], "Token Pass") || !strings.Contains(filtered[2], "covered-one") {
+		t.Fatal(filtered)
+	}
+	p.filter("")
+	short := p.modelRows(80, 6, syntax.Palette{})
+	if strings.Contains(strings.Join(short, " "), "All Models") || !strings.Contains(short[2], "Token Pass") || !strings.Contains(short[2], "covered-one") {
+		t.Fatal(short)
+	}
+}
