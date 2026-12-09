@@ -1,0 +1,44 @@
+import type { Duplex } from 'node:stream';
+
+export interface GxCoreOptions {
+  workspace: string;
+  stateDir: string;
+  model?: string;
+  provider?: 'chat' | 'codex';
+  nativeAddon?: string;
+  baseURL?: string;
+  apiKey?: string;
+  systemPrompt?: string;
+  permissionMode?: 'ask' | 'auto' | 'full-access';
+}
+
+export interface GxEngineOptions extends GxCoreOptions {
+  sessionId?: string;
+  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown }): void;
+  confirm?(params: {
+    sessionId: string;
+    toolCall: { toolCallId: string; title: string; [key: string]: unknown };
+    options: { optionId: string; name: string; kind: string }[];
+  }, signal: AbortSignal): boolean | string | Promise<boolean | string>;
+}
+
+export type GxTurnEvent =
+  | { type: 'text_delta' | 'reasoning_delta'; delta: string }
+  | { type: 'user_message'; text: string }
+  | { type: 'tool_start'; id: string; name: string; input?: unknown }
+  | { type: 'tool_end'; id: string; name: string; content?: string; isError: boolean };
+
+export interface GxTurn extends AsyncIterable<GxTurnEvent> {
+  readonly id: string;
+  result: Promise<{ stopReason: string; usage: Record<string, number> }>;
+  cancel(): void;
+}
+
+export interface GxEngine {
+  readonly sessionId: string;
+  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string }): GxTurn;
+  close(): Promise<void>;
+}
+
+export function openCore(options: GxCoreOptions): Duplex;
+export function createGxEngine(options: GxEngineOptions): Promise<GxEngine>;

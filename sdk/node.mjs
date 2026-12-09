@@ -1,3 +1,4 @@
+import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { Duplex } from 'node:stream';
@@ -26,4 +27,9 @@ export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, ...o
     if (writable) writable.destroy(); else closeSync(writeFD);
     throw error;
   }
+}
+
+/** Start or reopen a local gx session and stream its prompt events. */
+export async function createGxEngine(options) {
+  return connectEngine(openCore(options), options);
 }

@@ -336,6 +336,29 @@ stream carrying newline-delimited ACP JSON-RPC. Send `initialize` followed by
 End its writable side and consume output through EOF to finish shutdown.
 The optional `nativeAddon` setting selects an alternate addon path.
 
+For a JavaScript conversation, import `createGxEngine` from the same module.
+The engine accepts one prompt at a time. Iterate the turn to consume text,
+reasoning, and tool events, then await its result for the stop reason and token
+usage. Leaving the loop early or aborting the supplied signal cancels the turn.
+
+```js
+const engine = await createGxEngine({
+  workspace, stateDir, model, apiKey,
+  confirm: async ({ toolCall }) => await askUser(toolCall.title),
+});
+try {
+  const turn = engine.prompt("Read go.mod and tell me the module name.");
+  for await (const event of turn) {
+    if (event.type === "text_delta") process.stdout.write(event.delta);
+  }
+  const { stopReason } = await turn.result;
+} finally {
+  await engine.close();
+}
+```
+
+Pass the saved `engine.sessionId` as `sessionId` to reopen the conversation.
+
 ## Verify a build
 
 ```sh

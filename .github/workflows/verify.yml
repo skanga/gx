@@ -35,6 +35,12 @@ jobs:
         run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts
       - if: runner.os == 'Linux'
         run: node sdk/adapters.test.mts
+      - name: Test the embedded Node.js engine
+        if: runner.os == 'Linux'
+        run: |
+          node_include="$(dirname "$(command -v node)")/../include/node"
+          CGO_CFLAGS="-I$node_include" go build -buildmode=c-shared -tags gxnode -o dist/libgx.node ./sdk/native
+          node --test sdk/native/core.test.mjs
       - run: go env GOOS GOARCH
       - run: go vet ./...
       # The macOS capture tests run Git subprocesses under the same deadlines as gx.

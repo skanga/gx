@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { openCore } from '../node.mjs';
+import { openCore, createGxEngine } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'gx-node-workspace-'));
@@ -52,4 +52,23 @@ test('native Node core initializes, creates a session and reopens it', { timeout
       await closed;
     }
   }
+});
+
+test('createGxEngine cancels a turn and releases the native core', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-engine-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const events = [];
+  const engine = await createGxEngine({
+    nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'state'),
+    baseURL: 'offline://fixture/v1', model: 'fixture', apiKey: 'fixture',
+    onEvent: e => events.push(e.type),
+  });
+  try {
+    const turn = engine.prompt('Wait', { signal: AbortSignal.abort() });
+    assert.equal((await turn.result).stopReason, 'cancelled');
+    assert.ok(events.includes('runtime.ready'));
+  } finally {
+    await engine.close();
+  }
+  assert.throws(() => engine.prompt('Again'), /closed/);
 });
