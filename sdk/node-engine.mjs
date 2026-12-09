@@ -43,7 +43,7 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, onEvent, confirm }) {
+export async function connectEngine(stream, { workspace, sessionId, onEvent, confirm, checkpoint: initial }) {
   const requests = new Map();
   const following = [];
   let nextFollowUp;
@@ -128,10 +128,20 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     return closing.then(() => undefined);
   }
   try {
+    let bytes;
+    if (initial !== undefined) {
+      if (sessionId) throw new TypeError('checkpoint requires a fresh session');
+      if (initial instanceof ArrayBuffer) bytes = new Uint8Array(initial);
+      else if (ArrayBuffer.isView(initial)) bytes = new Uint8Array(initial.buffer, initial.byteOffset, initial.byteLength);
+      else throw new TypeError('expected checkpoint bytes');
+      if (bytes.length > 4 * 1024 * 1024) throw new RangeError('checkpoint is too large');
+      bytes = Buffer.from(bytes).toString('base64');
+    }
     emit('runtime.start');
     await request('initialize', { protocolVersion: 1, clientCapabilities: {}, _meta: { fx: { terminal: false } } });
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId });
     if (!sessionId) sessionId = session.sessionId;
+    if (bytes !== undefined) await request('libfx/restore', { sessionId, checkpoint: bytes });
     emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});
@@ -242,5 +252,10 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       },
     };
   }
-  return { sessionId, prompt, resume, followUp, close };
+  async function checkpoint() {
+    checkIdle();
+    const result = await request('libfx/checkpoint', { sessionId });
+    return new Uint8Array(Buffer.from(result.checkpoint, 'base64'));
+  }
+  return { sessionId, prompt, resume, followUp, checkpoint, close };
 }

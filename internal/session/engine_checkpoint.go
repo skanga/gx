@@ -1,0 +1,197 @@
+package session
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+
+	"gx/internal/attachment"
+	"gx/internal/model"
+)
+
+const maxEngineCheckpoint = 4 << 20
+const checkpointHeader = 44
+
+var invalidCheckpoint = errors.New("invalid engine checkpoint")
+var unsupportedHistory = errors.New("unsupported history in engine checkpoint")
+
+type checkpointImage struct {
+	ID     int    `json:"id"`
+	Path   string `json:"path"`
+	Type   string `json:"media_type"`
+	Digest string `json:"snapshot_sha256"`
+	Blob   *int   `json:"inline_blob"`
+	Source string `json:"source_ref,omitempty"`
+}
+type checkpointUser struct {
+	Text   *string           `json:"text"`
+	Images []checkpointImage `json:"images"`
+}
+type checkpointTurn struct {
+	Kind      string          `json:"kind"`
+	User      checkpointUser  `json:"user"`
+	Assistant *string         `json:"assistant"`
+	Execution json.RawMessage `json:"execution"`
+	Replay    json.RawMessage `json:"provider_replay,omitempty"`
+}
+type engineHistory struct {
+	History []checkpointTurn `json:"history"`
+	Usage   *model.Usage     `json:"usage"`
+}
+
+func (s *Session) EngineCheckpoint() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs := s.state.Messages
+	if len(msgs)%2 != 0 || len(s.state.Checkpoints) > 0 || s.state.SuspendedSystem != nil {
+		return nil, unsupportedHistory
+	}
+	if len(msgs)/2 > 1024 {
+		return nil, errors.New("engine checkpoint is too large")
+	}
+	h := engineHistory{History: make([]checkpointTurn, 0, len(msgs)/2), Usage: new(model.Usage)}
+	h.Usage.Add(s.state.ImportedUsage)
+	var blobs [][]byte
+	size := checkpointHeader + 8
+	for i := 0; i < len(msgs); i += 2 {
+		u, a := &msgs[i], &msgs[i+1]
+		if u.Role != "user" || !a.EndsTurn() || a.Gateway != nil || a.Codex != nil || a.Anthropic != nil || a.Chat != nil || a.Gemini != nil {
+			return nil, unsupportedHistory
+		}
+		size += len(u.Content) + len(a.Content)
+		if size > maxEngineCheckpoint {
+			return nil, errors.New("engine checkpoint is too large")
+		}
+		user := checkpointUser{Text: &u.Content, Images: make([]checkpointImage, 0, len(u.Images))}
+		for _, im := range u.Images {
+			size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
+			if size > maxEngineCheckpoint+2 {
+				return nil, errors.New("engine checkpoint is too large")
+			}
+			raw, err := base64.StdEncoding.DecodeString(im.Base64)
+			if err != nil || len(raw) == 0 {
+				return nil, unsupportedHistory
+			}
+			idx := len(blobs)
+			blobs = append(blobs, raw)
+			sum := sha256.Sum256(raw)
+			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
+		}
+		h.History = append(h.History, checkpointTurn{Kind: "assistant", User: user, Assistant: &a.Content, Execution: json.RawMessage(`{"schema_version":1,"tool_steps":[],"files":[]}`)})
+		h.Usage.Add(a.Usage)
+	}
+	data, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	total := checkpointHeader + 8 + len(data)
+	for _, b := range blobs {
+		total += 4 + len(b)
+	}
+	if total > maxEngineCheckpoint {
+		return nil, errors.New("engine checkpoint is too large")
+	}
+	out := make([]byte, checkpointHeader, total)
+	copy(out, "FXCP")
+	binary.LittleEndian.PutUint16(out[4:], 2)
+	binary.LittleEndian.PutUint32(out[8:], uint32(total-checkpointHeader))
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
+	out = append(out, data...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(blobs)))
+	for _, b := range blobs {
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(b)))
+		out = append(out, b...)
+	}
+	sum := sha256.Sum256(out[checkpointHeader:])
+	copy(out[12:], sum[:])
+	return out, nil
+}
+
+func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
+	var h engineHistory
+	if len(data) < checkpointHeader+8 || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || binary.LittleEndian.Uint32(data[4:]) != 2 || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
+		return h, nil, invalidCheckpoint
+	}
+	p := data[checkpointHeader:]
+	sum := sha256.Sum256(p)
+	if !bytes.Equal(sum[:], data[12:checkpointHeader]) {
+		return h, nil, invalidCheckpoint
+	}
+	readSection := func() []byte {
+		if len(p) < 4 {
+			return nil
+		}
+		n := uint64(binary.LittleEndian.Uint32(p))
+		if n > uint64(len(p)-4) {
+			return nil
+		}
+		part := p[4 : 4+n]
+		p = p[4+n:]
+		return part
+	}
+	if json.Unmarshal(readSection(), &h) != nil || h.History == nil || h.Usage == nil || len(h.History) > 1024 || len(p) < 4 {
+		return h, nil, invalidCheckpoint
+	}
+	count := int(binary.LittleEndian.Uint32(p))
+	p = p[4:]
+	used := 0
+	var msgs []model.Message
+	for _, t := range h.History {
+		if t.Kind != "assistant" || t.Assistant == nil || t.User.Text == nil || t.User.Images == nil {
+			return h, nil, invalidCheckpoint
+		}
+		var execution struct {
+			Version  int               `json:"schema_version"`
+			Steps    []json.RawMessage `json:"tool_steps"`
+			Files    []json.RawMessage
+			Steering []json.RawMessage
+		}
+		if json.Unmarshal(t.Execution, &execution) != nil || execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Steps)+len(execution.Files)+len(execution.Steering) > 0 || len(t.Replay) > 0 && string(t.Replay) != "null" {
+			return h, nil, unsupportedHistory
+		}
+		u := model.Message{Role: "user", Content: *t.User.Text}
+		for _, im := range t.User.Images {
+			if im.Blob == nil || *im.Blob != used || used >= count {
+				return h, nil, invalidCheckpoint
+			}
+			raw := readSection()
+			sum := sha256.Sum256(raw)
+			img, err := attachment.ImageFromBytes(im.Path, raw)
+			if err != nil || im.ID <= 0 || img.MediaType != im.Type || im.Digest != hex.EncodeToString(sum[:]) {
+				return h, nil, invalidCheckpoint
+			}
+			img.ID, img.SourceRef = im.ID, im.Source
+			u.Images = append(u.Images, img)
+			used++
+		}
+		msgs = append(msgs, u, model.Message{Role: "assistant", Content: *t.Assistant})
+	}
+	if used != count || len(p) != 0 {
+		return h, nil, invalidCheckpoint
+	}
+	for _, v := range []*int64{h.Usage.Input, h.Usage.Output, h.Usage.CacheRead, h.Usage.CacheWrite, h.Usage.Reasoning} {
+		if v != nil && *v < 0 {
+			return h, nil, invalidCheckpoint
+		}
+	}
+	return h, msgs, nil
+}
+
+func (s *Session) RestoreEngineCheckpoint(data []byte) error {
+	h, msgs, err := decodeEngineHistory(data)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if len(next.Messages) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
+		return errors.New("checkpoint requires an empty session")
+	}
+	next.Messages, next.ImportedUsage = msgs, h.Usage
+	return s.save(next)
+}

@@ -32,7 +32,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 5; run++ {
+	for run := 0; run < 7; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -54,6 +54,14 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 3 {
 			id = ""
+		}
+		if run >= 5 {
+			id = ""
+			state = t.TempDir()
+			scenario = "checkpoint"
+			if run == 6 {
+				scenario = "restore"
+			}
 		}
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
@@ -80,7 +88,7 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 4 && bytes.Count(body, []byte("Read note twice.")) != 1 {
 				t.Error("resumed yield duplicated or lost its prompt")
 			}
-			if (run >= 3 && requests == 1) || (run == 0 && (requests == 1 || requests == 3)) {
+			if ((run == 3 || run == 4) && requests == 1) || (run == 0 && (requests == 1 || requests == 3)) {
 				call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`
 				if run == 4 {
 					call = strings.Replace(call, "read1", "read2", 1)
@@ -116,7 +124,14 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 2 && bytes.Count(body, []byte("Recover after exit.")) != 1 {
 				t.Error("crashed prompt must appear exactly once")
 			}
-			if run != 2 && !bytes.Contains(body, []byte("content from file")) {
+			if run == 6 {
+				for _, part := range []string{"Remember this image.", "Checked.", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", "Recall the image."} {
+					if bytes.Count(body, []byte(part)) != 1 {
+						t.Errorf("restored request missing or repeating %q", part)
+					}
+				}
+			}
+			if run < 5 && run != 2 && !bytes.Contains(body, []byte("content from file")) {
 				t.Error("tool result missing from conversation")
 			}
 			return response(r, `{"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}`), nil

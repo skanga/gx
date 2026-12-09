@@ -14,6 +14,7 @@ export interface GxCoreOptions {
 
 export interface GxEngineOptions extends GxCoreOptions {
   sessionId?: string;
+  checkpoint?: ArrayBuffer | ArrayBufferView;
   onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown }): void;
   confirm?(params: {
     sessionId: string;
@@ -45,6 +46,7 @@ export interface GxEngine {
     readonly accepted: Promise<{ id: string }>;
   };
   resume(options?: { signal?: AbortSignal; yieldAt?: number }): GxTurn | null;
+  checkpoint(): Promise<Uint8Array>;
   close(): Promise<void>;
 }
 

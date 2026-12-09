@@ -11,7 +11,7 @@ const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
 let approvals = 0, turn;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
-  workspace, sessionId, confirm: async ({ toolCall }) => {
+  workspace, sessionId, checkpoint: scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
     assert.equal(toolCall.title.includes('read_file'), true);
     approvals++;
     if (scenario === 'yield' && !sessionId) {
@@ -101,7 +101,17 @@ async function testConversation() {
   }
 }
 try {
-  if (scenario === 'yield') await testYield();
+  if (scenario === 'checkpoint' || scenario === 'restore') {
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=';
+    const input = scenario === 'restore' ? 'Recall the image.' : [{ type: 'text', text: 'Remember this image.' }, { type: 'image', mimeType: 'image/png', data: image }];
+    turn = engine.prompt(input);
+    await assert.rejects(engine.checkpoint(), /active turn/);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    const saved = await engine.checkpoint();
+    assert.ok(saved instanceof Uint8Array);
+    assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
+    if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
+  } else if (scenario === 'yield') await testYield();
   else await testConversation();
   console.log(engine.sessionId);
 } finally {

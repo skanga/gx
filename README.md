@@ -373,6 +373,13 @@ Use `engine.resume()` to continue. For a deadline, pass `{ yieldAt }` to
 `prompt()` or `resume()` with a Unix timestamp in milliseconds. Each
 invocation can send its first model request even when the deadline has passed.
 
+To move completed text and image turns to a fresh profile, call
+`const checkpoint = await engine.checkpoint()` while the engine is idle.
+Pass the returned bytes as `checkpoint` when creating the next engine.
+The SDK uses the FXCP version 2 envelope with a 4 MiB limit. Tool traces,
+compacted history, and provider-specific replay records currently require
+reopening the original session by ID.
+
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is
 available immediately. Await `guidance` for acceptance. The turn emits a

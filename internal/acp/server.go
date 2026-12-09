@@ -450,6 +450,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
+		Checkpoint                     []byte
 		ID, Text                       string
 		Hooks                          json.RawMessage
 		SessionID                      string
@@ -634,7 +635,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/checkpoint", "libfx/restore", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -647,6 +648,25 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "libfx/checkpoint" || p.Method == "libfx/restore" {
+		if !s.embeddedClient {
+			return nil, &rpcError{-32601, "Method not found"}
+		}
+		if v.busy() {
+			return nil, &rpcError{-32600, "Session is busy"}
+		}
+		if p.Method == "libfx/restore" {
+			if err := v.a.Session.RestoreEngineCheckpoint(a.Checkpoint); err != nil {
+				return nil, &rpcError{-32602, err.Error()}
+			}
+			return object{}, nil
+		}
+		data, err := v.a.Session.EngineCheckpoint()
+		if err != nil {
+			return nil, &rpcError{-32603, err.Error()}
+		}
+		return object{"checkpoint": data}, nil
 	}
 	if p.Method == "libfx/yield" {
 		if !s.embeddedClient {

@@ -31,5 +31,6 @@ export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, ...o
 
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  return connectEngine(openCore(options), options);
+  const { checkpoint, ...coreOptions } = options;
+  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint });
 }

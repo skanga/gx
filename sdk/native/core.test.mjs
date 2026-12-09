@@ -78,3 +78,27 @@ test('createGxEngine cancels a turn and releases the native core', { timeout: 10
   }
   assert.throws(() => engine.prompt('Again'), /closed/);
 });
+
+test('native checkpoints restore in a fresh profile and detect corruption', { timeout: 10000 }, async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-checkpoint-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const options = { nativeAddon: process.env.GX_NATIVE_ADDON, workspace, stateDir: join(workspace, 'source'), model: 'fixture', apiKey: 'fixture' };
+  const source = await createGxEngine(options);
+  let bytes;
+  try {
+    bytes = await source.checkpoint();
+    assert.ok(bytes instanceof Uint8Array);
+  } finally {
+    await source.close();
+  }
+  const target = { ...options, stateDir: join(workspace, 'target') };
+  const restored = await createGxEngine({ ...target, checkpoint: bytes });
+  try {
+    assert.deepEqual(await restored.checkpoint(), bytes);
+  } finally {
+    await restored.close();
+  }
+  bytes[bytes.length - 1] ^= 1;
+  await assert.rejects(createGxEngine({ ...target, checkpoint: bytes }), /invalid engine checkpoint/);
+  await assert.rejects(createGxEngine({ ...target, checkpoint: new Uint8Array(4 * 1024 * 1024 + 1) }), /too large/);
+});
