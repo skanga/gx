@@ -314,17 +314,8 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 			item.text += " (current)"
 			p.selected = i
 		}
-		var facts []string
-		if strings.HasSuffix(m.ID, "-fast") {
-			facts = append(facts, "Fast")
-		}
-		if m.Capabilities != nil && m.TokenPass {
-			facts = append(facts, "Token Pass")
-		} else if m.Capabilities != nil && m.Fast {
-			facts = append(facts, "Fast mode")
-		}
-		if len(facts) > 0 {
-			item.text += " · " + strings.Join(facts, ", ")
+		if facts := modelFacts(m); facts != "" {
+			item.text += " · " + facts
 		}
 		p.all = append(p.all, item)
 	}

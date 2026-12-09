@@ -9847,6 +9847,7 @@ def check_google_daily_limit():
     t.expect(b"[2] Cancel this turn")
     os.write(t.fd, b"1")
     t.expect(b"Choose a model.")
+    t.expect(b"1M context   64K output")
     os.write(t.fd, b"\x1b")
     t.expect(b"gx> " + prompt)
     assert [p for p, _ in google_daily_calls] == ["/v1beta/interactions:createPerUserQuota", "/v1beta/interactions"]
