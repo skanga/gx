@@ -756,6 +756,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if err := a.prepareMutationEntries(); err != nil {
 			return nil, err
 		}
+		if a.MutationRuleDecision(w.ToolRules, nil) == "deny" {
+			return nil, ErrMutationPolicyDenied
+		}
 		created := !a.mutationEntries[0].present
 		var before string
 		if !created || call.Name == "edit_file" {

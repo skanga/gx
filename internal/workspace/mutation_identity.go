@@ -12,6 +12,7 @@ import (
 
 	"gx/internal/filelock"
 	"gx/internal/gateway"
+	"gx/internal/profile"
 )
 
 var errMutationChanged = errors.New("file or parent directory changed after preview; request a new edit")
@@ -158,6 +159,46 @@ func digestField(text string) string {
 	return string(sum[:])
 }
 
+var ErrMutationPolicyDenied = errors.New("mutation denied by configured policy")
+
+// The file, its immediate parent, and every directory the write creates
+// are separate permission targets. Existing ancestors are traversal only.
+func (a *Action) mutationPermissionEntries() []mutationEntry {
+	for i, entry := range a.mutationEntries {
+		if i > 1 && entry.present {
+			return a.mutationEntries[:i]
+		}
+	}
+	return a.mutationEntries
+}
+
+func (a *Action) MutationRuleDecision(rules profile.PermissionRules, granted func(string) bool) string {
+	entries := a.mutationPermissionEntries()
+	if len(entries) == 0 || (len(rules) == 0 && granted == nil) {
+		return ""
+	}
+	decision := "allow"
+	for _, entry := range entries {
+		path, _ := a.workspace.relative(entry.path)
+		rule := rules.BuiltinDecision(a.Call.Name, path)
+		if rule == "deny" {
+			return "deny"
+		}
+		if granted != nil && granted(entry.path) {
+			continue
+		}
+		switch rule {
+		case "ask":
+			decision = "ask"
+		case "":
+			if decision == "allow" {
+				decision = ""
+			}
+		}
+	}
+	return decision
+}
+
 // MutationPermissionFields follows the order of fx's prepared-file permission contract.
 func (a *Action) MutationPermissionFields() []string {
 	if a.Edit == nil || len(a.mutationEntries) < 2 {
@@ -171,10 +212,7 @@ func (a *Action) MutationPermissionFields() []string {
 		fields = append(fields, "preimage-present", digestField(a.Edit.Before))
 	}
 	fields = append(fields, digestField(a.Edit.After))
-	for i, entry := range a.mutationEntries {
-		if i > 1 && entry.present {
-			break
-		}
+	for i, entry := range a.mutationPermissionEntries() {
 		role, disposition, typ := "target", "target_entry", "file"
 		if i != 0 {
 			role, disposition, typ = "parent", "existing_parent", "directory"

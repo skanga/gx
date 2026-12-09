@@ -77,6 +77,11 @@ func Offer(root string, a *workspace.Action) Grant {
 	return Grant{kind: a.Call.Name, target: a.Target}
 }
 
+func (g Grant) AllowsFileTarget(tool, path string) bool {
+	kind := fileKind(tool)
+	return kind != "" && (g.kind == "workspace files" || g.kind == kind) && within(g.target, path)
+}
+
 func (g Grant) Allows(a *workspace.Action) bool {
 	switch g.kind {
 	case "terminal":
@@ -87,7 +92,7 @@ func (g Grant) Allows(a *workspace.Action) bool {
 		return reusable && epoch == g.epoch && a.PermissionTool() == "shell" && a.Target == g.target && a.ShellCommand() == g.command && id == g.identity
 	}
 	if kind := fileKind(a.Call.Name); kind != "" {
-		return (g.kind == "workspace files" || g.kind == kind) && within(g.target, a.Target)
+		return g.AllowsFileTarget(a.Call.Name, a.Target)
 	}
 	return g.kind == a.Call.Name && g.target == a.Target
 }

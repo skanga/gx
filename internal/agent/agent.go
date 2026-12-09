@@ -1586,14 +1586,41 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		a.recordReusedReview(ctx, action.Call, held)
 		return false, held.Result, nil
 	}
-	readDecision := ""
-	if target, ok := a.Workspace.ReadRuleTarget(action); ok && a.Profile != "" && mode != "full-access" {
+	fileDecision := ""
+	fileReason := "Configured file permission allow rule"
+	readDisclosure := false
+	if target, read := a.Workspace.ReadRuleTarget(action); (read || action.Edit != nil) && mode != "full-access" {
 		rules, err := a.permissionRules(a.Workspace, mode)
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
 		}
-		readDecision = rules.BuiltinDecision(action.Call.Name, target)
-		if readDecision == "deny" {
+		if read {
+			fileDecision = rules.BuiltinDecision(action.Call.Name, target)
+		} else {
+			grants := a.SessionGrants()
+			covers := func(tool, path string) bool {
+				return slices.ContainsFunc(grants, func(g permissions.Grant) bool { return g.AllowsFileTarget(tool, path) })
+			}
+			fileDecision = action.MutationRuleDecision(rules, func(path string) bool {
+				if !covers(action.Call.Name, path) {
+					return false
+				}
+				fileReason = "Approved session grant"
+				return true
+			})
+			if fileDecision != "deny" && !action.Edit.Created {
+				readRule := rules.BuiltinDecision("read_file", action.Edit.Path)
+				readDisclosure = readRule == "deny" || (readRule == "ask" && !covers("read_file", action.Target))
+				if action.Edit.Unchanged() {
+					fileReason = "File already has the requested contents"
+					fileDecision = "allow"
+					if readDisclosure {
+						fileDecision = "ask"
+					}
+				}
+			}
+		}
+		if fileDecision == "deny" {
 			return false, permissions.PolicyDenied(action.Call.Name), nil
 		}
 	}
@@ -1671,7 +1698,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && readDecision != "ask" && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && (action.Edit != nil || fileDecision != "ask") && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1680,11 +1707,11 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			}
 		}
 	}
-	if shellAsk || readDecision == "ask" || hookDecision == "ask" {
+	if shellAsk || fileDecision == "ask" || hookDecision == "ask" {
 		return decide("ask", nil, false)
 	}
-	if readDecision == "allow" && retry == "" {
-		return true, "Configured file inspection allow rule", nil
+	if fileDecision == "allow" && retry == "" {
+		return true, fileReason, nil
 	}
 	if visionDecision == "ask" {
 		return decide("ask", nil, retry == "")
@@ -1698,7 +1725,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if mcpDecision == "ask" {
 		mode = "ask"
 	}
-	if retry == "" && mcpDecision != "ask" && action.CanRemember() {
+	if retry == "" && mcpDecision != "ask" && action.Edit == nil && action.CanRemember() {
 		for _, g := range a.SessionGrants() {
 			if g.Allows(action) {
 				allowed = true
@@ -1729,6 +1756,12 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		var review permissions.Reviewer
 		if a.Provider != nil {
 			review = a.review
+		}
+		if readDisclosure && action.Routine {
+			// A quick approval of a reversible write would skip the read disclosure review.
+			copy := *action
+			copy.Routine = false
+			action = &copy
 		}
 		allowed, reason, err = decide(mode, review, retry == "" && action.CanRemember())
 	}
@@ -1846,6 +1879,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if err != nil {
 		if ctx.Err() != nil {
 			return a.recordSkipped(call, "cancelled", ctx.Err().Error())
+		}
+		if errors.Is(err, workspace.ErrMutationPolicyDenied) {
+			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 		}
 		var failure *workspace.FileToolFailure
 		if errors.As(err, &failure) {
