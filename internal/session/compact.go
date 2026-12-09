@@ -243,7 +243,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 		}
 		if current >= 0 {
 			for _, im := range catalog {
-				if !seen[im.ID] {
+				if !seen[im.ID] && im.DroppedDigest == "" {
 					state.Messages[current].Images = append(state.Messages[current].Images, model.Image{ID: im.ID})
 				}
 			}
@@ -267,6 +267,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 	}
 	s.mu.Unlock()
 	s.materializeToolImages(history)
+	history = model.WithholdDroppedImages(history)
 	attachSkillContext(history)
 	return history
 }

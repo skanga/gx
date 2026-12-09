@@ -20,15 +20,17 @@ var invalidCheckpoint = errors.New("invalid engine checkpoint")
 var unsupportedHistory = errors.New("unsupported history in engine checkpoint")
 
 type checkpointImage struct {
-	ID      int    `json:"id"`
-	Path    string `json:"path"`
-	Type    string `json:"media_type"`
-	Digest  string `json:"snapshot_sha256"`
-	Blob    *int   `json:"inline_blob"`
-	Source  string `json:"source_ref,omitempty"`
-	Ref     string `json:"inline_ref,omitempty"`
-	Size    *int   `json:"inline_size,omitempty"`
-	Dropped bool   `json:"dropped,omitempty"`
+	ID       int              `json:"id"`
+	Path     string           `json:"path"`
+	Type     string           `json:"media_type"`
+	Digest   string           `json:"snapshot_sha256"`
+	Blob     *int             `json:"inline_blob,omitempty"`
+	Source   string           `json:"source_ref,omitempty"`
+	Ref      string           `json:"inline_ref,omitempty"`
+	Size     *int             `json:"inline_size,omitempty"`
+	Dropped  bool             `json:"dropped,omitempty"`
+	Inline   json.RawMessage  `json:"inline_data,omitempty"`
+	Snapshot *json.RawMessage `json:"snapshot_path,omitempty"`
 }
 type checkpointUser struct {
 	Text   *string           `json:"text"`
@@ -57,6 +59,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	h.Usage.Add(s.state.ImportedUsage)
+	version := uint16(2)
 	var blobs [][]byte
 	size := checkpointHeader + 8
 	for i := 0; i < len(msgs); {
@@ -95,7 +98,13 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			execution.Steps = append(execution.Steps, step)
 			for _, r := range step.Results {
 				for _, img := range r.Images {
-					size += len(img.Data) + len(img.SourceRef)
+					if img.Data != nil {
+						size += len(*img.Data)
+					}
+					size += len(img.SourceRef)
+					if img.Dropped {
+						version = 3
+					}
 				}
 			}
 			if size > maxEngineCheckpoint {
@@ -126,6 +135,14 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		}
 		user := checkpointUser{Text: &u.Content, Images: make([]checkpointImage, 0, len(u.Images))}
 		for _, im := range u.Images {
+			if im.DroppedDigest != "" {
+				if !validArtifactDigest(im.DroppedDigest) || im.Base64 != "" || im.ID <= 0 || !attachment.SupportedImageType(im.MediaType) {
+					return nil, invalidCheckpoint
+				}
+				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: im.DroppedDigest, Source: im.SourceRef, Dropped: true})
+				version = 3
+				continue
+			}
 			size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
 			if size > maxEngineCheckpoint+2 {
 				return nil, errors.New("engine checkpoint is too large")
@@ -166,7 +183,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 	}
 	out := make([]byte, checkpointHeader, total)
 	copy(out, "FXCP")
-	binary.LittleEndian.PutUint16(out[4:], 2)
+	binary.LittleEndian.PutUint16(out[4:], version)
 	binary.LittleEndian.PutUint32(out[8:], uint32(total-checkpointHeader))
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
 	out = append(out, data...)
@@ -231,7 +248,11 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 		u := model.Message{Role: "user", Content: *t.User.Text}
 		for _, im := range t.User.Images {
 			if im.Dropped {
-				return h, nil, unsupportedHistory
+				if version != 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || !validArtifactDigest(im.Digest) || !attachment.SupportedImageType(im.Type) {
+					return h, nil, invalidCheckpoint
+				}
+				u.Images = append(u.Images, model.Image{Name: im.Path, ID: im.ID, MediaType: im.Type, SourceRef: im.Source, DroppedDigest: im.Digest})
+				continue
 			}
 			if im.Ref != "" || im.Size != nil {
 				if im.ID <= 0 || im.Blob != nil || im.Ref != im.Digest {
@@ -264,19 +285,22 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 				for i := range r.Images {
 					im := &r.Images[i]
 					if im.Dropped {
-						return h, nil, unsupportedHistory
+						if version != 3 {
+							return h, nil, invalidCheckpoint
+						}
+						continue
 					}
 					if im.Ref == "" && im.Size == nil {
 						continue
 					}
-					if im.Type != "image" || im.Data != "" || im.Size == nil || *im.Size > 5<<20 {
+					if im.Type != "image" || im.Data != nil || im.Size == nil || *im.Size > 5<<20 {
 						return h, nil, invalidCheckpoint
 					}
 					img, err := images.resolve(im.Ref, im.Size, im.MediaType)
 					if err != nil {
 						return h, nil, err
 					}
-					im.Data, im.Ref, im.Size = img.Base64, "", nil
+					im.Data, im.Ref, im.Size = &img.Base64, "", nil
 				}
 			}
 			batch, ops, err := step.messages(calls)

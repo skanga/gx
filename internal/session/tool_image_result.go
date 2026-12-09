@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gx/internal/attachment"
@@ -24,7 +25,7 @@ type storedToolImage struct {
 	Dropped   bool          `json:"dropped,omitempty"`
 	Type      string        `json:"type"`
 	MediaType string        `json:"mimeType"`
-	Data      string        `json:"data"`
+	Data      *string       `json:"data,omitempty"`
 	SourceRef savedImageRef `json:"source_ref,omitempty"`
 }
 
@@ -39,7 +40,14 @@ func toolImagePayload(images ...model.Image) ([]byte, error) {
 func storedToolImages(images []model.Image) []storedToolImage {
 	pack := make([]storedToolImage, 0, len(images))
 	for _, im := range images {
-		pack = append(pack, storedToolImage{Type: "image", MediaType: im.MediaType, Data: im.Base64, SourceRef: savedImageRef(im.SourceRef)})
+		entry := storedToolImage{Type: "image", MediaType: im.MediaType, Data: &im.Base64, SourceRef: savedImageRef(im.SourceRef)}
+		if im.DroppedDigest != "" {
+			entry.Ref, entry.Dropped = im.DroppedDigest, true
+			if im.Base64 == "" {
+				entry.Data = nil
+			}
+		}
+		pack = append(pack, entry)
 	}
 	return pack
 }
@@ -136,20 +144,31 @@ func unpackToolImages(handle string, stored []storedToolImage) ([]model.Image, e
 	images := make([]model.Image, 0, len(stored))
 	encodedBytes := 0
 	for _, im := range stored {
-		encodedBytes += len(im.Data)
-		if im.Ref != "" || im.Size != nil || im.Dropped || encodedBytes > 8<<20 || im.Type != "image" || len(im.Data) > 5<<20 {
+		if im.Dropped {
+			if im.Type != "image" || !validArtifactDigest(im.Ref) || im.Data != nil || im.Size != nil || !attachment.SupportedImageType(im.MediaType) {
+				return nil, errors.New("invalid dropped tool image")
+			}
+			images = append(images, model.Image{MediaType: im.MediaType, SourceRef: string(im.SourceRef), DroppedDigest: im.Ref})
+			continue
+		}
+		var data string
+		if im.Data != nil {
+			data = *im.Data
+		}
+		encodedBytes += len(data)
+		if im.Ref != "" || im.Size != nil || encodedBytes > 8<<20 || im.Type != "image" || len(data) > 5<<20 {
 			return nil, errors.New("invalid stored tool image")
 		}
-		if im.Data == "" && im.SourceRef != "" && attachment.SupportedImageType(im.MediaType) {
+		if data == "" && im.SourceRef != "" && attachment.SupportedImageType(im.MediaType) {
 			images = append(images, model.Image{Name: handle, MediaType: im.MediaType, SourceRef: string(im.SourceRef)})
 			continue
 		}
-		raw, err := base64.StdEncoding.DecodeString(im.Data)
+		raw, err := base64.StdEncoding.DecodeString(data)
 		if err != nil || im.MediaType == "" || attachment.MediaType(raw) != im.MediaType {
 			return nil, errors.New("invalid stored tool image")
 		}
 		w, h := attachment.Dimensions(raw, im.MediaType)
-		images = append(images, model.Image{Name: handle, SourceRef: string(im.SourceRef), MediaType: im.MediaType, Base64: im.Data, Width: w, Height: h})
+		images = append(images, model.Image{Name: handle, SourceRef: string(im.SourceRef), MediaType: im.MediaType, Base64: data, Width: w, Height: h})
 	}
 	return images, nil
 }
@@ -162,7 +181,7 @@ func (s *Session) materializeToolImages(history []model.Message) {
 		}
 		if m.ToolImageHandle == "" {
 			// A session created before image handles stored the bytes in the message.
-			if validID(s.id) && len(m.Images) > 0 {
+			if validID(s.id) && slices.ContainsFunc(m.Images, func(im model.Image) bool { return im.DroppedDigest == "" }) {
 				if h, err := s.storeToolImage(m.Images...); err == nil {
 					history[i].Content = imageResultNotice(h) + m.Content
 				}

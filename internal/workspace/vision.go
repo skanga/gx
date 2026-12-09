@@ -164,7 +164,7 @@ func (w *Workspace) prepareVision(call model.Call) (*Action, error) {
 		}
 		for _, id := range action.vision.ids {
 			im, found := catalog[id]
-			if !found {
+			if !found || im.DroppedDigest != "" {
 				return nil, errors.New("Each image ID must identify a distinct authorized attachment.")
 			}
 			action.vision.images = append(action.vision.images, im)

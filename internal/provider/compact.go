@@ -119,6 +119,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 		effort = c.ReasoningEffort()
 	}
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
+		messages = model.WithholdDroppedImages(messages)
 		messages = c.projectVisionReferences(c.Model, messages)
 		messages = projectRequestImages(messages, caps.ImageInput)
 		build := func(view []model.Message) ([]byte, error) {

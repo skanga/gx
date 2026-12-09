@@ -289,3 +289,63 @@ func TestGoEngineOpensFXNamedImages(t *testing.T) {
 		t.Fatal("lost prompt or tool image after export")
 	}
 }
+
+// fx encoded both dropped records with their original digest. They are still
+// part of the transcript, even if the host happens to retain the same image.
+func TestFXDroppedImageCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("../internal/session/testdata/engine-v3-dropped.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	for range 2 {
+		s = session.NewEphemeral(t.TempDir())
+		err = s.RestoreEngineCheckpointWithImages(data, func(string) ([]byte, error) { t.Fatal("requested a dropped image from the host"); return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err = s.EngineCheckpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data[4] != 3 {
+			t.Fatal("lost checkpoint naming version")
+		}
+	}
+	msgs := s.Messages()
+	if len(msgs) != 4 || len(msgs[0].Images) != 1 || len(msgs[2].Images) != 1 {
+		t.Fatalf("lost dropped records: %+v", msgs)
+	}
+	digest := msgs[0].Images[0].DroppedDigest
+	if len(digest) != 64 || msgs[2].Images[0].DroppedDigest != digest || msgs[2].Images[0].SourceRef != "screen:1" {
+		t.Fatal("lost dropped image identity")
+	}
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	requests := 0
+	client := provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		for _, notice := range []string{"[Image #1 is no longer in this session, which keeps only its newest images.]", "[1 image from this result is no longer in this session, which keeps only its newest images.]"} {
+			if bytes.Count(b, []byte(notice)) != 1 {
+				t.Fatalf("wrong notice count for %q: %s", notice, b)
+			}
+		}
+		for _, field := range []string{`"type":"file"`, digest, "screen:1"} {
+			if bytes.Contains(b, []byte(field)) {
+				t.Fatalf("unexpected image field %s", field)
+			}
+		}
+		return response(r, `{"type":"text-delta","delta":"done"}`+"\n\ndata: "+`{"type":"finish","finishReason":{"unified":"stop","raw":"stop"}}`), nil
+	})}}
+	for _, history := range [][]model.Message{msgs, s.ContextMessages()} {
+		if _, err := client.Turn(context.Background(), append(history, model.Message{Role: "user", Content: "continue"}), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("sent %d requests", requests)
+	}
+}

@@ -23,6 +23,7 @@ type Usage struct {
 // Image holds a snapshot so resumed turns do not depend on the original file.
 type Image struct {
 	Name, MediaType, Base64 string
+	DroppedDigest           string `json:",omitempty"` // SHA-256 of an image fx removed from its retained window.
 	SourceRef               string `json:",omitempty"` // Opaque editor reference saved with inline image bytes.
 	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.
 	Width                   uint32 `json:",omitempty"`

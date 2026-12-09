@@ -393,6 +393,7 @@ const (
 )
 
 func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, purpose requestPurpose, ultra bool) (reply model.Message, resultErr error) {
+	history = model.WithholdDroppedImages(history)
 	title := purpose == titleRequest
 	var zero model.Message
 	var passTeam gatewayTeam

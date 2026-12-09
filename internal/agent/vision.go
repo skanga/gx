@@ -131,7 +131,7 @@ func (a *Agent) pendingVisionIDs() []int {
 	}
 	var pending []int
 	for _, im := range current {
-		if !settled[im.ID] {
+		if im.DroppedDigest == "" && !settled[im.ID] {
 			pending = append(pending, im.ID)
 		}
 	}
