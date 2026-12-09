@@ -19,10 +19,20 @@ import (
 )
 
 func TestEditorObservesPermissionReviewAttempts(t *testing.T) {
-	for _, capture := range []bool{false, true} {
-		t.Run(fmt.Sprintf("capture=%t", capture), func(t *testing.T) {
+	for _, scenario := range []string{"record", "observe", "record directory unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			capture := scenario == "observe"
 			store := t.TempDir()
 			t.Setenv("GX_DEBUG_REVIEW_RECORD", map[bool]string{false: "1", true: "0"}[capture])
+			dir := filepath.Join(store, "review-records")
+			tracePath := filepath.Join(store, "trace.log")
+			if scenario == "record directory unavailable" {
+				t.Setenv("GX_TRACE_LOG", tracePath)
+				t.Setenv("GX_TRACE_SCOPES", "review_record")
+				if err := os.WriteFile(dir, []byte("occupied"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var bodies []string
 			root := t.TempDir()
 			target := filepath.Join(t.TempDir(), "reviewed.txt")
@@ -95,8 +105,22 @@ func TestEditorObservesPermissionReviewAttempts(t *testing.T) {
 			if issue != nil || result.StopReason != "end_turn" || reviews != 4 || turns != 2 || err != nil || string(data) != "approved" {
 				t.Fatal(result, issue, reviews, turns, string(data), err)
 			}
-			dir := filepath.Join(store, "review-records")
-			if !capture {
+			if scenario == "record directory unavailable" {
+				log, err := os.ReadFile(tracePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+				if len(lines) != reviews {
+					t.Fatal(lines)
+				}
+				for i, line := range lines {
+					want := fmt.Sprintf(`[review_record] review record dropped call="write-pending" attempt=%d step=open folder err=expected a private directory`, []int{1, 2, 3, 1}[i])
+					if !strings.HasSuffix(line, want) {
+						t.Fatal(line)
+					}
+				}
+			} else if !capture {
 				files, err := os.ReadDir(dir)
 				if err != nil || len(files) != 1 {
 					t.Fatal(files, err)

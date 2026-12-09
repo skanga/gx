@@ -20,7 +20,7 @@ import (
 
 func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider.Client) {
 	if v.a.EditorChildrenWorking() {
-		s.trace.line("acp", "event=model_catalog_refresh_skipped session=%s reason=subagents_working", v.a.Session.ID())
+		s.trace.Line("acp", "event=model_catalog_refresh_skipped session=%s reason=subagents_working", v.a.Session.ID())
 		return
 	}
 	if time.Since(v.catalogChecked) >= time.Minute {
@@ -237,7 +237,7 @@ func (s *server) catalogError(target *provider.Client, err error) *rpcError {
 		category = "gateway_unavailable"
 		message = "Codex subscription did not answer (HTTP %d), so gx could not load its model list. Try again in a moment."
 	}
-	s.trace.line("provider", "acp catalog rejected provider=codex category=%s http_status=%d", category, status)
+	s.trace.Line("provider", "acp catalog rejected provider=codex category=%s http_status=%d", category, status)
 	return &rpcError{-32600, fmt.Sprintf(message, status)}
 }
 

@@ -1,6 +1,8 @@
 package acp
 
 import (
+	"gx/internal/debugtrace"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -91,7 +93,7 @@ func TestReconnectDuringDelegatedMCPCall(t *testing.T) {
 				return answer
 			})
 			var output, trace bytes.Buffer
-			s := server{trace: editorTrace{out: &trace}, initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
+			s := server{trace: debugtrace.Trace{Out: &trace}, initialized: true, out: json.NewEncoder(&output), opts: Options{Storage: store}}
 			s.opts.Open = func(_ context.Context, cwd, _ string) (*agent.Agent, error) {
 				w, err := workspace.Open(cwd, "")
 				if err != nil {
@@ -437,7 +439,7 @@ func TestEditorReloadInterruptsChildApprovalAfterPromptCancellation(t *testing.T
 	parent := approvalNoteModel{make(chan struct{})}
 	var output, trace bytes.Buffer
 	s, call, id := openDelegationTestEditor(t, "ask", parent, child, &output)
-	s.trace = editorTrace{out: &trace}
+	s.trace = debugtrace.Trace{Out: &trace}
 	call("session/prompt", object{"sessionId": id, "prompt": []object{{"type": "text", "text": "delegate"}}})
 	select {
 	case <-parent.waiting:

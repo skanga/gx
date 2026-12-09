@@ -4,6 +4,7 @@ package reviewrecord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"gx/internal/debugtrace"
 	"gx/internal/model"
 )
 
@@ -19,6 +21,7 @@ type key struct{}
 var writeMu sync.Mutex
 
 type Record struct {
+	ctx     context.Context
 	profile string
 	Version int    `json:"v"`
 	At      int64  `json:"at_ms"`
@@ -36,7 +39,7 @@ func Begin(ctx context.Context, profile, call string, attempt int, confirming bo
 	if os.Getenv("GX_DEBUG_REVIEW_RECORD") != "1" || profile == "" || runtime.GOARCH == "wasm" {
 		return ctx, nil
 	}
-	r := &Record{profile: profile, Version: 1, Call: call, Attempt: attempt, Review: "first"}
+	r := &Record{ctx: ctx, profile: profile, Version: 1, Call: call, Attempt: attempt, Review: "first"}
 	if confirming {
 		r.Review = "confirm"
 	}
@@ -63,14 +66,29 @@ func (r *Record) Finish(result string, elapsed time.Duration, reply model.Messag
 	}
 
 	writeMu.Lock()
-	defer writeMu.Unlock()
+	step, err := r.append(now)
+	writeMu.Unlock()
+	if err != nil {
+		// A PathError includes the local filename. Only log its underlying cause.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		debugtrace.Log(r.ctx, r.profile, "review_record", "review record dropped call=%q attempt=%d step=%s err=%v", r.Call, r.Attempt, step, err)
+	}
+}
+
+func (r *Record) append(now time.Time) (step string, err error) {
 	dir := filepath.Join(r.profile, "review-records")
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-		return
+		return "create folder", err
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || !private(info) {
-		return
+	if err != nil {
+		return "open folder", err
+	}
+	if !info.IsDir() || !private(info) {
+		return "open folder", errors.New("expected a private directory")
 	}
 	pid := os.Getpid()
 	if runtime.GOOS == "windows" {
@@ -78,18 +96,29 @@ func (r *Record) Finish(result string, elapsed time.Duration, reply model.Messag
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%s-%d.jsonl", now.Format("2006-01-02"), pid))
 	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || !private(info)) {
-		return
+		return "write", errors.New("expected a private regular file")
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
-		return
+		return "write", err
 	}
-	defer f.Close()
+	defer func() {
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	opened, err := f.Stat()
-	entry, statErr := os.Lstat(path)
-	if err == nil && statErr == nil && opened.Mode().IsRegular() && private(opened) && os.SameFile(opened, entry) {
-		_ = json.NewEncoder(f).Encode(r)
+	if err != nil {
+		return "write", err
 	}
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return "write", err
+	}
+	if !opened.Mode().IsRegular() || !private(opened) || !os.SameFile(opened, entry) {
+		return "write", errors.New("expected the same private regular file")
+	}
+	return "write", json.NewEncoder(f).Encode(r)
 }
 
 func private(info os.FileInfo) bool {

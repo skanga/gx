@@ -2,6 +2,8 @@
 package acp
 
 import (
+	"gx/internal/debugtrace"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -112,7 +114,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
-	trace          editorTrace
+	trace          debugtrace.Trace
 	closing        atomic.Bool
 	listing        session.EditorListing
 	workspaceRoot  string
@@ -161,11 +163,12 @@ func readFrame(r *bufio.Reader) ([]byte, bool, error) {
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
-	trace := openTrace(opts)
+	trace := debugtrace.Open(opts.Storage, opts.LogFile)
+	ctx = debugtrace.WithContext(ctx, trace)
 	s.trace = trace
-	defer trace.close()
-	trace.line("wiring", "action=StoreOpen session=- pid=%d", os.Getpid())
-	defer trace.line("wiring", "action=StoreClose session=- pid=%d", os.Getpid())
+	defer trace.Close()
+	trace.Line("wiring", "action=StoreOpen session=- pid=%d", os.Getpid())
+	defer trace.Line("wiring", "action=StoreClose session=- pid=%d", os.Getpid())
 	defer func() {
 		s.closing.Store(true)
 		cancel()
@@ -190,7 +193,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 				select {
 				case <-active.done:
 				default:
-					trace.line("acp", "event=closing cause=end_of_input")
+					trace.Line("acp", "event=closing cause=end_of_input")
 				}
 			}
 			return nil
@@ -208,7 +211,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 						}
 						return r
 					}, p.Method[:min(len(p.Method), 64)])
-					trace.line("acp", "too-deep notification dropped method=%s bytes=%d reason=nests deeper than 256 levels", method, len(frame))
+					trace.Line("acp", "too-deep notification dropped method=%s bytes=%d reason=nests deeper than 256 levels", method, len(frame))
 				}
 				continue
 			}
@@ -528,7 +531,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 					return nil, &rpcError{-32603, err.Error()}
 				}
 				if count > 0 {
-					s.trace.line("acp", "event=reload_interrupted_approval_waits session=%s count=%d reason=approval_reaches_no_client", id, count)
+					s.trace.Line("acp", "event=reload_interrupted_approval_waits session=%s count=%d reason=approval_reaches_no_client", id, count)
 				}
 			} else {
 				s.stopPrompt(nil)
@@ -602,7 +605,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			v.a.MCP.EditorInventory = &v.inventory
 		}
 		if reloadInPlace {
-			s.trace.line("acp", "event=reload_mcp_in_place session=%s reason=subagents_working", id)
+			s.trace.Line("acp", "event=reload_mcp_in_place session=%s reason=subagents_working", id)
 			if _, err := v.a.MCP.Refresh(ctx, s.opts.Storage, v.a.Workspace.LaunchDirectory); err != nil {
 				return nil, &rpcError{-32603, "MCP servers could not be reloaded: " + err.Error()}
 			}
