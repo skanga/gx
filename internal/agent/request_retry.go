@@ -341,16 +341,18 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 	if a.UnexecutedTool != nil {
 		// The gateway may regenerate a call on a later attempt in this step.
 		// Delay its terminal event until the accepted call IDs are known.
-		pending := map[string]string{}
+		type observation struct{ name, detail string }
+		pending := map[string]observation{}
 		var order []string
-		ctx = model.WithProvisionalTool(ctx, func(id, name string) {
-			if _, ok := pending[id]; !ok {
-				if name == "" {
-					return
-				}
+		ctx = model.WithProvisionalTool(ctx, func(id, name, detail string) {
+			prev, ok := pending[id]
+			if !ok {
 				order = append(order, id)
 			}
-			pending[id] = name
+			if name == prev.name && detail == "" {
+				detail = prev.detail
+			}
+			pending[id] = observation{name, detail}
 		})
 		defer func() {
 			if ctx.Err() != nil {
@@ -359,14 +361,17 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 			for _, call := range settled.Calls {
 				delete(pending, call.ID)
 			}
-			reason := "Connection interrupted before tool call ran"
+			reason := "Connection interrupted before "
 			if errors.Is(requestErr, model.ErrOutputLimit) {
-				reason = "Cut off at the output limit before tool call ran"
+				reason = "Cut off at the output limit before "
 			}
 			for i := len(order) - 1; i >= 0; i-- {
 				id := order[i]
-				if name := pending[id]; name != "" {
-					a.UnexecutedTool(id, name, reason)
+				if obs := pending[id]; obs.name != "" {
+					if obs.detail == "" {
+						obs.detail = "tool call"
+					}
+					a.UnexecutedTool(id, obs.name, reason+obs.detail+" ran")
 				}
 			}
 		}()

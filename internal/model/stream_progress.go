@@ -1,6 +1,10 @@
 package model
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"strings"
+)
 
 // StreamProgress reports token estimates for reasoning and tool arguments.
 // Only numeric counts leave the provider parser. Visible text uses its
@@ -31,8 +35,8 @@ func HostedToolEventFrom(ctx context.Context) HostedToolEvent {
 }
 
 // ProvisionalTool reports a local call that has not been admitted for execution.
-// An empty name withdraws a provisional identity after the gateway resolves it.
-type ProvisionalTool func(id, name string)
+// An empty name reserves or withdraws a hidden row. Detail is its safe display label.
+type ProvisionalTool func(id, name, detail string)
 type provisionalToolKey struct{}
 
 func WithProvisionalTool(ctx context.Context, f ProvisionalTool) context.Context {
@@ -68,4 +72,47 @@ func WithModelEvents(ctx context.Context, events ModelEvents) context.Context {
 func ModelEventsFrom(ctx context.Context) ModelEvents {
 	events, _ := ctx.Value(modelEventsKey{}).(ModelEvents)
 	return events
+}
+
+// StreamedToolFields reads the completed display fields of an unfinished call.
+func StreamedToolFields(prefix, container string) (fields, nested map[string]json.RawMessage) {
+	fields, nested = map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	previewFields(json.NewDecoder(strings.NewReader(prefix)), fields, container, nested)
+	return fields, nested
+}
+
+// Decode complete top-level scalar fields even if the next field is unfinished.
+// Only the designated container can supply the nested target.
+func previewFields(d *json.Decoder, target map[string]json.RawMessage, container string, nested map[string]json.RawMessage) bool {
+	tok, err := d.Token()
+	if text, ok := tok.(string); ok && nested == nil {
+		d = json.NewDecoder(strings.NewReader(text))
+		tok, err = d.Token()
+	}
+	if err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return false
+		}
+		if key == container && nested != nil {
+			if !previewFields(d, nested, "", nil) {
+				return false
+			}
+			continue
+		}
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return false
+		}
+		switch key {
+		case "agent", "open", "search", "server", "resource", "url", "query", "path", "pattern", "run", "include_domains", "allowed_domains":
+			target[key] = value
+		}
+	}
+	tok, err = d.Token()
+	return err == nil && tok == json.Delim('}')
 }

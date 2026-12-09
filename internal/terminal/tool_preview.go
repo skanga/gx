@@ -3,38 +3,9 @@ package terminal
 import (
 	"encoding/json"
 	"path/filepath"
-	"strings"
 
 	"gx/internal/model"
 )
-
-// Decode complete top-level scalar fields even if the next field is unfinished.
-// Only the toolbox's arguments object can provide a nested tool's target.
-func previewFields(d *json.Decoder, target map[string]json.RawMessage, nested map[string]json.RawMessage) {
-	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return
-	}
-	for d.More() {
-		tok, err := d.Token()
-		key, ok := tok.(string)
-		if err != nil || !ok {
-			return
-		}
-		if key == "arguments" && nested != nil {
-			previewFields(d, nested, nil)
-			continue
-		}
-		var value json.RawMessage
-		if d.Decode(&value) != nil {
-			return
-		}
-		switch key {
-		case "url", "query", "path", "pattern", "run", "include_domains", "allowed_domains":
-			target[key] = value
-		}
-	}
-	_, _ = d.Token()
-}
 
 func streamingToolLabel(name, prefix string) string {
 	switch name {
@@ -42,9 +13,8 @@ func streamingToolLabel(name, prefix string) string {
 	default:
 		return ""
 	}
-	fields, nested := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	fields, nested := model.StreamedToolFields(prefix, "arguments")
 	field := func(key string) string { var text string; _ = json.Unmarshal(fields[key], &text); return text }
-	previewFields(json.NewDecoder(strings.NewReader(prefix)), fields, nested)
 	if name == "toolbox" {
 		name, fields = field("run"), nested
 	}

@@ -111,6 +111,80 @@ func gatewayGenerationID(raw json.RawMessage) string {
 	return id
 }
 
+// Keep only a display label across attempts. An incomplete toolbox call has
+// no visible identity until its operation and (for a carried read) target arrive.
+func reportProvisional(report model.ProvisionalTool, id, name, prefix string) bool {
+	if id == "" || len(id) > maxToolIDBytes || name == "" || len(name) > maxToolIDBytes {
+		return true
+	}
+	switch name {
+	case "web_search", "exa_search", "parallel_search", "perplexity_search":
+		return true
+	}
+	var fields, nested map[string]json.RawMessage
+	if prefix != "" {
+		container := "arguments"
+		if name == "subagent" {
+			container = "request"
+		}
+		fields, nested = model.StreamedToolFields(prefix, container)
+	}
+	field := func(key string) string {
+		var value string
+		_ = json.Unmarshal(fields[key], &value)
+		return value
+	}
+	carried := false
+	var detail string
+	if name == "toolbox" {
+		switch run := field("run"); {
+		case run != "" && !strings.HasPrefix(run, "mcp_"):
+			name, fields, carried = run, nested, true
+		case run != "":
+			detail = run
+		case strings.Trim(field("search"), " \t\r\n") != "":
+			detail = field("search")
+		case fields["search"] != nil:
+			detail = field("server")
+		default:
+			detail = field("open")
+			if resource := field("resource"); resource != "" && resource != "SKILL.md" {
+				detail = resource
+			}
+		}
+	}
+	switch name {
+	case "read_file", "list_files":
+		detail = field("path")
+	case "web_fetch":
+		detail = field("url")
+	case "grep_files", "glob_files":
+		detail = field("pattern")
+	case "search", "web_search":
+		detail = field("query")
+	case "subagent":
+		if !carried && nested["agent"] != nil {
+			fields = nested
+		}
+		detail = field("agent")
+	case "toolbox", "vision", "read_tool_result":
+		// These tools have no ordinary scalar target.
+	case "shell", "run_command", "monitor", "write_file", "edit_file", "ask_user_question", "install_skill":
+		return true
+	default:
+		if !carried {
+			return true
+		}
+		// A toolbox run of an unknown tool still names the requested operation.
+		detail, name = name, "toolbox"
+	}
+	if detail == "" && (carried || name == "toolbox") {
+		return false
+	}
+	report(id, name, safeCallText(detail, 4096))
+	return detail != ""
+}
+
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search, credential string, history ...model.Message) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
@@ -154,6 +228,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		ended     bool
 		invalid   bool
 		previewed bool
+		labeled   bool
 	}
 	inputs := map[string]*pending{}
 	var inputOrder []string
@@ -312,13 +387,16 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		case "tool-input-start":
 			observeTool(toolName, hostedOnWire)
-			if provisional != nil && !hostedOnWire && toolName != "toolbox" && len(toolName) <= maxToolIDBytes && len(event.ID) <= maxToolIDBytes && toolName != "" && event.ID != "" {
-				provisional(event.ID, toolName)
-			}
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
-					inputs[event.ID] = &pending{name: toolName, source: sourceID}
+					input = &pending{name: toolName, source: sourceID}
+					// Reserve this position while a toolbox call waits for its operation.
+					if provisional != nil && !hostedOnWire && toolName == "toolbox" && len(event.ID) <= maxToolIDBytes {
+						provisional(event.ID, "", "")
+					}
+					input.labeled = hostedOnWire || provisional == nil || reportProvisional(provisional, event.ID, toolName, "")
+					inputs[event.ID] = input
 					inputOrder = append(inputOrder, event.ID)
 				} else if input.name != toolName || input.ended {
 					input.invalid = true
@@ -333,10 +411,18 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 					input.args.WriteString(event.Delta)
 					progress.add(&progress.arguments, event.Delta)
 					const previewLimit = 16 << 10
-					if preview != nil && !input.previewed && !input.invalid && before < previewLimit && strings.Contains(event.Delta, `"`) {
+					needsLabel := provisional != nil && !input.labeled
+					needsPreview := preview != nil && !input.previewed
+					if (needsLabel || needsPreview) && !input.invalid && before < previewLimit && strings.Contains(event.Delta, `"`) {
 						raw := input.args.String()
-						input.previewed = preview(input.name, raw[:min(len(raw), previewLimit)])
-						if input.previewed {
+						prefix := raw[:min(len(raw), previewLimit)]
+						if needsLabel {
+							input.labeled = reportProvisional(provisional, event.ID, input.name, prefix)
+						}
+						if needsPreview {
+							input.previewed = preview(input.name, prefix)
+						}
+						if needsPreview && input.previewed {
 							activePreview = event.ID
 						}
 					}
@@ -422,11 +508,11 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			delete(replay.latest, segmentKey{"text", ""})
 			observeTool(toolName, hosted)
 			if provisional != nil {
-				if inputID != id || hosted {
-					provisional(inputID, "")
+				if inputID != "" && (inputID != id || hosted) {
+					provisional(inputID, "", "")
 				}
-				if !hosted && toolName != "toolbox" {
-					provisional(id, toolName)
+				if !hosted {
+					reportProvisional(provisional, id, toolName, raw[:min(len(raw), 16<<10)])
 				}
 			}
 			if hosted {

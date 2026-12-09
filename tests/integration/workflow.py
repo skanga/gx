@@ -9712,9 +9712,23 @@ def check_gateway_tool_events():
     start = {"type":"tool-input-start","id":"abandoned","toolName":"write_file"}
     call = {"type":"tool-call","toolCallId":"abandoned","toolName":"write_file","input":{"path":sentinel.name,"content":"written"}}
     events, result = run([[start,call,malformed],final])
-    assert events[0] == {"type":"tool_start","call_id":"abandoned","name":"write_file","target":""}
-    assert len(events)==2 and events[1]["type"]=="tool_end" and events[1]["status"]=="failed" and events[1]["call_id"]=="abandoned"
-    assert events[1]["error"].startswith("Connection interrupted before ") and not sentinel.exists() and not result["tool_calls"]
+    assert events==[] and not sentinel.exists() and not result["tool_calls"], events
+
+    def partial(cid, name, prefix):
+        return [{"type":"tool-input-start","id":cid,"toolName":name},
+                {"type":"tool-input-delta","id":cid,"delta":prefix}]
+    carried_start, carried_delta = partial("carried","toolbox",'{"run":"glob_files","arguments":{"pattern":"*.go","extra":')
+    events, result = run([[carried_start,
+        *partial("read","read_file",'{"path":"notes.txt","extra":'), carried_delta,
+        *partial("hidden","toolbox",'{"run":"glob_files","arguments":'),
+        *partial("custom","mcp_custom","{"),
+        *partial("provider-search","web_search",'{"query":"weather"}'), malformed],final])
+    assert [(e["call_id"],e["type"]) for e in events]==[(cid,kind) for cid in ("read","carried") for kind in ("tool_start","tool_end")], events
+    assert all(e["target"]=="" for e in events if e["type"]=="tool_start")
+    ends = [(e["call_id"],e["name"],e["error"]) for e in events if e["type"]=="tool_end"]
+    assert ends==[(cid,name,"Connection interrupted before "+target+" ran") for cid,name,target in [
+        ("read","read_file","notes.txt"),("carried","glob_files","*.go")]], ends
+    assert not result["tool_calls"]
 
     # Repeated partial starts with one ID settle through the accepted execution.
     events, result = run([[start,malformed],[start,malformed],[start,call,finish("tool-calls")],final])
