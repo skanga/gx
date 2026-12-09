@@ -303,3 +303,37 @@ func TestExplicitMixedSkillReport(t *testing.T) {
 		}
 	}
 }
+
+func TestFXSkillMentionBoundaries(t *testing.T) {
+	skills := []Skill{{Name: "review-notes"}, {Name: "review"}, {Name: "Å"}, {Name: "å"}}
+	cases := []struct {
+		prompt string
+		want   []string
+	}{
+		{"Use review@notes skill", []string{"review-notes"}},
+		{"Use @review-notes skill", nil},
+		{"not uſe $review", []string{"review"}},
+		{"Do not use the $review", nil},
+		{"$å and $Å", []string{"å", "Å"}},
+		{"“example \\” $review", []string{"review"}},
+		{"@\"unfinished\n$review", []string{"review"}},
+		{"@\"unfinished\\\n$review", []string{"review"}},
+		{"@'file'\"with $review here\" $Å", []string{"Å"}},
+		{"~~~\ncode\n~~~\u00a0\n$review", nil},
+	}
+	for _, tc := range cases {
+		if got := skillMentions(tc.prompt, skills); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: got %q want %q", tc.prompt, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		text   string
+		inside bool
+	}{
+		{"@file\\ $review", true}, {"@\"part\t$review", false}, {"@\"ok\"'suffix $review'", true},
+	} {
+		if got := InsideFileMention(tc.text, strings.IndexByte(tc.text, '$')); got != tc.inside {
+			t.Errorf("file mention in %q: got %v", tc.text, got)
+		}
+	}
+}

@@ -24,6 +24,7 @@ type pickerItem struct {
 	skill            *workspace.Skill
 }
 type sessionPicker struct {
+	skillSource           int
 	forkQuestion          int
 	localRows, globalRows []pickerItem
 	allWorkspaces         bool
@@ -108,6 +109,9 @@ func (p *sessionPicker) filter(query string) {
 	}
 	needle := strings.ToLower(query)
 	for _, item := range p.all {
+		if p.label == "Skills" && p.skillSource != 0 && skillSource(*item.skill) != skillSources[p.skillSource] {
+			continue
+		}
 		if strings.Contains(item.search, needle) {
 			p.items = append(p.items, item)
 		}
@@ -125,7 +129,11 @@ func (p *sessionPicker) prefix() string {
 	if len(p.items) > 0 {
 		index = p.selected + 1
 	}
-	return fmt.Sprintf("%s [%d/%d]> ", p.label, index, len(p.items))
+	label := p.label
+	if label == "Skills" && p.skillSource != 0 {
+		label += " · " + skillSources[p.skillSource]
+	}
+	return fmt.Sprintf("%s [%d/%d]> ", label, index, len(p.items))
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
@@ -179,7 +187,14 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		}
 	} else {
 		switch ev.key {
+		case backTab:
+			if p.label == "Skills" {
+				p.cycleSkillSource(-1)
+			}
 		case '\t':
+			if p.label == "Skills" {
+				p.cycleSkillSource(1)
+			}
 			if p.label == "Resume" {
 				p.allWorkspaces = !p.allWorkspaces
 				p.all = p.localRows

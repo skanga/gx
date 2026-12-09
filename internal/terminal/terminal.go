@@ -4397,6 +4397,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					ev.key = '\r'
 				}
 				previousQuery := picker.query
+				previousSkillSource := picker.skillSource
 				choose, err := picker.input(ev)
 				t.hide()
 				if err != nil {
@@ -4411,7 +4412,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						t.print(scope + "\n")
 					}
-					if !t.raw && (scopeChanged || previousQuery != picker.query) {
+					if !t.raw && (scopeChanged || previousQuery != picker.query || previousSkillSource != picker.skillSource) {
 						picker.showRows(t)
 					}
 					prefix = picker.prefix()

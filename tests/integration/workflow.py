@@ -14383,6 +14383,10 @@ steps = []
 t = Terminal(extra_env={"NO_COLOR":"1"})
 t.send(b"/skills")
 t.expect(b"Skills [")
+os.write(t.fd, b"\t")
+t.expect("Skills · gx [".encode())
+os.write(t.fd, b"\x1b[Z")
+t.expect(b"Skills [")
 t.send(b"second-copy")
 t.expect(b"gx> picker-twin ")
 assert not requests

@@ -12,7 +12,7 @@ import (
 	"gx/internal/model"
 )
 
-var negatedMention = regexp.MustCompile(`(?i)(^|[^a-z0-9])(without|(not|don't|never)( use( the)?| apply| invoke| run| activate)?)$`)
+var negatedMention = regexp.MustCompile(`(^|[^a-z0-9])(without|(not|don't|never)( use( the)?| apply| invoke| run| activate)?)$`)
 var naturalInvocation = regexp.MustCompile(`^(use|apply|activate|invoke|run) (.+)$`)
 
 func alphanumeric(b byte) bool {
@@ -26,11 +26,14 @@ func normalizeSkillName(text string) string {
 }
 
 func naturalSkillRequest(prompt string) string {
-	if end := strings.IndexAny(prompt, "@$"); end >= 0 {
-		prompt = prompt[:end]
+	for i := 0; i < len(prompt); i++ {
+		if prompt[i] == '$' || fileMentionAt(prompt, i) {
+			prompt = prompt[:i]
+			break
+		}
 	}
 	prompt = strings.TrimLeft(prompt, " \t\r\n")
-	if len(prompt) >= 6 && strings.EqualFold(prompt[:6], "please") && (len(prompt) == 6 || !alphanumeric(prompt[6])) {
+	if len(prompt) >= 6 && asciiLower(prompt[:6]) == "please" && (len(prompt) == 6 || !alphanumeric(prompt[6])) {
 		prompt = strings.TrimLeft(prompt[6:], " \t\r\n,:")
 	}
 	first, _ := utf8.DecodeRuneInString(prompt)
@@ -45,7 +48,7 @@ func naturalSkillRequest(prompt string) string {
 }
 
 func sigilMatches(rest, name string) bool {
-	if name == "" || len(rest) < len(name) || !strings.EqualFold(rest[:len(name)], name) {
+	if name == "" || len(rest) < len(name) || asciiLower(rest[:len(name)]) != asciiLower(name) {
 		return false
 	}
 	return len(rest) == len(name) || !(alphanumeric(rest[len(name)]) || rest[len(name)] == '-' || rest[len(name)] == '_')
@@ -81,7 +84,7 @@ func skillCodeEnd(text string, start int) int {
 		}
 		i += delta
 		end = runEnd(i)
-		if (!fence && end-i == width) || (fence && end-i >= width && lineStart(i) && strings.TrimSpace(lineTail(end)) == "") {
+		if (!fence && end-i == width) || (fence && end-i >= width && lineStart(i) && strings.Trim(lineTail(end), " \t\r") == "") {
 			return end
 		}
 		i = end
@@ -106,16 +109,51 @@ func fileMentionAt(prompt string, i int) bool {
 	return prompt[i] == '@' && (i == 0 || strings.ContainsRune(" \t\r\n([{<'\"`", rune(prompt[i-1])))
 }
 
-func fileMentionEnd(prompt string, i int) int {
-	i++
-	if i < len(prompt) && (prompt[i] == '"' || prompt[i] == '\'') {
-		i = quotedEnd(prompt, i+1, prompt[i:i+1])
-	}
-	for i < len(prompt) && !strings.ContainsRune(" \t\r\n", rune(prompt[i])) {
-		if prompt[i] == '\\' && i+1 < len(prompt) {
+// A quoted picker path ends at a line break even if the closing quote is
+// missing. After a closing quote, legacy shell-style suffixes can contain
+// spaces inside quotes. Bare paths treat embedded quotes as filename bytes.
+func fileMentionEnd(prompt string, start int) int {
+	i := start + 1
+	shellQuotes := i < len(prompt) && prompt[i] == '\''
+	if i < len(prompt) && prompt[i] == '"' {
+		i++
+		for i < len(prompt) {
+			switch prompt[i] {
+			case '\r', '\n', '\t':
+				return i
+			case '\\':
+				if i+1 < len(prompt) {
+					if strings.IndexByte("\r\n\t", prompt[i+1]) >= 0 {
+						return i
+					}
+					i++
+				}
+			case '"':
+				return fileMentionTail(prompt, i+1, true)
+			}
 			i++
 		}
-		i++
+		return i
+	}
+	return fileMentionTail(prompt, i, shellQuotes)
+}
+
+func fileMentionTail(text string, i int, shellQuotes bool) int {
+	var quote byte
+	for ; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text):
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case shellQuotes && (c == '"' || c == '\''):
+			quote = c
+		case strings.IndexByte(" \t\r\n", c) >= 0:
+			return i
+		}
 	}
 	return i
 }
@@ -140,7 +178,7 @@ func skillMentions(prompt string, skills []Skill) []string {
 	var names []string
 	seen := map[string]bool{}
 	add := func(name string) {
-		key := strings.ToLower(name)
+		key := asciiLower(name)
 		if !seen[key] {
 			names = append(names, name)
 			seen[key] = true
@@ -167,17 +205,23 @@ func skillMentions(prompt string, skills []Skill) []string {
 			i = skillCodeEnd(prompt, i)
 		case prompt[i] == '"' || prompt[i] == '\'' && (i == 0 || !alphanumeric(prompt[i-1])):
 			i = quotedEnd(prompt, i+1, prompt[i:i+1])
-		case strings.HasPrefix(prompt[i:], "“"):
-			i = quotedEnd(prompt, i+len("“"), "”")
-		case strings.HasPrefix(prompt[i:], "‘"):
-			i = quotedEnd(prompt, i+len("‘"), "’")
+		case strings.HasPrefix(prompt[i:], "“") || strings.HasPrefix(prompt[i:], "‘"):
+			close := "”"
+			if strings.HasPrefix(prompt[i:], "‘") {
+				close = "’"
+			}
+			end := strings.Index(prompt[i+3:], close)
+			if end < 0 {
+				return names
+			}
+			i += 3 + end + len(close)
 		case fileMentionAt(prompt, i):
 			i = fileMentionEnd(prompt, i)
 		case prompt[i] == '$':
 			before := strings.TrimRight(prompt[:i], " \t\r\n,:")
 			i++
 			// The longest negating phrase fits in this suffix, with its boundary.
-			if negatedMention.MatchString(before[max(0, len(before)-24):]) {
+			if negatedMention.MatchString(asciiLower(before[max(0, len(before)-24):])) {
 				continue
 			}
 			name := ""
@@ -221,10 +265,10 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 			requests = append(requests, s)
 			seenPath[s.Path] = true
 		}
-		boundName[strings.ToLower(s.Name)] = true
+		boundName[asciiLower(s.Name)] = true
 	}
 	for _, name := range skillMentions(prompt, catalog) {
-		if !boundName[strings.ToLower(name)] {
+		if !boundName[asciiLower(name)] {
 			requests = append(requests, Skill{Name: name})
 		}
 	}
@@ -327,7 +371,7 @@ func (w *Workspace) loadExplicitRequest(request Skill, catalog []Skill) explicit
 				continue
 			}
 		}
-		if strings.EqualFold(request.Name, s.Name) {
+		if asciiLower(request.Name) == asciiLower(s.Name) {
 			matches = append(matches, s)
 		}
 	}
