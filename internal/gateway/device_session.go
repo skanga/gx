@@ -19,6 +19,10 @@ const LoginFile = "vercel-auth.json"
 
 var errLoginExpired = errors.New("Vercel session expired; run gx login vercel")
 
+type loginRefreshError struct{ error }
+
+func (e loginRefreshError) Unwrap() error { return e.error }
+
 func SignInRequired(err error) bool {
 	return errors.Is(err, errLoginExpired) || errors.Is(err, oauthFailure("invalid_grant")) || errors.Is(err, oauthFailure("expired_token"))
 }
@@ -150,14 +154,14 @@ func reloadLogin(ctx context.Context, refresh bool, refused *RequestAuth) (devic
 	}
 	m, err := discoverIssuer(ctx, issuer)
 	if err != nil {
-		return deviceSession{}, false, err
+		return deviceSession{}, false, loginRefreshError{err}
 	}
 	var grant tokenGrant
 	if err := oauthJSON(ctx, m.Token, url.Values{"client_id": {s.Client}, "grant_type": {"refresh_token"}, "refresh_token": {s.Refresh}}, &grant); err != nil {
-		return deviceSession{}, false, err
+		return deviceSession{}, false, loginRefreshError{err}
 	}
 	if err := s.apply(grant); err != nil {
-		return deviceSession{}, false, err
+		return deviceSession{}, false, loginRefreshError{err}
 	}
 	if err := writeLogin(path, s); err != nil {
 		return deviceSession{}, false, err

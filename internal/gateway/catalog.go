@@ -100,10 +100,25 @@ func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCat
 
 func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	auth, err := RequestCredential(ctx)
-	if err != nil {
+	if err == nil {
+		return catalogFor(ctx, auth, publicFallback)
+	}
+	if !publicFallback || ctx.Err() != nil {
 		return Catalog{}, err
 	}
-	return catalogFor(ctx, auth, publicFallback)
+	var refresh loginRefreshError
+	var notice string
+	switch {
+	case errors.Is(err, errLoginExpired):
+		notice = "Vercel sign-in must refresh before team-private models can load."
+	case errors.As(err, &refresh):
+		notice = "Vercel sign-in refresh failed; using the public model catalog."
+	default:
+		return Catalog{}, err
+	}
+	catalog, err := catalogFor(ctx, RequestAuth{}, true)
+	catalog.PublicNotice = notice
+	return catalog, err
 }
 func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Catalog, error) {
 	origin, err := Origin()

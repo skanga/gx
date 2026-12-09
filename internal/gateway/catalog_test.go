@@ -62,3 +62,58 @@ func TestGatewayCatalogOrder(t *testing.T) {
 		t.Fatalf("models: %v", got)
 	}
 }
+
+func TestCatalogAfterExpiredLogin(t *testing.T) {
+	const issuer = "http://localhost:8764"
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", issuer)
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	requests := 0
+	http.DefaultTransport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		status := 200
+		var body string
+		switch req.URL.Path {
+		case "/.well-known/openid-configuration":
+			body = `{"issuer":"http://localhost:8764","device_authorization_endpoint":"http://localhost:8764/device","token_endpoint":"http://localhost:8764/token"}`
+		case "/token":
+			status, body = 400, `{"error":"invalid_grant"}`
+		case "/coding-agent/v1/models":
+			if req.Header.Get("Authorization") != "" || req.URL.RawQuery != "" {
+				t.Fatal("public catalog request included credentials or team scope")
+			}
+			requests++
+			body = `{"data":[{"id":"public/model"}]}`
+		default:
+			t.Fatal(req.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	path, err := loginPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ refresh, notice string }{
+		{"revoked", "Vercel sign-in refresh failed; using the public model catalog."},
+		{"", "Vercel sign-in must refresh before team-private models can load."},
+	} {
+		login := deviceSession{ID: strings.Repeat("1", 32), Issuer: issuer, Client: "fixture", Access: "expired", Refresh: tc.refresh, TeamID: "team_private", Expires: 1}
+		if err := writeLogin(path, login); err != nil {
+			t.Fatal(err)
+		}
+		before := requests
+		if _, err := FetchPrivateCatalog(context.Background()); !SignInRequired(err) || requests != before {
+			t.Fatalf("private catalog: %v, requests %d", err, requests-before)
+		}
+		catalog, err := FetchCatalog(context.Background())
+		if err != nil || catalog.PublicNotice != tc.notice || len(catalog.Entries) != 1 || catalog.Entries[0].ID != "public/model" || requests != before+1 {
+			t.Fatalf("public catalog: %+v, %v", catalog, err)
+		}
+		if saved, err := readLogin(path); err != nil || saved != login {
+			t.Fatal("saved login changed", err)
+		}
+	}
+}
