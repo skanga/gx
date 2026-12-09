@@ -191,7 +191,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			continue
 		}
 		ev := inputEvent{key: key(r)}
-		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
+		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 13 {
 			ev.chord = "ctrl+" + string('a'+r-1)
 		}
 		if !send(ev) {
@@ -285,6 +285,18 @@ func readPaste(reader *bufio.Reader) (inputEvent, error) {
 		}
 	}
 	return event, nil
+}
+
+// Ctrl-J and Ctrl-K move the highlight while a composer picker owns input.
+func (ev inputEvent) pickerKey() key {
+	switch {
+	case ev.key == 10 && (ev.chord == "" || ev.chord == "ctrl+j"):
+		return down
+	case ev.key == 11 && (ev.chord == "" || ev.chord == "ctrl+k"):
+		return up
+	default:
+		return ev.key
+	}
 }
 
 // A keyboard report with no binding still ends a pending double press.

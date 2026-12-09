@@ -4061,6 +4061,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				return ev.err
 			}
+			if waiting != nil && waiting.modelPicker == nil && ev.pickerKey() != ev.key {
+				continue
+			}
+			if picker != nil || settingsMenu != nil || browser != nil || helpMenu != nil || usage.open || waiting != nil && waiting.modelPicker != nil {
+				ev.key = ev.pickerKey()
+			}
 			if waiting != nil && waiting.modelPicker != nil {
 				p := waiting.modelPicker
 				if ev.key == left && p.previous != nil {
@@ -4582,7 +4588,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if waiting == nil && !ev.pasted {
-					if handled, refresh := input.fileKey(ev.key); handled {
+					if handled, refresh := input.fileKey(ev.pickerKey()); handled {
 						if refresh {
 							if input.files != nil {
 								files.retry(&input)
@@ -4594,7 +4600,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 				}
-				if waiting == nil && !ev.pasted && (input.slashKey(ev.key) || input.workspaceActionKey(ev.key) || input.inlineKey(ev.key)) {
+				if waiting == nil && !ev.pasted && (input.slashKey(ev.pickerKey()) || input.workspaceActionKey(ev.pickerKey()) || input.inlineKey(ev.pickerKey())) {
 					t.draw(prefix, &input)
 					continue
 				}
@@ -4654,7 +4660,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if len(input.text) == 0 && done == nil {
 						return nil
 					}
-				case '\n', '\r':
+				case '\r':
 					ev.submit = true
 					line = input.expandedDraft()
 				}

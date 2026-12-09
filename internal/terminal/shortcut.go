@@ -129,6 +129,8 @@ func shortcutReport(seq string) (string, key) {
 			fallback = 6
 		case "u":
 			fallback = 21
+		case "j":
+			fallback = 10
 		case "k":
 			fallback = 11
 		case "w":

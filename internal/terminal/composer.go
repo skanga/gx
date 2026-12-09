@@ -209,6 +209,8 @@ func (c *composer) edit(k key) {
 	yankStart := start
 	var yank killedText
 	switch k {
+	case 10:
+		c.insertAtSelection([]rune{'\n'}, nil)
 	case selectAll:
 		c.anchor, c.cursor = 0, len(c.text)
 		c.selecting = c.cursor > 0

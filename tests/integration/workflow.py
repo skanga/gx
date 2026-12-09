@@ -2737,7 +2737,7 @@ class Terminal:
                 self.output += chunk
 
     def send(self, line):
-        os.write(self.fd, line + b"\n")
+        os.write(self.fd, line + b"\r")
 
     def status(self, turns, saved):
         self.send(b"/status")
@@ -6171,7 +6171,8 @@ prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
 t = Terminal(flags=("--ask",),extra_env=prompt_env)
 for filename, keys, allowed in (("default-denied.txt", b"\r", False),
                                 ("arrow-approved.txt", b"\x1b[B\r", True),
-                                ("number-approved.txt", b"1\r", True)):
+                                ("number-approved.txt", b"1\r", True),
+                                ("enter-only.txt", b"\x0a\x1b[106;5u\x1b[27;5;106~1\r", True)):
     requests.clear()
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
@@ -6192,7 +6193,7 @@ t.expect(b"\x1b[39m"+b" "*26+b"\x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
 t.expect("\x1b[38;2;171;205;239m❯ [1] Short".encode())
 t.expect(b"\x1b[39m\r\n      \x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b[38;2;103;137;171m brief.")
-os.write(t.fd,b"\x1b[B")
+os.write(t.fd,b"\x0a\x0b\x1b[106;5u\x1b[107;5u\x1b[B")
 t.expect("\x1b[38;2;171;205;239m❯ [2] Long".encode())
 os.write(t.fd,b"\r")
 t.expect(b"Session continued.")
@@ -14508,6 +14509,12 @@ chat_catalog[0].update(context_window=1048576, max_output_tokens=65536)
 t = Terminal(extra_env={"GX_HOME": str(tmp / "provider-tabs")})
 t.send(b"/model")
 t.expect(b"Model [1/3]> ")
+for down_key, up_key in ((b"\x0a", b"\x0b"), (b"\x1b[106;5u", b"\x1b[107;5u"),
+                         (b"\x1b[27;5;106~", b"\x1b[27;5;107~")):
+    os.write(t.fd, down_key)
+    t.expect(b"Model [2/3]> ")
+    os.write(t.fd, up_key)
+    t.expect(b"Model [1/3]> ")
 t.expect(b"1M context   64K output")
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 22, 0, 0))
 t.expect(b"Model [1/3]> ")
@@ -14527,6 +14534,9 @@ t.expect(b"Model: openai/gpt-one")
 t.expect(b"gx> ")
 exchange(t, "Check the model tab selection.")
 assert requests[-1]["model"] == "openai/gpt-one"
+os.write(t.fd, b"first line\x0asecond line\x1b[106;5uthird line\r")
+t.expect(b"Session continued.")
+assert requests[-1]["messages"][-1]["content"].startswith("first line\nsecond line\nthird line")
 t.close(terminate=True)
 chat_catalog[:] = saved_model_tabs_catalog
 
