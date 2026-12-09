@@ -12,7 +12,7 @@ import (
 )
 
 type visionProvider interface {
-	VisionRoute() (string, bool)
+	VisionRoute(context.Context) (string, bool)
 	InspectImages(context.Context, string, []model.Image, int) (model.VisionResult, error)
 }
 

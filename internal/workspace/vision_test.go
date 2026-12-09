@@ -38,6 +38,7 @@ func TestVisionRequestSources(t *testing.T) {
 func TestInvalidVisionRequestDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ args, code string }{
 		{`{"image_ids":[1],`, "InvalidVisionJson"},
+		{`{"focus":"\ud800","image_ids":[1]}`, "InvalidVisionJson"},
 		{`{"focus":"look","image_ids":[1],"image_ids":[2]}`, "InvalidVisionJson"},
 		{`{"focus":"look","IMAGE_IDS":[1]}`, "InvalidVisionRequest"},
 		{`{"focus":"look","image_ids":[1],"paths":["a"]}`, "InvalidVisionRequest"},

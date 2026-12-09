@@ -56,7 +56,7 @@ func TestFallbackCapabilityForDeclaredModels(t *testing.T) {
 	c := Client{Connection: &profile.ModProvider{VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text"}, {ID: "eyes", Vision: &native}}}}
 	for _, id := range []string{"text", "eyes", "unknown"} {
 		c.Model = id
-		_, fallback := c.VisionRoute()
+		_, fallback := c.VisionRoute(context.Background())
 		caps, err := c.modelCapabilities(context.Background(), id)
 		if err != nil || fallback != (id == "text") || (caps.ImageInput == nil) != (id == "unknown") || caps.ImageInput != nil && *caps.ImageInput != (id == "eyes") {
 			t.Fatal(id, caps, fallback, err)
@@ -175,5 +175,59 @@ func TestImageGateDistinguishesNewAttachmentsFromEarlierTurns(t *testing.T) {
 				t.Fatalf("earlier attachment made %d requests, error %v", requests, err)
 			}
 		})
+	}
+}
+
+func TestSteeredVisionReferencesBelongToCurrentPrompt(t *testing.T) {
+	c := Client{Connection: &profile.ModProvider{VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text"}}}}
+	history := []model.Message{
+		{Role: "user", OpensPromptTurn: true, Content: "first", Images: []model.Image{{ID: 4}}},
+		{Role: "user", Content: "steer first", Images: []model.Image{{ID: 1}, {ID: 4}}},
+		{Role: "assistant", Content: "done"},
+		{Role: "user", OpensPromptTurn: true, Content: "second", Images: []model.Image{{ID: 3}}},
+		{Role: "user", Content: "steer second", Images: []model.Image{{ID: 2}}},
+	}
+	out := c.projectVisionReferences("text", history)
+	if out[0].Content != "first\n\n<available_images>\n[Image #4]\n</available_images>" ||
+		out[3].Content != "second\n\n<available_images>\n[Image #1]\n[Image #2]\n[Image #3]\n</available_images>" {
+		t.Fatal(out)
+	}
+	for i, m := range out {
+		if len(m.Images) != 0 || (!m.OpensPromptTurn && m.Content != history[i].Content) {
+			t.Fatalf("unexpected projection at %d: %+v", i, m)
+		}
+	}
+}
+
+func TestVisionEvidenceUnicodeAndFences(t *testing.T) {
+	images := []model.Image{{ID: 1}}
+	record := `{"images":[{"image_id":1,"status":"ok","summary":"SUMMARY","visible_text":[],"details":[]}]}`
+	for _, tc := range []struct {
+		summary string
+		valid   bool
+	}{{"雪", true}, {"\u00a0", true}, {`\uD83D\uDE00`, true}, {`\uD800`, false}, {"\xff", false}, {" ", false}} {
+		raw := strings.Replace(record, "SUMMARY", tc.summary, 1)
+		for _, wire := range []string{raw, "```json\r" + raw + "\r```"} {
+			if _, ok := visionRecords(wire, images); ok != tc.valid {
+				t.Fatalf("summary %q valid=%t, want %t", tc.summary, ok, tc.valid)
+			}
+		}
+	}
+}
+
+func TestVisionRetriesUnexpectedProviderToolCall(t *testing.T) {
+	c := Client{Model: "main", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", VisionModel: "eyes"}}
+	attempts := 0
+	c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			io.WriteString(w, events(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"unexpected","type":"function","function":{"name":"example","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3}}`, "[DONE]"))
+			return
+		}
+		io.WriteString(w, events(`{"choices":[{"delta":{"content":"{\"images\":[{\"image_id\":2,\"status\":\"ok\",\"summary\":\"red\",\"visible_text\":[],\"details\":[]}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5}}`, "[DONE]"))
+	}))
+	result, err := c.InspectImages(context.Background(), "color", []model.Image{{ID: 2, MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}, 2048)
+	if err != nil || !result.Success || attempts != 2 || result.Usage == nil || result.Usage.Input == nil || *result.Usage.Input != 8 {
+		t.Fatalf("attempts=%d result=%+v error=%v", attempts, result, err)
 	}
 }

@@ -763,7 +763,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return err
 	}
 	if p, ok := a.Provider.(visionProvider); ok {
-		if name, fallback := p.VisionRoute(); name != "" && fallback {
+		if name, fallback := p.VisionRoute(ctx); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
 			turnWorkspace.AttachmentCatalog = a.Session.AttachmentCatalog
 			if len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {

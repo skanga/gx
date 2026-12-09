@@ -7,6 +7,8 @@ import (
 	"gx/internal/model"
 )
 
+var errUnexpectedStructuredCall = errors.New("unexpected tool call in structured response")
+
 // ResponseFormat describes the JSON document requested from a model.
 type ResponseFormat struct {
 	Name, Description string
@@ -21,7 +23,7 @@ func (c *Client) StructuredTurn(ctx context.Context, name string, history []mode
 	}
 	msg, err := c.turn(ctx, history, nil, nil, name, "", false, false, &format)
 	if len(msg.Calls) > 0 {
-		return model.Message{}, errors.New("unexpected tool call in structured response")
+		return model.Message{Usage: msg.Usage}, errUnexpectedStructuredCall
 	}
 	return msg, err
 }

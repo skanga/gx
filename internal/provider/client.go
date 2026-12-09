@@ -621,6 +621,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				config["tool_choice"] = "any"
 			}
 		}
+		if model.VisionRequired(ctx) && c.Protocol == "gateway" && len(tools) > 0 {
+			request["toolChoice"] = object{"type": "required"}
+		}
 		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {
 			if c.anthropic() {
 				request["tool_choice"] = object{"type": "any"}

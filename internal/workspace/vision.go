@@ -9,9 +9,9 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"unicode/utf8"
 
 	"gx/internal/attachment"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 	"gx/internal/safepath"
 )
@@ -22,8 +22,19 @@ type VisionRequest struct {
 	Focus string   `json:"focus"`
 }
 
-var VisionTool = model.Tool{Name: "vision", Description: "Inspect images for factual evidence. Supply either attached image IDs or file paths in the requested order, and a focus.", Parameters: map[string]any{
-	"type": "object", "properties": map[string]any{"image_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}}, "paths": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "focus": map[string]any{"type": "string"}}, "required": []string{"focus"}, "additionalProperties": false}}
+var VisionTool = model.Tool{
+	Name:        "vision",
+	Description: "Look at images and return what is visible. Pass exactly one source, image_ids for images the user attached or paths for image files the user named, plus focus.",
+	Parameters: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"image_ids": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "integer"}},
+			"paths":     map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}, "description": "Relative to the workspace, or ~/..."},
+			"focus":     map[string]any{"type": "string", "description": "What to look for."},
+		},
+		"required": []string{"focus"}, "additionalProperties": false, "minProperties": 2, "maxProperties": 2,
+	},
+}
 
 var (
 	errVisionJSON          = errors.New("vision arguments are invalid: InvalidVisionJson. Send focus and exactly one of paths or image_ids, each a list.")
@@ -49,7 +60,7 @@ func visionPathLimit() int {
 
 func ParseVisionRequest(raw string) (VisionRequest, error) {
 	var r VisionRequest
-	if !utf8.ValidString(raw) || !json.Valid([]byte(raw)) {
+	if !jsonwire.Valid([]byte(raw)) {
 		return r, errVisionJSON
 	}
 	d := json.NewDecoder(strings.NewReader(raw))

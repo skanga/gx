@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -129,6 +131,15 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 					vision++
 					if !strings.Contains(raw, img.Base64) || !strings.Contains(raw, "fx_vision_evidence") || strings.Contains(raw, file) || strings.Contains(raw, "sample.png") {
 						t.Fatalf("wrong vision request: %s", raw)
+					}
+					wantPrompt := "Focus:\nvisible text\n\nRequested images:\n"
+					if len(images) != 0 {
+						wantPrompt += "- image_id=2 media_type=image/png\n"
+					}
+					wantPrompt += "- image_id=1 media_type=image/png\n"
+					quotedPrompt, _ := json.Marshal(wantPrompt)
+					if !bytes.Contains(b, quotedPrompt) {
+						t.Fatalf("vision request lost image IDs, order, or media types: %s", raw)
 					}
 					if outage {
 						return &http.Response{StatusCode: 502, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
@@ -315,7 +326,20 @@ func TestImageSteeringDuringTextOnlyRequest(t *testing.T) {
 			}
 			return nil, r.Context().Err()
 		case 2:
-			if req.Choice != "required" || strings.Count(string(content), "[Image #1]") != 1 {
+			var listedOn, steering string
+			for _, message := range req.Messages {
+				var text string
+				if json.Unmarshal(message.Content, &text) == nil {
+					if strings.Contains(text, "<available_images>") {
+						listedOn = text
+					}
+					if strings.Contains(text, "inspect this") {
+						steering = text
+					}
+				}
+			}
+			if req.Choice != "required" || strings.Count(string(content), "[Image #1]") != 1 ||
+				!strings.HasPrefix(listedOn, "start\n\n<available_images>") || steering == "" || strings.Contains(steering, "<available_images>") {
 				t.Fatalf("incorrect vision request: %s", content)
 			}
 			return chatReply("", &model.Call{ID: "inspect", Name: "vision", Arguments: `{"image_ids":[1],"focus":"caption"}`}), nil
@@ -455,7 +479,7 @@ type childVisionProvider struct {
 	inspections int
 }
 
-func (*childVisionProvider) VisionRoute() (string, bool) { return "eyes", true }
+func (*childVisionProvider) VisionRoute(context.Context) (string, bool) { return "eyes", true }
 
 func (p *childVisionProvider) InspectImages(_ context.Context, _ string, images []model.Image, _ int) (model.VisionResult, error) {
 	if len(images) != 1 || images[0].Base64 == "" {
@@ -507,5 +531,68 @@ func TestDelegatedVisionApprovals(t *testing.T) {
 				t.Fatalf("prompts=%d grants=%v inspections=%d", prompts, a.SessionGrants(), check.inspections)
 			}
 		})
+	}
+}
+
+func TestGatewayTextModelUsesBuiltInVision(t *testing.T) {
+	a, store := newTestAgent(t, "full-access")
+	a.Profile = store
+	off := false
+	if _, err := profile.SetJSONBoolSetting(store, profile.SessionTitles, &off); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	prev := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/coding-agent/v1/models" {
+			return nil, fmt.Errorf("unexpected Gateway request %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"text-reader","tags":["tool-use"]}]}`))}, nil
+	})
+	image := model.Image{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\noriginal"))}
+	var used []string
+	a.Provider = &provider.Client{Protocol: "gateway", Model: "text-reader", HTTP: &http.Client{Transport: visionTransport(func(r *http.Request) (*http.Response, error) {
+		name := r.Header.Get("ai-language-model-id")
+		used = append(used, name)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		var frame, finish string
+		switch len(used) {
+		case 1:
+			if !bytes.Contains(body, []byte(`"toolChoice":{"type":"required"}`)) || !bytes.Contains(body, []byte("[Image #1]")) || bytes.Contains(body, []byte(image.Base64)) {
+				t.Errorf("first request body: %s", body)
+				return nil, errors.New("first request did not require a vision call with attachment references")
+			}
+			frame = `{"type":"tool-call","toolName":"vision","toolCallId":"inspect","input":{"image_ids":[1],"focus":"read text"}}`
+			finish = "tool-calls"
+		case 2:
+			if !bytes.Contains(body, []byte(image.Base64)) || !bytes.Contains(body, []byte("fx_vision_evidence")) {
+				t.Errorf("vision request body: %s", body)
+				return nil, errors.New("vision request lacks the image or structured evidence schema")
+			}
+			frame = `{"type":"text-delta","delta":"{\"images\":[{\"image_id\":1,\"status\":\"ok\",\"summary\":\"visible-sign\",\"visible_text\":[],\"details\":[]}]}" }`
+			finish = "stop"
+		case 3:
+			if !bytes.Contains(body, []byte("visible-sign")) || bytes.Contains(body, []byte(image.Base64)) {
+				t.Errorf("continuation body: %s", body)
+				return nil, errors.New("text model received incorrect vision evidence")
+			}
+			frame, finish = `{"type":"text-delta","delta":"done"}`, "stop"
+		default:
+			return nil, fmt.Errorf("unexpected model request %d", len(used))
+		}
+		wire := fmt.Sprintf("data: %s\n\ndata: {\"type\":\"finish\",\"finishReason\":{\"unified\":%q}}\n\n", frame, finish)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(wire))}, nil
+	})}}
+	if err := a.RunWithImages(context.Background(), "Read this sign.", []model.Image{image}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(used, []string{"text-reader", "google/gemini-2.5-flash", "text-reader"}) {
+		t.Fatal(used)
 	}
 }
