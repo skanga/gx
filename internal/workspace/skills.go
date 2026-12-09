@@ -1,18 +1,15 @@
 package workspace
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"gx/internal/profile"
@@ -281,66 +278,12 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, string
 	if err != nil || private.matches(path, info) {
 		return "", "", "", nil
 	}
-	const limit = 64 << 10
-	lines := bufio.NewScanner(io.LimitReader(f, limit+1))
-	if !lines.Scan() || lines.Text() != "---" {
-		if lines.Err() == nil && validSkillDirectoryName(fallback) {
-			return fallback, "", "", info
-		}
+	name, description, ok := readSkillMetadata(f, fallback)
+	if !ok {
 		return "", "", "", nil
 	}
-	var name, description, firstLine string
-	var literal bool
-	var inDescription, blockDescription, closed bool
-	for lines.Scan() {
-		line := lines.Text()
-		if line == "---" {
-			closed = true
-			break
-		}
-		if !utf8.ValidString(line) {
-			return "", "", "", nil
-		}
-		if strings.HasPrefix(line, " ") {
-			if inDescription {
-				if !blockDescription && strings.Contains(line, ": ") {
-					return "", "", "", nil
-				}
-				if literal && firstLine == "" {
-					firstLine = strings.TrimSpace(line)
-				}
-				description = strings.TrimSpace(description + " " + strings.TrimSpace(line))
-			}
-			continue
-		}
-		key, value, _ := strings.Cut(line, ":")
-		value = strings.TrimSpace(value)
-		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[0] == value[len(value)-1] {
-			value = value[1 : len(value)-1]
-		}
-		inDescription = key == "description"
-		blockDescription = false
-		switch key {
-		case "name":
-			name = value
-		case "description":
-			firstLine = ""
-			literal = value == "|" || value == "|-"
-			description = value
-			switch value {
-			case ">", ">-", "|", "|-":
-				blockDescription = true
-				description = ""
-			}
-		}
-	}
-	if !closed || len(name) > 256 || strings.IndexFunc(name+description, unicode.IsControl) >= 0 {
-		return "", "", "", nil
-	}
-	if firstLine == "" {
-		firstLine = description
-	}
-	return name, description, firstLine, info
+	preview, _, _ := strings.Cut(strings.TrimLeft(description, "\r\n"), "\n")
+	return name, description, preview, info
 }
 
 const skillHeader = "\nAvailable skills in discovery order (use toolbox open with the selected location):\n["
