@@ -36,6 +36,7 @@ type Capabilities struct {
 }
 
 type capabilityCatalog struct {
+	notice     string
 	connection string
 	credential [sha256.Size]byte
 	ids        []string
@@ -125,6 +126,22 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 }
 
 func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
+	return c.loadModels(ctx, false)
+}
+
+// PickerModels allows browsing a public Gateway catalog when private models are unavailable.
+func (c *Client) PickerModels(ctx context.Context) ([]CatalogModel, error) {
+	return c.loadModels(ctx, true)
+}
+
+func (c *Client) CatalogNotice() string {
+	if cached := c.currentCatalog(); cached != nil {
+		return cached.notice
+	}
+	return ""
+}
+
+func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, error) {
 	bound := 30 * time.Second
 	if c.Connection != nil {
 		bound = timeoutDuration(c.Connection.Timeouts.FirstResponseMS, bound)
@@ -133,9 +150,17 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	defer cancel()
 	credential := c.catalogCredential()
 	var rows []CatalogModel
+	var notice string
 	var err error
 	if c.Connection != nil {
+		notice = "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog."
 		rows, err = c.connectionModels(ctx)
+	} else if c.Protocol == "gateway" {
+		fetch := gateway.FetchPrivateCatalog
+		if browse {
+			fetch = gateway.FetchCatalog
+		}
+		rows, notice, err = c.gatewayModels(ctx, fetch)
 	} else {
 		rows, err = c.fetchModels(ctx)
 	}
@@ -145,7 +170,7 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cached := &capabilityCatalog{connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
+	cached := &capabilityCatalog{notice: notice, connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
 	for _, row := range rows {
 		cached.ids = append(cached.ids, row.ID)
 		if row.Capabilities != nil {
@@ -174,18 +199,6 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	if c.Protocol == "google" {
 		return c.googleModels(ctx)
 	}
-	if c.Protocol == "gateway" {
-		cat, err := gateway.FetchPrivateCatalog(ctx)
-		if err != nil {
-			return nil, err
-		}
-		rows := make([]CatalogModel, 0, len(cat.Entries))
-		denied := c.teamHasNoPass()
-		for _, m := range cat.Entries {
-			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", FastVariantOf: m.FastVariantOf, Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
-		}
-		return rows, nil
-	}
 	path := "/models"
 	if c.Protocol == "codex" {
 		path += "?client_version=0.172.0"
@@ -213,6 +226,19 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+func (c *Client) gatewayModels(ctx context.Context, fetch func(context.Context) (gateway.Catalog, error)) ([]CatalogModel, string, error) {
+	cat, err := fetch(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	rows := make([]CatalogModel, 0, len(cat.Entries))
+	denied := cat.PublicNotice != "" || c.teamHasNoPass()
+	for _, m := range cat.Entries {
+		rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", FastVariantOf: m.FastVariantOf, Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
+	}
+	return rows, cat.PickerNotice(), nil
 }
 
 func chatModels(b []byte) ([]CatalogModel, error) {

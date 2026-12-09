@@ -521,7 +521,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	if (isDraft || picker != nil) && len(rows) == 0 && height > 1 {
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
 		if picker != nil && picker.label == "Model" {
-			rows = picker.modelRows(width-1, min(22, height-1), palette)
+			rows = picker.modelRows(width-1, min(24, height-1), palette)
 		} else if picker != nil {
 			rows = picker.skillRows(width-1, menuHeight, palette)
 		} else {
@@ -2260,7 +2260,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Loading models…\n")
 		go func(result chan error) {
 			var err error
-			catalog, err = client.Models(ctx)
+			catalog, err = client.PickerModels(ctx)
 			result <- err
 		}(done)
 	}

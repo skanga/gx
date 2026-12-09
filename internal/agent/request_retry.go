@@ -163,7 +163,7 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 }
 
 func (a *Agent) chooseChildModel(ctx context.Context, c *provider.Client, query string) (model.TurnSelection, error) {
-	catalog, err := c.Models(ctx)
+	catalog, err := c.PickerModels(ctx)
 	if err != nil && (query == "" || ctx.Err() != nil) {
 		return model.TurnSelection{}, err
 	}

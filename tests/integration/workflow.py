@@ -370,6 +370,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer public-picker-fixture":
+                self.mcp_reply(403, b"{}")
+                return
+            if self.headers.get("Authorization") is None:
+                assert self.path == "/coding-agent/v1/models"
+                self.mcp_reply(200, b'{"data":[{"id":"public/only","token_pass":true}]}')
+                return
             if self.headers.get("Authorization", "").startswith("Bearer signin-"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]}]}')
                 return
@@ -417,7 +424,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
+            if self.headers.get("Authorization") in ("Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -14556,4 +14563,26 @@ t.expect(b"Model [1/1]> z-covered")
 t.expect(b"Token Pass")
 os.write(t.fd,b"\r")
 t.expect(b"Model: openai/z-covered")
+t.close(terminate=True)
+
+public_env = dict(group_env, GX_HOME=str(tmp / "public-models"), AI_GATEWAY_API_KEY="public-picker-fixture")
+t = Terminal(extra_env=public_env, model="private/initial", second_http=True)
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.expect(b"public/only")
+t.expect(b"Your Gateway credential was rejected; using the public model catalog.")
+assert b"Token Pass" not in t.output
+os.write(t.fd,b"\r")
+t.expect(b"Model: public/only")
+t.close(terminate=True)
+
+anonymous_env = dict(public_env, GX_HOME=str(tmp / "anonymous-models"), AI_GATEWAY_API_KEY="",
+                     GX_DISABLE_KEYCHAIN="1")
+t = Terminal(extra_env=anonymous_env, model="public/only", second_http=True)
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.expect(b"public/only")
+t.expect(b"Using the public model catalog")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
 t.close(terminate=True)

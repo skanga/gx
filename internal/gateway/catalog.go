@@ -36,6 +36,24 @@ type CatalogEntry struct {
 type Catalog struct {
 	Entries      []CatalogEntry
 	PublicNotice string
+	source       string
+}
+
+func (c Catalog) PickerNotice() string {
+	if c.PublicNotice != "" {
+		return c.PublicNotice
+	}
+	switch c.source {
+	case "Vercel login":
+		return "Gateway catalog: authenticated with gx login."
+	case "API key":
+		return "Note: Gateway catalog is authenticated with an API key"
+	case "Vercel OIDC":
+		return "Gateway catalog: authenticated with the Vercel session."
+	case "stored API key":
+		return "Gateway catalog: authenticated with the stored API key."
+	}
+	return "Using an authenticated AI Gateway catalog."
 }
 
 type CatalogError string
@@ -138,7 +156,7 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 			return Catalog{}, CatalogError("MalformedResponse")
 		}
 		entries, err := parseCatalog(body)
-		return Catalog{entries, notice}, err
+		return Catalog{Entries: entries, PublicNotice: notice, source: auth.Source}, err
 	}
 }
 

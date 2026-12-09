@@ -29,6 +29,7 @@ type sessionPicker struct {
 	modelTabs                            []string
 	modelTab, modelFirst, modelPassCount int
 	modelWidths                          map[string]modelColumns
+	catalogNotice                        string
 	skillLayout                          skillMenuLayout
 	forkQuestion                         int
 	localRows, globalRows                []pickerItem
@@ -92,6 +93,9 @@ func (p *sessionPicker) showRows(t *Terminal) {
 		return
 	}
 	if p.label == "Model" {
+		if p.catalogNotice != "" {
+			t.print(p.catalogNotice + "\n")
+		}
 		cols := p.modelColumns(70, false)
 		for i, item := range p.items {
 			t.print(fmt.Sprintf("  %d  %s\n", i+1, cols.row(item)))
@@ -296,6 +300,9 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 
 func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 	p := modelChoices(models, t.Model)
+	if client, ok := t.Agent.Provider.(*provider.Client); ok {
+		p.catalogNotice = client.CatalogNotice()
+	}
 	if len(p.items) == 0 {
 		t.print("Provider returned no models.\n")
 		return nil

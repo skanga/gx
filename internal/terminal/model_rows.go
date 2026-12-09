@@ -106,8 +106,18 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 	if height >= 7 && p.modelPassCount > 0 && p.modelPassCount < len(p.all) {
 		total += 3 // Two headings and a blank line between the groups.
 	}
-	rows := make([]string, min(height, 2+total))
-	top := min(2, len(rows)-1)
+	listHeight := min(height, 2+min(20, total))
+	rowCount := listHeight
+	if p.catalogNotice != "" && listHeight+2 <= height {
+		rowCount += 2
+	}
+	rows := make([]string, rowCount)
+	top := min(2, listHeight-1)
+	placeNotice := func(after int) {
+		if p.catalogNotice != "" && after+1 < len(rows) {
+			rows[after+1] = palette.Paint("dim", skillCell("  "+p.catalogNotice, width))
+		}
+	}
 	if top > 0 {
 		tab := "All"
 		if len(p.modelTabs) > 0 {
@@ -121,9 +131,10 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 			message = "Loading models…"
 		}
 		rows[top] = palette.Paint("dim", skillCell(message, width))
+		placeNotice(top + 1)
 		return rows
 	}
-	body := len(rows) - top
+	body := listHeight - top
 	lead := 0
 	if body >= 5 && p.modelPassCount > 0 && p.query == "" {
 		for lead < len(p.items) && p.items[lead].facts[0] != "" {
@@ -158,7 +169,9 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 		}
 		firstLine = min(firstLine, max(0, lines-body))
 	}
-	for i := 0; i < min(body, lines-firstLine); i++ {
+	shown := min(body, lines-firstLine)
+	placeNotice(top + shown)
+	for i := 0; i < shown; i++ {
 		index := firstLine + i
 		if grouped {
 			switch {
