@@ -8,6 +8,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
+	"gx/internal/session"
 	"gx/internal/workspace"
 )
 
@@ -82,38 +83,62 @@ func (a *Agent) pendingVisionIDs() []int {
 	if count == 0 {
 		return nil
 	}
-	images := a.Session.AttachmentCatalog()
+	images := session.AttachmentCatalogFor(messages)
 	current := images[len(images)-count:]
-	denied := map[string]bool{}
+	operations := map[string]session.Operation{}
 	for _, op := range a.Session.Operations() {
-		if op.Call.Name == "vision" && op.Status == "denied" {
-			denied[op.Call.ID] = true
+		if op.Call.Name == "vision" {
+			operations[op.Call.ID] = op
 		}
 	}
 	settled := map[int]bool{}
-	calls := map[string]workspace.VisionRequest{}
-	for _, m := range messages[start+1:] {
+	requests := map[string]workspace.VisionRequest{}
+	positions := make(map[int]int, len(images))
+	for i, im := range images {
+		if im.DroppedDigest == "" {
+			positions[im.ID] = i + 1
+		}
+	}
+	visible := len(images) - count
+	for _, m := range messages[start:] {
+		if m.Role == "user" || m.Role == "steering" {
+			visible += len(m.Images)
+		}
 		for _, call := range m.Calls {
-			call = workspace.CarriedTool(call)
-			if call.Name == "vision" {
-				if req, err := workspace.ParseVisionRequest(call.Arguments); err == nil {
-					calls[call.ID] = req
-				}
+			if call.Name != "vision" || call.ArgumentError != "" || call.HostedName != "" {
+				continue
+			}
+			// PreToolUse can amend the image selection before approval.
+			if op, ok := operations[call.ID]; ok {
+				call = op.Call
+			}
+			req, err := workspace.ParseVisionRequest(call.Arguments)
+			unavailable := func(id int) bool { return positions[id] == 0 || positions[id] > visible }
+			if err == nil && len(req.IDs) > 0 && !slices.ContainsFunc(req.IDs, unavailable) {
+				requests[call.ID] = req
 			}
 		}
 		if m.Role != "tool" {
 			continue
 		}
-		req, ok := calls[m.ToolCallID]
-		if !ok || len(req.IDs) == 0 {
+		req, ok := requests[m.ToolCallID]
+		if !ok {
 			continue
 		}
-		if denied[m.ToolCallID] {
+		delete(requests, m.ToolCallID)
+		op := operations[m.ToolCallID]
+		// StartAt records the "vision" target after attachment preflight and
+		// approval. A finished attempt settles its IDs even on provider failure.
+		if op.Status == "denied" || op.Target == "vision" && (op.Status == "completed" || op.Status == "error") {
 			for _, id := range req.IDs {
 				settled[id] = true
 			}
 			continue
 		}
+		if op.Status != "" && op.Status != "completed" && op.Status != "error" {
+			continue
+		}
+		// Imported or older results may lack the resolved execution target.
 		var r struct {
 			Images []struct {
 				ID     int `json:"image_id"`

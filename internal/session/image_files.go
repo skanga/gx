@@ -156,9 +156,9 @@ func saveContentFileAt(path string, data []byte, hash [sha256.Size]byte, mode os
 	return path, filelock.SyncDir(dir)
 }
 
-// attachmentCatalog also assigns IDs to snapshots written before gx stored
+// AttachmentCatalogFor also assigns IDs to snapshots written before gx stored
 // session-wide IDs. History order makes those assignments stable on resume.
-func attachmentCatalog(messages []model.Message) []model.Image {
+func AttachmentCatalogFor(messages []model.Message) []model.Image {
 	var images []model.Image
 	used := map[int]bool{}
 	next := 1
@@ -183,7 +183,7 @@ func attachmentCatalog(messages []model.Message) []model.Image {
 func (s *Session) AttachmentCatalog() []model.Image {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return attachmentCatalog(s.state.Messages)
+	return AttachmentCatalogFor(s.state.Messages)
 }
 
 func (s *Session) NumberAttachments(images []model.Image) []model.Image {
@@ -199,6 +199,6 @@ func (s *Session) numberAttachments(images []model.Image) []model.Image {
 	}
 	messages := append(slices.Clip(s.state.Messages), s.state.PendingSteering...)
 	messages = append(messages, s.state.PendingPrompts...)
-	all := attachmentCatalog(append(messages, model.Message{Role: "user", Images: images}))
+	all := AttachmentCatalogFor(append(messages, model.Message{Role: "user", Images: images}))
 	return all[len(all)-len(images):]
 }

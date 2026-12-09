@@ -647,3 +647,74 @@ func TestRequiredVisionStopsAfterLengthLimitedReplyWithoutCall(t *testing.T) {
 		t.Fatalf("requests=%d error=%v", requests, err)
 	}
 }
+
+func TestFailedApprovedVisionAttemptSettlesAcrossResume(t *testing.T) {
+	a, store := newTestAgent(t, "full-access")
+	image := model.Image{MediaType: "image/png", Base64: "YQ=="}
+	inspections := 0
+	a.Workspace.AttachmentCatalog = a.Session.AttachmentCatalog
+	a.Workspace.InspectImages = func(context.Context, string, []model.Image, int) (model.VisionResult, error) {
+		inspections++
+		return model.VisionResult{}, errors.New("image inspection failed")
+	}
+	stop := errors.New("stop after inspection")
+	step := 0
+	a.Provider = turnFunc(func(ctx context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+		step++
+		switch step {
+		case 1:
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "invalid", Name: "vision", Arguments: `{"focus":"inspect","image_ids":[1,99]}`}}}, nil
+		case 2:
+			if !model.VisionRequired(ctx) || inspections != 0 {
+				t.Fatal("invalid batch settled an attachment")
+			}
+			return model.Message{Role: "assistant", Calls: []model.Call{{ID: "valid", Name: "vision", Arguments: `{"focus":"inspect","image_ids":[1]}`}}}, nil
+		default:
+			return model.Message{}, stop
+		}
+	})
+	if err := a.RunWithImages(context.Background(), "inspect", []model.Image{image, image}); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(store, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.pendingVisionIDs(); inspections != 1 || !slices.Equal(got, []int{2}) {
+		t.Fatalf("after reopening: inspections=%d pending=%v", inspections, got)
+	}
+}
+
+func TestPendingVisionUsesApprovedIDsAndPreservesCancelledAttempts(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	image := model.Image{MediaType: "image/png", Base64: "YQ=="}
+	if err := a.Session.BeginTurn(model.Message{Role: "user", Content: "inspect", Images: []model.Image{image, image}}, "system", true); err != nil {
+		t.Fatal(err)
+	}
+	call := model.Call{ID: "changed", Name: "vision", Arguments: `{"focus":"inspect","image_ids":[1]}`}
+	cancelled := model.Call{ID: "cancelled", Name: "vision", Arguments: call.Arguments}
+	if err := a.Session.Append(model.Message{Role: "assistant", Calls: []model.Call{call, cancelled}}); err != nil {
+		t.Fatal(err)
+	}
+	call.Arguments = `{"focus":"inspect","image_ids":[2]}`
+	if err := a.Session.StartAt(call, "approved", "vision", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.Finish(call.ID, "error", "inspection failed", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.StartAt(cancelled, "approved", "vision", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.Finish(cancelled.ID, "cancelled", "cancelled", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.pendingVisionIDs(); !slices.Equal(got, []int{1}) {
+		t.Fatalf("pending images %v, want [1]", got)
+	}
+}

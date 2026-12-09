@@ -237,7 +237,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 	state := s.state
 	var catalog []model.Image
 	if vision {
-		catalog = attachmentCatalog(state.Messages)
+		catalog = AttachmentCatalogFor(state.Messages)
 		images := catalog
 		if len(images) > 0 {
 			state.Messages = slices.Clone(state.Messages)
