@@ -233,7 +233,9 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 		} else {
 			endpointHash = c.connectionBinding()
 		}
-		history = c.projectFXConnection(history, endpointHash)
+	}
+	if conn := c.replayConnection(); conn != nil {
+		history = conn.projectFXConnection(history, endpointHash)
 	}
 	if c.Protocol != "gateway" {
 		history = projectRepeatedCalls(history)
@@ -781,6 +783,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.connectionBinding()
+			msg.Anthropic.FXBinding = c.fxSessionConnectionID()
 		}
 	} else {
 		prior := newGatewayCallIDs(ctx, view)
@@ -824,12 +827,16 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if c.Connection != nil {
 			msg.Chat.Binding = c.connectionBinding()
 		}
+		if conn := c.replayConnection(); conn != nil {
+			msg.Chat.FXBinding = conn.fxSessionConnectionID()
+		}
 		msg.Chat.Model = name
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash
 		if c.Connection != nil {
 			msg.Codex.EndpointHash = c.SessionConnectionID()
+			msg.Codex.FXBinding = c.fxSessionConnectionID()
 		}
 		msg.Codex.Model = name
 	}

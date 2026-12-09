@@ -378,8 +378,10 @@ To move completed text and image turns to a fresh profile, call
 Pass the returned bytes as `checkpoint` when creating the next engine.
 The SDK uses the FXCP version 2 envelope with a 4 MiB limit. It carries
 completed tool calls with inline text results, including failed calls.
-Compacted history, tool images, and provider-specific replay records require
-reopening the original session by ID.
+Checkpointed reasoning records retain their source model and provider binding,
+including Codex subscription and OpenAI-compatible chat. Compacted history,
+tool images, and provider-executed tool results currently require reopening
+the original session by ID.
 
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is

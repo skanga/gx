@@ -65,7 +65,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		if u.Role != "user" {
 			return nil, unsupportedHistory
 		}
-		execution := checkpointExecution{Version: 1, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+		execution := checkpointExecution{Version: 9, Steering: []json.RawMessage{}, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
 		for i < len(msgs) && len(msgs[i].Calls) > 0 {
 			req := &msgs[i]
 			end := i + 1 + len(req.Calls)
@@ -93,7 +93,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		}
 		a := &msgs[i]
 		i++
-		if !a.EndsTurn() || hasProviderReplay(a) {
+		if !a.EndsTurn() {
 			return nil, unsupportedHistory
 		}
 		size += len(u.Content) + len(a.Content)
@@ -115,7 +115,11 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			sum := sha256.Sum256(raw)
 			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
 		}
-		h.History = append(h.History, checkpointTurn{Kind: "assistant", User: user, Assistant: &a.Content, Execution: execution})
+		replay, err := encodeCheckpointReplay(a)
+		if err != nil {
+			return nil, err
+		}
+		h.History = append(h.History, checkpointTurn{Replay: replay, Kind: "assistant", User: user, Assistant: &a.Content, Execution: execution})
 		h.Usage.Add(a.Usage)
 	}
 	data, err := json.Marshal(h)
@@ -180,7 +184,7 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
-		if execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 || len(t.Replay) > 0 && string(t.Replay) != "null" {
+		if execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 {
 			return h, nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
@@ -207,7 +211,11 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 			msgs = append(msgs, batch...)
 			h.operations = append(h.operations, ops...)
 		}
-		msgs = append(msgs, model.Message{Role: "assistant", Content: *t.Assistant})
+		reply := model.Message{Role: "assistant", Content: *t.Assistant}
+		if err := restoreCheckpointReplay(t.Replay, &reply); err != nil {
+			return h, nil, err
+		}
+		msgs = append(msgs, reply)
 	}
 	if used != count || len(p) != 0 {
 		return h, nil, invalidCheckpoint

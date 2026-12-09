@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"os"
 	"reflect"
 	"testing"
@@ -50,5 +51,24 @@ func TestRestoreFXToolCheckpoint(t *testing.T) {
 	requireOK(t, other.RestoreEngineCheckpoint(exported))
 	if !reflect.DeepEqual(other.Messages(), msgs) || !reflect.DeepEqual(other.Operations(), ops) {
 		t.Fatal("tool history changed after a second restore")
+	}
+}
+
+func TestRestoreFXReplayCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-replay.fxcp")
+	requireOK(t, err)
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.RestoreEngineCheckpoint(data))
+	before := s.Messages()
+	if before[1].Gateway == nil || before[1].Gateway.Model != "fixture" || !bytes.Contains(before[1].Gateway.Parts[0], []byte("fixture-signature")) ||
+		before[4].Gemini == nil || before[4].Gemini.Thoughts[0].Signature != "fixture-signature" {
+		t.Fatal("provider replay missing")
+	}
+	encoded, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	other := NewEphemeral(t.TempDir())
+	requireOK(t, other.RestoreEngineCheckpoint(encoded))
+	if !reflect.DeepEqual(before, other.Messages()) {
+		t.Fatal("provider replay changed on second restore")
 	}
 }

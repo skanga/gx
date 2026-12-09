@@ -124,8 +124,11 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 2 && bytes.Count(body, []byte("Recover after exit.")) != 1 {
 				t.Error("crashed prompt must appear exactly once")
 			}
+			if run == 5 && requests == 2 {
+				return response(r, `{"choices":[{"delta":{"reasoning_content":"signed-fixture-context","content":"Checked."},"finish_reason":"stop"}]}`), nil
+			}
 			if run == 6 {
-				for _, part := range []string{"Remember this image.", "Checked.", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", "Recall the image.", "content from file"} {
+				for _, part := range []string{"Remember this image.", "Checked.", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", "Recall the image.", "content from file", "signed-fixture-context"} {
 					if bytes.Count(body, []byte(part)) != 1 {
 						t.Errorf("restored request missing or repeating %q", part)
 					}

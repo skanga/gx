@@ -178,12 +178,14 @@ func (m Message) IsForkPrompt() bool {
 }
 
 type ChatReplay struct {
+	FXBinding             string `json:",omitempty"`
 	Binding, Model, Parts string
 	CallIDs               []string
 	Checkpoints           int `json:",omitempty"`
 }
 
 type AnthropicReplay struct {
+	FXBinding         string `json:",omitempty"`
 	Connection, Model string
 	Checkpoints       int `json:",omitempty"`
 	Blocks            []ThinkingBlock
@@ -195,6 +197,7 @@ type ThinkingBlock struct {
 
 // CodexReplay carries opaque reasoning only between turns on the same endpoint and model.
 type CodexReplay struct {
+	FXBinding           string `json:",omitempty"`
 	Parts               string `json:",omitempty"` // Ordered Responses items with reasoning and message phases.
 	Checkpoints         int    `json:",omitempty"` // Number of checkpoints preceding this reply.
 	EndpointHash, Model string

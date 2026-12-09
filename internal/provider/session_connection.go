@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 var (
@@ -75,6 +76,18 @@ func (c *Client) fxSessionConnectionID() string {
 		part(d.WorkingDir)
 	}
 	return fmt.Sprintf("%s:fx-v1:%x", d.Name, h.Sum(nil))
+}
+
+// The standalone chat client and an fx configured chat endpoint can share
+// history when their protocol, endpoint and host-managed auth definition match.
+func (c *Client) replayConnection() *Client {
+	if c.Connection != nil {
+		return c
+	}
+	if c.Protocol != "chat" {
+		return nil
+	}
+	return &Client{Connection: &profile.ModProvider{Name: "chat", Protocol: "openai-chat-completions", BaseURL: c.baseURL()}}
 }
 
 // Use the native binding on a request-local copy only after the fx binding

@@ -6,18 +6,19 @@ import (
 	"gx/internal/model"
 )
 
-// FXCP execution schema 1 carries inline text results for completed tool batches.
+// Execution schema 9 can carry provider replay on each completed tool batch.
 type checkpointExecution struct {
-	Version  int               `json:"schema_version"`
-	Steps    []checkpointStep  `json:"tool_steps"`
-	Files    []json.RawMessage `json:"files"`
-	Steering []json.RawMessage `json:"steering,omitempty"`
+	Version     int               `json:"schema_version"`
+	Steps       []checkpointStep  `json:"tool_steps"`
+	Files       []json.RawMessage `json:"files"`
+	TurnSummary *json.RawMessage  `json:"turn_summary"`
+	Steering    []json.RawMessage `json:"steering"`
 }
 type checkpointStep struct {
 	Assistant *string            `json:"assistant"`
 	Calls     []checkpointCall   `json:"tool_calls"`
 	Results   []checkpointResult `json:"tool_results"`
-	Replay    json.RawMessage    `json:"provider_replay,omitempty"`
+	Replay    json.RawMessage    `json:"provider_replay"`
 }
 type checkpointCall struct {
 	ID             string  `json:"id"`
@@ -26,13 +27,13 @@ type checkpointCall struct {
 	ProviderResult *string `json:"provider_result"`
 }
 type checkpointResult struct {
-	FilePresentation     *json.RawMessage  `json:"committed_file_presentation,omitempty"`
-	CommandReplay        *json.RawMessage  `json:"command_output_replay,omitempty"`
-	CommandPresentation  *json.RawMessage  `json:"command_process_presentation,omitempty"`
-	TerminalPresentation *json.RawMessage  `json:"terminal_action_presentation,omitempty"`
+	FilePresentation     *json.RawMessage  `json:"committed_file_presentation"`
+	CommandReplay        *json.RawMessage  `json:"command_output_replay"`
+	CommandPresentation  *json.RawMessage  `json:"command_process_presentation"`
+	TerminalPresentation *json.RawMessage  `json:"terminal_action_presentation"`
 	Images               []json.RawMessage `json:"tool_images,omitempty"`
 	ImageHandle          *string           `json:"tool_image_handle,omitempty"`
-	Feedback             []string          `json:"permission_feedback,omitempty"`
+	Feedback             []string          `json:"permission_feedback"`
 	Review               bool              `json:"review_feedback,omitempty"`
 
 	ID          string  `json:"tool_call_id"`
@@ -54,9 +55,14 @@ func hasProviderReplay(m *model.Message) bool {
 
 func checkpointBatch(request *model.Message, results []model.Message) (checkpointStep, error) {
 	step := checkpointStep{Assistant: &request.Content}
-	if request.Role != "assistant" || hasProviderReplay(request) || len(request.Calls) != len(results) {
+	if request.Role != "assistant" || len(request.Calls) != len(results) {
 		return step, unsupportedHistory
 	}
+	replay, err := encodeCheckpointReplay(request)
+	if err != nil {
+		return step, err
+	}
+	step.Replay = replay
 	names := make(map[string]string, len(results))
 	for _, c := range request.Calls {
 		if c.ID == "" || c.Name == "" || names[c.ID] != "" || !json.Valid([]byte(c.Arguments)) || c.HostedName != "" || c.GatewayRepeatOf != "" || c.ArgumentError != "" {
@@ -76,15 +82,12 @@ func checkpointBatch(request *model.Message, results []model.Message) (checkpoin
 		if m.ToolFailed {
 			status = "failure"
 		}
-		step.Results = append(step.Results, checkpointResult{ID: m.ToolCallID, Name: name, Status: status, Output: &m.Content, OutputBytes: len(m.Content), StoredBytes: len(m.Content), Created: m.SentAtMS})
+		step.Results = append(step.Results, checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &m.Content, OutputBytes: len(m.Content), StoredBytes: len(m.Content), Created: m.SentAtMS})
 	}
 	return step, nil
 }
 
 func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message, []Operation, error) {
-	if len(step.Replay) > 0 && string(step.Replay) != "null" {
-		return nil, nil, unsupportedHistory
-	}
 	if len(step.Calls) == 0 || len(step.Calls) != len(step.Results) {
 		return nil, nil, invalidCheckpoint
 	}
@@ -103,6 +106,9 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
 		pending[c.ID], ops[c.ID] = call, call
 		request.Calls = append(request.Calls, call)
+	}
+	if err := restoreCheckpointReplay(step.Replay, &request); err != nil {
+		return nil, nil, err
 	}
 	msgs := []model.Message{request}
 	var operations []Operation
