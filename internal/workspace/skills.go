@@ -28,6 +28,7 @@ type Skill struct {
 	candidate, primary string
 	identity           os.FileInfo
 	discoveryNotice    string
+	diagnostics        []SkillDiagnostic
 }
 
 // MenuGroup orders equally ranked matches without changing discovery precedence.
@@ -283,6 +284,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 	summary := diagnostics.Summary()
 	for i := range skills {
 		skills[i].discoveryNotice = summary
+		skills[i].diagnostics = diagnostics.Items
 	}
 	assignSkillLocations(skills)
 	return skills, diagnostics, release

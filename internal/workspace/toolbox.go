@@ -65,8 +65,13 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 	if strings.TrimSpace(target) == "" && (action != "search" || stringsArg["server"] == "") {
 		return nil, fmt.Errorf("toolbox %s needs a target", action)
 	}
-	if skills == nil {
-		skills = w.SkillCatalog()
+	// An opaque location refers to the menu originally shown to the model.
+	// A name refers to the inventory when the call is made.
+	refresh := action == "open" && !advertisedSkillLocation(target, skills) && !filepath.IsAbs(target) && (stringsArg["kind"] == "" || stringsArg["kind"] == "skill")
+	if skills == nil || refresh {
+		var release func()
+		skills, _, release = w.DiscoverSkillsPinned()
+		defer release()
 	}
 	if action == "search" {
 		if !w.AllowsAgentTool("capability_search") {
@@ -169,11 +174,16 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 			inner["name"] = matches[0].Name
 		}
 	default:
-		var paths []string
-		for _, s := range matches {
-			paths = append(paths, s.modelLocation())
+		summary := matches[0].discoveryNotice
+		budget := w.MaxToolResultBytes
+		if summary != "" {
+			budget -= min(budget, uint64(len(discoveryMarker)))
 		}
-		return nil, fmt.Errorf("ambiguous skill name %q; select one of %s", target, strings.Join(paths, ", "))
+		err := ambiguousSkillError(target, matches, budget)
+		if summary != "" {
+			_, err = w.attachSkillWarning(summary, w.MaxToolResultBytes, "", err)
+		}
+		return nil, err
 	}
 	if v := args["offset"]; v != nil {
 		inner["offset"] = v

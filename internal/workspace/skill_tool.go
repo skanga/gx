@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,25 @@ type skillRead struct {
 	resourceIdentity os.FileInfo
 	legacy           bool
 	offset           int
+	currentWarning   string
+}
+
+// Name-only calls and retries using a newly advertised catalog need current
+// discovery. Locations from the turn's original catalog retain that binding.
+func advertisedSkillLocation(location string, catalog []Skill) bool {
+	if !strings.HasPrefix(location, "skill:") {
+		return false
+	}
+	normalized, err := canonicalSkillLocation(location, catalog)
+	if err != nil {
+		return false
+	}
+	for _, s := range catalog {
+		if s.location == normalized {
+			return true
+		}
+	}
+	return false
 }
 
 // Canonicalize only the opaque selector. Never interpret its decoded leaf as
@@ -87,7 +107,7 @@ func (w *Workspace) prepareSkill(call model.Call, catalog []Skill) (*Action, err
 	// Resolve opaque locations against the catalog advertised for this turn.
 	// Named and filesystem references can also load newly installed skills.
 	var summary string
-	if catalog == nil || !strings.HasPrefix(location, "skill:") {
+	if !advertisedSkillLocation(location, catalog) {
 		var diagnostics SkillDiagnostics
 		var release func()
 		catalog, diagnostics, release = w.DiscoverSkillsPinned()
@@ -96,14 +116,21 @@ func (w *Workspace) prepareSkill(call model.Call, catalog []Skill) (*Action, err
 	} else if len(catalog) > 0 {
 		summary = catalog[0].discoveryNotice
 	}
-	action, err := w.resolveSkillRead(call, read, catalog, args)
+	budget := w.MaxToolResultBytes
+	if summary != "" {
+		budget -= min(budget, uint64(len(discoveryMarker)))
+	}
+	action, err := w.resolveSkillRead(call, read, catalog, args, budget)
+	if read.currentWarning != "" {
+		summary = read.currentWarning
+	}
 	if err != nil && summary != "" {
 		_, err = w.attachSkillWarning(summary, w.MaxToolResultBytes, "", err)
 	}
 	return action, err
 }
 
-func (w *Workspace) resolveSkillRead(call model.Call, read *skillRead, catalog []Skill, args map[string]string) (*Action, error) {
+func (w *Workspace) resolveSkillRead(call model.Call, read *skillRead, catalog []Skill, args map[string]string, budget uint64) (*Action, error) {
 	name, named := args["name"]
 	location, located := args["location"]
 	if strings.HasPrefix(location, "skill:") {
@@ -113,35 +140,53 @@ func (w *Workspace) resolveSkillRead(call model.Call, read *skillRead, catalog [
 			return nil, err
 		}
 	}
+	var matches []Skill
 	for _, skill := range catalog {
 		if located && skill.Path != location && skill.modelLocation() != location {
 			continue
 		}
 		if named && skill.Name != name {
 			if located {
-				return nil, errors.New("skill name does not match the advertised location")
+				return nil, skillLookupError(name, location, true, budget)
 			}
 			continue
 		}
-		if read.skill.Path != "" {
-			return nil, errors.New("ambiguous skill name; select an advertised location")
-		}
-		read.skill = skill
+		matches = append(matches, skill)
 	}
-	if read.skill.Path == "" {
-		if strings.HasPrefix(location, "skill:") {
-			return nil, errors.New("invalid skill location")
-		}
-		return nil, errors.New("skill not found at the requested name or location")
+	if len(matches) > 1 {
+		return nil, ambiguousSkillError(name, matches, budget)
 	}
-	return w.prepareSkillRead(call, read)
+	if len(matches) == 0 {
+		return nil, skillLookupError(name, location, false, budget)
+	}
+	read.skill = matches[0]
+	return w.prepareSkillRead(call, read, budget)
 }
 
-func (w *Workspace) prepareSkillRead(call model.Call, read *skillRead) (*Action, error) {
+func (w *Workspace) prepareSkillRead(call model.Call, read *skillRead, budget uint64) (*Action, error) {
 	main := read.skill.Path
 	if !filepath.IsAbs(main) {
 		main = filepath.Join(w.Root, main)
 	}
+	// Reopen the advertised primary before preparing this action. Editors often
+	// replace the inode on save. Keep the new identity pinned through execution.
+	primary, err := filepath.EvalSymlinks(main)
+	if err != nil || primary != read.skill.primary {
+		return nil, skillLookupError(read.skill.Name, read.skill.modelLocation(), false, budget)
+	}
+	name, _, _, info, cause := w.skillMetadata(primary, filepath.Base(filepath.Dir(main)))
+	if cause != "" || name != read.skill.Name {
+		if cause != "" {
+			item := SkillDiagnostic{Path: filepath.Dir(main), ModName: read.skill.ModName, Cause: cause}
+			diagnostics := SkillDiagnostics{Items: slices.Concat(read.skill.diagnostics, []SkillDiagnostic{item})}
+			read.currentWarning = diagnostics.Summary()
+			if read.skill.discoveryNotice == "" {
+				budget -= min(budget, uint64(len(discoveryMarker)))
+			}
+		}
+		return nil, skillLookupError(read.skill.Name, read.skill.modelLocation(), cause == "", budget)
+	}
+	read.skill.identity = info
 	raw := filepath.Join(filepath.Dir(main), filepath.FromSlash(read.resource))
 	target := read.skill.primary
 	if read.resource != "SKILL.md" {

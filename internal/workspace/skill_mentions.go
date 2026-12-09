@@ -250,24 +250,43 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 			out.WriteString(discoveryMarker)
 		}
 		var matches []Skill
+		mismatch := false
 		for _, s := range catalog {
-			if strings.EqualFold(name, s.Name) && (request.Path == "" || s.Path == request.Path) {
+			if request.Path != "" && request.Path != s.Path {
+				continue
+			}
+			if request.Path != "" && name != s.Name {
+				mismatch = true
+				continue
+			}
+			if strings.EqualFold(name, s.Name) {
 				matches = append(matches, s)
 			}
 		}
 		if len(matches) == 0 {
-			fmt.Fprintf(&out, "Selected skill %q is unavailable at %q.\n", name, request.modelLocation())
+			msg := skillLookupError(name, request.modelLocation(), mismatch, 4096).Error()
+			out.WriteString(msg + "\n")
+			if notice != nil {
+				notice(msg + "\n")
+			}
 			continue
 		}
 		if len(matches) > 1 {
-			fmt.Fprintf(&out, "Ambiguous skill %q. Select one advertised location:", name)
-			for _, s := range matches {
-				fmt.Fprintf(&out, " %q", s.modelLocation())
+			msg := ambiguousSkillError(name, matches, 4096).Error()
+			out.WriteString(msg + "\n")
+			if notice != nil {
+				notice(msg + "\n")
 			}
-			out.WriteByte('\n')
 			continue
 		}
-		action, err := w.prepareSkillRead(model.Call{}, &skillRead{skill: matches[0], resource: "SKILL.md"})
+		read := &skillRead{skill: matches[0], resource: "SKILL.md"}
+		action, err := w.prepareSkillRead(model.Call{}, read, emergencyContextBytes)
+		if read.currentWarning != "" {
+			if discoveryNotice == "" {
+				out.WriteString(discoveryMarker)
+			}
+			discoveryNotice = read.currentWarning
+		}
 		var body string
 		if err == nil {
 			body, err = action.readSkillContent(emergencyContextBytes)

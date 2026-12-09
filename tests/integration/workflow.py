@@ -11854,7 +11854,7 @@ requests.clear()
 t = Terminal()
 exchange(t, "Apply $gx-bounds.")
 ambiguous = requests[0]["messages"][-1]["content"]
-assert 'Ambiguous skill "gx-bounds"' in ambiguous and "MODIFIED_SKILL_TAIL" not in ambiguous and "DUPLICATE_SKILL_BODY" not in ambiguous
+assert 'Skill "gx-bounds" is ambiguous' in ambiguous and "MODIFIED_SKILL_TAIL" not in ambiguous and "DUPLICATE_SKILL_BODY" not in ambiguous
 system = requests[0]["messages"][0]["content"]
 locations = re.findall(r"^- gx-bounds \(open as ([^)]+)\)", system, re.MULTILINE)
 assert len(set(locations)) == 2 and all(loc.startswith("skill:") and loc in ambiguous for loc in locations)
@@ -14381,7 +14381,7 @@ assert not requests
 exchange(t, "check the selected copy")
 picked = requests[0]["messages"][-1]["content"]
 assert picked.startswith("$picker-twin check the selected copy") and "SECOND_PICKER_BODY" in picked
-assert "FIRST_PICKER_BODY" not in picked and "Ambiguous skill" not in picked
+assert "FIRST_PICKER_BODY" not in picked and "is ambiguous" not in picked
 
 t.send(b"/skills show picker-twin")
 t.expect(b"Skills [")
@@ -14390,7 +14390,7 @@ t.expect(b"gx> picker-twin ")
 (repo / ".gx" / "skills" / "second-copy" / "SKILL.md").unlink()
 exchange(t, "check after removal")
 missing = requests[-1]["messages"][-1]["content"]
-assert "unavailable at" in missing and "FIRST_PICKER_BODY" not in missing
+assert "was not found at advertised location" in missing and "Refresh available skills" in missing and "FIRST_PICKER_BODY" not in missing
 t.close(terminate=True)
 
 # Bind two copies with the same name directly from an inline completion.
@@ -14413,7 +14413,7 @@ assert not requests
 exchange(t, "together.")
 picked = requests[0]["messages"][-1]["content"]
 assert picked.startswith("Use $picker-twin and $picker-twin together.")
-assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "Ambiguous skill" not in picked
+assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "is ambiguous" not in picked
 t.close(terminate=True)
 
 # Interrupt an in-flight clone from the slash command and keep the composer usable.
