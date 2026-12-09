@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"gx/internal/gateway"
@@ -25,6 +26,10 @@ type pickerItem struct {
 	skill                       *workspace.Skill
 }
 type sessionPicker struct {
+	modelClient                          *provider.Client
+	modelCurrent                         string
+	modelEntries                         []provider.CatalogModel
+	retryCatalogAt                       time.Time
 	skillSource                          int
 	modelTabs                            []string
 	modelTab, modelFirst, modelPassCount int
@@ -299,10 +304,8 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 }
 
 func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
-	p := modelChoices(models, t.Model)
-	if client, ok := t.Agent.Provider.(*provider.Client); ok {
-		p.catalogNotice = client.CatalogNotice()
-	}
+	client, _ := t.Agent.Provider.(*provider.Client)
+	p := liveModelChoices(models, t.Model, client)
 	if len(p.items) == 0 {
 		t.print("Provider returned no models.\n")
 		return nil
@@ -313,6 +316,15 @@ func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 	}
 	t.print(instructions + "\n")
 	p.showRows(t)
+	return p
+}
+
+func liveModelChoices(models []provider.CatalogModel, current string, client *provider.Client) *sessionPicker {
+	p := modelChoices(models, current)
+	p.modelClient, p.modelCurrent, p.modelEntries = client, current, models
+	if client != nil {
+		p.catalogNotice, p.retryCatalogAt = client.CatalogNotice(), client.PickerRetryAt()
+	}
 	return p
 }
 
@@ -424,9 +436,9 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 }
 
 // advanceModelPicker keeps the draft local until the last applicable stage.
-func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.CatalogModel, client *provider.Client) *sessionPicker {
+func (t *Terminal) advanceModelPicker(p *sessionPicker, client *provider.Client) *sessionPicker {
 	current := model.TurnSelection{Effort: t.Agent.Session.ReasoningEffort(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault), Ultrafast: t.ultrafastMode()}
-	next, picked := t.nextModelStage(p, catalog, current)
+	next, picked := t.nextModelStage(p, current)
 	if next == nil {
 		var fast *bool
 		if p.label == "Speed" {
@@ -437,11 +449,11 @@ func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.Catal
 	return next
 }
 
-func (t *Terminal) nextModelStage(p *sessionPicker, catalog []provider.CatalogModel, current model.TurnSelection) (*sessionPicker, model.TurnSelection) {
+func (t *Terminal) nextModelStage(p *sessionPicker, current model.TurnSelection) (*sessionPicker, model.TurnSelection) {
 	choice := p.items[p.selected].id
 	candidate, effort := p.candidate, p.effort
 	if p.label == "Model" {
-		for _, entry := range catalog {
+		for _, entry := range p.modelEntries {
 			if entry.ID == choice {
 				candidate = entry
 				break

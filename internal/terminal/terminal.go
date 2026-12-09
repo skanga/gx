@@ -1783,6 +1783,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var catalog []provider.CatalogModel
 	var catalogLoaded time.Time
 	catalogCommand := ""
+	var catalogResult *[]provider.CatalogModel
 	var preset map[string]any
 	var shortcuts map[string]any
 	var lastShortcutIssue string
@@ -2258,11 +2259,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		done = make(chan error, 1)
 		catalogCommand = command
 		t.print("Loading models…\n")
-		go func(result chan error) {
+		var rows []provider.CatalogModel
+		catalogResult = &rows
+		go func(target *provider.Client, result chan error) {
 			var err error
-			catalog, err = client.PickerModels(ctx)
+			rows, err = target.PickerModels(ctx)
 			result <- err
-		}(done)
+		}(client, done)
 	}
 	applyCatalog := func(command string) {
 		switch command {
@@ -2563,6 +2566,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.ShellJobsBlockRestart()
 	}
+	var refreshPicker pickerRefresh
+	defer func() { refreshPicker.watch(turns, nil) }()
 	for {
 		if draftSession != t.Agent.Session {
 			draftSession = t.Agent.Session
@@ -2911,6 +2916,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			needsHTTPCollection = false
 			redraw()
 		}
+		activePicker := picker
+		if settingsMenu != nil {
+			activePicker = settingsMenu.picker
+		}
+		if waiting != nil {
+			activePicker = waiting.modelPicker
+		}
+		refreshPicker.watch(turns, activePicker)
 		var retryTick <-chan time.Time
 		if t.raw && done == nil && !workingTurn && !pendingProfile {
 			if next := t.Agent.MCP.NextHTTPRetry(); !next.IsZero() {
@@ -2965,6 +2978,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case <-retryTick:
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
+			redraw()
+		case refreshed := <-refreshPicker.result:
+			refreshPicker.watch(turns, nil)
+			next := activePicker.refreshedModels(refreshed.rows)
+			if refreshed.err != nil {
+				next.retryCatalogAt = time.Time{}
+				next.catalogNotice = "Could not refresh model catalog: " + gateway.SafeLine(refreshed.err.Error())
+			}
+			*activePicker = *next
+			if waiting == nil {
+				catalog, catalogLoaded = refreshed.rows, time.Now()
+				if settingsMenu != nil {
+					settingsMenu.catalog = catalog
+				} else {
+					prefix = picker.prefix()
+				}
+			}
+			if !t.raw {
+				activePicker.showRows(t)
+			}
 			redraw()
 		case <-startupTick:
 			if done != nil || picker != nil || workingTurn || pendingProfile {
@@ -3259,6 +3292,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			modelCommandNotice = ""
 			redraw()
 		case err := <-done:
+			if catalogCommand != "" && catalogResult != nil {
+				catalog = *catalogResult
+			}
+			catalogResult = nil
 			if restoreEcho != nil {
 				restoreEcho()
 				restoreEcho = nil
@@ -4517,7 +4554,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if picker.label == "Model" || picker.previous != nil {
-					picker = t.advanceModelPicker(picker, catalog, client)
+					picker = t.advanceModelPicker(picker, client)
 					if picker == nil {
 						shortcutModel = false
 					}

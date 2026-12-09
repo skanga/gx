@@ -260,8 +260,7 @@ func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveA
 }
 
 func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, client *provider.Client, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
-	p := modelChoices(models, current.Model)
-	p.catalogNotice = client.CatalogNotice()
+	p := liveModelChoices(models, current.Model, client)
 	if len(p.items) == 0 && query == "" {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
 	}
@@ -269,7 +268,7 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, clien
 	var picked model.TurnSelection
 	advance := func(stage *sessionPicker) *sessionPicker {
 		var next *sessionPicker
-		next, picked = t.nextModelStage(stage, models, current)
+		next, picked = t.nextModelStage(stage, current)
 		if next != nil && next.label == "Reasoning" {
 			next.childSpeed = current.Speed()
 		}

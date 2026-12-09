@@ -370,6 +370,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer refresh-picker-fixture":
+                status, models = refresh_catalog_reply
+                self.mcp_reply(status, json.dumps({"data":[{"id":m} for m in models]}).encode())
+                return
             if self.headers.get("Authorization") == "Bearer public-picker-fixture":
                 self.mcp_reply(403, b"{}")
                 return
@@ -424,7 +428,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
+            if self.headers.get("Authorization") in ("Bearer refresh-picker-fixture","Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -14583,6 +14587,46 @@ t.send(b"/model")
 t.expect(b"Model [1/1]> ")
 t.expect(b"public/only")
 t.expect(b"Using the public model catalog")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.close(terminate=True)
+
+# An empty response retains a loaded list. A transient failure retries while
+# the picker is open, preserving the highlighted model as new rows arrive.
+refresh_env = dict(group_env, GX_HOME=str(tmp / "refresh-models"), AI_GATEWAY_API_KEY="refresh-picker-fixture")
+refresh_catalog_reply = (200, ["openai/picker-b", "openai/picker-c"])
+t = Terminal(extra_env=refresh_env, model="openai/picker-c", second_http=True)
+for expected in (2, 2):
+    t.send(b"/model")
+    t.expect(f"Model [2/{expected}]> ".encode())
+    t.expect(b"openai/picker-c")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"gx> ")
+    refresh_catalog_reply = (200, [])
+refresh_catalog_reply = (429, [])
+t.send(b"/model")
+t.expect(b"AI Gateway rate limited model discovery")
+os.write(t.fd,b"picker-")
+t.expect(b"Model [1/2]> picker-")
+os.write(t.fd,b"\x1b[B")
+t.expect(b"Model [2/2]> picker-")
+refresh_catalog_reply = (200, ["openai/picker-a", "openai/picker-b", "openai/picker-c"])
+t.expect(b"Model [3/3]> picker-")
+os.write(t.fd,b"\r")
+t.expect(b"Model: openai/picker-c")
+t.expect(b"gx> ")
+refresh_catalog_reply = (403, [])
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.expect(b"public/only")
+t.expect(b"Your Gateway credential was rejected")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+refresh_catalog_reply = (503, [])
+t.send(b"/model")
+t.expect(b"Model [1/1]> ")
+t.expect(b"public/only")
+t.expect(b"Could not reach AI Gateway")
 os.write(t.fd,b"\x1b")
 t.expect(b"gx> ")
 t.close(terminate=True)

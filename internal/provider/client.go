@@ -40,6 +40,7 @@ type Client struct {
 	Connection                                 *profile.ModProvider
 	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
+	gatewayPickerCatalog                       atomic.Pointer[gatewayPickerCatalog]
 	noTokenPass                                atomic.Pointer[gatewayTeam]
 	gatewayChecks                              sync.WaitGroup
 	gatewayMu                                  sync.Mutex

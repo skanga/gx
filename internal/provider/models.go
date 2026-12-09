@@ -156,11 +156,7 @@ func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, e
 		notice = "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog."
 		rows, err = c.connectionModels(ctx)
 	} else if c.Protocol == "gateway" {
-		fetch := gateway.FetchPrivateCatalog
-		if browse {
-			fetch = gateway.FetchCatalog
-		}
-		rows, notice, err = c.gatewayModels(ctx, fetch)
+		rows, notice, err = c.gatewayModels(ctx, browse, credential)
 	} else {
 		rows, err = c.fetchModels(ctx)
 	}
@@ -226,19 +222,6 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		return nil, err
 	}
 	return rows, nil
-}
-
-func (c *Client) gatewayModels(ctx context.Context, fetch func(context.Context) (gateway.Catalog, error)) ([]CatalogModel, string, error) {
-	cat, err := fetch(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	rows := make([]CatalogModel, 0, len(cat.Entries))
-	denied := cat.PublicNotice != "" || c.teamHasNoPass()
-	for _, m := range cat.Entries {
-		rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", FastVariantOf: m.FastVariantOf, Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
-	}
-	return rows, cat.PickerNotice(), nil
 }
 
 func chatModels(b []byte) ([]CatalogModel, error) {

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -78,6 +79,20 @@ type catalogHTTPError struct {
 
 func (e catalogHTTPError) Unwrap() error { return e.CatalogError }
 
+func CatalogRetryNotice(err error) string {
+	var failure catalogHTTPError
+	if errors.As(err, &failure) && (failure.status == 501 || failure.status == 505) {
+		return ""
+	}
+	switch {
+	case errors.Is(err, CatalogError("RateLimited")):
+		return "AI Gateway rate limited model discovery; gx retries automatically."
+	case errors.Is(err, CatalogError("TransportFailure")), errors.Is(err, CatalogError("GatewayUnavailable")):
+		return "Could not reach AI Gateway; gx retries automatically."
+	}
+	return ""
+}
+
 func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, true) }
 
 // FetchPrivateCatalog verifies that the selected credential can access the gateway.
@@ -96,18 +111,18 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 		return Catalog{}, err
 	}
 	key := auth.Key
-	notice := ""
+	catalog := Catalog{source: auth.Source}
 	if key == "" {
 		if !publicFallback {
-			return Catalog{}, CatalogError("AuthenticationRejected")
+			return catalog, CatalogError("AuthenticationRejected")
 		}
-		notice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+		catalog.PublicNotice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
 	}
 	client := gatewayHTTPClient()
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
 		if err != nil {
-			return Catalog{}, err
+			return catalog, err
 		}
 		req.Header.Set("Accept", "application/json")
 		if key != "" {
@@ -121,10 +136,10 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 			if resp != nil {
 				resp.Body.Close()
 			}
-			return Catalog{}, CatalogError("Cancelled")
+			return catalog, CatalogError("Cancelled")
 		}
 		if err != nil {
-			return Catalog{}, CatalogError("TransportFailure")
+			return catalog, CatalogError("TransportFailure")
 		}
 		if resp.StatusCode != http.StatusOK {
 			// Reuse the connection across team probes with small error responses.
@@ -133,30 +148,31 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				if key == "" || !publicFallback {
-					return Catalog{}, catalogHTTPError{CatalogError("AuthenticationRejected"), resp.StatusCode}
+					return catalog, catalogHTTPError{CatalogError("AuthenticationRejected"), resp.StatusCode}
 				}
 				key = ""
-				notice = "Your Gateway credential was rejected; using the public model catalog."
+				catalog.PublicNotice = "Your Gateway credential was rejected; using the public model catalog."
 				continue
 			case resp.StatusCode == 429:
-				return Catalog{}, catalogHTTPError{CatalogError("RateLimited"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("RateLimited"), resp.StatusCode}
 			case resp.StatusCode >= 500 && resp.StatusCode < 600:
-				return Catalog{}, catalogHTTPError{CatalogError("GatewayUnavailable"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("GatewayUnavailable"), resp.StatusCode}
 			default:
-				return Catalog{}, catalogHTTPError{CatalogError("Unavailable"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("Unavailable"), resp.StatusCode}
 			}
 		}
 		const limit = 16 << 20
 		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
 		if ctx.Err() != nil {
-			return Catalog{}, CatalogError("Cancelled")
+			return catalog, CatalogError("Cancelled")
 		}
 		if err != nil || len(body) > limit || !utf8.Valid(body) {
-			return Catalog{}, CatalogError("MalformedResponse")
+			return catalog, CatalogError("MalformedResponse")
 		}
 		entries, err := parseCatalog(body)
-		return Catalog{Entries: entries, PublicNotice: notice, source: auth.Source}, err
+		catalog.Entries = entries
+		return catalog, err
 	}
 }
 
