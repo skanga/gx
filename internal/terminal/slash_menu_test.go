@@ -45,12 +45,39 @@ func TestSlashFuzzyTab(t *testing.T) {
 	var c composer
 	c.set("   /name")
 	c.slash.update(&c)
-	if !c.slashKey('\t') || string(c.text) != "/rename" {
+	if !c.slashKey('\t') || string(c.text) != "/rename " {
 		t.Fatal(string(c.text))
 	}
+	c.set("/vers")
+	c.slash.update(&c)
 	c.slashKey(27)
-	if !c.slashKey('\t') || string(c.text) != "/rename" {
+	if !c.slashKey('\t') || string(c.text) != "/vers" {
 		t.Fatal("Tab edited dismissed slash query")
+	}
+}
+
+func TestSlashTabStartsArguments(t *testing.T) {
+	for _, tc := range []struct{ draft, want string }{
+		{"/sou", "/sound "}, {"/sett", "/settings "}, {"/mcp", "/mcp "},
+		{"/wor", "/workspace "}, {"/resum", "/resume"}, {"/vers", "/version"},
+	} {
+		var c composer
+		c.set(tc.draft)
+		c.slash.update(&c)
+		if !c.slashKey('\t') || string(c.text) != tc.want {
+			t.Errorf("%q completed to %q, want %q", tc.draft, c.text, tc.want)
+		}
+		if tc.want == "/workspace " && len(c.workspaceActions) != 4 {
+			t.Fatal("workspace actions missing after Tab")
+		}
+	}
+	for _, draft := range []string{"/shel", "/shell"} {
+		var c composer
+		c.set(draft)
+		c.slash.update(&c)
+		if !c.slashKey('\r') || string(c.text) != "/shell " {
+			t.Fatal("Enter should wait for the shell argument", string(c.text))
+		}
 	}
 }
 

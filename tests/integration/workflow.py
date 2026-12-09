@@ -7227,8 +7227,18 @@ for accept in (b"\t", b"\x1b[C", b""):
     assert requests.pop()["messages"][-1]["content"] == ("explain /help" if accept else "explain /he")
 t.close()
 
-# Choosing a required argument command leaves its argument in the composer.
+# Tab prepares the argument and shows the next choices in the same composer.
 t = Terminal()
+os.write(t.fd, b"/sou\t")
+t.expect(b"gx> /sound ")
+t.expect("❯ on".encode())
+os.write(t.fd, b"\x15/wor\t")
+t.expect(b"gx> /workspace ")
+t.expect(b"[1/4] list")
+os.write(t.fd, b"\x15/shel\r")
+t.expect(b"gx> /shell ")
+os.write(t.fd, b"\x15")
+# Choosing a required argument command leaves its argument in the composer.
 for query, title in ((b"/ren", b"Menu title"), (b"/rename", b"Full command")):
     os.write(t.fd, query)
     t.expect(b"Name the current session")

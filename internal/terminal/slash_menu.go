@@ -397,14 +397,15 @@ func (c *composer) slashKey(k key) bool {
 			command = m.command + " " + command
 		}
 		if k == '\t' {
-			if m.moreArguments || command == "/allowlist" || command == "/launch" {
+			if m.moreArguments || m.command == "" && item.takesArguments() {
 				command += " "
 			}
 			c.set(command)
 			c.slash.update(c)
+			c.updateWorkspaceActions()
 			return true
 		}
-		if command == "/image" || command == "/rename" {
+		if command == "/image" || command == "/rename" || command == "/shell" {
 			c.set(command + " ")
 			return true
 		}

@@ -126,13 +126,17 @@ func (p *commandHelp) selection() (name string, stage bool) {
 		return "", false
 	}
 	entry := p.matches[p.selected]
+	return entry.name, entry.takesArguments()
+}
+
+func (entry slashCommand) takesArguments() bool {
 	switch entry.name {
 	case "/resume", "/fork":
-		return entry.name, false
-	case "/allowlist", "/mods", "/skills":
-		return entry.name, true
+		return false
+	case "/allowlist", "/mods", "/skills", "/settings":
+		return true
 	}
-	return entry.name, strings.Contains(entry.usage, " ")
+	return strings.Contains(entry.usage, " ")
 }
 
 func (t *Terminal) drawHelp(p *commandHelp) {
