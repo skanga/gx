@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -186,5 +187,52 @@ func TestGatewayMixedCheckpointResume(t *testing.T) {
 	}
 	if requests != 2 {
 		t.Fatalf("unexpected number of requests: %d", requests)
+	}
+}
+
+// The local fx Zig encoder produced the fixture from a screenshot tool result.
+func TestFXCheckpointResumesWithScreenshot(t *testing.T) {
+	b, err := os.ReadFile("../internal/session/testdata/engine-v2-tool-image.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.RestoreEngineCheckpoint(b); err != nil {
+		t.Fatal(err)
+	}
+	b, err = s.EngineCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = session.NewEphemeral(t.TempDir())
+	if err := s.RestoreEngineCheckpoint(b); err != nil {
+		t.Fatal(err)
+	}
+	msgs := s.Messages()
+	if len(msgs) != 4 || msgs[2].ToolCallID != "shot" || len(msgs[2].Images) != 1 {
+		t.Fatalf("missing screenshot: %+v", msgs)
+	}
+	img := msgs[2].Images[0]
+	if img.SourceRef != "screen:1" || img.Width != 1 || img.Height != 1 {
+		t.Fatalf("lost screenshot metadata: %+v", img)
+	}
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	requests := 0
+	client := provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range []string{img.Base64, `"mediaType":"image/png"`, `"type":"tool-result"`} {
+			if bytes.Count(body, []byte(part)) != 1 {
+				t.Fatal("resumed request lost or duplicated screenshot evidence")
+			}
+		}
+		return response(r, `{"type":"text-delta","delta":"seen"}`+"\n\ndata: "+`{"type":"finish","finishReason":{"unified":"stop","raw":"stop"}}`), nil
+	})}}
+	_, err = client.Turn(context.Background(), append(msgs, model.Message{Role: "user", Content: "describe the screenshot"}), nil, nil)
+	if err != nil || requests != 1 {
+		t.Fatalf("resume requests %d, error %v", requests, err)
 	}
 }

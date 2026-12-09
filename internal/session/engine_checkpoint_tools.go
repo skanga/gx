@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"strings"
 
 	"gx/internal/model"
 )
@@ -31,7 +32,7 @@ type checkpointResult struct {
 	CommandReplay        *json.RawMessage  `json:"command_output_replay"`
 	CommandPresentation  *json.RawMessage  `json:"command_process_presentation"`
 	TerminalPresentation *json.RawMessage  `json:"terminal_action_presentation"`
-	Images               []json.RawMessage `json:"tool_images,omitempty"`
+	Images               []storedToolImage `json:"tool_images,omitempty"`
 	ImageHandle          *string           `json:"tool_image_handle,omitempty"`
 	Feedback             []string          `json:"permission_feedback"`
 	Review               bool              `json:"review_feedback,omitempty"`
@@ -53,7 +54,7 @@ func hasProviderReplay(m *model.Message) bool {
 	return m.Gateway != nil || m.Chat != nil || m.Codex != nil || m.Anthropic != nil || m.Gemini != nil
 }
 
-func checkpointBatch(request *model.Message, results []model.Message) (checkpointStep, error) {
+func (s *Session) checkpointBatch(request *model.Message, results []model.Message) (checkpointStep, error) {
 	step := checkpointStep{Assistant: &request.Content}
 	if request.Role != "assistant" || len(request.Calls) != len(results) {
 		return step, unsupportedHistory
@@ -81,7 +82,7 @@ func checkpointBatch(request *model.Message, results []model.Message) (checkpoin
 	for i := range results {
 		m := &results[i]
 		name := names[m.ToolCallID]
-		if name == "" || m.Role != "tool" || len(m.Images) > 0 || m.ToolImageHandle != "" || m.InterruptedTool {
+		if name == "" || m.Role != "tool" || m.InterruptedTool {
 			return step, unsupportedHistory
 		}
 		delete(names, m.ToolCallID)
@@ -89,7 +90,24 @@ func checkpointBatch(request *model.Message, results []model.Message) (checkpoin
 		if m.ToolFailed {
 			status = "failure"
 		}
-		step.Results = append(step.Results, checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &m.Content, OutputBytes: len(m.Content), StoredBytes: len(m.Content), Created: m.SentAtMS})
+		output := m.Content
+		images := m.Images
+		if m.ToolImageHandle != "" {
+			// A portable checkpoint must carry the bytes from this session's store.
+			images, err = s.loadToolImages(m.ToolImageHandle)
+			if err != nil {
+				return step, err
+			}
+			output = strings.TrimPrefix(output, imageResultNotice(m.ToolImageHandle))
+		}
+		result := checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
+		if len(images) > 0 {
+			result.Images = storedToolImages(images)
+			if _, err = unpackToolImages("", result.Images); err != nil {
+				return step, err
+			}
+		}
+		step.Results = append(step.Results, result)
 	}
 	if hosted != nil {
 		step.Calls = append(step.Calls, hosted.Calls...)
@@ -148,7 +166,7 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		if r.FilePresentation != nil || r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if r.Handle != nil || r.Truncated || r.Review || len(r.Images)+len(r.Feedback) > 0 || r.ImageHandle != nil {
+		if r.Handle != nil || r.Truncated || r.Review || len(r.Feedback) > 0 || r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
 		if len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes {
@@ -156,6 +174,9 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		}
 		delete(pending, r.ID)
 		if _, native := hosted[r.ID]; native {
+			if len(r.Images) > 0 {
+				return nil, nil, unsupportedHistory
+			}
 			continue
 		}
 		failed := r.Status == "failure"
@@ -163,7 +184,15 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		if failed {
 			status = "error"
 		}
-		msgs = append(msgs, model.Message{Role: "tool", ToolCallID: r.ID, Content: *r.Output, ToolFailed: failed, SentAtMS: r.Created})
+		msg := model.Message{Role: "tool", ToolCallID: r.ID, Content: *r.Output, ToolFailed: failed, SentAtMS: r.Created}
+		if len(r.Images) > 0 {
+			images, err := unpackToolImages("", r.Images)
+			if err != nil {
+				return nil, nil, invalidCheckpoint
+			}
+			msg.Images = images
+		}
+		msgs = append(msgs, msg)
 		operations = append(operations, Operation{Call: call, Status: status, Result: *r.Output})
 	}
 	return msgs, operations, nil

@@ -116,3 +116,27 @@ func TestToolImagePackRecall(t *testing.T) {
 		t.Fatalf("restored %v", got)
 	}
 }
+
+func TestCheckpointIncludesStoredToolImages(t *testing.T) {
+	s, err := Open(t.TempDir(), t.TempDir(), false)
+	requireOK(t, err)
+	defer s.Close()
+	call := model.Call{ID: "camera", Name: "camera", Arguments: "{}"}
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "take a photo"}))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+	requireOK(t, s.Start(call, "approved"))
+	images := []model.Image{{MediaType: "image/gif", Base64: "R0lGODlhAQABAA=="}, {MediaType: "image/png", SourceRef: "host:snapshot"}}
+	requireOK(t, s.FinishTool(call.ID, "completed", ToolResultRecord{Text: "frames", Images: images}))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "done"}))
+	if s.Messages()[2].ToolImageHandle == "" {
+		t.Fatal("expected a stored image pack")
+	}
+	data, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	dst := NewEphemeral(t.TempDir())
+	requireOK(t, dst.RestoreEngineCheckpoint(data))
+	result := dst.Messages()[2]
+	if result.Content != "frames" || result.ToolImageHandle != "" || len(result.Images) != 2 || result.Images[0].Base64 != images[0].Base64 || result.Images[1].SourceRef != images[1].SourceRef {
+		t.Fatalf("incomplete portable image result: %+v", result)
+	}
+}

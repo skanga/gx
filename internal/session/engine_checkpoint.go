@@ -85,11 +85,19 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			if end > len(msgs) {
 				return nil, unsupportedHistory
 			}
-			step, err := checkpointBatch(req, msgs[i+1:end])
+			step, err := s.checkpointBatch(req, msgs[i+1:end])
 			if err != nil {
 				return nil, err
 			}
 			execution.Steps = append(execution.Steps, step)
+			for _, r := range step.Results {
+				for _, img := range r.Images {
+					size += len(img.Data) + len(img.SourceRef)
+				}
+			}
+			if size > maxEngineCheckpoint {
+				return nil, errors.New("engine checkpoint is too large")
+			}
 			size += len(req.Content)
 			for _, call := range req.Calls {
 				size += len(call.Arguments) + len(call.Name) + len(call.ID)

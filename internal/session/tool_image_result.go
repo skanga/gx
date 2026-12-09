@@ -30,11 +30,15 @@ func imageResultNotice(handle string) string {
 }
 
 func toolImagePayload(images ...model.Image) ([]byte, error) {
+	return json.Marshal(storedToolImages(images))
+}
+
+func storedToolImages(images []model.Image) []storedToolImage {
 	pack := make([]storedToolImage, 0, len(images))
 	for _, im := range images {
 		pack = append(pack, storedToolImage{Type: "image", MediaType: im.MediaType, Data: im.Base64, SourceRef: savedImageRef(im.SourceRef)})
 	}
-	return json.Marshal(pack)
+	return pack
 }
 
 func (s *Session) storeToolImage(images ...model.Image) (string, error) {
@@ -119,6 +123,10 @@ func decodeToolImages(handle string, data []byte) ([]model.Image, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, err
 	}
+	return unpackToolImages(handle, stored)
+}
+
+func unpackToolImages(handle string, stored []storedToolImage) ([]model.Image, error) {
 	if len(stored) == 0 || len(stored) > 8 {
 		return nil, errors.New("invalid image result count")
 	}
