@@ -6307,6 +6307,32 @@ t.expect(b"gx> ")
 assert undo_created.read_text() == "keep on resume"
 t.close()
 
+# A session approval for a nested external write includes every directory it
+# creates. The next sibling write reuses that scope. Reading still asks.
+def check_external_edit_scope():
+    requests.clear()
+    external = tmp / "external-edit-scope"
+    external.mkdir()
+    state = tmp / "external-edit-settings"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles":False, "permission":{"edit":"ask"}}))
+    first, sibling = external / "new/sub/file.txt", external / "sibling.txt"
+    steps[:] = [("write_file", {"path":str(first),"content":"first"}),
+                ("write_file", {"path":str(sibling),"content":"second"}),
+                ("read_file", {"path":str(sibling)})]
+    t = Terminal(flags=("--ask",), extra_env={"GX_HOME":str(state)})
+    t.send(b"Write the nested files and check the sibling.")
+    t.expect(b"[1] Apply once")
+    os.write(t.fd, b"2\r")
+    t.expect(b"[1] Yes")
+    os.write(t.fd, b"n\r")
+    t.expect(b"Session continued.")
+    t.close()
+    assert first.read_text() == "first" and sibling.read_text() == "second"
+    results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+    assert len(results) == 3 and "user_denied" in results[-1], results
+check_external_edit_scope()
+
 # The OSC permission choices and the interactive menu share their numbering.
 # Enter denies by default. Moving the highlight or typing 1 approves one write.
 menu_home = tmp / "approval-prompt-theme"
@@ -6325,7 +6351,7 @@ for filename, keys, allowed in (("default-denied.txt", b"\r", False),
     t.send(b"Write the fixture.")
     t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
     t.expect(b"Allow? [y/N] ")
-    t.expect(b"\x1b[38;2;103;137;171m  [1] Yes")
+    t.expect(b"\x1b[38;2;103;137;171m  [1] Apply once")
     t.expect("\x1b[38;2;18;52;86m❯ [".encode())
     os.write(t.fd, keys)
     t.expect(b"Session continued.")

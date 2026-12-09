@@ -1,9 +1,11 @@
 package permissions
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gx/internal/workspace"
 )
@@ -68,6 +70,9 @@ func Offer(root string, a *workspace.Action) Grant {
 		if within(root, a.Target) {
 			return Grant{kind: "workspace files", target: root}
 		}
+		if dir := a.MutationGrantRoot(); dir != "" {
+			return Grant{kind: kind, target: dir}
+		}
 		dir := a.Target
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			dir = filepath.Dir(dir)
@@ -95,6 +100,18 @@ func (g Grant) Allows(a *workspace.Action) bool {
 		return g.AllowsFileTarget(a.Call.Name, a.Target)
 	}
 	return g.kind == a.Call.Name && g.target == a.Target
+}
+
+var ErrMutationScope = errors.New("file mutation permission scope could not be represented safely")
+
+func (g Grant) MutationScope() (string, error) {
+	if strings.ContainsAny(g.target, "*?") {
+		return "", ErrMutationScope
+	}
+	if g.kind == "workspace files" {
+		return "workspace file access", nil
+	}
+	return fmt.Sprintf("file changes under %q", g.target), nil
 }
 
 func (g Grant) String() string {

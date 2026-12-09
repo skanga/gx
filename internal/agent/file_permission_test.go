@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +80,9 @@ func TestFileMutationRulesInAgentTurn(t *testing.T) {
 	var prompts []string
 	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
 		prompts = append(prompts, prompt.Call.ID)
+		if prompt.Call.ID == "noop-private" && (!prompt.RevealOnly || !strings.Contains(prompt.Explanation, "Reveal that this file already matches?")) {
+			t.Errorf("unchanged-file prompt: %+v", prompt)
+		}
 		return "deny", nil
 	}
 	write := func(id, path, content string) model.Call {
@@ -121,5 +126,79 @@ func TestFileMutationRulesInAgentTurn(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "existing/sub/allowed.txt")); err != nil || string(b) != "after" {
 		t.Errorf("allowed write: %q, %v", b, err)
+	}
+}
+
+func TestNestedExternalWriteSessionScope(t *testing.T) {
+	a, storage := newTestAgent(t, "ask")
+	a.Profile = storage
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"session_titles":false,"permission":{"edit":"ask"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	external, other := t.TempDir(), t.TempDir()
+	write := func(id, path string) model.Call {
+		return toolCall(id, "write_file", map[string]string{"path": path, "content": id})
+	}
+	nested := filepath.Join(external, "new", "sub", "file.txt")
+	sibling := filepath.Join(external, "sibling.txt")
+	outside := filepath.Join(other, "other.txt")
+	a.Provider = scripted(t, []model.Call{
+		write("initial", nested), write("sibling", sibling),
+		toolCall("read", "read_file", map[string]string{"path": sibling}),
+		write("outside", outside),
+	}, nil)
+	var prompts []string
+	a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+		prompts = append(prompts, p.Call.ID)
+		if p.Call.ID == "initial" {
+			if p.SessionScope != fmt.Sprintf("file changes under %q", external) || !strings.Contains(p.Text, p.SessionScope) {
+				t.Errorf("session offer for nested write: %q", p.SessionScope)
+			}
+			return "session", nil
+		}
+		return "deny", nil
+	}
+	if err := a.Run(context.Background(), "Write the fixture files."); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(prompts, []string{"initial", "read", "outside"}) {
+		t.Errorf("prompted for %v", prompts)
+	}
+	for path, want := range map[string]string{nested: "initial", sibling: "sibling"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Errorf("read %s: %q, %v", path, b, err)
+		}
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Errorf("unexpected outside write: %v", err)
+	}
+}
+
+func TestMutationPromptRejectsWildcardGrantRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("wildcard characters are invalid in Windows directory names")
+	}
+	for _, wildcard := range []string{"*", "?"} {
+		t.Run(wildcard, func(t *testing.T) {
+			a, _ := newTestAgent(t, "ask")
+			dir := filepath.Join(t.TempDir(), "fixture"+wildcard)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "file.txt")
+			a.Provider = scripted(t, []model.Call{toolCall("write", "write_file", map[string]string{"path": path, "content": "test"})}, nil)
+			if err := a.Run(context.Background(), "Write the fixture."); err != nil {
+				t.Fatal(err)
+			}
+			msgs := a.Session.Messages()
+			if !slices.ContainsFunc(msgs, func(m model.Message) bool {
+				return m.ToolCallID == "write" && strings.Contains(m.Content, "file mutation permission scope could not be represented safely")
+			}) {
+				t.Errorf("missing scope error")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("unexpected file: %v", err)
+			}
+		})
 	}
 }

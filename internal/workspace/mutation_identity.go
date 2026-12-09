@@ -172,6 +172,20 @@ func (a *Action) mutationPermissionEntries() []mutationEntry {
 	return a.mutationEntries
 }
 
+// MutationGrantRoot returns the directory enclosing every prepared permission
+// target. A missing ancestor also needs authority to create its directory entry.
+func (a *Action) MutationGrantRoot() string {
+	entries := a.mutationPermissionEntries()
+	if len(entries) < 2 {
+		return ""
+	}
+	parent := entries[len(entries)-1]
+	if parent.present {
+		return parent.path
+	}
+	return filepath.Dir(parent.path)
+}
+
 func (a *Action) MutationRuleDecision(rules profile.PermissionRules, granted func(string) bool) string {
 	entries := a.mutationPermissionEntries()
 	if len(entries) == 0 || (len(rules) == 0 && granted == nil) {

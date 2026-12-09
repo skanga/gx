@@ -23,7 +23,7 @@ const (
 
 func permissionStatus(prompt agent.ApprovalPrompt) string {
 	var labels []string
-	for i, choice := range newApprovalMenu(prompt.SessionScope).choices {
+	for i, choice := range toolApprovalMenu(prompt).choices {
 		labels = append(labels, fmt.Sprintf("[%d] %s", i+1, choice.label))
 	}
 	choices := strings.Join(labels, " ")

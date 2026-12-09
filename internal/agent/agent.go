@@ -77,6 +77,7 @@ type ApprovalPrompt struct {
 	Text         string
 	Label        string
 	SessionScope string
+	RevealOnly   bool
 }
 
 // UpdateRestart coordinates an interactive reload with a foreground agent.
@@ -561,14 +562,31 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		prompt.Call.ID = "subagent:" + name + ":" + action.Call.ID
 	}
 	if action.Edit != nil {
-		prompt.Text += "\n" + session.FormatEdit(*action.Edit)
+		prompt.RevealOnly = action.Edit.Unchanged()
+		question := "Apply this change?"
+		if prompt.RevealOnly {
+			question = "Reveal that this file already matches?"
+			prompt.Text = fmt.Sprintf("%s\nTarget: %s", reason, action.Target)
+		} else {
+			prompt.Text += "\n" + session.FormatEdit(*action.Edit)
+		}
+		prompt.Explanation += "\n" + question
+		prompt.Text += "\n" + question
 	}
 	var offers []permissions.Grant
 	if remember {
 		offers = permissions.Offers(a.Workspace.Root, action)
 		var scopes []string
 		for _, offer := range offers {
-			scopes = append(scopes, offer.String())
+			if action.Edit != nil {
+				scope, err := offer.MutationScope()
+				if err != nil {
+					return false, err
+				}
+				scopes = append(scopes, scope)
+			} else {
+				scopes = append(scopes, offer.String())
+			}
 		}
 		prompt.SessionScope = strings.Join(scopes, ", ")
 		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
@@ -1708,7 +1726,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		}
 	}
 	if shellAsk || fileDecision == "ask" || hookDecision == "ask" {
-		return decide("ask", nil, false)
+		return decide("ask", nil, action.Edit != nil && retry == "" && hookDecision != "ask")
 	}
 	if fileDecision == "allow" && retry == "" {
 		return true, fileReason, nil
@@ -1932,6 +1950,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			decision = "once"
 		}
 		a.Observer.EndPermission(call, decision, err)
+	}
+	if errors.Is(err, permissions.ErrMutationScope) {
+		return a.recordSkipped(call, "error", err.Error())
 	}
 	if errors.Is(err, ErrApprovalUnavailable) {
 		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))

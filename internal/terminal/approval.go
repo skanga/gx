@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gx/internal/agent"
 	"gx/internal/syntax"
 )
 
@@ -24,6 +25,23 @@ func newApprovalMenu(scope string) *approvalMenu {
 	}
 	choices = append(choices, approvalChoice{"No", "no"})
 	return &approvalMenu{choices: choices, selected: len(choices) - 1}
+}
+
+func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
+	menu := newApprovalMenu(p.SessionScope)
+	if p.Call.Name != "write_file" && p.Call.Name != "edit_file" {
+		return menu
+	}
+	verb, refusal := "Apply", "Don't apply"
+	if p.RevealOnly {
+		verb, refusal = "Reveal", "Don't reveal"
+	}
+	menu.choices[0].label = verb + " once"
+	if p.SessionScope != "" {
+		menu.choices[1].label = statusLine(verb+" + allow "+p.SessionScope+" for this session", 160)
+	}
+	menu.choices[len(menu.choices)-1].label = refusal
+	return menu
 }
 
 func (m *approvalMenu) match(text string) int {
