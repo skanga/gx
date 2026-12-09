@@ -302,3 +302,23 @@ func TestCheckpointMetaValidation(t *testing.T) {
 		t.Fatal(meta)
 	}
 }
+
+func TestFXToolboxAndEffortCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v4-toolbox-effort.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		menu, ok := s.SavedToolboxText()
+		messages := s.Messages()
+		if !ok || menu != "<toolbox>saved menu</toolbox>" || messages[0].ToolboxMenu.EntriesHash != 18446744073709551613 {
+			t.Fatalf("restored menu = %q, %v", menu, ok)
+		}
+		m := messages[len(messages)-2]
+		if m.ToolboxNoted == nil || m.ToolboxNoted.EntriesHash != 9007199254740993 || m.TurnEffort != "high" || m.EffortUpdate != "medium" {
+			t.Fatalf("restored settings = %+v", m)
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}

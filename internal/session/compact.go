@@ -12,6 +12,7 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
+	ToolboxMenu      *model.ToolboxMenu   `json:",omitempty"`
 	FX               *fxCheckpoint        `json:",omitempty"`
 	RuntimeBase      string               `json:",omitempty"`
 	RuntimeUpdate    string               `json:",omitempty"`
@@ -24,6 +25,33 @@ type Checkpoint struct {
 	WithinTurn       bool                 `json:",omitempty"`
 	End              int
 	Notes            string
+}
+
+// SavedToolboxText returns the menu that the restored conversation already saw.
+func (s *Session) SavedToolboxText() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if menu := savedToolboxMenu(s.state, len(s.state.Messages)); menu != nil {
+		return menu.Text, true
+	}
+	return "", false
+}
+
+func savedToolboxMenu(state snapshot, end int) *model.ToolboxMenu {
+	start := 0
+	if n := len(state.Checkpoints); n > 0 {
+		checkpoint := state.Checkpoints[n-1]
+		if checkpoint.ToolboxMenu != nil {
+			return checkpoint.ToolboxMenu
+		}
+		start = checkpoint.End
+	}
+	for _, m := range state.Messages[start:end] {
+		if m.ToolboxMenu != nil {
+			return m.ToolboxMenu
+		}
+	}
+	return nil
 }
 
 // A fork or recovery reports the history restored for the next request.
@@ -798,6 +826,7 @@ func (s *Session) saveCheckpoint(start, end int, notes string, follow Compaction
 		checkpoint.KeptGatewayTurns = &kept
 	}
 	base, latest := runtimeHistory(next)
+	checkpoint.ToolboxMenu = savedToolboxMenu(next, end)
 	checkpoint.RuntimeBase = base
 	if block == nil {
 		checkpoint.RuntimeBase = latest

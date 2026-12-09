@@ -248,8 +248,9 @@ func (c *Checkpoint) restoreFXReplay() error {
 		return nil
 	}
 	var payload struct {
-		Runtime  []string `json:"runtime_context"`
-		Provider *struct {
+		ToolboxMenu *model.ToolboxMenu `json:"toolbox_menu"`
+		Runtime     []string           `json:"runtime_context"`
+		Provider    *struct {
 			Provider, Model, Text string
 			Parts                 string   `json:"parts_json"`
 			KeptTurns             uint64   `json:"kept_turns"`
@@ -260,6 +261,7 @@ func (c *Checkpoint) restoreFXReplay() error {
 	if json.Unmarshal([]byte(raw), &payload) != nil {
 		return nil
 	}
+	c.ToolboxMenu = payload.ToolboxMenu
 	runtime := payload.Runtime
 	if b := payload.Provider; b != nil {
 		runtime = b.Runtime

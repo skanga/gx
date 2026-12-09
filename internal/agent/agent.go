@@ -887,7 +887,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
 		contextWindow = p.ContextWindow()
 	}
-	basePrompt += a.Workspace.SkillInstructions(contextWindow, catalog)
+	skills := a.Workspace.SkillInstructions(contextWindow, catalog)
+	var menu, visionInstructions string
 	emit := a.AssistantText
 	if emit == nil {
 		emit = a.Print
@@ -909,17 +910,30 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if textOnlyVision {
 		contextMessages = a.Session.VisionContextMessages
 		if turnWorkspace.AllowsAgentTool("vision") {
-			basePrompt += "\nUse vision with the selected image IDs to obtain evidence before making visual claims."
+			visionInstructions = "\nUse vision with the selected image IDs to obtain evidence before making visual claims."
 		}
 	}
 	if len(behind) > 0 {
-		basePrompt += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
+		menu += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
 		for _, tool := range behind {
-			basePrompt += "- " + tool.Name + ": " + tool.Description + "\n"
+			menu += "- " + tool.Name + ": " + tool.Description + "\n"
 		}
-		basePrompt += "</toolbox>"
+		menu += "</toolbox>"
 	}
-	basePrompt += turnWorkspace.MCP.Menu()
+	menu += turnWorkspace.MCP.Menu()
+	for _, tool := range tools {
+		if tool.Name == "toolbox" {
+			if saved, ok := a.Session.SavedToolboxText(); ok {
+				skills = ""
+				menu = saved
+				if menu != "" {
+					menu = "\n" + menu
+				}
+			}
+			break
+		}
+	}
+	basePrompt += skills + visionInstructions + menu
 	system := basePrompt + "\n" + instructions
 	if prompt := a.Session.ClientPrompt(); prompt != "" {
 		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"

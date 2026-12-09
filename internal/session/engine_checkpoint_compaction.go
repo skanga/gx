@@ -81,6 +81,7 @@ func portableCompaction(state snapshot) (*CompactedSummary, []model.Message, err
 		// the summary, with the instructions observed at the cut.
 		prompt := state.Messages[start]
 		prompt.RuntimeBase, prompt.RuntimeBlocks, prompt.BoundaryNotes = "", nil, nil
+		prompt.ToolboxMenu, prompt.ToolboxNoted = nil, nil
 		prompt.RuntimeUpdate = c.RuntimeUpdate
 		retained = append([]model.Message{prompt}, retained...)
 		summary.Removed--
@@ -102,6 +103,9 @@ func portableCompaction(state snapshot) (*CompactedSummary, []model.Message, err
 		}
 	}
 	payload := map[string]any{"earlier": strings.Join(notes, "\n\n"), "saved": false}
+	if c.ToolboxMenu != nil {
+		payload["toolbox_menu"] = c.ToolboxMenu
+	}
 	runtime := c.RuntimeBase
 	if !c.WithinTurn && c.RuntimeUpdate != "" {
 		runtime = c.RuntimeUpdate

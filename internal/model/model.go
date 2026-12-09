@@ -125,7 +125,19 @@ type NoteSource struct {
 	Stamp uint64 `json:"stamp"`
 }
 
+type ToolboxMenu struct {
+	Text        string `json:"text"`
+	EntriesHash uint64 `json:"entries_hash"`
+}
+
+type ToolboxNoted struct {
+	EntriesHash     uint64 `json:"entries_hash"`
+	CompactionCount uint64 `json:"compaction_count"`
+}
+
 type Message struct {
+	ToolboxMenu   *ToolboxMenu   `json:",omitempty"`
+	ToolboxNoted  *ToolboxNoted  `json:",omitempty"`
 	BoundaryNotes []BoundaryNote `json:",omitempty"`
 	RuntimeBlocks []string       `json:",omitempty"` // Original fx system-message boundaries.
 	RuntimeBase   string         `json:",omitempty"` // Frozen instructions captured at this boundary.
@@ -230,6 +242,14 @@ type ReasoningSummary struct {
 
 // Clone copies the mutable parts of a message before it crosses the session boundary.
 func (m Message) Clone() Message {
+	if m.ToolboxMenu != nil {
+		menu := *m.ToolboxMenu
+		m.ToolboxMenu = &menu
+	}
+	if m.ToolboxNoted != nil {
+		noted := *m.ToolboxNoted
+		m.ToolboxNoted = &noted
+	}
 	m.RuntimeBlocks = slices.Clone(m.RuntimeBlocks)
 	m.BoundaryNotes = slices.Clone(m.BoundaryNotes)
 	for i := range m.BoundaryNotes {

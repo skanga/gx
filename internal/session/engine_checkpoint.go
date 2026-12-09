@@ -107,10 +107,14 @@ func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) 
 		if u.RuntimeBase != "" {
 			execution.Version = 12
 			execution.Notes = &[]checkpointNote{}
-			execution.Runtime = u.RuntimeBlocks
-			if len(execution.Runtime) == 0 {
-				execution.Runtime = []string{u.RuntimeBase}
+			blocks := u.RuntimeBlocks
+			if len(blocks) == 0 {
+				blocks = []string{u.RuntimeBase}
 			}
+			execution.Runtime, _ = json.Marshal(blocks)
+		}
+		if err := execution.saveTurnSettings(u); err != nil {
+			return nil, err
 		}
 		execution.addBoundaryNotes(*u)
 		var pending *checkpointCall
@@ -376,15 +380,22 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
-		if execution.Version < 1 || execution.Version > 12 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files) > 0 {
+		if execution.Version < 1 || execution.Version > 14 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files) > 0 {
 			return h, nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
 		if execution.Version >= 11 && execution.Notes == nil || execution.Version < 11 && execution.Notes != nil || execution.Version < 12 && execution.Runtime != nil {
 			return h, nil, invalidCheckpoint
 		}
-		u.RuntimeBase = strings.Join(execution.Runtime, "\n\n")
-		u.RuntimeBlocks = execution.Runtime
+		if err := execution.restoreTurnSettings(&u); err != nil {
+			return h, nil, err
+		}
+		if execution.Version >= 12 {
+			if json.Unmarshal(execution.Runtime, &u.RuntimeBlocks) != nil || execution.Version == 12 && u.RuntimeBlocks == nil {
+				return h, nil, invalidCheckpoint
+			}
+			u.RuntimeBase = strings.Join(u.RuntimeBlocks, "\n\n")
+		}
 		for _, im := range t.User.Images {
 			if im.Dropped {
 				if version < 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || !validArtifactDigest(im.Digest) || !attachment.SupportedImageType(im.Type) {

@@ -13,13 +13,17 @@ type checkpointNote struct {
 }
 
 type checkpointExecution struct {
-	Notes       *[]checkpointNote `json:"context_notes,omitempty"`
-	Runtime     []string          `json:"runtime_context,omitempty"`
-	Version     int               `json:"schema_version"`
-	Steps       []checkpointStep  `json:"tool_steps"`
-	Files       []json.RawMessage `json:"files"`
-	TurnSummary *json.RawMessage  `json:"turn_summary"`
-	Steering    []json.RawMessage `json:"steering"`
+	ToolboxMenu  json.RawMessage   `json:"toolbox_menu,omitempty"`
+	ToolboxNoted json.RawMessage   `json:"toolbox_noted,omitempty"`
+	TurnEffort   json.RawMessage   `json:"turn_effort,omitempty"`
+	EffortUpdate json.RawMessage   `json:"effort_update,omitempty"`
+	Notes        *[]checkpointNote `json:"context_notes,omitempty"`
+	Runtime      json.RawMessage   `json:"runtime_context,omitempty"`
+	Version      int               `json:"schema_version"`
+	Steps        []checkpointStep  `json:"tool_steps"`
+	Files        []json.RawMessage `json:"files"`
+	TurnSummary  *json.RawMessage  `json:"turn_summary"`
+	Steering     []json.RawMessage `json:"steering"`
 }
 type checkpointStep struct {
 	Assistant *string            `json:"assistant"`
@@ -202,4 +206,103 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		operations = append(operations, Operation{Call: call, Status: status, Result: *r.Output})
 	}
 	return msgs, operations, nil
+}
+
+func checkpointEffort(label string) (json.RawMessage, error) {
+	if label == "" {
+		return json.RawMessage("null"), nil
+	}
+	value, err := model.ParseEffort(label)
+	if err != nil {
+		return nil, unsupportedHistory
+	}
+	return json.Marshal(value)
+}
+
+func (e *checkpointExecution) saveTurnSettings(m *model.Message) error {
+	if m.ToolboxMenu == nil && m.ToolboxNoted == nil && m.TurnEffort == "" && m.EffortUpdate == "" {
+		return nil
+	}
+	e.Version = 13
+	if e.Notes == nil {
+		e.Notes = &[]checkpointNote{}
+	}
+	if e.Runtime == nil {
+		e.Runtime = json.RawMessage("null")
+	}
+	e.ToolboxMenu, _ = json.Marshal(m.ToolboxMenu)
+	e.ToolboxNoted, _ = json.Marshal(m.ToolboxNoted)
+	if m.TurnEffort == "" && m.EffortUpdate == "" {
+		return nil
+	}
+	e.Version = 14
+	var err error
+	if e.TurnEffort, err = checkpointEffort(m.TurnEffort); err != nil {
+		return err
+	}
+	e.EffortUpdate, err = checkpointEffort(m.EffortUpdate)
+	return err
+}
+
+func readToolboxRecord(raw json.RawMessage, keys string, dst any) error {
+	if string(raw) == "null" {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || !recoveryFields(fields, keys) {
+		return invalidCheckpoint
+	}
+	for _, field := range fields {
+		if string(field) == "null" {
+			return invalidCheckpoint
+		}
+	}
+	if json.Unmarshal(raw, dst) != nil {
+		return invalidCheckpoint
+	}
+	return nil
+}
+
+func readCheckpointEffort(raw json.RawMessage) (string, error) {
+	if string(raw) == "null" {
+		return "", nil
+	}
+	var label string
+	if json.Unmarshal(raw, &label) != nil {
+		return "", invalidCheckpoint
+	}
+	value, err := model.ParseEffort(label)
+	if err != nil {
+		return "", invalidCheckpoint
+	}
+	return value, nil
+}
+
+func (e *checkpointExecution) restoreTurnSettings(m *model.Message) error {
+	if e.Version < 13 && (e.ToolboxMenu != nil || e.ToolboxNoted != nil) || e.Version < 14 && (e.TurnEffort != nil || e.EffortUpdate != nil) {
+		return invalidCheckpoint
+	}
+	if e.Version < 13 {
+		return nil
+	}
+	if err := readToolboxRecord(e.ToolboxMenu, "text entries_hash", &m.ToolboxMenu); err != nil {
+		return err
+	}
+	if err := readToolboxRecord(e.ToolboxNoted, "entries_hash compaction_count", &m.ToolboxNoted); err != nil {
+		return err
+	}
+	if e.Version < 14 {
+		return nil
+	}
+	var err error
+	if m.TurnEffort, err = readCheckpointEffort(e.TurnEffort); err != nil {
+		return err
+	}
+	if m.EffortUpdate, err = readCheckpointEffort(e.EffortUpdate); err != nil {
+		return err
+	}
+	if m.TurnEffort == "" && m.EffortUpdate == "" {
+		return invalidCheckpoint
+	}
+	return nil
 }

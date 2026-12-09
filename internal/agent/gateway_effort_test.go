@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -130,5 +131,30 @@ func TestGatewayEffortUpdatesSurviveCompactionAndResume(t *testing.T) {
 	raw, _ := json.Marshal(last.Prompt)
 	if !strings.Contains(string(raw), "cmp-effort") {
 		t.Fatal("resumed request lost checkpoint")
+	}
+
+	data, err := os.ReadFile("../session/testdata/engine-v4-toolbox-effort.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.Session = session.NewEphemeral(a.Workspace.Root)
+	if err := a.Session.RestoreEngineCheckpoint(data); err != nil {
+		t.Fatal(err)
+	}
+	wish = "medium"
+	run(9)
+	last = calls[len(calls)-1]
+	check(last, "high", "medium second")
+	found := false
+	for _, msg := range last.Prompt {
+		if msg.Role == "system" && strings.Contains(string(msg.Content), "saved menu") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("provider request lost the restored toolbox menu")
 	}
 }
