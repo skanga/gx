@@ -30,6 +30,8 @@ func DescribeReviewFailure(err error) ReviewFailure {
 		f.Reason = "reviewer_unconfigured"
 	case errors.Is(err, errReviewBudget):
 		f.Reason = "turn_review_budget_exhausted"
+	case errors.Is(err, ErrReviewConstructionTimeout):
+		f.Reason = "construction_timed_out"
 	case errors.Is(err, ErrReviewContext):
 		f.Reason = "invalid_context"
 	case errors.Is(err, ErrInvalidReview):

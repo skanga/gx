@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,6 +11,17 @@ import (
 	"gx/internal/permissions"
 	"gx/internal/provider"
 )
+
+// Only the ends of a long root prompt can survive the 1024-byte context budget.
+func escapedRootReviewText(text string) string {
+	const limit = 1024
+	if len(text) <= 2*limit {
+		return escapedReviewText(text)
+	}
+	// A rune split at either inner edge is discarded when rootReviewContext
+	// chooses the final, shorter prefix and suffix.
+	return escapedReviewText(text[:limit]) + escapedReviewText(text[len(text)-limit:])
+}
 
 // Preserve the current request, first proven prompt and most recent earlier
 // prompt before spending the remaining bytes on other retained turns.
@@ -26,7 +38,7 @@ func rootReviewContext(turns []string, omitted int) string {
 	}
 	var anchors []anchor
 	add := func(label, text string) {
-		anchors = append(anchors, anchor{label: label, text: escapedReviewText(text)})
+		anchors = append(anchors, anchor{label: label, text: escapedRootReviewText(text)})
 	}
 	last := len(turns) - 1
 	add(current, turns[last])
@@ -101,7 +113,7 @@ func rootReviewContext(turns []string, omitted int) string {
 		if room < len(" [... omitted ...] ") {
 			break
 		}
-		write(recent, escapedReviewText(turns[middle]), room)
+		write(recent, escapedRootReviewText(turns[middle]), room)
 	}
 	if count := omitted + middle - first + 1; count > 0 {
 		fmt.Fprintf(&out, "omitted_proven_root_user_turns: %d\n", count)
@@ -111,7 +123,7 @@ func rootReviewContext(turns []string, omitted int) string {
 
 // reviewHistory builds a private request for one action. Its trusted root
 // context also supplies the source used to verify the reviewer's evidence.
-func (a *Agent) reviewHistory(packet *reviewPacket, pending model.Call, client *provider.Client, jev, hasReadableAnswers, subagent bool) ([]model.Message, error) {
+func (a *Agent) reviewHistory(ctx context.Context, packet *reviewPacket, pending model.Call, client *provider.Client, jev, hasReadableAnswers, subagent bool) ([]model.Message, error) {
 	contextMessage := "review_context_kind: normal\n"
 	view := "normal"
 	origin := "root"
@@ -123,13 +135,16 @@ func (a *Agent) reviewHistory(packet *reviewPacket, pending model.Call, client *
 		wirePacket.Request = ""
 		packet.Request = ""
 		if origin == "subagent" || pending.Name == "shell" || packet.Schema != "" {
-			turns, omitted := a.rootAgent().Session.ReviewRootRequests()
+			turns, omitted := a.rootAgent().Session.ReviewRootRequests(ctx)
 			if root := rootReviewContext(turns, omitted); root != "" {
 				view = "contextual"
 				packet.Request = root
 				contextMessage = "review_context_kind: contextual\ntrusted_root_context:\n" + root
 			}
 		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
 	data, err := json.Marshal(wirePacket)
 	if err != nil {

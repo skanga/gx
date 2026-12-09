@@ -283,7 +283,14 @@ func (a *Agent) rememberGrant(grants ...permissions.Grant) {
 	}
 }
 
-func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed bool, rationale string, reviewErr error) {
+func (a *Agent) review(ctx context.Context, action *workspace.Action) (bool, string, error) {
+	return a.reviewWithTimeout(ctx, action, 30*time.Second)
+}
+
+func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action, timeout time.Duration) (allowed bool, rationale string, reviewErr error) {
+	firstDeadline := time.Now().Add(timeout)
+	preparation, stopPreparation := context.WithDeadlineCause(ctx, firstDeadline, permissions.ErrReviewConstructionTimeout)
+	defer stopPreparation()
 	callID := action.Call.ID
 	origin, delegated := ctx.Value(delegatedReviewKey{}).(reviewOrigin)
 	observer := a.Observer
@@ -299,22 +306,32 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 	}
 	trace := a.newReviewTrace(ctx, action.Call)
 	defer func() {
+		if trace.ActionKind == "" {
+			if action.Edit != nil && !errors.Is(reviewErr, permissions.ErrReviewContext) {
+				trace.setAction("file_mutation", action.Target)
+			} else {
+				trace.setAction("", action.Call.Arguments)
+			}
+		}
 		trace.setRationale(rationale)
 		reviewErr = a.reviewHistoryStore().finish(trace, allowed, reviewErr)
 	}()
 	if source == nil || a.rootAgent().Session == nil {
-		trace.setAction("", action.Call.Arguments)
 		return false, "", permissions.ErrReviewContext
 	}
-	request, prior, older := source.PermissionReviewContext(callID)
-	evidence, reads := priorReviewEvidence(prior, older, a.Workspace.MaxToolResultBytes)
-	packet, err := reviewProposal(request, action, evidence)
+	if err := context.Cause(preparation); err != nil {
+		return false, "", err
+	}
+	request, prior, older := source.PermissionReviewContext(preparation, callID)
+	evidence, reads := priorReviewEvidence(preparation, prior, older, a.Workspace.MaxToolResultBytes)
+	if err := context.Cause(preparation); err != nil {
+		return false, "", err
+	}
+	packet, err := reviewProposal(preparation, request, action, evidence)
+	if cause := context.Cause(preparation); cause != nil {
+		return false, "", cause
+	}
 	if err != nil {
-		if action.Edit != nil {
-			trace.setAction("file_mutation", action.Target)
-		} else {
-			trace.setAction("", action.Call.Arguments)
-		}
 		return false, "", err
 	}
 	switch {
@@ -330,7 +347,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 	client, native := a.Provider.(*provider.Client)
 	jev := native && client.UsesJevReviewer(a.Workspace.ReviewModel)
 	canRead := !native || client.Protocol == "gateway" && !jev
-	history, err := a.reviewHistory(packet, action.Call, client, jev, canRead && len(reads.entries) > 0, delegated || a.parentAgent != nil)
+	history, err := a.reviewHistory(preparation, packet, action.Call, client, jev, canRead && len(reads.entries) > 0, delegated || a.parentAgent != nil)
 	if err != nil {
 		return false, "", err
 	}
@@ -347,21 +364,27 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 		observedHistory = append(slices.Clone(history[:2]), model.Message{Role: "assistant", Calls: []model.Call{pending}})
 	}
 	retries := newReviewRetries()
-	decide := func(history []model.Message, reads *reviewReads, confirming bool) (bool, string, error) {
-		timeout := 30 * time.Second
+	decide := func(history []model.Message, reads *reviewReads, confirming bool, deadline time.Time) (bool, string, error) {
 		readDeadline := time.Now().Add(time.Minute)
+		offerRead := canRead && reads.needsRead()
 		var reply model.Message
 		formatRetried := false
 		for {
+			if err := ctx.Err(); err != nil {
+				return false, "", err
+			}
+			if !time.Now().Before(deadline) {
+				return false, "", permissions.ErrReviewConstructionTimeout
+			}
 			var offered []model.Tool
-			if canRead && reads.needsRead() {
+			if offerRead {
 				offered = []model.Tool{priorReadTool}
 			} else if native {
 				offered = []model.Tool{reviewDecisionTool}
 			}
 			retries.attempt++
 			sendStart := time.Now()
-			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+			attemptCtx, cancel := context.WithDeadline(ctx, deadline)
 			var observedID uint64
 			if observer != nil {
 				observedID = observer.BeginModel(ObservedModelRequest{Model: reviewerModel, Purpose: "permission_review", ParentCallID: action.Call.ID, ToolChoice: "required", History: observedHistory, Tools: offered})
@@ -384,10 +407,12 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 			} else {
 				reply, err = a.Provider.Turn(attemptCtx, history, offered, func(string) {})
 			}
-			if attemptCtx.Err() != nil {
+			received := time.Now()
+			elapsed := received.Sub(sendStart)
+			lateCompletion := err == nil && !received.Before(deadline)
+			if !lateCompletion && attemptCtx.Err() != nil {
 				err = attemptCtx.Err()
 			}
-			attempt := trace.sent(sendStart, err)
 			if observer != nil {
 				var record model.CallRecord
 				setModelOutcome(&record, attemptCtx, reply, err)
@@ -398,12 +423,18 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 			}
 			cancel()
 			if ctx.Err() != nil {
+				trace.sent(elapsed, ctx.Err())
 				return false, "", ctx.Err()
 			}
+			if lateCompletion {
+				return false, "", permissions.ErrReviewConstructionTimeout
+			}
+			attempt := trace.sent(elapsed, err)
 			if err != nil {
 				if waitErr := retries.wait(ctx, err, a.Notice); waitErr != nil {
 					return false, "", waitErr
 				}
+				deadline = time.Now().Add(timeout)
 				continue
 			}
 			invalidReason := "arguments_decision"
@@ -431,12 +462,14 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 					return *decision.Allow, decision.Reason, nil
 				}
 			}
-			if canRead && reads.needsRead() && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
+			if offerRead && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
 				history = append(history, reply)
 				for _, call := range reply.Calls {
 					history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})
 				}
-				timeout = min(30*time.Second, max(time.Second, time.Until(readDeadline)))
+				remaining := time.Until(readDeadline)
+				offerRead = reads.needsRead() && remaining > 0
+				deadline = time.Now().Add(min(timeout, max(time.Second, remaining)))
 				continue
 			}
 			attempt.Result = "malformed"
@@ -446,12 +479,12 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 			formatRetried = true
 		}
 	}
-	allow, reason, err := decide(history, reads, false)
+	allow, reason, err := decide(history, reads, false, firstDeadline)
 	if err != nil || allow || !native || jev {
 		return allow, reason, err
 	}
 	retries.attempt = 0
-	confirmedClear, _, secondErr := decide(history, reads.fresh(), true)
+	confirmedClear, _, secondErr := decide(history, reads.fresh(), true, time.Now().Add(timeout))
 	if ctx.Err() != nil {
 		return false, "", ctx.Err()
 	}

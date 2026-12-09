@@ -21,9 +21,9 @@ func TestReviewTraceRetention(t *testing.T) {
 	now := time.Now()
 	trace := ReviewTrace{At: now, Origin: "subagent"}
 	for i := 0; i < 19; i++ {
-		trace.sent(now, context.DeadlineExceeded)
+		trace.sent(time.Millisecond, context.DeadlineExceeded)
 	}
-	trace.sent(now, nil)
+	trace.sent(time.Millisecond, nil)
 	child.reviewHistoryStore().finish(trace, false, nil)
 	for i := 0; i < 35; i++ {
 		child.recordReusedReview(context.Background(), model.Call{ID: "cached", Name: "shell"}, permissions.HeldReview{Result: `{"error":{"reason":"review_caution"}}`})

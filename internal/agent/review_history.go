@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -65,12 +66,15 @@ func answerList(items []string, head, tail int) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-func reviewAnswerLists(pairs []model.QuestionAnswer) (string, string, bool) {
+func reviewAnswerLists(ctx context.Context, pairs []model.QuestionAnswer) (string, string, bool) {
 	const limit = 1024
 	itemCap := limit - len("[],...["+strconv.Itoa(len(pairs))+" omitted]...")
 	answers, questions := make([]string, len(pairs)), make([]string, len(pairs))
 	complete := true
 	for i, p := range pairs {
+		if ctx.Err() != nil {
+			return "", "", false
+		}
 		for _, v := range []struct {
 			value string
 			dst   *string
@@ -86,6 +90,9 @@ func reviewAnswerLists(pairs []model.QuestionAnswer) (string, string, bool) {
 		return len(answerList(answers, h, t)) <= limit && len(answerList(questions, h, t)) <= limit
 	}
 	for head+tail < len(pairs) {
+		if ctx.Err() != nil {
+			return "", "", false
+		}
 		canHead, canTail := fits(head+1, tail), fits(head, tail+1)
 		if canHead && ((head+tail)%2 == 0 || !canTail) {
 			head++
@@ -98,10 +105,13 @@ func reviewAnswerLists(pairs []model.QuestionAnswer) (string, string, bool) {
 	return answerList(answers, head, tail), answerList(questions, head, tail), complete && head+tail == len(pairs)
 }
 
-func priorReviewEvidence(results []session.ReviewResult, older bool, limit uint64) (string, *reviewReads) {
+func priorReviewEvidence(ctx context.Context, results []session.ReviewResult, older bool, limit uint64) (string, *reviewReads) {
 	reads := &reviewReads{}
 	handles := make([]string, len(results))
 	for i, r := range results {
+		if ctx.Err() != nil {
+			return "", reads
+		}
 		if r.Answered && !toolOutputFits(r.Tool, r.Content, limit) && len(model.DecodeQuestionAnswers(r.Content)) > 0 {
 			handles[i] = reads.add(r.Content)
 			reads.entries[handles[i]].resultIndex = i
@@ -115,6 +125,9 @@ func priorReviewEvidence(results []session.ReviewResult, older bool, limit uint6
 	incomplete := older
 	used, count := 0, 0
 	for i := len(results) - 1; i >= 0; i-- {
+		if ctx.Err() != nil {
+			return "", reads
+		}
 		r := results[i]
 		var b strings.Builder
 		field := func(label, value string, limit int) {
@@ -136,7 +149,7 @@ func priorReviewEvidence(results []session.ReviewResult, older bool, limit uint6
 			fmt.Fprintf(&b, "prior_tool_result[%d].stored_answers_bytes: %d\n", i, len(reads.entries[h].text))
 			incomplete = true
 		} else if len(answers) > 0 {
-			a, q, ok := reviewAnswerLists(answers)
+			a, q, ok := reviewAnswerLists(ctx, answers)
 			fmt.Fprintf(&b, "prior_tool_result[%d].user_answer: %s\nprior_tool_result[%d].questions_untrusted: %s\n", i, a, i, q)
 			if !ok {
 				incomplete = true

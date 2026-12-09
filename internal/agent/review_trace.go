@@ -51,8 +51,8 @@ func (r *ReviewTrace) setRationale(value string) {
 	r.Rationale, r.RationaleBytes, r.RationaleOmitted = model.ReviewTracePayload(value, 1024)
 }
 
-func (r *ReviewTrace) sent(start time.Time, err error) *ReviewAttempt {
-	a := ReviewAttempt{ElapsedMS: time.Since(start).Milliseconds(), Result: "answered"}
+func (r *ReviewTrace) sent(elapsed time.Duration, err error) *ReviewAttempt {
+	a := ReviewAttempt{ElapsedMS: elapsed.Milliseconds(), Result: "answered"}
 	var status interface{ HTTPStatus() int }
 	if errors.As(err, &status) {
 		a.HTTPStatus = status.HTTPStatus()
@@ -113,7 +113,7 @@ func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) error 
 		r.Outcome = "unavailable"
 		failure := permissions.DescribeReviewFailure(err)
 		failure.Attempts = len(r.Attempts) + r.AttemptsOmitted
-		if n := len(r.Attempts); n > 0 {
+		if n := len(r.Attempts); n > 0 && !errors.Is(err, permissions.ErrReviewConstructionTimeout) {
 			last := r.Attempts[n-1]
 			switch last.Result {
 			case "transient_failure":

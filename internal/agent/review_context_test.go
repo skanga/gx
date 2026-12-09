@@ -130,7 +130,7 @@ func TestReviewViewsKeepRootRequestsOutOfOrdinaryFileReviews(t *testing.T) {
 	call := model.Call{ID: "write", Name: "write_file", Arguments: `{"path":"note","content":"ok"}`}
 	for _, delegated := range []bool{false, true} {
 		packet := &reviewPacket{Request: "untrusted child task", Call: call}
-		h, err := a.reviewHistory(packet, call, &provider.Client{Protocol: "chat"}, false, false, delegated)
+		h, err := a.reviewHistory(context.Background(), packet, call, &provider.Client{Protocol: "chat"}, false, false, delegated)
 		if err != nil {
 			t.Fatal(err)
 		}

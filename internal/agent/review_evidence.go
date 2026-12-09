@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"slices"
@@ -99,10 +100,13 @@ func editLines(s string) []string {
 
 // Exact matching for small changes. The bounded LCS table uses fx's
 // addition-first tie break during reverse traversal.
-func computedReviewRows(old, next []string) []reviewRow {
+func computedReviewRows(ctx context.Context, old, next []string) []reviewRow {
 	stride := len(next) + 1
 	table := make([]uint16, (len(old)+1)*stride)
 	for i, a := range old {
+		if ctx.Err() != nil {
+			return nil
+		}
 		for j, b := range next {
 			at := (i+1)*stride + j + 1
 			if a == b {
@@ -132,13 +136,20 @@ func computedReviewRows(old, next []string) []reviewRow {
 	return rows
 }
 
-func reviewEdit(edit model.Edit) (string, bool) {
+func reviewEdit(ctx context.Context, edit model.Edit) (string, bool) {
+	if ctx.Err() != nil {
+		return "", false
+	}
 	var evidence editEvidence
 	if edit.Before == edit.After {
 		evidence.add("notice", "No content changes")
 		return evidence.rows.String(), true
 	}
-	old, next := editLines(edit.Before), editLines(edit.After)
+	old := editLines(edit.Before)
+	if ctx.Err() != nil {
+		return "", false
+	}
+	next := editLines(edit.After)
 	var beforeMarker, afterMarker string
 	if len(old) > 0 && len(next) > 0 && strings.HasSuffix(edit.Before, "\n") != strings.HasSuffix(edit.After, "\n") {
 		if strings.HasSuffix(edit.Before, "\n") {
@@ -161,8 +172,14 @@ func reviewEdit(edit model.Edit) (string, bool) {
 		if afterMarker != "" {
 			next = append(next, afterMarker)
 		}
-		rows := computedReviewRows(old, next)
+		rows := computedReviewRows(ctx, old, next)
+		if ctx.Err() != nil {
+			return "", false
+		}
 		for i := 0; i < len(rows); {
+			if ctx.Err() != nil {
+				return "", false
+			}
 			if rows[i].kind != "context" {
 				if !evidence.add(rows[i].kind, rows[i].text) {
 					return "", false
@@ -185,22 +202,28 @@ func reviewEdit(edit model.Edit) (string, bool) {
 		// deletions and additions between them.
 		prefix := 0
 		for prefix < min(len(old), len(next)) && old[prefix] == next[prefix] {
+			if ctx.Err() != nil {
+				return "", false
+			}
 			prefix++
 		}
 		suffix := 0
 		for suffix < min(len(old), len(next))-prefix && old[len(old)-1-suffix] == next[len(next)-1-suffix] {
+			if ctx.Err() != nil {
+				return "", false
+			}
 			suffix++
 		}
 		if !evidence.context(old[:prefix], false, true) {
 			return "", false
 		}
 		for _, s := range old[prefix : len(old)-suffix] {
-			if !evidence.add("deletion", s) {
+			if ctx.Err() != nil || !evidence.add("deletion", s) {
 				return "", false
 			}
 		}
 		for _, s := range next[prefix : len(next)-suffix] {
-			if !evidence.add("addition", s) {
+			if ctx.Err() != nil || !evidence.add("addition", s) {
 				return "", false
 			}
 		}
@@ -232,7 +255,7 @@ type reviewPacket struct {
 	Receiver         *workspace.ShellReceiver `json:",omitempty"`
 }
 
-func reviewProposal(request string, action *workspace.Action, prior string) (*reviewPacket, error) {
+func reviewProposal(ctx context.Context, request string, action *workspace.Action, prior string) (*reviewPacket, error) {
 	review := &reviewPacket{Request: request, Target: action.Target, Call: action.Call, PriorToolResults: prior}
 	if reviewFieldSize(action.Target) > reviewFieldLimit || reviewFieldSize(action.Call.Name) > reviewFieldLimit {
 		return nil, permissions.ErrIncompleteReview
@@ -244,7 +267,10 @@ func reviewProposal(request string, action *workspace.Action, prior string) (*re
 			review.Preimage = "absent"
 		}
 		var complete bool
-		review.Diff, complete = reviewEdit(*action.Edit)
+		review.Diff, complete = reviewEdit(ctx, *action.Edit)
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
 		if !complete {
 			return nil, permissions.ErrIncompleteReview
 		}

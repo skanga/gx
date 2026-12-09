@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -16,7 +17,7 @@ func TestReviewRootRequestsUseRetainedHumanPrompts(t *testing.T) {
 	}}}
 	check := func(want []string, count int) {
 		t.Helper()
-		got, n := s.ReviewRootRequests()
+		got, n := s.ReviewRootRequests(context.Background())
 		if !slices.Equal(want, got) || n != count {
 			t.Fatalf("got %q and %d omitted, want %q and %d", got, n, want, count)
 		}

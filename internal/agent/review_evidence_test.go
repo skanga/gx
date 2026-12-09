@@ -18,13 +18,13 @@ import (
 func TestReviewEditsUseBoundedEncodedRows(t *testing.T) {
 	prefix := strings.Repeat("same\n", 12)
 	edit := model.Edit{Before: prefix + "old\n", After: prefix + "new\n"}
-	rows, ok := reviewEdit(edit)
+	rows, ok := reviewEdit(context.Background(), edit)
 	if !ok || rows != "…\n"+strings.Repeat(" same\n", 5)+"-old\n+new\n" {
 		t.Fatal(rows, ok)
 	}
 	size := reviewFieldLimit - len("review[addition]: \n")
 	for _, n := range []int{size, size + 1} {
-		_, complete := reviewEdit(model.Edit{After: strings.Repeat("x", n)})
+		_, complete := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x", n)})
 		if complete != (n == size) {
 			t.Fatal(n, complete)
 		}
@@ -32,13 +32,13 @@ func TestReviewEditsUseBoundedEncodedRows(t *testing.T) {
 	if n := reviewFieldSize("a\n\u202ebé"); n != 1+4+8+1+2 {
 		t.Fatal(n)
 	}
-	if _, ok := reviewEdit(model.Edit{After: strings.Repeat("\t", size/4+1)}); ok {
+	if _, ok := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("\t", size/4+1)}); ok {
 		t.Fatal("escaped controls must count toward the limit")
 	}
-	if _, ok := reviewEdit(model.Edit{After: strings.Repeat("x\n", 4000)}); ok {
+	if _, ok := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x\n", 4000)}); ok {
 		t.Fatal("review row labels must count toward the limit")
 	}
-	rows, ok = reviewEdit(model.Edit{Before: strings.Repeat("unchanged\n", 17000) + "old", After: strings.Repeat("unchanged\n", 17000) + "new"})
+	rows, ok = reviewEdit(context.Background(), model.Edit{Before: strings.Repeat("unchanged\n", 17000) + "old", After: strings.Repeat("unchanged\n", 17000) + "new"})
 	if !ok || rows != "…\n"+strings.Repeat(" unchanged\n", 5)+"-old\n+new\n" {
 		t.Fatal(rows, ok)
 	}
@@ -101,7 +101,7 @@ func TestReviewCommandLimitUsesDecodedCommandAndKeepsLaunchOptions(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		packet, err := reviewProposal("inspect", action, "")
+		packet, err := reviewProposal(context.Background(), "inspect", action, "")
 		if n > reviewFieldLimit {
 			if !errors.Is(err, permissions.ErrIncompleteReview) {
 				t.Fatal(err)

@@ -12,6 +12,7 @@ var ErrApprovalUnavailable = errors.New("permission requires an interactive appr
 var errReviewBudget = errors.New("this turn used all of its safety reviews")
 var ErrIncompleteReview = errors.New("safety review evidence incomplete")
 var ErrStoredAnswersUnread = errors.New("reviewer did not read all stored answers")
+var ErrReviewConstructionTimeout = errors.New("permission review preparation timed out")
 var ErrReviewContext = errors.New("permission review context is invalid")
 var ErrInvalidReview = errors.New("invalid permission review")
 

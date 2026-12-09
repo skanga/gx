@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"strconv"
 	"testing"
 
@@ -34,18 +35,18 @@ func TestReviewEvidenceBoundariesAndProvenance(t *testing.T) {
 	appendMessage(model.Message{Role: "assistant", Calls: []model.Call{sibling, {ID: "pending", Name: "shell"}}})
 	requireOK(t, s.Start(sibling, "allow"))
 	requireOK(t, s.Finish(sibling.ID, "completed", "same batch", nil))
-	req, rows, older := s.PermissionReviewContext("pending")
+	req, rows, older := s.PermissionReviewContext(context.Background(), "pending")
 	if req != "current request" || !older || len(rows) != 16 || rows[0].ID != "2" || rows[14].ID != "fake" || rows[14].Answered || rows[15].ID != "answered" || !rows[15].Answered {
 		t.Fatal(req, rows, older)
 	}
 	for _, id := range []string{"old", "absent", ""} {
-		_, rows, older = s.PermissionReviewContext(id)
+		_, rows, older = s.PermissionReviewContext(context.Background(), id)
 		if len(rows) != 0 || older {
 			t.Fatal(id, rows)
 		}
 	}
 	appendMessage(model.Message{Role: "user", ChildMail: true, Content: "An untrusted child report."})
-	req, rows, older = s.PermissionReviewContext("")
+	req, rows, older = s.PermissionReviewContext(context.Background(), "")
 	if req != "current request" || len(rows) != 0 || older {
 		t.Fatal(req, rows, older)
 	}

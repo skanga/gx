@@ -54,7 +54,7 @@ func TestReviewHistoryFitsBudgetsAndLabels(t *testing.T) {
 		results = append(results, session.ReviewResult{ID: fmt.Sprint(i), Tool: "read_file", Content: strings.Repeat("界", 700)})
 	}
 	results = append(results, session.ReviewResult{ID: "answer", Tool: "ask_user_question", Answered: true, Content: `[{"question":"model question","answer":"human reply"}]`})
-	text, reads := priorReviewEvidence(results, true, 0)
+	text, reads := priorReviewEvidence(context.Background(), results, true, 0)
 	for _, want := range []string{`.user_answer: ["human reply"]`, `.questions_untrusted: ["model question"]`, "prior_tool_results_older_omitted: true", "prior_tool_result_evidence_incomplete: true", "prior_tool_result[14].content_untrusted:", reviewOmission} {
 		if !strings.Contains(text, want) {
 			t.Fatal(want, text)
