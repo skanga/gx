@@ -74,7 +74,9 @@ func (r *Record) Finish(result string, elapsed time.Duration, reply model.Messag
 		if errors.As(err, &pathErr) {
 			err = pathErr.Err
 		}
-		debugtrace.Log(r.ctx, r.profile, "review_record", "review record dropped call=%q attempt=%d step=%s err=%v", r.Call, r.Attempt, step, err)
+		trace := debugtrace.OpenContext(r.ctx, r.profile)
+		defer trace.Close()
+		trace.Line("review_record", "review record dropped call=%q attempt=%d step=%s err=%v", r.Call, r.Attempt, step, err)
 	}
 }
 

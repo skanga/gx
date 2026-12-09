@@ -236,6 +236,25 @@ func TestGatewayModelReplyOutlastsPendingCredits(t *testing.T) {
 	}
 }
 
+func TestGatewayUnreadableFinish(t *testing.T) {
+	call := `{"type":"tool-call","toolCallId":"discard","toolName":"write_file","input":{"path":"discarded"}}`
+	for _, reason := range []string{"null", "true", `"stop"`, `{}`, `{"unified":22}`, `{"unified":"unknown"}`} {
+		wire := events(call, `{"type":"finish","finishReason":`+reason+`}`)
+		msg, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, errIncomplete) || len(msg.Calls) != 0 {
+			t.Fatal(reason, msg, err)
+		}
+	}
+	wire := events(`{"type":"error","code":"invalid_request_error"}`, `{"type":"finish"}`)
+	if _, err := readGatewayReply(strings.NewReader(wire), nil, "m"); !errors.Is(err, model.ErrRequestRejected) {
+		t.Fatal(err)
+	}
+	wire = events(`{"type":"text-delta","delta":"done"}`, `{"type":"finish","finishReason":{"unified":"stop","raw":42}}`)
+	if msg, err := readGatewayReply(strings.NewReader(wire), nil, "m"); err != nil || msg.Content != "done" {
+		t.Fatal(msg, err)
+	}
+}
+
 func TestGatewayRejectedStream(t *testing.T) {
 	for _, kind := range []string{"invalid_request_error", "invalid_prompt"} {
 		wire := "data: " + `{"type":"error","providerError":{"code":"` + kind + `"}}` + "\n\n"

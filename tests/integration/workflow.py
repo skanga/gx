@@ -194,6 +194,7 @@ codex_recovery_endings = {
 revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
+termination_requests = []
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
@@ -881,6 +882,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(403,b"")
             return
         if self.path == "/v4/ai/language-model":
+            if self.headers.get("Authorization") == "Bearer termination-fixture":
+                termination_requests.append(request["prompt"])
+                bodies = [
+                    b'data: {"type":"text-delta","delta":"Partial answer."}\n\n',
+                    b'data: [DONE]\n\n',
+                    b'data: {"type":"tool-call","toolCallId":"discard","toolName":"write_file","input":{"path":"discarded-finish.txt","content":"discard"}}\n\ndata: {"type":"finish","finishReason":{"unified":"","raw":"provider_error"}}\n\n',
+                    b'data: {"type":"text-delta","delta":"Replacement answer."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',
+                ]
+                self.mcp_reply(200, bodies[len(termination_requests)-1], "text/event-stream")
+                return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
                 checkpoint_requests.append(request)
                 frame = {"type": "text-delta", "delta": "Session continued."}
@@ -9250,6 +9261,27 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+def check_gateway_termination():
+    state = tmp / "termination-profile"
+    env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="termination-fixture",
+               GX_TRACE="1", GX_TRACE_SCOPES="stream,gateway", GX_HOME=str(state))
+    t = Terminal(model="native-model", extra_env=env, flags=("ask","--json","--no-save","--full-access","Check stream recovery."),
+                 first_output=b"next try in 1s")
+    t.expect(b"next try in 2s")
+    t.expect(b"next try in 4s")
+    t.expect(b"Replacement answer.")
+    t.close(finished=True)
+    assert len(termination_requests) == 4 and all(p == termination_requests[0] for p in termination_requests)
+    assert not (repo / "discarded-finish.txt").exists()
+    lines = (state / "logs" / "trace.log").read_text().splitlines()
+    events = [line for line in lines if "[gateway] event=sse_termination" in line]
+    assert len(events) == 4 and all("turn_id=" in line and "step_id=" in line for line in events)
+    assert [line.split("termination cause=")[1] for line in lines if "termination cause=" in line] == [
+        "eof_without_finish finish_reason=(none)", "done_without_finish finish_reason=(none)",
+        "invalid_finish finish_reason=(none)", "valid_finish finish_reason=stop",
+    ]
+
+check_gateway_termination()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()

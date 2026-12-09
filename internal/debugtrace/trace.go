@@ -25,8 +25,18 @@ func Open(profile string, logFile *string) Trace {
 		path = *logFile
 	} else {
 		path = strings.TrimSpace(os.Getenv("GX_TRACE_LOG"))
-		if path == "" && traceEnabled("GX_TRACE") && profile != "" {
-			path = filepath.Join(profile, "logs", "trace.log")
+		if path == "" && traceEnabled("GX_TRACE") {
+			if profile == "" {
+				profile = os.Getenv("GX_HOME")
+				if profile == "" {
+					if cfg, err := os.UserConfigDir(); err == nil {
+						profile = filepath.Join(cfg, "gx")
+					}
+				}
+			}
+			if profile != "" {
+				path = filepath.Join(profile, "logs", "trace.log")
+			}
 		}
 		if traceEnabled("GX_TRACE_STDERR") {
 			trace.Out = os.Stderr
@@ -89,13 +99,12 @@ func WithContext(ctx context.Context, trace Trace) context.Context {
 	return context.WithValue(ctx, contextKey{}, trace)
 }
 
-// Log reuses the host's configured destination. Standalone turns open the
-// environment-selected destination only when they have a diagnostic to emit.
-func Log(ctx context.Context, profile, scope, format string, args ...any) {
-	t, ok := ctx.Value(contextKey{}).(Trace)
-	if !ok {
-		t = Open(profile, nil)
-		defer t.Close()
+// OpenContext shares the host's configured writer, or opens the environment's
+// destination for a standalone turn. The caller closes its own handle.
+func OpenContext(ctx context.Context, profile string) Trace {
+	if trace, ok := ctx.Value(contextKey{}).(Trace); ok {
+		trace.file = nil
+		return trace
 	}
-	t.Line(scope, format, args...)
+	return Open(profile, nil)
 }

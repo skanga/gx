@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"gx/internal/debugtrace"
 	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
@@ -153,15 +154,36 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	inputs := map[string]*pending{}
 	var inputOrder []string
 	var failure gatewayFailure
+	traceEnd := func(cause, reason string) {
+		trace := debugtrace.OpenContext(ctx, "")
+		defer trace.Close()
+		trace.Line("stream", "termination cause=%s finish_reason=%s", cause, reason)
+		if b, ok := body.(*tracedBody); ok {
+			row := &b.trace.call
+			trace.Line("gateway", "event=sse_termination turn_id=%d step_id=%d cause=%s finish_reason=%s", row.TurnID, row.StepID, cause, reason)
+		}
+	}
+	incomplete := func(cause string) (model.Message, error) {
+		traceEnd(cause, "(none)")
+		if failure.rank > gatewayUncoded {
+			return zero, failure.err
+		}
+		return zero, incompleteStream()
+	}
 	for {
 		data, err := reader.next()
-		if err == io.EOF || err == nil && data == "[DONE]" {
-			if failure.rank > gatewayUncoded {
-				return zero, failure.err
-			}
-			return zero, incompleteStream()
+		if ctx.Err() != nil {
+			traceEnd("cancellation", "(none)")
+			return zero, ctx.Err()
+		}
+		if err == io.EOF {
+			return incomplete("eof_without_finish")
+		}
+		if err == nil && data == "[DONE]" {
+			return incomplete("done_without_finish")
 		}
 		if err != nil {
+			traceEnd("read_failure", "(none)")
 			return zero, streamReadFailure(err)
 		}
 		var event struct {
@@ -172,7 +194,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			ProviderMetadata        json.RawMessage
 			ProviderExecuted        json.RawMessage
 			Input, Result           json.RawMessage
-			FinishReason            struct{ Unified, Raw string }
+			FinishReason            json.RawMessage
 			Usage                   struct {
 				InputTokens  struct{ Total, CacheRead, CacheWrite *int64 }
 				OutputTokens struct{ Total, Reasoning *int64 }
@@ -399,10 +421,19 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		case "error":
 			failure.observe(gatewayErrorEvent(data))
 		case "finish":
-			if b, ok := body.(*tracedBody); ok {
-				b.trace.call.ProviderStopReason = safeCallText(event.FinishReason.Raw, 48)
+			var fields gatewayObject
+			_ = json.Unmarshal(event.FinishReason, &fields)
+			reason := fields.str("unified")
+			switch reason {
+			case "stop", "length", "tool-calls", "content-filter", "error", "other":
+				traceEnd("valid_finish", reason)
+			default:
+				return incomplete("invalid_finish")
 			}
-			if err := failure.finish(data, event.FinishReason.Unified); err != nil {
+			if b, ok := body.(*tracedBody); ok {
+				b.trace.call.ProviderStopReason = safeCallText(fields.str("raw"), 48)
+			}
+			if err := failure.finish(data, reason); err != nil {
 				return zero, err
 			}
 			if duplicateID {
@@ -415,11 +446,11 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			parts, err := replay.finish(msg.Content)
 			// A length cutoff can interrupt a signed replay part. Resume with
 			// the completed calls even when its private state is incomplete.
-			if err != nil && event.FinishReason.Unified != "length" {
+			if err != nil && reason != "length" {
 				return zero, err
 			}
 			if len(parts) > 0 {
-				msg.Gateway = &model.GatewayReplay{Model: name, Parts: parts, Continue: hasHosted && event.FinishReason.Unified == "tool-calls"}
+				msg.Gateway = &model.GatewayReplay{Model: name, Parts: parts, Continue: hasHosted && reason == "tool-calls"}
 			}
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
 			var tier struct{ Gateway struct{ ServiceTier string } }
@@ -437,13 +468,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			msg.Calls = calls
 			if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
-				if (event.FinishReason.Unified != "stop" && event.FinishReason.Unified != "other") ||
+				if (reason != "stop" && reason != "other") ||
 					len(calls) != 0 || len(inputs) != 0 || !gatewayCompactionBlock(parts, vendor) {
 					return zero, errors.New("gateway did not return a complete compaction block")
 				}
 				return msg, nil
 			}
-			switch event.FinishReason.Unified {
+			switch reason {
 			case "stop", "tool-calls":
 				return msg, nil
 			case "length":
