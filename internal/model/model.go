@@ -24,7 +24,7 @@ type Usage struct {
 type Image struct {
 	Name, MediaType, Base64 string
 	DroppedDigest           string `json:",omitempty"` // SHA-256 of an image fx removed from its retained window.
-	SourceRef               string `json:",omitempty"` // Opaque editor reference saved with inline image bytes.
+	SourceRef               string `json:",omitempty"` // Opaque editor reference for retrieving the original image.
 	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.
 	Width                   uint32 `json:",omitempty"`
 	Height                  uint32 `json:",omitempty"`

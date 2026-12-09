@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -73,18 +74,29 @@ func imageLimitNotice(im model.Image, ordinal int, tool bool, limit uint32) stri
 			width, height = attachment.Dimensions(data, im.MediaType)
 		}
 	}
-	if !oversize && width > 0 && height > 0 && width <= limit && height <= limit {
+	if im.Base64 != "" && !oversize && width > 0 && height > 0 && width <= limit && height <= limit {
 		return ""
-	}
-	if im.SourceRef != "" {
-		return fmt.Sprintf("[Image was not sent. Host source reference: %q. Use an available host tool that accepts this reference to return a copy at most %d pixels per side and 5 MiB encoded. If that source is unavailable, ask for a smaller image.]", im.SourceRef, limit)
-	}
-	if tool {
-		return fmt.Sprintf("[Tool image %s was not sent: this request permits at most %d per side and 5 MiB encoded per image. Save a smaller copy and read_file the copy.]", im.Name, limit)
 	}
 	id := im.ID
 	if id == 0 {
 		id = ordinal
+	}
+	if im.SourceRef != "" {
+		label, separator := fmt.Sprintf("Image #%d", id), ". This request"
+		if tool {
+			label, separator = "Image", "; this request"
+		}
+		detail := "its dimensions could not be verified."
+		if im.Base64 == "" {
+			detail = fmt.Sprintf("only a host source reference was supplied%s permits at most %d per side and 5 MiB encoded per image.", separator, limit)
+		} else if width > 0 && height > 0 {
+			detail = fmt.Sprintf("%s is %dx%d pixels%s permits at most %d per side and 5 MiB encoded per image.", im.MediaType, width, height, separator, limit)
+		}
+		ref, _ := json.Marshal(im.SourceRef)
+		return fmt.Sprintf("[%s not sent: %s Host source reference: %s. Use an available host-provided tool that accepts this reference to make a new copy at most %d pixels per side and 5 MiB encoded, then return the copy as image data. If no suitable host tool or source is available, ask the user for a smaller image.]", label, detail, ref, limit)
+	}
+	if tool {
+		return fmt.Sprintf("[Tool image %s was not sent: this request permits at most %d per side and 5 MiB encoded per image. Save a smaller copy and read_file the copy.]", im.Name, limit)
 	}
 	reason := "its dimensions could not be verified."
 	switch {

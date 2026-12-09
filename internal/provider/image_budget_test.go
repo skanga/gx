@@ -238,3 +238,16 @@ func TestNativeAttachmentRequestLimits(t *testing.T) {
 		t.Fatal("unknown dimensions must withhold only that image")
 	}
 }
+
+func TestHostImageRecoveryNotice(t *testing.T) {
+	image := model.Image{ID: 7, MediaType: "image/png", SourceRef: `host:"screen"`}
+	history := []model.Message{{Role: "user", Images: []model.Image{image}}, {Role: "tool", Images: []model.Image{image}}}
+	view := projectRequestImages(history, nil)
+	for i, prefix := range []string{"[Image #7 not sent: only a host source reference was supplied.", "[Image not sent: only a host source reference was supplied;"} {
+		if len(view[i].Images) != 0 || !strings.HasPrefix(view[i].Content, prefix) ||
+			!strings.Contains(view[i].Content, `Host source reference: "host:\"screen\""`) ||
+			!strings.Contains(view[i].Content, "8000 pixels per side") {
+			t.Fatal(view[i])
+		}
+	}
+}
