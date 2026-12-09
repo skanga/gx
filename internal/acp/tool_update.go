@@ -10,6 +10,20 @@ import (
 
 func toolUpdate(c model.Call, status, result string) object {
 	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "title": c.Name, "status": "failed"}
+	hostedSearch := c.Name == "web_search" && c.HostedName != ""
+	if hostedSearch {
+		if status == "started" {
+			data["title"] = "Searching web"
+			data["_meta"] = object{"fx": object{"toolCall": object{"internal": false}}}
+			c.Arguments = "{}"
+		} else {
+			delete(data, "title")
+			result = "Web search failed"
+			if status == "completed" {
+				result = "Web search completed"
+			}
+		}
+	}
 	switch status {
 	case "started":
 		data["sessionUpdate"] = "tool_call"

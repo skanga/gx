@@ -1673,7 +1673,7 @@ def serve_fixture_pipe(request_read, reply_write):
 
 
 @contextmanager
-def editor_process(workspace, state, port, *, global_flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None):
+def editor_process(workspace, state, port, *, global_flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None, provider="chat", model="fixture"):
     fixture_home = tmp / "editor-home"
     fixture_home.mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(fixture_home), GX_HOME=str(state), GX_API_KEY="fixture",
@@ -1688,7 +1688,7 @@ def editor_process(workspace, state, port, *, global_flags=(), capabilities=None
         env.update(GX_FIXTURE_READ=str(read_reply), GX_FIXTURE_WRITE=str(write_request))
         threading.Thread(target=serve_fixture_pipe, args=(reader, writer), daemon=True).start()
     try:
-        command = [binary, *global_flags, "acp", "--provider", "chat", "--model", "fixture"]
+        command = [binary, *global_flags, "acp", "--provider", provider, "--model", model]
         if file_limit:
             # Constrain only the child process. Pipes carrying provider and ACP traffic stay unrestricted.
             command = [sys.executable, "-c",
@@ -10897,6 +10897,26 @@ search_state = tmp / "gateway-search-state"
 search_state.mkdir()
 (search_state / "settings.json").write_text(json.dumps({"session_titles": False}))
 search_env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="search-fixture", GX_HOME=str(search_state))
+def check_editor_gateway_search():
+    with editor_process(repo, search_state, server.server_port if server else 80,
+                        provider="gateway", model="native-model", extra_env=search_env) as (_, send, receive):
+        send("session/new", {"cwd": str(repo)}, 2)
+        sid = receive(2)[0]["result"]["sessionId"]
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type":"text", "text":"Receive preliminary search results."}]}, 3)
+        reply, updates = receive(3)
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        cards = [u for u in updates if u.get("toolCallId") == "direct_search"]
+        assert cards == [
+            {"sessionUpdate":"tool_call", "toolCallId":"direct_search", "status":"pending", "kind":"search", "name":"web_search",
+             "title":"Searching web", "rawInput":{}, "_meta":{"fx":{"toolCall":{"internal":False}}}},
+            {"sessionUpdate":"tool_call_update", "toolCallId":"direct_search", "status":"completed",
+             "content":[{"type":"content","content":{"type":"text","text":"Web search completed"}}]},
+        ], cards
+        assert len(hosted_search_requests) == 2 and "https://example.com/release" in json.dumps(updates), updates
+        assert "PRELIMINARY_ONLY" not in json.dumps(updates)
+    hosted_search_requests.clear()
+
+check_editor_gateway_search()
 def check_search_admission():
     t = Terminal(model="native-model", extra_env=search_env, flags=("ask","--auto","--json","--no-save","Receive preliminary search results."),first_output=b"Searching web")
     t.expect(b"https://example.com/release")
