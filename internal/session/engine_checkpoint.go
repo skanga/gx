@@ -37,28 +37,41 @@ type checkpointUser struct {
 	Images []checkpointImage `json:"images"`
 }
 type checkpointTurn struct {
-	Kind      string              `json:"kind"`
-	User      checkpointUser      `json:"user"`
-	Assistant *string             `json:"assistant"`
-	Execution checkpointExecution `json:"execution"`
-	Replay    json.RawMessage     `json:"provider_replay,omitempty"`
+	*CompactedSummary
+	Kind      string               `json:"kind"`
+	User      *checkpointUser      `json:"user,omitempty"`
+	Assistant *string              `json:"assistant,omitempty"`
+	Execution *checkpointExecution `json:"execution,omitempty"`
+	Replay    json.RawMessage      `json:"provider_replay,omitempty"`
 }
 type engineHistory struct {
-	operations []Operation
-	History    []checkpointTurn `json:"history"`
-	Usage      *model.Usage     `json:"usage"`
+	operations  []Operation
+	checkpoints []Checkpoint
+	History     []checkpointTurn `json:"history"`
+	Usage       *model.Usage     `json:"usage"`
 }
 
 func (s *Session) EngineCheckpoint() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.state.Messages
-	if len(s.state.Checkpoints) > 0 || s.state.SuspendedSystem != nil {
+	if s.state.SuspendedSystem != nil {
 		return nil, unsupportedHistory
 	}
 
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	h.Usage.Add(s.state.ImportedUsage)
+	for _, m := range msgs {
+		h.Usage.Add(m.Usage)
+	}
+	if len(s.state.Checkpoints) > 0 {
+		summary, retained, err := portableCompaction(s.state)
+		if err != nil {
+			return nil, err
+		}
+		h.History = append(h.History, checkpointTurn{Kind: "compacted_summary", CompactedSummary: summary})
+		msgs = retained
+	}
 	version := uint16(2)
 	var blobs [][]byte
 	size := checkpointHeader + 8
@@ -82,7 +95,6 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 					return nil, unsupportedHistory
 				}
 				execution.Steps = append(execution.Steps, *step)
-				h.Usage.Add(msgs[i].Usage)
 				i++
 				continue
 			}
@@ -116,9 +128,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			}
 			for _, m := range msgs[i+1 : end] {
 				size += len(m.Content)
-				h.Usage.Add(m.Usage)
 			}
-			h.Usage.Add(req.Usage)
 			i = end
 		}
 		if i == len(msgs) {
@@ -167,8 +177,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		h.History = append(h.History, checkpointTurn{Replay: replay, Kind: "assistant", User: user, Assistant: &a.Content, Execution: execution})
-		h.Usage.Add(a.Usage)
+		h.History = append(h.History, checkpointTurn{Replay: replay, Kind: "assistant", User: &user, Assistant: &a.Content, Execution: &execution})
 	}
 	data, err := json.Marshal(h)
 	if err != nil {
@@ -237,8 +246,19 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 	used := 0
 	var msgs []model.Message
 	calls := map[string]model.Call{}
-	for _, t := range h.History {
-		if t.Kind != "assistant" || t.Assistant == nil || t.User.Text == nil || t.User.Images == nil {
+	for i, t := range h.History {
+		if t.Kind == "compacted_summary" {
+			if i != 0 || t.CompactedSummary == nil {
+				return h, nil, invalidCheckpoint
+			}
+			c := Checkpoint{Folded: true, Notes: t.Summary, FX: &fxCheckpoint{PortableCounts: &compactionCounts{t.Removed, t.Compactions}}}
+			if err := c.restoreFXReplay(); err != nil {
+				return h, nil, err
+			}
+			h.checkpoints = []Checkpoint{c}
+			continue
+		}
+		if t.Kind != "assistant" || t.Assistant == nil || t.User == nil || t.Execution == nil || t.User.Text == nil || t.User.Images == nil {
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
@@ -339,9 +359,10 @@ func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	if len(next.Messages)+len(next.Operations) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
+	if len(next.Messages)+len(next.Operations) > 0 || len(next.Checkpoints) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
 		return errors.New("checkpoint requires an empty session")
 	}
+	next.Checkpoints = h.checkpoints
 	next.Messages, next.ImportedUsage, next.Operations = msgs, h.Usage, h.operations
 	return s.save(next)
 }

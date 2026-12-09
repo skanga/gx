@@ -2,6 +2,10 @@ package session
 
 import (
 	"bytes"
+	"encoding/json"
+	"strings"
+
+	"gx/internal/model"
 	"os"
 	"reflect"
 	"testing"
@@ -86,5 +90,82 @@ func TestRestoreFXHostedCheckpoint(t *testing.T) {
 	parts := msgs[1].Gateway.Parts
 	if len(parts) != 2 || !bytes.Contains(parts[0], []byte("fixture-signature")) || !bytes.Contains(parts[1], []byte("stored-provider-evidence")) {
 		t.Fatalf("unexpected restored tool exchange: %s", parts)
+	}
+}
+
+func TestFXCompactedCheckpointRetainsSummaryAndRecentTurn(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-compacted.fxcp")
+	requireOK(t, err)
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.RestoreEngineCheckpoint(data))
+	for range 2 {
+		context := s.ContextMessages()
+		if len(context) != 3 || !strings.Contains(context[0].Content, "Earlier work selected the parser.") || context[1].Content != "keep this turn" || context[2].Content != "kept answer" {
+			t.Fatalf("restored context: %+v", context)
+		}
+		encoded, err := s.EngineCheckpoint()
+		requireOK(t, err)
+		h, _, err := decodeEngineHistory(encoded)
+		requireOK(t, err)
+		if len(h.History) != 2 || h.History[0].Removed != 7 || h.History[0].Compactions != 3 {
+			t.Fatal("lost original compaction counts")
+		}
+		s = NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(encoded))
+	}
+}
+
+func TestNativeCompactedCheckpointResume(t *testing.T) {
+	for _, gateway := range []bool{false, true} {
+		s := NewEphemeral(t.TempDir())
+		for _, m := range []model.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "one"}, {Role: "user", Content: "second"}, {Role: "assistant", Content: "two"}} {
+			requireOK(t, s.Append(m))
+		}
+		if gateway {
+			requireOK(t, s.SaveGatewayCheckpoint(0, 2, model.Message{Content: "handoff", Gateway: &model.GatewayReplay{Model: "fixture", ReasoningAnchor: "high", Parts: []json.RawMessage{json.RawMessage(`{"type":"custom","kind":"openai.compaction","providerOptions":{"openai":{"itemId":"saved"}}}`)}}}))
+		} else {
+			requireOK(t, s.SaveCheckpoint(0, 2, "handoff", CompactionFollowUp{}, ""))
+		}
+		b, err := s.EngineCheckpoint()
+		requireOK(t, err)
+		dst := NewEphemeral(t.TempDir())
+		requireOK(t, dst.RestoreEngineCheckpoint(b))
+		view := dst.ContextMessages()
+		if len(view) != 3 || view[1].Content != "second" || view[2].Content != "two" {
+			t.Fatalf("retained turns: %+v", view)
+		}
+		if gateway {
+			if view[0].Gateway == nil || view[0].Content != "" || view[0].Gateway.ReasoningAnchor != "high" || !strings.Contains(string(view[0].Gateway.Parts[0]), "saved") || !strings.Contains(view[0].ReplayFallback, "handoff") {
+				t.Fatalf("lost provider summary: %+v", view[0])
+			}
+		} else if !strings.Contains(view[0].Content, "handoff") || strings.Contains(view[0].Content, "available with read_tool_result") {
+			t.Fatalf("bad portable summary: %s", view[0].Content)
+		}
+	}
+}
+
+func TestCheckpointCompactionInsideCompletedToolTurn(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	for _, m := range []model.Message{
+		{Role: "user", Content: "fix parser"},
+		{Role: "assistant", Calls: []model.Call{{ID: "before", Name: "read_file", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "before", Content: "archived file bytes"},
+		{Role: "assistant", Calls: []model.Call{{ID: "after", Name: "read_file", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "after", Content: "retained file bytes"},
+		{Role: "assistant", Content: "fixed"},
+	} {
+		requireOK(t, s.Append(m))
+	}
+	requireOK(t, s.SaveCheckpoint(0, 3, "parser examined", CompactionFollowUp{}, ""))
+	b, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	dst := NewEphemeral(t.TempDir())
+	requireOK(t, dst.RestoreEngineCheckpoint(b))
+	h := dst.ContextMessages()
+	if len(h) != 5 || h[1].Content != "fix parser" || len(h[2].Calls) != 1 || h[2].Calls[0].ID != "after" || h[3].Content != "retained file bytes" || h[4].Content != "fixed" {
+		t.Fatalf("in-turn resume: %+v", h)
+	}
+	if bytes.Contains(b, []byte("archived file bytes")) {
+		t.Error("checkpoint included archived tool output")
 	}
 }

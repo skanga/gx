@@ -389,8 +389,7 @@ gx writes FXCP version 2 for self-contained history and version 3 when the
 history records images dropped from the session. To restore an fx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an
-`ArrayBuffer` or typed view, synchronously or asynchronously. Use the saved
-session ID to reopen compacted history.
+`ArrayBuffer` or typed view, synchronously or asynchronously. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.
 
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is

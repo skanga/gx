@@ -17,8 +17,9 @@ import (
 // ArchiveAfter is the number of visible turns preceding the summary.
 // End on the enclosing checkpoint can point further back, to a retained turn.
 type fxCheckpoint struct {
-	blockText string
-	keptTurns uint64
+	PortableCounts *compactionCounts `json:",omitempty"`
+	blockText      string
+	keptTurns      uint64
 	// Set when the journal wrote this checkpoint between two turns.
 	// A fork ending at this message boundary predates the checkpoint.
 	AfterFinishedMessages int `json:",omitempty"`
@@ -348,7 +349,11 @@ func (state snapshot) includeFXSummaries(d *Detail) {
 		}
 		n := min(c.FX.ArchiveAfter, len(d.History))
 		history = append(history, d.History[at:n]...)
-		history = append(history, InspectTurn{Kind: "compacted_summary", CompactedSummary: &CompactedSummary{Summary: c.Notes, Removed: n, Compactions: i + 1}})
+		summary := &CompactedSummary{Summary: c.Notes, Removed: n, Compactions: i + 1}
+		if counts := c.FX.PortableCounts; counts != nil {
+			summary.Removed, summary.Compactions = counts.Removed, counts.Count
+		}
+		history = append(history, InspectTurn{Kind: "compacted_summary", CompactedSummary: summary})
 		at = n
 	}
 	if history != nil {

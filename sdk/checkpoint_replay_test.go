@@ -349,3 +349,45 @@ func TestFXDroppedImageCheckpoint(t *testing.T) {
 		t.Fatalf("sent %d requests", requests)
 	}
 }
+
+func TestSDKReopensCompactedSession(t *testing.T) {
+	data, err := os.ReadFile("../internal/session/testdata/engine-v2-compacted.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", APIKey: "fixture", Checkpoint: data, HTTPClient: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range []string{"Earlier work selected the parser.", "keep this turn", "kept answer", "continue from here"} {
+			if bytes.Count(b, []byte(s)) != 1 {
+				t.Fatalf("wrong occurrence count for %q in resumed request", s)
+			}
+		}
+		requests++
+		return response(r, `{"choices":[{"delta":{"content":"continued"},"finish_reason":"stop"}]}`), nil
+	})}}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.SessionID = e.ID()
+	opts.Checkpoint = nil
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	answer, err := e.Prompt(context.Background(), "continue from here")
+	if err != nil || answer != "continued" || requests != 1 {
+		t.Fatalf("resume: answer %q requests %d error %v", answer, requests, err)
+	}
+}

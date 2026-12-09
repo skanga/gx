@@ -12,17 +12,18 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
-	FX            *fxCheckpoint        `json:",omitempty"`
-	RuntimeBase   string               `json:",omitempty"`
-	RuntimeUpdate string               `json:",omitempty"`
-	Gateway       *model.GatewayReplay `json:",omitempty"`
-	WorkNotes     map[int]string       `json:",omitempty"`
-	ToolNotes     map[int]string       `json:",omitempty"`
-	Entries       []ledgerEntry        `json:",omitempty"`
-	Folded        bool                 `json:",omitempty"`
-	WithinTurn    bool                 `json:",omitempty"`
-	End           int
-	Notes         string
+	FX               *fxCheckpoint        `json:",omitempty"`
+	RuntimeBase      string               `json:",omitempty"`
+	RuntimeUpdate    string               `json:",omitempty"`
+	Gateway          *model.GatewayReplay `json:",omitempty"`
+	WorkNotes        map[int]string       `json:",omitempty"`
+	ToolNotes        map[int]string       `json:",omitempty"`
+	Entries          []ledgerEntry        `json:",omitempty"`
+	Folded           bool                 `json:",omitempty"`
+	KeptGatewayTurns *int                 `json:",omitempty"`
+	WithinTurn       bool                 `json:",omitempty"`
+	End              int
+	Notes            string
 }
 
 // A fork or recovery reports the history restored for the next request.
@@ -446,12 +447,12 @@ func checkpointHistory(state snapshot) []model.Message {
 		}
 	}
 	for i := first; i < len(state.Checkpoints); i++ {
-		history = append(history, renderCheckpoint(state, i)...)
+		history = append(history, renderCheckpoint(state, i, true)...)
 	}
 	return history
 }
 
-func renderCheckpoint(state snapshot, index int) []model.Message {
+func renderCheckpoint(state snapshot, index int, archiveReferences bool) []model.Message {
 	var history []model.Message
 	c := state.Checkpoints[index]
 	if c.FX != nil {
@@ -482,7 +483,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 	if c.Folded && openUser >= 0 && openUser < start {
 		history = appendPromptContext(history, state.Messages[openUser])
 	}
-	if c.Folded {
+	if archiveReferences && c.Folded {
 		fmt.Fprintf(&b, "Earlier compactions L1 through L%d are available with read_tool_result. Search by text or open a record by ID.\n", index)
 	}
 	turns, tools := 0, 0
@@ -492,7 +493,7 @@ func renderCheckpoint(state snapshot, index int) []model.Message {
 		}
 		tools += len(m.Calls)
 	}
-	if turns > 0 {
+	if archiveReferences && turns > 0 {
 		fmt.Fprintf(&b, "Saved turns M1 through M%d", turns)
 		if tools > 0 {
 			fmt.Fprintf(&b, " and tool calls T1 through T%d", tools)
@@ -759,6 +760,18 @@ func (s *Session) saveCheckpoint(start, end int, notes string, follow Compaction
 	}
 	withinTurn := !atTurnStart && (next.Messages[end-1].Role == "tool" || block != nil && completedCheckpointExchange(next.Messages[:end]))
 	checkpoint := Checkpoint{Gateway: block, End: end, Notes: summary, Entries: entries, WorkNotes: works, ToolNotes: tools, Folded: start > 0 && (!s.memory || block != nil), WithinTurn: withinTurn}
+	if block != nil {
+		kept := 0
+		for _, m := range next.Messages[end:] {
+			if m.Role == "user" {
+				kept++
+			}
+		}
+		if withinTurn && end < len(next.Messages) && next.Messages[end].Role != "user" {
+			kept++
+		}
+		checkpoint.KeptGatewayTurns = &kept
+	}
 	base, latest := runtimeHistory(next)
 	checkpoint.RuntimeBase = base
 	if block == nil {
