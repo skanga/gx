@@ -9285,7 +9285,10 @@ def check_gateway_termination():
     t.expect(b"next try in 4s")
     t.expect(b"Replacement answer.")
     t.close(finished=True)
-    assert len(termination_requests) == 4 and all(p == termination_requests[0] for p in termination_requests)
+    assert len(termination_requests) == 4
+    assert termination_requests[0] == termination_requests[1] == termination_requests[2]
+    assert termination_requests[3][:-1] == termination_requests[0]
+    assert "gx did not execute that call" in json.dumps(termination_requests[3][-1])
     assert not (repo / "discarded-finish.txt").exists()
     lines = (state / "logs" / "trace.log").read_text().splitlines()
     events = [line for line in lines if "[gateway] event=sse_termination" in line]
@@ -9457,6 +9460,9 @@ def check_gateway_retry_trace():
     assert "selected_model=native-model route=native-model fast_mode=true attempt=1 http_status=200" in rows[0]
     assert rows[0].endswith("finish_reason=error saw_content=false saw_tool_start=false retry=true detail=provider_error: first route failure")
     assert rows[1].endswith("attempt=2 http_status=200 finish_reason=error saw_content=true saw_tool_start=true retry=true detail=gateway_stream_timeout: exceeded duration ([redacted])")
+    assert other_requests[start] == other_requests[start+1] == other_requests[start+2][:-1]
+    note = other_requests[start+2][-1]
+    assert note["role"] == "user" and "gx did not execute that call" in json.dumps(note)
     block = event("invalid_request_error","Output blocked by content filtering policy")
     other_replies.extend([[tool,block]]*4)
     result = ask("Exercise automatic filter retries.",b'"exit_code":1',False)
@@ -9487,6 +9493,36 @@ def check_gateway_retry_trace():
     assert len(records("content_filter_resend")) == 6
     log = trace.read_text()
     assert all(value not in log for value in ("private partial text","private-tool-id","other-fixture"))
+
+    target = repo / "regenerate-edit.txt"
+    target.write_text("original line\n")
+    args = {"path":target.name,"old_string":"original line","new_string":"updated line"}
+    edit = {"type":"tool-call","toolCallId":"replacement","toolName":"edit_file","input":args}
+    start = len(other_requests)
+    other_replies.extend([
+        [{"type":"tool-input-start","id":"abandoned","toolName":"edit_file"},
+         {"type":"tool-input-delta","id":"abandoned","delta":json.dumps(args)[:-2]}],
+        [edit,finish("tool-calls")],
+        [{"type":"text-delta","delta":"Edit recovered."},finish("stop")],
+    ])
+    result = ask("Update the original line.",b'"final_output":"Edit recovered."',True)
+    assert len(other_requests) == start+3
+    assert other_requests[start+1] == [*other_requests[start],note]
+    assert other_requests[start+2][-1]["role"] == "tool" and note not in other_requests[start+2]
+    assert len(result["tool_calls"]) == 1 and target.read_text() == "updated line\n"
+
+    before = set(state.glob("sessions/*/*.json"))
+    other_replies.append([tool,event("provider_error","lost request"),finish("error")])
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Resume the provisional call after restart.")
+    t.expect(b"next try in 1s")
+    t.close(kill=True)
+    saved, = set(state.glob("sessions/*/*.json")) - before
+    other_replies.append([{"type":"text-delta","delta":"Recovered after restart."},finish("stop")])
+    t = Terminal(model="native-model",extra_env=env,flags=("--resume",saved.stem),first_output=b"Recovered after restart.")
+    t.expect(b"gx> ")
+    t.close()
+    assert other_requests[-1][-1] == note
 
 check_gateway_retry_trace()
 def check_google_daily_limit():

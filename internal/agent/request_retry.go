@@ -343,7 +343,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if r.SubscriptionAccount != "" {
 			attemptCtx = provider.WithSubscriptionAccount(attemptCtx, r.SubscriptionAccount)
 		}
-		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
+		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, regenerateLocalCall: r.RegenerateLocalCall})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
@@ -397,6 +397,11 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 				}
 			}
 			return reply, err
+		}
+		if route != nil {
+			if localOnly, observed := route.UnexecutedLocalCalls(); observed {
+				r.RegenerateLocalCall = localOnly
+			}
 		}
 		if firstFailure.IsZero() {
 			firstFailure = time.Now()

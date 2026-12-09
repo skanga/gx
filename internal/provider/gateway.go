@@ -154,13 +154,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	inputs := map[string]*pending{}
 	var inputOrder []string
 	var failure gatewayFailure
-	var sawTool bool
+	var sawTool, sawHosted bool
 	routeFailure := func(reason string, err error) error {
 		var retry *model.RetryFailure
 		if errors.As(err, &retry) && retry.Cause == "content_filter" {
 			reason = "content-filter"
 		}
-		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: sawTool}
+		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: sawTool, sawHosted: sawHosted}
 	}
 	traceEnd := func(cause, reason string) {
 		trace := debugtrace.OpenContext(ctx, "")
@@ -176,7 +176,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if failure.rank > gatewayUncoded {
 			return zero, routeFailure("error", failure.err)
 		}
-		return zero, incompleteStream()
+		return zero, routeFailure("", incompleteStream())
 	}
 	for {
 		data, err := reader.next()
@@ -192,7 +192,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		}
 		if err != nil {
 			traceEnd("read_failure", "(none)")
-			return zero, streamReadFailure(err)
+			return zero, routeFailure("", streamReadFailure(err))
 		}
 		var event struct {
 			Type, ID, Delta, Kind   string
@@ -275,6 +275,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		case "tool-input-start":
 			sawTool = true
+			sawHosted = sawHosted || hostedOnWire
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
@@ -382,6 +383,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			delete(replay.latest, segmentKey{"text", ""})
 			if hosted {
+				sawHosted = true
 				call := model.Call{ID: id, Name: toolName, Arguments: raw}
 				if !jsonwire.ValidWithinDepth(raw, 256) {
 					return zero, errors.New("MalformedProviderToolArguments")

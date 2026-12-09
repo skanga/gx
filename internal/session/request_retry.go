@@ -9,6 +9,7 @@ import (
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
 type RequestRetry struct {
+	RegenerateLocalCall bool `json:",omitempty"`
 	ServerStreak        int
 	FilterResends       int
 	AwaitFilterChoice   bool

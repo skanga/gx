@@ -262,16 +262,21 @@ func (failure gatewayFailure) finish(data, reason string) error {
 // GatewayStreamFailure carries observations from one HTTP 200 stream to the
 // agent, which decides whether the same request will be sent again.
 type GatewayStreamFailure struct {
-	cause                           error
-	selected, route, finish, detail string
-	fast, sawContent, sawTool       bool
+	cause                                error
+	selected, route, finish, detail      string
+	fast, sawContent, sawTool, sawHosted bool
 }
 
 func (f *GatewayStreamFailure) Error() string { return f.cause.Error() }
 func (f *GatewayStreamFailure) Unwrap() error { return f.cause }
 
+// UnexecutedLocalCalls reports whether the failed stream attempted only local tools.
+func (f *GatewayStreamFailure) UnexecutedLocalCalls() (localOnly, observed bool) {
+	return f.sawTool && !f.sawHosted, f.sawTool
+}
+
 func (f *GatewayStreamFailure) Trace(ctx context.Context, profile string, attempt int, retry bool) {
-	if f == nil {
+	if f == nil || f.finish == "" {
 		return
 	}
 	trace := debugtrace.OpenContext(ctx, profile)

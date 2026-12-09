@@ -1183,7 +1183,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					stream(text)
 				}
 			}
-			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, history, requestTools, delta, progress)
+			sent := history
+			if attempt.regenerateLocalCall {
+				sent = append(slices.Clip(history), model.Message{Role: "user", Content: "The previous response ended during an incomplete tool call. gx did not execute that call. Recreate it only if it is still needed."})
+			}
+			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, sent, requestTools, delta, progress)
 			if err == nil || errors.Is(err, model.ErrOutputLimit) {
 				restart()
 			}

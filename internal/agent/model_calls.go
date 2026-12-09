@@ -11,11 +11,12 @@ import (
 )
 
 type requestAttempt struct {
-	number          int
-	automatic       bool
-	summaryFallback bool
-	prefixProvider  prefixCompactor
-	prefixAnchor    string
+	number              int
+	regenerateLocalCall bool
+	automatic           bool
+	summaryFallback     bool
+	prefixProvider      prefixCompactor
+	prefixAnchor        string
 }
 
 type turnProgress struct {
