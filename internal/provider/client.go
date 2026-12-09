@@ -429,7 +429,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	var usable uint64
 	var supported *bool
-	if rebuilt || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
+	catalogFast := fast && (c.Protocol == "gateway" || c.Protocol == "codex") && c.Connection == nil
+	if rebuilt || catalogFast || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -444,9 +445,15 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			history = c.projectVisionReferences(name, history)
 		} else if (supported == nil || !*supported) && hasPromptImages(history[current:]) {
 			if supported == nil {
+				if line := c.catalogConnectionLine(ctx); line != "" {
+					return zero, &model.ImageCatalogFailure{Diagnostic: line}
+				}
 				return zero, model.ImageCapabilityUnavailable
 			}
 			return zero, model.NativeImageUnavailable
+		}
+		if purpose == conversationRequest && supported == nil {
+			c.reportCatalogFallback(ctx, hasPromptImages(history[:current]), hasToolImages(history), catalogFast)
 		}
 		history = projectEarlierImages(history, current, supported)
 		history = projectToolImageRoute(history, supported, c.textOnlyModel(name))

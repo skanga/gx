@@ -600,6 +600,9 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string) (runErr error) {
+	if p, ok := a.Provider.(*provider.Client); ok {
+		ctx = p.WithTurnCatalog(ctx, a.operationalNotice)
+	}
 	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
 		if err := p.ValidateTurnSpeed(ctx); err != nil {
 			return err
@@ -864,7 +867,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		ownsTurn = true
 		if fresh && !model.ImagePlaceholdersOnly(prompt, images) {
-			if finish := a.startTitle(ctx, prompt); finish != nil {
+			if finish := a.startTitle(ctx, prompt, len(images) > 0); finish != nil {
 				defer finish()
 			}
 		}

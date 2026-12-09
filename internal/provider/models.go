@@ -112,10 +112,30 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 	}
 	cached := c.currentCatalog()
 	if cached == nil {
+		state := c.turnCatalog(ctx)
+		if state != nil {
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			if catalog := c.currentCatalog(); catalog != nil {
+				return catalog.models[id], nil
+			}
+			if state.failure != nil && time.Now().Before(state.retryAt) {
+				return Capabilities{}, ctx.Err()
+			}
+		}
 		if _, err := c.Models(ctx); err != nil {
+			if state != nil && ctx.Err() == nil {
+				state.failure = err
+				state.delay = min(5*time.Minute, max(5*time.Second, 2*state.delay))
+				state.retryAt = time.Now().Add(state.delay)
+			}
 			// Without advertised levels the provider chooses its default.
 			// A later turn can retry the catalog independently.
 			return Capabilities{}, ctx.Err()
+		}
+		if state != nil {
+			state.failure = nil
+			state.delay = 0
 		}
 		cached = c.currentCatalog()
 		if cached == nil {

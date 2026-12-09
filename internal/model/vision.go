@@ -20,6 +20,13 @@ func (e ImagePromptError) Error() string {
 	return "this model does not accept inline images and no vision fallback is available"
 }
 
+type ImageCatalogFailure struct{ Diagnostic string }
+
+func (e *ImageCatalogFailure) Error() string {
+	return e.Diagnostic + "\n" + ImageCapabilityUnavailable.Error()
+}
+func (*ImageCatalogFailure) Unwrap() error { return ImageCapabilityUnavailable }
+
 type requiredVisionKey struct{}
 
 func RequireVision(ctx context.Context) context.Context {

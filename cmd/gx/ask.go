@@ -708,6 +708,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	var imageErr model.ImagePromptError
 	if errors.As(err, &imageErr) {
+		var catalog *model.ImageCatalogFailure
+		if errors.As(err, &catalog) {
+			fmt.Fprintln(os.Stderr, catalog.Diagnostic)
+		}
 		result.Exit, result.Error = 1, string(imageErr)
 		result.Partial = result.Output != "" && result.Final == ""
 		if writeErr := o.writeResult(result); writeErr != nil {

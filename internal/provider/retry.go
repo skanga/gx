@@ -15,6 +15,8 @@ import (
 	"gx/internal/model"
 )
 
+var errProviderConnection = errors.New("provider connection failed")
+
 func connectionFailure(err error) error {
 	var timed *phaseTimeout
 	if errors.As(err, &timed) {
@@ -24,16 +26,15 @@ func connectionFailure(err error) error {
 		}
 		return &model.RetryFailure{Cause: "dropped", Label: label, Err: timed}
 	}
-	failure := errors.New("provider connection failed")
 	var dns *net.DNSError
 	if errors.As(err, &dns) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.EADDRNOTAVAIL) {
-		return &model.RetryFailure{Cause: "offline", Label: "Offline", Err: failure}
+		return &model.RetryFailure{Cause: "offline", Label: "Offline", Err: errProviderConnection}
 	}
 	var ne net.Error
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.As(err, &ne) && ne.Timeout() {
-		return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: failure}
+		return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: errProviderConnection}
 	}
-	return failure
+	return errProviderConnection
 }
 
 func streamReadFailure(err error) error {

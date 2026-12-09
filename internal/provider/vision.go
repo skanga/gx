@@ -26,6 +26,13 @@ func (c *Client) VisionRoute(ctx context.Context) (string, bool) {
 	return c.Connection.VisionModel, c.textOnlyModel(c.Model)
 }
 
+// CanRoutePromptImages lets auxiliary work wait for an image prompt to pass
+// the same capability check as the conversation request.
+func (c *Client) CanRoutePromptImages(ctx context.Context) bool {
+	caps, err := c.modelCapabilities(ctx, c.Model)
+	return err == nil && (c.textOnlyModel(c.Model) || caps.ImageInput != nil && *caps.ImageInput)
+}
+
 // UnavailableVisionResult explains an out-of-route tool call to the model.
 func (c *Client) UnavailableVisionResult(ctx context.Context) string {
 	caps, _ := c.modelCapabilities(ctx, c.Model)

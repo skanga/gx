@@ -31,7 +31,30 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(credits))}, nil
 	}
+	if log := os.Getenv("GX_TEST_IMAGE_REQUEST_LOG"); log != "" {
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintln(f, r.URL.Path)
+		if r.Method == http.MethodPost {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				f.Close()
+				return nil, err
+			}
+			fmt.Fprintln(f, string(raw))
+			r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		}
+		f.Close()
+	}
 	if r.URL.Path == "/coding-agent/v1/models" {
+		switch os.Getenv("GX_TEST_MARKED_CATALOG") {
+		case "vision":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["vision"]}]}`))}, nil
+		case "503":
+			return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("catalog unavailable"))}, nil
+		}
 		if os.Getenv("GX_TEST_MARKED_CATALOG") == "offline" {
 			return nil, errors.New("catalog offline")
 		}
@@ -267,5 +290,59 @@ func TestGatewayForbiddenAsk(t *testing.T) {
 				t.Fatal("unexpected pass update", string(saved), err)
 			}
 		})
+	}
+}
+
+func TestGatewayCatalogFailureWithImages(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "pixel.png"), []byte(decodedPixel(pngPixel)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(catalog string, flags ...string) (askResult, string, string) {
+		t.Helper()
+		log := filepath.Join(t.TempDir(), "requests")
+		args := []string{"-test.run=^TestAskProcess$", "--", "-provider", "gateway", "-model", "fixture", "ask", "--json"}
+		args = append(args, flags...)
+		cmd := exec.Command(os.Args[0], append(args, "inspect")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "GX_TEST_MARKED_CATALOG="+catalog, "GX_TEST_IMAGE_REQUEST_LOG="+log, "GX_TEST_FINAL_REPLY=hello")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		var result askResult
+		if json.Unmarshal(out, &result) != nil || cmd.ProcessState.ExitCode() != result.Exit {
+			t.Fatalf("exit=%v stdout=%s stderr=%s", err, out, stderr.String())
+		}
+		requests, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(requests), "/coding-agent/v1/models\n"); n != 1 {
+			t.Errorf("catalog=%s requests=%s", catalog, requests)
+		}
+		return result, stderr.String(), string(requests)
+	}
+	for _, failure := range []string{"offline", "503"} {
+		r, diag, requests := run(failure, "--image", "pixel.png", "--no-save")
+		expected := ""
+		if failure == "offline" {
+			expected = "gx couldn't connect to AI Gateway to load the model catalog, so it couldn't confirm that this model accepts images. Check your network connection or firewall.\n"
+		}
+		if r.Error != "ModelImageCapabilityUnavailable" || diag != expected || strings.Contains(requests, "/v4/ai/language-model") {
+			t.Errorf("attached: %s %q %s", r.Error, diag, requests)
+		}
+	}
+	first, _, _ := run("vision", "--image", "pixel.png")
+	if first.Final != "hello" || first.Session == "" {
+		t.Fatal(first)
+	}
+	for _, failure := range []string{"offline", "503"} {
+		r, diag, requests := run(failure, "--resume", first.Session, "--fast")
+		if strings.Contains(requests, pngPixel) || !strings.Contains(requests, "Image #1 was not sent with this request") || strings.Contains(requests, `"speed":"fast"`) {
+			t.Errorf("incorrect outgoing request: %s", requests)
+		}
+		if r.Final != "hello" || strings.Count(diag, "aren't reaching the model") != 1 || !strings.Contains(diag, "fast mode is off") && !strings.Contains(diag, "Fast mode is unavailable") {
+			t.Errorf("resumed: %s %q", r.Final, diag)
+		}
 	}
 }

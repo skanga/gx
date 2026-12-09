@@ -14,7 +14,7 @@ type titleProvider interface {
 	GenerateTitle(context.Context, string, string) (string, error)
 }
 
-func (a *Agent) startTitle(ctx context.Context, prompt string) func() {
+func (a *Agent) startTitle(ctx context.Context, prompt string, hasImages bool) func() {
 	p, ok := a.Provider.(titleProvider)
 	if !ok {
 		return nil
@@ -39,6 +39,11 @@ func (a *Agent) startTitle(ctx context.Context, prompt string) func() {
 			end--
 		}
 		excerpt = excerpt[:end]
+	}
+	if hasImages {
+		if route, ok := a.Provider.(interface{ CanRoutePromptImages(context.Context) bool }); ok && !route.CanRoutePromptImages(ctx) {
+			return nil
+		}
 	}
 	s := a.Session
 	titleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
