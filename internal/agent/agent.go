@@ -738,6 +738,16 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	turnWorkspace.WebEvents.Progress = a.MCPProgress
 	turnWorkspace.ContextNotice = a.ContextNotice
+	turnWorkspace.SkillDiagnostic = func(summary string) {
+		switch {
+		case a.SkillDiagnostic != nil:
+			a.SkillDiagnostic(summary + "\n")
+		case a.ContextNotice != nil:
+			a.ContextNotice(summary)
+		case a.Print != nil:
+			a.Print(summary + "\n")
+		}
+	}
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
 	if len(uris) > 0 {
 		note, err := turnWorkspace.ResourceInstructions(uris)

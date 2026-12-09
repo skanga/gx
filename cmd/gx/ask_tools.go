@@ -445,7 +445,7 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 				label = strings.TrimSpace(verb + " toolbox " + printableSetting(*args.Search))
 			case args.Open != "":
 				kind, key = "tool open", args.Open
-				if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || strings.HasPrefix(result, "<skill_content "))) {
+				if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || workspace.IsSkillContent(result))) {
 					kind = "skill open"
 				}
 				verb := "Opened"

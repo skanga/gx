@@ -30,6 +30,7 @@ type Workspace struct {
 	WebArtifacts          webfetch.ArtifactStore
 	fetchCache            *webfetch.Cache
 	ContextNotice         func(string)
+	SkillDiagnostic       func(string)
 	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
 	AttachmentCatalog     func() []model.Image
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)

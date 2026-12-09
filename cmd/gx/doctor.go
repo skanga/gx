@@ -59,6 +59,27 @@ func (d *diagnosis) add(group, name, status, detail, fix string) {
 	}
 }
 
+func (d *diagnosis) skillCheck(issue workspace.SkillDiagnostic) {
+	place := issue.Path
+	if issue.ModName != "" {
+		place = "mod " + issue.ModName + ": " + place
+	}
+	var detail, fix string
+	switch issue.Cause {
+	case "incomplete_root":
+		detail, fix = "could not be read, so some skills may be missing", "fix access to that folder"
+	case "linked_candidate_unavailable":
+		detail, fix = "was skipped: its link does not lead to a readable folder", "repair or remove the link"
+	case "unreadable":
+		detail, fix = "was skipped: SKILL.md cannot be read", "fix the file type or permissions of SKILL.md"
+	case "frontmatter_too_long":
+		detail, fix = "was skipped: its frontmatter is too large", "shorten its name and description"
+	default:
+		detail, fix = "was skipped: its SKILL.md frontmatter is invalid", "use one safe name and a short description in its frontmatter"
+	}
+	d.add("Config", "skills", "warn", place+" "+detail, fix)
+}
+
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -79,9 +100,10 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		for _, warning := range w.SettingsWarnings {
 			d.add("Config", "config", "warn", warning, "check the effort setting in settings.json")
 		}
-		_, notes := w.DiscoverSkills()
-		for _, note := range notes {
-			d.add("Config", "skill", "warn", note, "review the skill file")
+		_, diagnostics, release := w.DiscoverSkillsPinned()
+		release()
+		for _, issue := range diagnostics.Items {
+			d.skillCheck(issue)
 		}
 	}
 	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")

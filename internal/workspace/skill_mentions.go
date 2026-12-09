@@ -230,6 +230,14 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 	if len(requests) == 0 {
 		return "", nil
 	}
+	var discoveryNotice string
+	if len(catalog) > 0 {
+		discoveryNotice = catalog[0].discoveryNotice
+	} else {
+		_, diagnostics, release := w.DiscoverSkillsPinned()
+		discoveryNotice = diagnostics.Summary()
+		release()
+	}
 	loaded := 0
 	var out strings.Builder
 	out.WriteString("Explicitly invoked skill content for this query:\nUse every successfully loaded skill for this query. Report blocked or ambiguous requests.\nFollow each skill's complete instructions and required resources before substantive work.\nIf a skill cannot be followed, state the blocker instead of silently substituting another workflow.\n")
@@ -237,6 +245,9 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		name := request.Name
 		if err := ctx.Err(); err != nil {
 			return "", err
+		}
+		if discoveryNotice != "" {
+			out.WriteString(discoveryMarker)
 		}
 		var matches []Skill
 		for _, s := range catalog {
@@ -259,7 +270,7 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		action, err := w.prepareSkillRead(model.Call{}, &skillRead{skill: matches[0], resource: "SKILL.md"})
 		var body string
 		if err == nil {
-			body, err = action.loadSkill(emergencyContextBytes)
+			body, err = action.readSkillContent(emergencyContextBytes)
 		}
 		if err == nil {
 			loaded++
@@ -272,6 +283,13 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		}
 		out.WriteString(body)
 		out.WriteByte('\n')
+	}
+	if discoveryNotice != "" && ctx.Err() == nil {
+		if w.SkillDiagnostic != nil {
+			w.SkillDiagnostic(discoveryNotice)
+		} else if notice != nil {
+			notice(discoveryNotice + "\n")
+		}
 	}
 	if notice != nil && ctx.Err() == nil {
 		switch {

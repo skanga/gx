@@ -251,3 +251,47 @@ func TestStatusAndDoctorReportWorkspaceHooks(t *testing.T) {
 	}
 	expect(hookSummary{Enabled: true, Problems: 2, TrustRefused: true}, "0 (0 trusted, 0 waiting for trust, 2 problems; the trust file was refused)", "warn")
 }
+
+func TestDoctorListsEverySkippedSkill(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		dir := filepath.Join(repo, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: a/../x\n---\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_BASE_URL=http://127.0.0.1:1", "HOME="+home, "USERPROFILE="+home, "GX_HOME="+filepath.Join(home, "state"))
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	var report diagnosis
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, check := range report.Checks {
+		if check.Name != "skills" {
+			continue
+		}
+		if check.Status != "warn" || !strings.Contains(check.Detail, filepath.Join(repo, ".agents", "skills")) || !strings.Contains(check.Detail, "SKILL.md frontmatter is invalid") || check.Fix != "use one safe name and a short description in its frontmatter" {
+			t.Fatalf("%+v", check)
+		}
+		count++
+	}
+	if count != 5 {
+		t.Fatalf("expected five skill rows, got %d", count)
+	}
+}

@@ -243,6 +243,8 @@ func TestBoundSkillsWithOrdinaryPrompt(t *testing.T) {
 }
 
 func TestSkillResourceLimitNotices(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	w := testWorkspace(t)
 	const path = ".gx/skills/notices/SKILL.md"
 	const resource = "help&notes.txt"

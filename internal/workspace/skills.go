@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/safepath"
 )
@@ -26,6 +27,7 @@ type Skill struct {
 	location           string
 	candidate, primary string
 	identity           os.FileInfo
+	discoveryNotice    string
 }
 
 // MenuGroup orders equally ranked matches without changing discovery precedence.
@@ -132,13 +134,76 @@ func (w *Workspace) SkillCatalog() []Skill {
 func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
 	skills, diagnostics, release := w.DiscoverSkillsPinned()
 	defer release()
-	return skills, diagnostics.Messages
+	if summary := diagnostics.Summary(); summary != "" {
+		return skills, []string{summary}
+	}
+	return skills, nil
 }
 
 type SkillDiagnostics struct {
-	Messages          []string
-	skippedCandidates int
-	incompleteRoots   int
+	Messages                           []string
+	Items                              []SkillDiagnostic
+	skippedCandidates, incompleteRoots int
+}
+
+type SkillDiagnostic struct {
+	Path, ModName, Cause string
+}
+
+func (d *SkillDiagnostics) record(root skillRoot, path, cause string) {
+	d.Items = append(d.Items, SkillDiagnostic{Path: path, ModName: root.modName, Cause: cause})
+	if cause == "incomplete_root" {
+		d.incompleteRoots++
+	} else {
+		d.skippedCandidates++
+	}
+}
+
+func (d SkillDiagnostic) summary() string {
+	path := d.Path
+	path = model.ContextScalar(path)
+	if len(path) > 4096 {
+		end := 4096
+		for !utf8.RuneStart(path[end]) {
+			end--
+		}
+		path = path[:end]
+		if amp := strings.LastIndexByte(path, '&'); amp >= 0 && !strings.Contains(path[amp:], ";") {
+			path = path[:amp]
+		}
+		path += "..."
+	}
+	switch d.Cause {
+	case "incomplete_root":
+		return fmt.Sprintf("inventory incomplete because root \"%s\" could not be read, so an unknown number of skills may be missing; fix access to the root and reload skills", path)
+	case "linked_candidate_unavailable":
+		return fmt.Sprintf("candidate \"%s\" was skipped because its linked skill directory could not be resolved to an authorized readable directory; repair or remove the link, or authorize its external location, then reload skills", path)
+	case "unreadable":
+		return fmt.Sprintf("candidate \"%s\" was skipped because SKILL.md is unreadable or not a regular file; fix the file type or access, then reload skills", path)
+	case "frontmatter_too_long":
+		return fmt.Sprintf("candidate \"%s\" was skipped because its frontmatter exceeds the supported %d-byte metadata header; shorten the name/description header, then reload skills", path, maxSkillHeader)
+	default:
+		return fmt.Sprintf("candidate \"%s\" was skipped because its metadata is invalid (%s); use one safe name and an optional inline description or a >, >-, or | block, then reload skills", path, d.Cause)
+	}
+}
+
+func (d SkillDiagnostics) Summary() string {
+	if len(d.Items) == 0 {
+		return ""
+	}
+	var items []string
+	for _, item := range d.Items[:min(4, len(d.Items))] {
+		items = append(items, item.summary())
+	}
+	msg := "skill discovery warning: " + strings.Join(items, "; ")
+	if extra := len(d.Items) - len(items); extra > 0 {
+		suffix := "s"
+		if extra == 1 {
+			suffix = ""
+		}
+		msg += fmt.Sprintf("; %d additional diagnostic%s omitted", extra, suffix)
+	}
+	return msg
 }
 
 func (d SkillDiagnostics) MenuWarning() string {
@@ -166,7 +231,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 		if !ok {
 			if info, err := os.Lstat(root.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 				warn(root.path)
-				diagnostics.incompleteRoots++
+				diagnostics.record(root, root.path, "incomplete_root")
 			}
 			continue
 		}
@@ -178,7 +243,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 		}
 		if err != nil {
 			if !os.IsNotExist(err) {
-				diagnostics.incompleteRoots++
+				diagnostics.record(root, root.path, "incomplete_root")
 				diagnostics.Messages = append(diagnostics.Messages, fmt.Sprintf("Unable to read skill root %q.", root.path))
 			}
 			continue
@@ -192,7 +257,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 			candidate, ok := w.skillPath(logical, root)
 			if !ok && entry.Type()&os.ModeSymlink != 0 {
 				warn(logical)
-				diagnostics.skippedCandidates++
+				diagnostics.record(root, logical, "linked_candidate_unavailable")
 			}
 			if !ok || seen[candidate] {
 				continue
@@ -201,19 +266,23 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 			if !ok {
 				if info, err := os.Lstat(filepath.Join(candidate, "SKILL.md")); err == nil && info.Mode()&os.ModeSymlink != 0 {
 					warn(filepath.Join(logical, "SKILL.md"))
-					diagnostics.skippedCandidates++
+					diagnostics.record(root, logical, "unreadable")
 				}
 				continue
 			}
-			name, description, summary, identity := w.skillMetadata(primary, entry.Name())
-			if name == "" {
-				diagnostics.skippedCandidates++
+			seen[candidate] = true
+			name, description, summary, identity, cause := w.skillMetadata(primary, entry.Name())
+			if cause != "" {
+				diagnostics.record(root, logical, cause)
 				continue
 			}
-			seen[candidate] = true
 			location, _ := w.relative(filepath.Join(logical, "SKILL.md"))
 			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, MenuSource: root.label, MenuDescription: summary, candidate: candidate, primary: primary, identity: identity})
 		}
+	}
+	summary := diagnostics.Summary()
+	for i := range skills {
+		skills[i].discoveryNotice = summary
 	}
 	assignSkillLocations(skills)
 	return skills, diagnostics, release
@@ -264,30 +333,30 @@ func (s Skill) modelLocation() string {
 	return s.Path
 }
 
-func (w *Workspace) skillMetadata(path, fallback string) (string, string, string, os.FileInfo) {
+func (w *Workspace) skillMetadata(path, fallback string) (string, string, string, os.FileInfo, string) {
 	f, err := safepath.Open(path, false)
 	if err != nil {
-		return "", "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
 	private, err := w.credential()
 	if err != nil || private.matches(path, info) {
-		return "", "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
-	name, description, ok := readSkillMetadata(f, fallback)
-	if !ok {
-		return "", "", "", nil
+	name, description, cause := inspectSkillMetadata(f, fallback)
+	if cause != "" {
+		return "", "", "", nil, cause
 	}
 	after, err := f.Stat()
 	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		return "", "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
 	preview, _, _ := strings.Cut(strings.TrimLeft(description, "\r\n"), "\n")
-	return name, description, preview, info
+	return name, description, preview, info, ""
 }
 
 const skillHeader = "\nAvailable skills in discovery order (use toolbox open with the selected location):\n["

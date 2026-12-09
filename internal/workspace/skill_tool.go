@@ -65,7 +65,7 @@ func (w *Workspace) prepareSkill(call model.Call, catalog []Skill) (*Action, err
 			args[key] = *value
 		}
 	}
-	name, named := args["name"]
+	_, named := args["name"]
 	location, located := args["location"]
 	if !named && !located {
 		return nil, errors.New("skill requires an advertised location")
@@ -86,9 +86,26 @@ func (w *Workspace) prepareSkill(call model.Call, catalog []Skill) (*Action, err
 	}
 	// Resolve opaque locations against the catalog advertised for this turn.
 	// Named and filesystem references can also load newly installed skills.
+	var summary string
 	if catalog == nil || !strings.HasPrefix(location, "skill:") {
-		catalog = w.SkillCatalog()
+		var diagnostics SkillDiagnostics
+		var release func()
+		catalog, diagnostics, release = w.DiscoverSkillsPinned()
+		defer release()
+		summary = diagnostics.Summary()
+	} else if len(catalog) > 0 {
+		summary = catalog[0].discoveryNotice
 	}
+	action, err := w.resolveSkillRead(call, read, catalog, args)
+	if err != nil && summary != "" {
+		_, err = w.attachSkillWarning(summary, w.MaxToolResultBytes, "", err)
+	}
+	return action, err
+}
+
+func (w *Workspace) resolveSkillRead(call model.Call, read *skillRead, catalog []Skill, args map[string]string) (*Action, error) {
+	name, named := args["name"]
+	location, located := args["location"]
 	if strings.HasPrefix(location, "skill:") {
 		var err error
 		location, err = canonicalSkillLocation(location, catalog)
@@ -148,6 +165,44 @@ func (w *Workspace) prepareSkillRead(call model.Call, read *skillRead) (*Action,
 }
 
 func (a *Action) loadSkill(maxResult uint64) (string, error) {
+	summary := a.skill.skill.discoveryNotice
+	if summary == "" {
+		return a.readSkillContent(maxResult)
+	}
+	budget := maxResult - min(uint64(len(discoveryMarker)), maxResult)
+	body, err := a.readSkillContent(budget)
+	return a.workspace.attachSkillWarning(summary, maxResult, body, err)
+}
+
+const discoveryMarker = "<skill_discovery_warning details=\"context_notice\" />\n"
+
+func IsSkillContent(result string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(result, discoveryMarker), "<skill_content ")
+}
+
+func (w *Workspace) attachSkillWarning(summary string, maxResult uint64, body string, err error) (string, error) {
+	prefix := discoveryMarker[:min(uint64(len(discoveryMarker)), maxResult)]
+	remaining := maxResult - uint64(len(prefix))
+	if w.SkillDiagnostic != nil {
+		w.SkillDiagnostic(summary)
+	}
+	if err != nil {
+		body = err.Error()
+	}
+	if uint64(len(body)) > remaining {
+		end := int(remaining)
+		for end > 0 && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		body = body[:end]
+	}
+	if err != nil {
+		return "", errors.New(prefix + body)
+	}
+	return prefix + body, nil
+}
+
+func (a *Action) readSkillContent(maxResult uint64) (string, error) {
 	read := a.skill
 	main, err := a.workspace.resolve(read.skill.Path)
 	if err != nil || main != read.skill.primary {
@@ -201,7 +256,7 @@ func (a *Action) loadSkill(maxResult uint64) (string, error) {
 		return blocked(fmt.Sprintf(`<context_limit name="skill_chunk_bytes" action="blocked" skill="%s" resource="%s" observed_bytes="%d" effective_bytes="%d" source="%s" offset="%d" override="--context-limit skill_chunk_bytes=BYTES|off" />`, name, resource, len(body)-offset, chunkLimit, chunkSource, offset))
 	}
 	if read.resource != "SKILL.md" {
-		currentName, _, _, identity := a.workspace.skillMetadata(main, filepath.Base(filepath.Dir(read.skill.Path)))
+		currentName, _, _, identity, _ := a.workspace.skillMetadata(main, filepath.Base(filepath.Dir(read.skill.Path)))
 		if currentName != read.skill.Name || identity == nil || !os.SameFile(expected, identity) || identity.Size() != expected.Size() || !identity.ModTime().Equal(expected.ModTime()) {
 			return "", errors.New("selected skill changed; refresh its location")
 		}

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/model"
+	"gx/internal/syntax"
 )
 
 func TestEditRowKeepsCountsWhenClipped(t *testing.T) {
@@ -118,5 +122,16 @@ func TestAskShellCommandTarget(t *testing.T) {
 		if got := escapeDisplayText(askCommandTarget(tc.command, root), false, 120); got != tc.want {
 			t.Errorf("project %q = %q, want %q", tc.command, got, tc.want)
 		}
+	}
+}
+
+func TestToolboxSkillWithDiscoveryWarning(t *testing.T) {
+	term := askTerminal{out: io.Discard}
+	term.header("fixture", "", false, false, false, syntax.Palette{})
+	call := model.Call{Name: "toolbox", Arguments: `{"open":"workflow"}`}
+	term.tool(call, "workflow", "started", "", nil)
+	term.tool(call, "workflow", "completed", "<skill_discovery_warning details=\"context_notice\" />\n<skill_content name=\"workflow\">instructions</skill_content>", nil)
+	if len(term.group.calls) != 1 || term.group.calls[0].kind != "skill open" {
+		t.Fatalf("tool rows: %+v", term.group.calls)
 	}
 }
