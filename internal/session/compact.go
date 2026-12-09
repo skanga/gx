@@ -12,6 +12,7 @@ import (
 
 // End indexes the first raw message after the checkpoint.
 type Checkpoint struct {
+	ToolboxChange    string               `json:",omitempty"`
 	ToolboxMenu      *model.ToolboxMenu   `json:",omitempty"`
 	FX               *fxCheckpoint        `json:",omitempty"`
 	RuntimeBase      string               `json:",omitempty"`
@@ -464,6 +465,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 // The user message owns its hook note on disk. Providers receive a separate
 // user-role message immediately after the prompt, including on session replay.
 func appendPromptContext(history []model.Message, m model.Message) []model.Message {
+	m.ToolboxMenu, m.ToolboxNoted = nil, nil
 	m.RuntimeBase, m.RuntimeUpdate, m.RuntimeBlocks = "", "", nil
 	note := m.ContextNote
 	if m.Role == "user" {
@@ -615,6 +617,9 @@ func renderCheckpoint(state snapshot, index int, archiveReferences bool) []model
 		history = append(history, checkpoint)
 	}
 
+	if c.ToolboxChange != "" {
+		history = append(history, model.Message{Role: "system", RuntimeNote: true, Content: c.ToolboxChange})
+	}
 	if c.RuntimeUpdate != "" {
 		history = append(history, runtimeUpdateMessage(c.RuntimeUpdate))
 	}

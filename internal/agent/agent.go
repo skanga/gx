@@ -921,14 +921,20 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		menu += "</toolbox>"
 	}
 	menu += turnWorkspace.MCP.Menu()
+	var inventory *workspace.ToolboxInventory
+	var candidate model.ToolboxMenu
 	for _, tool := range tools {
 		if tool.Name == "toolbox" {
+			entries := turnWorkspace.ToolboxInventory(catalog, behind)
+			inventory = &entries
+			candidate = model.ToolboxMenu{Text: strings.TrimPrefix(skills+menu, "\n"), EntriesHash: entries.Hash()}
+			skills = ""
+			menu = candidate.Text
 			if saved, ok := a.Session.SavedToolboxText(); ok {
-				skills = ""
 				menu = saved
-				if menu != "" {
-					menu = "\n" + menu
-				}
+			}
+			if menu != "" {
+				menu = "\n" + menu
 			}
 			break
 		}
@@ -949,6 +955,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		TurnSelection(context.Context) model.TurnSelection
 	})
 	requestHistory := func(ctx context.Context) ([]model.Message, error) {
+		if inventory != nil {
+			if err := a.Session.PrepareToolboxMenu(candidate, inventory.ChangeNote); err != nil {
+				return nil, err
+			}
+		}
 		if gatewayEffort != "" {
 			listed, err := effortProvider.GatewayEffortLevels(ctx)
 			if err != nil {

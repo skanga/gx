@@ -268,6 +268,18 @@ func (r *Runtime) display(s Server) Server {
 	return s
 }
 
+func (r *Runtime) ServerNames() []string {
+	if r == nil {
+		return nil
+	}
+	names := make([]string, 0, len(r.servers))
+	for _, s := range r.servers {
+		names = append(names, s.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func (r *Runtime) Menu() string {
 	if r == nil || len(r.servers) == 0 {
 		return ""

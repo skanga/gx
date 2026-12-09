@@ -317,9 +317,7 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, string
 
 const skillHeader = "\nAvailable skills in discovery order (use toolbox open with the selected location):\n["
 
-// Model-visible catalog. The terminal picker still has every discovered
-// skill. Fit identities first, then share remaining space across descriptions.
-func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
+func distinctMenuSkills(all []Skill) []Skill {
 	seen := map[[2]string]bool{}
 	skills := make([]Skill, 0, len(all))
 	for _, s := range all {
@@ -329,6 +327,13 @@ func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
 			skills = append(skills, s)
 		}
 	}
+	return skills
+}
+
+// Model-visible catalog. The terminal picker still has every discovered
+// skill. Fit identities first, then share remaining space across descriptions.
+func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
+	skills := distinctMenuSkills(all)
 	if len(skills) == 0 {
 		return ""
 	}
