@@ -304,6 +304,11 @@ func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgen
 
 func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
 	r := a.Session.RequestRetry()
+	if r.RegenerateLocalCall {
+		// Older checkpoints recorded only interrupted local calls.
+		r.ToolRecovery = model.RegenerateLocalTool
+		r.RegenerateLocalCall = false
+	}
 	show := func(state, message string) {
 		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt, Cause: r.Cause}
 		if a.RetryStatus != nil {
@@ -343,7 +348,10 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if r.SubscriptionAccount != "" {
 			attemptCtx = provider.WithSubscriptionAccount(attemptCtx, r.SubscriptionAccount)
 		}
-		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, regenerateLocalCall: r.RegenerateLocalCall})
+		if r.ToolRecovery != "" {
+			attemptCtx = model.WithToolRecovery(attemptCtx, r.ToolRecovery)
+		}
+		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
@@ -388,6 +396,12 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			show("retrying", fmt.Sprintf("Retrying (try %d)", r.Attempt))
 			continue
 		}
+		var review provider.ToolReviewRequired
+		if errors.As(err, &review) {
+			r.Cause = ""
+			show("failed", review.Error())
+			return reply, err
+		}
 		if !retryable {
 			if r.Attempt > 1 {
 				if err == nil || errors.Is(err, model.ErrOutputLimit) {
@@ -398,10 +412,8 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			}
 			return reply, err
 		}
-		if route != nil {
-			if localOnly, observed := route.UnexecutedLocalCalls(); observed {
-				r.RegenerateLocalCall = localOnly
-			}
+		if route != nil && route.ToolRecovery != "" {
+			r.ToolRecovery = route.ToolRecovery
 		}
 		if firstFailure.IsZero() {
 			firstFailure = time.Now()

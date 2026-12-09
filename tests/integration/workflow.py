@@ -195,7 +195,7 @@ revoke_status = 200
 revoked_tokens = []
 gateway_attempts = []
 termination_requests = []
-other_requests, other_replies = [], []
+other_requests, other_replies, other_choices = [], [], []
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
@@ -885,6 +885,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/v4/ai/language-model":
             if self.headers.get("Authorization") == "Bearer other-fixture":
                 other_requests.append(request["prompt"])
+                other_choices.append(request["toolChoice"]["type"])
                 frames = other_replies.pop(0)
                 if callable(frames):
                     frames = frames()
@@ -9523,6 +9524,46 @@ def check_gateway_retry_trace():
     t.expect(b"gx> ")
     t.close()
     assert other_requests[-1][-1] == note
+
+    for name, explicit in [("exa_search",True),("parallel_search",False),("perplexity_search",True),("web_search",True)]:
+        search = {"type":"tool-input-start","id":"search","toolName":name}
+        if explicit:
+            search["providerExecuted"] = True
+        other_replies.extend([[search], [{"type":"text-delta","delta":"Search recovered."},finish("stop")]])
+        ask("Recover a provider search.", b'"final_output":"Search recovered."', True)
+        assert other_choices[-2:] == ["auto","auto"]
+        assert "search was running at the provider" in json.dumps(other_requests[-1][-1])
+
+    unknown = {"type":"tool-call","toolCallId":"hosted","toolName":"provider_action","input":{},"providerExecuted":True}
+    other_replies.extend([[unknown,search], (503,{}), [{"type":"text-delta","delta":"Reviewed."},finish("stop")]])
+    ask("Review the uncertain provider action.", b'"final_output":"Reviewed."', True)
+    assert other_choices[-3:] == ["auto","none","none"]
+    assert other_requests[-2] == other_requests[-1]
+    assert "Reconcile the available tool evidence" in json.dumps(other_requests[-1][-1])
+
+    sentinel = repo / "unexpected-reconciliation-call"
+    forbidden = {"type":"tool-call","toolCallId":"unexpected","toolName":"write_file","input":{"path":sentinel.name,"content":"unexpected"}}
+    other_replies.extend([[unknown], [forbidden,finish("tool-calls")]])
+    result = ask("Try a tool during reconciliation.", b'"exit_code":1', False)
+    assert other_choices[-2:] == ["auto","none"] and not sentinel.exists() and not result["tool_calls"]
+    assert result["recovery"] == {"state":"failed","attempt":2,"message":"⚠ Tool state needs review · unexpected tool call during reconciliation · context preserved"}
+    malformed = {"type":"finish","finishReason":{"unified":"error","raw":"MALFORMED_FUNCTION_CALL"}}
+    other_replies.extend([[unknown], [malformed]])
+    result = ask("Handle a malformed tool during review.", b'"exit_code":1', False)
+    assert other_choices[-2:] == ["auto","none"] and "malformed tool call during reconciliation" in result["recovery"]["message"]
+
+    before = set(state.glob("sessions/*/*.json"))
+    other_replies.append([unknown])
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Resume an uncertain provider operation.")
+    t.expect(b"next try in 1s")
+    t.close(kill=True)
+    saved, = set(state.glob("sessions/*/*.json")) - before
+    other_replies.append([{"type":"text-delta","delta":"Reviewed after restart."},finish("stop")])
+    t = Terminal(model="native-model",extra_env=env,flags=("--resume",saved.stem),first_output=b"Reviewed after restart.")
+    t.expect(b"gx> ")
+    t.close()
+    assert other_choices[-1] == "none" and "Reconcile the available tool evidence" in json.dumps(other_requests[-1][-1])
 
 check_gateway_retry_trace()
 def check_google_daily_limit():

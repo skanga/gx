@@ -154,13 +154,28 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	inputs := map[string]*pending{}
 	var inputOrder []string
 	var failure gatewayFailure
-	var sawTool, sawHosted bool
+	var recovery model.ToolRecovery
+	observeTool := func(toolName string, hosted bool) {
+		switch {
+		case toolName == "exa_search" || toolName == "perplexity_search" || toolName == "parallel_search" || (hosted && toolName == "web_search"):
+			if recovery != model.ReconcileProviderTool {
+				recovery = model.RepeatProviderSearch
+			}
+		default:
+			if hosted {
+				recovery = model.ReconcileProviderTool
+			} else if recovery == "" {
+				recovery = model.RegenerateLocalTool
+			}
+		}
+	}
+	reconciling := model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool
 	routeFailure := func(reason string, err error) error {
 		var retry *model.RetryFailure
 		if errors.As(err, &retry) && retry.Cause == "content_filter" {
 			reason = "content-filter"
 		}
-		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: sawTool, sawHosted: sawHosted}
+		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", ToolRecovery: recovery}
 	}
 	traceEnd := func(cause, reason string) {
 		trace := debugtrace.OpenContext(ctx, "")
@@ -218,6 +233,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if len(event.ToolName) != 0 && json.Unmarshal(event.ToolName, &toolName) != nil {
 			return zero, errInvalid
 		}
+		if reconciling && (event.Type == "tool-input-start" || event.Type == "tool-call") {
+			return zero, ToolReviewRequired("unexpected tool call during reconciliation")
+		}
 		sourceID := event.ID
 		hostedOnWire := string(event.ProviderExecuted) == "true" ||
 			len(event.ProviderExecuted) == 0 && search != "" && toolName == search
@@ -274,8 +292,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 			}
 		case "tool-input-start":
-			sawTool = true
-			sawHosted = sawHosted || hostedOnWire
+			observeTool(toolName, hostedOnWire)
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
@@ -308,7 +325,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				input.ended = true
 			}
 		case "tool-call":
-			sawTool = true
 			progress.started()
 			var id string
 			if len(event.ToolCallID) != 0 && (string(event.ToolCallID) == "null" || json.Unmarshal(event.ToolCallID, &id) != nil) {
@@ -382,8 +398,8 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				replay.tools[id] = part
 			}
 			delete(replay.latest, segmentKey{"text", ""})
+			observeTool(toolName, hosted)
 			if hosted {
-				sawHosted = true
 				call := model.Call{ID: id, Name: toolName, Arguments: raw}
 				if !jsonwire.ValidWithinDepth(raw, 256) {
 					return zero, errors.New("MalformedProviderToolArguments")
@@ -444,6 +460,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			if b, ok := body.(*tracedBody); ok {
 				b.trace.call.ProviderStopReason = safeCallText(fields.str("raw"), 48)
+			}
+			if reconciling && reason == "error" && fields.str("raw") == "MALFORMED_FUNCTION_CALL" {
+				return zero, ToolReviewRequired("malformed tool call during reconciliation")
 			}
 			if err := failure.finish(data, reason); err != nil {
 				if failure.detail == "" && reason == "error" {

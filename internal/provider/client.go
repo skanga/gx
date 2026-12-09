@@ -654,6 +654,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				}
 			}
 		}
+		if c.Protocol == "gateway" && model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
+			request["toolChoice"] = object{"type": "none"}
+		}
 		if format != nil {
 			c.applyResponseFormat(request, *format)
 		}

@@ -11,12 +11,11 @@ import (
 )
 
 type requestAttempt struct {
-	number              int
-	regenerateLocalCall bool
-	automatic           bool
-	summaryFallback     bool
-	prefixProvider      prefixCompactor
-	prefixAnchor        string
+	number          int
+	automatic       bool
+	summaryFallback bool
+	prefixProvider  prefixCompactor
+	prefixAnchor    string
 }
 
 type turnProgress struct {
@@ -140,7 +139,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	var observedID uint64
 	if observer := a.Observer; observer != nil {
 		choice := "auto"
-		if model.VisionRequired(ctx) {
+		if model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
+			choice = "none"
+		} else if model.VisionRequired(ctx) {
 			choice = "required"
 		}
 		ctx, observedID = beginObservedModel(ctx, observer, ObservedModelRequest{Model: name, Purpose: purpose, ToolChoice: choice, History: history, Tools: tools})
