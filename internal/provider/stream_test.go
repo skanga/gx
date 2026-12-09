@@ -18,7 +18,7 @@ import (
 )
 
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
-	return readModelStream(body, codex, "", emit, nil, nil)
+	return readModelStream(body, codex, "", emit, nil, nil, nil)
 }
 
 func events(data ...string) string {
@@ -456,9 +456,9 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 			emit := func(text string) { t.Fatalf("metadata reached assistant output: %q", text) }
 			var err error
 			if tc.protocol == "anthropic" {
-				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report, nil)
+				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report, nil, nil)
 			} else {
-				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol == "responses", "", emit, report, nil)
+				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol == "responses", "", emit, report, nil, nil)
 			}
 			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
 				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)

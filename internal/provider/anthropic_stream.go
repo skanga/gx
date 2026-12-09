@@ -14,6 +14,7 @@ import (
 
 type anthropicBlock struct {
 	kind, id, name, initial string
+	initialSize             int
 	closed                  bool
 	data, signature         strings.Builder
 }
@@ -42,6 +43,7 @@ type anthropicEvent struct {
 }
 
 type anthropicReader struct {
+	capture                                     *visionCapture
 	progress                                    streamProgress
 	generationID, requestedModel, responseModel string
 	format                                      *ResponseFormat
@@ -55,13 +57,13 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil, "", nil, nil)
+	return readAnthropicReply(body, emit, allowTools, nil, "", nil, nil, nil)
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
 	reader := newEventReader(body)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
+	state := anthropicReader{capture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -170,10 +172,10 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 		if s.format != nil {
 			limit = 8 << 20
 		}
-		if b.kind != "tool_use" || d.Partial == nil || b.data.Len()+len(*d.Partial) > limit {
+		if b.kind != "tool_use" || d.Partial == nil || (s.capture == nil && b.data.Len()+len(*d.Partial) > limit) {
 			return errInvalid
 		}
-		b.data.WriteString(*d.Partial)
+		b.data.WriteString(s.capture.prefix(*d.Partial))
 		s.progress.add(&s.progress.arguments, *d.Partial)
 	case "thinking_delta", "signature_delta":
 		if b.kind != "thinking" {
@@ -210,10 +212,19 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 			return errInvalid
 		}
 		s.calls++
+		if s.capture != nil {
+			// Structured tool input supersedes any text preface.
+			s.capture.observed = 0
+			s.text.Reset()
+		}
 		b.id, b.name = v.ID, v.Name
 		if len(v.Input) > 0 {
 			if v.Input[0] != '{' {
 				return errInvalid
+			}
+			b.initialSize = len(v.Input)
+			if s.capture != nil {
+				v.Input = v.Input[:min(len(v.Input), s.capture.capacity)]
 			}
 			b.initial = string(v.Input)
 		}
@@ -232,10 +243,13 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 }
 
 func (s *anthropicReader) appendText(text string) error {
-	if len(text)+s.text.Len() > 8<<20 {
+	if s.capture != nil && s.calls != 0 {
+		return nil
+	}
+	if s.capture == nil && len(text)+s.text.Len() > 8<<20 {
 		return errInvalid
 	}
-	s.text.WriteString(text)
+	s.text.WriteString(s.capture.prefix(text))
 	if text != "" && s.emit != nil && s.format == nil {
 		s.emit(text)
 	}
@@ -312,6 +326,12 @@ func (s *anthropicReader) finish(prior *gatewayCallIDs) (model.Message, error) {
 				args = "{}"
 			}
 			if s.format != nil {
+				if b.data.Len() == 0 {
+					args = s.capture.prefix(args)
+					if s.capture != nil && b.initialSize > len(args) {
+						s.capture.observed = b.initialSize
+					}
+				}
 				m.Content = args
 				continue
 			}

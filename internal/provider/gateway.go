@@ -219,6 +219,20 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	var zero model.Message
 	reader := newEventReader(body)
 	var text strings.Builder
+	capture, _ := ctx.Value(visionCaptureKey{}).(*visionCapture)
+	offset := func() int {
+		if capture != nil {
+			return capture.observed
+		}
+		return text.Len()
+	}
+	finishReplay := func() ([]json.RawMessage, error) {
+		if capture != nil && capture.observed > text.Len() {
+			// Truncated Vision evidence is discarded and never replayed.
+			return nil, nil
+		}
+		return replay.finish(text.String())
+	}
 	var generation, served string
 	var calls []model.Call
 	type pending struct {
@@ -262,7 +276,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				failed.ToolRecovery = model.RegenerateLocalTool
 			}
 			if len(novel) > 0 {
-				parts, replayErr := replay.finish(text.String())
+				parts, replayErr := finishReplay()
 				if replayErr != nil {
 					return replayErr
 				}
@@ -366,7 +380,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 			}
 		case "reasoning-start", "reasoning-delta", "reasoning-end", "text-start", "text-delta", "text-end":
-			separated, err := replay.segment(event.Type, event.ID, event.Delta, text.Len(), event.ProviderMetadata)
+			separated, err := replay.segment(event.Type, event.ID, event.Delta, offset(), event.ProviderMetadata)
 			if err != nil {
 				return zero, err
 			}
@@ -375,12 +389,12 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			if event.Type == "text-delta" && event.Delta != "" {
 				if separated {
-					text.WriteString("\n\n")
+					text.WriteString(capture.prefix("\n\n"))
 					if emit != nil {
 						emit("\n\n")
 					}
 				}
-				text.WriteString(event.Delta)
+				text.WriteString(capture.prefix(event.Delta))
 				if emit != nil {
 					emit(event.Delta)
 				}
@@ -612,7 +626,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return zero, errors.New("MalformedProviderResultIdentity")
 			}
 			msg := assistantReply(text.String(), generation, name, served)
-			parts, err := replay.finish(msg.Content)
+			parts, err := finishReplay()
 			// A length cutoff can interrupt a signed replay part. Resume with
 			// the completed calls even when its private state is incomplete.
 			if err != nil && reason != "length" {

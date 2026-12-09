@@ -239,7 +239,7 @@ func (s *stream) chatEvent(data string) (bool, error) {
 	if delta.Refusal != "" {
 		return false, errInvalid
 	}
-	if s.text.Len()+len(delta.Content) > 8<<20 {
+	if s.visionCapture == nil && s.text.Len()+len(delta.Content) > 8<<20 {
 		return false, errInvalid
 	}
 	s.appendText(delta.Content)

@@ -130,7 +130,7 @@ func TestChatServedModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reply, err := readModelStream(strings.NewReader(events(string(raw))), false, tc.requested, nil, nil, nil)
+		reply, err := readModelStream(strings.NewReader(events(string(raw))), false, tc.requested, nil, nil, nil, nil)
 		if err != nil || reply.ServedModel != tc.want || reply.GenerationID != `a\x0a` {
 			t.Fatal(reply, err)
 		}
@@ -139,11 +139,11 @@ func TestChatServedModel(t *testing.T) {
 
 func TestServedIdentityFromProtocolSnapshots(t *testing.T) {
 	response := events(`{"type":"response.created","response":{"model":"provisional"}}`, `{"type":"response.completed","response":{"status":"completed","id":"finished","model":"llama3","output":[]}}`)
-	reply, err := readModelStream(strings.NewReader(response), true, "alias", nil, nil, nil)
+	reply, err := readModelStream(strings.NewReader(response), true, "alias", nil, nil, nil, nil)
 	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "llama3" || reply.GenerationID != "finished" {
 		t.Fatal(reply, err)
 	}
-	reply, err = readAnthropicReply(strings.NewReader(anthropicFixture(t, "text")), nil, true, nil, "alias", nil, nil)
+	reply, err = readAnthropicReply(strings.NewReader(anthropicFixture(t, "text")), nil, true, nil, "alias", nil, nil, nil)
 	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "qwen2.5:0.5b" || reply.GenerationID != "msg_a4216e0d39afa02d74232fc3" {
 		t.Fatal(reply, err)
 	}

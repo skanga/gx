@@ -75,6 +75,7 @@ type googleStreamStep struct {
 }
 
 type googleStream struct {
+	capture             *visionCapture
 	name                string
 	allowTools          bool
 	emit                func(string)
@@ -87,10 +88,10 @@ type googleStream struct {
 	calls, thoughtBytes int
 }
 
-func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
+func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
 	reader := newEventReader(r)
 	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	s := googleStream{name: name, allowTools: allowTools, emit: emit, progress: streamProgress{firstOutput: traceOutput(r), report: report}, msg: model.Message{Role: "assistant"}}
+	s := googleStream{capture: capture, name: name, allowTools: allowTools, emit: emit, progress: streamProgress{firstOutput: traceOutput(r), report: report}, msg: model.Message{Role: "assistant"}}
 	for count := 0; count < 100000; count++ {
 		raw, err := reader.next()
 		if err == io.EOF || raw == "[DONE]" {
@@ -193,10 +194,10 @@ func (s *googleStream) accept(e googleEvent) error {
 	return nil
 }
 func (s *googleStream) appendText(text string) error {
-	if s.content.Len()+len(text) > 8<<20 {
+	if s.capture == nil && s.content.Len()+len(text) > 8<<20 {
 		return errInvalid
 	}
-	s.content.WriteString(text)
+	s.content.WriteString(s.capture.prefix(text))
 	if text != "" && s.emit != nil {
 		s.emit(text)
 	}
@@ -227,6 +228,7 @@ func (s *googleStream) startStep(step googleStep) error {
 		s.calls++
 		s.progress.started()
 	case "model_output":
+		part.Content = nil
 		for _, p := range step.Content {
 			if p.Type == "text" {
 				if err := s.appendText(p.Text); err != nil {

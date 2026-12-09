@@ -52,6 +52,53 @@ func TestVisionBatchLimits(t *testing.T) {
 	}
 }
 
+func TestVisionOutputCaptureAcrossConnections(t *testing.T) {
+	const document = `{"records":[]}`
+	for _, protocol := range []string{"openai-chat-completions", "openai-responses", "anthropic-messages"} {
+		t.Run(protocol, func(t *testing.T) {
+			c := Client{Connection: &profile.ModProvider{Protocol: protocol, BaseURL: "http://localhost/v1", VisionModel: "eyes"}}
+			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var wire string
+				switch protocol {
+				case "anthropic-messages":
+					wire = structuredWire("fx_vision_evidence", "tool_use")
+				case "openai-responses":
+					wire = events(
+						`{"type":"response.output_text.delta","item_id":"m","delta":"{\"records\""}`,
+						`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"{\"records\":[]}" }]}]}}`)
+				default:
+					wire = events(`{"choices":[{"delta":{"content":"{\"records\""}}]}`, `{"choices":[{"delta":{"content":":[]}"}, "finish_reason":"stop"}]}`, "[DONE]")
+				}
+				io.WriteString(w, wire)
+			}))
+			requests := 0
+			ctx := model.WithVisionRequestObserver(context.Background(), func(ctx context.Context, _ string, _ []model.Message) (context.Context, func(model.Message, error)) {
+				requests++
+				return ctx, func(reply model.Message, err error) {
+					if err != nil || reply.Content != document[:5] {
+						t.Errorf("captured %q, error %v", reply.Content, err)
+					}
+				}
+			})
+			result, err := c.InspectImages(ctx, "focus", []model.Image{{ID: 1, MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}, 4)
+			if err != nil || requests != 1 || !strings.Contains(result.Content, "Vision produced 14 bytes; the configured budget is 4 bytes.") {
+				t.Fatalf("requests=%d result=%+v error=%v", requests, result, err)
+			}
+		})
+	}
+}
+
+func TestGatewayVisionCaptureCountsUTF8Bytes(t *testing.T) {
+	capture := visionCapture{capacity: 4}
+	ctx := context.WithValue(context.Background(), visionCaptureKey{}, &capture)
+	wire := events(`{"type":"text-delta","id":"a","delta":"abc二"}`, `{"type":"text-delta","id":"a","delta":"xyz"}`, `{"type":"finish","finishReason":{"unified":"stop"}}`)
+	reply, err := readGatewaySearchReply(ctx, strings.NewReader(wire), nil, "eyes", "", "")
+	const output = "abc二xyz"
+	if err != nil || capture.observed != len(output) || reply.Content != output[:4] {
+		t.Fatalf("retained %q observed %d error %v", reply.Content, capture.observed, err)
+	}
+}
+
 func TestVisionRejectsOversizedSnapshotBeforeRequest(t *testing.T) {
 	data := make([]byte, attachment.MaxImageBytes+1)
 	copy(data, "\x89PNG\r\n\x1a\n")
@@ -296,5 +343,16 @@ func TestNativeVisionKeepsGatewayCallSignatureWithItsSibling(t *testing.T) {
 	encoded, err := json.Marshal(gatewayMessageParts("native", projected[0]))
 	if err != nil || !strings.Contains(string(encoded), `"signature":"keep"`) || strings.Contains(string(encoded), `"signature":"old"`) || !strings.Contains(string(encoded), `"toolCallId":"b"`) || len(m.Gateway.Parts) != 2 {
 		t.Fatalf("gateway replay: %s, %v", encoded, err)
+	}
+}
+
+func TestVisionResponsesChecksSnapshotBeyondCapture(t *testing.T) {
+	wire := events(
+		`{"type":"response.output_text.delta","item_id":"m","delta":"abc-old"}`,
+		`{"type":"response.completed","response":{"output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"abc-new"}]}]}}`)
+	capture := visionCapture{capacity: 3}
+	_, err := readModelStream(strings.NewReader(wire), true, "eyes", nil, nil, nil, &capture)
+	if err != errInvalid || capture.observed != len("abc-old") {
+		t.Fatalf("observed %d bytes, error %v", capture.observed, err)
 	}
 }

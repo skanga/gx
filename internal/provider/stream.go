@@ -2,9 +2,11 @@ package provider
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"reflect"
@@ -29,11 +31,14 @@ type callParts struct {
 }
 type textKey struct{ item, part int }
 type textPart struct {
-	data strings.Builder
-	kind string
-	done bool
+	digest   hash.Hash
+	observed int
+	data     strings.Builder
+	kind     string
+	done     bool
 }
 type stream struct {
+	visionCapture  *visionCapture
 	progress       streamProgress
 	parts          map[textKey]*textPart
 	itemIndices    map[[2]string]int
@@ -63,7 +68,7 @@ func (s *stream) call(i int) *callParts {
 	return s.calls[i]
 }
 func (s *stream) appendText(text string) {
-	s.text.WriteString(text)
+	s.text.WriteString(s.visionCapture.prefix(text))
 	if s.emit != nil && text != "" {
 		s.emit(text)
 	}
@@ -82,7 +87,16 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	if part.kind != kind {
 		return errInvalid
 	}
-	if final {
+	if final && part.digest != nil {
+		if len(text) < part.observed {
+			return errInvalid
+		}
+		prefix := sha256.Sum256([]byte(text[:part.observed]))
+		if !bytes.Equal(prefix[:], part.digest.Sum(nil)) {
+			return errInvalid
+		}
+		text = text[part.observed:]
+	} else if final {
 		rest, ok := strings.CutPrefix(text, part.data.String())
 		if !ok {
 			return errInvalid
@@ -108,14 +122,22 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 		s.hasText = true
 		s.lastText = key
 		s.appendText(text)
-		part.data.WriteString(text)
+		if s.visionCapture != nil {
+			if part.digest == nil {
+				part.digest = sha256.New()
+			}
+			part.digest.Write([]byte(text))
+			part.observed += len(text)
+		} else {
+			part.data.WriteString(text)
+		}
 	}
 	part.done = part.done || final
 	return nil
 }
 
-func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs) (model.Message, error) {
-	s := stream{progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
+func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+	s := stream{visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body)
 	if !codex {
 		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
@@ -275,7 +297,7 @@ type responseSpan struct {
 }
 
 func (s *stream) responsesReplay() (string, error) {
-	if len(s.reasoning) == 0 && len(s.spans) == 0 {
+	if s.visionCapture != nil && s.visionCapture.observed > s.text.Len() || len(s.reasoning) == 0 && len(s.spans) == 0 {
 		return "", nil
 	}
 	indices := slices.AppendSeq(slices.Collect(maps.Keys(s.reasoning)), maps.Keys(s.spans))

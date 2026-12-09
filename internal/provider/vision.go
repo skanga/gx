@@ -14,6 +14,23 @@ import (
 	"gx/internal/model"
 )
 
+// Each Vision attempt counts the full output while retaining a bounded prefix.
+type visionCapture struct {
+	capacity int
+	observed int
+}
+
+type visionCaptureKey struct{}
+
+func (v *visionCapture) prefix(delta string) string {
+	if v == nil {
+		return delta
+	}
+	remaining := max(0, v.capacity-v.observed)
+	v.observed += len(delta)
+	return delta[:min(len(delta), remaining)]
+}
+
 // VisionRoute reports the fallback model and whether the main model requires it.
 func (c *Client) VisionRoute(ctx context.Context) (string, bool) {
 	if c.Protocol == "gateway" && c.Connection == nil {
@@ -161,6 +178,8 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 				if observe := model.VisionRequestObserverFrom(ctx); observe != nil {
 					requestCtx, end = observe(ctx, name, h)
 				}
+				capture := visionCapture{capacity: min(max(0, limit), maxStream-1) + 1}
+				requestCtx = context.WithValue(requestCtx, visionCaptureKey{}, &capture)
 				reply, err := c.StructuredTurn(requestCtx, name, h, format)
 				if end != nil {
 					end(reply, err)
@@ -175,9 +194,13 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 					return result, ctx.Err()
 				}
 				code, message, suggestion := "vision_unavailable", "Vision could not obtain a usable provider response.", "Retry later, change model or strategy, or continue without visual claims."
+				observed := len(reply.Content)
+				if err == nil || errors.Is(err, model.ErrOutputLimit) {
+					observed = max(observed, capture.observed)
+				}
 				switch {
-				case len(reply.Content) > limit:
-					code, message, suggestion = "output_limit_exceeded", fmt.Sprintf("Vision produced %d bytes; the configured budget is %d bytes.", len(reply.Content), limit), "Call Vision again with a narrower focus or fewer images."
+				case observed > limit:
+					code, message, suggestion = "output_limit_exceeded", fmt.Sprintf("Vision produced %d bytes; the configured budget is %d bytes.", observed, limit), "Call Vision again with a narrower focus or fewer images."
 				case err == nil || errors.Is(err, model.ErrOutputLimit) || errors.Is(err, errInvalid), errors.Is(err, errUnexpectedStructuredCall):
 					if parsed, valid := visionRecords(reply.Content, images); valid && err == nil {
 						for id, r := range parsed {
