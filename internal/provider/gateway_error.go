@@ -259,6 +259,14 @@ func (failure gatewayFailure) finish(data, reason string) error {
 	return nil
 }
 
+// MalformedFunctionCall means the provider could not generate valid tool arguments.
+type MalformedFunctionCall struct {
+	Names []string
+	Count int
+}
+
+func (*MalformedFunctionCall) Error() string { return "MALFORMED_FUNCTION_CALL" }
+
 // ToolReviewRequired stops a retry when the provider attempted a tool with tools disabled.
 type ToolReviewRequired string
 

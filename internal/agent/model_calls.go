@@ -11,7 +11,7 @@ import (
 )
 
 type requestAttempt struct {
-	recovered       []model.Message // Results saved since this request history was built.
+	suffix          []model.Message // Recovery messages saved since the request history was built.
 	number          int
 	automatic       bool
 	summaryFallback bool

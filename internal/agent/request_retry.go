@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
 	"gx/internal/debugtrace"
 	"gx/internal/model"
+	"gx/internal/netdiag"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
@@ -303,7 +305,39 @@ func (a *Agent) SelectListedChildModel(ctx context.Context, row session.LiveAgen
 	return err
 }
 
-func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
+var errMalformedCallLimit = errors.New("The model's tool call could not be read 3 times in a row (provider reason: MALFORMED_FUNCTION_CALL). Continue with a follow-up prompt if needed.")
+
+func (a *Agent) malformedCallFeedback(ctx context.Context, count int, failure *provider.MalformedFunctionCall, tools []model.Tool) (string, error) {
+	var name string
+	for _, candidate := range failure.Names {
+		if slices.ContainsFunc(tools, func(t model.Tool) bool { return t.Name == candidate }) {
+			name = candidate
+			break
+		}
+	}
+	event := "malformed_tool_call_feedback"
+	if count >= 3 {
+		event = "malformed_tool_call_failed"
+	}
+	row := netdiag.NewCall(ctx, time.Now(), "gateway", false)
+	trace := debugtrace.OpenContext(ctx, a.Profile)
+	trace.Line("agent", "event=%s turn_id=%d step_id=%d count=%d tool=%s tool_call_count=%d", event, row.TurnID, row.StepID, count, name, failure.Count)
+	trace.Close()
+	if count >= 3 {
+		return "", errMalformedCallLimit
+	}
+	const notice = "The model's tool call could not be read (provider reason: MALFORMED_FUNCTION_CALL). Asking it to try again."
+	a.operationalNotice(notice)
+	if name != "" {
+		name = " to " + name
+	}
+	if count == 1 {
+		return "Your last tool call" + name + " could not be read: the provider reported MALFORMED_FUNCTION_CALL, and gx did not run it. Call the tool again with arguments that are valid JSON and match its schema, or answer in text.", nil
+	}
+	return "Your tool call" + name + " could not be read again (MALFORMED_FUNCTION_CALL), and gx did not run it. Long or deeply nested arguments often cause this: make smaller calls with short arguments, such as writing a large file in several steps, or answer in text.", nil
+}
+
+func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools []model.Tool, send func(context.Context, requestAttempt) (model.Message, error)) (model.Message, error) {
 	r := a.Session.RequestRetry()
 	if r.RegenerateLocalCall {
 		// Older checkpoints recorded only interrupted local calls.
@@ -331,7 +365,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 	} else {
 		r.Attempt = 1
 	}
-	var recovered []model.Message
+	var suffix []model.Message
 	var firstFailure time.Time
 	automatic := false
 	for {
@@ -353,7 +387,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if r.ToolRecovery != "" {
 			attemptCtx = model.WithToolRecovery(attemptCtx, r.ToolRecovery)
 		}
-		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, recovered: recovered})
+		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, suffix: suffix})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
@@ -367,15 +401,30 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 				r.Cause = failure.Cause
 			}
 			m := model.Message{Role: "assistant", Gateway: route.Confirmed, StandaloneResponse: true}
-			if err := a.Session.SaveRecoveredResult(r, m); err != nil {
+			if err := a.Session.SaveRecoveryMessage(r, m); err != nil {
 				return model.Message{}, err
 			}
 			evidence := m.RecoveredGatewayMessages()
 			projectToolOutput(evidence, a.Workspace.MaxToolResultBytes)
-			recovered = append(recovered, evidence...)
+			suffix = append(suffix, evidence...)
 			trace := debugtrace.OpenContext(ctx, a.Profile)
 			trace.Line("agent", "event=provider_tool_recovery_materialized tool_call_count=%d", len(m.Gateway.RecoveredIDs))
 			trace.Close()
+		}
+		var malformed *provider.MalformedFunctionCall
+		if errors.As(err, &malformed) {
+			r.MalformedCalls++
+			note, err := a.malformedCallFeedback(ctx, r.MalformedCalls, malformed, tools)
+			if err != nil {
+				return model.Message{}, err
+			}
+			r.ToolRecovery = ""
+			if err := a.Session.SaveRecoveryMessage(r, model.Message{Role: model.HookContextRole, Content: note}); err != nil {
+				return model.Message{}, err
+			}
+			suffix = append(suffix, model.Message{Role: "user", Content: note})
+			automatic = false
+			continue
 		}
 		if !retryable {
 			route.Trace(ctx, a.Profile, r.Attempt, false)
@@ -416,7 +465,6 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		}
 		var review provider.ToolReviewRequired
 		if errors.As(err, &review) {
-			r.Cause = ""
 			show("failed", review.Error())
 			return reply, err
 		}

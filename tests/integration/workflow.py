@@ -9546,7 +9546,7 @@ def check_gateway_retry_trace():
     other_replies.extend([[unknown], [forbidden,finish("tool-calls")]])
     result = ask("Try a tool during reconciliation.", b'"exit_code":1', False)
     assert other_choices[-2:] == ["auto","none"] and not sentinel.exists() and not result["tool_calls"]
-    assert result["recovery"] == {"state":"failed","attempt":2,"message":"⚠ Tool state needs review · unexpected tool call during reconciliation · context preserved"}
+    assert result["recovery"] == {"state":"failed","attempt":2,"cause":"dropped","message":"⚠ Tool state needs review · unexpected tool call during reconciliation · context preserved"}
     malformed = {"type":"finish","finishReason":{"unified":"error","raw":"MALFORMED_FUNCTION_CALL"}}
     other_replies.extend([[unknown], [malformed]])
     result = ask("Handle a malformed tool during review.", b'"exit_code":1', False)
@@ -9619,6 +9619,75 @@ def check_gateway_retry_trace():
     assert "obsolete answer fragment" not in json.dumps(other_requests[-1])
 
 check_gateway_retry_trace()
+def check_gateway_malformed_calls():
+    state = tmp / "malformed-calls-profile"
+    trace = tmp / "malformed-calls.log"
+    env = dict(gateway_env,GX_HOME=str(state),GX_PROVIDER="gateway",AI_GATEWAY_API_KEY="other-fixture",
+               GX_TRACE_LOG=str(trace),GX_TRACE_SCOPES="agent")
+    def ask(label, expected, ok=True):
+        t = Terminal(model="native-model",extra_env=env,flags=("ask","--json","--full-access","--no-save",label),first_output=expected.encode())
+        if ok:
+            t.close(finished=True)
+        else:
+            assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1]) == 1
+            os.close(t.fd)
+        assert not other_replies and b"next try in" not in t.output and b"Asking it to try again." in t.output
+        return json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+
+    recorded = (root/"tests/integration/testdata/gemini-malformed-function-call.sse").read_text()
+    frames = [json.loads(line[6:]) for line in recorded.splitlines() if line.startswith("data: {")]
+    malformed = frames[-1]
+    finished = [{"type":"text-delta","delta":"Read after correction."},{"type":"finish","finishReason":{"unified":"stop"}}]
+    read = {"type":"tool-call","toolName":"read_file","toolCallId":"accepted","input":{"path":"malformed-source.txt"}}
+    (repo / "malformed-source.txt").write_text("alpha\nbeta\n")
+    sentinel = repo / "malformed-discarded.txt"
+    discarded = {"type":"tool-call","toolName":"write_file","toolCallId":"dropped","input":{"path":sentinel.name,"content":"discard"}}
+    start = len(other_requests)
+    other_replies.extend([frames,[read,{"type":"finish","finishReason":{"unified":"tool-calls"}}],[discarded,malformed],finished])
+    result = ask("Read the malformed-call fixture.",'"final_output":"Read after correction."')
+    assert len(other_requests)==start+4 and other_choices[start:]==["auto"]*4
+    assert [call["name"] for call in result["tool_calls"]]==["read_file"] and not sentinel.exists()
+    first = other_requests[start+1][-1]
+    assert first["role"]=="user" and "Your last tool call could not be read" in json.dumps(first)
+    assert "I will read" not in json.dumps(other_requests[start+1])
+    assert first in other_requests[-1] and "beta" in json.dumps(other_requests[-1])
+    assert "Your last tool call to write_file could not be read" in json.dumps(other_requests[-1][-1])
+
+    start = len(other_requests)
+    unknown = dict(discarded,toolName="provider_supplied_name")
+    other_replies.extend([[unknown,malformed],[malformed],[malformed]])
+    result = ask("Stop after three malformed calls.",'"exit_code":1',False)
+    assert len(other_requests)==start+3 and not result["tool_calls"] and not sentinel.exists()
+    last = other_requests[-1]
+    assert "Your last tool call could not be read" in json.dumps(last[-2])
+    assert "make smaller calls" in json.dumps(last[-1]) and "provider_supplied_name" not in json.dumps(last)
+    assert "could not be read 3 times in a row" in json.dumps(result)
+    log = trace.read_text()
+    assert log.count("event=malformed_tool_call_feedback ")==4 and log.count("event=malformed_tool_call_failed ")==1
+    assert "count=1 tool=write_file tool_call_count=1" in log and "count=3 tool= tool_call_count=0" in log
+
+    seen, release = threading.Event(), threading.Event()
+    def hold():
+        seen.set()
+        release.wait(15)
+    other_replies.extend([[discarded,malformed],hold])
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Resume a correction after restart.")
+    try:
+        assert seen.wait(10)
+        t.close(kill=True)
+    finally:
+        release.set()
+    saved, = state.glob("sessions/*/*.json")
+    other_replies.extend([[malformed],finished])
+    t = Terminal(model="native-model",extra_env=env,flags=("--resume",saved.stem),first_output=b"Read after correction.")
+    t.expect(b"gx> ")
+    t.close()
+    wire = json.dumps(other_requests[-1])
+    assert wire.count("Your last tool call to write_file") == 1 and wire.count("make smaller calls") == 1
+    assert not sentinel.exists()
+
+check_gateway_malformed_calls()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()

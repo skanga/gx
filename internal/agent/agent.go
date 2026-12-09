@@ -1160,7 +1160,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
 		}
-		return a.requestWithRetry(requestCtx, afterOverflow, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
+		return a.requestWithRetry(requestCtx, afterOverflow, requestTools, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
 			restart := func() {
 				if obsolete == 0 {
@@ -1183,7 +1183,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					stream(text)
 				}
 			}
-			sent := append(slices.Clip(history), attempt.recovered...)
+			sent := append(slices.Clip(history), attempt.suffix...)
 			if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
 				requestCtx = provider.WithRecoveredToolIDs(requestCtx, a.Session.RecoveredToolIDs())
 			}
@@ -1272,6 +1272,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.ErrOutputLimit
 			}
 			err = nil
+		}
+		if errors.Is(err, errMalformedCallLimit) {
+			final := model.Message{Role: "assistant", Content: err.Error()}
+			if saveErr := a.appendReply(final, progress); errors.Is(saveErr, session.ErrSteered) {
+				continue
+			} else if saveErr != nil {
+				return saveErr
+			}
+			return err
 		}
 		if err != nil {
 			var change *RecoveryPickerRequest
@@ -1398,13 +1407,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			if reply.Role == "assistant" {
 				return errors.New(emptyNotice)
 			}
-			if a.OperationalNotice != nil {
-				a.OperationalNotice(emptyNotice)
-			} else if a.Notice != nil {
-				a.Notice(emptyNotice)
-			} else {
-				a.Print(emptyNotice + "\n")
-			}
+			a.operationalNotice(emptyNotice)
 		}
 		observe(reply)
 		recovery.Observe(reply)
@@ -1970,4 +1973,14 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		a.ToolEvent(call, "", status, reason, nil)
 	}
 	return nil
+}
+
+func (a *Agent) operationalNotice(message string) {
+	if a.OperationalNotice != nil {
+		a.OperationalNotice(message)
+	} else if a.Notice != nil {
+		a.Notice(message)
+	} else {
+		a.Print(message + "\n")
+	}
 }

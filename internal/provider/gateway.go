@@ -485,9 +485,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if b, ok := body.(*tracedBody); ok {
 				b.trace.call.ProviderStopReason = safeCallText(fields.str("raw"), 48)
 			}
-			if reconciling && reason == "error" && fields.str("raw") == "MALFORMED_FUNCTION_CALL" {
-				return zero, ToolReviewRequired("malformed tool call during reconciliation")
-			}
 			if err := failure.finish(data, reason); err != nil {
 				if failure.detail == "" && reason == "error" {
 					var finish gatewayObject
@@ -495,7 +492,20 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 					source, code := finish.eventCode()
 					failure.detail = finish.eventDetail(source, code, credential)
 				}
-				return zero, routeFailure(reason, err)
+				streamErr := routeFailure(reason, err)
+				if reason == "error" && fields.str("raw") == "MALFORMED_FUNCTION_CALL" && failure.rank <= gatewayTransient {
+					if reconciling {
+						return zero, ToolReviewRequired("malformed tool call during reconciliation")
+					}
+					if f, ok := streamErr.(*GatewayStreamFailure); ok && f.ToolRecovery != model.ReconcileProviderTool {
+						malformed := &MalformedFunctionCall{Count: len(seen)}
+						for _, call := range calls {
+							malformed.Names = append(malformed.Names, call.Name)
+						}
+						f.cause = malformed
+					}
+				}
+				return zero, streamErr
 			}
 			if duplicateID {
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")

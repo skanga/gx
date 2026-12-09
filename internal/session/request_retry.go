@@ -11,6 +11,7 @@ import (
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
 type RequestRetry struct {
+	MalformedCalls      int                `json:",omitempty"`
 	ToolRecovery        model.ToolRecovery `json:",omitempty"`
 	RegenerateLocalCall bool               `json:",omitempty"`
 	ServerStreak        int
@@ -138,15 +139,16 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 	return s.saveMetadata(next)
 }
 
-// Save the admitted result and its pending retry in one snapshot. The next
-// request can recover either side of a process restart from the same history.
-func (s *Session) SaveRecoveredResult(r RequestRetry, m model.Message) error {
+// Save the recovery evidence or feedback and the pending retry together.
+func (s *Session) SaveRecoveryMessage(r RequestRetry, m model.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
 	m = m.Clone()
 	m.SentAtMS = time.Now().UnixMilli()
-	m.Gateway.Checkpoints = len(next.Checkpoints)
+	if m.Gateway != nil {
+		m.Gateway.Checkpoints = len(next.Checkpoints)
+	}
 	next.Messages = append(slices.Clip(next.Messages), m)
 	next.RequestRetry = &r
 	return s.saveMetadata(next)
