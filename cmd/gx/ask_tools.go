@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/model"
 	"gx/internal/permissions"
@@ -629,6 +630,127 @@ func (t *askTerminal) paintTools(text string) {
 		fmt.Fprint(t.out, "\r\x1b[J", strings.Join(newLines[common:], "\n"))
 	}
 	t.painted = text
+}
+
+type askToolTargetArgs struct {
+	Path, Command, Query, Pattern, URL, Source string
+}
+
+func (args askToolTargetArgs) eventTarget(w *workspace.Workspace, call model.Call) string {
+	switch call.Name {
+	case "read_file", "write_file", "edit_file", "list_files":
+		return w.DisplayPath(args.Path)
+	case "grep_files", "glob_files":
+		return args.Pattern
+	case "web_fetch":
+		return args.URL
+	case "install_skill":
+		return args.Source
+	case "web_search":
+		return askWebSearchTarget(call.Arguments)
+	case "subagent":
+		return askSubagentTarget(call.Arguments)
+	case "shell":
+		return args.Command
+	case "search":
+		return args.Query
+	}
+	return ""
+}
+
+func askWebSearchTarget(raw string) string {
+	var args struct {
+		Query   any
+		Allowed []any `json:"allowed_domains"`
+		Blocked []any `json:"blocked_domains"`
+	}
+	_ = json.Unmarshal([]byte(raw), &args)
+	query, ok := args.Query.(string)
+	if !ok {
+		query = "web"
+	}
+	var target strings.Builder
+	target.WriteString(clipSearchLabel(query, 120))
+	appendDomains := func(label string, domains []any) {
+		if len(domains) == 0 {
+			return
+		}
+		fmt.Fprintf(&target, " | %s: ", label)
+		for i, item := range domains[:min(3, len(domains))] {
+			if i > 0 {
+				target.WriteString(", ")
+			}
+			domain, ok := item.(string)
+			if !ok {
+				domain = "?"
+			}
+			target.WriteString(clipSearchLabel(domain, 48))
+		}
+		if len(domains) > 3 {
+			fmt.Fprintf(&target, " +%d", len(domains)-3)
+		}
+	}
+	appendDomains("allowed", args.Allowed)
+	appendDomains("blocked", args.Blocked)
+	return target.String()
+}
+
+func clipSearchLabel(s string, width int) string {
+	if uniseg.StringWidth(s) <= width {
+		return s
+	}
+	g := uniseg.NewGraphemes(s)
+	end := 0
+	for g.Next() {
+		width -= g.Width()
+		if width < 3 {
+			break
+		}
+		_, end = g.Positions()
+	}
+	return s[:end] + "..."
+}
+
+func askSubagentTarget(raw string) string {
+	var args struct {
+		Request json.RawMessage
+		Action  string
+		Agent   *string
+		Message string
+	}
+	if json.Unmarshal([]byte(raw), &args) != nil {
+		return ""
+	}
+	if args.Request != nil {
+		request := args.Request
+		if request[0] == '"' {
+			var object string
+			if json.Unmarshal(request, &object) != nil {
+				return ""
+			}
+			request = []byte(object)
+		}
+		args.Action, args.Agent, args.Message = "", nil, ""
+		if json.Unmarshal(request, &args) != nil {
+			return ""
+		}
+	}
+	if args.Action != "message" || args.Agent == nil {
+		return ""
+	}
+	message := args.Message
+	if len(message) > 16*1024 {
+		end := 16 * 1024
+		for !utf8.RuneStart(message[end]) {
+			end--
+		}
+		message = message[:end]
+	}
+	words := strings.FieldsFunc(message, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
+	if len(words) == 0 {
+		return ""
+	}
+	return "· " + escapeDisplayText(strings.Join(words, " "), false, 120)
 }
 
 // A terminal event can settle a streamed call before the agent admits it.

@@ -601,7 +601,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	a.ToolEvent = func(call model.Call, activity, status, result string, edit *session.EditSummary) {
 		reportShellNotice()
-		var args struct{ Path, Command, Query string }
+		var args askToolTargetArgs
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		target := args.Path
 		if call.Name == "shell" {
@@ -620,11 +620,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return
 		}
 		if status == "started" {
-			switch call.Name {
-			case "read_file", "write_file", "edit_file", "list_files":
-				target = w.DisplayPath(target)
-			}
-			events.start(call.ID, call.Name, target)
+			events.start(call.ID, call.Name, args.eventTarget(w, call))
 		} else {
 			events.end(call.ID, call.Name, status, result)
 		}

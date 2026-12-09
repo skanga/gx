@@ -9734,6 +9734,8 @@ def check_gateway_tool_events():
         ("write-link", "write_file", {"path":str(alias / "new-event.txt"),"content":"ok"}, "new-event.txt"),
         ("write-long", "write_file", {"path":str(alias / long_name),"content":"ok"}, "a"*115+"..."),
         ("write-escape", "write_file", {"path":str(repo / escape_name),"content":"ok"}, r"control-\x1b[2J.txt"),
+        ("grep-pattern", "grep_files", {"path":str(sentinel),"pattern":str(repo)}, str(repo)),
+        ("glob-pattern", "glob_files", {"path":str(repo),"pattern":"*.txt"}, "*.txt"),
         ("read-outside", "read_file", {"path":str(outside)}, str(outside)),
     ]
     frames = [{"type":"tool-call","toolCallId":cid,"toolName":name,"input":args} for cid,name,args,_ in calls]
@@ -9741,6 +9743,17 @@ def check_gateway_tool_events():
     targets = {e["call_id"]:e["target"] for e in events if e["type"]=="tool_start"}
     assert targets == {cid:want for cid,_,_,want in calls}, targets
     assert (repo / "new-event.txt").read_text()=="ok"
+
+    hosted = {"type":"tool-call","toolCallId":"lookup","providerExecuted":True,"toolName":"exa_search","input":{"query":"release notes"}}
+    hosted_result = {"type":"tool-result","toolCallId":"lookup","result":{"results":[]}}
+    events, _ = run([[hosted,hosted_result,*final]])
+    assert [(e["type"],e.get("target")) for e in events]==[("tool_start","release notes"),("tool_end",None)], events
+
+    # A root agent has no parent. Its start event still identifies the attempted message.
+    message = {"request":{"action":"message","agent":"parent","message":"  check\n the tests  "}}
+    subagent = {"type":"tool-call","toolCallId":"message","toolName":"subagent","input":message}
+    events, _ = run([[subagent,finish("tool-calls")],final])
+    assert events[0]["target"]=="· check the tests", events
 
     shell = {"type":"tool-call","toolCallId":"deny","toolName":"shell","input":{"command":"echo nope"}}
     events, result = run([[shell,finish("tool-calls")]],mode="--ask",success=False)

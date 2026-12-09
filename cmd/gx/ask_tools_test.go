@@ -71,3 +71,31 @@ func TestSavedOutputGroupKeepsDistinctSources(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAskWebSearchTarget(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, "web"},
+		{`{"query":""}`, ""},
+		{`{"query":42}`, "web"},
+		{`{"query":"release notes","allowed_domains":["one","two",1,"four"],"blocked_domains":["five"]}`, "release notes | allowed: one, two, ? +1 | blocked: five"},
+		{`{"query":"docs","allowed_domains":["` + strings.Repeat("界", 25) + `"]}`, "docs | allowed: " + strings.Repeat("界", 22) + "..."},
+	} {
+		if got := askWebSearchTarget(tc.raw); got != tc.want {
+			t.Errorf("target = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestAskSubagentTarget(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"action":"message","agent":"helper","message":" Check\tmy\n tests "}`, "· Check my tests"},
+		{`{"request":"{\"action\":\"message\",\"agent\":\"helper\",\"message\":\"hi\"}"}`, "· hi"},
+		{`{"action":"message","agent":"helper","message":"a b"}`, "· a b"},
+		{`{"action":"status","agent":"helper","message":"ignore"}`, ""},
+		{`{"action":"message","agent":"helper","message":"` + strings.Repeat(" ", 16384) + `beyond"}`, ""},
+	} {
+		if got := askSubagentTarget(tc.raw); got != tc.want {
+			t.Errorf("target = %q, want %q", got, tc.want)
+		}
+	}
+}
