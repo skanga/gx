@@ -125,6 +125,9 @@ type NoteSource struct {
 	Stamp uint64 `json:"stamp"`
 }
 
+const MaxToolboxMenuBytes = 32 << 10
+const MaxToolboxLeadBytes = 512
+
 type ToolboxMenu struct {
 	Text        string `json:"text"`
 	EntriesHash uint64 `json:"entries_hash"`

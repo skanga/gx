@@ -1,8 +1,10 @@
 package session
 
 import (
-	"gx/internal/model"
+	"strings"
 	"testing"
+
+	"gx/internal/model"
 )
 
 func TestToolboxChangeAfterInTurnCompaction(t *testing.T) {
@@ -79,5 +81,22 @@ func TestFXJournalToolboxMenu(t *testing.T) {
 		requireOK(t, err)
 		s = NewEphemeral(repo)
 		requireOK(t, s.RestoreEngineCheckpoint(b))
+	}
+}
+
+func TestResumeSkipsOversizedToolboxMenu(t *testing.T) {
+	large := model.ToolboxMenu{Text: strings.Repeat("x", model.MaxToolboxMenuBytes+model.MaxToolboxLeadBytes+1)}
+	for _, cut := range []bool{false, true} {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.Append(model.Message{Role: "user", Content: "old", ToolboxMenu: &large}))
+		requireOK(t, s.AppendReply(model.Message{Role: "assistant", Content: "done"}))
+		if cut {
+			requireOK(t, s.SaveCheckpoint(0, 2, "summary", CompactionFollowUp{}, ""))
+		}
+		requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "new"}, "", false))
+		requireOK(t, s.PrepareToolboxMenu(model.ToolboxMenu{Text: "replacement", EntriesHash: 1}, func() string { t.Fatal("unexpected change note"); return "" }))
+		if menu, ok := s.SavedToolboxText(); !ok || menu != "replacement" {
+			t.Fatalf("recovered menu %q", menu)
+		}
 	}
 }

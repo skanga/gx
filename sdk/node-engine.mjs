@@ -141,7 +141,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       bytes = Buffer.from(bytes).toString('base64');
     }
     emit('runtime.start');
-    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: {}, _meta: { fx: { terminal: false } } });
+    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} } }, _meta: { fx: { terminal: false } } });
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId });
     if (!sessionId) sessionId = session.sessionId;

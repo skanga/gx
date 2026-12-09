@@ -44,7 +44,7 @@ func (s *Session) PrepareToolboxMenu(menu model.ToolboxMenu, changeNote func() s
 		}
 	}
 	for _, m := range next.Messages[start:] {
-		if noted := m.ToolboxNoted; noted != nil && noted.CompactionCount == uint64(count) {
+		if noted := m.ToolboxNoted; noted != nil && noted.CompactionCount >= uint64(count) {
 			hash = noted.EntriesHash
 		}
 	}

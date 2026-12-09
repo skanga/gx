@@ -135,15 +135,32 @@ func (w *Workspace) SkillCatalog() []Skill {
 func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
 	skills, diagnostics, release := w.DiscoverSkillsPinned()
 	defer release()
-	return skills, diagnostics
+	return skills, diagnostics.Messages
+}
+
+type SkillDiagnostics struct {
+	Messages          []string
+	skippedCandidates int
+	incompleteRoots   int
+}
+
+func (d SkillDiagnostics) MenuWarning() string {
+	if d.skippedCandidates == 0 && d.incompleteRoots == 0 {
+		return ""
+	}
+	missing := "0"
+	if d.incompleteRoots > 0 {
+		missing = "unknown"
+	}
+	return fmt.Sprintf("<skill_discovery_warning skipped_candidate_count=\"%d\" incomplete_root_count=\"%d\" missing_from_incomplete_roots=\"%s\" />\n", d.skippedCandidates, d.incompleteRoots, missing)
 }
 
 // DiscoverSkillsPinned keeps mod files readable for the lifetime of a turn.
-func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
+func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 	modPaths, release := profile.PinModSkillRoots(filepath.Dir(w.authPath))
-	var diagnostics []string
+	var diagnostics SkillDiagnostics
 	warn := func(path string) {
-		diagnostics = append(diagnostics, fmt.Sprintf("Linked skill path %q is unavailable. Check the link or authorize its external location with skill_symlink_authorities.", path))
+		diagnostics.Messages = append(diagnostics.Messages, fmt.Sprintf("Linked skill path %q is unavailable. Check the link or authorize its external location with skill_symlink_authorities.", path))
 	}
 	skills := []Skill{}
 	seen := map[string]bool{}
@@ -152,15 +169,23 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 		if !ok {
 			if info, err := os.Lstat(root.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 				warn(root.path)
+				diagnostics.incompleteRoots++
 			}
 			continue
 		}
 		f, err := safepath.Open(dir, true)
+		var entries []os.DirEntry
+		if err == nil {
+			entries, err = f.ReadDir(-1)
+			f.Close()
+		}
 		if err != nil {
+			if !os.IsNotExist(err) {
+				diagnostics.incompleteRoots++
+				diagnostics.Messages = append(diagnostics.Messages, fmt.Sprintf("Unable to read skill root %q.", root.path))
+			}
 			continue
 		}
-		entries, _ := f.ReadDir(-1)
-		f.Close()
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
 			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
@@ -170,6 +195,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 			candidate, ok := w.skillPath(logical, root)
 			if !ok && entry.Type()&os.ModeSymlink != 0 {
 				warn(logical)
+				diagnostics.skippedCandidates++
 			}
 			if !ok || seen[candidate] {
 				continue
@@ -178,11 +204,13 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 			if !ok {
 				if info, err := os.Lstat(filepath.Join(candidate, "SKILL.md")); err == nil && info.Mode()&os.ModeSymlink != 0 {
 					warn(filepath.Join(logical, "SKILL.md"))
+					diagnostics.skippedCandidates++
 				}
 				continue
 			}
 			name, description, summary, identity := w.skillMetadata(primary, entry.Name())
 			if name == "" {
+				diagnostics.skippedCandidates++
 				continue
 			}
 			seen[candidate] = true
@@ -330,6 +358,16 @@ func distinctMenuSkills(all []Skill) []Skill {
 	return skills
 }
 
+func (w *Workspace) skillListBudget(window uint32) (int, bool) {
+	if catalog, ok := w.ContextLimits[skillCatalog]; ok {
+		return catalog.bytes, false
+	}
+	if window > 0 {
+		return int(min(uint64(emergencyContextBytes), 4*max(uint64(1), uint64(window)*2/100))), false
+	}
+	return 8000, true
+}
+
 // Model-visible catalog. The terminal picker still has every discovered
 // skill. Fit identities first, then share remaining space across descriptions.
 func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
@@ -337,15 +375,7 @@ func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
 	if len(skills) == 0 {
 		return ""
 	}
-	catalog, configured := w.ContextLimits[skillCatalog]
-	limit := catalog.bytes
-	characters := !configured && window == 0
-	if !configured {
-		limit = 8000
-		if window > 0 {
-			limit = int(min(uint64(emergencyContextBytes), 4*max(uint64(1), uint64(window)*2/100)))
-		}
-	}
+	limit, characters := w.skillListBudget(window)
 	cost := func(s string) int {
 		if characters {
 			return utf8.RuneCountInString(s)
@@ -463,12 +493,12 @@ func (w *Workspace) promptDescription(s string) string {
 		_, size := utf8.DecodeRuneInString(s[end:])
 		end += size
 	}
-	if s[end] != ' ' {
-		if last := strings.LastIndexByte(s[:end], ' '); last >= end/2 {
+	if strings.IndexByte(asciiSpaces, s[end]) < 0 {
+		if last := strings.LastIndexAny(s[:end], asciiSpaces); last >= end/2 {
 			end = last
 		}
 	}
-	return strings.TrimRight(s[:end], " ,;:") + "..."
+	return strings.TrimRight(s[:end], asciiSpaces+",;:") + "..."
 }
 
 func jsonScalarBytes(s string) int {

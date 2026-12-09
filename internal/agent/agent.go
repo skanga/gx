@@ -778,7 +778,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		turnWorkspace.WebArtifacts = a.Session
 	}
 	turnWorkspace.NewShellReplay = a.Session.NewShellReplay
-	catalog, diagnostics, releaseSkills := turnWorkspace.DiscoverSkillsPinned()
+	catalog, skillDiagnostics, releaseSkills := turnWorkspace.DiscoverSkillsPinned()
+	diagnostics := skillDiagnostics.Messages
 	defer releaseSkills()
 	if a.Profile != "" {
 		runtime := a.MCP
@@ -887,7 +888,6 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if p, ok := a.Provider.(interface{ ContextWindow() uint32 }); ok {
 		contextWindow = p.ContextWindow()
 	}
-	skills := a.Workspace.SkillInstructions(contextWindow, catalog)
 	var menu, visionInstructions string
 	emit := a.AssistantText
 	if emit == nil {
@@ -913,33 +913,37 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			visionInstructions = "\nUse vision with the selected image IDs to obtain evidence before making visual claims."
 		}
 	}
-	if len(behind) > 0 {
-		menu += "\n<toolbox>\nBuilt-in tools (use toolbox open for arguments or run to call):\n"
-		for _, tool := range behind {
-			menu += "- " + tool.Name + ": " + tool.Description + "\n"
-		}
-		menu += "</toolbox>"
-	}
-	menu += turnWorkspace.MCP.Menu()
 	var inventory *workspace.ToolboxInventory
 	var candidate model.ToolboxMenu
 	for _, tool := range tools {
-		if tool.Name == "toolbox" {
-			entries := turnWorkspace.ToolboxInventory(catalog, behind)
-			inventory = &entries
-			candidate = model.ToolboxMenu{Text: strings.TrimPrefix(skills+menu, "\n"), EntriesHash: entries.Hash()}
-			skills = ""
-			menu = candidate.Text
-			if saved, ok := a.Session.SavedToolboxText(); ok {
-				menu = saved
-			}
-			if menu != "" {
-				menu = "\n" + menu
-			}
-			break
+		if tool.Name != "toolbox" {
+			continue
 		}
+		entries := turnWorkspace.ToolboxInventory(catalog, behind)
+		inventory = &entries
+		candidate.EntriesHash = entries.Hash()
+		if saved, ok := a.Session.SavedToolboxText(); ok {
+			menu = saved
+		} else {
+			var notices []string
+			menu, notices = turnWorkspace.InitialToolboxMenu(contextWindow, catalog, entries.Servers, behind)
+			menu = skillDiagnostics.MenuWarning() + menu
+			if a.ContextNotice != nil {
+				for _, notice := range notices {
+					a.ContextNotice(notice)
+				}
+			}
+		}
+		candidate.Text = menu
+		if menu != "" {
+			menu = "\n" + menu
+		}
+		break
 	}
-	basePrompt += skills + visionInstructions + menu
+	if inventory == nil {
+		menu = turnWorkspace.SkillInstructions(contextWindow, catalog)
+	}
+	basePrompt += visionInstructions + menu
 	system := basePrompt + "\n" + instructions
 	if prompt := a.Session.ClientPrompt(); prompt != "" {
 		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"

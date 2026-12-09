@@ -42,13 +42,13 @@ func savedToolboxMenu(state snapshot, end int) *model.ToolboxMenu {
 	start := 0
 	if n := len(state.Checkpoints); n > 0 {
 		checkpoint := state.Checkpoints[n-1]
-		if checkpoint.ToolboxMenu != nil {
+		if menu := checkpoint.ToolboxMenu; menu != nil && len(menu.Text) <= model.MaxToolboxMenuBytes+model.MaxToolboxLeadBytes {
 			return checkpoint.ToolboxMenu
 		}
 		start = checkpoint.End
 	}
 	for _, m := range state.Messages[start:end] {
-		if m.ToolboxMenu != nil {
+		if menu := m.ToolboxMenu; menu != nil && len(menu.Text) <= model.MaxToolboxMenuBytes+model.MaxToolboxLeadBytes {
 			return m.ToolboxMenu
 		}
 	}

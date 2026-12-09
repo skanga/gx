@@ -1652,7 +1652,9 @@ def serve_fixture_pipe(request_read, reply_write):
 
 @contextmanager
 def editor_process(workspace, state, port, *, global_flags=(), capabilities=None, initialize_meta=None, file_limit=None, extra_env=None):
-    env = dict(os.environ, GX_HOME=str(state), GX_API_KEY="fixture",
+    fixture_home = tmp / "editor-home"
+    fixture_home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(fixture_home), GX_HOME=str(state), GX_API_KEY="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{port}/v1")
     if extra_env:
         env.update(extra_env)
@@ -11762,7 +11764,7 @@ t = Terminal(flags=("--context-limit", "skill_description_bytes=3",
                     "--context-limit", "skill_file_bytes=10"))
 exchange(t, "Read the bounded skill resource.")
 system = requests[-1]["messages"][0]["content"]
-assert '"description":"Ref"' in system and "Reference details" not in system
+assert "- gx-bounds: Ref\n" in system and "Reference details" not in system
 parts = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
 assert len(parts) == 3 and 'next_offset="5"' in parts[0] and "abé\n" in parts[0]
 assert 'next_offset="9"' in parts[1] and "xyz\n" in parts[1] and "blocked_remainder" in parts[1]
@@ -11773,7 +11775,7 @@ requests.clear()
 steps = []
 t = Terminal(flags=("--context-limit", "skill_catalog_bytes=0"))
 exchange(t, "Inspect the empty catalog.")
-assert "Available skills in discovery order" not in requests[-1]["messages"][0]["content"]
+assert "<toolbox>" not in requests[-1]["messages"][0]["content"]
 t.close(terminate=True)
 
 # Port the fx global/workspace/CLI precedence fixture. Each source wins for
@@ -11793,7 +11795,7 @@ exchange(t, "Check saved context limits.")
 messages = requests[-1]["messages"]
 system = messages[0]["content"]
 assert "KEEP RULE" in system and "OMIT RULE" not in system
-assert 'source="workspace settings"' in system and '"description":"Ref"' in system
+assert 'source="workspace settings"' in system and "- gx-bounds: Ref\n" in system
 chunk = next(m["content"] for m in messages if m["role"] == "tool")
 assert 'next_offset="5"' in chunk and 'source="global settings"' in chunk
 t.close(terminate=True)
@@ -11854,8 +11856,7 @@ exchange(t, "Apply $gx-bounds.")
 ambiguous = requests[0]["messages"][-1]["content"]
 assert 'Ambiguous skill "gx-bounds"' in ambiguous and "MODIFIED_SKILL_TAIL" not in ambiguous and "DUPLICATE_SKILL_BODY" not in ambiguous
 system = requests[0]["messages"][0]["content"]
-catalog, _ = json.JSONDecoder().raw_decode(system.split("with the selected location):\n", 1)[1])
-locations = [entry["location"] for entry in catalog if entry["name"] == "gx-bounds"]
+locations = re.findall(r"^- gx-bounds \(open as ([^)]+)\)", system, re.MULTILINE)
 assert len(set(locations)) == 2 and all(loc.startswith("skill:") and loc in ambiguous for loc in locations)
 requests.clear()
 steps = [("toolbox", {"search": "gx-bounds duplicate fixture", "limit": 1})]
@@ -12129,7 +12130,7 @@ for mode in ("modern", "legacy"):
                           "result": {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "isError": False}}
     assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 1
     assert all(r["tools"] == requests[0]["tools"] for r in requests)
-    assert "fixture (not_started)" in messages[0]["content"]
+    assert "MCP servers\n- fixture\n" in messages[0]["content"]
     t.close(terminate=True)
 
 # A progress notification must reach the terminal before the tool can finish.
@@ -13090,7 +13091,7 @@ for servers, reaches in [([], False), (["fixture"], True)]:
     t = Terminal(flags=("--profile", "mcp-reviewer", "--full-access"))
     exchange(t, "Use the fixture server.")
     messages = requests[-1]["messages"]
-    assert ("fixture (not_started)" in messages[0]["content"]) == reaches
+    assert ("MCP servers\n- fixture\n" in messages[0]["content"]) == reaches
     assert ("STDIO_ECHO_OK" in messages[-1]["content"]) == reaches
     t.close(terminate=True)
 
@@ -13114,7 +13115,7 @@ requests.clear()
 exchange(t, "Call it again.")
 assert lifecycle.read_text().splitlines() == [first_start]
 assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 2
-assert "fixture (" in first_menu and requests[0]["messages"][0]["content"] == first_menu
+assert "MCP servers\n- fixture\n" in first_menu and requests[0]["messages"][0]["content"] == first_menu
 t.send(b"/mcp show fixture")
 t.expect(b"  status     ready, 2 tools")
 t.expect(b"gx> ")

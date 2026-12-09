@@ -280,17 +280,6 @@ func (r *Runtime) ServerNames() []string {
 	return names
 }
 
-func (r *Runtime) Menu() string {
-	if r == nil || len(r.servers) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("\nShell commands can inspect the session catalog with gx mcp call list SERVER, search QUERY, or help TOOL. Run gx mcp call TOOL [JSON|-] to invoke a tool under the session permissions and pipe or redirect its result.\nMCP servers (use toolbox open, or search with server):\n")
-	for _, s := range r.servers {
-		fmt.Fprintf(&b, "- %s (%s)\n", s.Name, r.display(s).Status)
-	}
-	return b.String()
-}
 func (r *Runtime) server(name string) *Server {
 	if r != nil {
 		for i := range r.servers {
