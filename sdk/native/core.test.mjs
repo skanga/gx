@@ -139,3 +139,28 @@ test('Node restores fx host images once by digest', { timeout: 10000 }, async t 
   });
   await dropped.close();
 });
+
+test('Node checkpoint transfer retains interrupted calls and their partial replies', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-interrupted-checkpoint-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixture = new URL('../../internal/session/testdata/engine-v2-interrupted.fxcp', import.meta.url);
+  let checkpoint = await readFile(fixture);
+  for (const profile of ['first', 'second']) {
+    const engine = await createGxEngine({
+      nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, profile),
+      model: 'fixture', apiKey: 'fixture', checkpoint,
+    });
+    try {
+      checkpoint = Buffer.from(await engine.checkpoint());
+      const history = JSON.parse(checkpoint.subarray(48, 48 + checkpoint.readUInt32LE(44))).history;
+      assert.deepEqual(history.map(t => t.kind), ['interrupted', 'interrupted', 'interrupted']);
+      assert.equal(history[0].assistant, null);
+      assert.equal(history[1].assistant, 'working');
+      assert.equal(history[1].tool_call.id, 'pending');
+      assert.equal(history[1].execution.tool_steps[0].tool_results[0].output, 'found');
+      assert.equal(history[2].cancelled_command.output_replay.framed_bytes, 31);
+    } finally {
+      await engine.close();
+    }
+  }
+});

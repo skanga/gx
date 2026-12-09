@@ -151,3 +151,104 @@ func (c checkpointCall) isCapturedCommand() bool {
 	}
 	return c.Name == "terminal" && args.Action == "exec" || c.Name == "shell" && args.Action == "run" && (args.TTY == nil || !*args.TTY)
 }
+
+// fx saves the settled part of an interrupted batch as an execution step and
+// the active call separately. gx's recovery ledger also records calls that
+// were queued behind the active call and never started.
+func splitStoppedBatches(messages []model.Message, ops map[string]Operation, interrupted bool) ([]model.Message, error) {
+	var out []model.Message
+	from := 0
+	for i, req := range messages {
+		if len(req.Calls) < 2 {
+			continue
+		}
+		end := i + 1
+		for end < len(messages) && messages[end].Role == "tool" {
+			end++
+		}
+		if end == len(messages) && !interrupted || end < len(messages) && messages[end].Role != "user" {
+			continue
+		}
+		hasStopped := false
+		for _, c := range req.Calls {
+			op := ops[c.ID]
+			if op.Status == "uncertain" || op.Status == "started" || op.Status == "cancelled" {
+				hasStopped = true
+				break
+			}
+		}
+		if !hasStopped {
+			continue
+		}
+		results := make(map[string]model.Message)
+		for _, m := range messages[i+1 : end] {
+			if _, exists := results[m.ToolCallID]; exists {
+				return nil, invalidCheckpoint
+			}
+			results[m.ToolCallID] = m
+		}
+		var finished []model.Call
+		settled := make(map[string]bool)
+		var active *model.Call
+		for _, c := range req.Calls {
+			result, ok := results[c.ID]
+			delete(results, c.ID)
+			op := ops[c.ID]
+			switch {
+			case op.Status == "cancelled" && op.Result == "Interrupted before execution.", !ok && op.Status == "":
+				// Recovery established that this call was never dispatched.
+			case op.Status == "cancelled" || op.Status == "uncertain" || op.Status == "started":
+				if active != nil {
+					return nil, unsupportedHistory
+				}
+				active = &c
+			case ok:
+				finished = append(finished, c)
+				settled[c.ID] = true
+				continue
+			default:
+				return nil, unsupportedHistory
+			}
+			if result.RuntimeUpdate != "" || len(result.BoundaryNotes) > 0 || len(result.Images) > 0 {
+				return nil, unsupportedHistory
+			}
+		}
+		if len(results) > 0 {
+			return nil, invalidCheckpoint
+		}
+		out = append(out, messages[from:i]...)
+		partial := req.Content
+		if len(finished) > 0 {
+			req.Calls = finished
+			req.Gateway, req.Codex, req.Chat, req.Gemini, req.Anthropic = nil, nil, nil, nil, nil
+			out = append(out, req)
+			for _, m := range messages[i+1 : end] {
+				if settled[m.ToolCallID] {
+					out = append(out, m)
+				}
+			}
+			partial = ""
+		}
+		if active != nil {
+			out = append(out, model.Message{Role: "assistant", Content: partial, Calls: []model.Call{*active}, InterruptedTool: true})
+		}
+		if len(out) == 0 {
+			return nil, invalidCheckpoint
+		}
+		last := messages[end-1]
+		if active == nil && len(finished) == 0 && partial != "" {
+			out[len(out)-1].InterruptedReply = partial
+		}
+		if last.InterruptedReply != "" {
+			out[len(out)-1].InterruptedReply = last.InterruptedReply
+		}
+		if last.TurnSummary != nil {
+			out[len(out)-1].TurnSummary = last.TurnSummary
+		}
+		from = end
+	}
+	if from == 0 {
+		return messages, nil
+	}
+	return append(out, messages[from:]...), nil
+}

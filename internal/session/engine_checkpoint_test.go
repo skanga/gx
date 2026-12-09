@@ -269,3 +269,23 @@ func TestPortableSteeringKeepsSender(t *testing.T) {
 		t.Fatalf("steering sender changed: %+v", after)
 	}
 }
+
+func TestCheckpointInterruptedToolBatch(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	calls := []model.Call{{ID: "read", Name: "read_file", Arguments: "{}"}, {ID: "running", Name: "shell", Arguments: `{"action":"run"}`}, {ID: "never", Name: "edit_file", Arguments: "{}"}}
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "fix parser"}, "", false))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "examining", Calls: calls}))
+	requireOK(t, s.Start(calls[0], "approved"))
+	requireOK(t, s.Finish("read", "completed", "file contents", nil))
+	requireOK(t, s.Start(calls[1], "approved"))
+	requireOK(t, s.MarkInterrupted(""))
+	requireOK(t, s.RecoverPending())
+	data, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	h, _, err := decodeEngineHistory(data)
+	requireOK(t, err)
+	turn := h.History[0]
+	if turn.Kind != "interrupted" || turn.Call == nil || turn.Call.ID != "running" || !reflect.DeepEqual(turn.Completed, []string{"read_file"}) || len(turn.Execution.Steps) != 1 || len(turn.Execution.Steps[0].Results) != 1 || turn.Execution.Steps[0].Results[0].ID != "read" || bytes.Contains(data, []byte(`"never"`)) {
+		t.Fatalf("wrong interrupted batch: %+v", turn)
+	}
+}

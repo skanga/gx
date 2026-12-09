@@ -79,6 +79,10 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 	var blobs [][]byte
 	size := checkpointHeader + 8
 	ops := s.state.operationIndex()
+	msgs, err := splitStoppedBatches(msgs, ops, s.state.Interrupted)
+	if err != nil {
+		return nil, err
+	}
 	for i := 0; i < len(msgs); {
 		if len(h.History) >= 1024 {
 			return nil, errors.New("engine checkpoint is too large")
