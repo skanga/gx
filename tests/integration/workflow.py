@@ -5295,6 +5295,11 @@ assert len(re.findall(r"^\[\d+[sm] ago\]", batch["message"], re.M)) == 20, batch
 assert batch["output_file"] == str(log) and "tick-32" in batch["message"], batch
 assert log.read_text().splitlines() == ["alive"] * 3 + [f"tick-{i}" for i in range(1, 33)]
 assert log.stat().st_mode & 0o077 == 0
+# Both the approved shell turn and the monitor digest have a final reply.
+# Seeing the digest request at the provider can precede either terminal redraw.
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.expect(b"state=done:app=gx")
 t.close()
 requests.clear()
 
@@ -14411,6 +14416,10 @@ t.close(terminate=True)
 requests.clear()
 t = Terminal(extra_env={"NO_COLOR":"1"})
 os.write(t.fd, b"Use $picker-tw")
+t.expect(b"[1/2] picker-twin")
+os.write(t.fd, b"\t")
+t.expect("gx · [1/2] picker-twin".encode())
+os.write(t.fd, b"\x1b[Z")
 t.expect(b"[1/2] picker-twin")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Use picker-twin ")

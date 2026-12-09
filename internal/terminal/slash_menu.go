@@ -180,7 +180,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 	}
 	firstSkill := len(m.items)
-	skillQuery := strings.ToLower(query[1:])
+	skillQuery := query[1:]
 	for i := range m.skillCatalog {
 		s := &m.skillCatalog[i]
 		score := skillScore(*s, skillQuery)

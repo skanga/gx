@@ -37,3 +37,63 @@ func TestSkillPickerSourceCycle(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestInlineSkillMentionEnter(t *testing.T) {
+	catalog := []workspace.Skill{
+		{Name: "review", Description: "review. feedback! feedback/"}, {Name: "my.skill"},
+	}
+	for _, tc := range []struct{ query, selected string }{
+		{"review.", ""}, {"feedback!", ""}, {"feedback/", ""}, {"my.sk", "my.skill"},
+		{"REVIEW", "review"}, {"review:", ""}, {"feedba", "review"}, {"review界", ""},
+	} {
+		var c composer
+		c.set("Use $" + tc.query)
+		c.inline = &inlineSkills{catalog: catalog, start: 4}
+		c.updateInline(nil)
+		if accepted := c.inlineKey('\r'); accepted != (tc.selected != "") {
+			t.Errorf("Enter after %q accepted a completion: %t", tc.query, accepted)
+		} else if accepted && string(c.text) != "Use $"+tc.selected+" " {
+			t.Error(tc.query, string(c.text))
+		}
+	}
+}
+
+func TestSkillMatchRanksFieldsAndWords(t *testing.T) {
+	p := sessionPicker{label: "Skills"}
+	for _, s := range []workspace.Skill{
+		{Name: "ax-by-cz"}, {Name: "a-b-c"}, {Name: "path", Path: "/abc"},
+		{Name: "source", MenuSource: "workspace abc"}, {Name: "notes", Description: "abc"},
+		{Name: "xabc"}, {Name: "abc-more"}, {Name: "ABC"},
+	} {
+		p.all = append(p.all, pickerItem{skill: &s})
+	}
+	p.filter("abc")
+	want := []string{"ABC", "abc-more", "xabc", "notes", "source", "path", "a-b-c", "ax-by-cz"}
+	if len(p.items) != len(want) {
+		t.Fatal(p.items)
+	}
+	for i, name := range want {
+		if p.items[i].skill.Name != name {
+			t.Errorf("rank %d: got %s, want %s", i, p.items[i].skill.Name, name)
+		}
+	}
+	p.filter("WORK abc")
+	if len(p.items) != 1 || p.items[0].skill.Name != "source" {
+		t.Fatal(p.items)
+	}
+}
+
+func TestInlineSkillSourceWithNoMatchingRows(t *testing.T) {
+	var c composer
+	c.set("$man")
+	c.inline = &inlineSkills{catalog: []workspace.Skill{
+		{Name: "managed", MenuSource: "global .codex"}, {Name: "zeta", MenuSource: "global .gx"},
+	}}
+	c.updateInline(nil)
+	if !c.inlineKey('\t') || len(c.inline.matches) != 0 || c.inlineKey('\r') || string(c.text) != "$man" {
+		t.Fatal(c.inline, string(c.text))
+	}
+	if !c.inlineKey(backTab) || !c.inlineKey('\r') || string(c.text) != "$managed " {
+		t.Fatal(c.inline, string(c.text))
+	}
+}

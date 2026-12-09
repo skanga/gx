@@ -191,7 +191,7 @@ func TestInlineSkillDraft(t *testing.T) {
 	}
 	c.inline = &inlineSkills{start: start, matches: []workspace.Skill{{Name: "review", Path: "first"}, {Name: "review", Path: "second"}}}
 	c.inlineKey(down)
-	c.inlineKey('\t')
+	c.inlineKey('\r')
 	c.edit(home)
 	c.edit('β')
 	if skills := c.selectedSkills(); len(skills) != 1 || skills[0].Path != "second" || c.bound[0].start != 3 {
@@ -208,37 +208,35 @@ func TestInlineSkillDraft(t *testing.T) {
 }
 
 func TestInlineSkillSuffix(t *testing.T) {
-	for _, accept := range []key{right, '\t'} {
-		for _, tc := range []struct{ query, suffix string }{
-			{"MAN", "界-review"}, {"", ""}, {"man界-review", ""}, {"metadata", ""},
-		} {
-			var c composer
-			c.set("see $" + tc.query)
-			c.inline = &inlineSkills{start: 4, catalog: []workspace.Skill{{Name: "man界-review", Path: "selected", Description: "metadata"}}}
-			c.updateInline(nil)
-			if got := c.inline.visibleSuffix(1); got != "" || c.inlineKey(right) {
-				t.Fatal(tc, got)
-			}
-			if got := c.inline.visibleSuffix(80); got != tc.suffix {
-				t.Fatal(tc, got)
-			}
-			if tc.suffix == "" {
-				continue
-			}
-			if got := c.inline.visibleSuffix(2); got != "界" {
-				t.Fatal(got)
-			}
-			if !c.inlineKey(accept) || len(c.selectedSkills()) != 1 || c.selectedSkills()[0].Path != "selected" {
-				t.Fatal(c.bound)
-			}
-			c.edit(' ')
-			if string(c.text) != "see $man界-review " {
-				t.Fatal(string(c.text))
-			}
-			c.edit(' ')
-			if string(c.text) != "see $man界-review  " {
-				t.Fatal(string(c.text))
-			}
+	for _, tc := range []struct{ query, suffix string }{
+		{"MAN", "界-review"}, {"", ""}, {"man界-review", ""}, {"metadata", ""},
+	} {
+		var c composer
+		c.set("see $" + tc.query)
+		c.inline = &inlineSkills{start: 4, catalog: []workspace.Skill{{Name: "man界-review", Path: "selected", Description: "metadata"}}}
+		c.updateInline(nil)
+		if got := c.inline.visibleSuffix(1); got != "" || c.inlineKey(right) {
+			t.Fatal(tc, got)
+		}
+		if got := c.inline.visibleSuffix(80); got != tc.suffix {
+			t.Fatal(tc, got)
+		}
+		if tc.suffix == "" {
+			continue
+		}
+		if got := c.inline.visibleSuffix(2); got != "界" {
+			t.Fatal(got)
+		}
+		if !c.inlineKey(right) || len(c.selectedSkills()) != 1 || c.selectedSkills()[0].Path != "selected" {
+			t.Fatal(c.bound)
+		}
+		c.edit(' ')
+		if string(c.text) != "see $man界-review " {
+			t.Fatal(string(c.text))
+		}
+		c.edit(' ')
+		if string(c.text) != "see $man界-review  " {
+			t.Fatal(string(c.text))
 		}
 	}
 }

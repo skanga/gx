@@ -80,14 +80,23 @@ func skillSource(s workspace.Skill) string {
 	return "All"
 }
 
-func (p *sessionPicker) cycleSkillSource(step int) {
+func nextSkillSource(current, step int, available func(string) bool) int {
 	for i := 1; i < len(skillSources); i++ {
-		next := (p.skillSource + step*i + len(skillSources)) % len(skillSources)
-		if next == 0 || slices.ContainsFunc(p.all, func(item pickerItem) bool { return skillSource(*item.skill) == skillSources[next] }) {
-			p.skillSource = next
-			p.filter(p.query)
-			return
+		next := (current + step*i + len(skillSources)) % len(skillSources)
+		if next == 0 || available(skillSources[next]) {
+			return next
 		}
+	}
+	return current
+}
+
+func (p *sessionPicker) cycleSkillSource(step int) {
+	next := nextSkillSource(p.skillSource, step, func(source string) bool {
+		return slices.ContainsFunc(p.all, func(item pickerItem) bool { return skillSource(*item.skill) == source })
+	})
+	if next != p.skillSource {
+		p.skillSource = next
+		p.filter(p.query)
 	}
 }
 
@@ -109,7 +118,7 @@ func (t *Terminal) openSkillsPicker(focus string) *sessionPicker {
 		if s.ModName != "" {
 			label += "  [mod " + s.ModName + "]"
 		}
-		p.all = append(p.all, pickerItem{text: label, id: s.Path, search: strings.ToLower(label + " " + s.Description + " " + s.MenuSource), skill: s})
+		p.all = append(p.all, pickerItem{text: label, id: s.Path, skill: s})
 		if !focused && strings.EqualFold(focus, s.Name) {
 			p.selected = i
 			focused = true

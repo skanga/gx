@@ -95,10 +95,19 @@ func (p *sessionPicker) filter(query string) {
 	p.query = query
 	p.selected = 0
 	p.items = nil
-	if p.label == "Model" {
-		var buckets [11][]pickerItem
+	if p.label == "Model" || p.label == "Skills" {
+		var buckets [21][]pickerItem
 		for _, item := range p.all {
-			if score := modelMatch(item.id, query); score > 0 {
+			var score int
+			if p.label == "Skills" {
+				if p.skillSource != 0 && skillSource(*item.skill) != skillSources[p.skillSource] {
+					continue
+				}
+				score = skillScore(*item.skill, query)
+			} else {
+				score = modelMatch(item.id, query)
+			}
+			if score > 0 {
 				buckets[score] = append(buckets[score], item)
 			}
 		}
@@ -109,9 +118,6 @@ func (p *sessionPicker) filter(query string) {
 	}
 	needle := strings.ToLower(query)
 	for _, item := range p.all {
-		if p.label == "Skills" && p.skillSource != 0 && skillSource(*item.skill) != skillSources[p.skillSource] {
-			continue
-		}
 		if strings.Contains(item.search, needle) {
 			p.items = append(p.items, item)
 		}

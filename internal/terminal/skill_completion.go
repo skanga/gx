@@ -1,7 +1,9 @@
 package terminal
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -18,6 +20,8 @@ type inlineSkills struct {
 	catalog       []workspace.Skill
 	matches       []workspace.Skill
 	selected      int
+	source        int
+	anyMatches    bool
 	dismissed     bool
 	completion    *workspace.Skill
 	suffix        string
@@ -97,12 +101,16 @@ func (c *composer) inlineStart() int {
 		return -1
 	}
 	start := -1
-	for i := c.cursor - 1; i >= 0 && !unicode.IsSpace(c.text[i]); i-- {
-		if c.text[i] == '$' && start < 0 {
-			if i > 0 && c.text[i-1] == '\\' {
-				return -1
+	for i := c.cursor - 1; i >= 0; i-- {
+		r := c.text[i]
+		if r == '$' {
+			if i == 0 || c.text[i-1] != '\\' {
+				start = i
 			}
-			start = i
+			break
+		}
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || menuDigit(r) || strings.ContainsRune("_.:-", r)) {
+			break
 		}
 	}
 	if start >= 0 && workspace.InsideFileMention(string(c.text), len(string(c.text[:start]))) {
@@ -120,58 +128,68 @@ func (c *composer) updateInline(w *workspace.Workspace) {
 	if c.inline == nil || c.inline.start != start {
 		c.inline = &inlineSkills{start: start, catalog: w.SkillCatalog()}
 	}
-	p := c.inline
-	if p.dismissed {
-		return
+	if !c.inline.dismissed {
+		c.inline.filter(string(c.text[start+1:]))
 	}
-	typed := string(c.text[start+1:])
-	query := strings.ToLower(typed)
+}
+
+func (p *inlineSkills) filter(typed string) {
+	query := menuFold(typed)
 	p.completion, p.suffix, p.suffixVisible = nil, "", false
 	p.matches = p.matches[:0]
-	p.selected = 0
-	var buckets [12][]workspace.Skill
+	p.anyMatches = false
+	if strings.ContainsAny(query, ".:") && !slices.ContainsFunc(p.catalog, func(s workspace.Skill) bool {
+		return strings.Contains(menuFold(s.Name), query)
+	}) {
+		p.selected = 0
+		return
+	}
+	var buckets [21][]workspace.Skill
 	for i, s := range p.catalog {
-		if p.completion == nil && typed != "" && len(s.Name) > len(typed) && strings.EqualFold(s.Name[:len(typed)], typed) {
+		inSource := p.source == 0 || skillSource(s) == skillSources[p.source]
+		if inSource && p.completion == nil && typed != "" && len(s.Name) > len(typed) && strings.HasPrefix(menuFold(s.Name), query) {
 			p.completion = &p.catalog[i]
 			p.suffix = s.Name[len(typed):]
 		}
 		score := skillScore(s, query)
 		if score > 0 {
-			buckets[score] = append(buckets[score], s)
+			p.anyMatches = true
+			if inSource {
+				buckets[score] = append(buckets[score], s)
+			}
 		}
 	}
 	for i := len(buckets) - 1; i > 0; i-- {
+		slices.SortStableFunc(buckets[i], func(a, b workspace.Skill) int { return cmp.Compare(a.MenuGroup(), b.MenuGroup()) })
 		p.matches = append(p.matches, buckets[i]...)
 	}
+	p.selected = max(0, min(p.selected, len(p.matches)-1))
 }
 
 func skillScore(s workspace.Skill, query string) int {
-	name := strings.ToLower(s.Name)
-	switch {
-	case name == query:
-		return 11
-	case strings.HasPrefix(name, query):
-		return 10
-	case strings.Contains(name, query):
-		return 8
-	case strings.Contains(strings.ToLower(s.Description), query), strings.Contains(strings.ToLower(s.Path), query), strings.Contains(strings.ToLower(s.MenuSource), query):
-		return 6
+	source := s.MenuSource
+	if s.ModName != "" {
+		source = "mod"
 	}
-	// Keep trailing prose punctuation from acting as a fuzzy name match.
-	for _, r := range query {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return 0
-		}
-	}
-	return min(4, modelMatch(name, query))
+	return menuMatch(query, 1, s.Name, s.Description, source, s.Path)
 }
 
 func (p *inlineSkills) hint(width int) string {
-	if p == nil || p.dismissed || len(p.matches) == 0 || width <= 0 {
+	if p == nil || p.dismissed || width <= 0 {
+		return ""
+	}
+	source := ""
+	if p.source != 0 {
+		source = skillSources[p.source] + " · "
+	}
+	if len(p.matches) == 0 {
+		if p.anyMatches {
+			return clipPanelText("  "+source+"No matches", width)
+		}
 		return ""
 	}
 	s := p.matches[p.selected]
-	label := fmt.Sprintf("  [%d/%d] %s · %s", p.selected+1, len(p.matches), s.Name, s.Path)
+	label := fmt.Sprintf("  %s[%d/%d] %s · %s", source, p.selected+1, len(p.matches), s.Name, s.Path)
 	// Do not expose control bytes from a display path in the raw terminal.
 	label = clean(label)
 	label = strings.Map(func(r rune) rune {
@@ -190,6 +208,9 @@ func (p *inlineSkills) hint(width int) string {
 // A partially visible ending can still be accepted in full. Clip at a
 // grapheme boundary so a narrow terminal cannot split a displayed character.
 func (p *inlineSkills) visibleSuffix(width int) string {
+	if p == nil {
+		return ""
+	}
 	p.suffixVisible = false
 	if p.dismissed || p.suffix == "" || width <= 0 {
 		return ""
@@ -209,7 +230,28 @@ func (p *inlineSkills) visibleSuffix(width int) string {
 
 func (c *composer) inlineKey(k key) bool {
 	p := c.inline
-	if p == nil || p.dismissed || len(p.matches) == 0 {
+	if p == nil || p.dismissed {
+		return false
+	}
+	if p.anyMatches && (k == '\t' || k == backTab) {
+		step := 1
+		if k == backTab {
+			step = -1
+		}
+		next := nextSkillSource(p.source, step, func(source string) bool {
+			return slices.ContainsFunc(p.catalog, func(s workspace.Skill) bool { return skillSource(s) == source })
+		})
+		if next != p.source {
+			p.source, p.selected = next, 0
+			p.filter(string(c.text[p.start+1:]))
+		}
+		return true
+	}
+	if len(p.matches) == 0 {
+		if k == 27 && p.anyMatches {
+			p.dismissed = true
+			return true
+		}
 		return false
 	}
 	switch k {
@@ -219,12 +261,12 @@ func (c *composer) inlineKey(k key) bool {
 		p.selected = min(len(p.matches)-1, p.selected+1)
 	case 27:
 		p.dismissed = true
-	case right, '\t', '\r', '\n':
+	case right, '\r', '\n':
 		if k == right && !p.suffixVisible {
 			return false
 		}
 		s := p.matches[p.selected]
-		if (k == right || k == '\t') && p.suffixVisible {
+		if k == right {
 			s = *p.completion
 		}
 		label := []rune("$" + s.Name + " ")
