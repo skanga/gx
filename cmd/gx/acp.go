@@ -95,9 +95,12 @@ func parseACPFlags(cli *flag.FlagSet, args []string, launch *editorLaunch) error
 
 func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, launch editorLaunch) acp.Options {
 	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
-	opts.StartingMode = func() (string, error) {
+	opts.StartingMode = func(hostMode string) (string, error) {
 		if modeOverride {
 			return mode, nil
+		}
+		if hostMode != "" {
+			return hostMode, nil
 		}
 		return profile.PermissionMode(storage)
 	}

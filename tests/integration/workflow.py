@@ -1749,6 +1749,27 @@ def editor_process(workspace, state, port, *, global_flags=(), capabilities=None
             proc.stdout.close()
 
 
+def editor_embedded_modes():
+    work = tmp / "embedded-mode-work"
+    work.mkdir()
+    state = tmp / "embedded-mode-state"
+    state.mkdir()
+    saved = state / "permission-mode"
+    saved.write_text("auto\n")
+    for flags, initial, next_mode in [((), "auto", "ask"), (("--full-access",), "full-access", "full-access")]:
+        with editor_process(work, state, server.server_port if server else 80, global_flags=flags,
+                            initialize_meta={"fx": {"terminal": False}}) as (_, send, receive):
+            send("session/new", {"cwd": str(work)}, "first")
+            first = receive("first")[0]["result"]
+            assert first["modes"]["currentModeId"] == initial, first
+            send("session/set_mode", {"sessionId": first["sessionId"], "modeId": "ask"}, "mode")
+            assert receive("mode")[0]["result"] is None
+            send("session/new", {"cwd": str(work)}, "second")
+            second = receive("second")[0]["result"]
+            assert second["modes"]["currentModeId"] == next_mode, second
+            assert saved.read_text() == "auto\n"
+
+
 def editor_shell_progress():
     workspace = tmp / "editor-shell-progress"
     workspace.mkdir()
@@ -1850,6 +1871,7 @@ def editor_permission_grants():
             ("third", "allow_once", "third"), ("fourth", "allow_always", "fourth"),
             ("fifth", None, "fifth"), ("sixth", "reject_once", "fifth"),
             ("seventh", "error", "fifth"), ("eighth", "unknown", "fifth"),
+            ("ninth", "mode-change", "fifth"),
         ]
         for i, (content, choice, expected) in enumerate(cases):
             if i in (0, 5):
@@ -1871,6 +1893,10 @@ def editor_permission_grants():
                     {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "allow_always", "name": "Allow for this session", "kind": "allow_always"},
                     {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}]
+                if choice == "mode-change":
+                    send("session/set_mode", {"sessionId": sid, "modeId": "auto"}, "mode")
+                    assert receive("mode")[0]["result"] is None
+                    return {"result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
                 if choice == "error":
                     return {"error": {"code": -32603, "message": "Permission dialog closed"}}
                 outcome = {"outcome": "cancelled"} if choice == "cancelled" else {"outcome": "selected", "optionId": choice}
@@ -1882,6 +1908,9 @@ def editor_permission_grants():
             reply, _ = receive("prompt", select_option if choice else None)
             assert reply["result"]["stopReason"] == "end_turn" and count == int(choice is not None)
             assert (target.read_text() if target.exists() else None) == expected
+            if choice == "mode-change":
+                result = requests[-1]["messages"][-1]
+                assert result["role"] == "tool" and "permission mode changed" in result["content"], result
 
 
 def editor_delegated_permission(choice):
@@ -2842,6 +2871,7 @@ editor_refused_input("direct-required", "ftp://example.test/private", unsafe_lin
 editor_refused_input("direct-required", "https://[]/private", None)
 for version in ("2025-03-26", "2025-06-18"):
     editor_refused_input("direct-required", "https://example.test/private", "it asks for input that gx can't take here", version=version)
+editor_embedded_modes()
 editor_shell_progress()
 editor_shell_results()
 editor_permission_grants()

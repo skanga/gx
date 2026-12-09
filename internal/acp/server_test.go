@@ -201,7 +201,7 @@ func TestEditorSession(t *testing.T) {
 			}
 			write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "selected", "optionId": "allow_once"}}})
 		default:
-			if m["id"] != "prompt" || m["result"].(map[string]any)["stopReason"] != "end_turn" || text != "done" {
+			if m["error"] != nil || m["id"] != "prompt" || m["result"].(map[string]any)["stopReason"] != "end_turn" || text != "done" {
 				t.Fatal(m, text)
 			}
 		}
@@ -282,6 +282,20 @@ func TestEditorSession(t *testing.T) {
 	case <-provider.waiting:
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider did not start")
+	}
+	// The provider is still working when the editor changes permissions.
+	for _, method := range []string{"session/list", "session/set_config_option"} {
+		if busy := call(method, object{}); busy["error"].(object)["message"] != "Prompt already in progress" {
+			t.Fatal(method, busy)
+		}
+	}
+	for _, fields := range []object{{"sessionId": id}, {"sessionId": id, "modeId": nil}, {"sessionId": id, "modeId": true}} {
+		if bad := call("session/set_mode", fields); bad["error"].(object)["message"] != "Missing modeId" {
+			t.Fatal(bad)
+		}
+	}
+	if changed := call("session/set_mode", object{"sessionId": id, "modeId": "auto", "prompt": 123}); changed["error"] != nil || active.PermissionMode() != "auto" {
+		t.Fatal(changed)
 	}
 	write(object{"method": "session/cancel", "params": object{"sessionId": id}})
 	if m := read(); m["result"].(map[string]any)["stopReason"] != "cancelled" {

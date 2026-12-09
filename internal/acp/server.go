@@ -33,7 +33,7 @@ import (
 type Options struct {
 	ReadCheckpointImage func(string) ([]byte, error)
 	LogFile             *string
-	StartingMode        func() (string, error)
+	StartingMode        func(hostMode string) (string, error)
 	ProviderNames       []string
 	NewProvider         func(string) *provider.Client
 	Storage             string
@@ -447,6 +447,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if p.Method == "session/close" {
 		return s.closeSession(p.Params)
 	}
+	if s.active != nil && s.active.busy() {
+		switch p.Method {
+		case "session/list", "session/set_config_option":
+			return nil, &rpcError{-32600, "Prompt already in progress"}
+		}
+	}
 	if p.Method == "session/list" {
 		return s.list(p.Params)
 	}
@@ -468,11 +474,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				Rerun, FreshOutput, ContinueRecovery        json.RawMessage
 			}
 		} `json:"_meta"`
-		ModeID          string
 		ConfigID, Value string
 		Prompt          []promptBlock
 	}
 	var hooks *observerHooks
+	var modeID *string
 	if p.Method == "session/load" || p.Method == "session/resume" {
 		restore, issue := parseRestoreParams(p.Params)
 		if issue != nil {
@@ -481,6 +487,16 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		hooks = restore.hooks
 		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
 		a.Meta.FX.ProfileMCPServers = restore.profileServers
+	} else if p.Method == "session/set_mode" {
+		if p.Params == nil {
+			return nil, &rpcError{-32602, "Missing params"}
+		}
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(p.Params, &fields)
+		_ = json.Unmarshal(fields["sessionId"], &a.SessionID)
+		if json.Unmarshal(fields["modeId"], &modeID) != nil {
+			modeID = nil
+		}
 	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
@@ -580,7 +596,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.workspaceRoot = run.Workspace.Root
 		}
 		if s.opts.StartingMode != nil {
-			if mode, err := s.opts.StartingMode(); err == nil {
+			hostMode := ""
+			if s.embeddedClient {
+				hostMode = s.permissionMode
+			}
+			if mode, err := s.opts.StartingMode(hostMode); err == nil {
 				s.permissionMode = mode
 			}
 		}
@@ -727,10 +747,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		return json.RawMessage("null"), nil
 	}
-	if v.busy() {
-		if p.Method != "session/prompt" {
-			return nil, &rpcError{-32600, "Session is busy"}
-		}
+	if p.Method == "session/prompt" && v.busy() {
 		if v.compacting || !a.Meta.FX.Steer {
 			return nil, &rpcError{-32600, "Prompt already in progress"}
 		}
@@ -750,20 +767,24 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				_, options := s.configOptions(ctx, v)
 				return object{"configOptions": options}, nil
 			}
-			a.ModeID = a.Value
+			modeID = &a.Value
 		}
-		if !profile.ValidMode(a.ModeID) {
+		if modeID == nil {
+			return nil, &rpcError{-32602, "Missing modeId"}
+		}
+		mode := *modeID
+		if !profile.ValidMode(mode) {
 			return nil, &rpcError{-32602, "Unknown mode"}
 		}
-		if issue := s.checkConfigChange(ctx, v, "permissions", "permission_mode", v.a.PermissionMode(), a.ModeID); issue != nil {
+		if issue := s.checkConfigChange(ctx, v, "permissions", "permission_mode", v.a.PermissionMode(), mode); issue != nil {
 			return nil, issue
 		}
-		if err := v.a.SetPermissionMode(a.ModeID); err != nil {
+		if err := v.a.SetPermissionMode(mode); err != nil {
 			return nil, &rpcError{-32603, err.Error()}
 		}
-		s.permissionMode = a.ModeID
-		if v.a.Profile != "" {
-			_ = profile.SavePermissionMode(v.a.Profile, a.ModeID)
+		s.permissionMode = mode
+		if v.a.Profile != "" && !s.embeddedClient {
+			_ = profile.SavePermissionMode(v.a.Profile, mode)
 		}
 		if p.Method == "session/set_config_option" {
 			_, opts := s.configOptions(ctx, v)
