@@ -21,12 +21,14 @@ import (
 
 type pickerItem struct {
 	text, id, search, modelName string
+	facts                       modelFactCells
 	skill                       *workspace.Skill
 }
 type sessionPicker struct {
 	skillSource           int
 	modelTabs             []string
-	modelTab              int
+	modelTab, modelFirst  int
+	modelWidths           map[string]modelColumns
 	skillLayout           skillMenuLayout
 	forkQuestion          int
 	localRows, globalRows []pickerItem
@@ -79,7 +81,7 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 	return p
 }
 func (p *sessionPicker) showRows(t *Terminal) {
-	if p.label == "Skills" && t.raw {
+	if (p.label == "Skills" || p.label == "Model") && t.raw {
 		return
 	}
 	if p.label == "Fork" {
@@ -87,6 +89,13 @@ func (p *sessionPicker) showRows(t *Terminal) {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.printWithLayoutLocked(render(t.display.width), render)
+		return
+	}
+	if p.label == "Model" {
+		cols := p.modelColumns(70)
+		for i, item := range p.items {
+			t.print(fmt.Sprintf("  %d  %s\n", i+1, cols.row(item)))
+		}
 		return
 	}
 	for i, item := range p.items {
@@ -167,7 +176,7 @@ func (p *sessionPicker) prefix() string {
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
-	if p.label == "Skills" && t.raw {
+	if (p.label == "Skills" || p.label == "Model") && t.raw {
 		selected.set(p.query)
 		t.drawComposer(prefix, &selected, p)
 		return
@@ -314,9 +323,8 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 			item.text += " (current)"
 			p.selected = i
 		}
-		if facts := modelFacts(m); facts != "" {
-			item.text += " · " + facts
-		}
+		item.text = gateway.SafeLine(item.text)
+		item.facts = modelFacts(m)
 		p.all = append(p.all, item)
 	}
 	for _, tab := range modelProviderTabs {

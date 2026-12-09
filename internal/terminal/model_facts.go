@@ -28,20 +28,23 @@ func modelTokenLimit(tokens uint32) string {
 	return strings.TrimSuffix(strings.TrimRight(value, "0"), ".") + "M"
 }
 
-func modelFacts(m provider.CatalogModel) string {
-	var facts, speed []string
+type modelFactCells [4]string
+
+func modelFacts(m provider.CatalogModel) modelFactCells {
+	var facts modelFactCells
+	var speed []string
 	if strings.HasSuffix(m.ID, "-fast") {
 		speed = append(speed, "Fast")
 	}
 	if caps := m.Capabilities; caps != nil {
 		if caps.TokenPass {
-			facts = append(facts, "Token Pass")
+			facts[0] = "Token Pass"
 		}
 		if caps.ContextWindow != 0 {
-			facts = append(facts, modelTokenLimit(caps.ContextWindow)+" context")
+			facts[1] = modelTokenLimit(caps.ContextWindow) + " context"
 		}
 		if caps.MaxOutputTokens != 0 {
-			facts = append(facts, modelTokenLimit(caps.MaxOutputTokens)+" output")
+			facts[2] = modelTokenLimit(caps.MaxOutputTokens) + " output"
 		}
 		if caps.Fast && !caps.TokenPass {
 			speed = append(speed, "Fast mode")
@@ -51,7 +54,7 @@ func modelFacts(m provider.CatalogModel) string {
 		}
 	}
 	if len(speed) > 0 {
-		facts = append(facts, strings.Join(speed, ", "))
+		facts[3] = strings.Join(speed, ", ")
 	}
-	return strings.Join(facts, "   ")
+	return facts
 }

@@ -393,7 +393,7 @@ func (t *Terminal) hasFastIndicator() bool {
 
 func (t *Terminal) draw(prefix string, c *composer) { t.drawComposer(prefix, c, nil) }
 
-func (t *Terminal) drawComposer(prefix string, c *composer, skills *sessionPicker) {
+func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicker) {
 	if !t.raw {
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -518,10 +518,12 @@ func (t *Terminal) drawComposer(prefix string, c *composer, skills *sessionPicke
 		back += hintWidth
 	}
 	rows := c.files.rows(width-1, height-1, palette)
-	if (isDraft || skills != nil) && len(rows) == 0 && height > 1 {
+	if (isDraft || picker != nil) && len(rows) == 0 && height > 1 {
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
-		if skills != nil {
-			rows = skills.skillRows(width-1, menuHeight, palette)
+		if picker != nil && picker.label == "Model" {
+			rows = picker.modelRows(width-1, min(22, height-1), palette)
+		} else if picker != nil {
+			rows = picker.skillRows(width-1, menuHeight, palette)
 		} else {
 			rows = c.inline.rows(width-1, menuHeight, palette)
 		}

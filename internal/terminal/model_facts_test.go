@@ -25,10 +25,10 @@ func TestModelPickerCapabilityFacts(t *testing.T) {
 	}}
 	for _, tc := range []struct {
 		tokenPass bool
-		want      string
+		want      modelFactCells
 	}{
-		{false, "1M context   128K output   Fast, Fast mode, Ultrafast mode"},
-		{true, "Token Pass   1M context   128K output   Fast, Ultrafast mode"},
+		{false, modelFactCells{"", "1M context", "128K output", "Fast, Fast mode, Ultrafast mode"}},
+		{true, modelFactCells{"Token Pass", "1M context", "128K output", "Fast, Ultrafast mode"}},
 	} {
 		m.TokenPass = tc.tokenPass
 		if got := modelFacts(m); got != tc.want {

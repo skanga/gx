@@ -8445,8 +8445,8 @@ assert b"gpt-5.6-luna  gx> " in t.output
 check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
 t.send(b"/model")
-t.expect("fixture · Fast mode".encode())
 t.expect(b"Model [2/2]> ")
+t.expect(b"Fast mode")
 t.send(b"fixture")
 t.expect(b"Reasoning [1/3]> ")
 t.send(b"high")
@@ -14496,9 +14496,18 @@ t.close(terminate=True)
 # A provider tab filters the model IDs before applying the typed query.
 saved_model_tabs_catalog = chat_catalog[:]
 chat_catalog[:] = [{"id": model_id} for model_id in ("openai/gpt-one", "xai/grok-one", "local-model")]
+chat_catalog[0].update(context_window=1048576, max_output_tokens=65536)
 t = Terminal(extra_env={"GX_HOME": str(tmp / "provider-tabs")})
 t.send(b"/model")
 t.expect(b"Model [1/3]> ")
+t.expect(b"1M context   64K output")
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 22, 0, 0))
+t.expect(b"Model [1/3]> ")
+t.expect(b"local-model")
+narrow_frame = t.output.rsplit(b"Model [1/3]> ", 1)[1]
+assert b"context" not in narrow_frame and b"output" not in narrow_frame, narrow_frame
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+t.expect(b"1M context   64K output")
 os.write(t.fd, b"gpt\t")
 t.expect("Model · OpenAI [1/1]> ".encode())
 os.write(t.fd, b"\t")
