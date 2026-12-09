@@ -5314,9 +5314,11 @@ assert len(re.findall(r"^\[\d+[sm] ago\]", batch["message"], re.M)) == 20, batch
 assert batch["output_file"] == str(log) and "tick-32" in batch["message"], batch
 assert log.read_text().splitlines() == ["alive"] * 3 + [f"tick-{i}" for i in range(1, 33)]
 assert log.stat().st_mode & 0o077 == 0
-# Both the approved shell turn and the monitor digest have a final reply.
-# Seeing the digest request at the provider can precede either terminal redraw.
-t.expect(b"Session continued.")
+# The shell result and queued digest can share one provider continuation.
+t.wait_for(lambda: any(m["role"] == "tool" and "unblocked" in m["content"]
+                       for request in requests for m in request["messages"]),
+           "provider received the approved shell result")
+t.expect(b"from heartbeat")
 t.expect(b"Session continued.")
 t.expect(b"state=done:app=gx")
 t.close()
