@@ -220,3 +220,59 @@ func TestScopedSkillLocations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBoundSkillsWithOrdinaryPrompt(t *testing.T) {
+	w := testWorkspace(t)
+	const path = ".gx/skills/selected/SKILL.md"
+	put(t, w, path, "---\nname: selected\n---\nRead the checklist.")
+	skills := w.SkillCatalog()
+	var selected Skill
+	for _, s := range skills {
+		if s.Path == path {
+			selected = s
+		}
+	}
+	if selected.Path == "" {
+		t.Fatal("missing selected skill")
+	}
+	var summary string
+	section, err := w.ExplicitSkillContext(context.Background(), "Fix the test.", skills, []Skill{selected, selected}, func(s string) { summary = s })
+	if err != nil || strings.Count(section, "Read the checklist.") != 1 || !strings.Contains(summary, "1 requested skill loaded") {
+		t.Fatalf("selected skills %q, summary %q, error %v", section, summary, err)
+	}
+}
+
+func TestSkillResourceLimitNotices(t *testing.T) {
+	w := testWorkspace(t)
+	const path = ".gx/skills/notices/SKILL.md"
+	const resource = "help&notes.txt"
+	put(t, w, path, "---\nname: notices\n---\nSee help.")
+	put(t, w, filepath.Join(filepath.Dir(path), resource), "one\ntwo\nthree\n")
+	if err := w.ContextLimits.Set("skill_chunk_bytes=5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ContextLimits.Set("skill_file_bytes=10"); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	w.ContextNotice = func(s string) { notices = append(notices, s) }
+	run := func(args string) (string, error) {
+		action, err := w.Prepare(context.Background(), model.Call{Name: "skill", Arguments: args})
+		if err != nil {
+			return "", err
+		}
+		return action.Execute(context.Background())
+	}
+	output, err := run(`{"name":"notices","resource":"help&notes.txt"}`)
+	if err != nil || !strings.Contains(output, `next_offset="4"`) || len(notices) != 1 || !strings.Contains(notices[0], `"notices/help&amp;notes.txt" truncated:`) {
+		t.Fatalf("%q %q %v", output, notices, err)
+	}
+	output, err = run(`{"name":"notices","resource":"help&notes.txt","offset":4}`)
+	if err != nil || !strings.Contains(output, `resource="help&amp;notes.txt" override=`) || len(notices) != 2 || !strings.Contains(notices[1], "remainder blocked:") {
+		t.Fatalf("%q %q %v", output, notices, err)
+	}
+	_, err = run(`{"location":".gx/skills/notices/SKILL.md","resource":"help&notes.txt"}`)
+	if err == nil || len(notices) != 3 || err.Error() != notices[2] {
+		t.Fatalf("blocked whole resource: %q %v", notices, err)
+	}
+}

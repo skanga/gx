@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io/fs"
 	"net/url"
 	"os"
@@ -189,19 +188,38 @@ func (a *Action) loadSkill(maxResult uint64) (string, error) {
 		return "", err
 	}
 	observed := resourceInfo.Size()
-	fileBlocked := fmt.Sprintf("<context_limit name=\"skill_file_bytes\" action=\"blocked_remainder\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit skill_file_bytes=BYTES|off\" />", observed, fileLimit, fileSource)
-	chunkBlocked := func(offset int) error {
-		return fmt.Errorf("<context_limit name=\"skill_chunk_bytes\" action=\"blocked\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" offset=\"%d\" override=\"--context-limit skill_chunk_bytes=BYTES|off\" />", len(body)-offset, chunkLimit, chunkSource, offset)
+	name, resource := model.ContextScalar(read.skill.Name), model.ContextScalar(read.resource)
+	notify := a.workspace.ContextNotice
+	blocked := func(marker string) error {
+		if notify != nil {
+			notify(marker)
+		}
+		return errors.New(marker)
 	}
-	name, resource := html.EscapeString(read.skill.Name), html.EscapeString(read.resource)
+	fileBlocked := fmt.Sprintf(`<context_limit name="skill_file_bytes" action="blocked_remainder" observed_bytes="%d" effective_bytes="%d" source="%s" resource="%s" override="--context-limit skill_file_bytes=BYTES|off" />`, observed, fileLimit, fileSource, resource)
+	chunkBlocked := func(offset int) error {
+		return blocked(fmt.Sprintf(`<context_limit name="skill_chunk_bytes" action="blocked" skill="%s" resource="%s" observed_bytes="%d" effective_bytes="%d" source="%s" offset="%d" override="--context-limit skill_chunk_bytes=BYTES|off" />`, name, resource, len(body)-offset, chunkLimit, chunkSource, offset))
+	}
+	if read.resource != "SKILL.md" {
+		currentName, _, _, identity := a.workspace.skillMetadata(main, filepath.Base(filepath.Dir(read.skill.Path)))
+		if currentName != read.skill.Name || identity == nil || !os.SameFile(expected, identity) || identity.Size() != expected.Size() || !identity.ModTime().Equal(expected.ModTime()) {
+			return "", errors.New("selected skill changed; refresh its location")
+		}
+	}
 	if !read.legacy {
 		if int64(len(body)) < observed {
-			return "", errors.New(fileBlocked)
+			return "", blocked(fileBlocked)
+		}
+		if read.resource == "SKILL.md" {
+			currentName, _, valid := readSkillMetadata(strings.NewReader(body), filepath.Base(filepath.Dir(read.skill.Path)))
+			if !valid || currentName != read.skill.Name {
+				return "", errors.New("selected skill changed; refresh its location")
+			}
 		}
 		if _, configured := a.workspace.ContextLimits[skillChunk]; configured && len(body) > chunkLimit {
 			return "", chunkBlocked(0)
 		}
-		result := fmt.Sprintf("<skill_content name=\"%s\" location=\"%s\" resource=\"%s\" complete=\"true\">\n%s\n</skill_content>", name, html.EscapeString(read.skill.modelLocation()), resource, body)
+		result := fmt.Sprintf("<skill_content name=\"%s\" location=\"%s\" resource=\"%s\" complete=\"true\">\n%s\n</skill_content>", name, model.ContextScalar(read.skill.modelLocation()), resource, body)
 		if uint64(len(result)) > maxResult {
 			return "", errors.New("complete skill exceeds max_tool_result_bytes")
 		}
@@ -225,11 +243,17 @@ func (a *Action) loadSkill(maxResult uint64) (string, error) {
 		if end == read.offset {
 			return "", chunkBlocked(read.offset)
 		}
+		if notify != nil {
+			notify(fmt.Sprintf("[context] skill resource \"%s/%s\" truncated: observed=%d bytes effective=%d bytes source=%s; continue with offset=%d or override with --context-limit skill_chunk_bytes=BYTES|off", name, resource, len(body)-read.offset, chunkLimit, chunkSource, end))
+		}
 		notice = fmt.Sprintf("\n<context_limit name=\"skill_chunk_bytes\" action=\"truncated\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" next_offset=\"%d\" override=\"--context-limit skill_chunk_bytes=BYTES|off\" />", len(body)-read.offset, chunkLimit, chunkSource, end)
 	}
 	if end == len(body) && int64(end) < observed {
 		if end == read.offset {
-			return "", errors.New(fileBlocked)
+			return "", blocked(fileBlocked)
+		}
+		if notify != nil {
+			notify(fmt.Sprintf("[context] skill resource \"%s/%s\" remainder blocked: observed=%d bytes effective=%d bytes source=%s; override with --context-limit skill_file_bytes=BYTES|off", name, resource, observed, fileLimit, fileSource))
 		}
 		notice = "\n" + fileBlocked
 	}

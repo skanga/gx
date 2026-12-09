@@ -209,7 +209,7 @@ func (w *Workspace) SlashSkill(prompt string) bool {
 }
 
 func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, catalog []Skill, selected []Skill, notice func(string)) (string, error) {
-	if !strings.ContainsAny(prompt, "$/") && naturalSkillRequest(prompt) == "" {
+	if len(selected) == 0 && !strings.ContainsAny(prompt, "$/") && naturalSkillRequest(prompt) == "" {
 		return "", nil
 	}
 	var requests []Skill
@@ -232,7 +232,7 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 	}
 	loaded := 0
 	var out strings.Builder
-	out.WriteString("Explicitly invoked skill content for this query:\nUse every successfully loaded skill for this query. Report blocked or ambiguous requests. Follow each skill's complete instructions and required resources before substantive work.\n")
+	out.WriteString("Explicitly invoked skill content for this query:\nUse every successfully loaded skill for this query. Report blocked or ambiguous requests.\nFollow each skill's complete instructions and required resources before substantive work.\nIf a skill cannot be followed, state the blocker instead of silently substituting another workflow.\n")
 	for _, request := range requests {
 		name := request.Name
 		if err := ctx.Err(); err != nil {

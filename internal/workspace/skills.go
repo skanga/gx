@@ -282,6 +282,10 @@ func (w *Workspace) skillMetadata(path, fallback string) (string, string, string
 	if !ok {
 		return "", "", "", nil
 	}
+	after, err := f.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return "", "", "", nil
+	}
 	preview, _, _ := strings.Cut(strings.TrimLeft(description, "\r\n"), "\n")
 	return name, description, preview, info
 }

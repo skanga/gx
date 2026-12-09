@@ -842,7 +842,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS
 			err = a.Session.BeginQueuedTurn(m, basePrompt, a.RememberForContinue)
 		} else {
-			m.SkillContext, err = a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+			m.SkillContext, err = turnWorkspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
 			if err == nil && a.ClientFollowUp {
 				err = a.Session.BeginFollowUp(m, basePrompt, a.RememberForContinue)
 			} else if err == nil {
