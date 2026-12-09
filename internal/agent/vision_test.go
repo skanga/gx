@@ -196,7 +196,7 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				return
 			}
 			if outage {
-				if vision != 1 || len(notices) != 1 || op.Status != "error" || op.DisplayError != "Vision is unavailable right now" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "vision_unavailable") {
+				if vision != 1 || !slices.Equal(notices, []string{"Tip: This model doesn’t support OCR, and Vision is unavailable right now. Try switching to a vision-capable model."}) || op.Status != "error" || op.DisplayError != "Vision is unavailable right now" || !json.Valid([]byte(op.Result)) || !strings.Contains(op.Result, "vision_unavailable") {
 					t.Fatal(vision, notices, op)
 				}
 				for _, m := range a.Session.Messages() {

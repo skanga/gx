@@ -55,7 +55,7 @@ func (a *Agent) visionNotice(result model.VisionResult) {
 	if !result.ProviderUnavailable {
 		return
 	}
-	const tip = "Vision is unavailable right now. Try switching to a vision-capable model."
+	const tip = "Tip: This model doesn’t support OCR, and Vision is unavailable right now. Try switching to a vision-capable model."
 	if a.Notice != nil {
 		a.Notice(tip)
 	} else if a.Print != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/attachment"
 	"gx/internal/model"
 	"gx/internal/profile"
 )
@@ -48,6 +49,21 @@ func TestVisionBatchLimits(t *testing.T) {
 		if r.ID != i+1 || r.Error.Code != want {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestVisionRejectsOversizedSnapshotBeforeRequest(t *testing.T) {
+	data := make([]byte, attachment.MaxImageBytes+1)
+	copy(data, "\x89PNG\r\n\x1a\n")
+	im := model.Image{ID: 1, MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString(data)}
+	c := Client{Connection: &profile.ModProvider{VisionModel: "eyes"}}
+	ctx := model.WithVisionRequestObserver(context.Background(), func(ctx context.Context, _ string, _ []model.Message) (context.Context, func(model.Message, error)) {
+		t.Fatal("oversized image reached the provider request")
+		return ctx, nil
+	})
+	result, err := c.InspectImages(ctx, "focus", []model.Image{im}, 2048)
+	if err != nil || result.ProviderUnavailable || result.Success || !strings.Contains(result.Content, `"code":"image_unavailable"`) {
+		t.Fatal(result, err)
 	}
 }
 

@@ -137,7 +137,7 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 		for _, im := range batch {
 			if len(im.Base64) <= base64.StdEncoding.EncodedLen(attachment.MaxImageBytes) {
 				data, err := base64.StdEncoding.DecodeString(im.Base64)
-				if err == nil && im.MediaType != "" && attachment.MediaType(data) == im.MediaType {
+				if err == nil && len(data) <= attachment.MaxImageBytes && im.MediaType != "" && attachment.MediaType(data) == im.MediaType {
 					images = append(images, im)
 					continue
 				}
