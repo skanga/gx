@@ -1586,6 +1586,17 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		a.recordReusedReview(ctx, action.Call, held)
 		return false, held.Result, nil
 	}
+	readDecision := ""
+	if target, ok := a.Workspace.ReadRuleTarget(action); ok && a.Profile != "" && mode != "full-access" {
+		rules, err := a.permissionRules(a.Workspace, mode)
+		if err != nil {
+			return false, "Cannot read configured permission rules: " + err.Error(), nil
+		}
+		readDecision = rules.BuiltinDecision(action.Call.Name, target)
+		if readDecision == "deny" {
+			return false, permissions.PolicyDenied(action.Call.Name), nil
+		}
+	}
 	shellAsk := false
 	if action.PermissionTool() == "shell" && mode != "full-access" && a.Profile != "" {
 		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
@@ -1660,7 +1671,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && readDecision != "ask" && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1669,8 +1680,11 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			}
 		}
 	}
-	if shellAsk || hookDecision == "ask" {
+	if shellAsk || readDecision == "ask" || hookDecision == "ask" {
 		return decide("ask", nil, false)
+	}
+	if readDecision == "allow" && retry == "" {
+		return true, "Configured file inspection allow rule", nil
 	}
 	if visionDecision == "ask" {
 		return decide("ask", nil, retry == "")

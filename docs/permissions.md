@@ -32,6 +32,8 @@ Rules cover `shell`, `read_file`, `glob_files`, `grep_files`, `write_file`, `edi
 
 ## Files
 
+In ask and auto modes, `settings.json` can give `read_file`, `glob_files`, and `grep_files` different rules by path. The shorter permission names are `read`, `glob`, and `grep`. gx checks the resolved target relative to the workspace root, or its absolute path outside the workspace. For a directory search, the target is the directory supplied to the tool. The last matching rule wins. For example, `{"permission":{"read":{"*":"deny","notes.txt":"allow"}}}` permits reading `notes.txt` and denies other `read_file` calls.
+
 - Listing, searching and reading text are routine, including outside the workspace. All modes exclude gx’s private Codex credential file from file tools, edit previews and project instructions. The exclusion follows symlinks and hard links to that file.
 - Creating a file or changing a file inside the workspace is routine. Overwriting an existing external file requires review. Creation at an absent external path follows the pinned fx rule.
 - Writes to Git hooks and config, SSH config and authorized keys, shell startup profiles, LaunchAgents and LaunchDaemons, XDG autostart, and fish startup config require review, including creation.

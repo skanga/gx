@@ -496,6 +496,17 @@ func (a *Action) PermissionTool() string {
 	return a.Call.Name
 }
 
+// ReadRuleTarget returns the path fx matches for file inspection permissions.
+func (w *Workspace) ReadRuleTarget(a *Action) (string, bool) {
+	switch a.Call.Name {
+	case "read_file", "glob_files", "list_files", "grep_files", "search":
+		target, _ := w.relative(a.Target)
+		return target, true
+	default:
+		return "", false
+	}
+}
+
 func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 	if !a.mcpRun {
 		return "", errors.New("not an MCP action")

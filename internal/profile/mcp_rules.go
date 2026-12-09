@@ -85,22 +85,32 @@ func (rules PermissionRules) DenyAll(tool string) bool {
 // HidesBuiltin applies both the tool name and its permission category. Web
 // fetch always checks the requested domain at call time.
 func (rules PermissionRules) HidesBuiltin(tool string) bool {
-	permission := tool
-	switch tool {
-	case "web_fetch":
+	if tool == "web_fetch" {
 		return false
-	case "read_file":
-		permission = "read"
-	case "write_file", "edit_file":
-		permission = "edit"
-	case "glob_files", "list_files":
-		tool, permission = "glob_files", "glob"
-	case "grep_files", "search":
-		tool, permission = "grep_files", "grep"
-	case "install_skill":
-		permission = "skill"
 	}
+	tool, permission := builtinRuleNames(tool)
 	return rules.denyAllFor(tool, permission)
+}
+
+func builtinRuleNames(tool string) (string, string) {
+	switch tool {
+	case "read_file":
+		return tool, "read"
+	case "write_file", "edit_file":
+		return tool, "edit"
+	case "glob_files", "list_files":
+		return "glob_files", "glob"
+	case "grep_files", "search":
+		return "grep_files", "grep"
+	case "install_skill":
+		return tool, "skill"
+	}
+	return tool, tool
+}
+
+func (rules PermissionRules) BuiltinDecision(tool, target string) string {
+	name, permission := builtinRuleNames(tool)
+	return rules.decisionFor(name, permission, target)
 }
 
 func (rules PermissionRules) denyAllFor(tool, permission string) bool {
