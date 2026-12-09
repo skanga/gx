@@ -6007,13 +6007,19 @@ hold_path = tmp / "hold-review-trace.txt"
 hold_path.write_text("original")
 held_write = ("write_file", {"path": str(hold_path), "content": "planted review marker"})
 steps = [("write_file", {"path": str(trace_file), "content": "after"}), held_write, held_write]
-t = Terminal(flags=("--auto",), extra_env={**question_home, "TMPDIR": str(trace_reports)})
+first_review = len(reviews)
+t = Terminal(flags=("--auto",), extra_env={**question_home, "TMPDIR": str(trace_reports), "GX_DEBUG_REVIEW_RECORD": "1"})
 t.send(b"Update the external fixture.")
 t.expect(b"Session continued.")
 t.send(b"/trace")
 t.expect(b"Trace saved at ")
 t.expect(b".jsonl")
 t.close()
+record_dir = Path(question_home["GX_HOME"]) / "review-records"
+record_file, = record_dir.glob("*.jsonl")
+assert record_dir.stat().st_mode & 0o777 == 0o700 and record_file.stat().st_mode & 0o777 == 0o600
+review_records = [json.loads(line) for line in record_file.read_text().splitlines()]
+assert [json.loads(row["payload"]) for row in review_records] == reviews[first_review:]
 report, = trace_reports.glob("gx-trace-*.jsonl")
 records = [json.loads(line) for line in report.read_text().splitlines()]
 review, caution, reused = [row for row in records if row["type"] == "auto_review"]

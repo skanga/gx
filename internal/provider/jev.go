@@ -14,6 +14,7 @@ import (
 
 	"gx/internal/gateway"
 	"gx/internal/model"
+	"gx/internal/reviewrecord"
 )
 
 const jevGatewayModel = "typesafe-ai/jev"
@@ -68,6 +69,7 @@ func (c *Client) ReviewJev(ctx context.Context, policy, evidence string, call mo
 	if err != nil {
 		return model.Message{}, err
 	}
+	reviewrecord.Capture(ctx, modelID, data)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return model.Message{}, errors.New("invalid Jev reviewer endpoint")

@@ -26,6 +26,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/netdiag"
 	"gx/internal/profile"
+	"gx/internal/reviewrecord"
 )
 
 type Client struct {
@@ -704,6 +705,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 		}
 		trace.template.Effort = safeCallText(sentEffort, 64)
+		if purpose == reviewRequest {
+			reviewrecord.Capture(ctx, name, body)
+		}
 		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title, &trace)
 		if err == nil {
 			break

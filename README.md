@@ -33,6 +33,8 @@ Release maintainers can run `bash scripts/package-release.sh` from the repositor
 
 To keep settings and sessions in a separate profile, set `GX_HOME` to an absolute directory such as `"$HOME/.gx-work"`. gx reserves the filesystem root and your home directory. It creates the profile on first use. Use real directories for the profile and its immediate parent when saving or inspecting sessions.
 
+Set `GX_DEBUG_REVIEW_RECORD=1` to save permission reviewer requests and answers under `$GX_HOME/review-records/`. Each JSONL entry includes the exact request body and may contain private workspace content. Recording is off by default.
+
 For a local OpenAI-compatible server, supply its API base URL and the name of a model it serves. For example, with a tool-capable model installed in Ollama:
 
 ```sh

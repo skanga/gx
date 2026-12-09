@@ -20,6 +20,7 @@ import (
 	"gx/internal/permissions"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/reviewrecord"
 	"gx/internal/runner"
 	"gx/internal/session"
 	"gx/internal/workspace"
@@ -385,6 +386,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 			retries.attempt++
 			sendStart := time.Now()
 			attemptCtx, cancel := context.WithDeadline(ctx, deadline)
+			attemptCtx, recording := reviewrecord.Begin(attemptCtx, a.Profile, action.Call.ID, retries.attempt, confirming)
 			var observedID uint64
 			if observer != nil {
 				observedID = observer.BeginModel(ObservedModelRequest{Model: reviewerModel, Purpose: "permission_review", ParentCallID: action.Call.ID, ToolChoice: "required", History: observedHistory, Tools: offered})
@@ -423,7 +425,8 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 			}
 			cancel()
 			if ctx.Err() != nil {
-				trace.sent(elapsed, ctx.Err())
+				attempt := trace.sent(elapsed, ctx.Err())
+				recording.Finish(attempt.Result, elapsed, reply)
 				return false, "", ctx.Err()
 			}
 			if lateCompletion {
@@ -431,6 +434,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 			}
 			attempt := trace.sent(elapsed, err)
 			if err != nil {
+				recording.Finish(attempt.Result, elapsed, reply)
 				if waitErr := retries.wait(ctx, err, a.Notice); waitErr != nil {
 					return false, "", waitErr
 				}
@@ -442,6 +446,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 				allow, reason, failure := parseReviewDecision(reply)
 				invalidReason = failure
 				if failure == "" {
+					recording.Finish(attempt.Result, elapsed, reply)
 					if !allow && !jev && !confirming && !cautionProven(reply.Calls[0], action.Call.Arguments, packet, prior, reads) {
 						allow, reason = true, "Cleared: the review named no harm with quoted evidence."
 					}
@@ -456,6 +461,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 					Reason string
 				}
 				if json.Unmarshal([]byte(reply.Content), &decision) == nil && decision.Allow != nil {
+					recording.Finish(attempt.Result, elapsed, reply)
 					if *decision.Allow && !reads.complete() {
 						return false, "", permissions.ErrStoredAnswersUnread
 					}
@@ -463,6 +469,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 				}
 			}
 			if offerRead && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
+				recording.Finish(attempt.Result, elapsed, reply)
 				history = append(history, reply)
 				for _, call := range reply.Calls {
 					history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})
@@ -473,6 +480,7 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 				continue
 			}
 			attempt.Result = "malformed"
+			recording.Finish(attempt.Result, elapsed, reply)
 			if formatRetried {
 				return false, "", &permissions.ReviewFailure{Err: permissions.ErrInvalidReview, Reason: invalidReason}
 			}
