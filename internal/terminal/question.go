@@ -261,7 +261,7 @@ func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveA
 
 func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, client *provider.Client, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
 	p := liveModelChoices(models, current.Model, client)
-	if len(p.items) == 0 && query == "" {
+	if len(p.items) == 0 && query == "" && p.retryCatalogAt.IsZero() {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
 	}
 	label := "Choose a model for " + name + "."

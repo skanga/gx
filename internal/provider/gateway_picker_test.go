@@ -60,7 +60,25 @@ func TestGatewayPickerBackoffAndPrivateCatalogInvalidation(t *testing.T) {
 	load(false)
 	status.Store(503)
 	load(false)
-	if c.gatewayPickerCatalog.Load() != nil {
-		t.Fatal("private catalog survived rejection")
+	cold := c.gatewayPickerCatalog.Load()
+	if cold == nil || len(cold.catalog.Entries) != 0 || cold.failure == nil {
+		t.Fatal("expected only a scheduled retry after rejection")
+	}
+	when, notice := c.PickerRetry()
+	if when.IsZero() || notice == "" {
+		t.Fatal("cold failure has no visible retry")
+	}
+	before := calls.Load()
+	load(false)
+	if calls.Load() != before {
+		t.Fatal("cold catalog was fetched during backoff")
+	}
+	expired := *cold
+	expired.retryAt = time.Now().Add(-time.Second)
+	c.gatewayPickerCatalog.Store(&expired)
+	status.Store(501)
+	load(false)
+	if when, _ := c.PickerRetry(); !when.IsZero() {
+		t.Fatal("permanent failure kept retrying")
 	}
 }

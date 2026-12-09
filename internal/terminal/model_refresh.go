@@ -53,6 +53,9 @@ func (p *sessionPicker) refreshedModels(rows []provider.CatalogModel) *sessionPi
 	if len(p.modelTabs) > 0 {
 		next.modelTab = max(0, slices.Index(next.modelTabs, p.modelTabs[p.modelTab]))
 	}
+	if len(p.all) == 0 && p.query == "" && next.modelTab == 0 {
+		return next
+	}
 	next.filter(p.query)
 	next.selected = max(0, min(p.selected, len(next.items)-1))
 	if len(p.items) > 0 {

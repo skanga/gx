@@ -16,19 +16,23 @@ type gatewayPickerCatalog struct {
 	retryAt    time.Time
 	backoff    time.Duration
 	notice     string
+	failure    error
 }
 
-func (c *Client) PickerRetryAt() time.Time {
+func (c *Client) PickerRetry() (time.Time, string) {
 	cached := c.gatewayPickerCatalog.Load()
 	if cached != nil && !cached.retryAt.IsZero() && cached.credential == c.catalogCredential() {
 		if origin, err := gateway.Origin(); err == nil && origin == cached.origin {
-			return cached.retryAt
+			return cached.retryAt, cached.notice
 		}
 	}
-	return time.Time{}
+	return time.Time{}, ""
 }
 
 func (c *Client) browseGatewayCatalog(ctx context.Context, credential [sha256.Size]byte) (gateway.Catalog, string, error) {
+	if err := ctx.Err(); err != nil {
+		return gateway.Catalog{}, "", err
+	}
 	origin, err := gateway.Origin()
 	if err != nil {
 		return gateway.Catalog{}, "", err
@@ -36,7 +40,7 @@ func (c *Client) browseGatewayCatalog(ctx context.Context, credential [sha256.Si
 	prior := c.gatewayPickerCatalog.Load()
 	sameAccess := prior != nil && prior.origin == origin && prior.credential == credential
 	if sameAccess && time.Now().Before(prior.retryAt) {
-		return prior.catalog, prior.notice, nil
+		return prior.catalog, prior.notice, prior.failure
 	}
 	cat, err := gateway.FetchCatalog(ctx)
 	if ctx.Err() != nil {
@@ -48,24 +52,31 @@ func (c *Client) browseGatewayCatalog(ctx context.Context, credential [sha256.Si
 		prior, sameAccess = nil, false
 	}
 	next := &gatewayPickerCatalog{origin: origin, credential: credential, catalog: cat}
-	if sameAccess && len(cat.Entries) == 0 {
-		next.notice = gateway.CatalogRetryNotice(err)
-		if err == nil || next.notice != "" {
-			next.catalog = prior.catalog
-			if err != nil {
-				next.backoff = min(5*time.Minute, max(5*time.Second, prior.backoff*2))
-				next.retryAt = time.Now().Add(next.backoff)
-			}
-			err = nil
+	next.notice = gateway.CatalogRetryNotice(err)
+	if err != nil && next.notice == "" {
+		// A permanent error stops any retry left over from a transient failure.
+		if sameAccess && !prior.retryAt.IsZero() {
+			c.gatewayPickerCatalog.CompareAndSwap(prior, nil)
 		}
-	}
-	if err != nil {
 		return gateway.Catalog{}, "", err
 	}
-	if len(next.catalog.Entries) > 0 && credential == c.catalogCredential() {
+	if sameAccess && len(cat.Entries) == 0 {
+		next.catalog = prior.catalog
+	}
+	if err != nil {
+		next.backoff = 5 * time.Second
+		if sameAccess {
+			next.backoff = min(5*time.Minute, max(next.backoff, prior.backoff*2))
+		}
+		next.retryAt = time.Now().Add(next.backoff)
+		if len(next.catalog.Entries) == 0 {
+			next.failure = err
+		}
+	}
+	if credential == c.catalogCredential() {
 		c.gatewayPickerCatalog.CompareAndSwap(prior, next)
 	}
-	return next.catalog, next.notice, nil
+	return next.catalog, next.notice, next.failure
 }
 
 func (c *Client) gatewayModels(ctx context.Context, browse bool, credential [sha256.Size]byte) ([]CatalogModel, string, error) {

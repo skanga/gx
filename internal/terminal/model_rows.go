@@ -106,9 +106,10 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 	if height >= 7 && p.modelPassCount > 0 && p.modelPassCount < len(p.all) {
 		total += 3 // Two headings and a blank line between the groups.
 	}
+	retryingFirstLoad := len(p.all) == 0 && !p.retryCatalogAt.IsZero()
 	listHeight := min(height, 2+min(20, total))
 	rowCount := listHeight
-	if p.catalogNotice != "" && listHeight+2 <= height {
+	if !retryingFirstLoad && p.catalogNotice != "" && listHeight+2 <= height {
 		rowCount += 2
 	}
 	rows := make([]string, rowCount)
@@ -127,8 +128,13 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 	}
 	if len(p.items) == 0 {
 		message := "no matching models."
-		if p.loading {
+		switch {
+		case retryingFirstLoad:
+			message = p.catalogNotice
+		case p.loading:
 			message = "Loading models…"
+		case p.query == "":
+			message = "no models."
 		}
 		rows[top] = palette.Paint("dim", skillCell(message, width))
 		placeNotice(top + 1)

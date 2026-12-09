@@ -164,8 +164,11 @@ func (a *Agent) selectChildModel(ctx context.Context, query string, r *session.R
 
 func (a *Agent) chooseChildModel(ctx context.Context, c *provider.Client, query string) (model.TurnSelection, error) {
 	catalog, err := c.PickerModels(ctx)
-	if err != nil && (query == "" || ctx.Err() != nil) {
-		return model.TurnSelection{}, err
+	if err != nil {
+		when, _ := c.PickerRetry()
+		if ctx.Err() != nil || query == "" && when.IsZero() {
+			return model.TurnSelection{}, err
+		}
 	}
 	return a.PickChildModel(ctx, a, c, a.agentName, query, c.TurnSelection(ctx), catalog)
 }

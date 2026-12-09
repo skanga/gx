@@ -291,7 +291,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			return false, nil
 		}
 	}
-	if p.loading {
+	if p.loading || len(p.all) == 0 && !p.retryCatalogAt.IsZero() {
 		return false, nil
 	}
 	if len(p.items) == 0 {
@@ -306,7 +306,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
 	client, _ := t.Agent.Provider.(*provider.Client)
 	p := liveModelChoices(models, t.Model, client)
-	if len(p.items) == 0 {
+	if len(p.items) == 0 && p.retryCatalogAt.IsZero() && !t.raw {
 		t.print("Provider returned no models.\n")
 		return nil
 	}
@@ -323,13 +323,16 @@ func liveModelChoices(models []provider.CatalogModel, current string, client *pr
 	p := modelChoices(models, current)
 	p.modelClient, p.modelCurrent, p.modelEntries = client, current, models
 	if client != nil {
-		p.catalogNotice, p.retryCatalogAt = client.CatalogNotice(), client.PickerRetryAt()
+		p.retryCatalogAt, p.catalogNotice = client.PickerRetry()
+		if p.catalogNotice == "" {
+			p.catalogNotice = client.CatalogNotice()
+		}
 	}
 	return p
 }
 
 func modelChoices(models []provider.CatalogModel, current string) *sessionPicker {
-	p := &sessionPicker{label: "Model", modelTabs: []string{"All"}}
+	p := &sessionPicker{label: "Model", modelTabs: []string{"All"}, all: []pickerItem{}}
 	available := make(map[string]bool)
 	fastModels := make(map[string]bool)
 	for _, m := range models {

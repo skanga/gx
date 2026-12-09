@@ -2982,8 +2982,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case refreshed := <-refreshPicker.result:
 			refreshPicker.watch(turns, nil)
 			next := activePicker.refreshedModels(refreshed.rows)
-			if refreshed.err != nil {
-				next.retryCatalogAt = time.Time{}
+			if refreshed.err != nil && next.retryCatalogAt.IsZero() {
 				next.catalogNotice = "Could not refresh model catalog: " + gateway.SafeLine(refreshed.err.Error())
 			}
 			*activePicker = *next
@@ -3489,6 +3488,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					applyCatalog("Ctrl-P")
 				}
 				continue
+			}
+			if err != nil && !errors.Is(err, context.Canceled) && (catalogCommand == "/model" || catalogCommand == "Ctrl-P" || catalogCommand == "settings") {
+				if when, _ := client.PickerRetry(); !when.IsZero() {
+					err = nil // The open picker displays the failure and owns the retry.
+				}
 			}
 			message := ""
 			var summaryErr agent.SummaryError
