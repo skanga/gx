@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -231,6 +232,12 @@ type askShellError struct {
 	Code     string `json:"code"`
 }
 
+type askSubagentUsage struct {
+	Name  *string     `json:"name"`
+	ID    string      `json:"id"`
+	Usage model.Usage `json:"usage"`
+}
+
 type askResult struct {
 	ServedModel    string             `json:"served_model,omitempty"`
 	Recovery       *model.RetryStatus `json:"recovery,omitempty"`
@@ -243,10 +250,36 @@ type askResult struct {
 	Steps          int                `json:"steps"`
 	Calls          []askCall          `json:"tool_calls"`
 	Usage          model.Usage        `json:"usage"`
+	Subagents      []askSubagentUsage `json:"subagents,omitempty"`
 	Error          string             `json:"error,omitempty"`
 	Partial        bool               `json:"partial,omitempty"`
 	Notices        []askNotice        `json:"notices"`
 	NoticesDropped int                `json:"notices_dropped,omitempty"`
+}
+
+// Child workers share this reporter and finish before the caller renders the result.
+func (r *askResult) childUsageReporter() func(string, string, *model.Usage) {
+	var mu sync.Mutex
+	indices := make(map[string]int)
+	return func(id, name string, usage *model.Usage) {
+		mu.Lock()
+		defer mu.Unlock()
+		index, ok := indices[id]
+		if !ok {
+			if usage != nil {
+				return
+			}
+
+			index = len(r.Subagents)
+			indices[id] = index
+			entry := askSubagentUsage{ID: id}
+			if name != "" {
+				entry.Name = &name
+			}
+			r.Subagents = append(r.Subagents, entry)
+		}
+		r.Subagents[index].Usage.Add(usage)
+	}
 }
 
 type askNotice struct {
@@ -697,6 +730,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if !o.noSave {
 		a.ChildProvider = childProvider(newClient)
+	}
+	if o.json || o.events {
+		a.ReportChildUsage = result.childUsageReporter()
 	}
 	err = a.RunWithImages(ctx, prompt, images)
 	reportShellNotice()

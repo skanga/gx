@@ -1461,6 +1461,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	}
 	child := &askChild{agent: &Agent{
 		parentAgent:          a,
+		ReportChildUsage:     a.ReportChildUsage,
 		ContinueAfterFailure: a.ContinueAfterFailure,
 		PickChildModel:       a.PickChildModel,
 		ObserveChildSwitch:   a.ObserveChildSwitch,
@@ -1478,6 +1479,9 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 		ShellTimeout:         a.ShellTimeout,
 		Print:                func(string) {},
 	}}
+	if report := a.ReportChildUsage; report != nil {
+		child.agent.ReportModelUsage = func(usage *model.Usage) { report(s.ID(), name, usage) }
+	}
 	// The child resolves its own profile filters and owns its connections,
 	// while the editor still controls which servers the session may use.
 	if a.MCP != nil && (a.MCP.EditorInventory != nil || a.MCP.WorkspaceOnly || len(a.MCP.EditorServers) != 0) {

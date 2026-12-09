@@ -12,9 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"gx/internal/model"
 	"gx/internal/session"
 )
 
@@ -284,13 +286,47 @@ func (f delegateFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if delta == nil {
 		delta = map[string]string{"content": text}
 	}
-	data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": reason}}})
+	input := 3
+	if !parent {
+		input = 101
+	}
+	frame := map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": reason}}}
+	if parent || text != "updated" {
+		frame["usage"] = map[string]int{"prompt_tokens": input, "completion_tokens": 1}
+	}
+	data, _ := json.Marshal(frame)
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: [DONE]\n\n"))}, nil
 }
 
 func delegateCall(id, name string, args any) any {
 	payload, _ := json.Marshal(args)
 	return map[string]any{"tool_calls": []any{map[string]any{"id": id, "index": 0, "type": "function", "function": map[string]string{"name": name, "arguments": string(payload)}}}}
+}
+
+func TestAskConcurrentChildUsage(t *testing.T) {
+	var result askResult
+	report := result.childUsageReporter()
+	count := int64(1)
+	u := &model.Usage{Input: &count, CacheRead: &count}
+	report("idle", "unused", u)
+	report("a", "worker", nil)
+	report("unnamed", "", nil)
+	report("b", "worker", nil)
+	var done sync.WaitGroup
+	for _, id := range []string{"a", "b", "a"} {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			report(id, "worker", nil)
+			report(id, "worker", u)
+		}()
+	}
+	done.Wait()
+	raw, err := json.Marshal(result.Subagents)
+	want := `[{"name":"worker","id":"a","usage":{"input_tokens":2,"output_tokens":null,"cache_read_tokens":2}},{"name":null,"id":"unnamed","usage":{"input_tokens":null,"output_tokens":null}},{"name":"worker","id":"b","usage":{"input_tokens":1,"output_tokens":null,"cache_read_tokens":1}}]`
+	if err != nil || string(raw) != want {
+		t.Fatalf("%s, error %v", raw, err)
+	}
 }
 
 func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
@@ -305,7 +341,11 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask", "--json"}, args...)...)
+		mode := "--json"
+		if args[0] == "--stream-events" {
+			mode, args = args[0], args[1:]
+		}
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask", mode}, args...)...)
 		cmd.Dir = repo
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_DELEGATE=1", "GX_HOME="+storage, "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_PROVIDER=chat", "GX_MODE=auto")
 		var out, diag bytes.Buffer
@@ -314,7 +354,15 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err, out.String(), diag.String())
 		}
-		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		raw := bytes.TrimSpace(out.Bytes())
+		if mode == "--stream-events" {
+			raw = raw[bytes.LastIndexByte(raw, '\n')+1:]
+			var event struct{ Type string }
+			if json.Unmarshal(raw, &event) != nil || event.Type != "result" {
+				t.Fatalf("missing final result event: %s", raw)
+			}
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err, out.String())
 		}
 		if args[0] == "--no-save" {
@@ -330,8 +378,11 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 	if !strings.Contains(first.Output, "Parent receipt.") || first.Final != "Parent received child one" {
 		t.Fatal(first)
 	}
+	if len(first.Subagents) != 1 || first.Subagents[0].Name == nil || *first.Subagents[0].Name != "reviewer" || first.Subagents[0].ID == "" || first.Subagents[0].Usage.Input == nil || *first.Subagents[0].Usage.Input != 202 || first.Usage.Input == nil || *first.Usage.Input != 9 {
+		t.Fatalf("first run usage: main %+v, children %+v", first.Usage, first.Subagents)
+	}
 	quiet := invoke("--resume", first.Session, "Batch "+`{"action":"wait"}`)
-	if !strings.Contains(quiet.Final, "No subagent is working") {
+	if len(quiet.Subagents) != 0 || !strings.Contains(quiet.Final, "No subagent is working") {
 		t.Fatal(quiet)
 	}
 	for _, override := range []string{`"model":"other"`, `"effort":"low"`, `"profile":"different"`} {
@@ -340,8 +391,8 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 			t.Fatal(got.Final)
 		}
 	}
-	next := invoke("--resume", first.Session, "Delegate second")
-	if next.Final != "Parent received child two" {
+	next := invoke("--stream-events", "--resume", first.Session, "Delegate second")
+	if next.Final != "Parent received child two" || len(next.Subagents) != 1 || next.Subagents[0].ID != first.Subagents[0].ID || next.Subagents[0].Usage.Input == nil || *next.Subagents[0].Usage.Input != 101 {
 		t.Fatal(next)
 	}
 	d, err := session.Inspect(storage, repo, first.Session+"/reviewer", 1)
@@ -359,7 +410,7 @@ func TestAskDelegatesAndResumesNamedChild(t *testing.T) {
 			t.Fatal(err, got.Final)
 		}
 	}
-	if updated := invoke("--resume", first.Session, "Delegate update"); updated.Final != "Parent received updated" {
+	if updated := invoke("--resume", first.Session, "Delegate update"); updated.Final != "Parent received updated" || len(updated.Subagents) != 1 || updated.Subagents[0].Usage.Input != nil || updated.Subagents[0].Usage.Output != nil {
 		t.Fatal(updated)
 	}
 	checkStatus(`{"action":"status"}`, "reviewer: idle, last work completed, reports final. For: Review the evidence.", true)

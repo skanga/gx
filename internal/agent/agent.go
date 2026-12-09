@@ -130,6 +130,7 @@ type Agent struct {
 	HookNotice              func(severity, text string)
 	DiscardUnansweredPrompt bool
 	ReportModelUsage        func(*model.Usage)
+	ReportChildUsage        func(id, name string, usage *model.Usage) // nil usage marks the start of a child turn
 	Observer                TurnObserver
 	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
@@ -600,6 +601,9 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 }
 
 func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string) (runErr error) {
+	if a.parentAgent != nil && a.ReportChildUsage != nil {
+		a.ReportChildUsage(a.Session.ID(), a.agentName, nil)
+	}
 	if p, ok := a.Provider.(*provider.Client); ok {
 		ctx = p.WithTurnCatalog(ctx, a.operationalNotice)
 	}
