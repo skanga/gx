@@ -89,7 +89,7 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool, effor
 }
 
 func readGatewayReply(body io.Reader, emit func(string), name string) (model.Message, error) {
-	return readGatewaySearchReply(context.Background(), body, emit, name, "")
+	return readGatewaySearchReply(context.Background(), body, emit, name, "", "")
 }
 
 func gatewayGenerationID(raw json.RawMessage) string {
@@ -111,7 +111,7 @@ func gatewayGenerationID(raw json.RawMessage) string {
 	return id
 }
 
-func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search string, history ...model.Message) (model.Message, error) {
+func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search, credential string, history ...model.Message) (model.Message, error) {
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
 	preview := model.ToolPreviewFrom(ctx)
@@ -419,7 +419,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				report(call, "completed")
 			}
 		case "error":
-			failure.observe(gatewayErrorEvent(data))
+			failure.observe(gatewayErrorEvent(data, credential))
 		case "finish":
 			var fields gatewayObject
 			_ = json.Unmarshal(event.FinishReason, &fields)

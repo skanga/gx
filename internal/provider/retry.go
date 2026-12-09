@@ -95,6 +95,14 @@ type gatewayRequestRejected struct {
 	reason string
 }
 
+func (e gatewayRequestRejected) Error() string {
+	base := e.httpFailure.Error()
+	if e.detail == "" && e.reason != "" {
+		return base + ": " + e.reason
+	}
+	return base
+}
+
 func (e gatewayRequestRejected) RecoveryNotice() string {
 	if e.reason != "" {
 		return e.reason

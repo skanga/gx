@@ -286,6 +286,34 @@ func TestGatewayRejectedStream(t *testing.T) {
 	}
 }
 
+func TestGatewayStreamFailureDetail(t *testing.T) {
+	const key = "gateway-fixture-credential"
+	for _, tc := range []struct{ event, want string }{
+		{`{"type":"error","code":"invalid_prompt","message":"messages.1.content is missing"}`, "invalid_prompt: messages.1.content is missing"},
+		{`{"type":"error","error":{"type":"error","message":"wrapper","error":{"type":"invalid_request_error","message":"bad gateway-fixture-credential\u001b[0m"}}}`, `invalid_request_error: bad [redacted]\x1b[0m`},
+		{`{"type":"error","providerError":{"code":"permission_error","detail":"account disabled"}}`, "provider_error: account disabled"},
+		{`{"type":"error","statusCode":403,"message":"Access denied"}`, "provider_error: Access denied"},
+		{`{"type":"error","error":{"type":"AI_APICallError","message":"Required field is missing","param":{"statusCode":400}}}`, "AI_APICallError: Required field is missing"},
+	} {
+		err := gatewayErrorEvent(tc.event, key).err
+		if err.Error() != tc.want {
+			t.Fatalf("got %q, want %q", err, tc.want)
+		}
+	}
+	detail := gatewayErrorEvent(`{"type":"error","code":"invalid_request_error","message":"password=hide `+strings.Repeat("x", 700)+`"}`, key).err.Error()
+	if len(detail) > 256 || !strings.Contains(detail, "password=[redacted]") || !strings.HasSuffix(detail, "...") {
+		t.Fatal(detail)
+	}
+	const rejected = `{"type":"error","providerError":{"type":"invalid_request_error","message":"bad input"}}`
+	for _, end := range []string{"[DONE]", `{"type":"finish","finishReason":{"unified":"error"}}`} {
+		wire := events(`{"type":"error","code":"server_error","message":"earlier"}`, rejected, `{"type":"error","code":"rate_limit_error","message":"later"}`, end)
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, model.ErrRequestRejected) || err.Error() != "invalid_request_error: bad input" {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestGatewayStreamErrorPrecedence(t *testing.T) {
 	const transient = `{"type":"error","error":{"type":"error","error":{"type":"overloaded_error"}}}`
 	const timeout = `{"type":"finish","finishReason":{"unified":"error","raw":"gateway_stream_timeout"}}`
@@ -331,7 +359,7 @@ func TestGatewayFilterBlockRequiresMatchingCodeMessageAndStatus(t *testing.T) {
 		{`{"error":{"message":"` + message + `","error":{"type":"invalid_request_error"}}}`, false},
 	} {
 		var retry *model.RetryFailure
-		err := gatewayErrorEvent(tc.raw).err
+		err := gatewayErrorEvent(tc.raw, "").err
 		if (errors.As(err, &retry) && retry.Cause == "content_filter") != tc.blocked {
 			t.Fatal(tc.raw, err)
 		}
@@ -353,7 +381,7 @@ func TestGatewayStreamTokenProgress(t *testing.T) {
 		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
 	}
 	var visible strings.Builder
-	m, err := readGatewaySearchReply(ctx, strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), func(text string) { visible.WriteString(text) }, "m", "")
+	m, err := readGatewaySearchReply(ctx, strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), func(text string) { visible.WriteString(text) }, "m", "", "")
 	var reasoning, arguments model.TokenEstimator
 	reasoning.Add("private reasoning")
 	arguments.Add(`{"path":"README.md"}`)

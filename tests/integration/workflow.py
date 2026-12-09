@@ -890,6 +890,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     frames = frames()
                 if frames is None:
                     return
+                if isinstance(frames,tuple):
+                    status, body = frames
+                    self.mcp_reply(status,json.dumps(body).encode())
+                    return
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in frames).encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer termination-fixture":
@@ -9373,6 +9377,54 @@ def check_gateway_other():
     assert other_requests[-1][:len(interrupted)] == interrupted
 
 check_gateway_other()
+def check_streamed_rejection():
+    state = tmp / "streamed-rejection-profile"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture")
+    rejection = {"type":"error", "error":{"type":"error","message":"wrapper prose","error":{
+        "type":"invalid_request_error", "message":"messages.1.content: field required (other-fixture)"}}}
+    sentinel = repo / "stream-rejected.txt"
+    tool = {"type":"tool-call","toolCallId":"discard-on-rejection","toolName":"write_file",
+            "input":{"path":str(sentinel),"content":"discarded"}}
+    why = b"invalid_request_error: messages.1.content: field required ([redacted])"
+    for final in ([], [{"type":"finish","finishReason":{"unified":"error"}}]):
+        start = len(other_requests)
+        other_replies.append([tool, {"type":"error","code":"server_error","message":"older failure"}, rejection, *final])
+        t = Terminal(model="native-model",extra_env=env,flags=("ask","--json","--full-access","--no-save","Reject this request."),
+                     first_output=why)
+        assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1]) == 1
+        os.close(t.fd)
+        assert len(other_requests) == start + 1 and not sentinel.exists()
+        assert b"other-fixture" not in t.output and b"older failure" not in t.output and b"next try in" not in t.output
+        result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+        assert result["exit_code"] == 1 and not result["tool_calls"]
+    start = len(other_requests)
+    other_replies.extend([(503,{}), (400,{"error":{"message":"bad request body (other-fixture)"}})])
+    t = Terminal(model="native-model",extra_env=env,flags=("ask","--json","--full-access","--no-save","Retry and reject."),
+                 first_output=b"bad request body ([redacted])")
+    assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1]) == 1
+    os.close(t.fd)
+    result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+    assert result["recovery"] == {"state":"failed","attempt":2,"cause":"server"} and len(other_requests) == start+2
+    assert b"other-fixture" not in t.output
+    other_replies.append([tool, rejection])
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Reject my interactive request.")
+    t.expect(why)
+    t.expect(b"The provider rejected this request")
+    assert not sentinel.exists()
+    snapshot, = state.glob("sessions/*/*.json")
+    assert why in snapshot.read_bytes() and b"other-fixture" not in snapshot.read_bytes()
+    previous = other_requests[-1]
+    other_replies.append([{"type":"text-delta","delta":"Request accepted."},{"type":"finish","finishReason":{"unified":"stop"}}])
+    os.write(t.fd,b"\r")
+    t.expect(b"Request accepted.")
+    t.expect(b"gx> ")
+    assert other_requests[-1] == previous and not sentinel.exists()
+    t.close()
+
+check_streamed_rejection()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()

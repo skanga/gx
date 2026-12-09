@@ -53,6 +53,26 @@ func (o gatewayObject) code() string {
 	}
 }
 
+// Use fields on the object that decided the failure class. SDK wrappers
+// can carry their own message alongside a different inner failure.
+func (o gatewayObject) diagnostic(code, credential string) string {
+	detail := code
+	if message := o.str("message"); message != "" {
+		if detail == "" {
+			detail = "provider_error"
+		}
+		detail += ": " + message
+	} else {
+		for _, field := range []string{"detail", "details", "reason"} {
+			if message := o.str(field); message != "" {
+				detail = "provider_error: " + message
+				break
+			}
+		}
+	}
+	return safeGatewayDetail(strings.TrimSpace(detail), credential, 256)
+}
+
 // Return the provider's human-readable reason without including the response
 // envelope, terminal controls, or the credential used for the request.
 func gatewayRejectionReason(raw []byte, credential string) (reason string, restricted bool) {
@@ -67,10 +87,22 @@ func gatewayRejectionReason(raw []byte, credential string) (reason string, restr
 	if reason == "" {
 		reason = param.str("message")
 	}
+	return safeGatewayDetail(reason, credential, 768), restricted
+}
+
+func safeGatewayDetail(detail, credential string, limit int) string {
 	if credential != "" {
-		reason = strings.ReplaceAll(reason, credential, "[redacted]")
+		detail = strings.ReplaceAll(detail, credential, "[redacted]")
 	}
-	return safeCallText(model.RedactDiagnostic(reason), 768), restricted
+	return safeCallText(model.RedactDiagnostic(detail), limit)
+}
+
+type gatewayStreamRejection string
+
+func (e gatewayStreamRejection) Error() string { return string(e) }
+func (gatewayStreamRejection) Unwrap() error   { return model.ErrRequestRejected }
+func (gatewayStreamRejection) FailureKind() string {
+	return "invalid_request"
 }
 
 func namesOutOfCredits(raw []byte) bool {
@@ -90,7 +122,7 @@ func gatewayFilterFailure() error {
 	return &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("gateway output blocked by content filter")}
 }
 
-func gatewayErrorEvent(data string) gatewayFailure {
+func gatewayErrorEvent(data, credential string) gatewayFailure {
 	var root gatewayObject
 	_ = json.Unmarshal([]byte(data), &root)
 	code := root.str("code")
@@ -136,9 +168,9 @@ func gatewayErrorEvent(data string) gatewayFailure {
 	}
 	switch code {
 	case "invalid_request_error", "invalid_prompt", "RestrictedProvidersError", "no_providers_available":
-		return gatewayFailure{gatewayClassified, model.ErrRequestRejected}
+		return gatewayFailure{gatewayClassified, gatewayStreamRejection(source.diagnostic(code, credential))}
 	case "authentication_error", "permission_error", "model_not_found", "api_key_required", "credit_card_required":
-		return gatewayFailure{gatewayClassified, errors.New("gateway reported " + code)}
+		return gatewayFailure{gatewayClassified, errors.New(source.diagnostic(code, credential))}
 	}
 	for _, obj := range []gatewayObject{root, wrapper, wrapper.object("param")} {
 		var status int
@@ -151,12 +183,24 @@ func gatewayErrorEvent(data string) gatewayFailure {
 		case status >= 500 && status != 501 && status != 505:
 			return gatewayFailure{gatewayTransient, serverFailure(httpFailure{status: status})}
 		case status >= 400:
-			return gatewayFailure{gatewayClassified, httpFailure{status: status}}
+			detail := source.diagnostic(code, credential)
+			if detail == "" {
+				for _, candidate := range []gatewayObject{root, wrapper, wrapper.object("param"), provider} {
+					kind := candidate.str("type")
+					if kind == "error" {
+						kind = ""
+					}
+					if detail = candidate.diagnostic(kind, credential); detail != "" {
+						break
+					}
+				}
+			}
+			return gatewayFailure{gatewayClassified, httpFailure{status: status, detail: detail}}
 		}
 		break
 	}
 	if code != "" {
-		return gatewayFailure{gatewayClassified, err}
+		return gatewayFailure{gatewayClassified, errors.New(source.diagnostic(code, credential))}
 	}
 	return gatewayFailure{gatewayUncoded, serverFailure(err)}
 }

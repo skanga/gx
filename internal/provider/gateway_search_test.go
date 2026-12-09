@@ -20,7 +20,7 @@ func TestGatewaySearchReplay(t *testing.T) {
 		`{"type":"text-delta","delta":"After"}`,
 		`{"type":"finish","finishReason":{"unified":"stop"}}`,
 	}
-	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "m", "exa_search")
+	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "m", "exa_search", "")
 	if err != nil || msg.Gateway == nil || msg.Gateway.Continue || msg.Content != "BeforeAfter" {
 		t.Fatal(msg, err)
 	}
@@ -80,7 +80,7 @@ func TestGatewayToolAdmission(t *testing.T) {
 		{"non-string result ID", []string{search, strings.Replace(final, `"s"`, "7", 1)}, invalidResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(events(append(tc.frames, finish)...)), nil, "m", "exa_search")
+			msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(events(append(tc.frames, finish)...)), nil, "m", "exa_search", "")
 			if tc.want != "" {
 				if err == nil || err.Error() != tc.want || len(msg.Calls) > 0 || msg.Gateway != nil {
 					t.Fatalf("reply %+v, error %v", msg, err)
@@ -291,7 +291,7 @@ func TestGatewayRestoresEarlierIDOncePerReply(t *testing.T) {
 		`{"type":"tool-call","toolCallId":"dup","toolName":"subagent","input":{"agent":"a","message":"go"},"providerMetadata":{"vertex":{"thoughtSignature":"two"}}}`,
 		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
 	}
-	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(events(frames...)), nil, "m", "", history...)
+	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(events(frames...)), nil, "m", "", "", history...)
 	if err != nil || len(msg.Calls) != 3 {
 		t.Fatal(msg, err)
 	}

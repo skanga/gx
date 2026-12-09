@@ -68,7 +68,7 @@ func TestGatewayCompactionRejectsOrdinaryAndMixedReplies(t *testing.T) {
 		{`{"type":"text-start","id":"0","providerMetadata":{"anthropic":{"type":"compaction","signature":"s"}}}`, `{"type":"text-start","id":"1"}`},
 	} {
 		frames = append(frames, `{"type":"finish","finishReason":{"unified":"other","raw":"compaction"}}`)
-		if _, err := readGatewaySearchReply(ctx, strings.NewReader(events(frames...)), nil, "m", ""); err == nil {
+		if _, err := readGatewaySearchReply(ctx, strings.NewReader(events(frames...)), nil, "m", "", ""); err == nil {
 			t.Fatal(frames)
 		}
 	}

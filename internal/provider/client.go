@@ -764,7 +764,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				break
 			}
 		}
-		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, view...)
+		credential := strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer ")
+		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, credential, view...)
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		prior := newGatewayCallIDs(ctx, view)
@@ -1047,6 +1048,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				return nil, ctx.Err()
 			}
 			return nil, connectionFailure(err)
+		}
+		if resp.Request == nil {
+			// Custom transports can omit the request from the response.
+			resp.Request = req
 		}
 		if trace != nil {
 			trace.call.Status = resp.StatusCode
