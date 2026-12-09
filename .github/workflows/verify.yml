@@ -30,6 +30,11 @@ jobs:
         with:
           node-version: 22
       - run: node --test sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs
+      - name: Check SDK adapter declarations
+        if: runner.os == 'Linux'
+        run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts
+      - if: runner.os == 'Linux'
+        run: node sdk/adapters.test.mts
       - run: go env GOOS GOARCH
       - run: go vet ./...
       # The macOS capture tests run Git subprocesses under the same deadlines as gx.
