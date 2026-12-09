@@ -1356,7 +1356,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			return err
 		}
-		if visionRequired && len(reply.Calls) == 0 && reply.OutputCut == nil {
+		if visionRequired && len(reply.Calls) == 0 {
 			return errors.New("required vision tool call missing")
 		}
 		if len(reply.Calls) > 0 {
@@ -1497,18 +1497,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					continue
 				}
 			}
-			if visionRequired && call.ArgumentError == "" {
-				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
-				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
-					detail := "Call vision with pending attached image IDs before other tools."
-					if call.Name == "vision" && parseErr != nil {
-						detail = parseErr.Error()
-					}
-					if err = a.recordSkipped(call, "invalid", detail); err != nil {
-						return err
-					}
-					continue
+			if visionRequired && call.Name != "vision" {
+				reason := model.ToolExecutionFailure(call.Name, "Only Vision can be called while attached images are pending.", "Call Vision for the pending images before using other tools.")
+				if err := a.recordSkipped(call, "error", reason); err != nil {
+					return err
 				}
+				continue
 			}
 			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
 				return err

@@ -10503,7 +10503,9 @@ def check_rejected_child():
     t.wait_for(reviewer_retry_finished, "child retry and parent report settled")
     os.write(t.fd,b"\x0f")
     t.expect(b"gx> ")
-    t.close()
+    # This is a process-restart check. The parent can still be rendering its
+    # report, so end the process through the normal termination signal.
+    t.close(terminate=True)
 
     # Keep the picker open while the parent delegates new work to its target.
     # Confirming the stale choice must leave the live request and profile alone.

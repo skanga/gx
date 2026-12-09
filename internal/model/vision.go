@@ -1,6 +1,9 @@
 package model
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 type requiredVisionKey struct{}
 
@@ -32,4 +35,12 @@ func WithVisionRequestObserver(ctx context.Context, observe VisionRequestObserve
 func VisionRequestObserverFrom(ctx context.Context) VisionRequestObserver {
 	observe, _ := ctx.Value(visionObserverKey{}).(VisionRequestObserver)
 	return observe
+}
+
+// ToolExecutionFailure formats a model-facing rejection before a tool runs.
+func ToolExecutionFailure(tool, message, suggestion string) string {
+	data, _ := json.Marshal(map[string]map[string]string{"error": {
+		"type": "tool_execution_failed", "tool_name": tool, "message": message, "suggestion": suggestion,
+	}})
+	return string(data)
 }

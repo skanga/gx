@@ -33,8 +33,7 @@ func (c *Client) UnavailableVisionResult(ctx context.Context) string {
 	if caps.ImageInput != nil && *caps.ImageInput || caps.ImageInput == nil && c.Protocol != "gateway" {
 		suggestion = "Continue using the model's native image input without Vision."
 	}
-	data, _ := json.Marshal(object{"error": object{"type": "tool_execution_failed", "tool_name": "vision", "message": nativeVisionUnavailable, "suggestion": suggestion}})
-	return string(data)
+	return model.ToolExecutionFailure("vision", nativeVisionUnavailable, suggestion)
 }
 
 const nativeVisionUnavailable = "Vision is unavailable for this request."

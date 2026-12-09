@@ -596,3 +596,54 @@ func TestGatewayTextModelUsesBuiltInVision(t *testing.T) {
 		t.Fatal(used)
 	}
 }
+
+func TestPendingVisionRejectsOtherToolsAndKeepsPathSeparate(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	data := []byte("\x89PNG\r\n\x1a\nphoto")
+	if err := os.WriteFile(filepath.Join(a.Workspace.Root, "extra.png"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := []model.Call{
+		{ID: "premature", Name: "read_file", Arguments: `{"path":"extra.png"}`},
+		{ID: "extra", Name: "vision", Arguments: `{"focus":"compare","paths":["extra.png"]}`},
+		{ID: "still-pending", Name: "read_file", Arguments: `{"path":"extra.png"}`},
+		{ID: "attached", Name: "vision", Arguments: `{"focus":"inspect","image_ids":[1]}`},
+	}
+	p := &childVisionProvider{Provider: scripted(t, calls, nil)}
+	a.Provider = p
+	if err := a.RunWithImages(context.Background(), "inspect", []model.Image{{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString(data)}}); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 4 || p.inspections != 2 {
+		t.Fatalf("inspections=%d operations=%+v", p.inspections, ops)
+	}
+	for _, index := range []int{0, 2} {
+		var result struct {
+			Error struct {
+				Type, Message, Suggestion string
+				Tool                      string `json:"tool_name"`
+			}
+		}
+		op := ops[index]
+		if op.Status != "error" || json.Unmarshal([]byte(op.Result), &result) != nil || result.Error.Type != "tool_execution_failed" || result.Error.Tool != "read_file" || result.Error.Message != "Only Vision can be called while attached images are pending." || result.Error.Suggestion != "Call Vision for the pending images before using other tools." {
+			t.Fatalf("unexpected rejection: %+v", op)
+		}
+	}
+}
+
+func TestRequiredVisionStopsAfterLengthLimitedReplyWithoutCall(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	requests := 0
+	a.Provider = &childVisionProvider{Provider: turnFunc(func(_ context.Context, _ []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+		requests++
+		if requests > 1 || len(tools) != 1 || tools[0].Name != "vision" {
+			t.Fatal("unexpected continuation or tool menu", requests, tools)
+		}
+		return model.Message{Role: "assistant", Content: "unfinished", OutputCut: &model.OutputCut{FirstTool: "vision", Skipped: 1}}, nil
+	})}
+	err := a.RunWithImages(context.Background(), "inspect", []model.Image{{MediaType: "image/png", Base64: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nphoto"))}})
+	if err == nil || err.Error() != "required vision tool call missing" || requests != 1 {
+		t.Fatalf("requests=%d error=%v", requests, err)
+	}
+}
