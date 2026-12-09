@@ -31,9 +31,13 @@ type PermissionRules []Rule
 
 // Decision returns the last rule that matches both the tool and target.
 func (rules PermissionRules) Decision(tool, target string) string {
+	return rules.decisionFor(tool, tool, target)
+}
+
+func (rules PermissionRules) decisionFor(tool, permission, target string) string {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		if !matchPermission(r.Permission, tool) {
+		if !ruleNamesTool(r.Permission, tool, permission) {
 			continue
 		}
 		// A literal directory tree pattern also matches the directory itself.
@@ -70,17 +74,46 @@ func (rules PermissionRules) WebFetchDecision(target string) string {
 	return ""
 }
 
+func ruleNamesTool(pattern, tool, permission string) bool {
+	return matchPermission(pattern, tool) || (permission != tool && matchPermission(pattern, permission))
+}
+
 func (rules PermissionRules) DenyAll(tool string) bool {
+	return rules.denyAllFor(tool, tool)
+}
+
+// HidesBuiltin applies both the tool name and its permission category. Web
+// fetch always checks the requested domain at call time.
+func (rules PermissionRules) HidesBuiltin(tool string) bool {
+	permission := tool
+	switch tool {
+	case "web_fetch":
+		return false
+	case "read_file":
+		permission = "read"
+	case "write_file", "edit_file":
+		permission = "edit"
+	case "glob_files", "list_files":
+		tool, permission = "glob_files", "glob"
+	case "grep_files", "search":
+		tool, permission = "grep_files", "grep"
+	case "install_skill":
+		permission = "skill"
+	}
+	return rules.denyAllFor(tool, permission)
+}
+
+func (rules PermissionRules) denyAllFor(tool, permission string) bool {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		if !matchPermission(r.Permission, tool) || strings.Trim(r.Pattern, "*") != "" {
+		if !ruleNamesTool(r.Permission, tool, permission) || r.Pattern == "" || strings.Trim(r.Pattern, "*") != "" {
 			continue
 		}
 		if r.Action != "deny" {
 			return false
 		}
 		for _, later := range rules[i+1:] {
-			if later.Action != "deny" && matchPermission(later.Permission, tool) && rules.Decision(tool, later.Pattern) != "deny" {
+			if later.Action != "deny" && ruleNamesTool(later.Permission, tool, permission) && rules.decisionFor(tool, permission, later.Pattern) != "deny" {
 				return false
 			}
 		}

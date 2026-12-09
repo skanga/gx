@@ -45,11 +45,11 @@ func (p ToolPlacement) behind(name string) bool {
 
 func (w *Workspace) AllowsAgentTool(name string) bool {
 	rules := w.AgentTools
-	name = profile.CanonicalToolName(name)
-	if name == "monitor" && (w.Monitors == nil || !w.AllowsAgentTool("shell") || w.ShellToolRules.DenyAll("monitor")) {
+	if w.ToolRules.HidesBuiltin(name) {
 		return false
 	}
-	if name == "shell" && w.ShellToolRules.DenyAll("shell") {
+	name = profile.CanonicalToolName(name)
+	if name == "monitor" && (w.Monitors == nil || !w.AllowsAgentTool("shell")) {
 		return false
 	}
 	if rules.Allows(name) {
@@ -65,19 +65,19 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 		if w.Placement.behind("monitor") && w.AllowsAgentTool("monitor") {
 			return true
 		}
-		if w.Placement.behind("web_search") && rules.Allows("web_search") {
+		if w.Placement.behind("web_search") && w.AllowsAgentTool("web_search") {
 			return true
 		}
-		if w.InspectImages != nil && w.Placement.behind("vision") && rules.Allows("vision") {
+		if w.InspectImages != nil && w.Placement.behind("vision") && w.AllowsAgentTool("vision") {
 			return true
 		}
 		for _, old := range []string{"skill", "mcp_select_tool", "capability_search"} {
-			if rules.Allows(old) {
+			if rules.Allows(old) && !w.ToolRules.HidesBuiltin(old) {
 				return true
 			}
 		}
 		for _, spec := range Tools() {
-			if w.Placement.behind(spec.Name) && rules.Allows(profile.CanonicalToolName(spec.Name)) {
+			if w.Placement.behind(spec.Name) && !w.ToolRules.HidesBuiltin(spec.Name) && rules.Allows(profile.CanonicalToolName(spec.Name)) {
 				return true
 			}
 		}

@@ -938,7 +938,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		partial.WriteString(text)
 		emit(text)
 	}
-	turnWorkspace.ShellToolRules, err = a.mcpRules(&turnWorkspace, a.PermissionMode())
+	turnWorkspace.ToolRules, err = a.permissionRules(&turnWorkspace, a.PermissionMode())
 	if err != nil {
 		return err
 	}
@@ -1150,7 +1150,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			requestTools = []model.Tool{workspace.VisionTool}
 		} else if runtime := turnWorkspace.MCP; runtime != nil && len(runtime.EditorServers) > 0 {
-			rules, err := a.mcpRules(&turnWorkspace, a.PermissionMode())
+			rules, err := a.permissionRules(&turnWorkspace, a.PermissionMode())
 			if err != nil {
 				return model.Message{}, err
 			}
@@ -1172,7 +1172,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, err
 			}
 			if search.GatewayID != "" {
-				rules, err := a.mcpRules(&turnWorkspace, a.PermissionMode())
+				rules, err := a.permissionRules(&turnWorkspace, a.PermissionMode())
 				if err != nil {
 					return model.Message{}, err
 				}
@@ -1723,7 +1723,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 
 const modeChangedDuringReview = "The permission mode changed while this tool was being checked. Submit the call again under the current mode."
 
-func (a *Agent) mcpRules(w *workspace.Workspace, mode string) (profile.PermissionRules, error) {
+func (a *Agent) permissionRules(w *workspace.Workspace, mode string) (profile.PermissionRules, error) {
 	if a.Profile == "" || mode == "full-access" {
 		return nil, nil
 	}
@@ -1752,28 +1752,22 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if call.ArgumentError != "" {
 		return a.recordSkipped(call, "error", call.ArgumentError)
 	}
-	if call.Name == "shell" || call.Name == "monitor" || outerName == "toolbox" {
-		rules, err := a.mcpRules(w, a.PermissionMode())
-		if err != nil {
-			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
-		}
-		current := *w
-		current.ShellToolRules = rules
-		w = &current
+	mode := a.PermissionMode()
+	rules, err := a.permissionRules(w, mode)
+	if err != nil {
+		return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
 	}
+	current := *w
+	current.ToolRules = rules
+	w = &current
 	if !w.AllowsAgentTool(outerName) || (!strings.HasPrefix(call.Name, "mcp_") && !w.AllowsAgentTool(call.Name)) || slices.Contains(w.AgentTools, "!"+call.Name) {
 		return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
 	}
 	if outerName == "toolbox" && w.MCP == nil && strings.HasPrefix(call.Name, "mcp_") {
 		return a.recordSkipped(call, "error", model.ToolNotInToolbox(call.Name).Error())
 	}
-	mode := a.PermissionMode()
 	mcpDecision := ""
 	if w.MCP != nil && (call.Name == "toolbox" || call.Name == "shell" || strings.HasPrefix(call.Name, "mcp_")) {
-		rules, err := a.mcpRules(w, mode)
-		if err != nil {
-			return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
-		}
 		w.MCP.HiddenTool = func(tool string) bool {
 			return slices.Contains(w.AgentTools, "!"+tool) || rules.DenyAll(tool)
 		}

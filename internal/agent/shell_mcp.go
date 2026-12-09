@@ -20,7 +20,7 @@ func (a *Agent) shellMCP(ctx context.Context, w *workspace.Workspace, parent str
 		return mcpbridge.Reply{Code: 2, Text: err.Error()}
 	}
 	mode := a.PermissionMode()
-	rules, err := a.mcpRules(w, mode)
+	rules, err := a.permissionRules(w, mode)
 	if err != nil {
 		return mcpbridge.Reply{Code: 5, Text: "Cannot read configured permission rules: " + err.Error()}
 	}

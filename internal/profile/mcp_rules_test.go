@@ -36,3 +36,17 @@ func TestPermissionTreeIncludesItsRoot(t *testing.T) {
 		t.Fatal("tree matched a sibling directory")
 	}
 }
+
+func TestBuiltinVisibilityByPermissionAndName(t *testing.T) {
+	rules := PermissionRules{{"edit", "*", "deny"}, {"write_file", "notes/**", "ask"}, {"glob", "**", "deny"}, {"web_fetch", "*", "deny"}, {"shell", "", "deny"}}
+	for _, name := range []string{"edit_file", "glob_files", "list_files"} {
+		if !rules.HidesBuiltin(name) {
+			t.Errorf("expected %s to be hidden", name)
+		}
+	}
+	for _, name := range []string{"write_file", "read_file", "web_fetch", "shell"} {
+		if rules.HidesBuiltin(name) {
+			t.Errorf("unexpectedly hid %s", name)
+		}
+	}
+}

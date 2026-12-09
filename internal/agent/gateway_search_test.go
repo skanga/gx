@@ -254,3 +254,35 @@ func testProviderResentChildMessage(t *testing.T, protocol string, compact bool)
 		t.Fatalf("parent requests %d, child requests %d, operations %+v", turns, childTurns.Load(), ops)
 	}
 }
+
+func TestDeniedBuiltinAdvertisementAndAdmission(t *testing.T) {
+	a, storage := newTestAgent(t, "auto")
+	a.Profile = storage
+	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"permission":{"read":"deny","grep_files":"deny"},"session_titles":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = turnFunc(func(_ context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
+		for _, tool := range tools {
+			if tool.Name == "read_file" || tool.Name == "grep_files" {
+				t.Errorf("advertised denied tool %s", tool.Name)
+			}
+		}
+		if history[len(history)-1].Role == "user" {
+			return model.Message{Role: "assistant", Calls: []model.Call{
+				toolCall("direct", "read_file", map[string]string{"path": "missing.txt"}),
+				{ID: "carried", Name: "toolbox", Arguments: `{"run":"search","arguments":{"query":"needle"}}`},
+			}}, nil
+		}
+		for _, id := range []string{"direct", "carried"} {
+			if !slices.ContainsFunc(history, func(m model.Message) bool {
+				return m.ToolCallID == id && strings.Contains(strings.ToLower(m.Content), "denied")
+			}) {
+				t.Errorf("missing denial for %s", id)
+			}
+		}
+		return model.Message{Role: "assistant", Content: "Done."}, nil
+	})
+	if err := a.Run(context.Background(), "Read the files."); err != nil {
+		t.Fatal(err)
+	}
+}

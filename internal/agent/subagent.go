@@ -2177,7 +2177,7 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 		if a.children == nil || !slices.ContainsFunc(a.children.advertisedTools, matches) {
 			return approvalAnswer{reason: "Your parent's permissions cannot check this action."}
 		}
-		rules, err := a.mcpRules(a.Workspace, mode)
+		rules, err := a.permissionRules(a.Workspace, mode)
 		if err != nil {
 			return approvalAnswer{reason: err.Error()}
 		}
