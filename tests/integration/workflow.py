@@ -9692,9 +9692,9 @@ def check_gateway_tool_events():
     env = dict(gateway_env,GX_HOME=str(tmp/"tool-events"),GX_PROVIDER="gateway",AI_GATEWAY_API_KEY="other-fixture")
     def finish(reason):
         return {"type":"finish","finishReason":{"unified":reason}}
-    def run(frames,mode="--full-access",success=True):
+    def run(frames,mode="--full-access",success=True,workdir=None):
         other_replies.extend(frames)
-        t = Terminal(model="native-model",extra_env=env,flags=("ask","--stream-events",mode,"--no-save","Exercise tool events."),first_output=b'"turn_start"')
+        t = Terminal(model="native-model",extra_env=env,workdir=workdir,flags=("ask","--stream-events",mode,"--no-save","Exercise tool events."),first_output=b'"turn_start"')
         t.expect(b'"type":"result"')
         if success:
             t.close(finished=True)
@@ -9721,6 +9721,26 @@ def check_gateway_tool_events():
     assert [(e["type"],e["call_id"]) for e in events] == [("tool_start","abandoned"),("tool_end","abandoned")]
     assert events[0]["target"]==sentinel.name and events[1]["status"]=="completed" and "error" not in events[1]
     assert sentinel.read_text()=="written" and len(result["tool_calls"])==1
+
+    alias = tmp / "stream-workspace-link"
+    alias.symlink_to(repo, target_is_directory=True)
+    outside = tmp / "stream-external.txt"
+    outside.write_text("outside")
+    long_name = "a"*115 + "☃tail.txt"
+    escape_name = "control-\x1b[2J.txt"
+    calls = [
+        ("read-real", "read_file", {"path":str(sentinel)}, sentinel.name),
+        ("read-link", "read_file", {"path":str(alias / sentinel.name)}, sentinel.name),
+        ("write-link", "write_file", {"path":str(alias / "new-event.txt"),"content":"ok"}, "new-event.txt"),
+        ("write-long", "write_file", {"path":str(alias / long_name),"content":"ok"}, "a"*115+"..."),
+        ("write-escape", "write_file", {"path":str(repo / escape_name),"content":"ok"}, r"control-\x1b[2J.txt"),
+        ("read-outside", "read_file", {"path":str(outside)}, str(outside)),
+    ]
+    frames = [{"type":"tool-call","toolCallId":cid,"toolName":name,"input":args} for cid,name,args,_ in calls]
+    events, _ = run([[*frames,finish("tool-calls")],final],workdir=alias)
+    targets = {e["call_id"]:e["target"] for e in events if e["type"]=="tool_start"}
+    assert targets == {cid:want for cid,_,_,want in calls}, targets
+    assert (repo / "new-event.txt").read_text()=="ok"
 
     shell = {"type":"tool-call","toolCallId":"deny","toolName":"shell","input":{"command":"echo nope"}}
     events, result = run([[shell,finish("tool-calls")]],mode="--ask",success=False)

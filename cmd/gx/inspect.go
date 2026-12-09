@@ -315,7 +315,14 @@ func transcriptText(s string) string {
 }
 
 func escapeTranscript(s string, multiline bool) string {
+	return escapeDisplayText(s, multiline, 0)
+}
+
+// A positive limit reserves space for an ellipsis when clipping. Keep UTF-8
+// characters and terminal escape labels whole at the boundary.
+func escapeDisplayText(s string, multiline bool, limit int) string {
 	var b strings.Builder
+	boundary := 0
 	for len(s) > 0 {
 		r, size := utf8.DecodeRuneInString(s)
 		switch {
@@ -330,6 +337,14 @@ func escapeTranscript(s string, multiline bool) string {
 			fmt.Fprintf(&b, "\\u{%04x}", r)
 		default:
 			b.WriteString(s[:size])
+		}
+		if limit > 0 {
+			if b.Len() > limit {
+				return b.String()[:boundary] + "..."[:min(3, limit)]
+			}
+			if b.Len() <= limit-3 {
+				boundary = b.Len()
+			}
 		}
 		s = s[size:]
 	}

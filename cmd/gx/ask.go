@@ -620,6 +620,10 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return
 		}
 		if status == "started" {
+			switch call.Name {
+			case "read_file", "write_file", "edit_file", "list_files":
+				target = w.DisplayPath(target)
+			}
 			events.start(call.ID, call.Name, target)
 		} else {
 			events.end(call.ID, call.Name, status, result)

@@ -280,6 +280,34 @@ func (w *Workspace) resolve(raw string) (string, error) {
 	}
 	return base, nil
 }
+
+// DisplayPath shortens absolute file targets for tool events. Preserve the
+// supplied spelling inside the workspace, including paths through symlinks.
+func (w *Workspace) DisplayPath(path string) string {
+	if !filepath.IsAbs(path) || filepath.Dir(w.Root) == w.Root {
+		return path
+	}
+	root := filepath.ToSlash(w.Root)
+	slashPath := filepath.ToSlash(path)
+	if slashPath == root {
+		return "."
+	}
+	if suffix, ok := strings.CutPrefix(slashPath, root+"/"); ok {
+		if suffix = strings.TrimLeft(suffix, "/"); suffix != "" {
+			return suffix
+		}
+		return "."
+	}
+	// The supplied path may enter through an alias outside the workspace.
+	// resolve also follows aliases above a file that has yet to be written.
+	if resolved, err := w.resolve(path); err == nil {
+		if rel, inside := w.relative(resolved); inside {
+			return rel
+		}
+	}
+	return path
+}
+
 func (w *Workspace) relative(path string) (string, bool) {
 	return relativeTo(w.Root, path)
 }

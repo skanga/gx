@@ -643,7 +643,7 @@ func (e *askToolEvents) start(id, name, target string) {
 		return
 	}
 	e.active[id] = name
-	e.emit(map[string]string{"type": "tool_start", "call_id": id, "name": name, "target": target})
+	e.emit(map[string]string{"type": "tool_start", "call_id": id, "name": name, "target": escapeDisplayText(target, false, 120)})
 }
 func (e *askToolEvents) end(id, name, status, detail string) {
 	e.start(id, name, "")
