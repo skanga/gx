@@ -42,11 +42,25 @@ type legacyPromptImage struct {
 	SourceRef savedImageRef `json:"source_ref,omitempty"`
 }
 
+// A host reference can be the only copy of an embedded attachment. Its display
+// path may happen to name a local file that has nothing to do with the image.
+func (im legacyPromptImage) hostReference() (model.Image, bool) {
+	if im.SourceRef == "" || im.Blob != "" || im.Inline != nil || im.Snapshot != nil || im.Digest != "" ||
+		im.Path == nil || im.MediaType == nil || !attachment.SupportedImageType(*im.MediaType) {
+		return model.Image{}, false
+	}
+	return model.Image{ID: im.ID, Name: *im.Path, MediaType: *im.MediaType, SourceRef: string(im.SourceRef)}, true
+}
+
 func restoreLegacyImages(dir string, saved []legacyPromptImage) ([]model.Image, error) {
 	var images []model.Image
 	for _, src := range saved {
 		if src.Path == nil || src.MediaType == nil || src.ID < 0 {
 			return nil, ErrInvalidSessionFormat
+		}
+		if ref, ok := src.hostReference(); ok {
+			images = append(images, ref)
+			continue
 		}
 		im := model.Image{ID: src.ID, Name: *src.Path, MediaType: *src.MediaType, SourceRef: string(src.SourceRef)}
 		if src.Inline == nil && src.Snapshot == nil {
@@ -163,6 +177,10 @@ func restoreFXImages(dir string, saved []legacyPromptImage) ([]model.Image, erro
 		}
 		var data []byte
 		var err error
+		if ref, ok := src.hostReference(); ok {
+			images = append(images, ref)
+			continue
+		}
 		switch {
 		case src.Blob != "":
 			if src.Inline != nil || src.Digest != "" || src.Snapshot != nil {

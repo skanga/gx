@@ -36,7 +36,7 @@ func TestLegacyImageSources(t *testing.T) {
 		{"escape", str("images/../original.png"), nil, digest, false},
 		{"missing", str("images/missing.bin"), nil, digest, false},
 		{"wrong digest", &snapshot, nil, "bad", false},
-		{"path only", nil, nil, "", true},
+		{"host reference", nil, nil, "", false},
 		{"inline", nil, str("GIF89aabcdef"), fmt.Sprintf("%x", sha256.Sum256([]byte("GIF89aabcdef"))), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,6 +60,11 @@ func TestLegacyImageSources(t *testing.T) {
 				t.Fatalf("payload: %q, want %q", got[0].Base64, want)
 			}
 		})
+	}
+	plain, err := restoreLegacyImages(dir, []legacyPromptImage{{ID: 1, Path: &original, MediaType: &media}})
+	requireOK(t, err)
+	if len(plain) != 1 || plain[0].Base64 != base64.StdEncoding.EncodeToString(png) {
+		t.Fatalf("path-only image: %+v", plain)
 	}
 	requireOK(t, os.Remove(original))
 	got, err := restoreLegacyImages(dir, []legacyPromptImage{{ID: 1, Path: &original, MediaType: &media}})

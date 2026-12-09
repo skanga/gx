@@ -131,9 +131,11 @@ func TestFXPromptImageRestoresJournalBytes(t *testing.T) {
 	images, err := restoreFXImages(dir, []legacyPromptImage{
 		{ID: 1, Path: &name, MediaType: &media, Inline: &encoded, Digest: digest},
 		{ID: 2, Path: &name, MediaType: &media, Blob: digest},
+		{ID: 3, Path: &name, MediaType: &media, SourceRef: "host:original"},
 	})
 	requireOK(t, err)
-	if len(images) != 2 || images[0].Base64 != encoded || images[1].Base64 != encoded || images[1].ID != 2 {
+	if len(images) != 3 || images[0].Base64 != encoded || images[1].Base64 != encoded || images[1].ID != 2 ||
+		images[2].Base64 != "" || images[2].ID != 3 || images[2].SourceRef != "host:original" {
 		t.Fatalf("images: %+v", images)
 	}
 	requireOK(t, os.WriteFile(filepath.Join(dir, "blobs", digest), []byte("changed"), 0600))
