@@ -49,7 +49,7 @@ func TestInlineSkillMentionEnter(t *testing.T) {
 		var c composer
 		c.set("Use $" + tc.query)
 		c.inline = &inlineSkills{catalog: catalog, start: 4}
-		c.updateInline(nil)
+		c.updateInline()
 		if accepted := c.inlineKey('\r'); accepted != (tc.selected != "") {
 			t.Errorf("Enter after %q accepted a completion: %t", tc.query, accepted)
 		} else if accepted && string(c.text) != "Use $"+tc.selected+" " {
@@ -89,11 +89,49 @@ func TestInlineSkillSourceWithNoMatchingRows(t *testing.T) {
 	c.inline = &inlineSkills{catalog: []workspace.Skill{
 		{Name: "managed", MenuSource: "global .codex"}, {Name: "zeta", MenuSource: "global .gx"},
 	}}
-	c.updateInline(nil)
+	c.updateInline()
 	if !c.inlineKey('\t') || len(c.inline.matches) != 0 || c.inlineKey('\r') || string(c.text) != "$man" {
 		t.Fatal(c.inline, string(c.text))
 	}
 	if !c.inlineKey(backTab) || !c.inlineKey('\r') || string(c.text) != "$managed " {
 		t.Fatal(c.inline, string(c.text))
+	}
+}
+
+func TestPastedSkillsSelectFirstVisibleMention(t *testing.T) {
+	catalog := []workspace.Skill{
+		{Name: "alpha-tool", Description: "alpha. workflow"},
+		{Name: "review", Path: "first"}, {Name: "review", Path: "second"}, {Name: "my.skill"},
+	}
+	for _, tc := range []struct {
+		before, paste, after, name string
+		down, owned                bool
+	}{
+		{"", "λ $alpha. $rev, then $my.sk", "λ $alpha. $review, then $my.sk", "review", true, false},
+		{"", "see @\"my $rev\" and $my.sk here", "see @\"my $rev\" and $my.skill here", "my.skill", false, false},
+		{"$alpha", ". $rev", "$alpha. $review ", "review", false, true},
+		{"$rev", " with $my.sk", "$review with $my.sk", "review", false, false},
+		{"", "$rev界", "$review 界", "review", false, true},
+	} {
+		var c composer
+		c.set(tc.before)
+		c.loadSkills = func() []workspace.Skill { return catalog }
+		c.updateInline()
+		start, end := c.selectedRange()
+		if !c.insertPaste(tc.paste, true) {
+			t.Fatal(tc)
+		}
+		c.pastedSkills(start, end)
+		if tc.down {
+			c.inlineKey(down)
+		}
+		if !c.inlineKey('\r') || string(c.text) != tc.after || len(c.bound) != 1 {
+			t.Errorf("%q + %q produced %q", tc.before, tc.paste, string(c.text))
+			continue
+		}
+		b := c.bound[0]
+		if b.skill.Name != tc.name || b.ownsSpace != tc.owned || tc.down && b.skill.Path != "second" {
+			t.Error(tc, b)
+		}
 	}
 }

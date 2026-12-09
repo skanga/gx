@@ -214,7 +214,7 @@ func TestInlineSkillSuffix(t *testing.T) {
 		var c composer
 		c.set("see $" + tc.query)
 		c.inline = &inlineSkills{start: 4, catalog: []workspace.Skill{{Name: "man界-review", Path: "selected", Description: "metadata"}}}
-		c.updateInline(nil)
+		c.updateInline()
 		if got := c.inline.visibleSuffix(1); got != "" || c.inlineKey(right) {
 			t.Fatal(tc, got)
 		}

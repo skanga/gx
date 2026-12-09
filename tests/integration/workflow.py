@@ -14437,6 +14437,20 @@ assert picked.startswith("Use $picker-twin and $picker-twin together.")
 assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" in picked and "is ambiguous" not in picked
 t.close(terminate=True)
 
+# A bracketed paste can complete a mention before the end of the draft.
+requests.clear()
+t = Terminal(extra_env={"NO_COLOR":"1"})
+os.write(t.fd, b"\x1b[200~See @dir/$picker-tw and $picker-tw, please.\x1b[201~")
+t.expect(b"[1/2] picker-twin")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"picker-twin, please.")
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+picked = requests[0]["messages"][-1]["content"]
+assert picked.startswith("See @dir/$picker-tw and $picker-twin, please."), picked
+assert "SECOND_PICKER_BODY" in picked and "FIRST_PICKER_BODY" not in picked
+t.close(terminate=True)
+
 # Interrupt an in-flight clone from the slash command and keep the composer usable.
 bin_dir = tmp / "held-git"
 bin_dir.mkdir()

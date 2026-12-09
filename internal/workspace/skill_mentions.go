@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -156,6 +157,28 @@ func fileMentionTail(text string, i int, shellQuotes bool) int {
 		}
 	}
 	return i
+}
+
+// SkillSigils yields rune offsets for dollar signs outside file mentions in
+// [start, end). Scan from the beginning because a quoted path may start before
+// the inserted text and continue through it.
+func SkillSigils(prompt string, start, end int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		runeOffset, pathEnd := 0, 0
+		for i, r := range prompt {
+			if runeOffset >= end {
+				return
+			}
+			if i >= pathEnd {
+				if r == '@' && fileMentionAt(prompt, i) {
+					pathEnd = fileMentionEnd(prompt, i)
+				} else if r == '$' && runeOffset >= start && !yield(runeOffset) {
+					return
+				}
+			}
+			runeOffset++
+		}
+	}
 }
 
 // InsideFileMention reports whether the byte offset belongs to an @file token.

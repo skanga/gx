@@ -17,6 +17,7 @@ import (
 // token. Hold its catalog so filtering does not read the disk per keystroke.
 type inlineSkills struct {
 	start         int
+	pasted        bool
 	catalog       []workspace.Skill
 	matches       []workspace.Skill
 	selected      int
@@ -109,7 +110,7 @@ func (c *composer) inlineStart() int {
 			}
 			break
 		}
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || menuDigit(r) || strings.ContainsRune("_.:-", r)) {
+		if !skillQueryRune(r) {
 			break
 		}
 	}
@@ -119,16 +120,85 @@ func (c *composer) inlineStart() int {
 	return start
 }
 
-func (c *composer) updateInline(w *workspace.Workspace) {
+func skillQueryRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || menuDigit(r) || strings.ContainsRune("_.:-", r)
+}
+
+func (c *composer) skillQueryEnd(start int) int {
+	end := start + 1
+	for end < len(c.text) && skillQueryRune(c.text[end]) {
+		end++
+	}
+	return end
+}
+
+// A paste may insert a mention anywhere in the draft. Preserve a visible
+// menu if its anchor survived the paste. Otherwise open the first matching
+// mention introduced by this paste, skipping file references.
+func (c *composer) pastedSkills(start, replacedEnd int) {
+	end := c.cursor
+	if c.limitRejected {
+		return
+	}
+	if len(c.text) == 0 || c.text[0] == '/' {
+		c.inline = nil
+		return
+	}
+	if start >= end {
+		return
+	}
+	p := c.inline
+	var catalog []workspace.Skill
+	if p != nil {
+		catalog = p.catalog
+		if replacedEnd <= p.start {
+			p.start += end - replacedEnd
+		} else if start <= p.start {
+			p = nil
+		}
+		if p != nil && !p.dismissed && p.start < len(c.text) && c.text[p.start] == '$' {
+			p.filter(string(c.text[p.start+1 : c.skillQueryEnd(p.start)]))
+			if p.anyMatches {
+				p.pasted = true
+				return
+			}
+		}
+	}
+	c.inline = nil
+	if !slices.Contains(c.text[start:end], '$') {
+		return
+	}
+	for i := range workspace.SkillSigils(string(c.text), start, end) {
+		tokenEnd := c.skillQueryEnd(i)
+		if tokenEnd == i+1 {
+			continue
+		}
+		if catalog == nil {
+			catalog = c.loadSkills()
+			if len(catalog) == 0 {
+				return
+			}
+		}
+		candidate := &inlineSkills{start: i, pasted: true, catalog: catalog}
+		candidate.filter(string(c.text[i+1 : tokenEnd]))
+		if candidate.anyMatches {
+			c.inline = candidate
+			return
+		}
+	}
+}
+
+func (c *composer) updateInline() {
 	start := c.inlineStart()
 	if start < 0 {
 		c.inline = nil
 		return
 	}
 	if c.inline == nil || c.inline.start != start {
-		c.inline = &inlineSkills{start: start, catalog: w.SkillCatalog()}
+		c.inline = &inlineSkills{start: start, catalog: c.loadSkills()}
 	}
 	if !c.inline.dismissed {
+		c.inline.pasted = false
 		c.inline.filter(string(c.text[start+1:]))
 	}
 }
@@ -243,7 +313,7 @@ func (c *composer) inlineKey(k key) bool {
 		})
 		if next != p.source {
 			p.source, p.selected = next, 0
-			p.filter(string(c.text[p.start+1:]))
+			p.filter(string(c.text[p.start+1 : c.skillQueryEnd(p.start)]))
 		}
 		return true
 	}
@@ -269,13 +339,26 @@ func (c *composer) inlineKey(k key) bool {
 		if k == right {
 			s = *p.completion
 		}
-		label := []rune("$" + s.Name + " ")
-		if !c.replaceWithPastes(p.start, len(c.text), label, p.start+len(label), nil) {
+		end := len(c.text)
+		if p.pasted {
+			end = c.skillQueryEnd(p.start)
+		}
+		ownsSpace := end == len(c.text) || c.text[end] >= 0xc0
+		label := []rune("$" + s.Name)
+		if ownsSpace {
+			label = append(label, ' ')
+		}
+		if !c.replaceWithPastes(p.start, end, label, p.start+len(label), nil) {
+			c.inline = nil
 			return true
 		}
 		c.edits = editHistory{}
-		c.autoSpaceCursor = c.cursor
-		c.bound = append(c.bound, boundSkill{start: p.start, skill: s, ownsSpace: true})
+		c.autoSpaceCursor = 0
+		if ownsSpace {
+			c.autoSpaceCursor = c.cursor
+		}
+		c.bound = append(c.bound, boundSkill{start: p.start, skill: s, ownsSpace: ownsSpace})
+		slices.SortStableFunc(c.bound, func(a, b boundSkill) int { return cmp.Compare(a.start, b.start) })
 		c.inline = nil
 	default:
 		return false

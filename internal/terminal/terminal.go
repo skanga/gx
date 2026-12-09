@@ -472,7 +472,11 @@ func (t *Terminal) draw(prefix string, c *composer) {
 	}
 	hint := ""
 	if isDraft && c.inline != nil {
-		suffix := c.inline.visibleSuffix(available - blockWidth(draft))
+		suffixWidth := available - blockWidth(draft)
+		if c.inline.pasted && c.cursor != c.skillQueryEnd(c.inline.start) {
+			suffixWidth = 0
+		}
+		suffix := c.inline.visibleSuffix(suffixWidth)
 		hint = suffix + c.inline.hint(min(available/2, available-uniseg.StringWidth(suffix)))
 	}
 	if len(c.workspaceActions) > 0 {
@@ -3132,6 +3136,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				attachClipboardImage(result.image)
 			}
 			if result.text != "" {
+				start, end := input.selectedRange()
 				input.autoSpaceCursor = 0
 				if err := input.pasteWithImagePaths(t.Repo, result.text); err != nil {
 					t.print("Could not paste image: " + err.Error() + "\n")
@@ -3139,7 +3144,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				refreshFiles()
 				input.slash.update(&input)
 				input.updateWorkspaceActions()
-				input.updateInline(t.Agent.Workspace)
+				input.pastedSkills(start, end)
 			}
 			t.draw(prefix, &input)
 		case r := <-usage.reply:
@@ -4642,6 +4647,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					line = input.expandedDraft()
 				}
 				if !ev.submit {
+					start, end := input.selectedRange()
 					if ev.pasted {
 						input.autoSpaceCursor = 0
 						if waiting != nil {
@@ -4661,7 +4667,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							t.playSound("toggle")
 						}
 						input.updateWorkspaceActions()
-						input.updateInline(t.Agent.Workspace)
+						if ev.pasted {
+							input.pastedSkills(start, end)
+						} else {
+							input.updateInline()
+						}
 					}
 					t.draw(prefix, &input)
 					continue
