@@ -441,7 +441,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         assert self.path == "/v1/models" or self.path.startswith("/v1/models?client_version="), self.path
         models = [
-            dict(slug="fixture", visibility="list", supported_in_api=True, additional_speed_tiers=["fast"],
+            dict(slug="fixture", visibility="list", supported_in_api=True, input_modalities=["text", "image"], additional_speed_tiers=["fast"],
                  supported_reasoning_levels=[{"effort": "minimal"}, {"effort": "high"}]),
             dict(slug="gpt-5.6-luna", visibility="list", supported_in_api=True),
         ]
@@ -7114,6 +7114,8 @@ for resumed in (False, True):
     t.close()
 requests.clear()
 
+native_image_catalog = chat_catalog
+chat_catalog = [{"id": "fixture", "input_modalities": ["text", "image"]}]
 # Re-open a session copy through the normal read_file approval/execution
 # path. The digest filename has no extension and the source is already gone.
 saved_png = json.loads(parts[0]["text"].splitlines()[0].split(" is saved at ", 1)[1][:-2])
@@ -7156,7 +7158,15 @@ t = Terminal(resume=True, model="text-reader")
 t.send(b"Recall the screenshot as text.")
 t.expect(b"Session continued.")
 messages = requests[-1]["messages"]
-assert any("does not accept image input" in m["content"] for m in messages if m["role"] == "tool")
+assert any("does not accept inline images" in m["content"] for m in messages if m["role"] == "tool")
+assert pixel not in json.dumps(messages)
+t.close()
+requests.clear()
+t = Terminal(resume=True, model="unlisted-reader")
+t.send(b"Recall the screenshot with an unlisted model.")
+t.expect(b"Session continued.")
+messages = requests[-1]["messages"]
+assert any("could not confirm image input support" in m["content"] for m in messages if m["role"] == "tool")
 assert pixel not in json.dumps(messages)
 t.close()
 chat_catalog = saved_catalog
@@ -7181,6 +7191,8 @@ assert messages[-1]["content"][1]["image_url"]["url"] == "data:image/png;base64,
 t.close()
 steps = []
 requests.clear()
+
+chat_catalog = native_image_catalog
 
 # A remote session asks the user's terminal for a PNG, including via /paste.
 # Split the bytes across two DATA packets and verify the model receives the image.
@@ -12768,6 +12780,8 @@ replayed = [m["content"] for m in requests[-1]["messages"] if m.get("role")=="to
 assert any(json.loads(item)["result"] == result for item in replayed if item.startswith('{"server":'))
 t.close()
 # Image blocks and embedded image resources survive a restart as typed attachments.
+native_image_catalog = chat_catalog
+chat_catalog = [{"id": "fixture", "input_modalities": ["text", "image"]}]
 for protocol in ("codex", "chat"):
     requests.clear()
     steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"media":True}})]
@@ -12800,7 +12814,7 @@ requests.clear()
 t=Terminal(resume=True,model="text-reader")
 exchange(t,"Recall the MCP images with a text-only model.")
 messages=requests[-1]["messages"]
-assert any("does not accept image input" in m["content"] for m in messages if m["role"]=="tool")
+assert any("does not accept inline images" in m["content"] for m in messages if m["role"]=="tool")
 assert "data:image/" not in json.dumps(messages)
 t.close()
 chat_catalog = saved_catalog
@@ -12822,6 +12836,8 @@ assert "Stored tool images attached" in recall[-2]["content"]
 urls=[part["image_url"]["url"] for part in recall[-1]["content"] if part["type"]=="image_url"]
 assert len(urls)==2 and urls[0].startswith("data:image/gif;") and urls[1].startswith("data:image/png;"), urls
 t.close()
+chat_catalog = native_image_catalog
+
 # The stdio response fits under 16 MiB, but the tool envelope is larger.
 # Save the text copy byte-for-byte. A subsequent over-limit reply ends that
 # connection, and an explicit new call can use the server again.

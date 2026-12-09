@@ -218,16 +218,13 @@ func (c *Client) projectVisionReferences(name string, history []model.Message) [
 	}
 	var projected []model.Message
 	for i, m := range history {
-		if len(m.Images) == 0 {
+		if m.Role != "user" || len(m.Images) == 0 {
 			continue
 		}
 		if projected == nil {
 			projected = slices.Clone(history)
 		}
 		projected[i].Images = nil
-		if m.Role != "user" {
-			continue
-		}
 		var ids []int
 		for _, im := range m.Images {
 			if im.ID > 0 {

@@ -49,6 +49,7 @@ func projectToolOutput(history []model.Message, limit uint64) {
 		if m.Role != "tool" {
 			continue
 		}
+		m.ToolTextLimit = limit
 		if !utf8.ValidString(m.Content) || strings.IndexByte(m.Content, 0) >= 0 {
 			m.Content = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(m.Content))
 			continue

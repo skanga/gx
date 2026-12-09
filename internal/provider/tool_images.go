@@ -6,30 +6,67 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/attachment"
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 func hasToolImages(messages []model.Message) bool {
-	return slices.ContainsFunc(messages, func(m model.Message) bool { return m.Role == "tool" && len(m.Images) > 0 })
+	return slices.ContainsFunc(messages, func(m model.Message) bool { return m.Role == "tool" && (len(m.Images) > 0 || m.ToolImageHandle != "") })
+}
+
+// Keep the stored tool result intact so a later model can inspect the image.
+func projectToolImageRoute(messages []model.Message, supported *bool, fallback bool) []model.Message {
+	if supported != nil && *supported {
+		return messages
+	}
+	var notice string
+	switch {
+	case supported == nil:
+		notice = "[Tool images were retained but not sent: gx could not confirm image input support for this model (the model is not listed in the model catalog, or the catalog is unavailable). This can recover later in the session, so a retry may succeed; otherwise ask the user to attach the image directly.]\n"
+	case fallback:
+		notice = "[Tool images were retained but not sent: this model receives image input through the vision tool, not inline. Call vision with the image file's local path to inspect it.]\n"
+	default:
+		notice = "[Tool images were retained but not sent: this model does not accept inline images and no vision fallback is available. Ask the user to attach the image directly or switch to a vision-capable model.]\n"
+	}
+	var out []model.Message
+	for i, m := range messages {
+		if m.Role != "tool" || (len(m.Images) == 0 && m.ToolImageHandle == "") {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(messages)
+		}
+		limit := m.ToolTextLimit
+		if limit == 0 {
+			limit = profile.DefaultToolBytes
+		}
+		prefix := notice[:min(uint64(len(notice)), limit)]
+		n := min(uint64(len(m.Content)), limit-uint64(len(prefix)))
+		for n > 0 && n < uint64(len(m.Content)) && !utf8.RuneStart(m.Content[n]) {
+			n--
+		}
+		out[i].Images = nil
+		out[i].Content = prefix + m.Content[:n]
+	}
+	if out == nil {
+		return messages
+	}
+	return out
 }
 
 // Apply model and request-wide limits to the outbound copy. A later request
 // may use a different model or contain fewer images after compaction.
-func projectRequestImages(messages []model.Message, supported *bool) []model.Message {
+func projectRequestImages(messages []model.Message) []model.Message {
 	maxDimension := attachment.RequestMaxDimension(imageCount(messages))
 	var projected []model.Message
 	for i, m := range messages {
 		var kept []model.Image
 		var notes strings.Builder
 		for j, im := range m.Images {
-			reason := ""
-			if m.Role == "tool" && supported != nil && !*supported {
-				reason = "[Tool image retained but not sent: this model does not accept image input. Select an image-capable model to inspect it.]"
-			} else {
-				reason = imageLimitNotice(im, j+1, m.Role == "tool", maxDimension)
-			}
+			reason := imageLimitNotice(im, j+1, m.Role == "tool", maxDimension)
 			if reason == "" {
 				if kept != nil {
 					kept = append(kept, im)

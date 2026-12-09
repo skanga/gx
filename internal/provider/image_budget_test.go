@@ -227,13 +227,13 @@ func TestNativeAttachmentRequestLimits(t *testing.T) {
 			im.Base64 += strings.Repeat("A", tc.encoded-len(im.Base64))
 		}
 		h := []model.Message{{Role: "user", Content: "inspect", Images: []model.Image{im}}, {Role: "tool", Images: make([]model.Image, tc.count-1)}}
-		view := projectRequestImages(h, nil)
+		view := projectRequestImages(h)
 		if (len(view[0].Images) == 0) != tc.withheld || tc.withheld && !strings.Contains(view[0].Content, "/saved/original") || h[0].Images[0].Base64 != im.Base64 || h[0].Content != "inspect" {
 			t.Fatalf("count=%d width=%d bytes=%d withheld=%v", tc.count, tc.width, len(im.Base64), tc.withheld)
 		}
 	}
 	h := []model.Message{{Role: "user", Images: []model.Image{{MediaType: "image/png", Base64: "iVBORw0KGgo="}, {MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}}}
-	view := projectRequestImages(h, nil)
+	view := projectRequestImages(h)
 	if len(view[0].Images) != 1 || view[0].Images[0].Base64 != h[0].Images[1].Base64 || !strings.Contains(view[0].Content, "dimensions could not be verified") {
 		t.Fatal("unknown dimensions must withhold only that image")
 	}
@@ -242,7 +242,7 @@ func TestNativeAttachmentRequestLimits(t *testing.T) {
 func TestHostImageRecoveryNotice(t *testing.T) {
 	image := model.Image{ID: 7, MediaType: "image/png", SourceRef: `host:"screen"`}
 	history := []model.Message{{Role: "user", Images: []model.Image{image}}, {Role: "tool", Images: []model.Image{image}}}
-	view := projectRequestImages(history, nil)
+	view := projectRequestImages(history)
 	for i, prefix := range []string{"[Image #7 not sent: only a host source reference was supplied.", "[Image not sent: only a host source reference was supplied;"} {
 		if len(view[i].Images) != 0 || !strings.HasPrefix(view[i].Content, prefix) ||
 			!strings.Contains(view[i].Content, `Host source reference: "host:\"screen\""`) ||

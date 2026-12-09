@@ -445,7 +445,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		supported = caps.ImageInput
 	}
 	if format == nil {
-		history = projectRequestImages(history, supported)
+		history = projectToolImageRoute(history, supported, c.textOnlyModel(name))
+		history = projectRequestImages(history)
 	}
 	options := object{}
 	if ultra {
