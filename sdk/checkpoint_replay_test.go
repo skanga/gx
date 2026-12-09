@@ -223,6 +223,15 @@ func TestFXCheckpointResumesWithScreenshot(t *testing.T) {
 		t.Fatalf("lost screenshot metadata: %+v", img)
 	}
 	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = transport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/coding-agent/v1/models" {
+			return nil, fmt.Errorf("unexpected catalog request: %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","tags":["vision"]}]}`))}, nil
+	})
 	requests := 0
 	client := provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 		requests++
