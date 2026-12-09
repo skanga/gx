@@ -319,6 +319,13 @@ interrupt a turn. To continue the conversation later, save `engine.ID()` and
 pass it as `SessionID` when opening the same workspace, state directory and
 provider. The saved session supplies the model if you omit it on reopen.
 
+To transfer completed history to a fresh session, call `engine.Checkpoint()`
+while the engine is idle and pass the returned bytes as `sdk.Options.Checkpoint`.
+If an fx version 3 checkpoint names an image in your store, supply
+`ReadCheckpointImage func(string) ([]byte, error)`. The callback receives
+the lowercase SHA-256 digest and returns the original image bytes. gx checks
+their size, digest, and media type before restoring the history.
+
 ### Embed the ACP server in Node.js on Linux
 
 Build the optional native addon with Go, a C compiler and the Node-API headers.

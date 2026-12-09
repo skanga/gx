@@ -23,7 +23,8 @@ func ServeACP(ctx context.Context, in io.Reader, out io.Writer, opts Options) er
 		return err
 	}
 	return acp.Serve(ctx, in, out, acp.Options{
-		Storage: opts.StateDir,
+		Storage:             opts.StateDir,
+		ReadCheckpointImage: opts.ReadCheckpointImage,
 		Authenticate: func(ctx context.Context) error {
 			protocol := opts.Provider
 			if protocol == "" {

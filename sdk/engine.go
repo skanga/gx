@@ -26,9 +26,13 @@ type Options struct {
 	SessionID              string // Empty starts a new session.
 	Provider               string // chat (default) or codex.
 	Model, BaseURL, APIKey string
-	HTTPClient             *http.Client
-	SystemPrompt           string
-	PermissionMode         string // ask (default), auto, or full-access.
+	// Checkpoint restores a fresh session from FXCP bytes. ReadCheckpointImage
+	// supplies original bytes for images a checkpoint identifies by SHA-256.
+	Checkpoint          []byte
+	ReadCheckpointImage func(sha256 string) ([]byte, error)
+	HTTPClient          *http.Client
+	SystemPrompt        string
+	PermissionMode      string // ask (default), auto, or full-access.
 	// Confirm runs synchronously when the agent needs permission. Its context
 	// is cancelled with the turn. Returning false declines this tool call.
 	Confirm func(context.Context, string) (bool, error)
@@ -47,11 +51,21 @@ type Engine struct {
 }
 
 func Open(opts Options) (*Engine, error) {
+	if opts.Checkpoint != nil && opts.SessionID != "" {
+		return nil, errors.New("checkpoint requires a fresh session")
+	}
 	a, err := openAgent(opts)
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{a: a}, nil
+	e := &Engine{a: a}
+	if opts.Checkpoint != nil {
+		if err := a.Session.RestoreEngineCheckpointWithImages(opts.Checkpoint, opts.ReadCheckpointImage); err != nil {
+			_ = e.Close()
+			return nil, err
+		}
+	}
+	return e, nil
 }
 
 func openAgent(opts Options) (*agent.Agent, error) {
@@ -129,6 +143,19 @@ func openAgent(opts Options) (*agent.Agent, error) {
 
 // ID identifies the session for a later Open with the same workspace and profile.
 func (e *Engine) ID() string { return e.a.Session.ID() }
+
+// Checkpoint exports the completed history as a self-contained FXCP checkpoint.
+func (e *Engine) Checkpoint() ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, errors.New("gx engine is closed")
+	}
+	if e.cancel != nil {
+		return nil, ErrBusy
+	}
+	return e.a.Session.EngineCheckpoint()
+}
 
 // Prompt runs a turn, including tool calls, and returns its assistant text.
 // Cancel ctx to interrupt the turn. Concurrent turns return ErrBusy.

@@ -3,6 +3,9 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/sdk"
 )
 
 func TestCodexCheckpointReplayAuthority(t *testing.T) {
@@ -234,5 +238,54 @@ func TestFXCheckpointResumesWithScreenshot(t *testing.T) {
 	_, err = client.Turn(context.Background(), append(msgs, model.Message{Role: "user", Content: "describe the screenshot"}), nil, nil)
 	if err != nil || requests != 1 {
 		t.Fatalf("resume requests %d, error %v", requests, err)
+	}
+}
+
+func TestGoEngineOpensFXNamedImages(t *testing.T) {
+	b, err := os.ReadFile("../internal/session/testdata/engine-v3-named.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pixels = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfaUAAAAASUVORK5CYII="
+	raw, err := base64.StdEncoding.DecodeString(pixels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", Checkpoint: b}
+	for _, read := range []func(string) ([]byte, error){nil, func(string) ([]byte, error) { return []byte("bad"), nil }, func(string) ([]byte, error) { return make([]byte, len(raw)), nil }} {
+		opts.ReadCheckpointImage = read
+		e, err := sdk.Open(opts)
+		if err == nil {
+			e.Close()
+			t.Fatal("accepted missing or corrupt host image")
+		}
+	}
+	reads := 0
+	opts.ReadCheckpointImage = func(digest string) ([]byte, error) {
+		reads++
+		if digest != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+			t.Fatalf("unexpected image name %s", digest)
+		}
+		return raw, nil
+	}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	portable, err := e.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("expected a shared image to be read once, got %d", reads)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.RestoreEngineCheckpoint(portable); err != nil {
+		t.Fatal(err)
+	}
+	msgs := s.Messages()
+	if len(msgs) != 4 || len(msgs[0].Images) != 1 || msgs[0].Images[0].Base64 != pixels || len(msgs[2].Images) != 1 || msgs[2].Images[0].Base64 != pixels || msgs[2].Images[0].SourceRef != "screen:1" {
+		t.Fatal("lost prompt or tool image after export")
 	}
 }

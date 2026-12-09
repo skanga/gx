@@ -31,14 +31,15 @@ import (
 )
 
 type Options struct {
-	LogFile       *string
-	StartingMode  func() (string, error)
-	ProviderNames []string
-	NewProvider   func(string) *provider.Client
-	Storage       string
-	Version       string
-	Authenticate  func(context.Context) error
-	Open          func(context.Context, string, string) (*agent.Agent, error)
+	ReadCheckpointImage func(string) ([]byte, error)
+	LogFile             *string
+	StartingMode        func() (string, error)
+	ProviderNames       []string
+	NewProvider         func(string) *provider.Client
+	Storage             string
+	Version             string
+	Authenticate        func(context.Context) error
+	Open                func(context.Context, string, string) (*agent.Agent, error)
 }
 type object = map[string]any
 type rpcError struct {
@@ -657,7 +658,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32600, "Session is busy"}
 		}
 		if p.Method == "libfx/restore" {
-			if err := v.a.Session.RestoreEngineCheckpoint(a.Checkpoint); err != nil {
+			if err := v.a.Session.RestoreEngineCheckpointWithImages(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
 				return nil, &rpcError{-32602, err.Error()}
 			}
 			return object{}, nil

@@ -19,6 +19,9 @@ import (
 const imageHandlePrefix = "image-result-"
 
 type storedToolImage struct {
+	Ref       string        `json:"inline_ref,omitempty"`
+	Size      *int          `json:"inline_size,omitempty"`
+	Dropped   bool          `json:"dropped,omitempty"`
 	Type      string        `json:"type"`
 	MediaType string        `json:"mimeType"`
 	Data      string        `json:"data"`
@@ -134,7 +137,7 @@ func unpackToolImages(handle string, stored []storedToolImage) ([]model.Image, e
 	encodedBytes := 0
 	for _, im := range stored {
 		encodedBytes += len(im.Data)
-		if encodedBytes > 8<<20 || im.Type != "image" || len(im.Data) > 5<<20 {
+		if im.Ref != "" || im.Size != nil || im.Dropped || encodedBytes > 8<<20 || im.Type != "image" || len(im.Data) > 5<<20 {
 			return nil, errors.New("invalid stored tool image")
 		}
 		if im.Data == "" && im.SourceRef != "" && attachment.SupportedImageType(im.MediaType) {

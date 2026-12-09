@@ -20,12 +20,15 @@ var invalidCheckpoint = errors.New("invalid engine checkpoint")
 var unsupportedHistory = errors.New("unsupported history in engine checkpoint")
 
 type checkpointImage struct {
-	ID     int    `json:"id"`
-	Path   string `json:"path"`
-	Type   string `json:"media_type"`
-	Digest string `json:"snapshot_sha256"`
-	Blob   *int   `json:"inline_blob"`
-	Source string `json:"source_ref,omitempty"`
+	ID      int    `json:"id"`
+	Path    string `json:"path"`
+	Type    string `json:"media_type"`
+	Digest  string `json:"snapshot_sha256"`
+	Blob    *int   `json:"inline_blob"`
+	Source  string `json:"source_ref,omitempty"`
+	Ref     string `json:"inline_ref,omitempty"`
+	Size    *int   `json:"inline_size,omitempty"`
+	Dropped bool   `json:"dropped,omitempty"`
 }
 type checkpointUser struct {
 	Text   *string           `json:"text"`
@@ -178,10 +181,20 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 }
 
 func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
+	return decodeEngineHistoryWithImages(data, nil)
+}
+
+// readImage returns the original image bytes for a lowercase SHA-256 digest.
+func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, error)) (engineHistory, []model.Message, error) {
 	var h engineHistory
-	if len(data) < checkpointHeader+8 || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || binary.LittleEndian.Uint32(data[4:]) != 2 || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
+	if len(data) < checkpointHeader+8 || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
 		return h, nil, invalidCheckpoint
 	}
+	version := binary.LittleEndian.Uint32(data[4:])
+	if version != 2 && version != 3 {
+		return h, nil, invalidCheckpoint
+	}
+	images := checkpointImageResolver{named: version == 3, readImage: readImage, cache: make(map[string]checkpointCachedImage)}
 	p := data[checkpointHeader:]
 	sum := sha256.Sum256(p)
 	if !bytes.Equal(sum[:], data[12:checkpointHeader]) {
@@ -217,6 +230,21 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
 		for _, im := range t.User.Images {
+			if im.Dropped {
+				return h, nil, unsupportedHistory
+			}
+			if im.Ref != "" || im.Size != nil {
+				if im.ID <= 0 || im.Blob != nil || im.Ref != im.Digest {
+					return h, nil, invalidCheckpoint
+				}
+				img, err := images.resolve(im.Ref, im.Size, im.Type)
+				if err != nil {
+					return h, nil, err
+				}
+				img.ID, img.SourceRef, img.Name = im.ID, im.Source, im.Path
+				u.Images = append(u.Images, img)
+				continue
+			}
 			if im.Blob == nil || *im.Blob != used || used >= count {
 				return h, nil, invalidCheckpoint
 			}
@@ -232,6 +260,25 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 		}
 		msgs = append(msgs, u)
 		for _, step := range execution.Steps {
+			for _, r := range step.Results {
+				for i := range r.Images {
+					im := &r.Images[i]
+					if im.Dropped {
+						return h, nil, unsupportedHistory
+					}
+					if im.Ref == "" && im.Size == nil {
+						continue
+					}
+					if im.Type != "image" || im.Data != "" || im.Size == nil || *im.Size > 5<<20 {
+						return h, nil, invalidCheckpoint
+					}
+					img, err := images.resolve(im.Ref, im.Size, im.MediaType)
+					if err != nil {
+						return h, nil, err
+					}
+					im.Data, im.Ref, im.Size = img.Base64, "", nil
+				}
+			}
 			batch, ops, err := step.messages(calls)
 			if err != nil {
 				return h, nil, err
@@ -257,7 +304,11 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 }
 
 func (s *Session) RestoreEngineCheckpoint(data []byte) error {
-	h, msgs, err := decodeEngineHistory(data)
+	return s.RestoreEngineCheckpointWithImages(data, nil)
+}
+
+func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(string) ([]byte, error)) error {
+	h, msgs, err := decodeEngineHistoryWithImages(data, readImage)
 	if err != nil {
 		return err
 	}
