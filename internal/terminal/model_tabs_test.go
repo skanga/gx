@@ -47,3 +47,13 @@ func TestModelProviderTabs(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestModelPickerDisplayNameKeepsRequestID(t *testing.T) {
+	p := modelChoices([]provider.CatalogModel{{ID: "gemini-preview", DisplayName: "Night Sky"}}, "")
+	for _, query := range []string{"Night Sky", "gemini-preview"} {
+		p.filter(query)
+		if len(p.items) != 1 || p.items[0].text != "Night Sky" || p.items[0].id != "gemini-preview" {
+			t.Fatalf("query %q: %#v", query, p.items)
+		}
+	}
+}

@@ -22,9 +22,30 @@ var geminiID = regexp.MustCompile("^[a-z0-9._-]+$")
 var nonChatModels = strings.Fields("-tts -image nano-banana lyria transcribe embedding -live native-audio computer-use robotics deep-research antigravity genie")
 
 type listedGoogleModel struct {
-	Name                              string
+	Name, DisplayName                 string
 	InputTokenLimit, OutputTokenLimit uint64
 	SupportedGenerationMethods        []string
+}
+
+func googleDisplayName(id, listed string) string {
+	switch id {
+	case "gemini-4-neon":
+		return "Gemini 4 Neon"
+	case "gemini-4-carbon":
+		return "Gemini 4 Carbon"
+	case "gemini-4-hydrogen":
+		return "Gemini 4 Hydrogen"
+	case "gemini-3.5-flash-lite":
+		return "Gemini 3.5 Flash-Lite"
+	}
+	name := strings.Trim(listed, " ")
+	if len(name) > 0 && len(name) <= 128 && strings.IndexFunc(name, func(r rune) bool { return r < ' ' || r > '~' }) < 0 {
+		return name
+	}
+	if id == "gemini-flash-lite-latest" {
+		return "Gemini 3.5 Flash-Lite"
+	}
+	return id
 }
 
 func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
@@ -44,7 +65,7 @@ func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
 	case "gemini-3.5-flash-lite", "gemini-flash-lite-latest":
 		levels = []string{"minimal", "low", "medium", "high"}
 	}
-	return CatalogModel{ID: id, Source: "google", Capabilities: &Capabilities{
+	return CatalogModel{ID: id, DisplayName: googleDisplayName(id, listed.DisplayName), Source: "google", Capabilities: &Capabilities{
 		ImageInput: &known, Efforts: levels,
 		ContextWindow:   limit(listed.InputTokenLimit, 1048576),
 		MaxOutputTokens: limit(listed.OutputTokenLimit, 65536),

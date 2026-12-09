@@ -340,3 +340,19 @@ func TestDamagedGoogleSessionStatusAndRequest(t *testing.T) {
 		t.Fatalf("turn error = %v", err)
 	}
 }
+
+func TestGoogleCatalogDisplayNames(t *testing.T) {
+	for _, tc := range []struct{ id, listed, want string }{
+		{"gemini-4-neon", "Other", "Gemini 4 Neon"},
+		{"gemini-flash-lite-latest", " Preview ", "Preview"},
+		{"gemini-flash-lite-latest", "", "Gemini 3.5 Flash-Lite"},
+		{"unknown", " Example ", "Example"},
+		{"unknown", "bad\x1b", "unknown"},
+		{"unknown", strings.Repeat("x", 129), "unknown"},
+	} {
+		row := googleCatalogRow(tc.id, listedGoogleModel{DisplayName: tc.listed})
+		if row.DisplayName != tc.want || row.ID != tc.id {
+			t.Errorf("%q: got %q (%q), want %q", tc.id, row.DisplayName, row.ID, tc.want)
+		}
+	}
+}

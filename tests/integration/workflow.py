@@ -9857,7 +9857,11 @@ def check_google_daily_limit():
     t.expect(b"[3] Stop reviewer")
     os.write(t.fd, b"2")
     t.expect(b"Enter to change model")
-    t.send(b"/model gemini-4-carbon")
+    t.send(b"/model")
+    t.expect(b"Model [")
+    t.send(b"Gemini 4 Carbon")
+    t.expect(b"Reasoning [")
+    t.send(b"high")
     t.expect(b"Gemini review finished.")
     child_models = [body["model"] for _,body in google_daily_calls if "You are the subagent" in body["system_instruction"]]
     assert child_models == ["gemini-4-neon", "gemini-4-carbon"], child_models

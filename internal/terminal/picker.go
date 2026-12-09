@@ -20,8 +20,8 @@ import (
 )
 
 type pickerItem struct {
-	text, id, search string
-	skill            *workspace.Skill
+	text, id, search, modelName string
+	skill                       *workspace.Skill
 }
 type sessionPicker struct {
 	skillSource           int
@@ -114,7 +114,12 @@ func (p *sessionPicker) filter(query string) {
 				if p.modelTab != 0 && modelProviderTab(item.id) != p.modelTabs[p.modelTab] {
 					continue
 				}
-				score = modelMatch(item.id, query)
+				base := item.id[strings.LastIndexByte(item.id, '/')+1:]
+				if item.modelName != "" && item.modelName != item.id {
+					score = menuMatch(query, 3, item.modelName, item.id, base)
+				} else {
+					score = menuMatch(query, 3, item.id, base, "")
+				}
 			}
 			if score > 0 {
 				buckets[score] = append(buckets[score], item)
@@ -301,6 +306,10 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 	for i, m := range models {
 		available[modelProviderTab(m.ID)] = true
 		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
+		if m.DisplayName != "" {
+			item.modelName = m.DisplayName
+			item.text = m.DisplayName
+		}
 		if m.ID == current {
 			item.text += " (current)"
 			p.selected = i
