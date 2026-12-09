@@ -58,11 +58,18 @@ func checkpointBatch(request *model.Message, results []model.Message) (checkpoin
 	if request.Role != "assistant" || len(request.Calls) != len(results) {
 		return step, unsupportedHistory
 	}
-	replay, err := encodeCheckpointReplay(request)
+	_, hosted, err := splitHostedCheckpoint(*request)
 	if err != nil {
 		return step, err
 	}
-	step.Replay = replay
+	if hosted != nil {
+		step.Replay = hosted.Replay
+	} else {
+		step.Replay, err = encodeCheckpointReplay(request)
+		if err != nil {
+			return step, err
+		}
+	}
 	names := make(map[string]string, len(results))
 	for _, c := range request.Calls {
 		if c.ID == "" || c.Name == "" || names[c.ID] != "" || !json.Valid([]byte(c.Arguments)) || c.HostedName != "" || c.GatewayRepeatOf != "" || c.ArgumentError != "" {
@@ -84,6 +91,10 @@ func checkpointBatch(request *model.Message, results []model.Message) (checkpoin
 		}
 		step.Results = append(step.Results, checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &m.Content, OutputBytes: len(m.Content), StoredBytes: len(m.Content), Created: m.SentAtMS})
 	}
+	if hosted != nil {
+		step.Calls = append(step.Calls, hosted.Calls...)
+		step.Results = append(step.Results, hosted.Results...)
+	}
 	return step, nil
 }
 
@@ -91,13 +102,15 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 	if len(step.Calls) == 0 || len(step.Calls) != len(step.Results) {
 		return nil, nil, invalidCheckpoint
 	}
-	for i, c := range step.Calls {
-		if c.ProviderResult != nil || step.Results[i].Native {
-			m, err := step.hostedMessage()
-			if err != nil {
-				return nil, nil, err
-			}
-			return []model.Message{m}, nil, nil
+	hosted := map[string]*string{}
+	for _, r := range step.Results {
+		if r.Native {
+			hosted[r.ID] = nil
+		}
+	}
+	for _, c := range step.Calls {
+		if c.ProviderResult != nil {
+			hosted[c.ID] = c.ProviderResult
 		}
 	}
 	request := model.Message{Role: "assistant"}
@@ -106,15 +119,24 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 	}
 	pending := make(map[string]model.Call, len(step.Calls))
 	for _, c := range step.Calls {
-		if c.ID == "" || c.Name == "" || ops[c.ID].ID != "" || !json.Valid([]byte(c.Arguments)) {
+		_, native := hosted[c.ID]
+		if c.ID == "" || c.Name == "" || pending[c.ID].ID != "" || (!native && ops[c.ID].ID != "") || !json.Valid([]byte(c.Arguments)) {
 			return nil, nil, invalidCheckpoint
 		}
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
-		pending[c.ID], ops[c.ID] = call, call
+		pending[c.ID] = call
+		if !native {
+			ops[c.ID] = call
+		}
 		request.Calls = append(request.Calls, call)
 	}
 	if err := restoreCheckpointReplay(step.Replay, &request); err != nil {
 		return nil, nil, err
+	}
+	if len(hosted) > 0 {
+		if err := restoreHostedParts(&request, hosted, step.Results); err != nil {
+			return nil, nil, err
+		}
 	}
 	msgs := []model.Message{request}
 	var operations []Operation
@@ -126,13 +148,16 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		if r.FilePresentation != nil || r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if r.Handle != nil || r.Truncated || r.Native || r.Review || len(r.Images)+len(r.Feedback) > 0 || r.ImageHandle != nil {
+		if r.Handle != nil || r.Truncated || r.Review || len(r.Images)+len(r.Feedback) > 0 || r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
 		if len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes {
 			return nil, nil, invalidCheckpoint
 		}
 		delete(pending, r.ID)
+		if _, native := hosted[r.ID]; native {
+			continue
+		}
 		failed := r.Status == "failure"
 		status := "completed"
 		if failed {

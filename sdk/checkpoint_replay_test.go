@@ -121,3 +121,70 @@ func TestGatewayHostedCheckpointResume(t *testing.T) {
 		t.Fatalf("got %d provider requests", requests)
 	}
 }
+
+func TestGatewayMixedCheckpointResume(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	frames := []string{
+		`{"type":"tool-call","toolCallId":"lookup","toolName":"exa_search","input":{"query":"fixture"},"providerExecuted":true,"providerMetadata":{"vertex":{"thoughtSignature":"search-sig"}}}`,
+		`{"type":"tool-call","toolCallId":"read","toolName":"read_file","input":{"path":"go.mod"},"providerMetadata":{"vertex":{"thoughtSignature":"read-sig"}}}`,
+		`{"type":"tool-result","toolCallId":"lookup","result":{"content":"search-evidence"}}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls","raw":"tool-calls"},"usage":{"inputTokens":{"total":2},"outputTokens":{"total":2}}}`,
+	}
+	var requests int
+	client := provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if requests == 1 {
+			return response(r, strings.Join(frames, "\n\ndata: ")), nil
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range []string{"lookup", "read"} {
+			if bytes.Count(body, []byte(`"toolCallId":"`+id+`"`)) != 2 {
+				t.Fatalf("missing call or result for %s: %s", id, body)
+			}
+		}
+		for _, value := range []string{"search-sig", "read-sig", "search-evidence", "module fixture"} {
+			if bytes.Count(body, []byte(value)) != 1 {
+				t.Fatalf("wrong occurrence count for %s: %s", value, body)
+			}
+		}
+		return response(r, strings.Join([]string{`{"type":"text-delta","delta":"done"}`, `{"type":"finish","finishReason":{"unified":"stop","raw":"stop"}}`}, "\n\ndata: ")), nil
+	})}}
+	ctx := context.Background()
+	user := model.Message{Role: "user", Content: "search and read"}
+	m, err := client.Turn(ctx, []model.Message{user}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Calls) != 1 || m.Calls[0].ID != "read" {
+		t.Fatalf("unexpected calls: %+v", m.Calls)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	for _, msg := range []model.Message{user, m, {Role: "tool", ToolCallID: "read", Content: "module fixture"}, {Role: "assistant", Content: "finished"}} {
+		if err := s.Append(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		b, err := s.EngineCheckpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = session.NewEphemeral(t.TempDir())
+		if err := s.RestoreEngineCheckpoint(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ops := s.Operations()
+	if len(ops) != 1 || ops[0].Call.ID != "read" || ops[0].Status != "completed" {
+		t.Fatalf("unexpected operations: %+v", ops)
+	}
+	if _, err := client.Turn(ctx, append(s.Messages(), model.Message{Role: "user", Content: "continue"}), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("unexpected number of requests: %d", requests)
+	}
+}

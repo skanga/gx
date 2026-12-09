@@ -16,11 +16,22 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 	finalReplay.Parts, stepReplay.Parts = nil, nil
 	request := model.Message{Role: "assistant", Gateway: &stepReplay}
 	step := checkpointStep{}
+	mixed := len(m.Calls) > 0
+	if mixed {
+		// The saved local results and final answer have already satisfied this continuation.
+		stepReplay.Continue = false
+		request.Content = m.Content
+		request.Calls = append([]model.Call(nil), m.Calls...)
+	}
+	seen := make(map[string]bool, len(m.Calls))
+	for _, c := range m.Calls {
+		seen[c.ID] = true
+	}
 	pending := map[string]int{}
-	seen := map[string]bool{}
 	for _, raw := range m.Gateway.Parts {
 		var p struct {
 			Type, ToolCallID, ToolName string
+			Index                      *int
 			ProviderExecuted           bool
 			Input, ProviderOptions     json.RawMessage
 			Output                     struct {
@@ -37,7 +48,7 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 				return m, nil, invalidCheckpoint
 			}
 			i := len(request.Calls)
-			seen[p.ToolCallID], pending[p.ToolCallID] = true, i
+			seen[p.ToolCallID], pending[p.ToolCallID] = true, len(step.Calls)
 			request.Calls = append(request.Calls, model.Call{ID: p.ToolCallID, Name: p.ToolName, Arguments: string(p.Input)})
 			step.Calls = append(step.Calls, checkpointCall{ID: p.ToolCallID, Name: p.ToolName, Arguments: string(p.Input)})
 			ref := map[string]any{"type": "gx-local-call", "index": i}
@@ -60,10 +71,19 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 				status = "failure"
 			}
 			step.Results = append(step.Results, checkpointResult{ID: p.ToolCallID, Name: p.ToolName, Status: status, Native: true, Output: &value, OutputBytes: len(value), StoredBytes: len(value), Feedback: []string{}})
+		case "gx-local-call":
+			if p.Index == nil || *p.Index < 0 || *p.Index >= len(m.Calls) {
+				return m, nil, invalidCheckpoint
+			}
+			stepReplay.Parts = append(stepReplay.Parts, raw)
 		case "reasoning", "custom":
 			stepReplay.Parts = append(stepReplay.Parts, raw)
 		default:
-			finalReplay.Parts = append(finalReplay.Parts, raw)
+			if mixed {
+				stepReplay.Parts = append(stepReplay.Parts, raw)
+			} else {
+				finalReplay.Parts = append(finalReplay.Parts, raw)
+			}
 		}
 	}
 	if len(step.Calls) == 0 {
@@ -78,28 +98,21 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 	return m, &step, err
 }
 
-// Reconstruct the completed Gateway exchange without exposing any of its
-// calls to the agent's local tool dispatcher.
-func (step checkpointStep) hostedMessage() (model.Message, error) {
-	req := model.Message{Role: "assistant", StandaloneResponse: true}
-	if step.Assistant != nil {
-		req.Content = *step.Assistant
-	}
-	byID := map[string]int{}
-	for i, c := range step.Calls {
-		if _, dup := byID[c.ID]; dup || c.ID == "" || c.Name == "" || !json.Valid([]byte(c.Arguments)) {
-			return req, invalidCheckpoint
-		}
-		byID[c.ID] = i
-		req.Calls = append(req.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
-	}
-	if err := restoreCheckpointReplay(step.Replay, &req); err != nil {
-		return req, err
-	}
+// Convert checkpoint call references back into the representation used by the
+// Gateway client. Local references index only the locally executed calls.
+func restoreHostedParts(req *model.Message, hosted map[string]*string, results []checkpointResult) error {
 	if req.Gateway == nil {
-		return req, unsupportedHistory
+		return unsupportedHistory
 	}
-	used := make([]bool, len(step.Calls))
+	localIndexes := make(map[string]int)
+	var local []model.Call
+	for _, c := range req.Calls {
+		if _, native := hosted[c.ID]; !native {
+			localIndexes[c.ID] = len(local)
+			local = append(local, c)
+		}
+	}
+	rendered := make(map[string]bool)
 	for i, raw := range req.Gateway.Parts {
 		var p struct {
 			Type            string
@@ -107,37 +120,43 @@ func (step checkpointStep) hostedMessage() (model.Message, error) {
 			ProviderOptions json.RawMessage
 		}
 		if json.Unmarshal(raw, &p) != nil {
-			return req, invalidCheckpoint
+			return invalidCheckpoint
 		}
 		if p.Type != "gx-local-call" {
 			continue
 		}
-		c := step.Calls[p.Index]
-		wire := map[string]any{"type": "tool-call", "toolCallId": c.ID, "toolName": c.Name, "input": json.RawMessage(c.Arguments), "providerExecuted": true}
+		c := req.Calls[p.Index]
+		wire := map[string]any{"type": "gx-local-call"}
+		if idx, ok := localIndexes[c.ID]; ok {
+			wire["index"] = idx
+		} else {
+			wire = map[string]any{"type": "tool-call", "toolCallId": c.ID, "toolName": c.Name, "input": json.RawMessage(c.Arguments), "providerExecuted": true}
+			rendered[c.ID] = true
+		}
 		if p.ProviderOptions != nil {
 			wire["providerOptions"] = p.ProviderOptions
 		}
 		req.Gateway.Parts[i], _ = json.Marshal(wire)
-		used[p.Index] = true
 	}
-	for _, r := range step.Results {
-		i, ok := byID[r.ID]
-		if !ok || !used[i] || r.Name != step.Calls[i].Name || (r.Status != "success" && r.Status != "failure") {
-			return req, invalidCheckpoint
+	for _, r := range results {
+		value, native := hosted[r.ID]
+		if !native {
+			continue
 		}
-		delete(byID, r.ID)
-		c := step.Calls[i]
-		value := c.ProviderResult
-		if value == nil && r.Native {
+		if !rendered[r.ID] {
+			return invalidCheckpoint
+		}
+		if value == nil {
 			value = r.Output
 		}
-		if value == nil || !json.Valid([]byte(*value)) || r.Handle != nil || r.Truncated || len(r.Images)+len(r.Feedback) > 0 || r.ImageHandle != nil || r.Review || r.CommandPresentation != nil || r.TerminalPresentation != nil || r.FilePresentation != nil || r.CommandReplay != nil {
-			return req, unsupportedHistory
+		if value == nil || !json.Valid([]byte(*value)) {
+			return unsupportedHistory
 		}
-		wire := map[string]any{"type": "tool-result", "toolCallId": c.ID, "toolName": c.Name, "output": map[string]any{"type": "json", "value": json.RawMessage(*value)}}
+		wire := map[string]any{"type": "tool-result", "toolCallId": r.ID, "toolName": r.Name, "output": map[string]any{"type": "json", "value": json.RawMessage(*value)}}
 		b, _ := json.Marshal(wire)
 		req.Gateway.Parts = append(req.Gateway.Parts, b)
 	}
-	req.Calls = nil
-	return req, nil
+	req.Calls = local
+	req.StandaloneResponse = len(local) == 0
+	return nil
 }
