@@ -38,6 +38,18 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 		}
 		return send(stamp, kind, data)
 	}
+	if x.Version >= 13 {
+		if string(x.Menu) != "null" {
+			if err := send(stamp, "toolbox_menu", x.Menu); err != nil {
+				return err
+			}
+		}
+		if string(x.Noted) != "null" {
+			if err := send(stamp, "toolbox_noted", x.Noted); err != nil {
+				return err
+			}
+		}
+	}
 	if x.Effort != nil || x.EffortUpdate != nil {
 		if err := emit("turn_effort", map[string]any{"effort": x.Effort, "update": x.EffortUpdate}); err != nil {
 			return err
@@ -67,7 +79,7 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 			if err != nil {
 				return err
 			}
-			if err = emit("context_note", map[string]string{"text": text}); err != nil {
+			if err = emit("context_note", map[string]any{"text": text, "sources": n.Sources}); err != nil {
 				return err
 			}
 			note++

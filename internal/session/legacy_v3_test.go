@@ -16,7 +16,7 @@ import (
 func TestV3CommittedHistory(t *testing.T) {
 	const id = "schema-three"
 	const gen = "104d7c7df0b17c8b17be1b8c1e072cbf"
-	for _, scenario := range []string{"trailing data", "committed execution", "non-UTF-8 prompt", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
+	for _, scenario := range []string{"trailing data", "committed execution", "toolbox", "non-UTF-8 prompt", "replacement", "bad chunk", "incomplete replacement", "wrong event", "short journal", "cut frame", "generation change", "sequence gap", "pending authority", "unsupported event"} {
 		t.Run(scenario, func(t *testing.T) {
 			home, repo := t.TempDir(), t.TempDir()
 			dir := filepath.Join(home, "sessions", id)
@@ -50,6 +50,9 @@ func TestV3CommittedHistory(t *testing.T) {
 			if scenario == "committed execution" {
 				turn["execution"] = obj{"schema_version": 10, "tool_steps": []obj{}, "files": []obj{},
 					"steering": []obj{{"text": "use integers", "assistant_prefix": nil, "after_tool_step_count": 0}}, "turn_summary": nil}
+			}
+			if scenario == "toolbox" {
+				turn["execution"] = obj{"schema_version": 14, "tool_steps": []obj{}, "files": []obj{}, "turn_summary": nil, "steering": []obj{}, "context_notes": []obj{}, "runtime_context": nil, "toolbox_menu": obj{"text": obj{"encoding": "base64", "data": "c2F2ZWQ="}, "entries_hash": uint64(1<<63 + 5)}, "toolbox_noted": nil, "turn_effort": "high", "effort_update": nil}
 			}
 			event("history_turn_committed", obj{"conversation_language": "en", "total_input_tokens": 4, "total_output_tokens": 3, "turn": turn})
 			switch scenario {
@@ -120,7 +123,7 @@ func TestV3CommittedHistory(t *testing.T) {
 				}
 				return
 			}
-			if scenario != "trailing data" && scenario != "replacement" && scenario != "committed execution" {
+			if scenario != "trailing data" && scenario != "replacement" && scenario != "committed execution" && scenario != "toolbox" {
 				if err == nil {
 					t.Fatal("inspected invalid history")
 				}
@@ -161,6 +164,12 @@ func TestV3CommittedHistory(t *testing.T) {
 			requireOK(t, err)
 			defer s.Close()
 			context := s.ContextMessages()
+			if scenario == "toolbox" {
+				menu, ok := s.SavedToolboxText()
+				if !ok || menu != "saved" || s.Messages()[0].ToolboxMenu.EntriesHash != 1<<63+5 || s.Messages()[0].TurnEffort != "high" {
+					t.Fatal(s.Messages())
+				}
+			}
 			if scenario == "committed execution" {
 				if len(context) != 3 || !strings.Contains(context[1].Content, "use integers") || context[2].Content != want {
 					t.Fatal(context)

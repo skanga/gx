@@ -558,11 +558,38 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			running = InspectStep{}
 			prompt = &model.Message{Role: "user", Content: *user.Text, ChildWorkID: work, SentAtMS: stamp, Images: images}
 		case "context_note":
-			var note struct{ Text *string }
+			var note struct {
+				Text    *string
+				Sources []model.NoteSource
+			}
 			if prompt == nil || json.Unmarshal(data, &note) != nil || note.Text == nil || len(step.Calls) != 0 {
 				return ErrInvalidSessionFormat
 			}
-			messages = append(messages, model.Message{Role: model.HookContextRole, Content: *note.Text, SentAtMS: stamp})
+			owner := prompt
+			// fx records the completed tool-step count. Notes at that boundary
+			// precede steering received after the same step.
+			for i := len(messages) - 1; i >= 0; i-- {
+				if messages[i].Role != "steering" {
+					owner = &messages[i]
+					break
+				}
+			}
+			if note.Sources == nil {
+				note.Sources = []model.NoteSource{}
+			}
+			owner.BoundaryNotes = append(owner.BoundaryNotes, model.BoundaryNote{Text: *note.Text, Sources: note.Sources})
+		case "toolbox_menu":
+			menu, err := readToolboxMenu(data)
+			if prompt == nil || err != nil || menu == nil {
+				return ErrInvalidSessionFormat
+			}
+			prompt.ToolboxMenu = menu
+		case "toolbox_noted":
+			var noted *model.ToolboxNoted
+			if prompt == nil || readToolboxRecord(data, "entries_hash compaction_count", &noted) != nil || noted == nil {
+				return ErrInvalidSessionFormat
+			}
+			prompt.ToolboxNoted = noted
 		case "runtime_context":
 			var v struct{ Messages []string }
 			if prompt == nil || json.Unmarshal(data, &v) != nil || v.Messages == nil {
@@ -571,6 +598,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			current := strings.Join(v.Messages, "\n\n")
 			if runtimeText == "" {
 				prompt.RuntimeBase = current
+				prompt.RuntimeBlocks = v.Messages
 			} else if runtimeText != current {
 				prompt.RuntimeUpdate = current
 			}

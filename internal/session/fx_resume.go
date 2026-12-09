@@ -210,7 +210,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 				} // Optional transcript notes can be lost independently of the turn.
 				return emit(*r.TS, r.Type, data)
 			}
-			if r.Kind == "item" && (r.Type == "author" || r.Type == "child_report" || r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "model_call") {
+			if r.Kind == "item" && (r.Type == "author" || r.Type == "child_report" || r.Type == "context_note" || r.Type == "runtime_context" || r.Type == "turn_effort" || r.Type == "toolbox_menu" || r.Type == "toolbox_noted" || r.Type == "model_call") {
 				data, err := fxPiece(dir, r.Data)
 				if err != nil {
 					return err

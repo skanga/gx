@@ -263,6 +263,21 @@ func readToolboxRecord(raw json.RawMessage, keys string, dst any) error {
 	return nil
 }
 
+func readToolboxMenu(raw json.RawMessage) (*model.ToolboxMenu, error) {
+	var stored *struct {
+		Text        json.RawMessage `json:"text"`
+		EntriesHash uint64          `json:"entries_hash"`
+	}
+	if err := readToolboxRecord(raw, "text entries_hash", &stored); err != nil || stored == nil {
+		return nil, err
+	}
+	text, err := recoveryText(stored.Text)
+	if err != nil {
+		return nil, invalidCheckpoint
+	}
+	return &model.ToolboxMenu{Text: text, EntriesHash: stored.EntriesHash}, nil
+}
+
 func readCheckpointEffort(raw json.RawMessage) (string, error) {
 	if string(raw) == "null" {
 		return "", nil
@@ -285,7 +300,8 @@ func (e *checkpointExecution) restoreTurnSettings(m *model.Message) error {
 	if e.Version < 13 {
 		return nil
 	}
-	if err := readToolboxRecord(e.ToolboxMenu, "text entries_hash", &m.ToolboxMenu); err != nil {
+	var err error
+	if m.ToolboxMenu, err = readToolboxMenu(e.ToolboxMenu); err != nil {
 		return err
 	}
 	if err := readToolboxRecord(e.ToolboxNoted, "entries_hash compaction_count", &m.ToolboxNoted); err != nil {
@@ -294,7 +310,6 @@ func (e *checkpointExecution) restoreTurnSettings(m *model.Message) error {
 	if e.Version < 14 {
 		return nil
 	}
-	var err error
 	if m.TurnEffort, err = readCheckpointEffort(e.TurnEffort); err != nil {
 		return err
 	}

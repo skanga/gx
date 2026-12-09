@@ -687,7 +687,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if !step.addLegacyCall(data) {
 				return badFrame()
 			}
-		case "runtime_context", "context_note", "turn_effort":
+		case "runtime_context", "context_note", "turn_effort", "toolbox_menu", "toolbox_noted":
 			return nil
 		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {

@@ -266,8 +266,9 @@ func (x *recoveryExecution) decode(raw json.RawMessage) error {
 	}
 	if x.Version >= 13 {
 		keys += " toolbox_menu toolbox_noted"
-		if string(x.Menu) != "null" || string(x.Noted) != "null" {
-			return ErrUnsupportedVersion
+		var noted *model.ToolboxNoted
+		if _, err := readToolboxMenu(x.Menu); err != nil || readToolboxRecord(x.Noted, "entries_hash compaction_count", &noted) != nil {
+			return ErrInvalidSessionFormat
 		}
 	}
 	if x.Version == 14 {

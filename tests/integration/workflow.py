@@ -2628,7 +2628,9 @@ def editor_crash_during_mcp():
         assert reply["result"]["stopReason"] == "end_turn", reply
         assert len(requests) == 3 and mcp_http_methods.count("tools/call") == 1
         messages = requests[-1]["messages"]
-        assert messages[-1]["content"] == "Resuming from unexpected session interruption."
+        resumed, separator, change = messages[-1]["content"].partition("\n\n")
+        assert messages[-1]["role"] == "user" and resumed == "Resuming from unexpected session interruption."
+        assert separator and change.startswith("The toolbox now holds") and "MCP servers: web" not in change
         assert messages[-2]["role"] == "tool" and "uncertain" in messages[-2]["content"].lower(), messages[-2]
         assert sum(m.get("content") == "Call the held MCP tool." for m in messages) == 1
 
@@ -13102,6 +13104,7 @@ wire.write_text("")
 t = Terminal(flags=("--full-access",))
 steps = [("toolbox", {"run": alias, "arguments": typed})]
 exchange(t, "Call the fixture.")
+first_menu = requests[-1]["messages"][0]["content"]
 first_start, = lifecycle.read_text().splitlines()
 first_pid = first_start.split()[1]
 # Editing another entry reformats the configuration file.
@@ -13111,7 +13114,7 @@ requests.clear()
 exchange(t, "Call it again.")
 assert lifecycle.read_text().splitlines() == [first_start]
 assert wire.read_text().count("server/discover") == 1 and wire.read_text().count("tools/call") == 2
-assert "fixture (ready)" in requests[0]["messages"][0]["content"]
+assert "fixture (" in first_menu and requests[0]["messages"][0]["content"] == first_menu
 t.send(b"/mcp show fixture")
 t.expect(b"  status     ready, 2 tools")
 t.expect(b"gx> ")
