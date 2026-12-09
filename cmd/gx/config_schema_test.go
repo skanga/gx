@@ -357,3 +357,33 @@ func TestUnknownSettingsCLI(t *testing.T) {
 	}
 
 }
+
+func TestInspectStoredConfig(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	raw := fmt.Sprintf(`{"permission":{"read":{"*":"deny","notes.txt":"allow"},"glob":"ask"},"workspaces":{%q:{"permission":{"read":{"*":"ask"}},"enableAllProjectMcpServers":false,"enabledMcpjsonServers":[],"additional_directories":[%q]},%q:{"permission":{"other":"deny"}}}}`, repo, other, other)
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(code int, want string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1")
+		out, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || !strings.Contains(string(out), want) {
+			t.Fatalf("%v: %v %s", args, cmd.ProcessState, out)
+		}
+	}
+	check(0, "permission.read.*=ask\npermission.read.notes.txt=allow\npermission.glob=ask\n", "get", "permission")
+	check(0, "deny\n", "get", "permission.read.*", "--global")
+	check(0, "workspace:"+repo+"\task\n", "get", "permission.read.*", "--show-origin")
+	check(0, "false\n", "get", "enableAllProjectMcpServers", "--workspace")
+	check(0, "[]\n", "get", "enabledMcpjsonServers")
+	check(0, other, "get", "additional_directories", "--json")
+	check(1, "ConfigKeyNotSet", "get", "permission.other", "--json")
+	check(2, "RefusedConfigSetting", "unset", "permission.read", "--json")
+}

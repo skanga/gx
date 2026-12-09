@@ -24,6 +24,73 @@ const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|sch
 
 var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetting, profile.SandboxExecution, profile.WorkspaceCaptureSetting}
 
+// These settings are inspected through config and changed by their owning command.
+var inspectedSettings = map[string]string{
+	"permission":                 "use /permissions in a session",
+	"additional_directories":     "use gx workspace",
+	"enabledMcpjsonServers":      "use gx mcp approve or reject",
+	"disabledMcpjsonServers":     "use gx mcp approve or reject",
+	"enableAllProjectMcpServers": "use /trust in a session",
+	"fast_mode_model_bound":      "gx manages it",
+	"yolo_acknowledged":          "gx manages it",
+}
+
+func storedConfigEntries(root, key string, global, workspace bool) ([]configEntry, error) {
+	raw, err := profile.SettingsJSON(root)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var layers struct{ Workspaces map[string]json.RawMessage }
+	if err := json.Unmarshal(raw, &layers); err != nil {
+		return nil, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
+	if err != nil {
+		return nil, err
+	}
+	var entries []configEntry
+	for _, layer := range []struct {
+		origin, workspace string
+		raw               json.RawMessage
+	}{{"global", "", raw}, {"workspace", repo, layers.Workspaces[repo]}} {
+		if (global && layer.origin != "global") || (workspace && layer.origin != "workspace") {
+			continue
+		}
+		var add func(string, json.RawMessage)
+		add = func(name string, value json.RawMessage) {
+			if key != "" && name != key && !strings.HasPrefix(key, name+".") && !strings.HasPrefix(name, key+".") {
+				return
+			}
+			children := false
+			for child, childValue := range objectFields(value) {
+				children = true
+				add(name+"."+child, childValue)
+			}
+			if children || (key != "" && name != key && !strings.HasPrefix(name, key+".")) {
+				return
+			}
+			var v any = value
+			if len(value) > 0 && value[0] == '"' {
+				var str string
+				if json.Unmarshal(value, &str) == nil {
+					v = str
+				}
+			}
+			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
+		}
+		for name, value := range objectFields(layer.raw) {
+			if _, ok := inspectedSettings[name]; ok && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
+				add(name, value)
+			}
+		}
+	}
+	return entries, nil
+}
+
 func configSettingsPath(root string) string {
 	if os.Getenv("GX_HOME") != "" {
 		return "$GX_HOME/settings.json"
@@ -258,7 +325,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			return fail("UnknownConfigSetting", err.Error())
 		}
 	}
-	if len(words) > 1 && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	key := ""
+	if len(words) > 1 {
+		key = words[1]
+	}
+	head, _, _ := strings.Cut(key, ".")
+	owner, inspected := inspectedSettings[head]
+	if len(words) > 1 && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -266,15 +339,18 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		return fail("UnknownConfigSetting", msg)
 	}
-	key := ""
-	if len(words) > 1 {
-		key = words[1]
-	}
 	if op == "get" && !global && !workspace && !asJSON {
 		warnProjectSettings("gx:")
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
+		if key == "" || inspected {
+			rawEntries, err := storedConfigEntries(root, key, global, workspace)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, rawEntries...)
+		}
 		if key == "" || routingKey {
 			layers, err := profile.RoutingLayers(root, ".", global, workspace)
 			if err != nil {
@@ -600,7 +676,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if inspected || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -622,7 +698,19 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if inspected {
+				positions := make(map[string]int)
+				unique := entries[:0]
+				for _, e := range entries {
+					if i, ok := positions[e.Key]; ok {
+						unique[i] = e
+					} else {
+						positions[e.Key] = len(unique)
+						unique = append(unique, e)
+					}
+				}
+				entries = unique
+			} else if key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -666,7 +754,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -688,6 +776,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	file := filepath.Join(root, name)
 	if workspace && !placementKey {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
+	}
+	if inspected {
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; "+owner)
 	}
 	if key == "experimental" {
 		return fail("RefusedConfigSetting", "can't change experimental with gx config; set experimental.hooks, experimental.monitor, or experimental.sandbox_execution")

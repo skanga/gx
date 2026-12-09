@@ -24,6 +24,8 @@ Run `gx permissions` or `gx permissions --json` to inspect the configured mode. 
 
 On a child’s screen, the footer shows the mode its next tool call will use. Shift+Tab cycles that child’s mode and saves the selection as the default for future launches. Use `/mode ask` to change just that child for the current session, or `/permissions ask` to save the launch default too. A child with no override uses its own profile mode if set, then its parent’s current mode.
 
+Run `gx config get permission --show-origin` to inspect the rules stored in the profile and workspace override. To inspect one tool or target, use a dotted key such as `permission.read` or `permission.read.notes.txt`. Add `--global` or `--workspace` to inspect one settings layer.
+
 ## Saved session rules
 
 Use `/permissions remember allow|deny <tool-name> <arguments-json>` to remember one exact action. gx previews the rule and asks for confirmation. For example, `/permissions remember deny edit_file {"path":"version.txt","old_string":"1.0","new_string":"2.0"}` records a decision for that edit. Run `/permissions` to see the rule ID and `/permissions revoke <id>` to remove it.
