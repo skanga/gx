@@ -115,7 +115,7 @@ func TestUnavailableReviewRequiresUser(t *testing.T) {
 	a.Confirm = func(_ context.Context, prompt ApprovalPrompt) (string, error) {
 		s := prompt.Text
 		prompts++
-		if !strings.Contains(s, "review service offline") || !strings.Contains(s, "Target: "+target) {
+		if !strings.Contains(s, "the reviewer refused the request (transport_call_failed). Allow or reject this action yourself.") || strings.Contains(s, "review service offline") || !strings.Contains(s, "Target: "+target) {
 			t.Fatal(s)
 		}
 		return "", nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -100,7 +101,7 @@ func retainReview(rows []ReviewTrace, capacity int, row ReviewTrace) []ReviewTra
 	return append(rows, row)
 }
 
-func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) {
+func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) error {
 	elapsed := time.Since(r.At).Milliseconds()
 	r.ElapsedMS = &elapsed
 	switch {
@@ -110,31 +111,30 @@ func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) {
 		r.Outcome, r.Reason = "error", "Cancelled"
 	case err != nil:
 		r.Outcome = "unavailable"
-		switch {
-		case errors.Is(err, permissions.ErrReviewContext):
-			r.Reason = "invalid_context"
-		case errors.Is(err, permissions.ErrInvalidReview):
-			r.Reason = "arguments_decision"
-		case errors.Is(err, permissions.ErrStoredAnswersUnread):
-			r.Reason = "stored_answers_unread"
-		case errors.Is(err, context.DeadlineExceeded):
-			r.Reason = "transport_timed_out"
-		case reviewTransportFailure(err) != nil:
-			r.Reason = "transport_transient"
-		default:
-			var status interface{ HTTPStatus() int }
-			if errors.As(err, &status) {
-				r.Reason = "transport_permanent"
-			} else {
-				r.Reason = "transport_call_failed"
+		failure := permissions.DescribeReviewFailure(err)
+		failure.Attempts = len(r.Attempts) + r.AttemptsOmitted
+		if n := len(r.Attempts); n > 0 {
+			last := r.Attempts[n-1]
+			switch last.Result {
+			case "transient_failure":
+				failure.Reason = "transport_transient"
+			case "permanent_failure":
+				failure.Reason = "transport_permanent"
+			}
+			failure.Detail = last.Error
+			if last.HTTPStatus != 0 {
+				failure.Detail = fmt.Sprintf("HTTP %d", last.HTTPStatus)
 			}
 		}
+		r.Reason = failure.Reason
+		err = &failure
 	case allow:
 		r.Outcome, r.Risk = "clear", "low"
 	default:
 		r.Outcome, r.Risk = "caution", "high"
 	}
 	h.add(r)
+	return err
 }
 
 type ReviewCounts struct {

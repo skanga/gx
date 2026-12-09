@@ -839,6 +839,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         offered = [tool.get("function", tool).get("name") for tool in request.get("tools", []) if isinstance(tool, dict)]
         if offered == ["permission_decision"]:
+            if "editor-review-refusal.txt" in json.dumps(request):
+                reviews.append(request)
+                self.mcp_reply(400, b'{"error":{"message":"private-refusal-body"}}')
+                return
+            if "spent-review-prompt.txt" in json.dumps(request):
+                repeated = any("spent-review-prompt.txt" in json.dumps(r) for r in reviews)
+                reviews.append(request)
+                if repeated:
+                    self.mcp_reply(429, b'{"error":{"message":"private-review-body"}}', **{"Retry-After": "30"})
+                else:
+                    self.mcp_reply(503, b"")
+                return
             if "retry-review-trace.txt" in json.dumps(request) and not any("retry-review-trace.txt" in json.dumps(r) for r in reviews):
                 reviews.append(request)
                 self.mcp_reply(503, b"")
@@ -5947,6 +5959,43 @@ held = json.loads(requests[-1]["messages"][-1]["content"])["error"]
 assert held["held"] and held["reason"] == "review_unavailable" and held["review_cause"] == "arguments_decision"
 assert held_file.read_text() == "original" and b"Allow? [y/N]" not in t.output
 steps = []
+requests.clear()
+
+# A person sees how many review sends failed and can deny the pending write.
+spent_file = tmp / "spent-review-prompt.txt"
+spent_file.write_text("before")
+steps = [("write_file", {"path": str(spent_file), "content": "after"})]
+t = Terminal(flags=("--auto",), extra_env={**question_home, "GX_TEST_REVIEW_RETRY_BUDGET_MS": "1800"})
+t.send(b"Update the external file.")
+t.expect(b"no answer after 2 tries (HTTP 429).")
+t.expect(b"Allow? [y/N]")
+assert spent_file.read_text() == "before"
+t.send(b"n")
+t.expect(b"Session continued.")
+t.close()
+assert spent_file.read_text() == "before" and b"private-review-body" not in t.output
+assert sum("spent-review-prompt.txt" in json.dumps(r) for r in reviews) == 2
+requests.clear()
+
+# The editor receives the permanent refusal on the pending tool card.
+refused_file = tmp / "editor-review-refusal.txt"
+refused_file.write_text("before")
+steps = [("write_file", {"path": str(refused_file), "content": "after"})]
+with editor_process(repo, tmp / "review-editor-state", server.server_port if server else 80) as (_, send, receive):
+    send("session/new", {"cwd": str(repo)}, "new")
+    sid = receive("new")[0]["result"]["sessionId"]
+    send("session/set_mode", {"sessionId": sid, "modeId": "auto"}, "mode")
+    assert "result" in receive("mode")[0]
+    def approve_review_fallback(params, updates):
+        card = params["toolCall"]
+        explanation = card["content"][0]["content"]["text"]
+        assert card["toolCallId"] == "call0" and refused_file.read_text() == "before"
+        assert "the reviewer refused the request (HTTP 400). Allow or reject this action yourself." in explanation
+        assert "private-refusal-body" not in explanation
+        return {"result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
+    send("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Update the file."}]}, "prompt")
+    assert receive("prompt", permission=approve_review_fallback)[0]["result"]["stopReason"] == "end_turn"
+assert refused_file.read_text() == "after" and sum("editor-review-refusal.txt" in json.dumps(r) for r in reviews) == 1
 requests.clear()
 
 # Export the actual review sends after an external write succeeds on retry.

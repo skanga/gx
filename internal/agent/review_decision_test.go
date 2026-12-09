@@ -26,12 +26,13 @@ func TestPermissionDecisionArguments(t *testing.T) {
 		{`{"decision":"caution","decision":"clear"}`, "", false, false},
 		{`["clear"]`, "", false, false},
 	} {
-		allow, reason, valid := parseReviewDecision(model.Call{Name: "permission_decision", Arguments: tc.args})
+		allow, reason, failure := parseReviewDecision(model.Message{Calls: []model.Call{{Name: "permission_decision", Arguments: tc.args}}})
+		valid := failure == ""
 		if allow != tc.allow || reason != tc.reason || valid != tc.valid {
 			t.Fatal(allow, reason, valid)
 		}
 	}
-	if _, _, valid := parseReviewDecision(model.Call{Name: "permission_decision", Arguments: `{"decision":"clear"}`, ArgumentError: "truncated"}); valid {
+	if _, _, failure := parseReviewDecision(model.Message{Calls: []model.Call{{Name: "permission_decision", Arguments: `{"decision":"clear"}`, ArgumentError: "truncated"}}}); failure != "completion_argument_integrity" {
 		t.Fatal("accepted damaged call")
 	}
 }
@@ -130,5 +131,24 @@ func TestGatewayConfirmsProvenCaution(t *testing.T) {
 				t.Fatal(allow, reason, sends, err)
 			}
 		})
+	}
+}
+
+func TestMalformedReviewCauses(t *testing.T) {
+	for _, tc := range []struct {
+		reply model.Message
+		cause string
+	}{
+		{model.Message{Content: "yes"}, "completion_text"},
+		{model.Message{Calls: []model.Call{{}, {}}}, "completion_tool_call_count"},
+		{model.Message{Calls: []model.Call{{Name: "other"}}}, "completion_tool_name"},
+		{model.Message{Calls: []model.Call{{Name: "permission_decision", ArgumentError: "truncated"}}}, "completion_argument_integrity"},
+		{model.Message{Calls: []model.Call{{Name: "permission_decision", Arguments: "{"}}}, "arguments_json"},
+		{model.Message{Calls: []model.Call{{Name: "permission_decision", Arguments: "null"}}}, "arguments_shape"},
+		{model.Message{Calls: []model.Call{{Name: "permission_decision", Arguments: "{}"}}}, "arguments_decision"},
+	} {
+		if _, _, failure := parseReviewDecision(tc.reply); failure != tc.cause {
+			t.Errorf("got %q, want %q", failure, tc.cause)
+		}
 	}
 }

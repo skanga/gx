@@ -1,7 +1,6 @@
 package permissions
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -78,26 +77,16 @@ func reviewUnavailable(tool string, err error) string {
 		Message:    "Safety reviewer unavailable; action held",
 		Suggestion: "The action did not run because safety review was unavailable. Wait, then try the same action again.",
 	}
+	result.ReviewCause = DescribeReviewFailure(err).Reason
 	switch {
-	case errors.Is(err, errReviewBudget):
-		result.ReviewCause = "turn_review_budget_exhausted"
+	case result.ReviewCause == "turn_review_budget_exhausted":
 		result.Suggestion = "The action did not run because this turn used all of its safety reviews. Continue with a different safe action or explain the blocker."
-	case err == nil:
-		result.ReviewCause = "reviewer_unconfigured"
-	case errors.Is(err, ErrStoredAnswersUnread):
-		result.ReviewCause = "stored_answers_unread"
+	case result.ReviewCause == "stored_answers_unread":
 		result.Message = "Held: the review could not read the user's full answers to the earlier question."
 		result.Suggestion = "The action did not run because the review could not read all of the user's answers to the earlier question. Ask again with fewer or shorter questions, or continue with a different safe action."
-	case errors.Is(err, ErrReviewContext):
-		result.ReviewCause = "invalid_context"
 	case errors.Is(err, ErrInvalidReview):
-		result.ReviewCause = "arguments_decision"
 		result.Message = "Safety reviewer returned an invalid response; action held"
 		result.Suggestion = "The action did not run because the reviewer did not return a valid decision. Wait, then try the same action again."
-	case errors.Is(err, context.DeadlineExceeded):
-		result.ReviewCause = "transport_timed_out"
-	default:
-		result.ReviewCause = "transport_call_failed"
 	}
 	data, _ := json.Marshal(permissionResult{Error: result})
 	return string(data)

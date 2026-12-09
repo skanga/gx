@@ -300,7 +300,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 	trace := a.newReviewTrace(ctx, action.Call)
 	defer func() {
 		trace.setRationale(rationale)
-		a.reviewHistoryStore().finish(trace, allowed, reviewErr)
+		reviewErr = a.reviewHistoryStore().finish(trace, allowed, reviewErr)
 	}()
 	if source == nil || a.rootAgent().Session == nil {
 		trace.setAction("", action.Call.Arguments)
@@ -406,8 +406,11 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 				}
 				continue
 			}
-			if native && len(reply.Calls) == 1 && reply.Calls[0].Name == reviewDecisionTool.Name {
-				if allow, reason, valid := parseReviewDecision(reply.Calls[0]); valid {
+			invalidReason := "arguments_decision"
+			if native {
+				allow, reason, failure := parseReviewDecision(reply)
+				invalidReason = failure
+				if failure == "" {
 					if !allow && !jev && !confirming && !cautionProven(reply.Calls[0], action.Call.Arguments, packet, prior, reads) {
 						allow, reason = true, "Cleared: the review named no harm with quoted evidence."
 					}
@@ -416,7 +419,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 					}
 					return allow, reason, nil
 				}
-			} else if !native && len(reply.Calls) == 0 {
+			} else if len(reply.Calls) == 0 {
 				var decision struct {
 					Allow  *bool
 					Reason string
@@ -427,7 +430,8 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 					}
 					return *decision.Allow, decision.Reason, nil
 				}
-			} else if canRead && reads.needsRead() && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
+			}
+			if canRead && reads.needsRead() && len(reply.Calls) > 0 && !slices.ContainsFunc(reply.Calls, func(call model.Call) bool { return call.Name != priorReadTool.Name }) {
 				history = append(history, reply)
 				for _, call := range reply.Calls {
 					history = append(history, model.Message{Role: "tool", ToolCallID: call.ID, Content: reads.read(call)})
@@ -437,7 +441,7 @@ func (a *Agent) review(ctx context.Context, action *workspace.Action) (allowed b
 			}
 			attempt.Result = "malformed"
 			if formatRetried {
-				return false, "", permissions.ErrInvalidReview
+				return false, "", &permissions.ReviewFailure{Err: permissions.ErrInvalidReview, Reason: invalidReason}
 			}
 			formatRetried = true
 		}

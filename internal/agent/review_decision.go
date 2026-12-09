@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
 	"gx/internal/jsonwire"
@@ -24,17 +25,30 @@ var reviewDecisionTool = model.Tool{
 	},
 }
 
-func parseReviewDecision(call model.Call) (allow bool, reason string, valid bool) {
-	if call.Name != reviewDecisionTool.Name || call.ArgumentError != "" || !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256) {
-		return false, "", false
+func parseReviewDecision(reply model.Message) (allow bool, reason, failure string) {
+	if len(reply.Calls) != 1 {
+		if len(reply.Calls) == 0 && strings.TrimSpace(reply.Content) != "" {
+			return false, "", "completion_text"
+		}
+		return false, "", "completion_tool_call_count"
+	}
+	call := reply.Calls[0]
+	if call.Name != reviewDecisionTool.Name {
+		return false, "", "completion_tool_name"
+	}
+	if call.ArgumentError != "" {
+		return false, "", "completion_argument_integrity"
+	}
+	if !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256) {
+		return false, "", "arguments_json"
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(call.Arguments), &fields) != nil {
-		return false, "", false
+	if json.Unmarshal([]byte(call.Arguments), &fields) != nil || fields == nil {
+		return false, "", "arguments_shape"
 	}
 	var decision string
 	if json.Unmarshal(fields["decision"], &decision) != nil || (decision != "clear" && decision != "caution") {
-		return false, "", false
+		return false, "", "arguments_decision"
 	}
 	if json.Unmarshal(fields["rationale"], &reason) != nil || reason == "" {
 		reason = "No rationale provided."
@@ -46,5 +60,5 @@ func parseReviewDecision(call model.Call) (allow bool, reason string, valid bool
 		}
 		reason = reason[:end]
 	}
-	return decision == "clear", reason, true
+	return decision == "clear", reason, ""
 }

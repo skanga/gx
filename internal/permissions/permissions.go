@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"gx/internal/model"
 	"gx/internal/workspace"
 )
 
@@ -27,9 +26,7 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 		if a.Routine {
 			return true, "Routine action", nil
 		}
-		reason = "Safety review unavailable"
 		if review == nil {
-			reason += ": no reviewer is set up. Allow or reject this action yourself."
 			if t.ReviewSkipped != nil {
 				t.ReviewSkipped(ctx, a.Call, "reviewer_unconfigured")
 			}
@@ -38,7 +35,6 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 				t.ReviewSkipped(ctx, a.Call, "turn_review_budget_exhausted")
 			}
 			reviewErr = errReviewBudget
-			reason += ": this turn used all of its reviews. Allow or reject this action yourself."
 		} else {
 			clear, why, err := review(ctx, a)
 			if ctx.Err() != nil {
@@ -57,12 +53,8 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 				return true, why, nil
 			}
 			reviewErr = err
-			if errors.Is(err, ErrReviewContext) {
-				reason += " (invalid_context). Allow or reject this action yourself."
-			} else {
-				reason += ": " + model.RedactDiagnostic(err.Error())
-			}
 		}
+		reason = DescribeReviewFailure(reviewErr).explanation()
 	default:
 		return false, "", fmt.Errorf("unknown permission mode %q", mode)
 	}
