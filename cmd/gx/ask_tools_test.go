@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -96,6 +97,26 @@ func TestAskSubagentTarget(t *testing.T) {
 	} {
 		if got := askSubagentTarget(tc.raw); got != tc.want {
 			t.Errorf("target = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestAskShellCommandTarget(t *testing.T) {
+	root := filepath.VolumeName(t.TempDir()) + string(filepath.Separator) + "workspace"
+	for _, tc := range []struct{ command, want string }{
+		{"cd . &&\n  go test", "go test"},
+		{"cd . &&", "cd . &&"},
+		{"cd . &&\rgo test", "cd . && go test"},
+		{"echo 'cd . && pwd'", "echo 'cd . && pwd'"},
+		{"\r\n\tprintf first\r\n    printf  second\r\t\n", "printf first printf  second"},
+		{"cd " + root + " && echo " + root + "/src", "cd . && echo ./src"},
+		{"echo " + root + "-other prefix" + root, "echo " + root + "-other prefix" + root},
+		{"cat <<'EOF'\n日本語\nEOF", "cat <<'EOF' 日本語 EOF"},
+		{"printf \a", `printf \x07`},
+		{strings.Repeat("a", 115) + "☃tail", strings.Repeat("a", 115) + "..."},
+	} {
+		if got := escapeDisplayText(askCommandTarget(tc.command, root), false, 120); got != tc.want {
+			t.Errorf("project %q = %q, want %q", tc.command, got, tc.want)
 		}
 	}
 }

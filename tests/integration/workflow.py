@@ -9755,6 +9755,34 @@ def check_gateway_tool_events():
     events, _ = run([[subagent,finish("tool-calls")],final])
     assert events[0]["target"]=="· check the tests", events
 
+    lookups = [
+        ("toolbox", {"search":"files"}, "files"),
+        ("toolbox", {"search":"","server":"example"}, "example"),
+        ("toolbox", {"open":str(repo / "skills" / "review" / "SKILL.md")}, "review"),
+        ("toolbox", {"open":"review","resource":"README.md"}, "README.md"),
+        ("monitor", {"action":"list"}, "list"),
+    ]
+    frames = [{"type":"tool-call","toolCallId":f"lookup-{i}","toolName":name,"input":args} for i,(name,args,_) in enumerate(lookups)]
+    events, _ = run([[*frames,finish("tool-calls")],final])
+    assert [e["target"] for e in events if e["type"]=="tool_start"]==[target for _,_,target in lookups], events
+
+    # Project only the displayed command. The shell receives the quoted absolute path and newlines.
+    output_path = repo / "shell event output"
+    command = f'cd . && printf "%s\\n" "{sentinel}" > "{output_path}"\n   printf done >> "{output_path}"'
+    shell_call = {"type":"tool-call","toolCallId":"run","toolName":"shell","input":{"action":"run","command":command}}
+    events, _ = run([[shell_call,finish("tool-calls")],final])
+    expected = command.removeprefix("cd . && ").replace(str(repo),".").replace("\n   "," ")
+    assert events[0]["target"]==expected and output_path.read_text()==str(sentinel)+"\ndone", events
+
+    def stop_job():
+        session_id = re.search(r"shell-[A-Za-z0-9_-]{22}", json.dumps(other_requests[-1])).group()
+        stop = {"type":"tool-call","toolCallId":"stop","toolName":"shell","input":{"action":"stop","session_id":session_id}}
+        return [stop,finish("tool-calls")]
+    shell_call["input"]={"command":"cd . && sleep 60","yield_time_ms":0}
+    events, _ = run([[shell_call,finish("tool-calls")],stop_job,final])
+    assert [(e["call_id"],e["target"]) for e in events if e["type"]=="tool_start"]==[("run","sleep 60"),("stop","sleep 60")], events
+    assert events[-1]["status"]=="completed", events
+
     shell = {"type":"tool-call","toolCallId":"deny","toolName":"shell","input":{"command":"echo nope"}}
     events, result = run([[shell,finish("tool-calls")]],mode="--ask",success=False)
     assert [e["type"] for e in events]==["tool_start","tool_end"] and events[-1]["status"]=="denied" and events[-1]["error"]

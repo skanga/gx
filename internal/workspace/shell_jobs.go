@@ -393,6 +393,16 @@ func (w *Workspace) HasShellJob(id string) bool {
 	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
 }
 
+// ShellLaunchCommand returns the command that started a session owned by this agent.
+func (w *Workspace) ShellLaunchCommand(id, owner string) string {
+	if w.jobs != nil {
+		if j := w.jobs.get(id); j != nil && j.owner == owner {
+			return j.launchCommand
+		}
+	}
+	return ""
+}
+
 type UnknownShellSession struct{ ID string }
 
 func (e *UnknownShellSession) Error() string { return fmt.Sprintf("unknown shell session %q", e.ID) }

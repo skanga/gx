@@ -632,11 +632,14 @@ func (t *askTerminal) paintTools(text string) {
 	t.painted = text
 }
 
+const askEventTargetBytes = 120
+
 type askToolTargetArgs struct {
-	Path, Command, Query, Pattern, URL, Source string
+	Path, Command, Query, Pattern, URL, Source, Action string
+	SessionID                                          string `json:"session_id"`
 }
 
-func (args askToolTargetArgs) eventTarget(w *workspace.Workspace, call model.Call) string {
+func (args askToolTargetArgs) eventTarget(w *workspace.Workspace, owner string, call model.Call) string {
 	switch call.Name {
 	case "read_file", "write_file", "edit_file", "list_files":
 		return w.DisplayPath(args.Path)
@@ -650,12 +653,128 @@ func (args askToolTargetArgs) eventTarget(w *workspace.Workspace, call model.Cal
 		return askWebSearchTarget(call.Arguments)
 	case "subagent":
 		return askSubagentTarget(call.Arguments)
+	case "toolbox":
+		return askToolboxTarget(call.Arguments)
+	case "monitor":
+		switch args.Action {
+		case "start":
+			return askCommandTarget(args.Command, w.Root)
+		case "stop":
+			if args.SessionID != "" {
+				return "session " + args.SessionID
+			}
+			return ""
+		}
+		return args.Action
 	case "shell":
-		return args.Command
+		switch args.Action {
+		case "run":
+			return askCommandTarget(args.Command, w.Root)
+		case "interact", "stop":
+			if args.SessionID == "" {
+				return ""
+			}
+			if command := w.ShellLaunchCommand(args.SessionID, owner); command != "" {
+				return askCommandTarget(command, w.Root)
+			}
+			return "session " + args.SessionID
+		}
+		return args.Action
 	case "search":
 		return args.Query
 	}
 	return ""
+}
+
+func askToolboxTarget(raw string) string {
+	var args struct {
+		Run, Open, Search, Server *string
+		Resource                  json.RawMessage
+		Offset                    json.RawMessage
+	}
+	_ = json.Unmarshal([]byte(raw), &args)
+	if args.Open != nil && (args.Resource != nil || args.Offset != nil) {
+		var resource string
+		var offset uint64
+		if args.Offset != nil && json.Unmarshal(args.Offset, &offset) != nil {
+			return ""
+		}
+		if json.Unmarshal(args.Resource, &resource) == nil && resource != "SKILL.md" {
+			return resource
+		}
+		return ""
+	}
+	switch {
+	case args.Run != nil:
+		return *args.Run
+	case args.Search != nil:
+		if strings.Trim(*args.Search, " \t\r\n") == "" && args.Server != nil {
+			return *args.Server
+		}
+		return *args.Search
+	case args.Open != nil:
+		open := *args.Open
+		if filepath.IsAbs(open) || strings.HasPrefix(open, "skill:") {
+			path := strings.TrimSuffix(strings.TrimRight(filepath.ToSlash(open), "/"), "/SKILL.md")
+			if i := strings.LastIndexByte(path, '/'); i >= 0 && i+1 < len(path) {
+				return path[i+1:]
+			}
+		}
+		return open
+	}
+	return ""
+}
+
+// Project command text for a single event line. Keep quoting and argument
+// spacing, and replace the workspace root only at path token boundaries.
+func askCommandTarget(command, root string) string {
+	const shellBlanks = " \t\n"
+	if rest, ok := strings.CutPrefix(command, "cd . &&"); ok && len(rest) > 0 && strings.IndexByte(shellBlanks, rest[0]) >= 0 {
+		if rest = strings.TrimLeft(rest, shellBlanks); rest != "" {
+			command = rest
+		}
+	}
+	root = filepath.Clean(root)
+	shorten := filepath.IsAbs(root) && filepath.Dir(root) != root
+	slashRoot := filepath.ToSlash(root)
+	pathByte := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+			strings.IndexByte("/-._~", b) >= 0 || b == filepath.Separator
+	}
+
+	end := min(len(command), askEventTargetBytes*askEventTargetBytes)
+	var out strings.Builder
+	lineBreak := false
+	for i := 0; i < end && out.Len() <= askEventTargetBytes; {
+		b := command[i]
+		if b == '\n' || b == '\r' {
+			lineBreak = true
+			i++
+			continue
+		}
+		if lineBreak {
+			if b == ' ' || b == '\t' {
+				i++
+				continue
+			}
+			if out.Len() > 0 {
+				out.WriteByte(' ')
+			}
+			lineBreak = false
+		}
+		if shorten && (i == 0 || !pathByte(command[i-1])) &&
+			(strings.HasPrefix(command[i:end], root) || strings.HasPrefix(command[i:end], slashRoot)) {
+			next := i + len(root)
+			if next == len(command) || os.IsPathSeparator(command[next]) || !pathByte(command[next]) {
+				out.WriteByte('.')
+				i = next
+				continue
+			}
+		}
+		out.WriteByte(b)
+		i++
+	}
+	return out.String()
 }
 
 func askWebSearchTarget(raw string) string {
@@ -765,7 +884,7 @@ func (e *askToolEvents) start(id, name, target string) {
 		return
 	}
 	e.active[id] = name
-	e.emit(map[string]string{"type": "tool_start", "call_id": id, "name": name, "target": escapeDisplayText(target, false, 120)})
+	e.emit(map[string]string{"type": "tool_start", "call_id": id, "name": name, "target": escapeDisplayText(target, false, askEventTargetBytes)})
 }
 func (e *askToolEvents) end(id, name, status, detail string) {
 	e.start(id, name, "")

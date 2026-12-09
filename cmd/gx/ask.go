@@ -620,7 +620,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return
 		}
 		if status == "started" {
-			events.start(call.ID, call.Name, args.eventTarget(w, call))
+			events.start(call.ID, call.Name, args.eventTarget(w, s.ID(), call))
 		} else {
 			events.end(call.ID, call.Name, status, result)
 		}
