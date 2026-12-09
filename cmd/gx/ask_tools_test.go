@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/session"
 	"gx/internal/syntax"
 )
 
@@ -133,5 +134,43 @@ func TestToolboxSkillWithDiscoveryWarning(t *testing.T) {
 	term.tool(call, "workflow", "completed", "<skill_discovery_warning details=\"context_notice\" />\n<skill_content name=\"workflow\">instructions</skill_content>", nil)
 	if len(term.group.calls) != 1 || term.group.calls[0].kind != "skill open" {
 		t.Fatalf("tool rows: %+v", term.group.calls)
+	}
+}
+
+func TestAskToolRecordShellFailure(t *testing.T) {
+	n := 7
+	for _, tc := range []struct {
+		status, body, category, code string
+		process                      *model.CommandResult
+	}{
+		{"denied", "", "rejected", "rejected", nil},
+		{"error", "", "command_failed", "termination_indeterminate", &model.CommandResult{Indeterminate: true, TimedOut: true}},
+		{"error", "", "command_failed", "output_incomplete", &model.CommandResult{OutputIncomplete: true, ExitCode: &n}},
+		{"error", "", "command_failed", "timeout", &model.CommandResult{TimedOut: true, Signal: &n}},
+		{"error", "", "command_failed", "signal", &model.CommandResult{Signal: &n}},
+		{"error", "", "command_failed", "nonzero_exit", &model.CommandResult{ExitCode: &n}},
+		{"error", `{"error":{"tool":"shell","code":"TerminalEnded"}}`, "tool_failed", "TerminalEnded", nil},
+		{"error", `{"error":{"tool":"shell","code":"invalid.code"}}`, "tool_failed", "tool_failed", nil},
+	} {
+		call := model.Call{Name: "toolbox", Arguments: `{"run":"shell","arguments":{"request":{"action":"stop","session_id":"job"}}}`}
+		record := askToolRecord(session.Operation{Call: call, CommandResult: tc.process, Status: tc.status, Result: tc.body})
+		if record.Name != "shell" || record.Action != "stop" || record.Status != "error" || record.Error == nil || *record.Error != (askShellError{tc.category, tc.code}) || record.CommandResult != tc.process {
+			t.Fatal(record)
+		}
+	}
+}
+
+func TestAskToolRecordQuestion(t *testing.T) {
+	prefix := strings.Repeat("x", 255)
+	for _, tc := range []struct{ args, want string }{
+		{`{"questions":"[{\"question\":\" Which path? \"}]"}`, "Which path?"},
+		{`{"questions":[{"question":"` + prefix + `é"},false]}`, prefix},
+		{`{"questions":[{"question":null}]}`, ""},
+		{`{"questions":"invalid"}`, ""},
+	} {
+		r := askToolRecord(session.Operation{Call: model.Call{Name: "ask_user_question", Arguments: tc.args}})
+		if r.Question != tc.want || r.Error != nil {
+			t.Fatalf("%s: %+v", tc.args, r)
+		}
 	}
 }

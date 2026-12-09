@@ -6117,6 +6117,22 @@ ask_header = requests[0]["messages"][0]["content"]
 assert "no question UI" in ask_header and "the options in plain text" in ask_header
 assert "verify with focused checks" not in ask_header
 assert requests[-1]["messages"][-1]["content"] == "(ask_user_question is only available in the interactive shell; ask the user freeform instead)"
+requests.clear()
+steps = [
+    ("shell", {"action": "run", "command": "printf ok"}),
+    ("shell", {"action": "run", "command": "exit 7"}),
+    ("ask_user_question", {"questions": json.dumps([{"question": " Which path? "}])}),
+]
+t = Terminal(flags=("ask", "--json", "--no-save", "--full-access", "Check the command results."),
+             first_output=b'"final_output":"Session continued."', extra_env=question_home)
+t.close(finished=True)
+result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+ok, failed, question = result["tool_calls"]
+assert ok["status"] == "success" and "error" not in ok and "action" not in ok, ok
+assert ok["command_result"]["stdout_bytes"] == 2 and ok["command_result"]["exit_code"] == 0, ok
+assert failed["action"] == "run" and failed["error"] == {"category":"command_failed", "code":"nonzero_exit"}, failed
+assert failed["command_result"]["exit_code"] == 7 and failed["command_result"]["command"] == "exit 7", failed
+assert question["question"] == "Which path?" and "error" not in question, question
 steps = []
 requests.clear()
 

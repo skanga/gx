@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -18,6 +19,79 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 )
+
+func askToolRecord(op session.Operation) askCall {
+	call := workspace.CarriedTool(op.Call)
+	record := askCall{Name: call.Name, Status: "error", CommandResult: op.CommandResult}
+	if op.Status == "completed" {
+		record.Status = "success"
+	}
+	switch call.Name {
+	case "ask_user_question":
+		record.Question = firstAskQuestion(call.Arguments)
+	case "shell":
+		if record.Status == "error" {
+			run, _ := workspace.ParseShellRun(call.Arguments)
+			switch run.Action {
+			case "run", "interact", "stop":
+				record.Action = run.Action
+			}
+			record.Error = askShellFailure(op)
+		}
+	}
+	return record
+}
+
+func firstAskQuestion(arguments string) string {
+	var args struct{ Questions json.RawMessage }
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return ""
+	}
+	raw := args.Questions
+	if len(raw) > 0 && raw[0] == '"' {
+		var encoded string
+		if json.Unmarshal(raw, &encoded) != nil {
+			return ""
+		}
+		raw = []byte(encoded)
+	}
+	var batch []json.RawMessage
+	var first struct{ Question string }
+	if json.Unmarshal(raw, &batch) != nil || len(batch) == 0 || json.Unmarshal(batch[0], &first) != nil {
+		return ""
+	}
+	return askTextPrefix(strings.Trim(first.Question, " \t\r\n"), 256)
+}
+
+var askShellErrorCode = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func askShellFailure(op session.Operation) *askShellError {
+	if op.Status == "denied" {
+		return &askShellError{"rejected", "rejected"}
+	}
+	if c := op.CommandResult; c != nil {
+		code := "command_failed"
+		switch {
+		case c.Indeterminate:
+			code = "termination_indeterminate"
+		case c.OutputIncomplete:
+			code = "output_incomplete"
+		case c.TimedOut:
+			code = "timeout"
+		case c.Signal != nil:
+			code = "signal"
+		case c.ExitCode != nil && *c.ExitCode != 0:
+			code = "nonzero_exit"
+		}
+		return &askShellError{"command_failed", code}
+	}
+	var body struct{ Error struct{ Tool, Code string } }
+	code := "tool_failed"
+	if json.Unmarshal([]byte(op.Result), &body) == nil && body.Error.Tool == "shell" && askShellErrorCode.MatchString(body.Error.Code) {
+		code = body.Error.Code
+	}
+	return &askShellError{"tool_failed", code}
+}
 
 // Rows are grouped only until the next assistant text or approval prompt.
 type askToolRow struct {

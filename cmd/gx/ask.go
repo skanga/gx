@@ -217,10 +217,20 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 }
 
 type askCall struct {
-	WebFetch *webfetch.Completion `json:"web_fetch,omitempty"`
-	Name     string               `json:"name"`
-	Status   string               `json:"status"`
+	Name          string               `json:"name"`
+	Status        string               `json:"status"`
+	Action        string               `json:"action,omitempty"`
+	Error         *askShellError       `json:"error,omitempty"`
+	CommandResult *model.CommandResult `json:"command_result,omitempty"`
+	Question      string               `json:"question,omitempty"`
+	WebFetch      *webfetch.Completion `json:"web_fetch,omitempty"`
 }
+
+type askShellError struct {
+	Category string `json:"category"`
+	Code     string `json:"code"`
+}
+
 type askResult struct {
 	ServedModel    string             `json:"served_model,omitempty"`
 	Recovery       *model.RetryStatus `json:"recovery,omitempty"`
@@ -250,14 +260,17 @@ func (r *askResult) recordNotice(topic, tone, text string) {
 		r.NoticesDropped++
 		return
 	}
-	if len(text) > 2000 {
-		end := 2000
-		for end > 0 && !utf8.RuneStart(text[end]) {
-			end--
-		}
-		text = strings.Clone(text[:end])
+	r.Notices = append(r.Notices, askNotice{topic, tone, askTextPrefix(text, 2000)})
+}
+
+func askTextPrefix(text string, limit int) string {
+	if len(text) <= limit {
+		return text
 	}
-	r.Notices = append(r.Notices, askNotice{topic, tone, text})
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return strings.Clone(text[:limit])
 }
 
 func askContext() (context.Context, func()) {
@@ -720,11 +733,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	for _, op := range s.Operations()[opStart:] {
-		status := "error"
-		if op.Status == "completed" {
-			status = "success"
-		}
-		result.Calls = append(result.Calls, askCall{Name: op.Call.Name, Status: status, WebFetch: fetchCompletions[op.Call.ID]})
+		record := askToolRecord(op)
+		record.WebFetch = fetchCompletions[op.Call.ID]
+		result.Calls = append(result.Calls, record)
 	}
 	if errors.Is(err, agent.ErrPromptBlocked) {
 		result.Exit = 1
