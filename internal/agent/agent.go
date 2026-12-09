@@ -1893,81 +1893,110 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if call.Name == "read_tool_result" {
 		return a.readToolResult(ctx, call, lifecycle)
 	}
-	action, err := w.PrepareWithSkills(ctx, call, catalog)
-	if err != nil {
-		if ctx.Err() != nil {
-			return a.recordSkipped(call, "cancelled", ctx.Err().Error())
-		}
-		if errors.Is(err, workspace.ErrMutationPolicyDenied) {
-			return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
-		}
-		var failure *workspace.FileToolFailure
-		if errors.As(err, &failure) {
-			return a.recordSkipped(call, "error", failure.Error())
-		}
-		var unknown *workspace.UnknownShellSession
-		if errors.As(err, &unknown) && slices.Contains(a.EndedTerminals(), unknown.ID) {
-			envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"tool": "shell", "code": "TerminalEnded", "session_id": unknown.ID, "retryable": false, "message": "This terminal ended with its gx session owner. Start a new terminal with shell action run and tty true."}})
-			return a.recordSkipped(call, "error", string(envelope))
-		}
-		return a.recordSkipped(call, "invalid", err.Error())
-	}
-	newInstructions := !seen[action.Instructions]
-	if newInstructions {
-		if action.Edit != nil || action.Call.Name == "shell" {
-			learned[action.Instructions] = true
-			return a.recordSkipped(call, "cancelled", "Read the applicable project instructions below and revise or resubmit the edit.\n"+action.Instructions)
-		}
-	}
-	// Session.StartAt records the submitted call. Compare that same call
-	// during recovery, even when preparation typed its arguments for review.
-	submitted := *action
-	submitted.Call = call
 	originalMode := mode
-	retry := a.repeatOf(&submitted)
-	if retry != "" {
-		mode = "ask"
-		a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
-	}
-	permissionCtx := ctx
-	var decision string
-	if a.Observer != nil {
-		a.Observer.BeginPermission(call)
-		permissionCtx = context.WithValue(ctx, observedDecisionKey{}, &decision)
-	}
-	allowed, reason, err := a.authorize(permissionCtx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn, true)
-	if a.Observer != nil {
-		switch {
-		case errors.Is(err, ErrApprovalUnavailable):
-			decision = "permission_required"
-		case err != nil:
-			decision = ""
-		case !allowed && reason == permissions.PolicyDenied(call.Name):
-			decision = "policy_denied"
-		case !allowed:
-			decision = "deny"
-		case decision == "":
-			decision = "once"
+	var action, previous *workspace.Action
+	var previousRules profile.PermissionRules
+	var reason, retry string
+	var newInstructions bool
+	for {
+		if previous != nil {
+			w.ToolRules, err = a.permissionRules(w, originalMode)
+			if err != nil {
+				return a.recordSkipped(call, "denied", "Cannot read configured permission rules: "+err.Error())
+			}
+			if !w.AllowsAgentTool(outerName) || !w.AllowsAgentTool(call.Name) {
+				return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
+			}
 		}
-		a.Observer.EndPermission(call, decision, err)
-	}
-	if errors.Is(err, permissions.ErrMutationScope) {
-		return a.recordSkipped(call, "error", err.Error())
-	}
-	if errors.Is(err, ErrApprovalUnavailable) {
-		return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
-	}
-	if err != nil {
-		return a.recordSkipped(call, "cancelled", err.Error())
-	}
-	if !allowed {
-		return a.recordSkipped(call, "denied", reason)
-	}
-	if err = ctx.Err(); err != nil {
-		return a.recordSkipped(call, "cancelled", err.Error())
-	}
-	if a.PermissionMode() != originalMode {
-		return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
+		action, err = w.PrepareWithSkills(ctx, call, catalog)
+		if err != nil {
+			if ctx.Err() != nil {
+				return a.recordSkipped(call, "cancelled", ctx.Err().Error())
+			}
+			if errors.Is(err, workspace.ErrMutationPolicyDenied) {
+				return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
+			}
+			var failure *workspace.FileToolFailure
+			if errors.As(err, &failure) || previous != nil {
+				return a.recordSkipped(call, "error", err.Error())
+			}
+			var unknown *workspace.UnknownShellSession
+			if errors.As(err, &unknown) && slices.Contains(a.EndedTerminals(), unknown.ID) {
+				envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"tool": "shell", "code": "TerminalEnded", "session_id": unknown.ID, "retryable": false, "message": "This terminal ended with its gx session owner. Start a new terminal with shell action run and tty true."}})
+				return a.recordSkipped(call, "error", string(envelope))
+			}
+			return a.recordSkipped(call, "invalid", err.Error())
+		}
+		if previous != nil {
+			if a.PermissionMode() != originalMode {
+				return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
+			}
+			if previous.SameMutationPreview(action) && slices.Equal(previousRules, w.ToolRules) {
+				break
+			}
+		}
+		newInstructions = !seen[action.Instructions]
+		if newInstructions {
+			if action.Edit != nil || action.Call.Name == "shell" {
+				learned[action.Instructions] = true
+				return a.recordSkipped(call, "cancelled", "Read the applicable project instructions below and revise or resubmit the edit.\n"+action.Instructions)
+			}
+		}
+		// Session.StartAt records the submitted call. Compare that same call
+		// during recovery, even when preparation typed its arguments for review.
+		submitted := *action
+		submitted.Call = call
+		mode = originalMode
+		retry = a.repeatOf(&submitted)
+		if retry != "" {
+			mode = "ask"
+			a.Print("An earlier operation has an unknown outcome. Inspect its effects before approving this retry.\n")
+		}
+		permissionCtx := ctx
+		var decision string
+		if a.Observer != nil {
+			a.Observer.BeginPermission(call)
+			permissionCtx = context.WithValue(ctx, observedDecisionKey{}, &decision)
+		}
+		var allowed bool
+		allowed, reason, err = a.authorize(permissionCtx, mode, mcpDecision, pre.Decision, retry, action, permissionTurn, true)
+		if a.Observer != nil {
+			switch {
+			case errors.Is(err, ErrApprovalUnavailable):
+				decision = "permission_required"
+			case err != nil:
+				decision = ""
+			case !allowed && reason == permissions.PolicyDenied(call.Name):
+				decision = "policy_denied"
+			case !allowed:
+				decision = "deny"
+			case decision == "":
+				decision = "once"
+			}
+			a.Observer.EndPermission(call, decision, err)
+		}
+		if errors.Is(err, permissions.ErrMutationScope) {
+			return a.recordSkipped(call, "error", err.Error())
+		}
+		if errors.Is(err, ErrApprovalUnavailable) {
+			return errors.Join(err, a.recordSkipped(call, "denied", permissions.ApprovalRequired(call.Name)))
+		}
+		if err != nil {
+			return a.recordSkipped(call, "cancelled", err.Error())
+		}
+		if !allowed {
+			return a.recordSkipped(call, "denied", reason)
+		}
+		if err = ctx.Err(); err != nil {
+			return a.recordSkipped(call, "cancelled", err.Error())
+		}
+		if a.PermissionMode() != originalMode {
+			return a.recordSkipped(call, "cancelled", modeChangedDuringReview)
+		}
+		if action.Edit == nil || originalMode == "full-access" && retry == "" && pre.Decision != "ask" {
+			break
+		}
+		previous, previousRules = action, w.ToolRules
 	}
 	if err := lifecycle.capture.reach(a, action); err != nil {
 		return err

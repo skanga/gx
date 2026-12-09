@@ -6333,6 +6333,29 @@ def check_external_edit_scope():
     assert len(results) == 3 and "user_denied" in results[-1], results
 check_external_edit_scope()
 
+# A reveal approval for an unchanged file cannot authorize an overwrite when
+# another writer changes it while the terminal is waiting for the answer.
+def check_reveal_revalidation():
+    requests.clear()
+    state = tmp / "recheck-settings"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"permission":{"read":"ask"},"session_titles":False}))
+    target = repo / "recheck-fixture.txt"
+    target.write_text("original")
+    steps[:] = [("write_file", {"path":target.name, "content":"original"})]
+    t = Terminal(flags=("--ask",), extra_env={"GX_HOME":str(state)})
+    t.send(b"Verify the current file through a write.")
+    t.expect(b"[1] Reveal once")
+    target.write_text("another writer")
+    os.write(t.fd,b"1\r")
+    t.expect(b"[1] Apply once")
+    os.write(t.fd,b"n\r")
+    t.expect(b"Session continued.")
+    t.close()
+    assert target.read_text() == "another writer"
+    assert "user_denied" in requests[-1]["messages"][-1]["content"]
+check_reveal_revalidation()
+
 # The OSC permission choices and the interactive menu share their numbering.
 # Enter denies by default. Moving the highlight or typing 1 approves one write.
 menu_home = tmp / "approval-prompt-theme"

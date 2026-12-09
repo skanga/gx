@@ -202,3 +202,99 @@ func TestMutationPromptRejectsWildcardGrantRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestMutationRechecksOpenApproval(t *testing.T) {
+	for _, change := range []string{"reveal becomes overwrite", "same bytes new file", "directory symlink retargeted", "policy changed"} {
+		t.Run(change, func(t *testing.T) {
+			a, storage := newTestAgent(t, "ask")
+			a.Profile = storage
+			settings := filepath.Join(storage, "settings.json")
+			if err := os.WriteFile(settings, []byte(`{"session_titles":false,"permission":{"read":"ask"}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "file.txt")
+			before := "original"
+			if change == "reveal becomes overwrite" {
+				before = "requested"
+			}
+			if err := os.WriteFile(path, []byte(before), 0600); err != nil {
+				t.Fatal(err)
+			}
+			submitted := path
+			alternate := filepath.Join(t.TempDir(), "file.txt")
+			if change == "directory symlink retargeted" {
+				submitted = filepath.Join(a.Workspace.Root, "link", "file.txt")
+				if err := os.Symlink(dir, filepath.Dir(submitted)); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			a.Provider = scripted(t, []model.Call{toolCall("write", "write_file", map[string]string{"path": submitted, "content": "requested"})}, nil)
+			prompts := 0
+			a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+				prompts++
+				if prompts == 1 {
+					switch change {
+					case "reveal becomes overwrite":
+						if !p.RevealOnly {
+							t.Fatal("expected reveal prompt")
+						}
+						if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					case "same bytes new file":
+						if err := os.Rename(path, path+".original"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(path, []byte(before), 0600); err != nil {
+							t.Fatal(err)
+						}
+					case "directory symlink retargeted":
+						if err := os.Remove(filepath.Dir(submitted)); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Symlink(filepath.Dir(alternate), filepath.Dir(submitted)); err != nil {
+							t.Fatal(err)
+						}
+					case "policy changed":
+						if err := os.WriteFile(settings, []byte(`{"permission":{"edit":"deny"}}`), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return "yes", nil
+				}
+				if p.RevealOnly {
+					t.Fatal("second prompt must cover the mutation")
+				}
+				if change == "directory symlink retargeted" && !strings.Contains(p.Label, alternate) {
+					t.Errorf("rechecked label: %s", p.Label)
+				}
+				if change == "same bytes new file" {
+					return "yes", nil
+				}
+				return "deny", nil
+			}
+			if err := a.Run(context.Background(), "Make the requested change."); err != nil {
+				t.Fatal(err)
+			}
+			wantPrompts, wantContents := 2, before
+			switch change {
+			case "same bytes new file":
+				wantContents = "requested"
+			case "reveal becomes overwrite":
+				wantContents = "changed"
+			case "policy changed":
+				wantPrompts = 1
+			}
+			if prompts != wantPrompts {
+				t.Errorf("got %d prompts, want %d", prompts, wantPrompts)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != wantContents {
+				t.Errorf("file contents %q, %v", b, err)
+			}
+			if _, err := os.Stat(alternate); !os.IsNotExist(err) {
+				t.Errorf("unexpected retargeted write: %v", err)
+			}
+		})
+	}
+}

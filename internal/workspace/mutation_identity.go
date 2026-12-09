@@ -172,6 +172,14 @@ func (a *Action) mutationPermissionEntries() []mutationEntry {
 	return a.mutationEntries
 }
 
+// SameMutationPreview compares the proposed edit and the filesystem objects it
+// was prepared against, including the directories used to reach its target.
+func (a *Action) SameMutationPreview(b *Action) bool {
+	return a.Edit != nil && b.Edit != nil && *a.Edit == *b.Edit &&
+		a.Target == b.Target && a.Instructions == b.Instructions &&
+		slices.Equal(a.mutationEntries, b.mutationEntries)
+}
+
 // MutationGrantRoot returns the directory enclosing every prepared permission
 // target. A missing ancestor also needs authority to create its directory entry.
 func (a *Action) MutationGrantRoot() string {
