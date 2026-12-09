@@ -295,6 +295,30 @@ The model, provider and permission settings are the same as in the terminal. On 
 Use `/theme` to see the current theme and choices. Type `/theme ` and a name prefix to filter the picker, then press Enter to apply and save the selection. From the shell, use `gx config set theme geist`. Fenced code also supports the bundled `geist`, `breadbin`, `beige`, and `dotmatrix` themes. On Unix, interactive gx and `gx ask` query the background with OSC 11 when input and output are terminals. With no reply, gx uses `COLORFGBG` and defaults to dark. Enabled mods can supply files in their `themes/` directory. A profile theme takes precedence over mods. When two enabled mods supply the same name, gx uses the bundled theme if available and reports the conflict in `gx doctor`. To customize fenced code, save a native theme such as `{"syntax":{"keyword":{"fg":"#fa0","bold":true},"string":"#8c8","number":"#8cf"}}` in `$GX_HOME/themes/ocean.json` and select `"theme": "ocean"`. The same directory accepts VS Code JSON themes. gx reads TextMate `tokenColors` for code, headings, quote markers and list markers, and workbench `colors` for the editor background, diff lines, inline code, links and completed tasks. Use `"syntax": false` in a native theme file to disable highlighting, or select the built-in `off` theme to use the terminal’s own ANSI colors.
 
 
+## Embed gx in Go
+
+Import `gx/sdk` to run the agent inside a Go process. The module is named
+`gx`. When developing a host in a separate module, point a Go workspace or
+a local `replace gx => /path/to/gx` directive at this checkout.
+
+```go
+engine, err := sdk.Open(sdk.Options{
+    Workspace: repoDir, StateDir: profileDir, Model: model,
+    Provider: "chat", APIKey: apiKey, Confirm: confirm,
+})
+if err != nil {
+    return err
+}
+defer engine.Close()
+answer, err := engine.Prompt(ctx, "Run the failing test and explain the failure.")
+```
+
+Supply a `Confirm` function with signature `func(context.Context, string) (bool, error)`
+to handle tool approvals in the default ask mode. Cancel the prompt context to
+interrupt a turn. To continue the conversation later, save `engine.ID()` and
+pass it as `SessionID` when opening the same workspace, state directory and
+provider. The saved session supplies the model if you omit it on reopen.
+
 ## Verify a build
 
 ```sh
