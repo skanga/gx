@@ -326,7 +326,7 @@ func TestGatewayStreamErrorPrecedence(t *testing.T) {
 		success bool
 	}{
 		{[]string{transient}, "server", false},
-		{[]string{transient, timeout}, "gateway_stream_timeout", false},
+		{[]string{transient, timeout}, "dropped", false},
 		{[]string{transient, limited, timeout}, "rate_limited", false},
 		{[]string{denied, limited, timeout}, "", false},
 		{[]string{limited, denied, "[DONE]"}, "rate_limited", false},
@@ -335,7 +335,7 @@ func TestGatewayStreamErrorPrecedence(t *testing.T) {
 		{[]string{`{"type":"error","error":{"param":{"statusCode":503},"type":"AI_APICallError"}}`}, "server", false},
 		{[]string{`{"type":"error","error":{"code":"unknown","statusCode":"503"}}`}, "", false},
 		{[]string{`{"type":"error","error":"arbitrary provider message"}`, `{"type":"finish","finishReason":{"unified":"error"}}`}, "server", false},
-		{[]string{`{"type":"finish","code":"gateway_stream_timeout","finishReason":{"unified":"stop"}}`}, "gateway_stream_timeout", false},
+		{[]string{`{"type":"finish","code":"gateway_stream_timeout","finishReason":{"unified":"stop"}}`}, "dropped", false},
 	} {
 		wire := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\n"
 		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")

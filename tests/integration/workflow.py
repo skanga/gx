@@ -9425,6 +9425,70 @@ def check_streamed_rejection():
     t.close()
 
 check_streamed_rejection()
+def check_gateway_retry_trace():
+    state = tmp / "retry-trace-profile"
+    trace = tmp / "retry-trace.log"
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               GX_TRACE_LOG=str(trace), GX_TRACE_SCOPES="agent")
+    def event(code, message):
+        return {"type":"error","providerError":{"type":code,"message":message}}
+    def finish(reason):
+        return {"type":"finish","finishReason":{"unified":reason}}
+    def records(name):
+        return [line for line in trace.read_text().splitlines() if "event="+name+" " in line]
+    def ask(label, expected, ok, *flags):
+        t = Terminal(model="native-model",extra_env=env,flags=("ask","--json","--full-access","--no-save",*flags,label),first_output=expected)
+        if ok:
+            t.close(finished=True)
+        else:
+            assert os.waitstatus_to_exitcode(os.waitpid(t.pid,0)[1]) == 1
+            os.close(t.fd)
+        return json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+    partial = {"type":"text-delta","delta":"private partial text"}
+    tool = {"type":"tool-input-start","id":"private-tool-id","toolName":"write_file"}
+    start = len(other_requests)
+    other_replies.extend([[event("provider_error","first route failure"),finish("error")],
+                          [partial,tool,event("gateway_stream_timeout","exceeded duration (other-fixture)")],
+                          [{"type":"text-delta","delta":"Stream recovered."},finish("stop")]])
+    result = ask("Recover from the gateway failures.",b'"final_output":"Stream recovered."',True,"--fast")
+    assert result["recovery"] == {"state":"recovered","attempt":3,"cause":"dropped"}
+    rows = records("route_failure")
+    assert len(other_requests) == start+3 and len(rows) == 2
+    assert "selected_model=native-model route=native-model fast_mode=true attempt=1 http_status=200" in rows[0]
+    assert rows[0].endswith("finish_reason=error saw_content=false saw_tool_start=false retry=true detail=provider_error: first route failure")
+    assert rows[1].endswith("attempt=2 http_status=200 finish_reason=error saw_content=true saw_tool_start=true retry=true detail=gateway_stream_timeout: exceeded duration ([redacted])")
+    block = event("invalid_request_error","Output blocked by content filtering policy")
+    other_replies.extend([[tool,block]]*4)
+    result = ask("Exercise automatic filter retries.",b'"exit_code":1',False)
+    rows = records("route_failure")[2:]
+    assert len(rows)==4 and len(other_requests)==start+7
+    for i,row in enumerate(rows,1):
+        assert f"attempt={i} http_status=200 finish_reason=content-filter" in row
+        assert ("retry=true" in row) == (i<4) and "saw_tool_start=true" in row
+    resends = records("content_filter_resend")
+    assert len(resends)==3 and all(f"attempt={i} model=native-model" in row for i,row in enumerate(resends,2))
+    other_replies.append([event("provider_down","earlier"),event("invalid_request_error","bad input")])
+    ask("Reject the final attempt.",b"invalid_request_error: bad input",False)
+    assert len(records("route_failure"))==7 and records("route_failure")[-1].endswith("retry=false detail=invalid_request_error: bad input")
+    # A manual retry after the fourth block must not be counted as an automatic resend.
+    before_wait = len(other_requests)
+    other_replies.extend([[block]]*4)
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Wait for manual retry.")
+    t.expect(b"Enter to retry> ")
+    assert len(other_requests) == before_wait+4 and "retry=false" in records("route_failure")[-1]
+    assert len(records("content_filter_resend")) == 6
+    other_replies.append([{"type":"text-delta","delta":"Approved retry recovered."},finish("stop")])
+    os.write(t.fd,b"\r")
+    t.expect(b"Approved retry recovered.")
+    t.expect(b"gx> ")
+    t.close()
+    assert len(other_requests) == before_wait+5 and len(records("route_failure")) == 11
+    assert len(records("content_filter_resend")) == 6
+    log = trace.read_text()
+    assert all(value not in log for value in ("private partial text","private-tool-id","other-fixture"))
+
+check_gateway_retry_trace()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()
@@ -10529,7 +10593,7 @@ t.send(b"/fast on")
 t.expect(b"Fast mode bills AI Gateway credits.")
 t.expect(b"gx> ")
 t.send(b"Read gateway-fixture.txt.")
-t.expect(b"Gateway stream timed out")
+t.expect(b"Connection lost")
 for count in (1, 2, 3):
     t.expect(f"retrying ({count}/3)".encode())
 t.expect(b"Enter to retry> ")

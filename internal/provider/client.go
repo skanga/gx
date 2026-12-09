@@ -766,6 +766,11 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 		credential := strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer ")
 		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, credential, view...)
+		var failed *GatewayStreamFailure
+		if errors.As(err, &failed) {
+			failed.selected = safeCallText(c.Model, 64)
+			failed.fast = fast
+		}
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		prior := newGatewayCallIDs(ctx, view)

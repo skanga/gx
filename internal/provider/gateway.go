@@ -154,6 +154,14 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	inputs := map[string]*pending{}
 	var inputOrder []string
 	var failure gatewayFailure
+	var sawTool bool
+	routeFailure := func(reason string, err error) error {
+		var retry *model.RetryFailure
+		if errors.As(err, &retry) && retry.Cause == "content_filter" {
+			reason = "content-filter"
+		}
+		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: sawTool}
+	}
 	traceEnd := func(cause, reason string) {
 		trace := debugtrace.OpenContext(ctx, "")
 		defer trace.Close()
@@ -166,7 +174,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	incomplete := func(cause string) (model.Message, error) {
 		traceEnd(cause, "(none)")
 		if failure.rank > gatewayUncoded {
-			return zero, failure.err
+			return zero, routeFailure("error", failure.err)
 		}
 		return zero, incompleteStream()
 	}
@@ -266,6 +274,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 			}
 		case "tool-input-start":
+			sawTool = true
 			progress.started()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
@@ -298,6 +307,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				input.ended = true
 			}
 		case "tool-call":
+			sawTool = true
 			progress.started()
 			var id string
 			if len(event.ToolCallID) != 0 && (string(event.ToolCallID) == "null" || json.Unmarshal(event.ToolCallID, &id) != nil) {
@@ -434,7 +444,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				b.trace.call.ProviderStopReason = safeCallText(fields.str("raw"), 48)
 			}
 			if err := failure.finish(data, reason); err != nil {
-				return zero, err
+				if failure.detail == "" && reason == "error" {
+					var finish gatewayObject
+					_ = json.Unmarshal([]byte(data), &finish)
+					source, code := finish.eventCode()
+					failure.detail = finish.eventDetail(source, code, credential)
+				}
+				return zero, routeFailure(reason, err)
 			}
 			if duplicateID {
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")

@@ -1,9 +1,14 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
+
+	"gx/internal/debugtrace"
+	"gx/internal/netdiag"
 
 	"gx/internal/model"
 )
@@ -17,8 +22,9 @@ const (
 )
 
 type gatewayFailure struct {
-	rank int
-	err  error
+	rank   int
+	err    error
+	detail string
 }
 
 func (f *gatewayFailure) observe(next gatewayFailure) {
@@ -115,7 +121,7 @@ func namesOutOfCredits(raw []byte) bool {
 }
 
 func gatewayTimeout() gatewayFailure {
-	return gatewayFailure{gatewayTimedOut, &model.RetryFailure{Cause: "gateway_stream_timeout", Label: "Gateway stream timed out", Err: errors.New("gateway stream timed out")}}
+	return gatewayFailure{rank: gatewayTimedOut, err: &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: errors.New("gateway stream timed out")}}
 }
 
 func gatewayFilterFailure() error {
@@ -125,21 +131,57 @@ func gatewayFilterFailure() error {
 func gatewayErrorEvent(data, credential string) gatewayFailure {
 	var root gatewayObject
 	_ = json.Unmarshal([]byte(data), &root)
-	code := root.str("code")
-	source := root
-	wrapper := root.object("error")
-	provider := root.object("providerError")
-	for _, obj := range []gatewayObject{wrapper, provider} {
-		if code != "" {
-			break
+	source, code := root.eventCode()
+	detail := root.eventDetail(source, code, credential)
+	failure := root.classifyEvent(data, source, code, detail)
+	failure.detail = detail
+	return failure
+}
+
+func (root gatewayObject) eventCode() (gatewayObject, string) {
+	if code := root.str("code"); code != "" {
+		return root, code
+	}
+	for _, field := range []string{"error", "providerError"} {
+		wrapper := root.object(field)
+		if code := wrapper.code(); code != "" {
+			return wrapper, code
 		}
-		source = obj
-		code = source.code()
-		if code == "" {
-			source = obj.object("error")
-			code = source.code()
+		nested := wrapper.object("error")
+		if code := nested.code(); code != "" {
+			return nested, code
 		}
 	}
+	return nil, ""
+}
+
+func (root gatewayObject) eventDetail(source gatewayObject, code, credential string) string {
+	if code != "" {
+		return source.diagnostic(code, credential)
+	}
+	if detail := root.diagnostic("", credential); detail != "" {
+		return detail
+	}
+	for _, field := range []string{"error", "providerError"} {
+		if text := root.str(field); text != "" {
+			return safeGatewayDetail("provider_error: "+text, credential, 256)
+		}
+		wrapper := root.object(field)
+		for _, obj := range []gatewayObject{wrapper.object("error"), wrapper, wrapper.object("param")} {
+			kind := obj.str("type")
+			if kind == "error" {
+				kind = ""
+			}
+			if detail := obj.diagnostic(kind, credential); detail != "" {
+				return detail
+			}
+		}
+	}
+	return ""
+}
+
+func (root gatewayObject) classifyEvent(data string, source gatewayObject, code, detail string) gatewayFailure {
+	wrapper, provider := root.object("error"), root.object("providerError")
 	if code == "invalid_request_error" && strings.Contains(source.str("message"), "Output blocked by content filtering policy") {
 		blocked := true
 		for _, obj := range []gatewayObject{root, source, source.object("param"), wrapper, wrapper.object("param"), provider, provider.object("param")} {
@@ -149,7 +191,7 @@ func gatewayErrorEvent(data, credential string) gatewayFailure {
 			}
 		}
 		if blocked {
-			return gatewayFailure{gatewayClassified, gatewayFilterFailure()}
+			return gatewayFailure{rank: gatewayClassified, err: gatewayFilterFailure()}
 		}
 	}
 	err := errors.New("gateway reported a stream error")
@@ -157,20 +199,20 @@ func gatewayErrorEvent(data, credential string) gatewayFailure {
 	case "gateway_stream_timeout":
 		return gatewayTimeout()
 	case "server_error", "internal_server_error", "api_error", "provider_error", "provider_down", "provider_unavailable", "no_available_providers", "service_unavailable", "bad_gateway", "overloaded", "overloaded_error", "timeout_error", "gateway_timeout", "gateway_stream_terminated":
-		return gatewayFailure{gatewayTransient, serverFailure(err)}
+		return gatewayFailure{rank: gatewayTransient, err: serverFailure(err)}
 	case "rate_limit_exceeded", "rate_limit_error", "rate_limited", "too_many_requests":
-		return gatewayFailure{gatewayClassified, rateLimitFailure(err)}
+		return gatewayFailure{rank: gatewayClassified, err: rateLimitFailure(err)}
 	case "insufficient_quota":
-		return gatewayFailure{gatewayClassified, httpFailure{status: 429, quota: true, detail: "gateway quota exhausted"}}
+		return gatewayFailure{rank: gatewayClassified, err: httpFailure{status: 429, quota: true, detail: "gateway quota exhausted"}}
 	}
 	if isContextOverflow(data) {
-		return gatewayFailure{gatewayClassified, model.ErrContextOverflow}
+		return gatewayFailure{rank: gatewayClassified, err: model.ErrContextOverflow}
 	}
 	switch code {
 	case "invalid_request_error", "invalid_prompt", "RestrictedProvidersError", "no_providers_available":
-		return gatewayFailure{gatewayClassified, gatewayStreamRejection(source.diagnostic(code, credential))}
+		return gatewayFailure{rank: gatewayClassified, err: gatewayStreamRejection(detail)}
 	case "authentication_error", "permission_error", "model_not_found", "api_key_required", "credit_card_required":
-		return gatewayFailure{gatewayClassified, errors.New(source.diagnostic(code, credential))}
+		return gatewayFailure{rank: gatewayClassified, err: errors.New(detail)}
 	}
 	for _, obj := range []gatewayObject{root, wrapper, wrapper.object("param")} {
 		var status int
@@ -179,30 +221,18 @@ func gatewayErrorEvent(data, credential string) gatewayFailure {
 		}
 		switch {
 		case status == 429:
-			return gatewayFailure{gatewayClassified, rateLimitFailure(httpFailure{status: status})}
+			return gatewayFailure{rank: gatewayClassified, err: rateLimitFailure(httpFailure{status: status})}
 		case status >= 500 && status != 501 && status != 505:
-			return gatewayFailure{gatewayTransient, serverFailure(httpFailure{status: status})}
+			return gatewayFailure{rank: gatewayTransient, err: serverFailure(httpFailure{status: status})}
 		case status >= 400:
-			detail := source.diagnostic(code, credential)
-			if detail == "" {
-				for _, candidate := range []gatewayObject{root, wrapper, wrapper.object("param"), provider} {
-					kind := candidate.str("type")
-					if kind == "error" {
-						kind = ""
-					}
-					if detail = candidate.diagnostic(kind, credential); detail != "" {
-						break
-					}
-				}
-			}
-			return gatewayFailure{gatewayClassified, httpFailure{status: status, detail: detail}}
+			return gatewayFailure{rank: gatewayClassified, err: httpFailure{status: status, detail: detail}}
 		}
 		break
 	}
 	if code != "" {
-		return gatewayFailure{gatewayClassified, errors.New(source.diagnostic(code, credential))}
+		return gatewayFailure{rank: gatewayClassified, err: errors.New(detail)}
 	}
-	return gatewayFailure{gatewayUncoded, serverFailure(err)}
+	return gatewayFailure{rank: gatewayUncoded, err: serverFailure(err)}
 }
 
 func (failure gatewayFailure) finish(data, reason string) error {
@@ -217,7 +247,7 @@ func (failure gatewayFailure) finish(data, reason string) error {
 		timeout = timeout || obj.str("code") == "gateway_stream_timeout" || obj.str("type") == "gateway_stream_timeout"
 	}
 	if reason == "error" {
-		failure.observe(gatewayFailure{gatewayUncoded, serverFailure(errors.New("gateway reported an error finish"))})
+		failure.observe(gatewayFailure{rank: gatewayUncoded, err: serverFailure(errors.New("gateway reported an error finish"))})
 		if timeout {
 			failure.observe(gatewayTimeout())
 		}
@@ -227,6 +257,31 @@ func (failure gatewayFailure) finish(data, reason string) error {
 		return gatewayTimeout().err
 	}
 	return nil
+}
+
+// GatewayStreamFailure carries observations from one HTTP 200 stream to the
+// agent, which decides whether the same request will be sent again.
+type GatewayStreamFailure struct {
+	cause                           error
+	selected, route, finish, detail string
+	fast, sawContent, sawTool       bool
+}
+
+func (f *GatewayStreamFailure) Error() string { return f.cause.Error() }
+func (f *GatewayStreamFailure) Unwrap() error { return f.cause }
+
+func (f *GatewayStreamFailure) Trace(ctx context.Context, profile string, attempt int, retry bool) {
+	if f == nil {
+		return
+	}
+	trace := debugtrace.OpenContext(ctx, profile)
+	defer trace.Close()
+	row := netdiag.NewCall(ctx, time.Now(), "gateway", false)
+	trace.Line("agent", "event=route_failure turn_id=%d step_id=%d selected_model=%s route=%s fast_mode=%t attempt=%d http_status=200 finish_reason=%s saw_content=%t saw_tool_start=%t retry=%t detail=%s",
+		row.TurnID, row.StepID, f.selected, f.route, f.fast, attempt, f.finish, f.sawContent, f.sawTool, retry, safeCallText(f.detail, 240))
+	if retry && f.finish == "content-filter" {
+		trace.Line("agent", "event=content_filter_resend turn_id=%d step_id=%d attempt=%d model=%s", row.TurnID, row.StepID, attempt+1, f.route)
+	}
 }
 
 // Keep the original status and error classification when no retry is possible.

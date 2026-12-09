@@ -347,6 +347,13 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
+		var route *provider.GatewayStreamFailure
+		errors.As(err, &route)
+		var failure *model.RetryFailure
+		retryable := errors.As(err, &failure)
+		if !retryable {
+			route.Trace(ctx, a.Profile, r.Attempt, false)
+		}
 		rejected := errors.Is(err, model.ErrRequestRejected)
 		tooLong := afterOverflow && errors.Is(err, model.ErrContextOverflow)
 		var signIn *provider.SignInExpired
@@ -381,8 +388,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			show("retrying", fmt.Sprintf("Retrying (try %d)", r.Attempt))
 			continue
 		}
-		var failure *model.RetryFailure
-		if !errors.As(err, &failure) {
+		if !retryable {
 			if r.Attempt > 1 {
 				if err == nil || errors.Is(err, model.ErrOutputLimit) {
 					show("recovered", "")
@@ -406,6 +412,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		}
 		if failure.Cause == "content_filter" {
 			const limit = 3
+			route.Trace(ctx, a.Profile, r.Attempt, r.FilterResends < limit)
 			if r.FilterResends >= limit {
 				if a.ContinueAfterFailure == nil {
 					show("failed", failure.Label)
@@ -436,7 +443,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			r.FilterResends = 0
 		}
 		delay, cost := retryDelay(&r, failure)
-		if a.RetryBudget > 0 && cost > a.RetryBudget-time.Since(firstFailure) {
+		withinBudget := a.RetryBudget <= 0 || cost <= a.RetryBudget-time.Since(firstFailure)
+		route.Trace(ctx, a.Profile, r.Attempt, withinBudget)
+		if !withinBudget {
 			show("failed", failure.Label)
 			return reply, err
 		}
