@@ -389,9 +389,8 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		}
 		if m.Role == "steering" {
 			m.Role = "user"
-			if !m.ChildMail {
-				m.Content = "<user_steering>\nApply this live user update to the current task.\n\n" + m.Content + "\n</user_steering>"
-			}
+			m.Content = projectSteering(m)
+			m.RestoredSteering = false
 		}
 		partial := m.InterruptedReply
 		m.InterruptedReply = ""

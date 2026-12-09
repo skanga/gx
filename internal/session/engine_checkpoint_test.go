@@ -237,3 +237,35 @@ func TestInterruptedFXCheckpointTransfer(t *testing.T) {
 		requireOK(t, err)
 	}
 }
+
+func TestFXCheckpointSteeringBoundaries(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v4-steering.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		h := s.ContextMessages()
+		if len(h) != 14 || h[1].Content != "checking" || h[2].Content != steeringOpen+"use parser tests"+steeringClose || len(h[3].Calls) != 2 || h[5].Role != "tool" || h[6].Content != "scoped instructions" || h[7].Content != "found file" || h[8].Content != "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\nverify paths\n</parent_agent_steering>" || h[9].Content != "continue from here" || h[10].Content != "one" {
+			t.Fatalf("restored steering history: %+v", h)
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}
+
+func TestPortableSteeringKeepsSender(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	quoted := "<fx_recovery_prompt>\nhello\n</fx_recovery_prompt>"
+	for _, m := range []model.Message{{Role: "user", Content: "first"}, {Role: "steering", Content: quoted}, {Role: "steering", ChildMail: true, Content: parentFeedbackOpen + "check lexer" + parentFeedbackClose}, {Role: "assistant", Content: "done"}} {
+		requireOK(t, s.Append(m))
+	}
+	before := s.ContextMessages()
+	b, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	dst := NewEphemeral(t.TempDir())
+	requireOK(t, dst.RestoreEngineCheckpoint(b))
+	after := dst.ContextMessages()
+	if len(after) != 4 || after[1].Content != before[1].Content || after[1].Content != steeringOpen+quoted+steeringClose || after[2].Content != before[2].Content {
+		t.Fatalf("steering sender changed: %+v", after)
+	}
+}

@@ -101,7 +101,14 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 		var pending *checkpointCall
 		var command *checkpointCancelledCommand
 		var partial string
-		for i < len(msgs) && (len(msgs[i].Calls) > 0 || msgs[i].StandaloneResponse) {
+		for i < len(msgs) && (msgs[i].Role == "steering" || len(msgs[i].Calls) > 0 || msgs[i].StandaloneResponse) {
+			if msgs[i].Role == "steering" {
+				if err := execution.addSteering(msgs[i], msgs[i-1].InterruptedReply); err != nil {
+					return nil, err
+				}
+				i++
+				continue
+			}
 			if msgs[i].StandaloneResponse && len(msgs[i].Calls) == 0 {
 				final, step, err := splitHostedCheckpoint(msgs[i])
 				if err != nil {
@@ -349,7 +356,7 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			return h, nil, invalidCheckpoint
 		}
 		execution := t.Execution
-		if execution.Version < 1 || execution.Version > 12 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 {
+		if execution.Version < 1 || execution.Version > 12 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files) > 0 {
 			return h, nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
@@ -402,7 +409,12 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 		}
 		msgs = append(msgs, u)
 		boundaries := []int{len(msgs) - 1}
-		for _, step := range execution.Steps {
+		steers, err := execution.steeringByStep()
+		if err != nil {
+			return h, nil, err
+		}
+		for stepIndex, step := range execution.Steps {
+			msgs = appendCheckpointSteering(msgs, steers[stepIndex])
 			for _, r := range step.Results {
 				for i := range r.Images {
 					im := &r.Images[i]
@@ -433,6 +445,7 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			h.operations = append(h.operations, ops...)
 			boundaries = append(boundaries, len(msgs)-1)
 		}
+		msgs = appendCheckpointSteering(msgs, steers[len(execution.Steps)])
 		if execution.Notes != nil {
 			prev := -1
 			for _, note := range *execution.Notes {

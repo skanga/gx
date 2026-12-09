@@ -162,6 +162,7 @@ type Message struct {
 	ToolFailed           bool              `json:",omitempty"`
 	Anthropic            *AnthropicReplay  `json:",omitempty"`
 	RequestEstimate      *RequestEstimate  `json:",omitempty"`
+	RestoredSteering     bool              `json:",omitempty"` // Saved fx updates retain their original sender and framing.
 	// ImportedInterruption preserves the completed-tool list from an fx interruption.
 	ImportedInterruption bool                 `json:",omitempty"`
 	InterruptionDetails  *InterruptionDetails `json:",omitempty"`

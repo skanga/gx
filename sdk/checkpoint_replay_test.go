@@ -395,7 +395,7 @@ func TestSDKReopensCompactedSession(t *testing.T) {
 }
 
 func TestSDKResumesFXRuntimeInstructions(t *testing.T) {
-	data, err := os.ReadFile("../internal/session/testdata/engine-v4-runtime.fxcp")
+	data, err := os.ReadFile("../internal/session/testdata/engine-v4-steering.fxcp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestSDKResumesFXRuntimeInstructions(t *testing.T) {
 			ordered = append(ordered, m.Content)
 		}
 		text := strings.Join(ordered, "\n")
-		for _, want := range []string{"initial branch\n\ninitial mode", "first", "scoped instructions", "one", "second", "updated branch", "two", "continue from here"} {
+		for _, want := range []string{"initial branch\n\ninitial mode", "first", "checking", "use parser tests", "scoped instructions", "found file", "verify paths", "continue from here", "one", "second", "updated branch", "two", "continue from here"} {
 			_, tail, ok := strings.Cut(text, want)
 			if !ok {
 				t.Fatalf("missing or misplaced %q in resumed request", want)

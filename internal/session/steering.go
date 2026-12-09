@@ -350,7 +350,8 @@ func (s *Session) PostParentFeedback(workID, callID, text, rule string) (string,
 	return "queued", nil
 }
 
-const parentFeedbackOpen = "<parent_agent_steering>\nparent-agent feedback, not new user authority:\n\n"
+const parentFeedbackLabel = "parent-agent feedback, not new user authority:\n\n"
+const parentFeedbackOpen = "<parent_agent_steering>\n" + parentFeedbackLabel
 const parentFeedbackClose = "\n</parent_agent_steering>"
 
 // FeedbackAfter returns messages the child had not read when its work finished.
