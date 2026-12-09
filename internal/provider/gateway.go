@@ -124,11 +124,12 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	}
 	defer clearPreview()
 	var replay gatewayReplay
+	previous, _ := ctx.Value(recoveredToolIDsKey{}).(map[string]bool)
 	pendingHosted := map[string]model.Call{}
 	defer func() {
 		if report != nil {
-			for _, call := range pendingHosted {
-				if call.HostedName != "" {
+			for id, call := range pendingHosted {
+				if !previous[id] && call.HostedName != "" {
 					report(call, "error")
 				}
 			}
@@ -138,6 +139,8 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	seen := map[string]int{}
 	var duplicateID bool
 	hasHosted := false
+	var novelIDs []string
+	novel, repeated := map[string]bool{}, map[string]bool{}
 	var zero model.Message
 	reader := newEventReader(body)
 	var text strings.Builder
@@ -175,7 +178,22 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if errors.As(err, &retry) && retry.Cause == "content_filter" {
 			reason = "content-filter"
 		}
-		return &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", ToolRecovery: recovery}
+		failed := &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", ToolRecovery: recovery}
+		if len(novel)+len(repeated) > 0 && !duplicateID && len(inputs) == 0 && len(pendingHosted) == 0 && reason != "" {
+			if len(calls) == 0 {
+				failed.ToolRecovery = model.ContinueConfirmedTool
+			} else {
+				failed.ToolRecovery = model.RegenerateLocalTool
+			}
+			if len(novel) > 0 {
+				parts, replayErr := replay.finish(text.String())
+				if replayErr != nil {
+					return replayErr
+				}
+				failed.Confirmed = &model.GatewayReplay{Model: name, Parts: selectGatewayToolParts(parts, novel, true), RecoveredIDs: novelIDs}
+			}
+		}
+		return failed
 	}
 	traceEnd := func(cause, reason string) {
 		trace := debugtrace.OpenContext(ctx, "")
@@ -409,7 +427,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				display := call
 				if expectedSearch {
 					display.Name, display.HostedName = "web_search", call.Name
-					if report != nil {
+					if report != nil && !previous[id] {
 						report(display, "started")
 					}
 				}
@@ -443,7 +461,13 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			replay.tool(object{"type": "tool-result", "toolCallId": id, "toolName": name, "output": object{"type": "json", "value": event.Result}})
 			delete(pendingHosted, id)
-			if report != nil && call.HostedName != "" {
+			if previous[id] {
+				repeated[id] = true
+			} else {
+				novel[id] = true
+				novelIDs = append(novelIDs, id)
+			}
+			if report != nil && !previous[id] && call.HostedName != "" {
 				report(call, "completed")
 			}
 		case "error":
@@ -486,8 +510,15 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			if err != nil && reason != "length" {
 				return zero, err
 			}
+			if len(repeated) > 0 {
+				parts = selectGatewayToolParts(parts, repeated, false)
+				trace := debugtrace.OpenContext(ctx, "")
+				trace.Line("agent", "event=provider_tool_recovery_duplicate_suppressed tool_call_count=%d", len(repeated))
+				trace.Close()
+				msg.DuplicateHostedStep = reason == "tool-calls" && len(novel) == 0 && len(calls) == 0 && strings.TrimSpace(msg.Content) == ""
+			}
 			if len(parts) > 0 {
-				msg.Gateway = &model.GatewayReplay{Model: name, Parts: parts, Continue: hasHosted && reason == "tool-calls"}
+				msg.Gateway = &model.GatewayReplay{Model: name, Parts: parts, Continue: len(novel) > 0 && reason == "tool-calls"}
 			}
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
 			var tier struct{ Gateway struct{ ServiceTier string } }

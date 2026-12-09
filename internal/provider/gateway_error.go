@@ -272,6 +272,7 @@ type GatewayStreamFailure struct {
 	cause                           error
 	selected, route, finish, detail string
 	fast, sawContent, sawTool       bool
+	Confirmed                       *model.GatewayReplay
 	ToolRecovery                    model.ToolRecovery
 }
 

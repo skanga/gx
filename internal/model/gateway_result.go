@@ -28,3 +28,48 @@ func ParseGatewayResult(raw json.RawMessage) (GatewayResult, string, bool) {
 	}
 	return result, compact.String(), true
 }
+
+// RecoveredGatewayMessages projects the saved provider step as an assistant
+// call followed by its tool results. Other models can use the same evidence
+// while Gateway replays the reasoning and per-call signatures for its model.
+func (m Message) RecoveredGatewayMessages() []Message {
+	if m.Gateway == nil || len(m.Gateway.RecoveredIDs) == 0 {
+		return nil
+	}
+	parts := m.Gateway.Parts
+	replay := *m.Gateway
+	replay.Parts, replay.RecoveredIDs = nil, nil
+	m.Gateway = &replay
+	messages := []Message{m}
+	for _, raw := range parts {
+		var part struct {
+			Type, ToolCallID, ToolName string
+			Input, ProviderOptions     json.RawMessage
+		}
+		if json.Unmarshal(raw, &part) != nil {
+			continue
+		}
+		switch part.Type {
+		case "tool-call":
+			ref := struct {
+				Type    string          `json:"type"`
+				Index   int             `json:"index"`
+				Options json.RawMessage `json:"providerOptions,omitempty"`
+			}{"gx-local-call", len(messages[0].Calls), part.ProviderOptions}
+			encoded, _ := json.Marshal(ref)
+			replay.Parts = append(replay.Parts, encoded)
+			messages[0].Calls = append(messages[0].Calls, Call{ID: part.ToolCallID, Name: part.ToolName, Arguments: string(part.Input)})
+		case "tool-result":
+			result, output, ok := ParseGatewayResult(raw)
+			if !ok {
+				continue
+			}
+			var status struct{ Error struct{ Type string } }
+			failed := json.Unmarshal(result.Output.Value, &status) == nil && status.Error.Type == "tool_execution_failed"
+			messages = append(messages, Message{Role: "tool", ToolCallID: result.ToolCallID, Content: output, ToolFailed: failed})
+		default:
+			replay.Parts = append(replay.Parts, raw)
+		}
+	}
+	return messages
+}

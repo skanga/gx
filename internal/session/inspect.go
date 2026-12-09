@@ -213,6 +213,10 @@ func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	}
 	for i, step := range t.Execution.Steps {
 		for _, call := range step.Calls {
+			if len(call.ProviderResult) > 0 && string(call.ProviderResult) != "null" {
+				t.Completed = append(t.Completed, call.Name)
+				continue
+			}
 			switch operations[call.ID].Status {
 			case "completed", "success", "error":
 				t.Completed = append(t.Completed, call.Name)
@@ -337,6 +341,33 @@ func readStoredSnapshot(f *os.File, id string) (snapshot, error) {
 	return state, nil
 }
 
+// The gateway stores hosted calls and their results as signed replay parts.
+func (step *InspectStep) recoveredGatewayResults(m model.Message) {
+	messages := m.RecoveredGatewayMessages()
+	if len(messages) == 0 {
+		return
+	}
+	index := map[string]int{}
+	for _, call := range messages[0].Calls {
+		index[call.ID] = len(step.Calls)
+		step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+	}
+	for _, result := range messages[1:] {
+		i, ok := index[result.ToolCallID]
+		if !ok {
+			continue
+		}
+		call := &step.Calls[i]
+		call.ProviderResult, _ = json.Marshal(result.Content)
+		status := "success"
+		if result.ToolFailed {
+			status = "failure"
+		}
+		meta := &ResultMetadata{ProviderNative: true, Created: m.SentAtMS, Feedback: []string{}}
+		step.Results = append(step.Results, InspectResult{ID: call.ID, Name: call.Name, Output: result.Content, OutputBytes: len(result.Content), StoredBytes: len(result.Content), Status: status, ResultMetadata: meta})
+	}
+}
+
 // Inspect opens one immutable generation of the snapshot. Opening a Session
 // would take its lock, run recovery and change the activity timestamp.
 func Inspect(root, repo, id string, tail int) (Detail, error) {
@@ -428,6 +459,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				continue
 			}
 			step := InspectStep{Calls: []InspectCall{}, Results: []InspectResult{}}
+			step.recoveredGatewayResults(m)
 			if m.Content != "" {
 				step.Assistant = &m.Content
 			}

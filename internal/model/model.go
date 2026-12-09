@@ -90,6 +90,7 @@ type GeminiReplay struct {
 }
 
 type GatewayReplay struct {
+	RecoveredIDs    []string          `json:"recovered_ids,omitempty"`
 	Checkpoints     int               `json:"checkpoints,omitempty"`
 	ReasoningAnchor string            `json:"reasoning_anchor,omitempty"`
 	Model           string            `json:"model,omitempty"`
@@ -140,6 +141,7 @@ type Message struct {
 	ServedModel          string            `json:",omitempty"`
 	InterruptedTool      bool              `json:",omitempty"` // Call or synthetic failure at the end of an interrupted fx turn.
 	OtherFinish          *string           `json:",omitempty"` // Gateway returned "other". The value is the bounded provider reason.
+	DuplicateHostedStep  bool              `json:"-"`          // All hosted results already belong to this turn.
 	StandaloneResponse   bool              `json:",omitempty"` // An assistant step before the final reply in the same turn.
 	OutputCut            *OutputCut        `json:",omitempty"`
 	ToolFailed           bool              `json:",omitempty"`
@@ -223,6 +225,7 @@ func (m Message) Clone() Message {
 	}
 	if m.Gateway != nil {
 		g := *m.Gateway
+		g.RecoveredIDs = slices.Clone(g.RecoveredIDs)
 		g.Parts = slices.Clone(g.Parts)
 		for i := range g.Parts {
 			g.Parts[i] = slices.Clone(g.Parts[i])

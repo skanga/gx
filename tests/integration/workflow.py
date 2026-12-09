@@ -9565,6 +9565,59 @@ def check_gateway_retry_trace():
     t.close()
     assert other_choices[-1] == "none" and "Reconcile the available tool evidence" in json.dumps(other_requests[-1][-1])
 
+    call = {"type":"tool-call","toolCallId":"confirmed-search","toolName":"exa_search","input":{"query":"zig"},"providerExecuted":True}
+    confirmed = {"type":"tool-result","toolCallId":"confirmed-search","result":{"content":"exact provider-side result"}}
+    failed_search = [call,confirmed,event("provider_error","route failed"),finish("error")]
+    repeat = [call,dict(confirmed,result={"content":"discard repeated result"}),finish("tool-calls")]
+    before = len(other_requests)
+    other_replies.extend([failed_search, repeat, [{"type":"text-delta","delta":"Used existing result."},finish("stop")]])
+    ask("Use the confirmed result.",b'"final_output":"Used existing result."',True)
+    assert len(other_requests) == before+3
+    for prompt in other_requests[-2:]:
+        wire = json.dumps(prompt)
+        assert wire.count("exact provider-side result") == 1 and "discard repeated result" not in wire
+        evidence, = [m for m in prompt if m["role"]=="tool" and m["content"][0]["toolCallId"]=="confirmed-search"]
+        assert evidence["content"][0]["output"] == {"type":"text","value":'{"content":"exact provider-side result"}'}
+    assert "Continue from the confirmed tool result" in json.dumps(other_requests[-2][-1])
+    assert "Continue from the confirmed tool result" not in json.dumps(other_requests[-1])
+    assert len(records("provider_tool_recovery_materialized"))==1
+    assert len(records("provider_tool_recovery_duplicate_suppressed"))==1
+
+    before = set(state.glob("sessions/*/*.json"))
+    other_replies.append(failed_search)
+    t = Terminal(model="native-model",extra_env=env)
+    t.send(b"Keep the search result through restart.")
+    t.expect(b"next try in 1s")
+    t.close(kill=True)
+    saved, = set(state.glob("sessions/*/*.json")) - before
+    other_replies.append([{"type":"text-delta","delta":"Evidence recovered."},finish("stop")])
+    t = Terminal(model="native-model",extra_env=env,flags=("--resume",saved.stem),first_output=b"Evidence recovered.")
+    t.expect(b"gx> ")
+    t.close()
+    assert "exact provider-side result" in json.dumps(other_requests[-1])
+    assert "confirmed tool result" in json.dumps(other_requests[-1][-1])
+
+    inspected = subprocess.check_output([binary,"session",saved.stem,"--json"],cwd=repo,env=dict(os.environ,GX_HOME=str(state)))
+    turn = json.loads(inspected)["history"][-1]
+    step, = turn["execution"]["tool_steps"]
+    admitted, = step["tool_results"]
+    recorded, = step["tool_calls"]
+    assert admitted["tool_call_id"] == recorded["id"] == "confirmed-search"
+    assert admitted["provider_native"] and admitted["status"] == "success" and admitted["created_at_ms"] > 0
+    assert json.loads(admitted["output"]) == confirmed["result"] and recorded["provider_result"] == admitted["output"]
+
+    other_replies.extend([failed_search, [call,confirmed,confirmed,finish("tool-calls")]])
+    failed = ask("Reject an ambiguous repeated result.",b'"exit_code":1',False)
+    assert not failed["tool_calls"] and len(records("provider_tool_recovery_duplicate_suppressed"))==1
+    assert "exact provider-side result" in json.dumps(other_requests[-1])
+
+    partial = {"type":"text-delta","delta":"obsolete answer fragment"}
+    other_replies.extend([failed_search, [partial], [call,confirmed,{"type":"text-delta","delta":"Answer with existing evidence."},finish("tool-calls")]])
+    result = ask("Use the evidence after an interrupted retry.",b'"final_output":"Answer with existing evidence."',True)
+    assert result["final_output"] == "Answer with existing evidence."
+    assert json.dumps(other_requests[-1]).count("exact provider-side result") == 1
+    assert "obsolete answer fragment" not in json.dumps(other_requests[-1])
+
 check_gateway_retry_trace()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
@@ -10677,7 +10730,11 @@ t.expect(b"Enter to retry> ")
 assert len(gateway_attempts) == 5
 t.send(b"")
 t.expect(b"Read the native fixture.")
-assert len(gateway_attempts) == 6 and all(req["prompt"] == gateway_attempts[0]["prompt"] for req in gateway_attempts)
+assert len(gateway_attempts) == 6
+regenerated = gateway_attempts[1]["prompt"]
+assert regenerated[:-1] == gateway_attempts[0]["prompt"]
+assert regenerated[-1]["role"] == "user" and "gx did not execute that call" in json.dumps(regenerated[-1])
+assert all(req["prompt"] == regenerated for req in gateway_attempts[2:])
 assert not (repo / "gateway-discarded.txt").exists()
 t.expect(b"gx> ")
 t.send(b"Exercise filter interruption.")

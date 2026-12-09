@@ -41,6 +41,7 @@ func FastDisabled(ctx context.Context) bool { off, _ := ctx.Value(normalSpeedKey
 type ToolRecovery string
 
 const (
+	ContinueConfirmedTool ToolRecovery = "confirmed"
 	RegenerateLocalTool   ToolRecovery = "regenerate_local"
 	RepeatProviderSearch  ToolRecovery = "repeat_search"
 	ReconcileProviderTool ToolRecovery = "reconcile"
@@ -48,6 +49,8 @@ const (
 
 func (s ToolRecovery) Prompt() string {
 	switch s {
+	case ContinueConfirmedTool:
+		return "Continue from the confirmed tool result above without repeating the tool."
 	case RegenerateLocalTool:
 		return "The previous response ended during an incomplete tool call. gx did not execute that call. Recreate it only if it is still needed."
 	case RepeatProviderSearch:

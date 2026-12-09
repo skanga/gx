@@ -2,6 +2,7 @@ package session
 
 import (
 	"slices"
+	"time"
 
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -134,5 +135,51 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 		}
 		break
 	}
+	return s.saveMetadata(next)
+}
+
+// Save the admitted result and its pending retry in one snapshot. The next
+// request can recover either side of a process restart from the same history.
+func (s *Session) SaveRecoveredResult(r RequestRetry, m model.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	m = m.Clone()
+	m.SentAtMS = time.Now().UnixMilli()
+	m.Gateway.Checkpoints = len(next.Checkpoints)
+	next.Messages = append(slices.Clip(next.Messages), m)
+	next.RequestRetry = &r
+	return s.saveMetadata(next)
+}
+
+func (s *Session) RecoveredToolIDs() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids map[string]bool
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		m := s.state.Messages[i]
+		if m.Role == "user" {
+			break
+		}
+		if m.Gateway != nil && len(m.Gateway.RecoveredIDs) > 0 {
+			if ids == nil {
+				ids = make(map[string]bool)
+			}
+			for _, id := range m.Gateway.RecoveredIDs {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+func (s *Session) ClearDuplicateStepRetry() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.RequestRetry == nil {
+		return nil
+	}
+	next := s.state
+	next.RequestRetry = nil
 	return s.saveMetadata(next)
 }

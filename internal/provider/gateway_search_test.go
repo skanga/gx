@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -326,6 +327,39 @@ func TestGatewayCutPreservesFinishedCalls(t *testing.T) {
 		wire, _ := json.Marshal(gatewayMessageParts("m", msg))
 		if open && msg.Gateway != nil || !open && !strings.Contains(string(wire), "sig-done") || strings.Contains(string(wire), "sig-open") {
 			t.Fatal(string(wire))
+		}
+	}
+}
+
+func TestGatewayRecoveryKeepsNovelResultsAndSignatures(t *testing.T) {
+	frames := []string{
+		`{"type":"reasoning-start","id":"r"}`,
+		`{"type":"reasoning-end","id":"r","providerMetadata":{"anthropic":{"signature":"reasoning-signature"}}}`,
+		`{"type":"text-delta","delta":"discarded draft"}`,
+		`{"type":"tool-call","toolName":"exa_search","toolCallId":"old","input":{"query":"previous"}}`,
+		`{"type":"tool-call","toolName":"exa_search","toolCallId":"new","input":{"query":"current"},"providerMetadata":{"vertex":{"thoughtSignature":"call-signature"}}}`,
+		`{"type":"tool-result","toolCallId":"new","result":{"answer":123}}`,
+		`{"type":"tool-result","toolCallId":"old","result":{"answer":"repeated answer"}}`,
+		`{"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}}`,
+	}
+	ctx := WithRecoveredToolIDs(context.Background(), map[string]bool{"old": true})
+	_, err := readGatewaySearchReply(ctx, strings.NewReader(events(frames...)), nil, "native", "exa_search", "")
+	var failure *GatewayStreamFailure
+	if !errors.As(err, &failure) || failure.ToolRecovery != model.ContinueConfirmedTool || failure.Confirmed == nil {
+		t.Fatalf("missing confirmed result: %v", err)
+	}
+	m := model.Message{Role: "assistant", Gateway: failure.Confirmed}
+	history := m.RecoveredGatewayMessages()
+	if len(history) != 2 || len(history[0].Calls) != 1 || history[0].Calls[0].ID != "new" || history[1].ToolCallID != "new" || history[1].Content != `{"answer":123}` {
+		t.Fatalf("unexpected evidence %+v", history)
+	}
+	for _, name := range []string{"native", "different"} {
+		prompt, _ := json.Marshal(gatewayBody(name, history, nil, nil)["prompt"])
+		wire := string(prompt)
+		if strings.Contains(wire, "discarded draft") || strings.Contains(wire, "repeated answer") ||
+			!strings.Contains(wire, "current") || !strings.Contains(wire, `"role":"tool"`) ||
+			strings.Contains(wire, "reasoning-signature") != (name == "native") || strings.Contains(wire, "call-signature") != (name == "native") {
+			t.Fatalf("unexpected replay on %s: %s", name, wire)
 		}
 	}
 }

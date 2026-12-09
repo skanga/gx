@@ -284,6 +284,10 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 	left := 0
 	var turn uint64
 	for i, m := range messages {
+		var recoveredResults []model.Message
+		if recovered := m.RecoveredGatewayMessages(); len(recovered) > 0 {
+			m, recoveredResults = recovered[0], recovered[1:]
+		}
 		runtimeUpdate := m.RuntimeUpdate
 		m.RuntimeBase, m.RuntimeUpdate = "", ""
 		if n := len(checkpoints); n > 0 && checkpoints[n-1].Gateway != nil {
@@ -377,6 +381,7 @@ func appendContext(history, messages []model.Message, checkpoints []Checkpoint) 
 		emptyHandoff := m.StandaloneResponse && m.OtherFinish != nil && m.Gateway == nil && strings.Trim(m.Content, " \t\r\n") == ""
 		if !emptyHandoff && (m.OutputCut == nil || m.Content != "" || len(m.Calls) > 0) {
 			history = appendPromptContext(history, m)
+			history = append(history, recoveredResults...)
 		}
 		if m.OutputCut != nil {
 			note = m.CutNote()
@@ -408,6 +413,9 @@ func appendPromptContext(history []model.Message, m model.Message) []model.Messa
 	note := m.ContextNote
 	if m.Role == "user" {
 		m.ContextNote = ""
+	}
+	if recovered := m.RecoveredGatewayMessages(); len(recovered) > 0 {
+		return append(history, recovered...)
 	}
 	history = append(history, m.Clone())
 	if m.Role == "user" && note != "" {

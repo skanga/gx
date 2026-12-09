@@ -1183,9 +1183,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 					stream(text)
 				}
 			}
-			sent := history
+			sent := append(slices.Clip(history), attempt.recovered...)
+			if client, ok := a.Provider.(*provider.Client); ok && client.Protocol == "gateway" {
+				requestCtx = provider.WithRecoveredToolIDs(requestCtx, a.Session.RecoveredToolIDs())
+			}
 			if note := model.ToolRecoveryFrom(requestCtx).Prompt(); note != "" {
-				sent = append(slices.Clip(history), model.Message{Role: "user", Content: note})
+				sent = append(slices.Clip(sent), model.Message{Role: "user", Content: note})
 			}
 			reply, err := a.recordedTurn(requestCtx, "turn", attempt, rebuilt, sent, requestTools, delta, progress)
 			if err == nil || errors.Is(err, model.ErrOutputLimit) {
@@ -1303,6 +1306,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if err != nil {
 			return err
+		}
+		if reply.DuplicateHostedStep {
+			if err := a.Session.ClearDuplicateStepRetry(); err != nil {
+				return err
+			}
+			partial.Reset()
+			continue
 		}
 		if reply.Gateway != nil && reply.Gateway.Continue && len(reply.Calls) == 0 && reply.OutputCut == nil {
 			if err := a.appendReply(reply, progress); errors.Is(err, session.ErrSteered) {

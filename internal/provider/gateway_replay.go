@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -267,4 +268,28 @@ func gatewayMessageParts(name string, m model.Message) []any {
 		return []any{}
 	}
 	return parts
+}
+
+type recoveredToolIDsKey struct{}
+
+func WithRecoveredToolIDs(ctx context.Context, ids map[string]bool) context.Context {
+	if len(ids) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, recoveredToolIDsKey{}, ids)
+}
+
+// Select the signed replay parts for admitted hosted calls. When removing
+// duplicates, all other parts of the successful response stay in order.
+func selectGatewayToolParts(parts []json.RawMessage, ids map[string]bool, keep bool) []json.RawMessage {
+	var result []json.RawMessage
+	for _, raw := range parts {
+		var part struct{ Type, ToolCallID string }
+		_ = json.Unmarshal(raw, &part)
+		selected := (part.Type == "tool-call" || part.Type == "tool-result") && ids[part.ToolCallID]
+		if keep && part.Type == "reasoning" || selected == keep {
+			result = append(result, raw)
+		}
+	}
+	return result
 }

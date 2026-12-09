@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/debugtrace"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -330,6 +331,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 	} else {
 		r.Attempt = 1
 	}
+	var recovered []model.Message
 	var firstFailure time.Time
 	automatic := false
 	for {
@@ -351,7 +353,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		if r.ToolRecovery != "" {
 			attemptCtx = model.WithToolRecovery(attemptCtx, r.ToolRecovery)
 		}
-		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic})
+		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, recovered: recovered})
 		if ctx.Err() != nil {
 			return model.Message{}, ctx.Err()
 		}
@@ -359,6 +361,22 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 		errors.As(err, &route)
 		var failure *model.RetryFailure
 		retryable := errors.As(err, &failure)
+		if route != nil && route.Confirmed != nil {
+			r.ToolRecovery = route.ToolRecovery
+			if retryable {
+				r.Cause = failure.Cause
+			}
+			m := model.Message{Role: "assistant", Gateway: route.Confirmed, StandaloneResponse: true}
+			if err := a.Session.SaveRecoveredResult(r, m); err != nil {
+				return model.Message{}, err
+			}
+			evidence := m.RecoveredGatewayMessages()
+			projectToolOutput(evidence, a.Workspace.MaxToolResultBytes)
+			recovered = append(recovered, evidence...)
+			trace := debugtrace.OpenContext(ctx, a.Profile)
+			trace.Line("agent", "event=provider_tool_recovery_materialized tool_call_count=%d", len(m.Gateway.RecoveredIDs))
+			trace.Close()
+		}
 		if !retryable {
 			route.Trace(ctx, a.Profile, r.Attempt, false)
 		}
@@ -419,6 +437,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, send f
 			firstFailure = time.Now()
 		}
 		r.Cause = failure.Cause
+
 		if r.Cause == "server" {
 			r.ServerStreak++
 			if r.ServerStreak >= 3 && failure.Fast {
